@@ -1,0 +1,1501 @@
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime, timedelta, timezone
+import hashlib
+import html
+import json
+import re
+import sqlite3
+import threading
+import time
+from typing import Any, Dict, List, Optional, Tuple
+
+import requests
+import yfinance as yf
+
+from ...core.url_safety import validate_outbound_url
+from ..stocks.news import parse_feed_xml
+from .polymarket import fetch_polymarket_markets, get_polymarket_updated_at, invalidate_polymarket_cache
+from .theaters import (
+    REGIONAL_THEATER_IDS,
+    STRATEGIC_SITES,
+    TACTICAL_OVERLAYS,
+    THEATER_BY_ID,
+    THEATERS,
+    classify_category,
+    classify_theater,
+    geocode_text,
+    is_conflict_relevant,
+    score_severity,
+)
+from .watches import get_local_daily_timeline, record_daily_theater_metrics
+
+CACHE_TTL_SECONDS = 600
+DEGRADED_TTL_SECONDS = 60
+GDELT_429_COOLDOWN_SECONDS = 60
+RSS_FETCH_TIMEOUT_SECONDS = 5
+MAX_ITEMS_PER_FEED = 20
+MAX_ARTICLE_AGE_DAYS = 14
+_HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
+
+_INTEL_LOCK = threading.Lock()
+_REFRESH_LOCK = threading.Lock()
+_GDELT_GEO_CACHE: Dict[Tuple[str, str], Tuple[datetime, List[Dict[str, Any]], bool]] = {}
+_GDELT_TIMELINE_CACHE: Dict[Tuple[str, str], Tuple[datetime, List[Dict[str, Any]], bool]] = {}
+_GDELT_COOLDOWN_UNTIL: Optional[datetime] = None
+_RSS_CACHE: Dict[str, Any] = {
+    "sig": None,
+    "ts": None,
+    "data": None,
+    "degraded": False,
+    "feeds_total": 0,
+    "feeds_ok": 0,
+    "feeds_failed": 0,
+}
+_MARKET_PROXY_CACHE: Dict[str, Any] = {"ts": None, "data": None}
+_FEED_HEALTH: Dict[int, Dict[str, Any]] = {}
+
+
+def _default_refresh_state() -> Dict[str, Any]:
+    return {
+        "running": False,
+        "stage": "idle",
+        "mode": "fast",
+        "started_at": None,
+        "finished_at": None,
+        "last_rss_at": None,
+        "last_market_at": None,
+        "last_polymarket_at": None,
+        "last_gdelt_at": None,
+        "feeds_total": 0,
+        "feeds_ok": 0,
+        "feeds_failed": 0,
+        "articles_count": 0,
+        "polymarket_count": 0,
+        "gdelt_timelines_warmed": 0,
+        "gdelt_geo_count": 0,
+        "error": None,
+        "revision": 0,
+    }
+
+
+_REFRESH_STATE: Dict[str, Any] = _default_refresh_state()
+
+_LINK_HREF_RE = re.compile(r'<a[^>]+href=["\']([^"\']+)["\'][^>]*>(.*?)</a>', re.IGNORECASE | re.DOTALL)
+_TAG_STRIP_RE = re.compile(r"<[^>]+>")
+_WS_RE = re.compile(r"\s+")
+
+MARKET_PROXIES: List[Dict[str, Any]] = [
+    {"symbol": "CL=F", "name": "WTI Crude Oil", "group": "Energy", "theaters": ["iran_me", "africa_other"]},
+    {"symbol": "BZ=F", "name": "Brent Crude Oil", "group": "Energy", "theaters": ["iran_me", "ukraine", "africa_other"]},
+    {"symbol": "XLE", "name": "Energy Select SPDR", "group": "Energy", "theaters": ["iran_me", "africa_other"]},
+    {"symbol": "GLD", "name": "SPDR Gold Shares", "group": "Safe Haven", "theaters": ["global", "iran_me", "korea"]},
+    {"symbol": "^VIX", "name": "CBOE Volatility Index", "group": "Safe Haven", "theaters": ["global", "iran_me", "indo_pacific"]},
+    {"symbol": "TLT", "name": "20+ Yr Treasury ETF", "group": "Safe Haven", "theaters": ["global"]},
+    {"symbol": "ITA", "name": "US Aerospace & Defense", "group": "Defense", "theaters": ["ukraine", "iran_me", "korea", "indo_pacific"]},
+    {"symbol": "LMT", "name": "Lockheed Martin", "group": "Defense", "theaters": ["ukraine", "iran_me", "indo_pacific"]},
+    {"symbol": "RTX", "name": "RTX Corp", "group": "Defense", "theaters": ["ukraine", "iran_me"]},
+    {"symbol": "NOC", "name": "Northrop Grumman", "group": "Defense", "theaters": ["korea", "indo_pacific", "ukraine"]},
+    {"symbol": "SMH", "name": "VanEck Semiconductor", "group": "Semis / Indo-Pacific", "theaters": ["indo_pacific", "korea"]},
+    {"symbol": "TSM", "name": "TSMC ADR", "group": "Semis / Indo-Pacific", "theaters": ["indo_pacific"]},
+    {"symbol": "WEAT", "name": "Teucrium Wheat ETF", "group": "Agriculture", "theaters": ["ukraine"]},
+]
+
+
+def invalidate_sitroom_intel_caches() -> None:
+    global _GDELT_COOLDOWN_UNTIL
+    with _INTEL_LOCK:
+        _GDELT_GEO_CACHE.clear()
+        _GDELT_TIMELINE_CACHE.clear()
+        _GDELT_COOLDOWN_UNTIL = None
+        _RSS_CACHE.update({
+            "sig": None,
+            "ts": None,
+            "data": None,
+            "degraded": False,
+            "feeds_total": 0,
+            "feeds_ok": 0,
+            "feeds_failed": 0,
+        })
+        _MARKET_PROXY_CACHE.update({"ts": None, "data": None})
+        _FEED_HEALTH.clear()
+    invalidate_polymarket_cache()
+    with _REFRESH_LOCK:
+        if not _REFRESH_STATE["running"]:
+            _REFRESH_STATE.clear()
+            _REFRESH_STATE.update(_default_refresh_state())
+
+
+def _is_gdelt_in_cooldown(now: datetime) -> bool:
+    with _INTEL_LOCK:
+        return _GDELT_COOLDOWN_UNTIL is not None and now < _GDELT_COOLDOWN_UNTIL
+
+
+def _trigger_gdelt_cooldown(now: datetime) -> None:
+    global _GDELT_COOLDOWN_UNTIL
+    with _INTEL_LOCK:
+        _GDELT_COOLDOWN_UNTIL = now + timedelta(seconds=GDELT_429_COOLDOWN_SECONDS)
+
+
+def _load_snapshot(conn: Optional[sqlite3.Connection], cache_key: str) -> Optional[Tuple[datetime, Any]]:
+    if conn is None:
+        return None
+    try:
+        row = conn.execute(
+            "SELECT payload_json, updated_at FROM sitroom_snapshot_cache WHERE cache_key = ?",
+            (cache_key,),
+        ).fetchone()
+        if not row:
+            return None
+        ts = datetime.fromisoformat(str(row["updated_at"]).replace("Z", "+00:00"))
+        if ts.tzinfo is None:
+            ts = ts.replace(tzinfo=timezone.utc)
+        return ts, json.loads(row["payload_json"])
+    except Exception:
+        return None
+
+
+def _save_snapshot(conn: Optional[sqlite3.Connection], cache_key: str, data: Any, ts: datetime) -> None:
+    if conn is None:
+        return
+    try:
+        conn.execute(
+            """
+            INSERT INTO sitroom_snapshot_cache (cache_key, payload_json, updated_at)
+            VALUES (?, ?, ?)
+            ON CONFLICT(cache_key) DO UPDATE SET
+                payload_json = excluded.payload_json,
+                updated_at = excluded.updated_at
+            """,
+            (cache_key, json.dumps(data), ts.isoformat()),
+        )
+        conn.commit()
+    except Exception:
+        pass
+
+
+def _clear_snapshot(conn: Optional[sqlite3.Connection], cache_key: str) -> None:
+    if conn is None:
+        return
+    try:
+        conn.execute("DELETE FROM sitroom_snapshot_cache WHERE cache_key = ?", (cache_key,))
+        conn.commit()
+    except Exception:
+        pass
+
+
+def _make_id(prefix: str, text: str) -> str:
+    digest = hashlib.sha1(text.encode("utf-8", errors="ignore")).hexdigest()[:12]
+    return f"{prefix}_{digest}"
+
+
+def _parse_gdelt_links(html_snippet: str) -> Tuple[List[Dict[str, str]], str]:
+    links: List[Dict[str, str]] = []
+    if not html_snippet:
+        return links, ""
+    for href, label in _LINK_HREF_RE.findall(html_snippet):
+        clean_title = html.unescape(_WS_RE.sub(" ", _TAG_STRIP_RE.sub(" ", label))).strip()
+        clean_url = html.unescape(href).strip()
+        if clean_title and clean_url.startswith(("http://", "https://")):
+            links.append({"title": clean_title, "url": clean_url})
+    if links:
+        return links[:5], links[0]["title"]
+    fallback = html.unescape(_WS_RE.sub(" ", _TAG_STRIP_RE.sub(" ", html_snippet))).strip()
+    return [], fallback[:180]
+
+
+def fetch_gdelt_geo_events(
+    theater_id: str = "global",
+    timespan: str = "72h",
+    force: bool = False,
+    conn: Optional[sqlite3.Connection] = None,
+) -> Tuple[List[Dict[str, Any]], bool]:
+    th_id = theater_id if theater_id in THEATER_BY_ID else "global"
+    win = timespan if timespan in ("24h", "72h", "7d") else "72h"
+    now = datetime.now(timezone.utc)
+    snap_key = f"gdelt_geo:{th_id}:{win}"
+
+    stale_events: Optional[List[Dict[str, Any]]] = None
+    with _INTEL_LOCK:
+        cached = _GDELT_GEO_CACHE.get((th_id, win))
+        if cached is not None:
+            ts, data, cached_degraded = cached
+            stale_events = data if data else None
+            ttl = DEGRADED_TTL_SECONDS if cached_degraded else CACHE_TTL_SECONDS
+            if not force and (now - ts).total_seconds() < ttl:
+                return [dict(x) for x in data], cached_degraded
+
+    snap = _load_snapshot(conn, snap_key)
+    if snap is not None:
+        snap_ts, snap_data = snap
+        if isinstance(snap_data, list) and snap_data:
+            if not force and (now - snap_ts).total_seconds() < CACHE_TTL_SECONDS:
+                with _INTEL_LOCK:
+                    _GDELT_GEO_CACHE[(th_id, win)] = (snap_ts, snap_data, False)
+                return [dict(x) for x in snap_data], False
+            if stale_events is None:
+                stale_events = snap_data
+
+    th = THEATER_BY_ID[th_id]
+    events: List[Dict[str, Any]] = []
+    degraded = False
+    if _is_gdelt_in_cooldown(now):
+        degraded = True
+    else:
+        try:
+            resp = requests.get(
+                "https://api.gdeltproject.org/api/v2/geo/geo",
+                params={
+                    "query": th["gdelt_query"],
+                    "mode": "pointdata",
+                    "format": "geojson",
+                    "timespan": win,
+                },
+                headers=_HEADERS,
+                timeout=12,
+            )
+            if resp.status_code == 429:
+                _trigger_gdelt_cooldown(now)
+                degraded = True
+            elif resp.status_code != 200:
+                degraded = True
+            else:
+                payload = resp.json()
+                features = payload.get("features") if isinstance(payload, dict) else []
+                for feat in (features or [])[:150]:
+                    if not isinstance(feat, dict):
+                        continue
+                    geom = feat.get("geometry") or {}
+                    coords = geom.get("coordinates") or []
+                    if not isinstance(coords, list) or len(coords) < 2:
+                        continue
+                    try:
+                        lng = float(coords[0])
+                        lat = float(coords[1])
+                    except (TypeError, ValueError):
+                        continue
+                    if not (-90.0 <= lat <= 90.0 and -180.0 <= lng <= 180.0):
+                        continue
+
+                    props = feat.get("properties") or {}
+                    loc_name = html.unescape(str(props.get("name") or "").strip()) or "Conflict Cluster"
+                    try:
+                        count_val = int(float(props.get("count") or 1))
+                    except (TypeError, ValueError):
+                        count_val = 1
+
+                    links, parsed_headline = _parse_gdelt_links(str(props.get("html") or ""))
+                    headline = parsed_headline or f"Activity cluster in {loc_name}"
+                    url = links[0]["url"] if links else ""
+
+                    combined_text = f"{headline} {loc_name}"
+                    ev_theater = th_id if th_id != "global" else classify_theater(combined_text, default_theater="global")
+                    ev_cat = classify_category(combined_text)
+                    sev_score, sev_label = score_severity(combined_text, mention_count=count_val)
+
+                    events.append({
+                        "id": _make_id("gdelt", f"{th_id}:{lat:.3f}:{lng:.3f}:{headline}"),
+                        "title": headline,
+                        "summary": f"{count_val} matched reports around {loc_name}" if count_val > 1 else loc_name,
+                        "theater": ev_theater,
+                        "category": ev_cat,
+                        "severity": sev_label,
+                        "severity_score": sev_score,
+                        "lat": round(lat, 4),
+                        "lng": round(lng, 4),
+                        "location_name": loc_name,
+                        "source": "GDELT GEO 2.0",
+                        "source_type": "gdelt",
+                        "url": url,
+                        "published_at": now.isoformat(),
+                        "mention_count": count_val,
+                        "related_links": links,
+                    })
+        except Exception:
+            degraded = True
+
+    events.sort(key=lambda e: (e["severity_score"], e["mention_count"]), reverse=True)
+    if events and not degraded:
+        _save_snapshot(conn, snap_key, events, now)
+    elif (degraded or not events) and stale_events:
+        events = list(stale_events)
+        degraded = True
+    elif not events:
+        degraded = True
+
+    with _INTEL_LOCK:
+        _GDELT_GEO_CACHE[(th_id, win)] = (now, events, degraded)
+    return [dict(x) for x in events], degraded
+
+
+def fetch_gdelt_timeline(
+    theater_id: str = "global",
+    timespan: str = "7d",
+    force: bool = False,
+    conn: Optional[sqlite3.Connection] = None,
+    pace_seconds: float = 0.0,
+) -> Tuple[List[Dict[str, Any]], bool]:
+    th_id = theater_id if theater_id in THEATER_BY_ID else "global"
+    win = timespan if timespan in ("24h", "72h", "7d", "14d") else "7d"
+    now = datetime.now(timezone.utc)
+    snap_key = f"gdelt_tl:{th_id}:{win}"
+
+    stale_series: Optional[List[Dict[str, Any]]] = None
+    with _INTEL_LOCK:
+        cached = _GDELT_TIMELINE_CACHE.get((th_id, win))
+        if cached is not None:
+            ts, data, cached_degraded = cached
+            stale_series = data if data else None
+            ttl = DEGRADED_TTL_SECONDS if cached_degraded else CACHE_TTL_SECONDS
+            if not force and (now - ts).total_seconds() < ttl:
+                return [dict(x) for x in data], cached_degraded
+
+    snap = _load_snapshot(conn, snap_key)
+    if snap is not None:
+        snap_ts, snap_data = snap
+        if isinstance(snap_data, list) and snap_data:
+            if not force and (now - snap_ts).total_seconds() < CACHE_TTL_SECONDS:
+                with _INTEL_LOCK:
+                    _GDELT_TIMELINE_CACHE[(th_id, win)] = (snap_ts, snap_data, False)
+                return [dict(x) for x in snap_data], False
+            if stale_series is None:
+                stale_series = snap_data
+
+    th = THEATER_BY_ID[th_id]
+    by_day: Dict[str, Dict[str, Any]] = {}
+    degraded = False
+    rate_limited = False
+
+    def _parse_series(mode: str) -> Tuple[List[Dict[str, Any]], int]:
+        r = requests.get(
+            "https://api.gdeltproject.org/api/v2/doc/doc",
+            params={
+                "query": th["gdelt_query"],
+                "mode": mode,
+                "timespan": win,
+                "format": "json",
+            },
+            headers=_HEADERS,
+            timeout=12,
+        )
+        if r.status_code != 200:
+            return [], int(r.status_code)
+        payload = r.json()
+        tl = payload.get("timeline") if isinstance(payload, dict) else None
+        if not isinstance(tl, list) or not tl:
+            return [], 200
+        first_series = tl[0] if isinstance(tl[0], dict) else {}
+        return (first_series.get("data") or []), 200
+
+    try:
+        if _is_gdelt_in_cooldown(now):
+            rate_limited = True
+            degraded = True
+        else:
+            vol_pts, vol_status = _parse_series("timelinevolraw")
+            if vol_status == 429:
+                _trigger_gdelt_cooldown(now)
+                rate_limited = True
+                degraded = True
+            elif vol_status != 200:
+                degraded = True
+
+            for pt in vol_pts:
+                raw_date = str(pt.get("date") or "")
+                if len(raw_date) < 8:
+                    continue
+                day = f"{raw_date[0:4]}-{raw_date[4:6]}-{raw_date[6:8]}"
+                val = int(round(float(pt.get("value") or 0)))
+                bucket = by_day.setdefault(day, {"date": day, "volume": 0, "tone_sum": 0.0, "tone_cnt": 0})
+                bucket["volume"] += max(0, val)
+
+            if not rate_limited:
+                if pace_seconds > 0 and vol_status == 200:
+                    time.sleep(pace_seconds)
+                tone_pts, tone_status = _parse_series("timelinetone")
+                if tone_status == 429:
+                    _trigger_gdelt_cooldown(now)
+                    degraded = True
+                for pt in tone_pts:
+                    raw_date = str(pt.get("date") or "")
+                    if len(raw_date) < 8:
+                        continue
+                    day = f"{raw_date[0:4]}-{raw_date[4:6]}-{raw_date[6:8]}"
+                    val = pt.get("value")
+                    if val is None:
+                        continue
+                    bucket = by_day.setdefault(day, {"date": day, "volume": 0, "tone_sum": 0.0, "tone_cnt": 0})
+                    bucket["tone_sum"] += float(val)
+                    bucket["tone_cnt"] += 1
+    except Exception:
+        degraded = True
+
+    series: List[Dict[str, Any]] = []
+    for day in sorted(by_day.keys()):
+        b = by_day[day]
+        avg_tone = round(b["tone_sum"] / b["tone_cnt"], 2) if b["tone_cnt"] > 0 else None
+        series.append({"date": day, "volume": int(b["volume"]), "avg_tone": avg_tone})
+
+    if series and not degraded:
+        _save_snapshot(conn, snap_key, series, now)
+    elif (degraded or not series) and stale_series:
+        series = list(stale_series)
+        degraded = True
+    elif not series:
+        degraded = True
+
+    with _INTEL_LOCK:
+        _GDELT_TIMELINE_CACHE[(th_id, win)] = (now, series, degraded)
+    return [dict(x) for x in series], degraded
+
+
+def list_rss_feeds(conn: sqlite3.Connection) -> List[Dict[str, Any]]:
+    rows = conn.execute(
+        "SELECT id, name, url, theater, category, enabled, created_at FROM sitroom_rss_feeds ORDER BY id ASC"
+    ).fetchall()
+    with _INTEL_LOCK:
+        health_map = {fid: dict(info) for fid, info in _FEED_HEALTH.items()}
+    items: List[Dict[str, Any]] = []
+    for r in rows:
+        fid = int(r["id"])
+        h = health_map.get(fid) or {}
+        items.append({
+            "id": fid,
+            "name": r["name"],
+            "url": r["url"],
+            "theater": r["theater"],
+            "category": r["category"],
+            "enabled": bool(r["enabled"]),
+            "created_at": r["created_at"],
+            "last_status": h.get("status"),
+            "last_item_count": h.get("item_count"),
+            "last_error": h.get("error"),
+            "last_checked_at": h.get("checked_at"),
+        })
+    return items
+
+
+def add_rss_feed(
+    conn: sqlite3.Connection,
+    name: str,
+    url: str,
+    theater: str = "global",
+    category: str = "wire",
+) -> Dict[str, Any]:
+    clean_name = (name or "").strip()
+    if not clean_name:
+        raise ValueError("Feed name is required.")
+    clean_url = validate_outbound_url(url)
+    clean_theater = theater if theater in THEATER_BY_ID else "global"
+    clean_cat = (category or "wire").strip().lower() or "wire"
+    now = datetime.now(timezone.utc).isoformat()
+    try:
+        cur = conn.execute(
+            """
+            INSERT INTO sitroom_rss_feeds (name, url, theater, category, enabled, created_at)
+            VALUES (?, ?, ?, ?, 1, ?)
+            """,
+            (clean_name, clean_url, clean_theater, clean_cat, now),
+        )
+        conn.commit()
+    except sqlite3.IntegrityError as exc:
+        raise ValueError("This RSS feed URL is already configured.") from exc
+
+    invalidate_sitroom_intel_caches()
+    _clear_snapshot(conn, "rss_articles")
+    row = conn.execute("SELECT * FROM sitroom_rss_feeds WHERE id = ?", (cur.lastrowid,)).fetchone()
+    return {
+        "id": int(row["id"]),
+        "name": row["name"],
+        "url": row["url"],
+        "theater": row["theater"],
+        "category": row["category"],
+        "enabled": bool(row["enabled"]),
+        "created_at": row["created_at"],
+    }
+
+
+def toggle_rss_feed(conn: sqlite3.Connection, feed_id: int, enabled: bool) -> Optional[Dict[str, Any]]:
+    row = conn.execute("SELECT * FROM sitroom_rss_feeds WHERE id = ?", (feed_id,)).fetchone()
+    if not row:
+        return None
+    conn.execute("UPDATE sitroom_rss_feeds SET enabled = ? WHERE id = ?", (1 if enabled else 0, feed_id))
+    conn.commit()
+    invalidate_sitroom_intel_caches()
+    _clear_snapshot(conn, "rss_articles")
+    updated = conn.execute("SELECT * FROM sitroom_rss_feeds WHERE id = ?", (feed_id,)).fetchone()
+    return {
+        "id": int(updated["id"]),
+        "name": updated["name"],
+        "url": updated["url"],
+        "theater": updated["theater"],
+        "category": updated["category"],
+        "enabled": bool(updated["enabled"]),
+        "created_at": updated["created_at"],
+    }
+
+
+def delete_rss_feed(conn: sqlite3.Connection, feed_id: int) -> bool:
+    cur = conn.execute("DELETE FROM sitroom_rss_feeds WHERE id = ?", (feed_id,))
+    conn.commit()
+    if cur.rowcount > 0:
+        invalidate_sitroom_intel_caches()
+        _clear_snapshot(conn, "rss_articles")
+        return True
+    return False
+
+
+def _record_feed_health(feed_id: Optional[int], status: str, item_count: int, error: Optional[str]) -> None:
+    if feed_id is None:
+        return
+    now_iso = datetime.now(timezone.utc).isoformat()
+    with _INTEL_LOCK:
+        _FEED_HEALTH[int(feed_id)] = {
+            "status": status,
+            "item_count": int(item_count),
+            "error": error,
+            "checked_at": now_iso,
+        }
+
+
+def _fetch_single_rss_feed(feed: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], bool]:
+    feed_id = feed.get("id")
+    try:
+        resp = requests.get(feed["url"], headers=_HEADERS, timeout=RSS_FETCH_TIMEOUT_SECONDS)
+        if resp.status_code != 200 or not resp.text:
+            _record_feed_health(feed_id, "error", 0, f"HTTP {resp.status_code}" if resp.status_code != 200 else "Empty response")
+            return [], True
+        raw_items = parse_feed_xml(resp.text, feed["name"], feed["category"])
+        cutoff = datetime.now(timezone.utc) - timedelta(days=MAX_ARTICLE_AGE_DAYS)
+        out: List[Dict[str, Any]] = []
+        for item in raw_items:
+            pub_raw = item.get("published_at")
+            if pub_raw:
+                try:
+                    pub_dt = datetime.fromisoformat(str(pub_raw).replace("Z", "+00:00"))
+                    if pub_dt.tzinfo is None:
+                        pub_dt = pub_dt.replace(tzinfo=timezone.utc)
+                    if pub_dt < cutoff:
+                        continue
+                except Exception:
+                    pass
+            text_blob = f"{item['title']} {item.get('summary') or ''}".strip()
+            if not is_conflict_relevant(text_blob, feed.get("theater") or "global"):
+                continue
+            default_th = feed.get("theater") or "global"
+            theater = classify_theater(text_blob, default_theater=default_th)
+            category = classify_category(text_blob)
+            sev_score, sev_label = score_severity(text_blob)
+            geo = geocode_text(text_blob, theater)
+            out.append({
+                "id": _make_id("rss", f"{item['link']}:{item['title']}"),
+                "title": item["title"],
+                "link": item["link"],
+                "summary": item.get("summary"),
+                "published_at": pub_raw,
+                "publisher": feed["name"],
+                "feed_id": feed["id"],
+                "theater": theater,
+                "category": category,
+                "severity": sev_label,
+                "severity_score": sev_score,
+                "location_name": geo[2] if geo else None,
+                "lat": round(geo[0], 4) if geo else None,
+                "lng": round(geo[1], 4) if geo else None,
+            })
+        out.sort(key=lambda a: (a.get("published_at") or "", a["severity_score"]), reverse=True)
+        capped = out[:MAX_ITEMS_PER_FEED]
+        _record_feed_health(feed_id, "ok", len(capped), None)
+        return capped, False
+    except Exception as exc:
+        _record_feed_health(feed_id, "error", 0, str(exc)[:120] or "Fetch error")
+        return [], True
+
+
+def fetch_osint_news(
+    conn: sqlite3.Connection,
+    theater: str = "all",
+    category: str = "all",
+    q: str = "",
+    force: bool = False,
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], bool]:
+    all_feeds = list_rss_feeds(conn)
+    enabled_feeds = [f for f in all_feeds if f["enabled"]]
+    sig = tuple((f["id"], f["url"], f["theater"]) for f in enabled_feeds)
+    sig_list = [list(x) for x in sig]
+    now = datetime.now(timezone.utc)
+
+    base_articles: Optional[List[Dict[str, Any]]] = None
+    stale_articles: Optional[List[Dict[str, Any]]] = None
+    degraded = False
+
+    with _INTEL_LOCK:
+        if _RSS_CACHE["sig"] == sig and _RSS_CACHE["data"] is not None and _RSS_CACHE["ts"] is not None:
+            stale_articles = list(_RSS_CACHE["data"]) or None
+            cached_degraded = bool(_RSS_CACHE["degraded"])
+            has_articles = bool(_RSS_CACHE["data"])
+            if not force and (has_articles or (now - _RSS_CACHE["ts"]).total_seconds() < DEGRADED_TTL_SECONDS):
+                base_articles = list(_RSS_CACHE["data"])
+                degraded = cached_degraded
+
+    if base_articles is None:
+        snap = _load_snapshot(conn, "rss_articles")
+        if snap is not None:
+            snap_ts, snap_payload = snap
+            if isinstance(snap_payload, dict) and snap_payload.get("sig") == sig_list:
+                snap_arts = snap_payload.get("articles") or []
+                if snap_arts:
+                    if not force:
+                        base_articles = snap_arts
+                        with _INTEL_LOCK:
+                            _RSS_CACHE.update({"sig": sig, "ts": snap_ts, "data": snap_arts, "degraded": False})
+                    elif stale_articles is None:
+                        stale_articles = snap_arts
+
+    if base_articles is None:
+        collected: List[Dict[str, Any]] = []
+        failed_feeds = 0
+        if enabled_feeds:
+            with ThreadPoolExecutor(max_workers=min(10, len(enabled_feeds))) as pool:
+                futs = [pool.submit(_fetch_single_rss_feed, f) for f in enabled_feeds]
+                for fut in as_completed(futs):
+                    items, err = fut.result()
+                    if err:
+                        failed_feeds += 1
+                    collected.extend(items)
+        degraded = bool(enabled_feeds and failed_feeds == len(enabled_feeds))
+
+        seen_keys: set[str] = set()
+        deduped: List[Dict[str, Any]] = []
+        collected.sort(key=lambda a: (a.get("published_at") or "", a["severity_score"]), reverse=True)
+        for art in collected:
+            key = f"{art['title'].lower()[:60]}::{art['link']}"
+            if key in seen_keys:
+                continue
+            seen_keys.add(key)
+            deduped.append(art)
+
+        if deduped and not degraded:
+            _save_snapshot(conn, "rss_articles", {"sig": sig_list, "articles": deduped}, now)
+            try:
+                record_daily_theater_metrics(conn, deduped)
+            except Exception:
+                pass
+        elif degraded and stale_articles:
+            deduped = list(stale_articles)
+
+        feeds_total = len(enabled_feeds)
+        feeds_ok = max(0, feeds_total - failed_feeds)
+        base_articles = deduped
+        with _INTEL_LOCK:
+            _RSS_CACHE.update({
+                "sig": sig,
+                "ts": now,
+                "data": deduped,
+                "degraded": degraded,
+                "feeds_total": feeds_total,
+                "feeds_ok": feeds_ok,
+                "feeds_failed": failed_feeds,
+            })
+
+    filtered = base_articles
+    if theater and theater not in ("all", "global"):
+        filtered = [a for a in filtered if a["theater"] == theater]
+    if category and category != "all":
+        filtered = [a for a in filtered if a["category"] == category]
+    query_clean = (q or "").strip().lower()
+    if query_clean:
+        filtered = [
+            a
+            for a in filtered
+            if query_clean in f"{a['title']} {a.get('summary') or ''} {a['publisher']} {a.get('location_name') or ''}".lower()
+        ]
+
+    return filtered, all_feeds, degraded
+
+
+def _events_from_rss(articles: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    events: List[Dict[str, Any]] = []
+    for art in articles:
+        if art.get("lat") is None or art.get("lng") is None:
+            continue
+        events.append({
+            "id": art["id"],
+            "title": art["title"],
+            "summary": art.get("summary") or art["title"],
+            "theater": art["theater"],
+            "category": art["category"],
+            "severity": art["severity"],
+            "severity_score": art["severity_score"],
+            "lat": float(art["lat"]),
+            "lng": float(art["lng"]),
+            "location_name": art.get("location_name") or art["theater"],
+            "source": art["publisher"],
+            "source_type": "osint_rss",
+            "url": art["link"],
+            "published_at": art.get("published_at"),
+            "mention_count": 1,
+            "related_links": [{"title": art["title"], "url": art["link"]}],
+        })
+    return events
+
+
+def _rss_timeline_fallback(articles: List[Dict[str, Any]], theater_id: str) -> List[Dict[str, Any]]:
+    by_day: Dict[str, int] = {}
+    for art in articles:
+        if theater_id != "global" and art["theater"] != theater_id:
+            continue
+        pub = art.get("published_at") or datetime.now(timezone.utc).isoformat()
+        day = str(pub)[:10]
+        by_day[day] = by_day.get(day, 0) + 1
+
+    today = datetime.now(timezone.utc).date()
+    series: List[Dict[str, Any]] = []
+    for i in range(6, -1, -1):
+        d_str = (today - timedelta(days=i)).isoformat()
+        series.append({"date": d_str, "volume": by_day.get(d_str, 0), "avg_tone": None})
+    return series
+
+
+def _compute_alert_from_metrics(
+    events_24h: int,
+    prior_daily_avg: float,
+    high_ratio: float,
+    avg_tone: Optional[float],
+) -> Tuple[int, str, float]:
+    surge_pct = 0.0
+    if prior_daily_avg > 0:
+        surge_pct = round(((events_24h - prior_daily_avg) / prior_daily_avg) * 100.0, 1)
+    elif events_24h > 0:
+        surge_pct = 100.0
+
+    base_vol_score = min(42.0, events_24h * 2.2)
+    surge_score = min(28.0, max(0.0, surge_pct * 0.25))
+    sev_bonus = min(22.0, high_ratio * 28.0)
+    tone_bonus = min(10.0, max(0.0, (-avg_tone) * 1.2)) if avg_tone is not None and avg_tone < 0 else 0.0
+
+    esc_score = int(round(max(12.0, min(100.0, base_vol_score + surge_score + sev_bonus + tone_bonus))))
+    if esc_score >= 78:
+        level = "CRITICAL"
+    elif esc_score >= 58:
+        level = "HIGH"
+    elif esc_score >= 38:
+        level = "ELEVATED"
+    else:
+        level = "WATCH"
+    return esc_score, level, surge_pct
+
+
+def _peek_timeline_cache(
+    conn: Optional[sqlite3.Connection],
+    th_id: str,
+    win: str,
+    now: datetime,
+    allow_stale: bool = True,
+) -> Optional[List[Dict[str, Any]]]:
+    """Return cached/snapshot timeline without initiating any live network request."""
+    with _INTEL_LOCK:
+        cached = _GDELT_TIMELINE_CACHE.get((th_id, win))
+        if cached is not None:
+            ts, data, cached_degraded = cached
+            if data and (allow_stale or (now - ts).total_seconds() < (DEGRADED_TTL_SECONDS if cached_degraded else CACHE_TTL_SECONDS)):
+                return [dict(x) for x in data]
+
+    snap = _load_snapshot(conn, f"gdelt_tl:{th_id}:{win}")
+    if snap is not None:
+        snap_ts, snap_data = snap
+        if isinstance(snap_data, list) and snap_data:
+            if allow_stale or (now - snap_ts).total_seconds() < CACHE_TTL_SECONDS:
+                with _INTEL_LOCK:
+                    _GDELT_TIMELINE_CACHE[(th_id, win)] = (snap_ts, snap_data, False)
+                return [dict(x) for x in snap_data]
+    return None
+
+
+def _peek_gdelt_geo_cache(
+    conn: Optional[sqlite3.Connection],
+    th_id: str,
+    win: str,
+    now: datetime,
+    allow_stale: bool = True,
+) -> Tuple[List[Dict[str, Any]], bool, Optional[datetime]]:
+    """Return cached/snapshot GDELT geo events without making any HTTP call."""
+    ram_degraded = False
+    ram_ts: Optional[datetime] = None
+    with _INTEL_LOCK:
+        cached = _GDELT_GEO_CACHE.get((th_id, win))
+        if cached is not None:
+            ts, data, cached_degraded = cached
+            ram_degraded = bool(cached_degraded)
+            ram_ts = ts
+            if data and (allow_stale or (now - ts).total_seconds() < (DEGRADED_TTL_SECONDS if cached_degraded else CACHE_TTL_SECONDS)):
+                return [dict(x) for x in data], ram_degraded, ts
+
+    snap = _load_snapshot(conn, f"gdelt_geo:{th_id}:{win}")
+    if snap is not None:
+        snap_ts, snap_data = snap
+        if isinstance(snap_data, list) and snap_data:
+            if allow_stale or (now - snap_ts).total_seconds() < CACHE_TTL_SECONDS:
+                with _INTEL_LOCK:
+                    _GDELT_GEO_CACHE.setdefault((th_id, win), (snap_ts, snap_data, ram_degraded))
+                return [dict(x) for x in snap_data], ram_degraded, snap_ts
+
+    # Fall back to filtering the global GDELT geo cache/snapshot for regional theaters
+    if th_id != "global":
+        global_events, global_deg, global_ts = _peek_gdelt_geo_cache(
+            conn, "global", win, now, allow_stale=allow_stale
+        )
+        if global_events:
+            scoped = [dict(ev) for ev in global_events if ev.get("theater") == th_id]
+            return scoped, (ram_degraded or global_deg), global_ts
+
+    return [], ram_degraded, ram_ts
+
+
+def _get_snapshot_updated_at(conn: Optional[sqlite3.Connection], cache_key: str) -> Optional[str]:
+    if conn is None:
+        return None
+    try:
+        row = conn.execute(
+            "SELECT updated_at FROM sitroom_snapshot_cache WHERE cache_key = ?",
+            (cache_key,),
+        ).fetchone()
+        return str(row["updated_at"]) if row and row["updated_at"] else None
+    except Exception:
+        return None
+
+
+def _get_rss_updated_at(conn: Optional[sqlite3.Connection]) -> Optional[str]:
+    with _INTEL_LOCK:
+        ts = _RSS_CACHE.get("ts")
+    if ts is not None:
+        return ts.isoformat()
+    return _get_snapshot_updated_at(conn, "rss_articles")
+
+
+def _get_latest_gdelt_updated_at(conn: Optional[sqlite3.Connection]) -> Optional[str]:
+    if conn is None:
+        return None
+    try:
+        row = conn.execute(
+            "SELECT MAX(updated_at) AS latest FROM sitroom_snapshot_cache WHERE cache_key LIKE 'gdelt_%'"
+        ).fetchone()
+        return str(row["latest"]) if row and row["latest"] else None
+    except Exception:
+        return None
+
+
+def _build_theater_summary(
+    tid: str,
+    th_articles: List[Dict[str, Any]],
+    tl: List[Dict[str, Any]],
+    cutoff_24h: datetime,
+) -> Dict[str, Any]:
+    th = THEATER_BY_ID[tid]
+    rss_24h = 0
+    for art in th_articles:
+        pub = art.get("published_at")
+        if pub:
+            try:
+                dt = datetime.fromisoformat(str(pub).replace("Z", "+00:00"))
+                if dt >= cutoff_24h:
+                    rss_24h += 1
+            except Exception:
+                pass
+        else:
+            rss_24h += 1
+
+    tl_latest_24h = tl[-1]["volume"] if tl else 0
+    prior_pts = [p["volume"] for p in tl[:-1]] if len(tl) > 1 else []
+    prior_avg = (sum(prior_pts) / len(prior_pts)) if prior_pts else max(1.0, len(th_articles) / 4.0)
+    tones = [p["avg_tone"] for p in tl if p.get("avg_tone") is not None]
+    avg_tone = round(sum(tones) / len(tones), 2) if tones else None
+
+    events_24h = tl_latest_24h if tl_latest_24h > 0 else rss_24h
+    high_cnt = sum(1 for a in th_articles if a["severity"] in ("critical", "high"))
+    high_ratio = (high_cnt / len(th_articles)) if th_articles else 0.0
+
+    esc_score, alert_level, surge_pct = _compute_alert_from_metrics(events_24h, prior_avg, high_ratio, avg_tone)
+    return {
+        "id": tid,
+        "name": th["name"],
+        "short_name": th["short_name"],
+        "description": th["description"],
+        "center_lat": th["center_lat"],
+        "center_lng": th["center_lng"],
+        "zoom": th["zoom"],
+        "escalation_score": esc_score,
+        "alert_level": alert_level,
+        "events_24h": events_24h,
+        "events_total": len(th_articles) + sum(p["volume"] for p in tl),
+        "surge_pct_24h": surge_pct,
+        "avg_tone": avg_tone,
+        "market_channels": th["market_channels"],
+    }
+
+
+def get_theater_summaries(
+    conn: sqlite3.Connection,
+    force: bool = False,
+    target_theater: Optional[str] = None,
+) -> List[Dict[str, Any]]:
+    articles, _, _ = fetch_osint_news(conn, theater="all", category="all", q="", force=force)
+    now = datetime.now(timezone.utc)
+    cutoff_24h = now - timedelta(hours=24)
+
+    summaries: List[Dict[str, Any]] = []
+    for th in THEATERS:
+        tid = th["id"]
+        th_articles = articles if tid == "global" else [a for a in articles if a["theater"] == tid]
+        tl = _peek_timeline_cache(conn, tid, "7d", now, allow_stale=True) or []
+        if not tl:
+            tl = get_local_daily_timeline(conn, tid, days=7)
+        summaries.append(_build_theater_summary(tid, th_articles, tl, cutoff_24h))
+    return summaries
+
+
+def get_map_payload(
+    conn: sqlite3.Connection,
+    theater: str = "global",
+    window: str = "72h",
+    force: bool = False,
+) -> Dict[str, Any]:
+    th_id = theater if theater in THEATER_BY_ID else "global"
+    win = window if window in ("24h", "72h", "7d") else "72h"
+    th = THEATER_BY_ID[th_id]
+    now = datetime.now(timezone.utc)
+
+    articles, _, rss_degraded = fetch_osint_news(
+        conn,
+        theater="all" if th_id == "global" else th_id,
+        category="all",
+        q="",
+        force=force,
+    )
+    gdelt_events, gdelt_degraded, _ = _peek_gdelt_geo_cache(conn, th_id, win, now, allow_stale=True)
+
+    osint_events = _events_from_rss(articles)
+
+    merged: List[Dict[str, Any]] = []
+    seen: set[str] = set()
+    for ev in gdelt_events + osint_events:
+        dedupe_key = f"{round(ev['lat'], 1)}:{round(ev['lng'], 1)}:{ev['title'][:36].lower()}"
+        if dedupe_key in seen:
+            continue
+        seen.add(dedupe_key)
+        merged.append(ev)
+
+    merged.sort(key=lambda e: (e["severity_score"], e["mention_count"]), reverse=True)
+    capped = merged[:120]
+
+    sites = STRATEGIC_SITES if th_id == "global" else [s for s in STRATEGIC_SITES if s["theater"] == th_id]
+    overlays = TACTICAL_OVERLAYS if th_id == "global" else [o for o in TACTICAL_OVERLAYS if o["theater"] == th_id]
+    degraded_sources: List[str] = []
+    if gdelt_degraded:
+        degraded_sources.append("gdelt_geo")
+    if rss_degraded:
+        degraded_sources.append("osint_rss")
+
+    updated_at = _get_rss_updated_at(conn) or now.isoformat()
+    return {
+        "theater": th_id,
+        "window": win,
+        "center_lat": th["center_lat"],
+        "center_lng": th["center_lng"],
+        "zoom": th["zoom"],
+        "events": capped,
+        "sites": sites,
+        "overlays": overlays,
+        "theaters": get_theater_summaries(conn, force=False),
+        "gdelt_count": sum(1 for e in capped if e["source_type"] == "gdelt"),
+        "osint_count": sum(1 for e in capped if e["source_type"] == "osint_rss"),
+        "degraded_sources": degraded_sources,
+        "updated_at": updated_at,
+    }
+
+
+def get_theater_detail(
+    conn: sqlite3.Connection,
+    theater_id: str,
+    force: bool = False,
+) -> Dict[str, Any]:
+    if theater_id not in THEATER_BY_ID:
+        raise ValueError(f"Unknown theater '{theater_id}'")
+
+    now = datetime.now(timezone.utc)
+    cutoff_24h = now - timedelta(hours=24)
+
+    articles, _, _ = fetch_osint_news(
+        conn,
+        theater="all" if theater_id == "global" else theater_id,
+        category="all",
+        q="",
+        force=force,
+    )
+    timeline = _peek_timeline_cache(conn, theater_id, "7d", now, allow_stale=True) or []
+    gdelt_events, _, _ = _peek_gdelt_geo_cache(conn, theater_id, "72h", now, allow_stale=True)
+
+    if timeline:
+        timeline_source = "gdelt"
+    else:
+        local_tl = get_local_daily_timeline(conn, theater_id, days=14)
+        if local_tl:
+            timeline = local_tl
+            timeline_source = "local_history"
+        else:
+            timeline = _rss_timeline_fallback(articles, theater_id)
+            timeline_source = "rss_fallback"
+
+    summary = _build_theater_summary(theater_id, articles, timeline, cutoff_24h)
+
+    osint_events = _events_from_rss(articles)
+    combined_events = (gdelt_events + osint_events)[:60]
+
+    cat_counts: Dict[str, int] = {}
+    for item in articles + gdelt_events:
+        c = item.get("category") or "general"
+        cat_counts[c] = cat_counts.get(c, 0) + 1
+    breakdown = [{"category": k, "count": v} for k, v in sorted(cat_counts.items(), key=lambda kv: kv[1], reverse=True)]
+
+    sites = STRATEGIC_SITES if theater_id == "global" else [s for s in STRATEGIC_SITES if s["theater"] == theater_id]
+    updated_at = _get_rss_updated_at(conn) or now.isoformat()
+
+    return {
+        "summary": summary,
+        "timeline": timeline,
+        "timeline_source": timeline_source,
+        "category_breakdown": breakdown,
+        "sites": sites,
+        "events": combined_events,
+        "articles": articles[:40],
+        "updated_at": updated_at,
+    }
+
+
+def get_flashpoints_radar(conn: sqlite3.Connection, force: bool = False) -> Dict[str, Any]:
+    now = datetime.now(timezone.utc)
+    summaries = get_theater_summaries(conn, force=force)
+    articles, _, _ = fetch_osint_news(conn, theater="all", category="all", q="", force=False)
+
+    alerts: List[Dict[str, Any]] = []
+    for s in summaries:
+        tid = s["id"]
+        if tid not in REGIONAL_THEATER_IDS:
+            continue
+        tl = _peek_timeline_cache(conn, tid, "7d", now, allow_stale=True) or get_local_daily_timeline(conn, tid, days=7)
+        prior_pts = [p["volume"] for p in tl[:-1]] if len(tl) > 1 else []
+        prior_avg = round(sum(prior_pts) / len(prior_pts), 1) if prior_pts else round(max(1.0, len([a for a in articles if a["theater"] == tid]) / 4.0), 1)
+        th_headlines = [a["title"] for a in articles if a["theater"] == tid][:3]
+
+        alerts.append({
+            "theater": tid,
+            "name": s["name"],
+            "short_name": s["short_name"],
+            "escalation_score": s["escalation_score"],
+            "alert_level": s["alert_level"],
+            "surge_pct_24h": s["surge_pct_24h"],
+            "events_24h": s["events_24h"],
+            "prior_daily_avg": prior_avg,
+            "avg_tone": s["avg_tone"],
+            "center_lat": s["center_lat"],
+            "center_lng": s["center_lng"],
+            "zoom": s["zoom"],
+            "market_channels": s["market_channels"],
+            "top_headlines": th_headlines,
+        })
+
+    alerts.sort(key=lambda a: (a["escalation_score"], a["surge_pct_24h"]), reverse=True)
+    updated_at = _get_rss_updated_at(conn) or now.isoformat()
+    return {
+        "alerts": alerts,
+        "updated_at": updated_at,
+    }
+
+
+def _classify_holding_exposure(symbol: str, sector: str, industry: str) -> Optional[Tuple[str, str, List[str]]]:
+    sym = (symbol or "").upper()
+    sec = (sector or "").lower()
+    ind = (industry or "").lower()
+
+    if sym in ("XLE", "XOM", "CVX", "COP", "OXY", "SLB", "HAL", "BP", "CCJ", "UEC") or "oil" in ind or "energy" in sec:
+        return ("Energy & Hormuz Transit", "Tailwind / Volatility", ["iran_me", "africa_other"])
+    if sym in ("ITA", "LMT", "RTX", "NOC", "GD", "BA", "LHX", "KTOS", "RKLB") or "aerospace & defense" in ind:
+        return ("Defense Rearmament", "Tailwind", ["ukraine", "iran_me", "korea", "indo_pacific"])
+    if sym in ("SMH", "TSM", "NVDA", "AMD", "ASML", "AVGO", "INTC", "MU", "QCOM", "KLAC", "LRCX", "AMAT") or "semiconductor" in ind:
+        return ("Taiwan / Korea Chip Supply", "Supply-Chain Risk", ["indo_pacific", "korea"])
+    if sym in ("GLD", "SLV", "GDX", "NEM", "WPM", "FNV", "AEM", "RGLD") or "gold" in ind or "precious" in ind or "silver" in ind:
+        return ("Safe-Haven / Crisis Hedge", "Hedge", ["global", "iran_me", "korea"])
+    if any(k in ind for k in ("airline", "marine", "shipping", "freight", "logistics", "cruise")):
+        return ("Red Sea / Fuel Cost Exposure", "Margin Risk", ["iran_me", "africa_other", "indo_pacific"])
+    if sym in ("WEAT", "ADM", "BG", "MOS", "NTR", "CF") or "fertilizer" in ind or "agricultural" in ind:
+        return ("Black Sea Grain & Ag", "Supply Volatility", ["ukraine"])
+    return None
+
+
+def _extract_last_price_and_chg(df: Any, sym: str, multi: bool) -> Tuple[Optional[float], Optional[float]]:
+    try:
+        sub = df[sym] if multi else df
+        if sub is None or sub.empty or "Close" not in sub:
+            return None, None
+        closes = sub["Close"].dropna()
+        if len(closes) == 0:
+            return None, None
+        last_px = float(closes.iloc[-1])
+        chg_pct: Optional[float] = None
+        if len(closes) >= 2 and float(closes.iloc[-2]) > 0:
+            chg_pct = round((last_px / float(closes.iloc[-2])) - 1.0, 4)
+        return round(last_px, 2), chg_pct
+    except Exception:
+        return None, None
+
+
+def get_market_impact(conn: sqlite3.Connection, force: bool = False) -> Dict[str, Any]:
+    now = datetime.now(timezone.utc)
+    proxies: Optional[List[Dict[str, Any]]] = None
+    stale_proxies: Optional[List[Dict[str, Any]]] = None
+    market_ts: Optional[datetime] = None
+
+    with _INTEL_LOCK:
+        if _MARKET_PROXY_CACHE["data"] is not None and _MARKET_PROXY_CACHE["ts"] is not None:
+            stale_proxies = [dict(p) for p in _MARKET_PROXY_CACHE["data"]]
+            if not force:
+                proxies = [dict(p) for p in _MARKET_PROXY_CACHE["data"]]
+                market_ts = _MARKET_PROXY_CACHE["ts"]
+
+    if proxies is None and not force:
+        snap = _load_snapshot(conn, "market_proxies")
+        if snap is not None:
+            snap_ts, snap_data = snap
+            if isinstance(snap_data, list) and snap_data:
+                proxies = snap_data
+                market_ts = snap_ts
+                with _INTEL_LOCK:
+                    _MARKET_PROXY_CACHE.update({"ts": snap_ts, "data": snap_data})
+
+    if proxies is None:
+        syms = [p["symbol"] for p in MARKET_PROXIES]
+        live_map: Dict[str, Tuple[Optional[float], Optional[float]]] = {}
+        try:
+            df = yf.download(
+                tickers=syms,
+                period="5d",
+                interval="1d",
+                group_by="ticker",
+                progress=False,
+                threads=True,
+                auto_adjust=False,
+            )
+            multi = len(syms) > 1
+            for s in syms:
+                live_map[s] = _extract_last_price_and_chg(df, s, multi)
+        except Exception:
+            pass
+
+        # Fallback to local stocks table for any missing symbols
+        try:
+            placeholders = ",".join("?" for _ in syms)
+            rows = conn.execute(
+                f"SELECT symbol, price, change_pct FROM stocks WHERE symbol IN ({placeholders})",
+                syms,
+            ).fetchall()
+            db_map = {r["symbol"]: (r["price"], r["change_pct"]) for r in rows}
+        except Exception:
+            db_map = {}
+
+        stale_by_sym = {p["symbol"]: (p.get("price"), p.get("change_pct")) for p in (stale_proxies or [])}
+
+        proxies = []
+        any_live = False
+        for p in MARKET_PROXIES:
+            sym = p["symbol"]
+            px, chg = live_map.get(sym, (None, None))
+            if px is not None:
+                any_live = True
+            elif sym in db_map and db_map[sym][0] is not None:
+                px, chg = db_map[sym]
+            elif sym in stale_by_sym:
+                px, chg = stale_by_sym[sym]
+            proxies.append({
+                "symbol": sym,
+                "name": p["name"],
+                "group": p["group"],
+                "theaters": p["theaters"],
+                "price": round(float(px), 2) if px is not None else None,
+                "change_pct": round(float(chg), 4) if chg is not None else None,
+            })
+
+        if any_live:
+            _save_snapshot(conn, "market_proxies", proxies, now)
+
+        with _INTEL_LOCK:
+            _MARKET_PROXY_CACHE.update({"ts": now, "data": proxies})
+
+    exposures: List[Dict[str, Any]] = []
+    total_exposed = 0.0
+    try:
+        holdings = conn.execute(
+            """
+            SELECT h.symbol, h.shares, h.avg_cost, s.name, s.price, s.sector, s.industry
+            FROM portfolio_holdings h
+            LEFT JOIN stocks s ON UPPER(s.symbol) = UPPER(h.symbol)
+            WHERE h.shares > 0
+            ORDER BY h.symbol ASC
+            """
+        ).fetchall()
+        for h in holdings:
+            sym = str(h["symbol"]).upper()
+            match = _classify_holding_exposure(sym, h["sector"] or "", h["industry"] or "")
+            if not match:
+                continue
+            channel, sensitivity, theaters = match
+            shares = float(h["shares"])
+            avg_cost = float(h["avg_cost"] or 0.0)
+            px = float(h["price"]) if h["price"] is not None else (avg_cost if avg_cost > 0 else None)
+            mkt_val = round(shares * px, 2) if px is not None else None
+            if mkt_val:
+                total_exposed += mkt_val
+            pnl_pct = round((px / avg_cost) - 1.0, 4) if (px is not None and avg_cost > 0) else None
+            exposures.append({
+                "symbol": sym,
+                "name": h["name"] or sym,
+                "shares": shares,
+                "price": round(px, 2) if px is not None else None,
+                "market_value": mkt_val,
+                "unrealized_pnl_pct": pnl_pct,
+                "channel": channel,
+                "sensitivity": sensitivity,
+                "theaters": theaters,
+            })
+        exposures.sort(key=lambda e: e.get("market_value") or 0.0, reverse=True)
+    except Exception:
+        pass
+
+    return {
+        "proxies": proxies,
+        "portfolio_exposures": exposures,
+        "portfolio_total_exposed_value": round(total_exposed, 2),
+        "updated_at": (market_ts or now).isoformat(),
+    }
+
+
+def _hydrate_refresh_timestamps_locked(conn: Optional[sqlite3.Connection]) -> None:
+    if conn is None:
+        return
+    if _REFRESH_STATE["last_rss_at"] is None:
+        _REFRESH_STATE["last_rss_at"] = _get_rss_updated_at(conn)
+    if _REFRESH_STATE["last_market_at"] is None:
+        _REFRESH_STATE["last_market_at"] = _get_snapshot_updated_at(conn, "market_proxies")
+    if _REFRESH_STATE["last_gdelt_at"] is None:
+        _REFRESH_STATE["last_gdelt_at"] = _get_latest_gdelt_updated_at(conn)
+
+
+def get_sitroom_refresh_status(conn: Optional[sqlite3.Connection] = None) -> Dict[str, Any]:
+    rss_at = _get_rss_updated_at(conn)
+    mkt_at = _get_snapshot_updated_at(conn, "market_proxies")
+    pm_at = get_polymarket_updated_at(conn)
+    gdelt_at = _get_latest_gdelt_updated_at(conn)
+    with _REFRESH_LOCK:
+        state = dict(_REFRESH_STATE)
+    if state["last_rss_at"] is None and rss_at is not None:
+        state["last_rss_at"] = rss_at
+    if state["last_market_at"] is None and mkt_at is not None:
+        state["last_market_at"] = mkt_at
+    if state["last_polymarket_at"] is None and pm_at is not None:
+        state["last_polymarket_at"] = pm_at
+    if state["last_gdelt_at"] is None and gdelt_at is not None:
+        state["last_gdelt_at"] = gdelt_at
+    return state
+
+
+def _run_refresh_pipeline(
+    conn: sqlite3.Connection,
+    include_market: bool = True,
+    include_gdelt: bool = False,
+    gdelt_pace_seconds: float = 5.5,
+) -> Dict[str, Any]:
+    """Execute the shared RSS -> Market -> (optional GDELT) refresh pipeline."""
+    summary: Dict[str, Any] = {"ok": True, "theaters_count": len(THEATERS)}
+    warmed_tl = 0
+    geo_count = 0
+    geo_deg = False
+    try:
+        with _REFRESH_LOCK:
+            _REFRESH_STATE.update({"stage": "rss", "error": None})
+
+        articles, _, rss_deg = fetch_osint_news(conn, theater="all", category="all", q="", force=True)
+        now_rss = datetime.now(timezone.utc).isoformat()
+        with _INTEL_LOCK:
+            f_total = int(_RSS_CACHE.get("feeds_total") or 0)
+            f_ok = int(_RSS_CACHE.get("feeds_ok") or 0)
+            f_failed = int(_RSS_CACHE.get("feeds_failed") or 0)
+        with _REFRESH_LOCK:
+            _REFRESH_STATE.update({
+                "feeds_total": f_total,
+                "feeds_ok": f_ok,
+                "feeds_failed": f_failed,
+                "articles_count": len(articles),
+                "last_rss_at": now_rss,
+                "revision": int(_REFRESH_STATE.get("revision") or 0) + 1,
+            })
+        summary["rss_count"] = len(articles)
+        summary["rss_degraded"] = rss_deg
+
+        if include_market:
+            with _REFRESH_LOCK:
+                _REFRESH_STATE["stage"] = "market"
+            try:
+                mkt = get_market_impact(conn, force=True)
+                now_mkt = datetime.now(timezone.utc).isoformat()
+                with _REFRESH_LOCK:
+                    _REFRESH_STATE.update({
+                        "last_market_at": now_mkt,
+                        "revision": int(_REFRESH_STATE.get("revision") or 0) + 1,
+                    })
+                summary["proxies_count"] = len(mkt.get("proxies") or [])
+            except Exception:
+                summary["market_degraded"] = True
+
+        with _REFRESH_LOCK:
+            _REFRESH_STATE["stage"] = "polymarket"
+        try:
+            pm_items, pm_ts, pm_deg = fetch_polymarket_markets(conn, theater="all", force=True)
+            with _REFRESH_LOCK:
+                _REFRESH_STATE["polymarket_count"] = len(pm_items)
+                if not pm_deg or pm_items:
+                    _REFRESH_STATE["last_polymarket_at"] = pm_ts
+                _REFRESH_STATE["revision"] = int(_REFRESH_STATE.get("revision") or 0) + 1
+            summary["polymarket_count"] = len(pm_items)
+            summary["polymarket_degraded"] = pm_deg
+        except Exception:
+            summary["polymarket_degraded"] = True
+
+        if include_gdelt:
+            with _REFRESH_LOCK:
+                _REFRESH_STATE["stage"] = "gdelt"
+
+            try:
+                geo, geo_deg = fetch_gdelt_geo_events("global", timespan="72h", force=True, conn=conn)
+                geo_count = len(geo)
+            except Exception:
+                geo_deg = True
+
+            for th in THEATERS:
+                if _is_gdelt_in_cooldown(datetime.now(timezone.utc)):
+                    break
+                if gdelt_pace_seconds > 0:
+                    time.sleep(gdelt_pace_seconds)
+                try:
+                    tl, tl_deg = fetch_gdelt_timeline(
+                        th["id"],
+                        timespan="7d",
+                        force=True,
+                        conn=conn,
+                        pace_seconds=gdelt_pace_seconds,
+                    )
+                    if tl and not tl_deg:
+                        warmed_tl += 1
+                except Exception:
+                    pass
+
+            now_gdelt = datetime.now(timezone.utc).isoformat()
+            with _REFRESH_LOCK:
+                _REFRESH_STATE["gdelt_timelines_warmed"] = warmed_tl
+                _REFRESH_STATE["gdelt_geo_count"] = geo_count
+                if warmed_tl > 0 or geo_count > 0:
+                    _REFRESH_STATE["last_gdelt_at"] = now_gdelt
+                    _REFRESH_STATE["revision"] = int(_REFRESH_STATE.get("revision") or 0) + 1
+
+        summary["gdelt_geo_count"] = geo_count
+        summary["gdelt_geo_degraded"] = geo_deg
+        summary["theaters_warmed_timelines"] = warmed_tl
+
+        now_done = datetime.now(timezone.utc).isoformat()
+        with _REFRESH_LOCK:
+            _REFRESH_STATE.update({
+                "running": False,
+                "stage": "done",
+                "finished_at": now_done,
+            })
+    except Exception as exc:
+        now_err = datetime.now(timezone.utc).isoformat()
+        with _REFRESH_LOCK:
+            _REFRESH_STATE.update({
+                "running": False,
+                "stage": "error",
+                "error": str(exc)[:200] or "Refresh failed",
+                "finished_at": now_err,
+            })
+        summary["ok"] = False
+    finally:
+        with _REFRESH_LOCK:
+            if _REFRESH_STATE.get("running"):
+                _REFRESH_STATE["running"] = False
+                if _REFRESH_STATE.get("stage") not in ("done", "error"):
+                    _REFRESH_STATE["stage"] = "done"
+                _REFRESH_STATE["finished_at"] = _REFRESH_STATE.get("finished_at") or datetime.now(timezone.utc).isoformat()
+
+    return summary
+
+
+def start_sitroom_refresh(
+    include_gdelt: bool = False,
+    include_market: bool = True,
+    gdelt_pace_seconds: float = 5.5,
+) -> Dict[str, Any]:
+    """Kick off a non-blocking background intel refresh if one is not already running."""
+    now_iso = datetime.now(timezone.utc).isoformat()
+    with _REFRESH_LOCK:
+        if _REFRESH_STATE["running"]:
+            return dict(_REFRESH_STATE)
+        _REFRESH_STATE.update({
+            "running": True,
+            "stage": "rss",
+            "mode": "full" if include_gdelt else "fast",
+            "started_at": now_iso,
+            "finished_at": None,
+            "error": None,
+        })
+        snapshot = dict(_REFRESH_STATE)
+
+    def _worker() -> None:
+        from ...core.database import get_connection
+
+        conn = get_connection()
+        try:
+            _run_refresh_pipeline(
+                conn,
+                include_market=include_market,
+                include_gdelt=include_gdelt,
+                gdelt_pace_seconds=gdelt_pace_seconds,
+            )
+        finally:
+            conn.close()
+
+    thread = threading.Thread(target=_worker, name="sitroom-refresh-worker", daemon=True)
+    thread.start()
+    return snapshot
+
+
+def warm_sitroom_caches(
+    conn: sqlite3.Connection,
+    gdelt_pace_seconds: float = 5.5,
+) -> Dict[str, Any]:
+    """Silently warm Situation Room RSS, market proxies, and paced GDELT timelines/pins."""
+    now_iso = datetime.now(timezone.utc).isoformat()
+    with _REFRESH_LOCK:
+        if _REFRESH_STATE["running"]:
+            return {"ok": True, "skipped": True, "reason": "refresh_already_running"}
+        _REFRESH_STATE.update({
+            "running": True,
+            "stage": "rss",
+            "mode": "full",
+            "started_at": now_iso,
+            "finished_at": None,
+            "error": None,
+        })
+
+    return _run_refresh_pipeline(
+        conn,
+        include_market=True,
+        include_gdelt=True,
+        gdelt_pace_seconds=gdelt_pace_seconds,
+    )

@@ -1,0 +1,1019 @@
+from typing import Any, Dict, List, Optional
+from pydantic import BaseModel, Field
+
+
+class ScoreBreakdownItem(BaseModel):
+    pillar: str
+    metric: str
+    label: str
+    raw_value: Optional[Any] = None
+    display_value: str
+    sub_score: float
+    weight_in_pillar: float
+    contribution: float
+
+
+class StockSummary(BaseModel):
+    symbol: str
+    yahoo_symbol: Optional[str] = None
+    name: Optional[str] = None
+    sector: Optional[str] = None
+    industry: Optional[str] = None
+    is_benchmark: int = 0
+    in_watchlist: int = 1
+    price: Optional[float] = None
+    change: Optional[float] = None
+    change_pct: Optional[float] = None
+    volume: Optional[float] = None
+    avg_vol: Optional[float] = None
+    prev_close: Optional[float] = None
+    open_price: Optional[float] = None
+    day_low: Optional[float] = None
+    day_high: Optional[float] = None
+    week52_low: Optional[float] = None
+    week52_high: Optional[float] = None
+    market_cap: Optional[float] = None
+    pe_fwd: Optional[float] = None
+    peg_fwd: Optional[float] = None
+    price_to_cf: Optional[float] = None
+    eps_growth_fwd: Optional[float] = None
+    revenue_fwd: Optional[float] = None
+    ebitda_fwd: Optional[float] = None
+    eps_estimate: Optional[float] = None
+    eps_actual: Optional[float] = None
+    perf_3m: Optional[float] = None
+    perf_3y: Optional[float] = None
+    debt_to_fcf: Optional[float] = None
+    total_cash: Optional[float] = None
+    lt_debt_to_cap: Optional[float] = None
+    beta_24m: Optional[float] = None
+    insider_pct: Optional[float] = None
+    short_interest: Optional[float] = None
+    yield_ttm: Optional[float] = None
+    yield_fwd: Optional[float] = None
+    yield_4y_avg: Optional[float] = None
+    div_rate_ttm: Optional[float] = None
+    div_rate_fwd: Optional[float] = None
+    payout_ratio: Optional[float] = None
+    payout_4y_avg: Optional[float] = None
+    div_growth_3y: Optional[float] = None
+    div_growth_5y: Optional[float] = None
+    div_years_growth: Optional[int] = None
+    div_consecutive_years: Optional[int] = None
+    ex_div_date: Optional[str] = None
+    payout_date: Optional[str] = None
+    div_frequency: Optional[str] = None
+    rsi_14: Optional[float] = None
+    sma_20: Optional[float] = None
+    sma_50: Optional[float] = None
+    sma_200: Optional[float] = None
+    ema_12: Optional[float] = None
+    ema_26: Optional[float] = None
+    macd: Optional[float] = None
+    macd_signal: Optional[float] = None
+    macd_hist: Optional[float] = None
+    composite_score: Optional[float] = None
+    valuation_score: Optional[float] = None
+    growth_score: Optional[float] = None
+    health_score: Optional[float] = None
+    technical_score: Optional[float] = None
+    signal_tier: Optional[str] = None
+    score_breakdown: List[ScoreBreakdownItem] = Field(default_factory=list)
+    top_reasons: List[str] = Field(default_factory=list)
+    notes: str = ""
+    data_source: str = "snapshot"
+    universe_pack: Optional[str] = "sp500"
+    next_earnings_date: Optional[str] = None
+    score_delta_7d: Optional[float] = None
+    rs_vs_spy_3m: Optional[float] = None
+    bb_squeeze: Optional[int] = None
+    rel_volume: Optional[float] = None
+    has_recent_form4: bool = False
+    last_updated: Optional[str] = None
+    ai_verdict: Optional[str] = None
+    ai_conviction: Optional[str] = None
+    ai_memo_at: Optional[str] = None
+    model_bear_target: Optional[float] = None
+    model_base_target: Optional[float] = None
+    model_bull_target: Optional[float] = None
+    model_upside_pct: Optional[float] = None
+    model_asymmetry_rr: Optional[float] = None
+    cycle_risk_level: Optional[str] = None
+    durability_score: Optional[int] = None
+    model_updated_at: Optional[str] = None
+
+
+class CandlePoint(BaseModel):
+    time: str
+    open: float
+    high: float
+    low: float
+    close: float
+    volume: float
+
+
+class IndicatorPoint(BaseModel):
+    time: str
+    value: Optional[float] = None
+
+
+class MacdPoint(BaseModel):
+    time: str
+    macd: Optional[float] = None
+    signal: Optional[float] = None
+    hist: Optional[float] = None
+
+
+class ChartSeries(BaseModel):
+    period: str
+    candles: List[CandlePoint] = Field(default_factory=list)
+    sma_20: List[IndicatorPoint] = Field(default_factory=list)
+    sma_50: List[IndicatorPoint] = Field(default_factory=list)
+    sma_200: List[IndicatorPoint] = Field(default_factory=list)
+    ema_12: List[IndicatorPoint] = Field(default_factory=list)
+    ema_26: List[IndicatorPoint] = Field(default_factory=list)
+    rsi_14: List[IndicatorPoint] = Field(default_factory=list)
+    macd: List[MacdPoint] = Field(default_factory=list)
+    bb_upper: List[IndicatorPoint] = Field(default_factory=list)
+    bb_lower: List[IndicatorPoint] = Field(default_factory=list)
+
+
+class PerformanceMetrics(BaseModel):
+    d1: Optional[float] = None
+    w1: Optional[float] = None
+    m1: Optional[float] = None
+    m3: Optional[float] = None
+    m6: Optional[float] = None
+    y1: Optional[float] = None
+    ytd: Optional[float] = None
+    y3: Optional[float] = None
+
+
+class MovingAverageRow(BaseModel):
+    indicator: str
+    value: Optional[float] = None
+    distance_pct: Optional[float] = None
+    slope: Optional[str] = None
+    signal: str = "Neutral"
+
+
+class PriceLevelRow(BaseModel):
+    type: str
+    level: float
+    distance_pct: Optional[float] = None
+    touches: int = 1
+    strength: str = "Minor"
+    confluence: List[str] = Field(default_factory=list)
+
+
+class TechnicalOverview(BaseModel):
+    overall_signal: str = "Neutral"
+    buy_signals_pct: Optional[int] = None
+    rsi_14: Optional[float] = None
+    rsi_label: str = "Neutral"
+    macd: Optional[float] = None
+    macd_label: str = "Neutral"
+    stoch_k: Optional[float] = None
+    stoch_label: str = "Neutral"
+    atr_14: Optional[float] = None
+    atr_pct: Optional[float] = None
+    bb_pct: Optional[float] = None
+    bb_lower: Optional[float] = None
+    bb_upper: Optional[float] = None
+    bb_squeeze: Optional[int] = None
+    moving_averages: List[MovingAverageRow] = Field(default_factory=list)
+    ma_trend: str = "Neutral"
+    ma_stack: str = "Mixed"
+    ext_from_sma50_pct: Optional[float] = None
+    ext_from_sma50_atr: Optional[float] = None
+    room_to_run_rr: Optional[float] = None
+    support_resistance: List[PriceLevelRow] = Field(default_factory=list)
+
+
+class ScoreHistoryPoint(BaseModel):
+    date: str
+    composite_score: float
+    price: Optional[float] = None
+    signal_tier: Optional[str] = None
+
+
+class StockDetailResponse(BaseModel):
+    stock: StockSummary
+    chart: ChartSeries
+    performance: PerformanceMetrics = Field(default_factory=PerformanceMetrics)
+    technical_overview: TechnicalOverview = Field(default_factory=TechnicalOverview)
+    score_history: List[ScoreHistoryPoint] = Field(default_factory=list)
+
+
+class NotesUpdate(BaseModel):
+    notes: str
+
+
+class PillarWeights(BaseModel):
+    valuation: float = 30
+    growth: float = 25
+    health: float = 20
+    technical: float = 25
+
+
+class SignalThresholds(BaseModel):
+    strong_buy: float = 80
+    buy: float = 65
+    hold: float = 45
+
+
+class SettingsModel(BaseModel):
+    weights: PillarWeights = Field(default_factory=PillarWeights)
+    thresholds: SignalThresholds = Field(default_factory=SignalThresholds)
+    refresh_interval_minutes: int = 15
+    gemini_api_key: Optional[str] = None
+
+
+class ScreenerFilters(BaseModel):
+    universe: str = "watchlist"
+    min_score: Optional[float] = None
+    signal_tier: Optional[str] = None
+    max_pe: Optional[float] = None
+    max_peg: Optional[float] = None
+    min_eps_growth: Optional[float] = None
+    max_rsi: Optional[float] = None
+    min_pullback_pct: Optional[float] = None
+    min_yield: Optional[float] = None
+    force_refresh: bool = False
+
+
+class EarningsQuarter(BaseModel):
+    quarter: str
+    eps_estimate: Optional[float] = None
+    eps_actual: Optional[float] = None
+    surprise_pct: Optional[float] = None
+
+
+class NewsItem(BaseModel):
+    title: str
+    publisher: str
+    link: str
+    published_at: Optional[str] = None
+    summary: Optional[str] = None
+
+
+class AnalystTargets(BaseModel):
+    target_low: Optional[float] = None
+    target_mean: Optional[float] = None
+    target_median: Optional[float] = None
+    target_high: Optional[float] = None
+    analyst_count: Optional[int] = None
+    recommendation: Optional[str] = None
+    upside_pct: Optional[float] = None
+
+
+class CompanyOfficer(BaseModel):
+    name: str
+    title: str = ""
+
+
+class CompanyProfile(BaseModel):
+    company_name: Optional[str] = None
+    description: Optional[str] = None
+    sector: Optional[str] = None
+    industry: Optional[str] = None
+    website: Optional[str] = None
+    headquarters: Optional[str] = None
+    country: Optional[str] = None
+    employees: Optional[int] = None
+    exchange: Optional[str] = None
+    quote_type: Optional[str] = None
+    ceo: Optional[str] = None
+    officers: List[CompanyOfficer] = Field(default_factory=list)
+    gross_margin: Optional[float] = None
+    operating_margin: Optional[float] = None
+    profit_margin: Optional[float] = None
+    roe: Optional[float] = None
+    roa: Optional[float] = None
+    total_revenue: Optional[float] = None
+    free_cashflow: Optional[float] = None
+    ev_to_ebitda: Optional[float] = None
+    price_to_book: Optional[float] = None
+    institutional_pct: Optional[float] = None
+
+
+class FinancialPeriodPoint(BaseModel):
+    period: str
+    revenue: Optional[float] = None
+    net_income: Optional[float] = None
+    free_cashflow: Optional[float] = None
+
+
+class DividendEvent(BaseModel):
+    date: str
+    amount: float
+
+
+class CatalystsResponse(BaseModel):
+    symbol: str
+    next_earnings_date: Optional[str] = None
+    earnings_history: List[EarningsQuarter] = Field(default_factory=list)
+    news: List[NewsItem] = Field(default_factory=list)
+    analyst_targets: Optional[AnalystTargets] = None
+    company_profile: Optional[CompanyProfile] = None
+    financials_annual: List[FinancialPeriodPoint] = Field(default_factory=list)
+    financials_quarterly: List[FinancialPeriodPoint] = Field(default_factory=list)
+    dividend_events: List[DividendEvent] = Field(default_factory=list)
+
+
+class CompareRequest(BaseModel):
+    symbols: List[str]
+
+
+class MarketAssetItem(BaseModel):
+    symbol: str
+    display_symbol: str
+    name: str
+    category: str
+    price: Optional[float] = None
+    change: Optional[float] = None
+    change_pct: Optional[float] = None
+    perf_1w: Optional[float] = None
+    perf_1m: Optional[float] = None
+    trend: str = "Neutral"
+    sparkline: List[float] = Field(default_factory=list)
+
+
+class SentimentIndicator(BaseModel):
+    key: str
+    name: str
+    weight: int
+    score: int
+    sentiment: str
+    description: str
+
+
+class SentimentHistoryRow(BaseModel):
+    date: str
+    score: int
+    sentiment: str
+    breadth: int
+    highs_lows: int
+    momentum: int
+    volatility: int
+
+
+class MarketSentiment(BaseModel):
+    score: int
+    sentiment: str
+    indicators: List[SentimentIndicator] = Field(default_factory=list)
+    history: List[SentimentHistoryRow] = Field(default_factory=list)
+
+
+class MacroSignalItem(BaseModel):
+    key: str
+    name: str
+    value: Optional[float] = None
+    display_value: str
+    chg_1m: Optional[str] = None
+    status: str = "Neutral"
+    tone: str = "neutral"
+    description: str
+    sparkline: List[float] = Field(default_factory=list)
+
+
+class MarketsOverviewResponse(BaseModel):
+    indices: List[MarketAssetItem] = Field(default_factory=list)
+    europe: List[MarketAssetItem] = Field(default_factory=list)
+    asia: List[MarketAssetItem] = Field(default_factory=list)
+    fx_rates: List[MarketAssetItem] = Field(default_factory=list)
+    crypto: List[MarketAssetItem] = Field(default_factory=list)
+    commodities: List[MarketAssetItem] = Field(default_factory=list)
+    sectors: List[MarketAssetItem] = Field(default_factory=list)
+    macro_signals: List[MacroSignalItem] = Field(default_factory=list)
+    sentiment: MarketSentiment
+    updated_at: str
+
+
+class MarketChartResponse(BaseModel):
+    symbol: str
+    chart: ChartSeries
+    performance: PerformanceMetrics = Field(default_factory=PerformanceMetrics)
+    technical_overview: TechnicalOverview = Field(default_factory=TechnicalOverview)
+
+
+class WsjArticle(BaseModel):
+    title: str
+    link: str
+    summary: Optional[str] = None
+    published_at: Optional[str] = None
+    category: str
+    publisher: str = "WSJ"
+    tickers: List[str] = Field(default_factory=list)
+
+
+class NewsFeedResponse(BaseModel):
+    articles: List[WsjArticle] = Field(default_factory=list)
+    categories: List[str] = Field(default_factory=list)
+    sources: List[str] = Field(default_factory=list)
+    updated_at: str
+
+
+class YouTubeChannel(BaseModel):
+    channel_id: str
+    name: str
+    handle: Optional[str] = None
+    category: str = "Macro & Markets"
+    added_at: str
+
+
+class YouTubeChannelCreate(BaseModel):
+    channel_input: str
+    category: str = "Macro & Markets"
+
+
+class YouTubeAnalysis(BaseModel):
+    video_id: str
+    title: str
+    channel_name: Optional[str] = None
+    published_at: Optional[str] = None
+    thumbnail_url: Optional[str] = None
+    video_url: str
+    stance: str = "Neutral"
+    summary: str = ""
+    thesis: List[str] = Field(default_factory=list)
+    risks: List[str] = Field(default_factory=list)
+    valuation_notes: List[str] = Field(default_factory=list)
+    tickers: List[str] = Field(default_factory=list)
+    transcript_excerpt: Optional[str] = None
+    model_used: Optional[str] = None
+    analyzed_at: str
+
+
+class YouTubeVideoItem(BaseModel):
+    video_id: str
+    title: str
+    channel_id: str
+    channel_name: str
+    category: str = "Macro & Markets"
+    published_at: Optional[str] = None
+    thumbnail_url: Optional[str] = None
+    video_url: str
+    description: Optional[str] = None
+    tickers: List[str] = Field(default_factory=list)
+    analysis: Optional[YouTubeAnalysis] = None
+
+
+class YouTubeFeedResponse(BaseModel):
+    channels: List[YouTubeChannel] = Field(default_factory=list)
+    videos: List[YouTubeVideoItem] = Field(default_factory=list)
+    updated_at: str
+    has_gemini_key: bool = False
+
+
+class YouTubeAnalyzeRequest(BaseModel):
+    url: str
+    force_refresh: bool = False
+
+
+class AiBriefRequest(BaseModel):
+    force_refresh: bool = False
+
+
+class MorningBriefResponse(BaseModel):
+    headline: str
+    regime: str = "Neutral"
+    macro_summary: str
+    key_themes: List[str] = Field(default_factory=list)
+    watchlist_highlights: List[str] = Field(default_factory=list)
+    risks_to_watch: List[str] = Field(default_factory=list)
+    featured_tickers: List[str] = Field(default_factory=list)
+    model_used: str
+    generated_at: str
+
+
+class StockMemoResponse(BaseModel):
+    symbol: str
+    verdict: str = "Hold / Watch"
+    conviction: str = "Medium"
+    executive_summary: str
+    bull_case: List[str] = Field(default_factory=list)
+    bear_case: List[str] = Field(default_factory=list)
+    catalyst_watch: List[str] = Field(default_factory=list)
+    entry_timing: str = ""
+    model_used: str
+    generated_at: str
+
+
+class CopilotMessage(BaseModel):
+    role: str
+    content: str
+
+
+class CopilotRequest(BaseModel):
+    question: str
+    history: List[CopilotMessage] = Field(default_factory=list)
+
+
+class CopilotResponse(BaseModel):
+    answer: str
+    tickers: List[str] = Field(default_factory=list)
+    follow_ups: List[str] = Field(default_factory=list)
+    model_used: str
+
+
+class PortfolioHoldingCreate(BaseModel):
+    symbol: str
+    shares: float
+    avg_cost: float
+    notes: str = ""
+
+
+class PortfolioHoldingUpdate(BaseModel):
+    shares: float
+    avg_cost: float
+    notes: str = ""
+
+
+class PortfolioCashUpdate(BaseModel):
+    cash: float
+
+
+class PortfolioHoldingItem(BaseModel):
+    symbol: str
+    name: Optional[str] = None
+    sector: Optional[str] = None
+    shares: float
+    avg_cost: float
+    notes: str = ""
+    price: Optional[float] = None
+    change: Optional[float] = None
+    change_pct: Optional[float] = None
+    market_value: float
+    cost_basis: float
+    total_pnl: float
+    total_pnl_pct: Optional[float] = None
+    day_pnl: float
+    weight_pct: float
+    annual_dividend: float
+    yield_fwd: Optional[float] = None
+    beta_24m: Optional[float] = None
+    composite_score: Optional[float] = None
+    signal_tier: Optional[str] = None
+    score_delta_7d: Optional[float] = None
+    rsi_14: Optional[float] = None
+    next_earnings_date: Optional[str] = None
+    ai_verdict: Optional[str] = None
+    ai_conviction: Optional[str] = None
+    ai_memo_at: Optional[str] = None
+    model_bear_target: Optional[float] = None
+    model_base_target: Optional[float] = None
+    model_bull_target: Optional[float] = None
+    model_upside_pct: Optional[float] = None
+    model_asymmetry_rr: Optional[float] = None
+    cycle_risk_level: Optional[str] = None
+    durability_score: Optional[int] = None
+    model_updated_at: Optional[str] = None
+    updated_at: str
+
+
+class PortfolioSummaryResponse(BaseModel):
+    holdings: List[PortfolioHoldingItem] = Field(default_factory=list)
+    cash: float = 0.0
+    equities_value: float = 0.0
+    total_value: float = 0.0
+    total_cost: float = 0.0
+    day_pnl: float = 0.0
+    day_pnl_pct: Optional[float] = None
+    total_pnl: float = 0.0
+    total_pnl_pct: Optional[float] = None
+    annual_dividend: float = 0.0
+    portfolio_yield: Optional[float] = None
+    weighted_score: Optional[float] = None
+    weighted_beta: Optional[float] = None
+
+
+class PortfolioAiReviewResponse(BaseModel):
+    grade: str = "B"
+    summary: str
+    risks: List[str] = Field(default_factory=list)
+    trim_candidates: List[str] = Field(default_factory=list)
+    add_ideas: List[str] = Field(default_factory=list)
+    action_tickers: List[str] = Field(default_factory=list)
+    model_used: str
+    generated_at: str
+
+
+class NewsDigestResponse(BaseModel):
+    tone: str = "Mixed"
+    summary: str
+    top_stories: List[str] = Field(default_factory=list)
+    catalyst_highlights: List[str] = Field(default_factory=list)
+    tickers: List[str] = Field(default_factory=list)
+    model_used: str
+    generated_at: str
+
+
+class PeerCompareAiRequest(BaseModel):
+    symbols: List[str]
+    force_refresh: bool = False
+
+
+class PeerVerdictItem(BaseModel):
+    symbol: str
+    role: str
+    takeaway: str
+
+
+class PeerCompareAiResponse(BaseModel):
+    symbols: List[str]
+    top_pick: str
+    headline: str
+    executive_summary: str
+    peer_verdicts: List[PeerVerdictItem] = Field(default_factory=list)
+    key_differentiators: List[str] = Field(default_factory=list)
+    risks_and_tradeoffs: List[str] = Field(default_factory=list)
+    model_used: str
+    generated_at: str
+
+
+class InsiderTransactionItem(BaseModel):
+    symbol: str
+    company_name: str
+    insider_name: str
+    insider_title: str = ""
+    action: str = "Other"
+    transaction_code: str = ""
+    transaction_date: Optional[str] = None
+    filed_at: Optional[str] = None
+    shares: Optional[float] = None
+    price: Optional[float] = None
+    value: Optional[float] = None
+    shares_after: Optional[float] = None
+    filing_url: Optional[str] = None
+    in_watchlist: bool = False
+    is_owned: bool = False
+    source: str = "SEC EDGAR"
+
+
+class InsiderFeedResponse(BaseModel):
+    transactions: List[InsiderTransactionItem] = Field(default_factory=list)
+    total_filings: int = 0
+    buy_count: int = 0
+    sell_count: int = 0
+    buy_value: float = 0.0
+    sell_value: float = 0.0
+    watchlist_matches: int = 0
+    portfolio_matches: int = 0
+    updated_at: str = ""
+
+
+class PreBuyItemUpsert(BaseModel):
+    symbol: str
+    stage: str = "ready"
+    target_entry: Optional[float] = None
+    stop_loss: Optional[float] = None
+    price_target: Optional[float] = None
+    planned_amount: Optional[float] = None
+    notes: str = ""
+
+
+class PreBuyItemUpdate(BaseModel):
+    stage: Optional[str] = None
+    target_entry: Optional[float] = None
+    stop_loss: Optional[float] = None
+    price_target: Optional[float] = None
+    planned_amount: Optional[float] = None
+    notes: Optional[str] = None
+
+
+class PreBuyPromoteRequest(BaseModel):
+    shares: float
+    avg_cost: float
+    notes: str = ""
+    deduct_cash: bool = True
+
+
+class PreBuyItemView(BaseModel):
+    symbol: str
+    name: Optional[str] = None
+    sector: Optional[str] = None
+    stage: str = "ready"
+    target_entry: Optional[float] = None
+    stop_loss: Optional[float] = None
+    price_target: Optional[float] = None
+    planned_amount: Optional[float] = None
+    notes: str = ""
+    price: Optional[float] = None
+    change: Optional[float] = None
+    change_pct: Optional[float] = None
+    composite_score: Optional[float] = None
+    signal_tier: Optional[str] = None
+    score_delta_7d: Optional[float] = None
+    rsi_14: Optional[float] = None
+    pe_fwd: Optional[float] = None
+    peg_fwd: Optional[float] = None
+    yield_fwd: Optional[float] = None
+    beta_24m: Optional[float] = None
+    next_earnings_date: Optional[str] = None
+    in_portfolio: bool = False
+    pct_to_entry: Optional[float] = None
+    in_buy_zone: bool = False
+    reward_risk: Optional[float] = None
+    est_shares: Optional[float] = None
+    earnings_days: Optional[int] = None
+    earnings_soon: bool = False
+    ai_verdict: Optional[str] = None
+    ai_conviction: Optional[str] = None
+    ai_memo_at: Optional[str] = None
+    model_bear_target: Optional[float] = None
+    model_base_target: Optional[float] = None
+    model_bull_target: Optional[float] = None
+    model_upside_pct: Optional[float] = None
+    model_asymmetry_rr: Optional[float] = None
+    cycle_risk_level: Optional[str] = None
+    durability_score: Optional[int] = None
+    model_updated_at: Optional[str] = None
+    added_at: str
+    updated_at: str
+
+
+class PreBuySummaryResponse(BaseModel):
+    items: List[PreBuyItemView] = Field(default_factory=list)
+    total_count: int = 0
+    ready_count: int = 0
+    pullback_count: int = 0
+    researching_count: int = 0
+    in_buy_zone_count: int = 0
+    earnings_warning_count: int = 0
+    portfolio_cash: float = 0.0
+    total_planned_amount: float = 0.0
+    cash_remaining_after_plan: float = 0.0
+
+
+class PreBuyPromoteResponse(BaseModel):
+    prebuy: PreBuySummaryResponse
+    portfolio: PortfolioSummaryResponse
+
+
+class PreBuyAiRankItem(BaseModel):
+    rank: int
+    symbol: str
+    action: str = "Buy Now"
+    suggested_allocation: Optional[float] = None
+    rationale: str = ""
+    risk_flag: str = ""
+
+
+class PreBuyAiRankResponse(BaseModel):
+    headline: str
+    summary: str
+    ranked_picks: List[PreBuyAiRankItem] = Field(default_factory=list)
+    portfolio_fit_notes: List[str] = Field(default_factory=list)
+    cash_plan: str = ""
+    model_used: str
+    generated_at: str
+
+
+class SecFilingItem(BaseModel):
+    accession_number: str
+    form: str
+    filing_date: str
+    report_date: Optional[str] = None
+    primary_document: str = ""
+    description: str = ""
+    is_earnings_release: bool = False
+    filing_url: str
+    index_url: str
+    has_summary: bool = False
+
+
+class FilingBriefResponse(BaseModel):
+    symbol: str
+    accession_number: str
+    form: str
+    filing_date: Optional[str] = None
+    headline: str
+    tone: str = "Neutral"
+    executive_summary: str
+    key_metrics: List[str] = Field(default_factory=list)
+    guidance_updates: List[str] = Field(default_factory=list)
+    segment_highlights: List[str] = Field(default_factory=list)
+    risk_flags: List[str] = Field(default_factory=list)
+    model_used: str
+    generated_at: str
+
+
+class SecFilingsResponse(BaseModel):
+    symbol: str
+    cik: Optional[str] = None
+    filings: List[SecFilingItem] = Field(default_factory=list)
+    latest_brief: Optional[FilingBriefResponse] = None
+    updated_at: str
+
+
+class SecFilingSummarizeRequest(BaseModel):
+    accession_number: str
+    form: str
+    primary_document: str = ""
+    filing_url: str
+    filing_date: Optional[str] = None
+    force_refresh: bool = False
+
+
+class EarningsCallAnalyzeRequest(BaseModel):
+    transcript_text: Optional[str] = None
+    youtube_url: Optional[str] = None
+    quarter_label: Optional[str] = None
+    force_refresh: bool = False
+
+
+class EarningsCallAnalysisResponse(BaseModel):
+    symbol: str
+    quarter_label: str = ""
+    source_type: str = "transcript"
+    source_url: Optional[str] = None
+    management_tone: str = "Constructive"
+    headline: str
+    executive_summary: str
+    guidance_highlights: List[str] = Field(default_factory=list)
+    qa_pushback: List[str] = Field(default_factory=list)
+    key_quotes: List[str] = Field(default_factory=list)
+    bullish_signals: List[str] = Field(default_factory=list)
+    red_flags: List[str] = Field(default_factory=list)
+    model_used: str
+    generated_at: str
+
+
+class OfficialYouTubeChannelResponse(BaseModel):
+    symbol: str
+    channel_url: Optional[str] = None
+    channel_handle: Optional[str] = None
+    channel_id: Optional[str] = None
+    channel_name: Optional[str] = None
+    is_followed: bool = False
+    source: str = "none"
+    search_url: str
+
+
+class ConsensusTrajectory(BaseModel):
+    cur_year_eps: Optional[float] = None
+    next_year_eps: Optional[float] = None
+    cur_year_eps_growth: Optional[float] = None
+    next_year_eps_growth: Optional[float] = None
+    cur_year_rev_growth: Optional[float] = None
+    next_year_rev_growth: Optional[float] = None
+    eps_deceleration_pp: Optional[float] = None
+    rev_deceleration_pp: Optional[float] = None
+    eps_rev_30d_pct: Optional[float] = None
+    eps_rev_90d_pct: Optional[float] = None
+    next_year_rev_90d_pct: Optional[float] = None
+    up_30d: Optional[int] = None
+    down_30d: Optional[int] = None
+    analyst_count: Optional[int] = None
+    revision_trend: str = "Unavailable"
+
+
+class CycleHistoryPoint(BaseModel):
+    year: str
+    revenue: Optional[float] = None
+    gross_margin: Optional[float] = None
+    operating_margin: Optional[float] = None
+    fcf: Optional[float] = None
+    fcf_margin: Optional[float] = None
+    rev_yoy: Optional[float] = None
+
+
+class CycleValuationMetrics(BaseModel):
+    source: str = "none"
+    years_analyzed: int = 0
+    current_op_margin: Optional[float] = None
+    median_op_margin: Optional[float] = None
+    op_margin_vs_median_bps: Optional[float] = None
+    current_gross_margin: Optional[float] = None
+    peak_gross_margin: Optional[float] = None
+    gross_margin_off_peak_bps: Optional[float] = None
+    forward_pe: Optional[float] = None
+    normalized_pe: Optional[float] = None
+    cycle_pe_premium_pct: Optional[float] = None
+    history: List[CycleHistoryPoint] = Field(default_factory=list)
+
+
+class BalanceSheetSignals(BaseModel):
+    rev_yoy_trajectory: List[Dict[str, Any]] = Field(default_factory=list)
+    rev_accel_delta: Optional[float] = None
+    inventory_yoy: Optional[float] = None
+    receivables_yoy: Optional[float] = None
+    latest_rev_yoy: Optional[float] = None
+    inv_vs_rev_spread: Optional[float] = None
+    rec_vs_rev_spread: Optional[float] = None
+    fcf_to_net_income: Optional[float] = None
+    capex_to_revenue: Optional[float] = None
+
+
+class EcosystemProxyItem(BaseModel):
+    symbol: str
+    name: str
+    latest_capex: Optional[float] = None
+    capex_yoy: Optional[float] = None
+    capex_to_revenue: Optional[float] = None
+    fcf_margin: Optional[float] = None
+
+
+class EcosystemCapexContext(BaseModel):
+    ecosystem_id: str
+    ecosystem_name: str
+    role_description: str
+    signal: str
+    summary: str
+    aggregate_capex: Optional[float] = None
+    aggregate_capex_yoy: Optional[float] = None
+    avg_capex_intensity: Optional[float] = None
+    proxies: List[EcosystemProxyItem] = Field(default_factory=list)
+
+
+class DurabilityFlag(BaseModel):
+    id: str
+    label: str
+    tone: str = "amber"
+    title: str
+
+
+class PriceTargetAnchor(BaseModel):
+    id: str
+    name: str
+    implied_price: float
+    weight_pct: float
+    summary: str
+
+
+class PriceTargetModel(BaseModel):
+    current_price: float
+    bear_target: float
+    base_target: float
+    bull_target: float
+    upside_to_base_pct: float
+    downside_to_bear_pct: float
+    upside_to_bull_pct: float
+    asymmetry_rr: Optional[float] = None
+    wall_street_target: Optional[float] = None
+    vs_wall_street_pct: Optional[float] = None
+    peer_median_pe: float
+    discount_rate: float
+    confidence: str = "Medium"
+    weighting_regime: str = "Balanced"
+    methodology_summary: str = ""
+    anchors: List[PriceTargetAnchor] = Field(default_factory=list)
+
+
+class ValuationBatchRequest(BaseModel):
+    symbols: Optional[List[str]] = None
+    force_refresh: bool = False
+
+
+class UniversePackInfo(BaseModel):
+    id: str
+    label: str
+    description: str
+    total_symbols: int
+    seeded_count: int
+    hydrated_count: int
+    is_etf: bool = False
+
+
+class StockDurabilityResponse(BaseModel):
+    symbol: str
+    durability_score: int
+    cycle_risk_level: str
+    summary_notes: List[str] = Field(default_factory=list)
+    watchout_flags: List[DurabilityFlag] = Field(default_factory=list)
+    consensus: ConsensusTrajectory
+    cycle_valuation: CycleValuationMetrics
+    balance_sheet: BalanceSheetSignals
+    ecosystem_capex: Optional[EcosystemCapexContext] = None
+    price_target: Optional[PriceTargetModel] = None
+    updated_at: str
+
+
+class SecFilingDiffRequest(BaseModel):
+    form: str = "10-Q"
+    force_refresh: bool = False
+
+
+class SecFilingDiffResponse(BaseModel):
+    symbol: str
+    form: str
+    current_filing_date: str
+    prior_filing_date: str
+    current_accession: str
+    prior_accession: str
+    current_url: str
+    prior_url: str
+    headline: str
+    risk_drift: str = "Stable"
+    executive_summary: str
+    demand_and_backlog_shifts: List[str] = Field(default_factory=list)
+    margin_and_pricing_shifts: List[str] = Field(default_factory=list)
+    customer_concentration_changes: List[str] = Field(default_factory=list)
+    new_risk_factors: List[str] = Field(default_factory=list)
+    removed_or_eased_risks: List[str] = Field(default_factory=list)
+    model_used: str
+    generated_at: str
+
+
+

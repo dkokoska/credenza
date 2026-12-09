@@ -1,0 +1,681 @@
+from datetime import datetime, timezone
+import json
+import sqlite3
+import threading
+from typing import Any, Dict, List, Optional, Tuple
+
+from fastapi import APIRouter, HTTPException, Query
+
+from ....core import database
+from ....core.database import get_connection
+from ..durability import get_stock_durability, refresh_valuations_batch
+from ..filings import (
+    analyze_earnings_call,
+    diff_sec_filings,
+    discover_official_youtube_channel,
+    get_cached_call_analysis,
+    get_cached_filing_diff,
+    get_sec_filings_for_stock,
+    summarize_sec_filing,
+)
+from ..schema import (
+    compute_live_model_metrics,
+    get_cached_memo_ratings,
+    get_score_deltas_7d,
+    get_score_history,
+    get_settings,
+    record_score_snapshot,
+)
+from ..market_data import (
+    fetch_chart_series,
+    fetch_stock_catalysts,
+    fetch_yahoo_ticker_data,
+    get_hydration_status,
+    refresh_single_stock,
+    refresh_watchlist_prices,
+    refresh_watchlist_stocks,
+    start_fundamentals_hydration,
+)
+from ..models import (
+    CatalystsResponse,
+    CompareRequest,
+    EarningsCallAnalysisResponse,
+    EarningsCallAnalyzeRequest,
+    FilingBriefResponse,
+    NotesUpdate,
+    OfficialYouTubeChannelResponse,
+    SecFilingDiffRequest,
+    SecFilingDiffResponse,
+    SecFilingsResponse,
+    SecFilingSummarizeRequest,
+    StockDetailResponse,
+    StockDurabilityResponse,
+    StockSummary,
+    UniversePackInfo,
+    ValuationBatchRequest,
+)
+from ..scoring import rescore_all_stocks, score_stock
+from ..screener import lookup_ticker
+from ..sp500_seeder import seed_sp500_into_db
+from ..universe_packs import list_universe_packs, seed_universe_pack
+from ..news import get_recent_form4_symbols, get_wsj_news_for_stock
+
+router = APIRouter(prefix="/api", tags=["stocks"])
+
+_CATALYSTS_LOCK = threading.Lock()
+_CATALYSTS_CACHE: Dict[Tuple[str, str], Tuple[datetime, CatalystsResponse]] = {}
+_CATALYSTS_TTL_SECONDS = 900
+_CATALYSTS_MAX_ENTRIES = 200
+
+
+def row_to_summary(row: sqlite3.Row | Dict[str, Any]) -> StockSummary:
+    d = dict(row)
+    breakdown = d.get("score_breakdown") or []
+    top_reasons = d.get("top_reasons") or []
+    raw_json = d.pop("score_breakdown_json", None)
+    if raw_json and not breakdown:
+        try:
+            parsed = json.loads(raw_json)
+            breakdown = parsed.get("breakdown", [])
+            top_reasons = parsed.get("top_reasons", [])
+        except Exception:
+            pass
+    d["score_breakdown"] = breakdown
+    d["top_reasons"] = top_reasons
+    d["notes"] = d.get("notes") or ""
+    d["data_source"] = d.get("data_source") or "snapshot"
+    vol = d.get("volume")
+    avg_vol = d.get("avg_vol")
+    if vol is not None and avg_vol is not None and float(avg_vol) > 0:
+        d["rel_volume"] = round(float(vol) / float(avg_vol), 2)
+    live_up, live_rr = compute_live_model_metrics(
+        d.get("price"),
+        d.get("model_bear_target"),
+        d.get("model_base_target"),
+    )
+    if live_up is not None:
+        d["model_upside_pct"] = live_up
+    if live_rr is not None:
+        d["model_asymmetry_rr"] = live_rr
+    return StockSummary(**d)
+
+
+@router.get("/stocks", response_model=List[StockSummary])
+def list_watchlist_stocks():
+    conn = get_connection()
+    try:
+        rows = conn.execute(
+            """
+            SELECT * FROM stocks
+            WHERE is_benchmark = 0 AND in_watchlist = 1
+            ORDER BY COALESCE(composite_score, 0) DESC, symbol ASC
+            """
+        ).fetchall()
+        deltas = get_score_deltas_7d(conn)
+        form4_syms = get_recent_form4_symbols()
+        memo_map = get_cached_memo_ratings(conn)
+        results = []
+        for r in rows:
+            summary = row_to_summary(r)
+            summary.score_delta_7d = deltas.get(summary.symbol)
+            summary.has_recent_form4 = summary.symbol in form4_syms
+            if memo := memo_map.get(summary.symbol):
+                summary.ai_verdict = memo.get("ai_verdict")
+                summary.ai_conviction = memo.get("ai_conviction")
+                summary.ai_memo_at = memo.get("ai_memo_at")
+            results.append(summary)
+        return results
+    finally:
+        conn.close()
+
+
+@router.get("/benchmarks", response_model=List[StockSummary])
+def list_benchmarks():
+    conn = get_connection()
+    try:
+        rows = conn.execute(
+            """
+            SELECT * FROM stocks
+            WHERE is_benchmark = 1
+            ORDER BY CASE symbol
+                WHEN 'COMP:IND' THEN 0
+                WHEN 'DJI' THEN 1
+                WHEN 'BTC-USD' THEN 2
+                ELSE 3
+            END, symbol ASC
+            """
+        ).fetchall()
+        return [row_to_summary(r) for r in rows]
+    finally:
+        conn.close()
+
+
+@router.post("/stocks/refresh")
+def refresh_all():
+    conn = get_connection()
+    try:
+        return refresh_watchlist_stocks(conn)
+    finally:
+        conn.close()
+
+
+@router.post("/stocks/refresh-prices")
+def refresh_prices():
+    conn = get_connection()
+    try:
+        return refresh_watchlist_prices(conn)
+    finally:
+        conn.close()
+
+
+@router.post("/stocks/refresh-valuations")
+def refresh_valuations(payload: ValuationBatchRequest):
+    symbols = [s.strip().upper() for s in (payload.symbols or []) if s and s.strip()]
+    if not symbols:
+        conn = get_connection()
+        try:
+            rows = conn.execute(
+                """
+                SELECT symbol FROM portfolio_holdings
+                UNION
+                SELECT symbol FROM prebuy_items
+                """
+            ).fetchall()
+            symbols = [str(r["symbol"]).upper() for r in rows]
+        finally:
+            conn.close()
+    return refresh_valuations_batch(symbols, force_refresh=payload.force_refresh)
+
+
+@router.post("/stocks/seed-sp500")
+def seed_sp500_watchlist():
+    conn = get_connection()
+    try:
+        seeded = seed_sp500_into_db(conn)
+        refreshed = refresh_watchlist_stocks(conn)
+        return {**seeded, "refreshed": refreshed.get("refreshed", 0), "failed": refreshed.get("failed", 0)}
+    finally:
+        conn.close()
+
+
+@router.post("/stocks/hydrate-fundamentals")
+def hydrate_fundamentals(only_missing: bool = Query(default=True)):
+    return start_fundamentals_hydration(only_missing=only_missing)
+
+
+@router.get("/stocks/hydrate-status")
+def hydrate_status():
+    return get_hydration_status()
+
+
+@router.post("/stocks/compare", response_model=List[StockSummary])
+def compare_stocks(payload: CompareRequest):
+    seen = set()
+    symbols: List[str] = []
+    for s in payload.symbols:
+        sym = s.strip().upper()
+        if sym and sym not in seen:
+            seen.add(sym)
+            symbols.append(sym)
+        if len(symbols) >= 4:
+            break
+
+    conn = get_connection()
+    try:
+        deltas = get_score_deltas_7d(conn)
+        form4_syms = get_recent_form4_symbols()
+        memo_map = get_cached_memo_ratings(conn)
+        results: List[StockSummary] = []
+        for sym in symbols:
+            row = conn.execute("SELECT * FROM stocks WHERE symbol = ?", (sym,)).fetchone()
+            if row:
+                summary = row_to_summary(row)
+                if (
+                    not summary.is_benchmark
+                    and (
+                        summary.data_source in ("sp500_seed", "pack_seed")
+                        or (summary.market_cap is None and summary.pe_fwd is None)
+                    )
+                ):
+                    _, updated = refresh_single_stock(conn, sym)
+                    if updated:
+                        summary = row_to_summary(updated)
+                summary.score_delta_7d = deltas.get(summary.symbol)
+                summary.has_recent_form4 = summary.symbol in form4_syms
+                if memo := memo_map.get(summary.symbol):
+                    summary.ai_verdict = memo.get("ai_verdict")
+                    summary.ai_conviction = memo.get("ai_conviction")
+                    summary.ai_memo_at = memo.get("ai_memo_at")
+                results.append(summary)
+            else:
+                looked = lookup_ticker(conn, sym)
+                if looked:
+                    summary = StockSummary(**looked)
+                    summary.score_delta_7d = deltas.get(summary.symbol)
+                    summary.has_recent_form4 = summary.symbol in form4_syms
+                    if memo := memo_map.get(summary.symbol):
+                        summary.ai_verdict = memo.get("ai_verdict")
+                        summary.ai_conviction = memo.get("ai_conviction")
+                        summary.ai_memo_at = memo.get("ai_memo_at")
+                    results.append(summary)
+        return results
+    finally:
+        conn.close()
+
+
+@router.get("/stocks/universe-packs", response_model=List[UniversePackInfo])
+def get_universe_packs():
+    conn = get_connection()
+    try:
+        return list_universe_packs(conn)
+    finally:
+        conn.close()
+
+
+@router.post("/stocks/universe-packs/{pack_id}/seed")
+def seed_universe_pack_endpoint(pack_id: str):
+    conn = get_connection()
+    try:
+        return seed_universe_pack(conn, pack_id, fetch_live=True)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.get("/stocks/{symbol}", response_model=StockDetailResponse)
+def get_stock_detail(symbol: str, period: str = Query(default="1Y")):
+    sym = symbol.strip().upper()
+    conn = get_connection()
+    try:
+        row = conn.execute("SELECT * FROM stocks WHERE symbol = ?", (sym,)).fetchone()
+        if row:
+            stock_summary = row_to_summary(row)
+            if (
+                not stock_summary.is_benchmark
+                and (
+                    stock_summary.data_source == "sp500_seed"
+                    or (stock_summary.market_cap is None and stock_summary.pe_fwd is None)
+                )
+            ):
+                _, updated = refresh_single_stock(conn, sym)
+                if updated:
+                    stock_summary = row_to_summary(updated)
+            yahoo_sym = stock_summary.yahoo_symbol or sym
+        else:
+            looked = lookup_ticker(conn, sym)
+            if not looked:
+                raise HTTPException(status_code=404, detail=f"Ticker {sym} not found")
+            stock_summary = StockSummary(**looked)
+            yahoo_sym = stock_summary.yahoo_symbol or sym
+
+        chart = fetch_chart_series(
+            yahoo_sym,
+            period=period,
+            fallback={
+                "change_pct": stock_summary.change_pct,
+                "perf_3m": stock_summary.perf_3m,
+                "perf_3y": stock_summary.perf_3y,
+            },
+        )
+        performance = chart.pop("performance", {})
+        technical_overview = chart.pop("technical_overview", {})
+        history = get_score_history(conn, sym)
+        stock_summary.has_recent_form4 = stock_summary.symbol in get_recent_form4_symbols()
+        stock_summary.score_delta_7d = get_score_deltas_7d(conn).get(stock_summary.symbol)
+        if memo := get_cached_memo_ratings(conn).get(stock_summary.symbol):
+            stock_summary.ai_verdict = memo.get("ai_verdict")
+            stock_summary.ai_conviction = memo.get("ai_conviction")
+            stock_summary.ai_memo_at = memo.get("ai_memo_at")
+        return StockDetailResponse(
+            stock=stock_summary,
+            chart=chart,
+            performance=performance,
+            technical_overview=technical_overview,
+            score_history=history,
+        )
+    finally:
+        conn.close()
+
+
+@router.get("/stocks/{symbol}/catalysts", response_model=CatalystsResponse)
+def get_stock_catalysts(symbol: str, force_refresh: bool = Query(default=False)):
+    sym = symbol.strip().upper()
+    cache_key = (str(database.DB_PATH), sym)
+    now = datetime.now(timezone.utc)
+    if not force_refresh:
+        with _CATALYSTS_LOCK:
+            entry = _CATALYSTS_CACHE.get(cache_key)
+            if entry is not None:
+                cached_ts, cached_resp = entry
+                if (now - cached_ts).total_seconds() < _CATALYSTS_TTL_SECONDS:
+                    return cached_resp
+                _CATALYSTS_CACHE.pop(cache_key, None)
+
+    conn = get_connection()
+    try:
+        row = conn.execute("SELECT symbol, yahoo_symbol, name FROM stocks WHERE symbol = ?", (sym,)).fetchone()
+        yahoo_sym = (row["yahoo_symbol"] or sym) if row else sym
+        company_name = row["name"] if row else None
+        data = fetch_stock_catalysts(yahoo_sym)
+        profile = data.get("company_profile") or {}
+        long_name = profile.get("company_name")
+        backfill_name = None
+        if long_name and (
+            not company_name
+            or company_name.strip().upper() == sym
+            or len(long_name) > len(company_name.strip())
+        ):
+            backfill_name = long_name
+
+        if row and (
+            data.get("next_earnings_date")
+            or profile.get("sector")
+            or profile.get("industry")
+            or backfill_name
+        ):
+            conn.execute(
+                """
+                UPDATE stocks
+                SET next_earnings_date = COALESCE(?, next_earnings_date),
+                    sector = COALESCE(NULLIF(sector, ''), ?),
+                    industry = COALESCE(NULLIF(industry, ''), ?),
+                    name = COALESCE(?, name)
+                WHERE symbol = ?
+                """,
+                (
+                    data.get("next_earnings_date"),
+                    profile.get("sector"),
+                    profile.get("industry"),
+                    backfill_name,
+                    sym,
+                ),
+            )
+            conn.commit()
+            if backfill_name:
+                company_name = backfill_name
+
+        yahoo_news = data.get("news", [])
+        wsj_news: List[Dict[str, Any]] = []
+        try:
+            wsj_news = get_wsj_news_for_stock(sym, name=company_name, conn=conn, limit=6)
+        except Exception:
+            wsj_news = []
+
+        seen_titles = {item.get("title", "").strip().lower() for item in wsj_news}
+        merged_news = list(wsj_news)
+        for item in yahoo_news:
+            t_key = (item.get("title") or "").strip().lower()
+            if t_key and t_key in seen_titles:
+                continue
+            merged_news.append(item)
+
+        resp = CatalystsResponse(
+            symbol=sym,
+            next_earnings_date=data.get("next_earnings_date"),
+            earnings_history=data.get("earnings_history", []),
+            news=merged_news,
+            analyst_targets=data.get("analyst_targets"),
+            company_profile=data.get("company_profile"),
+            financials_annual=data.get("financials_annual", []),
+            financials_quarterly=data.get("financials_quarterly", []),
+            dividend_events=data.get("dividend_events", []),
+        )
+        has_data = any(
+            [
+                resp.next_earnings_date,
+                resp.earnings_history,
+                resp.news,
+                resp.analyst_targets,
+                resp.company_profile,
+                resp.financials_annual,
+                resp.financials_quarterly,
+            ]
+        )
+        if has_data:
+            with _CATALYSTS_LOCK:
+                expired = [
+                    k
+                    for k, (ts, _) in _CATALYSTS_CACHE.items()
+                    if (now - ts).total_seconds() >= _CATALYSTS_TTL_SECONDS
+                ]
+                for k in expired:
+                    _CATALYSTS_CACHE.pop(k, None)
+                while len(_CATALYSTS_CACHE) >= _CATALYSTS_MAX_ENTRIES:
+                    oldest_key = min(_CATALYSTS_CACHE, key=lambda k: _CATALYSTS_CACHE[k][0])
+                    _CATALYSTS_CACHE.pop(oldest_key, None)
+                _CATALYSTS_CACHE[cache_key] = (now, resp)
+        return resp
+    finally:
+        conn.close()
+
+
+@router.post("/stocks/{symbol}/refresh", response_model=StockSummary)
+def refresh_one_stock(symbol: str):
+    sym = symbol.strip().upper()
+    conn = get_connection()
+    try:
+        ok, updated = refresh_single_stock(conn, sym)
+        if updated:
+            return row_to_summary(updated)
+        looked = lookup_ticker(conn, sym)
+        if looked:
+            return StockSummary(**looked)
+        raise HTTPException(status_code=404, detail=f"Ticker {sym} not found in database")
+    finally:
+        conn.close()
+
+
+@router.post("/stocks/{symbol}", response_model=StockSummary)
+def add_to_watchlist(symbol: str):
+    sym = symbol.strip().upper()
+    conn = get_connection()
+    try:
+        existing = conn.execute("SELECT * FROM stocks WHERE symbol = ?", (sym,)).fetchone()
+        settings = get_settings(conn)
+        now = datetime.now(timezone.utc).isoformat()
+
+        if existing:
+            conn.execute("UPDATE stocks SET in_watchlist = 1 WHERE symbol = ?", (sym,))
+            conn.commit()
+            _, updated = refresh_single_stock(conn, sym)
+            row = conn.execute("SELECT * FROM stocks WHERE symbol = ?", (sym,)).fetchone()
+            return row_to_summary(row)
+
+        fetched = fetch_yahoo_ticker_data(sym)
+        if not fetched.get("ok"):
+            raise HTTPException(status_code=404, detail=f"Could not find market data for {sym}")
+
+        data: Dict[str, Any] = {
+            "symbol": sym,
+            "yahoo_symbol": sym,
+            "is_benchmark": 0,
+            "in_watchlist": 1,
+            "notes": "",
+            "data_source": "yahoo_live",
+            "last_updated": now,
+            **fetched.get("fields", {}),
+        }
+        if not data.get("name"):
+            data["name"] = sym
+        scored = score_stock(data, settings)
+        data["composite_score"] = scored["composite_score"]
+        data["valuation_score"] = scored["valuation_score"]
+        data["growth_score"] = scored["growth_score"]
+        data["health_score"] = scored["health_score"]
+        data["technical_score"] = scored["technical_score"]
+        data["signal_tier"] = scored["signal_tier"]
+        data["score_breakdown_json"] = json.dumps({
+            "breakdown": scored["score_breakdown"],
+            "top_reasons": scored["top_reasons"],
+        })
+
+        cols = list(data.keys())
+        placeholders = ", ".join(["?"] * len(cols))
+        conn.execute(
+            f"INSERT INTO stocks ({', '.join(cols)}) VALUES ({placeholders})",
+            [data[c] for c in cols],
+        )
+        record_score_snapshot(
+            conn,
+            sym,
+            data.get("composite_score"),
+            data.get("price"),
+            data.get("signal_tier"),
+        )
+        conn.commit()
+        row = conn.execute("SELECT * FROM stocks WHERE symbol = ?", (sym,)).fetchone()
+        return row_to_summary(row)
+    finally:
+        conn.close()
+
+
+@router.delete("/stocks/{symbol}")
+def remove_from_watchlist(symbol: str):
+    sym = symbol.strip().upper()
+    conn = get_connection()
+    try:
+        row = conn.execute("SELECT symbol FROM stocks WHERE symbol = ?", (sym,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail=f"Ticker {sym} not found")
+        conn.execute("UPDATE stocks SET in_watchlist = 0 WHERE symbol = ?", (sym,))
+        conn.commit()
+        return {"removed": sym}
+    finally:
+        conn.close()
+
+
+@router.put("/stocks/{symbol}/notes")
+def update_stock_notes(symbol: str, payload: NotesUpdate):
+    sym = symbol.strip().upper()
+    conn = get_connection()
+    try:
+        row = conn.execute("SELECT symbol FROM stocks WHERE symbol = ?", (sym,)).fetchone()
+        if not row:
+            now = datetime.now(timezone.utc).isoformat()
+            conn.execute(
+                """
+                INSERT INTO stocks (
+                    symbol, yahoo_symbol, name, is_benchmark, in_watchlist, notes, data_source, last_updated
+                ) VALUES (?, ?, ?, 0, 0, ?, 'yahoo_live', ?)
+                """,
+                (sym, sym, sym, payload.notes, now),
+            )
+        else:
+            conn.execute("UPDATE stocks SET notes = ? WHERE symbol = ?", (payload.notes, sym))
+        conn.commit()
+        return {"symbol": sym, "notes": payload.notes}
+    finally:
+        conn.close()
+
+
+@router.get("/stocks/{symbol}/filings", response_model=SecFilingsResponse)
+def list_stock_filings(symbol: str, force_refresh: bool = Query(default=False)):
+    conn = get_connection()
+    try:
+        return get_sec_filings_for_stock(conn, symbol, force_refresh=force_refresh)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.post("/stocks/{symbol}/filings/summarize", response_model=FilingBriefResponse)
+def summarize_stock_filing(symbol: str, payload: SecFilingSummarizeRequest):
+    conn = get_connection()
+    try:
+        return summarize_sec_filing(
+            conn,
+            symbol=symbol,
+            accession_number=payload.accession_number,
+            form=payload.form,
+            primary_document=payload.primary_document,
+            filing_url=payload.filing_url,
+            filing_date=payload.filing_date,
+            force_refresh=payload.force_refresh,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.get("/stocks/{symbol}/earnings-call", response_model=Optional[EarningsCallAnalysisResponse])
+def read_cached_earnings_call(symbol: str):
+    conn = get_connection()
+    try:
+        return get_cached_call_analysis(conn, symbol)
+    finally:
+        conn.close()
+
+
+@router.post("/stocks/{symbol}/earnings-call", response_model=EarningsCallAnalysisResponse)
+def analyze_stock_earnings_call(symbol: str, payload: EarningsCallAnalyzeRequest):
+    conn = get_connection()
+    try:
+        return analyze_earnings_call(
+            conn,
+            symbol=symbol,
+            transcript_text=payload.transcript_text,
+            youtube_url=payload.youtube_url,
+            quarter_label=payload.quarter_label,
+            force_refresh=payload.force_refresh,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.get("/stocks/{symbol}/official-youtube", response_model=OfficialYouTubeChannelResponse)
+def get_official_youtube_channel(
+    symbol: str,
+    website: Optional[str] = Query(default=None),
+    force_refresh: bool = Query(default=False),
+):
+    conn = get_connection()
+    try:
+        return discover_official_youtube_channel(
+            conn,
+            symbol=symbol,
+            website=website,
+            force_refresh=force_refresh,
+        )
+    finally:
+        conn.close()
+
+
+@router.get("/stocks/{symbol}/durability", response_model=StockDurabilityResponse)
+def read_stock_durability(symbol: str, force_refresh: bool = Query(default=False)):
+    conn = get_connection()
+    try:
+        return get_stock_durability(conn, symbol, force_refresh=force_refresh)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.get("/stocks/{symbol}/filings/diff", response_model=Optional[SecFilingDiffResponse])
+def read_cached_stock_filing_diff(symbol: str, form: Optional[str] = Query(default=None)):
+    conn = get_connection()
+    try:
+        return get_cached_filing_diff(conn, symbol, form=form)
+    finally:
+        conn.close()
+
+
+@router.post("/stocks/{symbol}/filings/diff", response_model=SecFilingDiffResponse)
+def run_stock_filing_diff(symbol: str, payload: SecFilingDiffRequest):
+    conn = get_connection()
+    try:
+        return diff_sec_filings(
+            conn,
+            symbol=symbol,
+            form=payload.form,
+            force_refresh=payload.force_refresh,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()

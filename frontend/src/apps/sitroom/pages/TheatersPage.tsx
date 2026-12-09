@@ -1,0 +1,431 @@
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import {
+  Area,
+  CartesianGrid,
+  ComposedChart,
+  Line,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from "recharts";
+import { AlertTriangle, ExternalLink, MapPin } from "lucide-react";
+import {
+  CATEGORY_LABELS,
+  alertBadgeStyle,
+  buildOsintLinks,
+  formatRelativeTime,
+  severityBadgeStyle,
+  sitroomApi,
+} from "../api";
+import { RefreshControls } from "../components/RefreshControls";
+import { PredictionMarketsPanel } from "../components/PredictionMarketsPanel";
+import { SitRepCard } from "../components/SitRepCard";
+import type { SitRepResponse, TheaterDetailResponse } from "../types";
+import type { SitRoomRefreshHandle } from "../useSitRoomRefresh";
+
+interface Props {
+  theater: string;
+  onChangeTheater: (theaterId: string) => void;
+  onLocateOnMap: (theaterId: string) => void;
+  refresh: SitRoomRefreshHandle;
+}
+
+const THEATER_TABS = [
+  { id: "iran_me", label: "Iran & Middle East" },
+  { id: "ukraine", label: "Ukraine & Black Sea" },
+  { id: "korea", label: "Korean Peninsula" },
+  { id: "indo_pacific", label: "Taiwan & Indo-Pacific" },
+  { id: "africa_other", label: "Sudan / Red Sea" },
+  { id: "global", label: "Global Overview" },
+];
+
+export const TheatersPage: React.FC<Props> = ({
+  theater,
+  onChangeTheater,
+  onLocateOnMap,
+  refresh,
+}) => {
+  const [detail, setDetail] = useState<TheaterDetailResponse | null>(null);
+  const [sitrep, setSitrep] = useState<SitRepResponse | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [genLoading, setGenLoading] = useState(false);
+  const [genError, setGenError] = useState<string | null>(null);
+  const reqIdRef = useRef(0);
+  const genReqRef = useRef(0);
+  const prevRevisionRef = useRef(refresh.revision);
+  const activeTheaterRef = useRef(theater);
+  activeTheaterRef.current = theater;
+
+  useEffect(() => {
+    genReqRef.current += 1;
+    setGenLoading(false);
+    setGenError(null);
+  }, [theater]);
+
+  const loadTheater = useCallback(
+    async (silent = false) => {
+      const myReqId = ++reqIdRef.current;
+      if (!silent) {
+        setLoading(true);
+        setLoadError(null);
+      }
+      try {
+        const res = await sitroomApi.getTheaterDetail(theater, false);
+        if (myReqId !== reqIdRef.current) return;
+        setDetail(res);
+        setSitrep(res.sitrep ?? null);
+        setLoadError(null);
+      } catch (err) {
+        if (myReqId !== reqIdRef.current) return;
+        if (!silent) {
+          setLoadError(err instanceof Error ? err.message : "Failed to load theater intelligence");
+        }
+      } finally {
+        if (!silent && myReqId === reqIdRef.current) {
+          setLoading(false);
+        }
+      }
+    },
+    [theater]
+  );
+
+  useEffect(() => {
+    void loadTheater(false);
+  }, [loadTheater]);
+
+  useEffect(() => {
+    if (refresh.revision > prevRevisionRef.current) {
+      prevRevisionRef.current = refresh.revision;
+      void loadTheater(true);
+    }
+  }, [refresh.revision, loadTheater]);
+
+  const handleGenerateSitRep = async (force: boolean) => {
+    const reqTheater = theater;
+    const myGenId = ++genReqRef.current;
+    setGenLoading(true);
+    setGenError(null);
+    try {
+      const res = await sitroomApi.generateSitRep(reqTheater, force);
+      if (myGenId !== genReqRef.current || activeTheaterRef.current !== reqTheater) return;
+      setSitrep(res);
+    } catch (err) {
+      if (myGenId !== genReqRef.current || activeTheaterRef.current !== reqTheater) return;
+      setGenError(err instanceof Error ? err.message : "Failed to generate SitRep");
+    } finally {
+      if (myGenId === genReqRef.current && activeTheaterRef.current === reqTheater) {
+        setGenLoading(false);
+      }
+    }
+  };
+
+  const summary = detail?.summary;
+
+  return (
+    <div className="space-y-5">
+      {/* Theater Selector */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {THEATER_TABS.map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => onChangeTheater(t.id)}
+              className={`px-3 py-1.5 rounded-lg border text-xs font-medium transition ${
+                theater === t.id
+                  ? "bg-rose-500/20 border-rose-500/50 text-rose-200 font-semibold"
+                  : "bg-slate-900/70 hover:bg-slate-800 border-slate-800 text-slate-300"
+              }`}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => onLocateOnMap(theater)}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-cyan-300 text-xs font-medium"
+          >
+            <MapPin className="w-3.5 h-3.5" />
+            View on Command Map
+          </button>
+          <RefreshControls refresh={refresh} fallbackUpdatedAt={detail?.updated_at} />
+        </div>
+      </div>
+
+      {loadError && (
+        <div className="flex items-center gap-2 px-3.5 py-2.5 rounded-lg bg-rose-500/10 border border-rose-500/30 text-xs text-rose-300">
+          <AlertTriangle className="w-4 h-4 shrink-0" />
+          <span>{loadError}</span>
+        </div>
+      )}
+
+      {/* KPI Row */}
+      {summary && (
+        <div
+          className={`grid grid-cols-2 lg:grid-cols-5 gap-3 transition-opacity ${
+            loading ? "opacity-65" : ""
+          }`}
+        >
+          <div className="bg-[#0d1424] border border-slate-800 rounded-xl p-4">
+            <div className="text-[11px] text-slate-400">Threat Level</div>
+            <div className="mt-1.5">
+              <span
+                className={`inline-block px-2.5 py-0.5 rounded-md border text-xs font-bold ${alertBadgeStyle(
+                  summary.alert_level
+                )}`}
+              >
+                {summary.alert_level}
+              </span>
+            </div>
+            <div className="text-[11px] text-slate-500 mt-1">{summary.name}</div>
+          </div>
+
+          <div className="bg-[#0d1424] border border-slate-800 rounded-xl p-4">
+            <div className="text-[11px] text-slate-400">Escalation Score</div>
+            <div className="text-2xl font-bold tabular-nums text-slate-100 mt-1">
+              {summary.escalation_score}
+              <span className="text-xs font-normal text-slate-500"> / 100</span>
+            </div>
+            <div className="text-[11px] text-slate-500 mt-0.5">Composite velocity &amp; severity</div>
+          </div>
+
+          <div className="bg-[#0d1424] border border-slate-800 rounded-xl p-4">
+            <div className="text-[11px] text-slate-400">24h Volume Surge</div>
+            <div
+              className={`text-2xl font-bold tabular-nums mt-1 ${
+                summary.surge_pct_24h >= 25
+                  ? "text-rose-400"
+                  : summary.surge_pct_24h >= 0
+                  ? "text-amber-300"
+                  : "text-emerald-400"
+              }`}
+            >
+              {summary.surge_pct_24h >= 0 ? "+" : ""}
+              {summary.surge_pct_24h.toFixed(1)}%
+            </div>
+            <div className="text-[11px] text-slate-500 mt-0.5">vs. prior 6-day baseline</div>
+          </div>
+
+          <div className="bg-[#0d1424] border border-slate-800 rounded-xl p-4">
+            <div className="text-[11px] text-slate-400">24h Reports</div>
+            <div className="text-2xl font-bold tabular-nums text-slate-100 mt-1">
+              {summary.events_24h}
+            </div>
+            <div className="text-[11px] text-slate-500 mt-0.5">
+              Avg tone: {summary.avg_tone != null ? summary.avg_tone.toFixed(2) : "—"}
+            </div>
+          </div>
+
+          <div className="bg-[#0d1424] border border-slate-800 rounded-xl p-4 col-span-2 lg:col-span-1">
+            <div className="text-[11px] text-slate-400">Market Channels</div>
+            <div className="flex flex-wrap gap-1 mt-1.5">
+              {summary.market_channels.map((ch) => (
+                <span
+                  key={ch}
+                  className="px-2 py-0.5 rounded bg-slate-800 border border-slate-700 text-[10px] text-slate-300"
+                >
+                  {ch}
+                </span>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Gemini Daily SitRep */}
+      <SitRepCard
+        theaterName={summary?.name ?? theater}
+        sitrep={sitrep}
+        hasGeminiKey={Boolean(detail?.has_gemini_key)}
+        loading={genLoading}
+        error={genError}
+        intelUpdatedAt={refresh.status?.last_rss_at ?? detail?.updated_at}
+        onGenerate={handleGenerateSitRep}
+      />
+
+      {/* Visual Analytics Row: 7D Timeline + Category Breakdown */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+        <div className="lg:col-span-7 bg-[#0d1424] border border-slate-800 rounded-xl p-4 space-y-3">
+          <div className="flex items-center justify-between">
+            <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-200">
+              Escalation Volume &amp; Tone Trajectory
+            </h3>
+            <span className="text-[11px] text-slate-500">
+              {detail?.timeline_source === "local_history"
+                ? "Local SQLite History"
+                : detail?.timeline_source === "rss_fallback"
+                ? "OSINT Date Fallback"
+                : "GDELT DOC 2.0"}
+            </span>
+          </div>
+          <div className="h-60">
+            <ResponsiveContainer width="100%" height="100%">
+              <ComposedChart data={detail?.timeline ?? []}>
+                <defs>
+                  <linearGradient id="sitroomVolGrad" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="5%" stopColor="#f43f5e" stopOpacity={0.45} />
+                    <stop offset="95%" stopColor="#f43f5e" stopOpacity={0.02} />
+                  </linearGradient>
+                </defs>
+                <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
+                <XAxis dataKey="date" tick={{ fill: "#94a3b8", fontSize: 11 }} />
+                <YAxis yAxisId="left" tick={{ fill: "#94a3b8", fontSize: 11 }} />
+                <YAxis
+                  yAxisId="right"
+                  orientation="right"
+                  tick={{ fill: "#38bdf8", fontSize: 11 }}
+                />
+                <Tooltip
+                  contentStyle={{
+                    backgroundColor: "#0f172a",
+                    borderColor: "#334155",
+                    borderRadius: "8px",
+                    fontSize: "12px",
+                  }}
+                />
+                <Area
+                  yAxisId="left"
+                  type="monotone"
+                  dataKey="volume"
+                  name="Report Volume"
+                  stroke="#f43f5e"
+                  fill="url(#sitroomVolGrad)"
+                  strokeWidth={2}
+                />
+                <Line
+                  yAxisId="right"
+                  type="monotone"
+                  dataKey="avg_tone"
+                  name="Avg Tone"
+                  stroke="#38bdf8"
+                  strokeWidth={2}
+                  dot={false}
+                />
+              </ComposedChart>
+            </ResponsiveContainer>
+          </div>
+        </div>
+
+        <div className="lg:col-span-5 bg-[#0d1424] border border-slate-800 rounded-xl p-4 space-y-4">
+          <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-200">
+            Event Typology Breakdown
+          </h3>
+          <div className="space-y-2.5">
+            {(detail?.category_breakdown ?? []).slice(0, 6).map((item) => {
+              const maxCnt = detail?.category_breakdown[0]?.count || 1;
+              const pct = Math.max(8, Math.round((item.count / maxCnt) * 100));
+              return (
+                <div key={item.category} className="space-y-1">
+                  <div className="flex justify-between text-xs">
+                    <span className="text-slate-300">
+                      {CATEGORY_LABELS[item.category] || item.category}
+                    </span>
+                    <span className="tabular-nums text-slate-400 font-semibold">{item.count}</span>
+                  </div>
+                  <div className="h-1.5 bg-slate-800 rounded-full overflow-hidden">
+                    <div
+                      className="h-full bg-gradient-to-r from-rose-500 to-amber-400 rounded-full"
+                      style={{ width: `${pct}%` }}
+                    />
+                  </div>
+                </div>
+              );
+            })}
+            {(detail?.category_breakdown ?? []).length === 0 && (
+              <div className="text-xs text-slate-500">No classified incidents yet.</div>
+            )}
+          </div>
+
+          {(detail?.sites ?? []).length > 0 && (
+            <div className="pt-2 border-t border-slate-800 space-y-2">
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                Monitored Chokepoints &amp; Sites
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {detail?.sites.map((s) => {
+                  const links = buildOsintLinks(s.lat, s.lng);
+                  return (
+                    <div
+                      key={s.id}
+                      title={s.summary}
+                      className="inline-flex items-center gap-1.5 px-2 py-1 rounded bg-slate-900 border border-slate-700 text-[11px] text-slate-300"
+                    >
+                      <span>{s.name}</span>
+                      <a href={links.adsb} target="_blank" rel="noreferrer" className="text-[9px] text-sky-400 hover:underline">
+                        ADS-B
+                      </a>
+                      <a href={links.ais} target="_blank" rel="noreferrer" className="text-[9px] text-cyan-400 hover:underline">
+                        AIS
+                      </a>
+                      <a href={links.firms} target="_blank" rel="noreferrer" className="text-[9px] text-amber-400 hover:underline">
+                        FIRMS
+                      </a>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Polymarket Theater Odds */}
+      <PredictionMarketsPanel
+        title={`Polymarket Implied Odds — ${summary?.name ?? theater}`}
+        subtitle="Real-money crowd probabilities matched to this theater (fed into AI SitRep)"
+        markets={detail?.prediction_markets ?? []}
+        emptyText="No active Polymarket geopolitical contracts matched this theater yet — click Refresh Intel to sync."
+      />
+
+      {/* Latest Theater OSINT Feed */}
+      <div className="bg-[#0d1424] border border-slate-800 rounded-xl overflow-hidden">
+        <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between text-xs">
+          <span className="font-semibold text-slate-200">
+            Latest {summary?.name ?? theater} Dispatches ({detail?.articles.length ?? 0})
+          </span>
+        </div>
+        <div className="divide-y divide-slate-800/70">
+          {(detail?.articles ?? []).slice(0, 15).map((art) => (
+            <div key={art.id} className="px-4 py-3 flex flex-wrap items-start justify-between gap-3">
+              <div className="space-y-1 flex-1 min-w-[240px]">
+                <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+                  <span
+                    className={`px-1.5 py-0.2 rounded border font-bold uppercase ${severityBadgeStyle(
+                      art.severity
+                    )}`}
+                  >
+                    {art.severity}
+                  </span>
+                  <span className="text-slate-400 font-semibold">{art.publisher}</span>
+                  {art.location_name && <span className="text-cyan-300">· {art.location_name}</span>}
+                  <span className="text-slate-500">· {formatRelativeTime(art.published_at)}</span>
+                </div>
+                <div className="text-xs font-medium text-slate-100">{art.title}</div>
+                {art.summary && <p className="text-[11px] text-slate-400 line-clamp-2">{art.summary}</p>}
+              </div>
+              <a
+                href={art.link}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[11px] text-cyan-300 shrink-0"
+              >
+                Read
+                <ExternalLink className="w-3 h-3" />
+              </a>
+            </div>
+          ))}
+          {(detail?.articles ?? []).length === 0 && (
+            <div className="p-6 text-center text-xs text-slate-500">
+              {loading ? "Loading theater dispatches..." : "No recent dispatches captured for this theater."}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};

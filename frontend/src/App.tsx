@@ -1,0 +1,162 @@
+import React, { Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import { coreApi } from "./core/api";
+import { Sidebar } from "./core/components/Sidebar";
+import { SystemSettingsPage } from "./core/pages/SystemSettingsPage";
+import { APP_REGISTRY, resolveRoute } from "./core/registry";
+import type { AppId, AppManifest, SystemSettingsResponse } from "./core/types";
+
+export function App() {
+  const [hash, setHash] = useState<string>(() => window.location.hash || "");
+  const [systemSettings, setSystemSettings] = useState<SystemSettingsResponse | null>(null);
+  const [lastAppId, setLastAppId] = useState<AppId>(() => {
+    const initial = resolveRoute(window.location.hash || "");
+    return initial.appId ?? APP_REGISTRY[0].id;
+  });
+
+  useEffect(() => {
+    coreApi
+      .getSystemSettings()
+      .then(setSystemSettings)
+      .catch(() => {
+        // Non-fatal: fall back to all registered apps enabled
+      });
+  }, []);
+
+  useEffect(() => {
+    const onHashChange = () => {
+      setHash(window.location.hash || "");
+    };
+    window.addEventListener("hashchange", onHashChange);
+    return () => window.removeEventListener("hashchange", onHashChange);
+  }, []);
+
+  useEffect(() => {
+    window.scrollTo({ top: 0, behavior: "auto" });
+  }, [hash]);
+
+  const enabledApps = useMemo(() => {
+    if (!systemSettings) return APP_REGISTRY;
+    const filtered = APP_REGISTRY.filter((app) => systemSettings.enabled_apps[app.id] ?? true);
+    return filtered.length > 0 ? filtered : [APP_REGISTRY[0]];
+  }, [systemSettings]);
+
+  const route = useMemo(() => resolveRoute(hash), [hash]);
+
+  const navigateHash = useCallback((targetHash: string) => {
+    if (window.location.hash !== targetHash) {
+      window.location.hash = targetHash;
+    } else {
+      setHash(targetHash);
+    }
+  }, []);
+
+  // Redirect bare root ("", "#", "#/") to the first enabled app if default is disabled
+  useEffect(() => {
+    const clean = (hash || "").trim();
+    const isRoot = clean === "" || clean === "#" || clean === "#/";
+    if (!isRoot || route.isSystem || !route.appId) return;
+    const targetEnabled = enabledApps.some((a) => a.id === route.appId);
+    if (!targetEnabled && enabledApps[0]) {
+      navigateHash(enabledApps[0].defaultHash);
+    }
+  }, [hash, route, enabledApps, navigateHash]);
+
+  useEffect(() => {
+    if (!route.isSystem && route.appId && enabledApps.some((a) => a.id === route.appId)) {
+      setLastAppId(route.appId);
+    }
+  }, [route, enabledApps]);
+
+  const routeManifest = useMemo(
+    () => APP_REGISTRY.find((a) => a.id === route.appId) ?? enabledApps[0],
+    [route.appId, enabledApps]
+  );
+
+  const sidebarApp = useMemo(() => {
+    if (route.isSystem) {
+      return enabledApps.find((a) => a.id === lastAppId) ?? enabledApps[0];
+    }
+    return enabledApps.find((a) => a.id === route.appId) ?? routeManifest;
+  }, [route.isSystem, route.appId, enabledApps, lastAppId, routeManifest]);
+
+  const isRouteAppEnabled = useMemo(() => {
+    if (route.isSystem) return true;
+    return enabledApps.some((a) => a.id === routeManifest.id);
+  }, [route.isSystem, enabledApps, routeManifest.id]);
+
+  useEffect(() => {
+    document.title = route.isSystem
+      ? "System Settings — Credenza"
+      : routeManifest.pageTitle;
+  }, [route.isSystem, routeManifest.pageTitle]);
+
+  const handleSwitchApp = useCallback(
+    (app: AppManifest) => {
+      setLastAppId(app.id);
+      navigateHash(app.defaultHash);
+    },
+    [navigateHash]
+  );
+
+  const ActiveAppComponent = routeManifest.Component;
+
+  return (
+    <div className="min-h-screen flex flex-col md:flex-row bg-[#0b1120] text-slate-100">
+      <Sidebar
+        apps={enabledApps}
+        activeApp={sidebarApp}
+        activeTab={route.tab}
+        isSystemActive={route.isSystem}
+        onNavigateHash={navigateHash}
+        onSwitchApp={handleSwitchApp}
+      />
+
+      <div className="flex-1 flex flex-col min-w-0">
+        {route.isSystem ? (
+          <main className="flex-1 p-4 lg:p-6 max-w-[1600px] w-full mx-auto">
+            <SystemSettingsPage onSettingsSaved={setSystemSettings} />
+          </main>
+        ) : !isRouteAppEnabled ? (
+          <main className="flex-1 p-4 lg:p-6 max-w-[1600px] w-full mx-auto flex items-center justify-center">
+            <div className="max-w-md w-full bg-[#0d1424] border border-slate-800 rounded-xl p-6 text-center space-y-4">
+              <div className="text-base font-semibold text-slate-100">
+                {routeManifest.name} is currently disabled
+              </div>
+              <p className="text-xs text-slate-400">
+                You can re-enable it in System Settings or switch to an active application.
+              </p>
+              <div className="flex items-center justify-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => navigateHash("#/system")}
+                  className="px-3.5 py-2 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-xs font-semibold transition"
+                >
+                  Open System Settings
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSwitchApp(enabledApps[0])}
+                  className="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-medium transition"
+                >
+                  Go to {enabledApps[0].name}
+                </button>
+              </div>
+            </div>
+          </main>
+        ) : (
+          <Suspense
+            fallback={<div className="py-16 text-center text-sm text-slate-400">Loading app...</div>}
+          >
+            <ActiveAppComponent
+              activeTab={route.tab}
+              hash={hash}
+              onNavigateHash={navigateHash}
+            />
+          </Suspense>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export default App;

@@ -1,0 +1,116 @@
+from dataclasses import dataclass, field
+from typing import Dict, List
+
+
+@dataclass(frozen=True)
+class BackgroundJobDefinition:
+    id: str
+    app_id: str
+    name: str
+    description: str
+    default_enabled: bool = True
+
+
+@dataclass(frozen=True)
+class AppDefinition:
+    id: str
+    name: str
+    subtitle: str
+    description: str
+    default_enabled: bool = True
+    background_jobs: List[BackgroundJobDefinition] = field(default_factory=list)
+
+
+APP_DEFINITIONS: List[AppDefinition] = [
+    AppDefinition(
+        id="stocks",
+        name="Alpha",
+        subtitle="GARP & Technical Terminal",
+        description="Quantitative equity screener, technical charting, insider filings, portfolio tracker, and AI research.",
+        default_enabled=True,
+        background_jobs=[
+            BackgroundJobDefinition(
+                id="stocks_watchlist_refresh",
+                app_id="stocks",
+                name="Alpha Watchlist Auto-Refresh",
+                description="Periodically refreshes watchlist quotes and technical indicators in the background.",
+                default_enabled=True,
+            ),
+        ],
+    ),
+    AppDefinition(
+        id="sitroom",
+        name="Briefcase",
+        subtitle="Global Conflict & OSINT Tracker",
+        description="Live war zone tactical map, Iran/Ukraine/Korea flashpoint radar, OSINT wire & video briefings, AI SitReps, and portfolio impact.",
+        default_enabled=True,
+        background_jobs=[
+            BackgroundJobDefinition(
+                id="sitroom_intel_refresh",
+                app_id="sitroom",
+                name="Briefcase Intel Auto-Refresh",
+                description="Periodically warms Briefcase OSINT RSS, GDELT conflict pins/timelines, and market proxies in the background.",
+                default_enabled=True,
+            ),
+        ],
+    ),
+    AppDefinition(
+        id="baseball",
+        name="Bullpen",
+        subtitle="Roto Draft & Statcast Lab",
+        description="Preseason Roto player rater, auction dollar valuations, FanGraphs multi-system consensus, Statcast breakout radar, and draft board.",
+        default_enabled=True,
+        background_jobs=[],
+    ),
+    AppDefinition(
+        id="essays",
+        name="Inkwell",
+        subtitle="AI Rubric & Writing Coach",
+        description="Rubric builder, assignment manager, bulk essay & OCR grader, post-grading studio, and class insights.",
+        default_enabled=True,
+        background_jobs=[],
+    ),
+    AppDefinition(
+        id="games",
+        name="Parlor",
+        subtitle="Couch Puzzles & 2-Device Play",
+        description="2-device Wi-Fi couch puzzles: Sudoku, Crosswords, Wordle, Connections, Spectrum, Trivia Duel, Word Hunt, plus Gemini custom themes.",
+        default_enabled=True,
+        background_jobs=[],
+    ),
+    AppDefinition(
+        id="watchroom",
+        name="Tube",
+        subtitle="Streaming Hub, Live Sports & TV Remotes",
+        description="12-service streaming catalog, live sports & GameCenter, trailers, entertainment news, AI concierge, and Fire TV / Google TV Streamer LAN remotes.",
+        default_enabled=True,
+        background_jobs=[],
+    ),
+    AppDefinition(
+        id="trips",
+        name="Wayfinder",
+        subtitle="U.S. Cities, Sports & Itineraries",
+        description="U.S. city vacation planner with MLB/pro sports finder, Google Places museums & dining, Leaflet/OSRM route maps, booking PDF import, and AI Travel Agent.",
+        default_enabled=True,
+        background_jobs=[],
+    ),
+]
+
+
+def get_default_enabled_apps() -> Dict[str, bool]:
+    return {app_def.id: app_def.default_enabled for app_def in APP_DEFINITIONS}
+
+
+def get_default_background_jobs() -> Dict[str, bool]:
+    jobs: Dict[str, bool] = {}
+    for app_def in APP_DEFINITIONS:
+        for job in app_def.background_jobs:
+            jobs[job.id] = job.default_enabled
+    return jobs
+
+
+def list_registered_jobs() -> List[BackgroundJobDefinition]:
+    jobs: List[BackgroundJobDefinition] = []
+    for app_def in APP_DEFINITIONS:
+        jobs.extend(app_def.background_jobs)
+    return jobs

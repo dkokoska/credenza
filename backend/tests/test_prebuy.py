@@ -1,0 +1,248 @@
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+import sys
+
+from fastapi.testclient import TestClient
+import pytest
+
+BACKEND_DIR = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(BACKEND_DIR))
+
+from app import main
+from app.apps.stocks import prebuy as prebuy_service
+from app.core import database
+
+
+@pytest.fixture
+def prebuy_client(tmp_path, monkeypatch):
+    db_file = tmp_path / "test_prebuy.db"
+    monkeypatch.setattr(database, "DB_PATH", db_file)
+    database.init_db(db_file)
+    return TestClient(main.app)
+
+
+def _seed_sample_stocks():
+    soon_date = (datetime.now(timezone.utc).date() + timedelta(days=3)).isoformat()
+    later_date = (datetime.now(timezone.utc).date() + timedelta(days=45)).isoformat()
+    now_iso = datetime.now(timezone.utc).isoformat()
+
+    rows = [
+        ("AAPL", "Apple Inc.", "Technology", 190.0, 2.5, 0.0133, 82.0, "Strong Buy", 44.5, 28.0, 1.8, soon_date),
+        ("MSFT", "Microsoft Corp.", "Technology", 420.0, -1.2, -0.0028, 78.0, "Buy", 55.0, 31.0, 2.1, later_date),
+        ("NVDA", "NVIDIA Corp.", "Technology", 135.0, 4.1, 0.0313, 88.0, "Strong Buy", 51.0, 33.0, 1.1, later_date),
+        ("UNH", "UnitedHealth Group", "Healthcare", 510.0, 1.0, 0.002, 74.0, "Buy", 41.0, 18.0, 1.4, later_date),
+    ]
+    with database.get_connection() as conn:
+        for sym, name, sec, px, chg, pct, score, tier, rsi, pe, peg, ern in rows:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO stocks (
+                    symbol, yahoo_symbol, name, sector, is_benchmark, in_watchlist,
+                    price, change, change_pct, composite_score, signal_tier,
+                    rsi_14, pe_fwd, peg_fwd, next_earnings_date, data_source, last_updated
+                ) VALUES (?, ?, ?, ?, 0, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'test_seed', ?)
+                """,
+                (sym, sym, name, sec, px, chg, pct, score, tier, rsi, pe, peg, ern, now_iso),
+            )
+        conn.commit()
+
+
+def test_prebuy_crud_buy_zone_rr_and_cash_reconciliation(prebuy_client):
+    _seed_sample_stocks()
+    assert prebuy_client.put("/api/portfolio/cash", json={"cash": 10000.0}).status_code == 200
+
+    # Stage AAPL in buy zone (price 190 <= target_entry 195), R:R = (235 - 195)/(195 - 175) = 2.0
+    r1 = prebuy_client.post(
+        "/api/prebuy",
+        json={
+            "symbol": "AAPL",
+            "stage": "ready",
+            "target_entry": 195.0,
+            "stop_loss": 175.0,
+            "price_target": 235.0,
+            "planned_amount": 6000.0,
+            "notes": "Pullback above 200SMA",
+        },
+    )
+    assert r1.status_code == 200, r1.text
+
+    # Stage MSFT above entry (420 vs 400 -> +5% above target_entry)
+    r2 = prebuy_client.post(
+        "/api/prebuy",
+        json={
+            "symbol": "MSFT",
+            "stage": "pullback",
+            "target_entry": 400.0,
+            "planned_amount": 5000.0,
+            "notes": "Wait for 400 support",
+        },
+    )
+    assert r2.status_code == 200, r2.text
+
+    pb = prebuy_client.get("/api/prebuy").json()
+    assert pb["total_count"] == 2
+    assert pb["ready_count"] == 1
+    assert pb["pullback_count"] == 1
+    assert pb["in_buy_zone_count"] == 1
+    assert pb["earnings_warning_count"] == 1
+    assert pb["portfolio_cash"] == pytest.approx(10000.0)
+    assert pb["total_planned_amount"] == pytest.approx(11000.0)
+    assert pb["cash_remaining_after_plan"] == pytest.approx(-1000.0)
+
+    aapl = next(i for i in pb["items"] if i["symbol"] == "AAPL")
+    assert aapl["in_buy_zone"] is True
+    assert aapl["pct_to_entry"] < 0
+    assert aapl["reward_risk"] == pytest.approx(2.0)
+    assert aapl["est_shares"] == pytest.approx(6000.0 / 195.0, rel=1e-3)
+    assert aapl["earnings_soon"] is True
+    assert aapl["earnings_days"] in (2, 3)
+
+    msft = next(i for i in pb["items"] if i["symbol"] == "MSFT")
+    assert msft["in_buy_zone"] is False
+    assert msft["pct_to_entry"] == pytest.approx(5.0)
+
+    # PATCH clearing target_entry to null while preserving planned_amount
+    r_patch = prebuy_client.patch(
+        "/api/prebuy/MSFT",
+        json={"stage": "researching", "target_entry": None},
+    )
+    assert r_patch.status_code == 200, r_patch.text
+    pb2 = r_patch.json()
+    assert pb2["researching_count"] == 1
+    msft2 = next(i for i in pb2["items"] if i["symbol"] == "MSFT")
+    assert msft2["target_entry"] is None
+    assert msft2["planned_amount"] == pytest.approx(5000.0)
+
+    # DELETE item + verify 404 on duplicate delete
+    r_del = prebuy_client.delete("/api/prebuy/MSFT")
+    assert r_del.status_code == 200
+    assert r_del.json()["total_count"] == 1
+    assert prebuy_client.delete("/api/prebuy/MSFT").status_code == 404
+
+
+def test_prebuy_promote_new_and_existing_holding(prebuy_client):
+    _seed_sample_stocks()
+    prebuy_client.put("/api/portfolio/cash", json={"cash": 5000.0})
+    prebuy_client.post(
+        "/api/portfolio/holdings",
+        json={"symbol": "AAPL", "shares": 10.0, "avg_cost": 150.0, "notes": "Starter lot"},
+    )
+
+    prebuy_client.post(
+        "/api/prebuy",
+        json={"symbol": "NVDA", "stage": "ready", "planned_amount": 1350.0, "notes": "Breakout entry"},
+    )
+    prebuy_client.post(
+        "/api/prebuy",
+        json={"symbol": "AAPL", "stage": "ready", "planned_amount": 1900.0, "notes": "Add-on lot"},
+    )
+
+    pb0 = prebuy_client.get("/api/prebuy").json()
+    aapl_staged = next(i for i in pb0["items"] if i["symbol"] == "AAPL")
+    assert aapl_staged["in_portfolio"] is True
+
+    # Promote brand-new holding NVDA
+    r_p1 = prebuy_client.post(
+        "/api/prebuy/NVDA/promote",
+        json={"shares": 10.0, "avg_cost": 135.0, "notes": "Executed at 135", "deduct_cash": True},
+    )
+    assert r_p1.status_code == 200, r_p1.text
+    res1 = r_p1.json()
+    assert res1["prebuy"]["total_count"] == 1
+    assert res1["portfolio"]["cash"] == pytest.approx(3650.0)
+    nvda_h = next(h for h in res1["portfolio"]["holdings"] if h["symbol"] == "NVDA")
+    assert nvda_h["shares"] == pytest.approx(10.0)
+    assert nvda_h["avg_cost"] == pytest.approx(135.0)
+
+    # Promote existing holding AAPL -> weighted avg cost (10*150 + 10*190)/20 = 170.0
+    r_p2 = prebuy_client.post(
+        "/api/prebuy/AAPL/promote",
+        json={"shares": 10.0, "avg_cost": 190.0, "notes": "Added at 190", "deduct_cash": True},
+    )
+    assert r_p2.status_code == 200, r_p2.text
+    res2 = r_p2.json()
+    assert res2["prebuy"]["total_count"] == 0
+    assert res2["portfolio"]["cash"] == pytest.approx(1750.0)
+    aapl_h = next(h for h in res2["portfolio"]["holdings"] if h["symbol"] == "AAPL")
+    assert aapl_h["shares"] == pytest.approx(20.0)
+    assert aapl_h["avg_cost"] == pytest.approx(170.0)
+
+
+def test_prebuy_ai_ranker_mocked_and_cache_invalidation(prebuy_client, monkeypatch):
+    _seed_sample_stocks()
+    prebuy_client.put("/api/portfolio/cash", json={"cash": 8000.0})
+    prebuy_client.post(
+        "/api/portfolio/holdings",
+        json={"symbol": "MSFT", "shares": 5.0, "avg_cost": 400.0, "notes": ""},
+    )
+    prebuy_client.post(
+        "/api/prebuy",
+        json={"symbol": "NVDA", "stage": "ready", "target_entry": 140.0, "planned_amount": 4000.0},
+    )
+    prebuy_client.post(
+        "/api/prebuy",
+        json={"symbol": "UNH", "stage": "pullback", "target_entry": 495.0, "planned_amount": 3000.0},
+    )
+
+    monkeypatch.setattr(prebuy_service, "_require_gemini_key", lambda conn: "fake-key")
+    monkeypatch.setattr(
+        prebuy_service,
+        "get_markets_overview",
+        lambda force_refresh=False: {"sentiment": {"score": 58, "sentiment": "Neutral"}},
+    )
+
+    calls = {"n": 0}
+
+    def fake_gemini_rank(api_key, prompt, temperature=0.25):
+        calls["n"] += 1
+        return {
+            "headline": "Deploy first into NVDA inside buy zone while awaiting UNH pullback",
+            "summary": "NVDA triggers in-zone with an 88 score, while UNH adds healthcare diversification if it dips to $495.",
+            "ranked_picks": [
+                {
+                    "rank": 1,
+                    "symbol": "NVDA",
+                    "action": "Buy Now",
+                    "suggested_allocation": 3500,
+                    "rationale": "Strong Buy (88) currently below $140 target entry with 1.1 PEG.",
+                    "risk_flag": "Adds to Technology weight alongside MSFT",
+                },
+                {
+                    "rank": 2,
+                    "symbol": "UNH",
+                    "action": "Wait for Pullback",
+                    "suggested_allocation": 3000,
+                    "rationale": "Strong healthcare diversifier once price reaches $495 entry.",
+                    "risk_flag": "",
+                },
+            ],
+            "portfolio_fit_notes": [
+                "Adding UNH reduces Technology concentration from MSFT/NVDA overlap.",
+                "$1,500 cash buffer remains after executing both allocations.",
+            ],
+            "cash_plan": "Stage $3,500 into NVDA now and leave $3,000 GTC limit order on UNH at $495.",
+        }
+
+    monkeypatch.setattr(prebuy_service, "call_gemini_json", fake_gemini_rank)
+
+    # Generate + verify cache hit
+    r_ai = prebuy_client.post("/api/prebuy/ai-rank", json={"force_refresh": False})
+    assert r_ai.status_code == 200, r_ai.text
+    rank1 = r_ai.json()
+    assert calls["n"] == 1
+    assert rank1["ranked_picks"][0]["symbol"] == "NVDA"
+    assert rank1["ranked_picks"][0]["action"] == "Buy Now"
+
+    cached = prebuy_client.get("/api/prebuy/ai-rank").json()
+    assert cached is not None and cached["headline"] == rank1["headline"]
+    assert calls["n"] == 1
+
+    # Mutating Pre-Buy invalidates AI Ranker cache
+    assert prebuy_client.patch("/api/prebuy/UNH", json={"stage": "ready"}).status_code == 200
+    assert prebuy_client.get("/api/prebuy/ai-rank").json() is None
+
+    # Regenerate, then mutate Portfolio cash -> invalidates AI Ranker cache too
+    assert prebuy_client.post("/api/prebuy/ai-rank", json={"force_refresh": False}).status_code == 200
+    assert calls["n"] == 2
+    assert prebuy_client.put("/api/portfolio/cash", json={"cash": 9500.0}).status_code == 200
+    assert prebuy_client.get("/api/prebuy/ai-rank").json() is None

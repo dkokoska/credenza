@@ -1,0 +1,299 @@
+import React from "react";
+import {
+  Activity,
+  BarChart3,
+  Bookmark,
+  Bot,
+  Briefcase,
+  ClipboardCheck,
+  ClipboardList,
+  Compass,
+  Crosshair,
+  Database,
+  FilePenLine,
+  Film,
+  Flame,
+  Gamepad2,
+  Gauge,
+  GitCompare,
+  Globe,
+  GraduationCap,
+  Grid3X3,
+  History,
+  Home,
+  Layers,
+  LayoutDashboard,
+  LayoutGrid,
+  ListChecks,
+  Map as MapIcon,
+  MapPin,
+  Newspaper,
+  Plane,
+  Puzzle,
+  Radar,
+  Receipt,
+  Search,
+  Settings,
+  ShieldAlert,
+  Ticket,
+  Trophy,
+  Tv,
+  Type,
+  UserCheck,
+  Users,
+  Youtube,
+} from "lucide-react";
+import type { AppId, AppManifest } from "./types";
+
+const StocksApp = React.lazy(() =>
+  import("../apps/stocks/StocksApp").then((m) => ({ default: m.StocksApp }))
+);
+const EssaysApp = React.lazy(() =>
+  import("../apps/essays/EssaysApp").then((m) => ({ default: m.EssaysApp }))
+);
+const BaseballApp = React.lazy(() =>
+  import("../apps/baseball/BaseballApp").then((m) => ({ default: m.BaseballApp }))
+);
+const SitRoomApp = React.lazy(() =>
+  import("../apps/sitroom/SitRoomApp").then((m) => ({ default: m.SitRoomApp }))
+);
+const WatchRoomApp = React.lazy(() =>
+  import("../apps/watchroom/WatchRoomApp").then((m) => ({ default: m.WatchRoomApp }))
+);
+const TripDeskApp = React.lazy(() =>
+  import("../apps/trips/TripDeskApp").then((m) => ({ default: m.TripDeskApp }))
+);
+const GamesApp = React.lazy(() =>
+  import("../apps/games/GamesApp").then((m) => ({ default: m.GamesApp }))
+);
+
+const STOCK_NAV_ITEMS = [
+  { id: "home", label: "Home", hash: "#/home", icon: <Home className="w-4 h-4" /> },
+  { id: "portfolio", label: "Portfolio", hash: "#/portfolio", icon: <Briefcase className="w-4 h-4" /> },
+  { id: "prebuy", label: "Pre-Buy Pad", hash: "#/prebuy", icon: <Bookmark className="w-4 h-4" /> },
+  { id: "dashboard", label: "Screening Room", hash: "#/screening", icon: <LayoutDashboard className="w-4 h-4" /> },
+  { id: "compare", label: "Comparison Tool", hash: "#/compare", icon: <GitCompare className="w-4 h-4" /> },
+  { id: "lists", label: "Curated Themes", hash: "#/themes", icon: <LayoutGrid className="w-4 h-4" /> },
+  { id: "insider", label: "Insider Trading", hash: "#/insider", icon: <UserCheck className="w-4 h-4" /> },
+  { id: "markets", label: "Global Market Data", hash: "#/markets", icon: <Globe className="w-4 h-4" /> },
+  { id: "sentiment", label: "Sentiment Hub", hash: "#/sentiment", icon: <Gauge className="w-4 h-4" /> },
+  { id: "news", label: "Market Scoop", hash: "#/news", icon: <Newspaper className="w-4 h-4" /> },
+  { id: "youtube", label: "Analyst Video Zone", hash: "#/youtube", icon: <Youtube className="w-4 h-4" /> },
+  { id: "settings", label: "Scoring Settings", hash: "#/settings", icon: <Settings className="w-4 h-4" /> },
+  { id: "stocks_agent", label: "Quant Agent", hash: "#/stocks/agent", icon: <Bot className="w-4 h-4" /> },
+];
+
+const ESSAY_NAV_ITEMS = [
+  { id: "essay_rubrics", label: "Rubrics", hash: "#/essays/rubrics", icon: <ClipboardCheck className="w-4 h-4" /> },
+  { id: "essay_assignments", label: "Assignments", hash: "#/essays/assignments", icon: <ClipboardList className="w-4 h-4" /> },
+  { id: "essay_grade", label: "Grade Essays", hash: "#/essays/grade", icon: <FilePenLine className="w-4 h-4" /> },
+  { id: "essay_history", label: "Essay History", hash: "#/essays/history", icon: <History className="w-4 h-4" /> },
+  { id: "essay_insights", label: "Performance Insights", hash: "#/essays/insights", icon: <BarChart3 className="w-4 h-4" /> },
+  { id: "essay_agent", label: "Coach Agent", hash: "#/essays/agent", icon: <Bot className="w-4 h-4" /> },
+];
+
+const BASEBALL_NAV_ITEMS = [
+  { id: "baseball_rater", label: "Player Rater", hash: "#/baseball/rater", icon: <Trophy className="w-4 h-4" /> },
+  { id: "baseball_projections", label: "Projections Lab", hash: "#/baseball/projections", icon: <Layers className="w-4 h-4" /> },
+  { id: "baseball_radar", label: "Breakout Radar", hash: "#/baseball/radar", icon: <Radar className="w-4 h-4" /> },
+  { id: "baseball_depth_charts", label: "Depth Charts", hash: "#/baseball/depth-charts", icon: <Users className="w-4 h-4" /> },
+  { id: "baseball_media", label: "News & Video", hash: "#/baseball/media", icon: <Newspaper className="w-4 h-4" /> },
+  { id: "baseball_scratchpad", label: "Scratch Pad", hash: "#/baseball/scratchpad", icon: <Bookmark className="w-4 h-4" /> },
+  { id: "baseball_draft", label: "Draft Board", hash: "#/baseball/draft", icon: <ListChecks className="w-4 h-4" /> },
+  { id: "baseball_portfolio", label: "DC Portfolio", hash: "#/baseball/portfolio", icon: <Briefcase className="w-4 h-4" /> },
+  { id: "baseball_settings", label: "League & Data Hub", hash: "#/baseball/settings", icon: <Database className="w-4 h-4" /> },
+  { id: "baseball_agent", label: "Draft Agent", hash: "#/baseball/agent", icon: <Bot className="w-4 h-4" /> },
+];
+
+const SITROOM_NAV_ITEMS = [
+  { id: "sitroom_map", label: "Command Map", hash: "#/sitroom/map", icon: <MapIcon className="w-4 h-4" /> },
+  { id: "sitroom_theaters", label: "Theaters & SitRep", hash: "#/sitroom/theaters", icon: <ShieldAlert className="w-4 h-4" /> },
+  { id: "sitroom_flashpoints", label: "Global Flashpoints", hash: "#/sitroom/flashpoints", icon: <Flame className="w-4 h-4" /> },
+  { id: "sitroom_news", label: "OSINT & Wire Feed", hash: "#/sitroom/news", icon: <Newspaper className="w-4 h-4" /> },
+  { id: "sitroom_video", label: "Video Briefings", hash: "#/sitroom/video", icon: <Youtube className="w-4 h-4" /> },
+  { id: "sitroom_agent", label: "Intel Agent", hash: "#/sitroom/agent", icon: <Bot className="w-4 h-4" /> },
+];
+
+const WATCHROOM_NAV_ITEMS = [
+  { id: "watchroom_discover", label: "Discover", hash: "#/watchroom/discover", icon: <Compass className="w-4 h-4" /> },
+  { id: "watchroom_sports", label: "Sports", hash: "#/watchroom/sports", icon: <Trophy className="w-4 h-4" /> },
+  { id: "watchroom_queue", label: "Queue & Tonight", hash: "#/watchroom/queue", icon: <Bookmark className="w-4 h-4" /> },
+  { id: "watchroom_trailers", label: "Trailers", hash: "#/watchroom/trailers", icon: <Film className="w-4 h-4" /> },
+  { id: "watchroom_news", label: "Ent. News", hash: "#/watchroom/news", icon: <Newspaper className="w-4 h-4" /> },
+  { id: "watchroom_tv", label: "TV Remotes", hash: "#/watchroom/tv", icon: <Tv className="w-4 h-4" /> },
+  { id: "watchroom_agent", label: "Watch Agent", hash: "#/watchroom/agent", icon: <Bot className="w-4 h-4" /> },
+];
+
+const TRIPS_NAV_ITEMS = [
+  { id: "trips_itinerary", label: "Itinerary & Map", hash: "#/trips/itinerary", icon: <MapIcon className="w-4 h-4" /> },
+  { id: "trips_sports", label: "Sports & Events", hash: "#/trips/sports", icon: <Ticket className="w-4 h-4" /> },
+  { id: "trips_explore", label: "Museums & Places", hash: "#/trips/explore", icon: <MapPin className="w-4 h-4" /> },
+  { id: "trips_logistics", label: "Bookings & Budget", hash: "#/trips/logistics", icon: <Receipt className="w-4 h-4" /> },
+  { id: "trips_agent", label: "Travel Agent", hash: "#/trips/agent", icon: <Bot className="w-4 h-4" /> },
+];
+
+const GAMES_NAV_ITEMS = [
+  { id: "games_lobby", label: "Couch Lobby", hash: "#/games/lobby", icon: <Gamepad2 className="w-4 h-4" /> },
+  { id: "games_connections", label: "Connections", hash: "#/games/connections", icon: <LayoutGrid className="w-4 h-4" /> },
+  { id: "games_crossword", label: "Crosswords", hash: "#/games/crossword", icon: <Puzzle className="w-4 h-4" /> },
+  { id: "games_spectrum", label: "Spectrum", hash: "#/games/spectrum", icon: <Compass className="w-4 h-4" /> },
+  { id: "games_sudoku", label: "Sudoku", hash: "#/games/sudoku", icon: <Grid3X3 className="w-4 h-4" /> },
+  { id: "games_trivia", label: "Trivia Duel", hash: "#/games/trivia", icon: <Users className="w-4 h-4" /> },
+  { id: "games_wordhunt", label: "Word Hunt", hash: "#/games/wordhunt", icon: <Search className="w-4 h-4" /> },
+  { id: "games_wordle", label: "Wordle", hash: "#/games/wordle", icon: <Type className="w-4 h-4" /> },
+  { id: "games_history", label: "Scores & Themes", hash: "#/games/history", icon: <Trophy className="w-4 h-4" /> },
+  { id: "games_agent", label: "Game Master", hash: "#/games/agent", icon: <Bot className="w-4 h-4" /> },
+];
+
+export const APP_REGISTRY: AppManifest[] = [
+  {
+    id: "stocks",
+    name: "Alpha",
+    subtitle: "GARP & Technical Terminal",
+    pageTitle: "Alpha — Quantitative Equity Analysis Terminal",
+    badgeCls: "from-cyan-500 to-emerald-500 text-slate-950",
+    activeNavCls: "bg-cyan-500/15 text-cyan-300 border border-cyan-500/30",
+    icon: <Activity className="w-4 h-4" />,
+    defaultTab: "home",
+    defaultHash: "#/home",
+    navItems: STOCK_NAV_ITEMS,
+    matchHash: (cleanHash: string) => {
+      if (cleanHash === "" || cleanHash === "#" || cleanHash === "#/") return "home";
+      if (/^#\/stock\/[^/?#]+$/i.test(cleanHash)) return "detail";
+      if (cleanHash === "#/watchlist") return "dashboard";
+      if (cleanHash === "#/lists") return "lists";
+      const found = STOCK_NAV_ITEMS.find((n) => n.hash === cleanHash);
+      return found ? found.id : null;
+    },
+    Component: StocksApp,
+  },
+  {
+    id: "sitroom",
+    name: "Briefcase",
+    subtitle: "Global Conflict & OSINT Tracker",
+    pageTitle: "Briefcase — Global Conflict & OSINT Tracker",
+    badgeCls: "from-rose-500 to-amber-500 text-slate-950",
+    activeNavCls: "bg-rose-500/15 text-rose-300 border border-rose-500/30",
+    icon: <Crosshair className="w-4 h-4" />,
+    defaultTab: "sitroom_map",
+    defaultHash: "#/sitroom/map",
+    navItems: SITROOM_NAV_ITEMS,
+    matchHash: (cleanHash: string) => {
+      if (cleanHash === "#/sitroom") return "sitroom_map";
+      const found = SITROOM_NAV_ITEMS.find((n) => n.hash === cleanHash);
+      return found ? found.id : null;
+    },
+    Component: SitRoomApp,
+  },
+  {
+    id: "baseball",
+    name: "Bullpen",
+    subtitle: "Roto Draft & Statcast Lab",
+    pageTitle: "Bullpen — Roto Draft & Statcast Lab",
+    badgeCls: "from-amber-400 to-emerald-500 text-slate-950",
+    activeNavCls: "bg-amber-500/15 text-amber-300 border border-amber-500/30",
+    icon: <Trophy className="w-4 h-4" />,
+    defaultTab: "baseball_rater",
+    defaultHash: "#/baseball/rater",
+    navItems: BASEBALL_NAV_ITEMS,
+    matchHash: (cleanHash: string) => {
+      if (cleanHash === "#/baseball") return "baseball_rater";
+      const found = BASEBALL_NAV_ITEMS.find((n) => n.hash === cleanHash);
+      return found ? found.id : null;
+    },
+    Component: BaseballApp,
+  },
+  {
+    id: "essays",
+    name: "Inkwell",
+    subtitle: "AI Rubric & Writing Coach",
+    pageTitle: "Inkwell — AI Rubric & Writing Coach",
+    badgeCls: "from-indigo-400 to-violet-500 text-slate-950",
+    activeNavCls: "bg-indigo-500/15 text-indigo-300 border border-indigo-500/30",
+    icon: <GraduationCap className="w-4 h-4" />,
+    defaultTab: "essay_grade",
+    defaultHash: "#/essays/grade",
+    navItems: ESSAY_NAV_ITEMS,
+    matchHash: (cleanHash: string) => {
+      if (cleanHash === "#/essays") return "essay_grade";
+      const found = ESSAY_NAV_ITEMS.find((n) => n.hash === cleanHash);
+      return found ? found.id : null;
+    },
+    Component: EssaysApp,
+  },
+  {
+    id: "games",
+    name: "Parlor",
+    subtitle: "Couch Puzzles & 2-Device Play",
+    pageTitle: "Parlor — Couch Puzzles & 2-Device Wi-Fi Play",
+    badgeCls: "from-emerald-400 to-teal-500 text-slate-950",
+    activeNavCls: "bg-emerald-500/15 text-emerald-300 border border-emerald-500/30",
+    icon: <Gamepad2 className="w-4 h-4" />,
+    defaultTab: "games_lobby",
+    defaultHash: "#/games/lobby",
+    navItems: GAMES_NAV_ITEMS,
+    matchHash: (cleanHash: string) => {
+      if (cleanHash === "#/games" || cleanHash === "#/games/couch") return "games_lobby";
+      const found = GAMES_NAV_ITEMS.find((n) => n.hash === cleanHash);
+      return found ? found.id : null;
+    },
+    Component: GamesApp,
+  },
+  {
+    id: "watchroom",
+    name: "Tube",
+    subtitle: "Streaming Hub & TV Remotes",
+    pageTitle: "Tube — Streaming Hub & Living Room TV Remotes",
+    badgeCls: "from-violet-500 to-fuchsia-500 text-slate-950",
+    activeNavCls: "bg-violet-500/15 text-violet-300 border border-violet-500/30",
+    icon: <Tv className="w-4 h-4" />,
+    defaultTab: "watchroom_discover",
+    defaultHash: "#/watchroom/discover",
+    navItems: WATCHROOM_NAV_ITEMS,
+    matchHash: (cleanHash: string) => {
+      if (cleanHash === "#/watchroom") return "watchroom_discover";
+      const found = WATCHROOM_NAV_ITEMS.find((n) => n.hash === cleanHash);
+      return found ? found.id : null;
+    },
+    Component: WatchRoomApp,
+  },
+  {
+    id: "trips",
+    name: "Wayfinder",
+    subtitle: "U.S. Cities, Sports & Trips",
+    pageTitle: "Wayfinder — U.S. Vacation, Sports & Attractions Planner",
+    badgeCls: "from-sky-400 to-indigo-500 text-slate-950",
+    activeNavCls: "bg-sky-500/15 text-sky-300 border border-sky-500/30",
+    icon: <Plane className="w-4 h-4" />,
+    defaultTab: "trips_itinerary",
+    defaultHash: "#/trips/itinerary",
+    navItems: TRIPS_NAV_ITEMS,
+    matchHash: (cleanHash: string) => {
+      if (cleanHash === "#/trips") return "trips_itinerary";
+      const found = TRIPS_NAV_ITEMS.find((n) => n.hash === cleanHash);
+      return found ? found.id : null;
+    },
+    Component: TripDeskApp,
+  },
+];
+
+export function resolveRoute(rawHash: string): {
+  isSystem: boolean;
+  appId: AppId | null;
+  tab: string;
+} {
+  const trimmed = (rawHash || "").trim().toLowerCase();
+  const withoutQuery = trimmed.split("?")[0];
+  const clean = withoutQuery === "#/" ? "#/" : withoutQuery.replace(/\/+$/, "");
+  if (clean === "#/system") {
+    return { isSystem: true, appId: null, tab: "system" };
+  }
+  for (const app of APP_REGISTRY) {
+    const tab = app.matchHash(clean);
+    if (tab !== null) {
+      return { isSystem: false, appId: app.id, tab };
+    }
+  }
+  const fallback = APP_REGISTRY[0];
+  return { isSystem: false, appId: fallback.id, tab: fallback.defaultTab };
+}

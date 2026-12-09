@@ -1,0 +1,329 @@
+import base64
+import random
+import sqlite3
+from typing import Any, Dict, List, Optional, Tuple
+
+from ...core.llm import (
+    _post_gemini_json,
+    call_gemini_multimodal_json,
+    require_gemini_key,
+)
+from .puzzles import (
+    CROSSWORD_SIZE_SPECS,
+    _GENERAL_CROSSWORD_FILLER,
+    build_crossword_from_clue_list,
+    encode_image_to_data_url,
+    fetch_wikipedia_topic_image,
+    pick_crossword_starter_cells,
+)
+
+MAX_UPLOAD_IMAGE_BYTES = 6 * 1024 * 1024
+
+
+def _prepare_picture_context(
+    include_picture: bool,
+    picture_query: str,
+    theme: str,
+    hide_caption: bool,
+    image_base64: Optional[str],
+) -> Optional[Dict[str, Any]]:
+    raw_b64 = (image_base64 or "").strip()
+    if raw_b64:
+        if "," in raw_b64 and raw_b64.lower().startswith("data:"):
+            raw_b64 = raw_b64.split(",", 1)[1]
+        try:
+            raw_bytes = base64.b64decode(raw_b64, validate=True)
+        except Exception as exc:
+            raise ValueError("Uploaded photo is not valid base64 image data.") from exc
+        if len(raw_bytes) > MAX_UPLOAD_IMAGE_BYTES:
+            raise ValueError("Uploaded photo must be 6 MB or smaller.")
+        try:
+            data_url, jpeg_bytes, mime = encode_image_to_data_url(raw_bytes, max_dim=720)
+        except Exception as exc:
+            raise ValueError("Could not read uploaded photo (try PNG or JPEG).") from exc
+        return {
+            "data_url": data_url,
+            "jpeg_bytes": jpeg_bytes,
+            "mime_type": mime,
+            "caption": (picture_query or theme).strip(),
+            "subject": theme,
+            "hide_caption": bool(hide_caption),
+            "is_upload": True,
+        }
+
+    clean_q = (picture_query or "").strip()
+    if include_picture or clean_q:
+        lookup = clean_q or theme
+        fetched = fetch_wikipedia_topic_image(lookup)
+        if not fetched or not fetched.get("data_url"):
+            return None
+        return {
+            "data_url": fetched["data_url"],
+            "jpeg_bytes": None,
+            "mime_type": None,
+            "caption": fetched["caption"],
+            "subject": theme,
+            "hide_caption": bool(hide_caption),
+            "is_upload": False,
+            "lookup": lookup,
+        }
+
+    return None
+
+
+def _invoke_gemini(
+    api_key: str,
+    prompt: str,
+    pic_ctx: Optional[Dict[str, Any]],
+    temperature: float = 0.35,
+) -> Dict[str, Any]:
+    if pic_ctx and pic_ctx.get("jpeg_bytes"):
+        return call_gemini_multimodal_json(
+            api_key,
+            prompt,
+            pic_ctx["mime_type"],
+            pic_ctx["jpeg_bytes"],
+            temperature=temperature,
+            timeout=50,
+        )
+    return _post_gemini_json(api_key, [{"text": prompt}], temperature=temperature, timeout=45)
+
+
+def _attach_picture_metadata(
+    puzzle: Dict[str, Any],
+    pic_ctx: Optional[Dict[str, Any]],
+) -> None:
+    if not pic_ctx or not pic_ctx.get("data_url"):
+        return
+    puzzle["image_data_url"] = pic_ctx["data_url"]
+    puzzle["image_caption"] = pic_ctx["caption"]
+    puzzle["image_subject"] = pic_ctx["subject"]
+    puzzle["hide_caption_until_solved"] = bool(pic_ctx.get("hide_caption", True))
+
+
+def generate_custom_theme_puzzle(
+    core_conn: sqlite3.Connection,
+    game_type: str,
+    theme: str,
+    size: str = "quick",
+    difficulty: str = "medium",
+    include_picture: bool = False,
+    picture_query: str = "",
+    hide_caption: bool = True,
+    image_base64: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Generate a custom themed puzzle via Gemini (optionally tied to a photo), validated before saving."""
+    clean_theme = (theme or "").strip()
+    if len(clean_theme) < 2:
+        raise ValueError("Please enter a theme (at least 2 characters).")
+
+    gt = (game_type or "").strip().lower()
+    api_key = require_gemini_key(core_conn)
+    pic_ctx = _prepare_picture_context(
+        include_picture=include_picture,
+        picture_query=picture_query,
+        theme=clean_theme,
+        hide_caption=hide_caption,
+        image_base64=image_base64,
+    )
+
+    pic_instruction = ""
+    if pic_ctx:
+        if pic_ctx.get("is_upload"):
+            pic_instruction = (
+                "\n- IMPORTANT PICTURE REQUIREMENT: An image is attached and will be shown inside the game UI! "
+                "Include 3 to 5 clues/items prefixed with '📷 ' that directly refer to visual details, people, "
+                "objects, landmarks, or concepts visible in the attached photo."
+            )
+        else:
+            pic_instruction = (
+                f"\n- IMPORTANT PICTURE REQUIREMENT: A photo of '{pic_ctx['lookup']}' is shown alongside this game! "
+                "Include 3 to 5 clues/items prefixed with '📷 ' that directly reference the pictured subject "
+                f"('{pic_ctx['lookup']}') while weaving it into the broader theme '{clean_theme}'."
+            )
+
+    if gt == "crossword":
+        raw_size = (size or "quick").strip().lower()
+        clean_size = raw_size if raw_size in CROSSWORD_SIZE_SPECS else "quick"
+        clean_diff = (difficulty or "medium").strip().lower()
+        if clean_diff not in ("easy", "medium", "hard"):
+            clean_diff = "medium"
+        spec = CROSSWORD_SIZE_SPECS[clean_size]
+        grid_dim = int(spec["grid_dim"])
+        max_words = int(spec["max_words"])
+        ask_count = "28 to 34" if grid_dim >= 13 else "22 to 26"
+        diff_guide = {
+            "easy": "Monday-style Easy: straightforward, direct clues and everyday approachable words.",
+            "medium": "Wednesday-style Medium: crisp, playful clues with light puns and variety.",
+            "hard": "Saturday-style Hard: clever wordplay/misdirection clues and rich evocative vocabulary.",
+        }[clean_diff]
+        prompt = (
+            f"Create a playful, family-friendly themed crossword word bank about: '{clean_theme}'.\n"
+            f"Difficulty style: {diff_guide}\n"
+            "Return JSON with exact shape:\n"
+            '{"title": "Short catch title", "entries": [{"word": "UPPERCASE", "clue": "Crisp crossword clue"}]}\n'
+            "Rules:\n"
+            f"- Provide {ask_count} entries so plenty of intersecting words fit.\n"
+            f"- Every 'word' MUST be 3 to {grid_dim - 1} ASCII letters A-Z ONLY (no spaces, hyphens, apostrophes, or numbers).\n"
+            "- Prefer common vowels (A, E, I, O, R, S, T, N, L) so words cross easily.\n"
+            "- Keep clues fun, clear, and under 80 characters."
+            + pic_instruction
+        )
+        raw = _invoke_gemini(api_key, prompt, pic_ctx, temperature=0.35)
+        raw_entries = raw.get("entries") or []
+        parsed_entries: List[Tuple[str, str]] = []
+        for item in raw_entries:
+            if not isinstance(item, dict):
+                continue
+            w = "".join(ch for ch in str(item.get("word") or "").upper() if "A" <= ch <= "Z")
+            c = str(item.get("clue") or "").strip()
+            if 3 <= len(w) <= grid_dim and c:
+                parsed_entries.append((w, c))
+        # Prioritize photo-clue entries first, then longest-first
+        parsed_entries.sort(key=lambda pair: (0 if "📷" in pair[1] else 1, -len(pair[0])))
+        if len(parsed_entries) < 5:
+            raise ValueError("Gemini did not return enough valid crossword words for this theme.")
+        if clean_size in ("midi", "standard", "sunday", "quick"):
+            parsed_entries.extend(_GENERAL_CROSSWORD_FILLER)
+        title = str(raw.get("title") or f"{clean_theme} Crossword").strip()
+        if pic_ctx and pic_ctx.get("data_url") and not title.startswith("📷"):
+            title = f"📷 {title}"
+        puzzle = build_crossword_from_clue_list(
+            title=title,
+            theme=clean_theme,
+            entries=parsed_entries,
+            grid_size=grid_dim,
+            size_label=clean_size,
+            max_words=max_words,
+        )
+        puzzle["difficulty"] = clean_diff
+        puzzle["starter_cells"] = (
+            pick_crossword_starter_cells(puzzle, random.Random()) if clean_diff == "easy" else []
+        )
+        _attach_picture_metadata(puzzle, pic_ctx)
+        if len(puzzle["clues"]["across"]) + len(puzzle["clues"]["down"]) < 4:
+            raise ValueError("Generated words did not intersect densely enough; please try a slightly broader theme.")
+        return {"title": title, "puzzle": puzzle}
+
+    if gt == "connections":
+        prompt = (
+            f"Create a clever 4x4 Connections-style word grouping puzzle themed around: '{clean_theme}'.\n"
+            "Return JSON with exact shape:\n"
+            '{"title": "Short title", "groups": [\n'
+            '  {"color": "yellow", "category": "Easiest obvious category", "items": ["W1", "W2", "W3", "W4"]},\n'
+            '  {"color": "green", "category": "Medium category", "items": ["W5", "W6", "W7", "W8"]},\n'
+            '  {"color": "blue", "category": "Trickier category", "items": ["W9", "W10", "W11", "W12"]},\n'
+            '  {"color": "purple", "category": "Clever wordplay / fill-in-the-blank category", "items": ["W13", "W14", "W15", "W16"]}\n'
+            "]}\n"
+            "Rules:\n"
+            "- Exactly 4 groups (yellow, green, blue, purple), each with exactly 4 distinct single words or short 1-2 word phrases.\n"
+            "- All 16 items MUST be 100% unique (no duplicates across groups) and formatted UPPERCASE."
+            + pic_instruction
+        )
+        raw = _invoke_gemini(api_key, prompt, pic_ctx, temperature=0.4)
+        raw_groups = raw.get("groups") or []
+        if not isinstance(raw_groups, list) or len(raw_groups) != 4:
+            raise ValueError("Gemini Connections output must contain exactly 4 groups.")
+        colors = ["yellow", "green", "blue", "purple"]
+        groups: List[Dict[str, Any]] = []
+        seen_items: set[str] = set()
+        for idx, g in enumerate(raw_groups):
+            if not isinstance(g, dict):
+                raise ValueError("Invalid group object in Connections response.")
+            cat = str(g.get("category") or "").strip()
+            items = [str(x).strip().upper() for x in (g.get("items") or []) if str(x).strip()]
+            if not cat or len(items) != 4:
+                raise ValueError(f"Group {idx + 1} must have a category and 4 items.")
+            for it in items:
+                if it in seen_items:
+                    raise ValueError(f"Duplicate item '{it}' in generated Connections puzzle.")
+                seen_items.add(it)
+            groups.append({"color": colors[idx], "category": cat, "items": items})
+
+        tiles = [it for grp in groups for it in grp["items"]]
+        random.shuffle(tiles)
+        title = str(raw.get("title") or f"{clean_theme} Connections").strip()
+        if pic_ctx and pic_ctx.get("data_url") and not title.startswith("📷"):
+            title = f"📷 {title}"
+        puzzle = {"title": title, "tiles": tiles, "groups": groups}
+        _attach_picture_metadata(puzzle, pic_ctx)
+        return {"title": title, "puzzle": puzzle}
+
+    if gt == "trivia":
+        prompt = (
+            f"Create an 8-question couples couch trivia pack on the theme: '{clean_theme}'.\n"
+            "Return JSON with exact shape:\n"
+            '{"title": "Short trivia title", "questions": [\n'
+            '  {"question": "...", "options": ["A", "B", "C", "D"], "correct_index": 0, "fun_fact": "One-sentence fun explanation"}\n'
+            "]}\n"
+            "Rules:\n"
+            "- Exactly 8 engaging questions (mix of approachable & clever).\n"
+            "- Each question MUST have exactly 4 distinct options and a valid integer correct_index (0, 1, 2, or 3)."
+            + pic_instruction
+        )
+        raw = _invoke_gemini(api_key, prompt, pic_ctx, temperature=0.35)
+        raw_qs = raw.get("questions") or []
+        questions: List[Dict[str, Any]] = []
+        for q in raw_qs:
+            if not isinstance(q, dict):
+                continue
+            q_text = str(q.get("question") or "").strip()
+            opts = [str(o).strip() for o in (q.get("options") or []) if str(o).strip()]
+            cidx = q.get("correct_index")
+            if q_text and len(opts) == 4 and isinstance(cidx, int) and 0 <= cidx <= 3:
+                questions.append(
+                    {
+                        "category": clean_theme.lower().replace(" ", "_"),
+                        "question": q_text,
+                        "options": opts,
+                        "correct_index": cidx,
+                        "fun_fact": str(q.get("fun_fact") or "").strip(),
+                    }
+                )
+        if len(questions) < 4:
+            raise ValueError("Gemini returned too few valid trivia questions.")
+        title = str(raw.get("title") or f"{clean_theme} Trivia").strip()
+        if pic_ctx and pic_ctx.get("data_url") and not title.startswith("📷"):
+            title = f"📷 {title}"
+        puzzle = {"title": title, "category": clean_theme, "questions": questions[:10]}
+        _attach_picture_metadata(puzzle, pic_ctx)
+        return {"title": title, "puzzle": puzzle}
+
+    if gt == "spectrum":
+        prompt = (
+            f"Create 8 playful opposing two-ended spectrum scales (like the party game Wavelength) themed around: '{clean_theme}'.\n"
+            "Return JSON with exact shape:\n"
+            '{"title": "Short title", "scales": [{"left": "Left extreme", "right": "Right extreme"}]}\n'
+            "Rules:\n"
+            "- Scales should spark fun debate and creative 1-to-3 word clues (e.g. 'Quiet' <-> 'Loud')."
+            + pic_instruction
+        )
+        raw = _invoke_gemini(api_key, prompt, pic_ctx, temperature=0.45)
+        raw_scales = raw.get("scales") or []
+        rounds: List[Dict[str, Any]] = []
+        for sc in raw_scales[:10]:
+            if not isinstance(sc, dict):
+                continue
+            left = str(sc.get("left") or "").strip()
+            right = str(sc.get("right") or "").strip()
+            if left and right:
+                rounds.append(
+                    {
+                        "round_num": len(rounds) + 1,
+                        "left": left,
+                        "right": right,
+                        "target": random.randint(8, 92),
+                    }
+                )
+        if len(rounds) < 4:
+            raise ValueError("Gemini returned too few valid spectrum scales.")
+        title = str(raw.get("title") or f"{clean_theme} Spectrum").strip()
+        if pic_ctx and pic_ctx.get("data_url") and not title.startswith("📷"):
+            title = f"📷 {title}"
+        puzzle = {"title": title, "rounds": rounds}
+        _attach_picture_metadata(puzzle, pic_ctx)
+        return {"title": title, "puzzle": puzzle}
+
+    raise ValueError(
+        f"Custom AI themes are supported for crossword, connections, trivia, and spectrum (got '{game_type}')."
+    )

@@ -1,0 +1,559 @@
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime, timezone
+import html
+import json
+import os
+import re
+import sqlite3
+from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import parse_qs, urlparse
+import xml.etree.ElementTree as ET
+
+import requests
+from youtube_transcript_api import YouTubeTranscriptApi
+
+from ...core.url_safety import validate_outbound_url
+from .ai import DEFAULT_GEMINI_MODEL, call_gemini_json
+from .schema import get_settings
+from .news import _load_watchlist_pairs, _parse_pubdate, tag_articles_with_watchlist
+
+CACHE_TTL_SECONDS = 600
+_YT_CACHE: Dict[str, Any] = {"ts": None, "data": None}
+
+_HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
+_VIDEO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
+_CHANNEL_ID_RE = re.compile(r"^UC[A-Za-z0-9_-]{20,}$")
+_HTML_CHANNEL_ID_RE = re.compile(r'"(?:externalId|channelId|browseId)"\s*:\s*"(UC[A-Za-z0-9_-]{20,})"')
+_OG_TITLE_RE = re.compile(r'<meta\s+property="og:title"\s+content="([^"]+)"', re.IGNORECASE)
+_WS_RE = re.compile(r"\s+")
+
+
+def invalidate_youtube_cache() -> None:
+    _YT_CACHE["ts"] = None
+    _YT_CACHE["data"] = None
+
+
+def _local_tag(tag: str) -> str:
+    if "}" in tag:
+        return tag.split("}", 1)[1]
+    return tag
+
+
+def extract_video_id(url_or_id: str) -> Optional[str]:
+    raw = (url_or_id or "").strip()
+    if not raw:
+        return None
+    if _VIDEO_ID_RE.match(raw):
+        return raw
+
+    if not raw.startswith(("http://", "https://")):
+        raw = "https://" + raw
+    parsed = urlparse(raw)
+    host = (parsed.netloc or "").lower()
+    path = parsed.path or ""
+
+    if "youtu.be" in host:
+        seg = path.strip("/").split("/")[0]
+        if _VIDEO_ID_RE.match(seg):
+            return seg
+
+    if "youtube.com" in host or "youtube-nocookie.com" in host:
+        qs = parse_qs(parsed.query)
+        v = (qs.get("v") or [None])[0]
+        if v and _VIDEO_ID_RE.match(v):
+            return v
+        parts = [p for p in path.strip("/").split("/") if p]
+        if len(parts) >= 2 and parts[0] in ("shorts", "live", "embed", "v"):
+            if _VIDEO_ID_RE.match(parts[1]):
+                return parts[1]
+    return None
+
+
+def resolve_youtube_channel(raw_input: str) -> Tuple[str, str, Optional[str]]:
+    raw = (raw_input or "").strip()
+    if not raw:
+        raise ValueError("Channel handle, URL, or channel ID is required")
+
+    if _CHANNEL_ID_RE.match(raw):
+        cid = raw
+        handle = None
+        url = f"https://www.youtube.com/channel/{cid}"
+    elif "/channel/" in raw:
+        m = re.search(r"/channel/(UC[A-Za-z0-9_-]{20,})", raw)
+        if not m:
+            raise ValueError("Could not extract channel ID from URL")
+        cid = m.group(1)
+        handle = None
+        url = f"https://www.youtube.com/channel/{cid}"
+    else:
+        if raw.startswith(("http://", "https://")):
+            url = validate_outbound_url(raw, allowed_hosts={"youtube.com", "youtu.be"}, allow_subdomains=True)
+            m = re.search(r"/@([A-Za-z0-9._-]+)", raw)
+            handle = f"@{m.group(1)}" if m else None
+        else:
+            clean_handle = raw if raw.startswith("@") else f"@{raw}"
+            handle = clean_handle
+            url = f"https://www.youtube.com/{clean_handle}"
+
+        try:
+            resp = requests.get(url, headers=_HEADERS, timeout=12)
+        except requests.RequestException as exc:
+            raise ValueError(f"Could not reach YouTube to resolve '{raw_input}': {exc}") from exc
+        if resp.status_code != 200 or not resp.text:
+            raise ValueError(f"Could not resolve YouTube channel from '{raw_input}'")
+        m_cid = _HTML_CHANNEL_ID_RE.search(resp.text)
+        if not m_cid:
+            raise ValueError(f"Channel ID not found for '{raw_input}'")
+        cid = m_cid.group(1)
+        m_title = _OG_TITLE_RE.search(resp.text)
+        name = html.unescape(m_title.group(1)).strip() if m_title else (handle or cid)
+        return cid, name, handle
+
+    # Fetch Atom feed or page title to get the friendly channel name
+    name = cid
+    try:
+        feed_resp = requests.get(
+            f"https://www.youtube.com/feeds/videos.xml?channel_id={cid}",
+            headers=_HEADERS,
+            timeout=10,
+        )
+        if feed_resp.status_code == 200 and feed_resp.text:
+            root = ET.fromstring(feed_resp.text)
+            for child in root:
+                if _local_tag(child.tag) == "title" and child.text:
+                    name = child.text.strip()
+                    break
+    except Exception:
+        pass
+    return cid, name, handle
+
+
+def parse_youtube_atom(
+    xml_text: str,
+    channel_id: str,
+    channel_name: str,
+    category: str,
+) -> List[Dict[str, Any]]:
+    if not xml_text or not xml_text.strip():
+        return []
+    try:
+        root = ET.fromstring(xml_text)
+    except ET.ParseError:
+        return []
+
+    videos: List[Dict[str, Any]] = []
+    for elem in root:
+        if _local_tag(elem.tag) != "entry":
+            continue
+
+        video_id: Optional[str] = None
+        title: Optional[str] = None
+        link_url: Optional[str] = None
+        published_raw: Optional[str] = None
+        description: Optional[str] = None
+        thumbnail_url: Optional[str] = None
+
+        for child in elem:
+            t = _local_tag(child.tag)
+            text = (child.text or "").strip()
+            if t == "videoId" and text:
+                video_id = text
+            elif t == "title" and text and not title:
+                title = html.unescape(_WS_RE.sub(" ", text)).strip()
+            elif t == "link":
+                href = (child.attrib.get("href") or "").strip()
+                if href and not link_url:
+                    link_url = href
+            elif t in ("published", "updated") and text and not published_raw:
+                published_raw = text
+            elif t == "group":
+                for sub in child:
+                    st = _local_tag(sub.tag)
+                    sub_text = (sub.text or "").strip()
+                    if st == "description" and sub_text and not description:
+                        desc_clean = _WS_RE.sub(" ", html.unescape(sub_text)).strip()
+                        description = desc_clean[:500]
+                    elif st == "thumbnail":
+                        turl = (sub.attrib.get("url") or "").strip()
+                        if turl and not thumbnail_url:
+                            thumbnail_url = turl
+
+        if not video_id and link_url:
+            video_id = extract_video_id(link_url)
+        if not video_id or not title:
+            continue
+
+        videos.append({
+            "video_id": video_id,
+            "title": title,
+            "channel_id": channel_id,
+            "channel_name": channel_name,
+            "category": category,
+            "published_at": _parse_pubdate(published_raw),
+            "thumbnail_url": thumbnail_url or f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg",
+            "video_url": link_url or f"https://www.youtube.com/watch?v={video_id}",
+            "description": description,
+            "tickers": [],
+        })
+    return videos
+
+
+def _fetch_channel_videos(channel: Dict[str, Any]) -> List[Dict[str, Any]]:
+    cid = channel["channel_id"]
+    url = f"https://www.youtube.com/feeds/videos.xml?channel_id={cid}"
+    try:
+        resp = requests.get(url, headers=_HEADERS, timeout=10)
+        if resp.status_code != 200 or not resp.text:
+            return []
+        return parse_youtube_atom(
+            resp.text,
+            channel_id=cid,
+            channel_name=channel["name"],
+            category=channel.get("category") or "Macro & Markets",
+        )
+    except Exception:
+        return []
+
+
+def _row_to_analysis(row: sqlite3.Row) -> Dict[str, Any]:
+    def _loads(raw: Optional[str]) -> List[str]:
+        if not raw:
+            return []
+        try:
+            val = json.loads(raw)
+            return [str(x) for x in val] if isinstance(val, list) else []
+        except Exception:
+            return []
+
+    return {
+        "video_id": row["video_id"],
+        "title": row["title"],
+        "channel_name": row["channel_name"],
+        "published_at": row["published_at"],
+        "thumbnail_url": row["thumbnail_url"],
+        "video_url": row["video_url"],
+        "stance": row["stance"] or "Neutral",
+        "summary": row["summary"] or "",
+        "thesis": _loads(row["thesis_json"]),
+        "risks": _loads(row["risks_json"]),
+        "valuation_notes": _loads(row["valuation_notes_json"]),
+        "tickers": _loads(row["tickers_json"]),
+        "transcript_excerpt": row["transcript_excerpt"],
+        "model_used": row["model_used"],
+        "analyzed_at": row["analyzed_at"],
+    }
+
+
+def list_youtube_channels(conn: sqlite3.Connection) -> List[Dict[str, Any]]:
+    rows = conn.execute(
+        "SELECT channel_id, name, handle, category, added_at FROM youtube_channels ORDER BY added_at ASC, name ASC"
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def list_youtube_analyses(conn: sqlite3.Connection) -> List[Dict[str, Any]]:
+    rows = conn.execute(
+        "SELECT * FROM youtube_analyses ORDER BY analyzed_at DESC"
+    ).fetchall()
+    return [_row_to_analysis(r) for r in rows]
+
+
+def get_youtube_analyses_for_stock(conn: sqlite3.Connection, symbol: str) -> List[Dict[str, Any]]:
+    sym = (symbol or "").strip().upper()
+    if not sym:
+        return []
+    matched: List[Dict[str, Any]] = []
+    for item in list_youtube_analyses(conn):
+        if sym in (item.get("tickers") or []):
+            matched.append(item)
+    return matched
+
+
+def _get_gemini_api_key(conn: sqlite3.Connection) -> str:
+    cfg = get_settings(conn)
+    key = str(cfg.get("gemini_api_key") or "").strip()
+    if key:
+        return key
+    return os.environ.get("GEMINI_API_KEY", "").strip()
+
+
+def get_youtube_feed(
+    conn: sqlite3.Connection,
+    force_refresh: bool = False,
+) -> Dict[str, Any]:
+    channels = list_youtube_channels(conn)
+    has_gemini_key = bool(_get_gemini_api_key(conn))
+    analyses_rows = conn.execute("SELECT * FROM youtube_analyses").fetchall()
+    analyses_map = {r["video_id"]: _row_to_analysis(r) for r in analyses_rows}
+
+    now = datetime.now(timezone.utc)
+    if (
+        not force_refresh
+        and _YT_CACHE["data"] is not None
+        and _YT_CACHE["ts"] is not None
+        and (now - _YT_CACHE["ts"]).total_seconds() < CACHE_TTL_SECONDS
+    ):
+        cached = _YT_CACHE["data"]
+        # Attach latest analysis statuses + gemini key presence
+        updated_videos = []
+        for v in cached["videos"]:
+            v_copy = dict(v)
+            v_copy["analysis"] = analyses_map.get(v["video_id"])
+            updated_videos.append(v_copy)
+        return {
+            "channels": channels,
+            "videos": updated_videos,
+            "updated_at": cached["updated_at"],
+            "has_gemini_key": has_gemini_key,
+        }
+
+    raw_videos: List[Dict[str, Any]] = []
+    with ThreadPoolExecutor(max_workers=8) as executor:
+        futures = [executor.submit(_fetch_channel_videos, ch) for ch in channels]
+        for fut in as_completed(futures):
+            try:
+                raw_videos.extend(fut.result())
+            except Exception:
+                pass
+
+    seen: set[str] = set()
+    unique_videos: List[Dict[str, Any]] = []
+    for vid in raw_videos:
+        if vid["video_id"] in seen:
+            continue
+        seen.add(vid["video_id"])
+        unique_videos.append(vid)
+
+    unique_videos.sort(key=lambda v: v.get("published_at") or "", reverse=True)
+
+    watchlist_pairs = _load_watchlist_pairs(conn)
+    if watchlist_pairs and unique_videos:
+        # tag_articles_with_watchlist reads title & summary keys
+        temp_items = [
+            {"title": v["title"], "summary": v.get("description") or ""}
+            for v in unique_videos
+        ]
+        tag_articles_with_watchlist(temp_items, watchlist_pairs)
+        for v, t in zip(unique_videos, temp_items):
+            v["tickers"] = t.get("tickers", [])
+
+    if unique_videos or not channels:
+        _YT_CACHE["ts"] = now
+        _YT_CACHE["data"] = {
+            "videos": unique_videos,
+            "updated_at": now.isoformat(),
+        }
+
+    enriched = []
+    for v in unique_videos:
+        v_copy = dict(v)
+        v_copy["analysis"] = analyses_map.get(v["video_id"])
+        enriched.append(v_copy)
+
+    return {
+        "channels": channels,
+        "videos": enriched,
+        "updated_at": now.isoformat(),
+        "has_gemini_key": has_gemini_key,
+    }
+
+
+def _fetch_transcript_text(video_id: str) -> str:
+    # Supports both youtube-transcript-api >= 1.0 (instance.fetch) and legacy get_transcript
+    if hasattr(YouTubeTranscriptApi, "fetch"):
+        api = YouTubeTranscriptApi()
+        fetched = api.fetch(video_id, languages=["en", "en-US", "en-GB"])
+        segments = [
+            (getattr(snippet, "text", None) or (snippet.get("text") if isinstance(snippet, dict) else "") or "")
+            for snippet in fetched
+        ]
+    else:
+        raw_list = YouTubeTranscriptApi.get_transcript(video_id, languages=["en", "en-US", "en-GB"])
+        segments = [str(item.get("text") or "") for item in raw_list]
+
+    joined = _WS_RE.sub(" ", " ".join(segments)).strip()
+    if not joined:
+        raise ValueError("Transcript was empty for this video.")
+    return joined
+
+
+def _fetch_video_oembed(video_id: str) -> Dict[str, Any]:
+    url = f"https://www.youtube.com/oembed?url=https://www.youtube.com/watch?v={video_id}&format=json"
+    try:
+        resp = requests.get(url, headers=_HEADERS, timeout=8)
+        if resp.status_code == 200:
+            data = resp.json()
+            return {
+                "title": data.get("title") or f"YouTube Video {video_id}",
+                "channel_name": data.get("author_name") or "YouTube",
+                "thumbnail_url": data.get("thumbnail_url") or f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg",
+            }
+    except Exception:
+        pass
+    return {
+        "title": f"YouTube Video {video_id}",
+        "channel_name": "YouTube",
+        "thumbnail_url": f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg",
+    }
+
+
+def _call_gemini_analysis(
+    api_key: str,
+    title: str,
+    channel_name: str,
+    transcript: str,
+) -> Dict[str, Any]:
+    clipped = transcript[:28000]
+    prompt = (
+        "You are an institutional equity and macro research analyst.\n"
+        f"Analyze the following YouTube video transcript.\n"
+        f"Title: {title}\n"
+        f"Channel: {channel_name}\n\n"
+        "Return a valid JSON object with these exact keys:\n"
+        '- "stance": one of "Bullish", "Neutral", or "Bearish" reflecting the speaker\'s overall market/equity view\n'
+        '- "summary": concise 2-3 sentence executive summary of the thesis and key takeaways\n'
+        '- "thesis": array of 3-5 crisp bullet strings covering main arguments, macro drivers, or catalysts\n'
+        '- "risks": array of 2-4 crisp bullet strings covering key risks or bear arguments mentioned\n'
+        '- "valuation_notes": array of 0-4 strings noting any price targets, multiples, rates/yield levels, or macro forecasts\n'
+        '- "tickers": array of uppercase US stock ticker symbols explicitly discussed or relevant (max 8)\n\n'
+        f"Transcript:\n{clipped}"
+    )
+
+    parsed = call_gemini_json(api_key, prompt, temperature=0.2, timeout=45)
+    stance = str(parsed.get("stance") or "Neutral").strip().title()
+    if stance not in ("Bullish", "Neutral", "Bearish"):
+        stance = "Neutral"
+
+    def _str_list(val: Any) -> List[str]:
+        if not isinstance(val, list):
+            return []
+        return [str(x).strip() for x in val if str(x).strip()]
+
+    raw_tickers = _str_list(parsed.get("tickers"))
+    clean_tickers = sorted({re.sub(r"[^A-Z0-9.-]", "", t.upper()) for t in raw_tickers if t.strip()})[:8]
+
+    return {
+        "stance": stance,
+        "summary": str(parsed.get("summary") or "").strip(),
+        "thesis": _str_list(parsed.get("thesis")),
+        "risks": _str_list(parsed.get("risks")),
+        "valuation_notes": _str_list(parsed.get("valuation_notes")),
+        "tickers": clean_tickers,
+    }
+
+
+def analyze_youtube_video(
+    conn: sqlite3.Connection,
+    url_or_id: str,
+    force_refresh: bool = False,
+) -> Dict[str, Any]:
+    video_id = extract_video_id(url_or_id)
+    if not video_id:
+        raise ValueError(f"Invalid YouTube URL or video ID: '{url_or_id}'")
+
+    if not force_refresh:
+        existing = conn.execute(
+            "SELECT * FROM youtube_analyses WHERE video_id = ?",
+            (video_id,),
+        ).fetchone()
+        if existing:
+            return _row_to_analysis(existing)
+
+    # Pull metadata from cached feed if available, else oEmbed
+    meta: Dict[str, Any] = {}
+    cached_data = _YT_CACHE.get("data")
+    if cached_data:
+        for v in cached_data.get("videos", []):
+            if v.get("video_id") == video_id:
+                meta = v
+                break
+    if not meta:
+        meta = _fetch_video_oembed(video_id)
+
+    title = meta.get("title") or f"YouTube Video {video_id}"
+    channel_name = meta.get("channel_name") or "YouTube"
+    published_at = meta.get("published_at")
+    thumbnail_url = meta.get("thumbnail_url") or f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg"
+    video_url = meta.get("video_url") or f"https://www.youtube.com/watch?v={video_id}"
+
+    try:
+        transcript = _fetch_transcript_text(video_id)
+    except Exception as exc:
+        raise ValueError(f"Could not fetch captions/transcript for {video_id}: {exc}")
+
+    excerpt = transcript[:1200] + ("..." if len(transcript) > 1200 else "")
+    watchlist_pairs = _load_watchlist_pairs(conn)
+    matched_stub = [{"title": title, "summary": transcript[:8000]}]
+    if watchlist_pairs:
+        tag_articles_with_watchlist(matched_stub, watchlist_pairs)
+    fallback_tickers = matched_stub[0].get("tickers", [])
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    api_key = _get_gemini_api_key(conn)
+    if not api_key:
+        # Return transcript-only preview without caching so adding a key later runs Gemini
+        return {
+            "video_id": video_id,
+            "title": title,
+            "channel_name": channel_name,
+            "published_at": published_at,
+            "thumbnail_url": thumbnail_url,
+            "video_url": video_url,
+            "stance": "Neutral",
+            "summary": "Add your Gemini API key in Scoring Settings to generate an AI thesis, risk breakdown, and valuation summary from this transcript.",
+            "thesis": [],
+            "risks": [],
+            "valuation_notes": [],
+            "tickers": fallback_tickers,
+            "transcript_excerpt": excerpt,
+            "model_used": "transcript-only",
+            "analyzed_at": now_iso,
+        }
+
+    ai_result = _call_gemini_analysis(api_key, title, channel_name, transcript)
+    merged_tickers = sorted(set(ai_result["tickers"]) | set(fallback_tickers))[:8]
+
+    conn.execute(
+        """
+        INSERT INTO youtube_analyses (
+            video_id, title, channel_name, published_at, thumbnail_url, video_url,
+            stance, summary, thesis_json, risks_json, valuation_notes_json, tickers_json,
+            transcript_excerpt, model_used, analyzed_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(video_id) DO UPDATE SET
+            title = excluded.title,
+            channel_name = excluded.channel_name,
+            published_at = COALESCE(excluded.published_at, youtube_analyses.published_at),
+            thumbnail_url = excluded.thumbnail_url,
+            video_url = excluded.video_url,
+            stance = excluded.stance,
+            summary = excluded.summary,
+            thesis_json = excluded.thesis_json,
+            risks_json = excluded.risks_json,
+            valuation_notes_json = excluded.valuation_notes_json,
+            tickers_json = excluded.tickers_json,
+            transcript_excerpt = excluded.transcript_excerpt,
+            model_used = excluded.model_used,
+            analyzed_at = excluded.analyzed_at
+        """,
+        (
+            video_id,
+            title,
+            channel_name,
+            published_at,
+            thumbnail_url,
+            video_url,
+            ai_result["stance"],
+            ai_result["summary"],
+            json.dumps(ai_result["thesis"]),
+            json.dumps(ai_result["risks"]),
+            json.dumps(ai_result["valuation_notes"]),
+            json.dumps(merged_tickers),
+            excerpt,
+            DEFAULT_GEMINI_MODEL,
+            now_iso,
+        ),
+    )
+    conn.commit()
+    row = conn.execute("SELECT * FROM youtube_analyses WHERE video_id = ?", (video_id,)).fetchone()
+    return _row_to_analysis(row)

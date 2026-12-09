@@ -1,0 +1,950 @@
+from datetime import datetime, timezone
+import json
+import re
+import sqlite3
+import statistics
+from typing import Any, Dict, List, Optional
+
+from ...core.llm import (
+    DEFAULT_GEMINI_MODEL,
+    _require_gemini_key,
+    _str_list,
+    call_gemini_json,
+    call_gemini_multimodal_json,
+)
+from .insider import INSIDER_FEED_CACHE_KEY
+from .schema import (
+    compute_live_model_metrics,
+    get_score_deltas_7d,
+    get_score_history,
+    get_settings,
+)
+from .market_data import fetch_chart_series, fetch_stock_catalysts
+from .markets import get_markets_overview
+from .news import get_recent_form4_symbols, get_wsj_news, get_wsj_news_for_stock
+
+
+def _clean_tickers(val: Any, limit: int = 10) -> List[str]:
+    items = _str_list(val)
+    seen: set[str] = set()
+    cleaned: List[str] = []
+    for t in items:
+        sym = re.sub(r"[^A-Z0-9.-]", "", t.upper())
+        if sym and sym not in seen:
+            seen.add(sym)
+            cleaned.append(sym)
+        if len(cleaned) >= limit:
+            break
+    return cleaned
+
+
+def _get_cached_ai(conn: sqlite3.Connection, cache_key: str) -> Optional[Dict[str, Any]]:
+    row = conn.execute(
+        "SELECT payload_json FROM ai_cache WHERE cache_key = ?",
+        (cache_key,),
+    ).fetchone()
+    if not row:
+        return None
+    try:
+        return json.loads(row["payload_json"])
+    except Exception:
+        return None
+
+
+def _save_cached_ai(
+    conn: sqlite3.Connection,
+    cache_key: str,
+    payload: Dict[str, Any],
+    model_used: str,
+) -> None:
+    now_iso = datetime.now(timezone.utc).isoformat()
+    conn.execute(
+        """
+        INSERT INTO ai_cache (cache_key, payload_json, model_used, created_at)
+        VALUES (?, ?, ?, ?)
+        ON CONFLICT(cache_key) DO UPDATE SET
+            payload_json = excluded.payload_json,
+            model_used = excluded.model_used,
+            created_at = excluded.created_at
+        """,
+        (cache_key, json.dumps(payload), model_used, now_iso),
+    )
+    conn.commit()
+
+
+def _today_brief_key() -> str:
+    return f"brief:{datetime.now(timezone.utc).strftime('%Y-%m-%d')}"
+
+
+def get_cached_morning_brief(conn: sqlite3.Connection) -> Optional[Dict[str, Any]]:
+    return _get_cached_ai(conn, _today_brief_key())
+
+
+def generate_morning_brief(
+    conn: sqlite3.Connection,
+    force_refresh: bool = False,
+) -> Dict[str, Any]:
+    cache_key = _today_brief_key()
+    if not force_refresh:
+        cached = _get_cached_ai(conn, cache_key)
+        if cached:
+            return cached
+
+    api_key = _require_gemini_key(conn)
+
+    # 1. Markets & Sentiment
+    markets_ctx: Dict[str, Any] = {}
+    try:
+        ov = get_markets_overview(force_refresh=False)
+        def _slim(arr: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+            return [
+                {
+                    "symbol": x.get("display_symbol"),
+                    "name": x.get("name"),
+                    "price": x.get("price"),
+                    "chg_1d_pct": round((x["change_pct"] or 0) * 100, 2) if x.get("change_pct") is not None else None,
+                    "chg_1w_pct": round((x["perf_1w"] or 0) * 100, 2) if x.get("perf_1w") is not None else None,
+                }
+                for x in arr
+            ]
+        sent = ov.get("sentiment") or {}
+        markets_ctx = {
+            "us_indices": _slim(ov.get("indices", [])),
+            "europe": _slim(ov.get("europe", [])),
+            "asia": _slim(ov.get("asia", [])),
+            "sentiment": {"score": sent.get("score"), "label": sent.get("sentiment")},
+        }
+    except Exception:
+        markets_ctx = {}
+
+    # 2. Recent Multi-Source News
+    news_ctx: List[Dict[str, Any]] = []
+    try:
+        nf = get_wsj_news(conn=conn, force_refresh=False)
+        for art in nf.get("articles", [])[:15]:
+            news_ctx.append({
+                "source": art.get("publisher"),
+                "category": art.get("category"),
+                "title": art.get("title"),
+                "tickers": art.get("tickers", []),
+            })
+    except Exception:
+        pass
+
+    # 3. Recent Analyzed YouTube Videos
+    yt_rows = conn.execute(
+        "SELECT title, channel_name, stance, summary, tickers_json FROM youtube_analyses ORDER BY analyzed_at DESC LIMIT 6"
+    ).fetchall()
+    yt_ctx = [
+        {
+            "channel": r["channel_name"],
+            "title": r["title"],
+            "stance": r["stance"],
+            "summary": r["summary"],
+        }
+        for r in yt_rows
+    ]
+
+    # 4. Top Watchlist Stocks & 7D Score Movers
+    top_rows = conn.execute(
+        """
+        SELECT symbol, name, sector, price, change_pct, composite_score, signal_tier, pe_fwd, peg_fwd, rsi_14
+        FROM stocks
+        WHERE is_benchmark = 0 AND in_watchlist = 1 AND composite_score IS NOT NULL
+        ORDER BY composite_score DESC
+        LIMIT 10
+        """
+    ).fetchall()
+    top_stocks = [dict(r) for r in top_rows]
+
+    deltas = get_score_deltas_7d(conn)
+    top_movers = sorted(deltas.items(), key=lambda kv: abs(kv[1]), reverse=True)[:8]
+
+    prompt = (
+        "You are a senior macro strategist and equity portfolio manager writing the morning briefing for an institutional terminal.\n"
+        "Synthesize today's global market action, sentiment internals, financial news, macro YouTube analyses, and top quant-scored watchlist setups.\n\n"
+        f"Data Context:\n{json.dumps({'markets': markets_ctx, 'headlines': news_ctx, 'youtube_analyses': yt_ctx, 'top_scored_stocks': top_stocks, 'top_7d_score_movers': top_movers}, default=str)}\n\n"
+        "Return a valid JSON object with these exact keys:\n"
+        '- "headline": crisp 1-sentence morning headline\n'
+        '- "regime": one of "Risk-On", "Neutral", or "Risk-Off"\n'
+        '- "macro_summary": 2-3 sentences tying together US/Europe/Asia indices, yields/VIX, sentiment, news, and macro video themes\n'
+        '- "key_themes": array of 3-4 concise bullet strings on dominant macro or sector themes\n'
+        '- "watchlist_highlights": array of 3-4 concise bullet strings calling out standout Strong Buy setups or 7D score movers from the watchlist context\n'
+        '- "risks_to_watch": array of 2-3 concise bullet strings covering key near-term macro or market risks\n'
+        '- "featured_tickers": array of 3-8 uppercase ticker symbols explicitly referenced\n'
+    )
+
+    parsed = call_gemini_json(api_key, prompt, temperature=0.25)
+    regime = str(parsed.get("regime") or "Neutral").strip()
+    if regime not in ("Risk-On", "Neutral", "Risk-Off"):
+        regime = "Neutral"
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    result = {
+        "headline": str(parsed.get("headline") or "Daily Market & Watchlist Brief").strip(),
+        "regime": regime,
+        "macro_summary": str(parsed.get("macro_summary") or "").strip(),
+        "key_themes": _str_list(parsed.get("key_themes"), 5),
+        "watchlist_highlights": _str_list(parsed.get("watchlist_highlights"), 5),
+        "risks_to_watch": _str_list(parsed.get("risks_to_watch"), 4),
+        "featured_tickers": _clean_tickers(parsed.get("featured_tickers"), 8),
+        "model_used": DEFAULT_GEMINI_MODEL,
+        "generated_at": now_iso,
+    }
+    _save_cached_ai(conn, cache_key, result, DEFAULT_GEMINI_MODEL)
+    return result
+
+
+def get_cached_stock_memo(conn: sqlite3.Connection, symbol: str) -> Optional[Dict[str, Any]]:
+    return _get_cached_ai(conn, f"memo:{symbol.strip().upper()}")
+
+
+def generate_stock_memo(
+    conn: sqlite3.Connection,
+    symbol: str,
+    force_refresh: bool = False,
+) -> Dict[str, Any]:
+    sym = symbol.strip().upper()
+    cache_key = f"memo:{sym}"
+    if not force_refresh:
+        cached = _get_cached_ai(conn, cache_key)
+        if cached:
+            return cached
+
+    api_key = _require_gemini_key(conn)
+
+    row = conn.execute("SELECT * FROM stocks WHERE symbol = ?", (sym,)).fetchone()
+    if not row:
+        raise ValueError(f"Stock {sym} not found in database.")
+    stock = dict(row)
+    stock.pop("score_breakdown_json", None)
+
+    # 1. Catalysts, News, Financial Trajectory & Profile
+    news_items: List[Dict[str, Any]] = []
+    analyst_targets: Optional[Dict[str, Any]] = None
+    company_profile_ctx: Optional[Dict[str, Any]] = None
+    next_earnings_date: Optional[str] = None
+    earnings_history: List[Dict[str, Any]] = []
+    financials_annual: List[Dict[str, Any]] = []
+    financials_quarterly: List[Dict[str, Any]] = []
+    try:
+        news_items.extend(get_wsj_news_for_stock(sym, name=stock.get("name"), conn=conn, limit=5))
+    except Exception:
+        pass
+    try:
+        cat = fetch_stock_catalysts(stock.get("yahoo_symbol") or sym) or {}
+        analyst_targets = cat.get("analyst_targets")
+        next_earnings_date = cat.get("next_earnings_date") or stock.get("next_earnings_date")
+        earnings_history = (cat.get("earnings_history") or [])[:6]
+        financials_annual = (cat.get("financials_annual") or [])[:4]
+        financials_quarterly = (cat.get("financials_quarterly") or [])[:4]
+        raw_prof = cat.get("company_profile") or {}
+        if raw_prof:
+            company_profile_ctx = {
+                k: raw_prof.get(k)
+                for k in (
+                    "industry",
+                    "gross_margin",
+                    "operating_margin",
+                    "profit_margin",
+                    "roe",
+                    "roa",
+                    "total_revenue",
+                    "free_cashflow",
+                    "ev_to_ebitda",
+                    "price_to_book",
+                    "institutional_pct",
+                )
+                if raw_prof.get(k) is not None
+            }
+        for n in cat.get("news", [])[:5]:
+            news_items.append({"publisher": n.get("publisher"), "title": n.get("title")})
+    except Exception:
+        pass
+
+    # 2. Sector Peers & Medians (relative valuation context)
+    sector_peers_ctx: Dict[str, Any] = {}
+    sector_name = str(stock.get("sector") or "").strip()
+    if sector_name:
+        try:
+            peer_rows = conn.execute(
+                """
+                SELECT symbol, composite_score, pe_fwd, peg_fwd, eps_growth_fwd, yield_fwd
+                FROM stocks
+                WHERE is_benchmark = 0
+                  AND symbol != ?
+                  AND LOWER(COALESCE(sector, '')) = LOWER(?)
+                ORDER BY COALESCE(composite_score, -1) DESC, symbol ASC
+                """,
+                (sym, sector_name),
+            ).fetchall()
+            peers = [dict(r) for r in peer_rows]
+            if peers:
+                def _med(field: str) -> Optional[float]:
+                    vals = [float(p[field]) for p in peers if p.get(field) is not None]
+                    return round(statistics.median(vals), 3) if vals else None
+
+                sector_peers_ctx = {
+                    "sector": sector_name,
+                    "peer_count": len(peers),
+                    "top_peers": peers[:3],
+                    "sector_medians": {
+                        "composite_score": _med("composite_score"),
+                        "pe_fwd": _med("pe_fwd"),
+                        "peg_fwd": _med("peg_fwd"),
+                        "eps_growth_fwd": _med("eps_growth_fwd"),
+                    },
+                }
+        except Exception:
+            sector_peers_ctx = {}
+
+    # 3. Cached Insider Form 4 Activity
+    insider_ctx: Dict[str, Any] = {
+        "has_recent_form4": sym in get_recent_form4_symbols(),
+        "recent_transactions": [],
+    }
+    try:
+        cached_insider = _get_cached_ai(conn, INSIDER_FEED_CACHE_KEY)
+        if cached_insider and isinstance(cached_insider.get("transactions"), list):
+            sym_txs = [
+                {
+                    "insider_name": tx.get("insider_name"),
+                    "insider_title": tx.get("insider_title"),
+                    "action": tx.get("action"),
+                    "transaction_date": tx.get("transaction_date"),
+                    "value": tx.get("value"),
+                }
+                for tx in cached_insider["transactions"]
+                if str(tx.get("symbol") or "").upper() == sym
+            ]
+            insider_ctx["recent_transactions"] = sym_txs[:6]
+    except Exception:
+        pass
+
+    # 4. Personal Context (Notes, Portfolio Position & Pre-Buy Plan)
+    personal_ctx: Dict[str, Any] = {}
+    if (stock.get("notes") or "").strip():
+        personal_ctx["personal_notes"] = stock.get("notes").strip()
+    try:
+        h_row = conn.execute(
+            "SELECT shares, avg_cost, notes FROM portfolio_holdings WHERE symbol = ?",
+            (sym,),
+        ).fetchone()
+        if h_row:
+            personal_ctx["portfolio_position"] = {
+                "shares": float(h_row["shares"]),
+                "avg_cost": float(h_row["avg_cost"]),
+                "notes": h_row["notes"] or "",
+            }
+    except Exception:
+        pass
+    try:
+        pb_row = conn.execute(
+            "SELECT stage, target_entry, stop_loss, price_target, planned_amount, notes FROM prebuy_items WHERE symbol = ?",
+            (sym,),
+        ).fetchone()
+        if pb_row:
+            personal_ctx["prebuy_plan"] = {
+                "stage": pb_row["stage"],
+                "target_entry": pb_row["target_entry"],
+                "stop_loss": pb_row["stop_loss"],
+                "price_target": pb_row["price_target"],
+                "planned_amount": pb_row["planned_amount"],
+                "notes": pb_row["notes"] or "",
+            }
+    except Exception:
+        pass
+
+    # 5. Score Momentum, Technical Levels & Market Regime
+    score_trend_ctx: Dict[str, Any] = {
+        "score_delta_7d": get_score_deltas_7d(conn).get(sym),
+        "score_history_recent": get_score_history(conn, sym)[-10:],
+    }
+    technical_levels_ctx: Dict[str, Any] = {}
+    try:
+        chart_res = fetch_chart_series(stock.get("yahoo_symbol") or sym, period="1Y") or {}
+        t_ov = chart_res.get("technical_overview") or {}
+        if t_ov:
+            sr_list = t_ov.get("support_resistance") or []
+            supports = [
+                {k: r.get(k) for k in ("level", "distance_pct", "touches", "strength", "confluence")}
+                for r in sr_list
+                if r.get("type") == "Support"
+            ][:2]
+            resistances = [
+                {k: r.get(k) for k in ("level", "distance_pct", "touches", "strength", "confluence")}
+                for r in sr_list
+                if r.get("type") == "Resistance"
+            ][:2]
+            technical_levels_ctx = {
+                "overall_signal": t_ov.get("overall_signal"),
+                "ma_trend": t_ov.get("ma_trend"),
+                "ma_stack": t_ov.get("ma_stack"),
+                "atr_14": t_ov.get("atr_14"),
+                "atr_pct": t_ov.get("atr_pct"),
+                "ext_from_sma50_pct": t_ov.get("ext_from_sma50_pct"),
+                "ext_from_sma50_atr": t_ov.get("ext_from_sma50_atr"),
+                "room_to_run_rr": t_ov.get("room_to_run_rr"),
+                "moving_averages": t_ov.get("moving_averages"),
+                "key_supports": supports,
+                "key_resistances": resistances,
+            }
+    except Exception:
+        technical_levels_ctx = {}
+
+    market_sentiment_ctx: Dict[str, Any] = {}
+    try:
+        ov = get_markets_overview(force_refresh=False)
+        sent = ov.get("sentiment") or {}
+        if sent:
+            market_sentiment_ctx = {"score": sent.get("score"), "label": sent.get("sentiment")}
+    except Exception:
+        pass
+
+    # Pull YouTube analyses mentioning this ticker
+    yt_rows = conn.execute(
+        "SELECT title, channel_name, stance, summary, tickers_json FROM youtube_analyses ORDER BY analyzed_at DESC LIMIT 20"
+    ).fetchall()
+    yt_mentions = []
+    for r in yt_rows:
+        try:
+            tlist = json.loads(r["tickers_json"] or "[]")
+        except Exception:
+            tlist = []
+        if sym in tlist:
+            yt_mentions.append({
+                "channel": r["channel_name"],
+                "title": r["title"],
+                "stance": r["stance"],
+                "summary": r["summary"],
+            })
+
+    latest_filing_brief = _get_cached_ai(conn, f"filing_brief_latest:{sym}")
+    latest_call_brief = _get_cached_ai(conn, f"call_brief:{sym}")
+    latest_filing_diff = _get_cached_ai(conn, f"filing_diff_latest:{sym}")
+
+    durability_ctx: Dict[str, Any] = {}
+    try:
+        from .durability import get_stock_durability
+
+        dur = get_stock_durability(conn, sym, force_refresh=False)
+        cy = dict(dur.get("cycle_valuation") or {})
+        cy.pop("history", None)
+        durability_ctx = {
+            "durability_score": dur.get("durability_score"),
+            "cycle_risk_level": dur.get("cycle_risk_level"),
+            "watchout_flags": [f.get("label") for f in (dur.get("watchout_flags") or [])],
+            "summary_notes": dur.get("summary_notes"),
+            "consensus": dur.get("consensus"),
+            "cycle_valuation": cy,
+            "balance_sheet": dur.get("balance_sheet"),
+            "ecosystem_capex": dur.get("ecosystem_capex"),
+            "price_target": dur.get("price_target"),
+        }
+    except Exception:
+        durability_ctx = {}
+
+    memo_context = {
+        "fundamentals_and_scores": stock,
+        "company_profile_and_margins": company_profile_ctx,
+        "financials_annual": financials_annual,
+        "financials_quarterly": financials_quarterly,
+        "next_earnings_date": next_earnings_date,
+        "earnings_history": earnings_history,
+        "sector_peers_context": sector_peers_ctx,
+        "insider_activity": insider_ctx,
+        "personal_context": personal_ctx,
+        "score_trend": score_trend_ctx,
+        "technical_levels": technical_levels_ctx,
+        "market_sentiment": market_sentiment_ctx,
+        "analyst_targets": analyst_targets,
+        "recent_news": news_items[:8],
+        "youtube_mentions": yt_mentions[:3],
+        "latest_sec_filing_brief": latest_filing_brief,
+        "latest_earnings_call_brief": latest_call_brief,
+        "latest_sec_filing_diff": latest_filing_diff,
+        "durability_and_cycle_signals": durability_ctx,
+    }
+
+    prompt = (
+        f"You are an institutional equity research analyst writing a focused Investment Memo for {sym}.\n"
+        "Base your analysis strictly on the quantitative fundamentals, 4-pillar scores, financial trajectory & margins, EPS surprise history, sector peer medians, insider Form 4 filings, personal notes/trade plan, technical momentum, market sentiment, analyst targets, news, video commentary, durability/cycle-risk signals, and any SEC filing diffs below.\n"
+        "Explicitly evaluate multi-year/quarterly revenue, margin & FCF trajectory, consensus deceleration (0Y vs +1Y), estimate revision velocity, peak-margin vs mid-cycle P/E distortion, inventory/receivables trends, ecosystem customer capex trends, YoY filing language drift if available, our proprietary cycle-adjusted Bear/Base/Bull price_target (and how its dynamic anchor weighting compares vs Wall Street analyst_targets), relative valuation vs sector_peers_context, insider signals, and any user personal_context. Factor score_trend and market_sentiment into entry_timing.\n\n"
+        f"Stock Data:\n{json.dumps(memo_context, default=str)}\n\n"
+        "Return a valid JSON object with these exact keys:\n"
+        '- "verdict": one of "Strong Buy", "Buy", "Hold / Watch", or "Avoid"\n'
+        '- "conviction": one of "High", "Medium", or "Low"\n'
+        '- "executive_summary": 2-3 sentence synthesis covering valuation vs peers, growth/margin trajectory, balance sheet, and current setup\n'
+        '- "bull_case": array of 3-4 specific bullet strings citing metrics, financials, insider buys, or catalysts\n'
+        '- "bear_case": array of 2-3 specific bullet strings citing valuation, margin/FCF, balance-sheet, insider sales, or macro risks\n'
+        '- "catalyst_watch": array of 2-3 near-term catalysts (earnings dates, EPS beat streak, Form 4s, headlines, price targets, macro drivers)\n'
+        '- "entry_timing": 1-2 sentences evaluating current technical entry (RSI-14, distance from 52W high, SMA 50/200 slopes/stack, key S/R levels & confluence, ATR, extension from 50D SMA, score_trend, market_sentiment, and Pre-Buy entry/stop levels if provided)\n'
+    )
+
+    parsed = call_gemini_json(api_key, prompt, temperature=0.2)
+    verdict = str(parsed.get("verdict") or stock.get("signal_tier") or "Hold / Watch").strip()
+    if verdict not in ("Strong Buy", "Buy", "Hold / Watch", "Avoid"):
+        verdict = stock.get("signal_tier") or "Hold / Watch"
+    conviction = str(parsed.get("conviction") or "Medium").strip().title()
+    if conviction not in ("High", "Medium", "Low"):
+        conviction = "Medium"
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    result = {
+        "symbol": sym,
+        "verdict": verdict,
+        "conviction": conviction,
+        "executive_summary": str(parsed.get("executive_summary") or "").strip(),
+        "bull_case": _str_list(parsed.get("bull_case"), 5),
+        "bear_case": _str_list(parsed.get("bear_case"), 4),
+        "catalyst_watch": _str_list(parsed.get("catalyst_watch"), 4),
+        "entry_timing": str(parsed.get("entry_timing") or "").strip(),
+        "model_used": DEFAULT_GEMINI_MODEL,
+        "generated_at": now_iso,
+    }
+    _save_cached_ai(conn, cache_key, result, DEFAULT_GEMINI_MODEL)
+    return result
+
+
+def ask_copilot(
+    conn: sqlite3.Connection,
+    question: str,
+    history: List[Dict[str, str]] | None = None,
+) -> Dict[str, Any]:
+    q = (question or "").strip()
+    if not q:
+        raise ValueError("Please enter a question.")
+    api_key = _require_gemini_key(conn)
+
+    all_rows = conn.execute(
+        """
+        SELECT symbol, name, sector, price, change_pct, market_cap, pe_fwd, peg_fwd,
+               eps_growth_fwd, revenue_fwd, yield_fwd, debt_to_fcf, rsi_14,
+               sma_50, sma_200, composite_score, signal_tier, next_earnings_date
+        FROM stocks
+        WHERE is_benchmark = 0 AND in_watchlist = 1
+        ORDER BY COALESCE(composite_score, 0) DESC, symbol ASC
+        """
+    ).fetchall()
+    all_stocks = [dict(r) for r in all_rows]
+    by_symbol = {s["symbol"]: s for s in all_stocks}
+
+    # Find tickers explicitly mentioned in question
+    mentioned_syms = [
+        tok for tok in re.findall(r"\b[A-Z]{1,5}(?:-[A-Z])?\b", q.upper())
+        if tok in by_symbol
+    ]
+
+    # Filter watchlist slice relevant to query keywords
+    q_lower = q.lower()
+    matched_pool = list(all_stocks)
+    for sec in {s["sector"] for s in all_stocks if s.get("sector")}:
+        if sec.lower() in q_lower or sec.lower().split()[0] in q_lower:
+            sec_matches = [s for s in matched_pool if (s.get("sector") or "") == sec]
+            if sec_matches:
+                matched_pool = sec_matches
+                break
+
+    if "earnings" in q_lower:
+        with_earn = [s for s in matched_pool if s.get("next_earnings_date")]
+        if with_earn:
+            matched_pool = sorted(with_earn, key=lambda s: s["next_earnings_date"])
+    elif "peg" in q_lower or "value" in q_lower or "cheap" in q_lower:
+        with_peg = [s for s in matched_pool if s.get("peg_fwd") is not None and s["peg_fwd"] > 0]
+        if with_peg:
+            matched_pool = sorted(with_peg, key=lambda s: s["peg_fwd"])
+    elif "rsi" in q_lower or "oversold" in q_lower or "pullback" in q_lower:
+        with_rsi = [s for s in matched_pool if s.get("rsi_14") is not None]
+        if with_rsi:
+            matched_pool = sorted(with_rsi, key=lambda s: s["rsi_14"])
+    elif "dividend" in q_lower or "yield" in q_lower:
+        with_yld = [s for s in matched_pool if s.get("yield_fwd") is not None and s["yield_fwd"] > 0]
+        if with_yld:
+            matched_pool = sorted(with_yld, key=lambda s: -s["yield_fwd"])
+    elif "growth" in q_lower:
+        with_gr = [s for s in matched_pool if s.get("eps_growth_fwd") is not None]
+        if with_gr:
+            matched_pool = sorted(with_gr, key=lambda s: -s["eps_growth_fwd"])
+
+    selected_slice: List[Dict[str, Any]] = []
+    seen_s: set[str] = set()
+    for sym in mentioned_syms:
+        if sym not in seen_s:
+            seen_s.add(sym)
+            selected_slice.append(by_symbol[sym])
+    for s in matched_pool:
+        if s["symbol"] not in seen_s:
+            seen_s.add(s["symbol"])
+            selected_slice.append(s)
+        if len(selected_slice) >= 25:
+            break
+
+    tier_counts: Dict[str, int] = {}
+    for s in all_stocks:
+        t = s.get("signal_tier") or "Unscored"
+        tier_counts[t] = tier_counts.get(t, 0) + 1
+
+    # Recent news & sentiment & YouTube context
+    news_ctx: List[Dict[str, Any]] = []
+    try:
+        nf = get_wsj_news(conn=conn, force_refresh=False)
+        for art in nf.get("articles", [])[:10]:
+            news_ctx.append({
+                "source": art.get("publisher"),
+                "title": art.get("title"),
+                "tickers": art.get("tickers", []),
+            })
+    except Exception:
+        pass
+
+    sentiment_ctx: Dict[str, Any] = {}
+    try:
+        ov = get_markets_overview(force_refresh=False)
+        s = ov.get("sentiment") or {}
+        sentiment_ctx = {"score": s.get("score"), "label": s.get("sentiment")}
+    except Exception:
+        pass
+
+    yt_rows = conn.execute(
+        "SELECT title, channel_name, stance, summary, tickers_json FROM youtube_analyses ORDER BY analyzed_at DESC LIMIT 4"
+    ).fetchall()
+    yt_ctx = [dict(r) for r in yt_rows]
+
+    # Portfolio context (if holdings or cash exist)
+    portfolio_ctx: Dict[str, Any] = {}
+    try:
+        from .portfolio import get_portfolio_summary
+        ps = get_portfolio_summary(conn)
+        if ps["holdings"] or ps["cash"] > 0:
+            portfolio_ctx = {
+                "total_value": ps["total_value"],
+                "cash": ps["cash"],
+                "total_pnl": ps["total_pnl"],
+                "total_pnl_pct": ps["total_pnl_pct"],
+                "weighted_score": ps["weighted_score"],
+                "weighted_beta": ps["weighted_beta"],
+                "holdings": [
+                    {
+                        "symbol": h["symbol"],
+                        "shares": h["shares"],
+                        "avg_cost": h["avg_cost"],
+                        "market_value": h["market_value"],
+                        "weight_pct": h["weight_pct"],
+                        "total_pnl": h["total_pnl"],
+                        "composite_score": h["composite_score"],
+                        "signal_tier": h["signal_tier"],
+                        "next_earnings_date": h["next_earnings_date"],
+                    }
+                    for h in ps["holdings"]
+                ],
+            }
+    except Exception:
+        portfolio_ctx = {}
+
+    hist_turns = (history or [])[-6:]
+    hist_text = "\n".join(
+        f"{m.get('role', 'user').upper()}: {m.get('content', '')}"
+        for m in hist_turns
+        if m.get("content")
+    )
+
+    prompt = (
+        "You are StockPicker Terminal AI, a sharp quantitative equity & macro research copilot.\n"
+        "Answer the user's question accurately using ONLY the live database snapshot below (do not invent stock numbers not in the context).\n"
+        "Keep answers concise, scannable, and data-backed.\n\n"
+        f"Watchlist Summary ({len(all_stocks)} stocks): {json.dumps(tier_counts)}\n"
+        f"User Portfolio: {json.dumps(portfolio_ctx, default=str)}\n"
+        f"Market Sentiment: {json.dumps(sentiment_ctx)}\n"
+        f"Relevant Watchlist Equities (up to 25): {json.dumps(selected_slice, default=str)}\n"
+        f"Recent Headlines: {json.dumps(news_ctx)}\n"
+        f"Recent YouTube Analyses: {json.dumps(yt_ctx)}\n\n"
+        + (f"Recent Conversation:\n{hist_text}\n\n" if hist_text else "")
+        + f"User Question: {q}\n\n"
+        "Return a valid JSON object with these exact keys:\n"
+        '- "answer": clear, concise markdown/plain-text answer citing concrete metrics and tickers from context\n'
+        '- "tickers": array of uppercase ticker symbols mentioned or recommended (max 8)\n'
+        '- "follow_ups": array of 2-3 short suggested follow-up questions\n'
+    )
+
+    parsed = call_gemini_json(api_key, prompt, temperature=0.25)
+    return {
+        "answer": str(parsed.get("answer") or "").strip(),
+        "tickers": _clean_tickers(parsed.get("tickers"), 8),
+        "follow_ups": _str_list(parsed.get("follow_ups"), 3),
+        "model_used": DEFAULT_GEMINI_MODEL,
+    }
+
+
+NEWS_DIGEST_CACHE_KEY = "news_digest"
+
+
+def get_cached_news_digest(conn: sqlite3.Connection) -> Optional[Dict[str, Any]]:
+    return _get_cached_ai(conn, NEWS_DIGEST_CACHE_KEY)
+
+
+def generate_news_digest(
+    conn: sqlite3.Connection,
+    force_refresh: bool = False,
+) -> Dict[str, Any]:
+    if not force_refresh:
+        cached = _get_cached_ai(conn, NEWS_DIGEST_CACHE_KEY)
+        if cached:
+            return cached
+
+    api_key = _require_gemini_key(conn)
+    feed = get_wsj_news(conn=conn, force_refresh=False)
+    articles = feed.get("articles", [])[:30]
+    if not articles:
+        raise ValueError("No news articles available to summarize.")
+
+    digest_input = [
+        {
+            "source": a.get("publisher"),
+            "category": a.get("category"),
+            "title": a.get("title"),
+            "summary": (a.get("summary") or "")[:200],
+            "tickers": a.get("tickers", []),
+        }
+        for a in articles
+    ]
+
+    prompt = (
+        "You are a financial news editor and macro strategist writing a crisp News Pulse across WSJ, Seeking Alpha, CNBC, MarketWatch, FT, Fed, and SEC EDGAR feeds.\n"
+        f"Headlines & Summaries:\n{json.dumps(digest_input)}\n\n"
+        "Return a valid JSON object with these exact keys:\n"
+        '- "tone": one of "Bullish", "Mixed", or "Bearish" reflecting overall news sentiment\n'
+        '- "summary": concise 2-sentence overview of the dominant market narrative across sources\n'
+        '- "top_stories": array of 3-4 crisp bullet strings summarizing the biggest developing macro/market stories\n'
+        '- "catalyst_highlights": array of 2-3 crisp bullet strings calling out notable individual stock or SEC filing catalysts\n'
+        '- "tickers": array of up to 8 uppercase ticker symbols featured or impacted\n'
+    )
+
+    parsed = call_gemini_json(api_key, prompt, temperature=0.25)
+    tone = str(parsed.get("tone") or "Mixed").strip().title()
+    if tone not in ("Bullish", "Mixed", "Bearish"):
+        tone = "Mixed"
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    result = {
+        "tone": tone,
+        "summary": str(parsed.get("summary") or "").strip(),
+        "top_stories": _str_list(parsed.get("top_stories"), 4),
+        "catalyst_highlights": _str_list(parsed.get("catalyst_highlights"), 4),
+        "tickers": _clean_tickers(parsed.get("tickers"), 8),
+        "model_used": DEFAULT_GEMINI_MODEL,
+        "generated_at": now_iso,
+    }
+    _save_cached_ai(conn, NEWS_DIGEST_CACHE_KEY, result, DEFAULT_GEMINI_MODEL)
+    return result
+
+
+def _normalize_compare_symbols(symbols: List[str]) -> List[str]:
+    seen: set[str] = set()
+    clean: List[str] = []
+    for raw in symbols:
+        sym = re.sub(r"[^A-Z0-9.-]", "", str(raw).strip().upper())
+        if sym and sym not in seen:
+            seen.add(sym)
+            clean.append(sym)
+        if len(clean) >= 4:
+            break
+    return clean
+
+
+def _compare_cache_key(symbols: List[str]) -> str:
+    clean = _normalize_compare_symbols(symbols)
+    return f"compare:{','.join(sorted(clean))}"
+
+
+def _compute_active_signals(stock: Dict[str, Any]) -> List[str]:
+    signals: List[str] = []
+    price = stock.get("price")
+    change_pct = stock.get("change_pct")
+    rel_vol = stock.get("rel_volume")
+    short_int = stock.get("short_interest")
+    peg_fwd = stock.get("peg_fwd")
+    eps_gr = stock.get("eps_growth_fwd")
+    w52_high = stock.get("week52_high")
+    w52_low = stock.get("week52_low")
+    rsi = stock.get("rsi_14")
+    rs_3m = stock.get("rs_vs_spy_3m")
+    sma50 = stock.get("sma_50")
+    sma200 = stock.get("sma_200")
+    macd = stock.get("macd")
+    macd_sig = stock.get("macd_signal")
+    macd_hist = stock.get("macd_hist")
+    cash = stock.get("total_cash")
+    mcap = stock.get("market_cap")
+    debt_fcf = stock.get("debt_to_fcf")
+    eps_est = stock.get("eps_estimate")
+    eps_act = stock.get("eps_actual")
+
+    if short_int is not None and short_int >= 0.10 and ((change_pct or 0) > 0 or (rel_vol or 0) >= 1.3):
+        signals.append(f"SHORT SQZ ({short_int * 100:.1f}% short interest)")
+    if stock.get("bb_squeeze") == 1:
+        signals.append("BB SQUEEZE (tight volatility coil)")
+    if stock.get("has_recent_form4"):
+        signals.append("FORM 4 (recent SEC insider filing)")
+    if peg_fwd is not None and 0 < peg_fwd < 0.8 and eps_gr is not None and eps_gr >= 0.15:
+        signals.append(f"DEEP GARP (PEG {peg_fwd:.2f}, EPS gr {eps_gr * 100:.1f}%)")
+    if price is not None and w52_high is not None and w52_high > 0 and price >= w52_high * 0.98:
+        signals.append("52W HIGH (within 2% of 52W high)")
+    if price is not None and w52_low is not None and w52_low > 0 and price <= w52_low * 1.03:
+        signals.append("52W LOW (within 3% of 52W low)")
+    if rsi is not None and rsi < 30:
+        signals.append(f"OVERSOLD (RSI {rsi:.1f})")
+    if rel_vol is not None and rel_vol >= 1.5:
+        direction = "accumulation up day" if (change_pct or 0) >= 0 else "distribution down day"
+        signals.append(f"VOL {rel_vol:.1f}x ({direction})")
+    if rs_3m is not None and rs_3m >= 0.05:
+        signals.append(f"RS +{rs_3m * 100:.0f}% vs SPY (3M)")
+    if sma50 is not None and sma200 is not None and sma200 > 0:
+        if sma200 < sma50 <= sma200 * 1.05:
+            signals.append("GOLDEN X (50D SMA just above 200D SMA)")
+        elif sma200 * 0.95 <= sma50 < sma200:
+            signals.append("DEATH X (50D SMA just below 200D SMA)")
+    if macd is not None and macd_sig is not None and macd_hist is not None and macd > macd_sig and macd_hist > 0 and (rsi if rsi is not None else 50) < 65:
+        signals.append("MACD + (bullish crossover)")
+    if cash is not None and mcap is not None and mcap > 0 and (cash / mcap) >= 0.15 and (debt_fcf is None or debt_fcf < 2.0):
+        signals.append(f"CASH RICH ({(cash / mcap) * 100:.0f}% of mcap)")
+    if eps_est is not None and eps_act is not None and eps_est > 0 and eps_act >= eps_est * 1.05:
+        signals.append(f"EPS BEAT (+{((eps_act - eps_est) / eps_est) * 100:.1f}%)")
+    return signals
+
+
+def get_cached_peer_comparison(conn: sqlite3.Connection, symbols: List[str]) -> Optional[Dict[str, Any]]:
+    clean = _normalize_compare_symbols(symbols)
+    if len(clean) < 2:
+        return None
+    cached = _get_cached_ai(conn, _compare_cache_key(clean))
+    if cached:
+        cached["symbols"] = clean
+    return cached
+
+
+def generate_peer_comparison(
+    conn: sqlite3.Connection,
+    symbols: List[str],
+    force_refresh: bool = False,
+) -> Dict[str, Any]:
+    clean = _normalize_compare_symbols(symbols)
+    if len(clean) < 2:
+        raise ValueError("Select at least 2 stocks to run Gemini peer comparison.")
+
+    cache_key = _compare_cache_key(clean)
+    if not force_refresh:
+        cached = _get_cached_ai(conn, cache_key)
+        if cached:
+            cached["symbols"] = clean
+            return cached
+
+    api_key = _require_gemini_key(conn)
+
+    from .screener import lookup_ticker
+
+    deltas = get_score_deltas_7d(conn)
+    form4_syms = get_recent_form4_symbols()
+
+    holdings_rows = conn.execute(
+        "SELECT symbol, shares, avg_cost FROM portfolio_holdings"
+    ).fetchall()
+    owned_map = {
+        str(r["symbol"]).upper(): {"shares": r["shares"], "avg_cost": r["avg_cost"]}
+        for r in holdings_rows
+    }
+
+    peers_ctx: List[Dict[str, Any]] = []
+    for sym in clean:
+        row = conn.execute("SELECT * FROM stocks WHERE symbol = ?", (sym,)).fetchone()
+        if row:
+            stock = dict(row)
+        else:
+            looked = lookup_ticker(conn, sym)
+            if not looked:
+                continue
+            stock = dict(looked)
+
+        stock.pop("score_breakdown_json", None)
+        stock.pop("score_breakdown", None)
+        vol = stock.get("volume")
+        avg_vol = stock.get("avg_vol")
+        if vol is not None and avg_vol is not None and float(avg_vol) > 0:
+            stock["rel_volume"] = round(float(vol) / float(avg_vol), 2)
+        stock["score_delta_7d"] = deltas.get(sym)
+        stock["has_recent_form4"] = sym in form4_syms
+        stock["active_signals"] = _compute_active_signals(stock)
+        live_up, live_rr = compute_live_model_metrics(
+            stock.get("price"), stock.get("model_bear_target"), stock.get("model_base_target")
+        )
+        if live_up is not None:
+            stock["model_upside_pct"] = live_up
+        if live_rr is not None:
+            stock["model_asymmetry_rr"] = live_rr
+        if sym in owned_map:
+            stock["user_owned_position"] = owned_map[sym]
+        peers_ctx.append(stock)
+
+    if len(peers_ctx) < 2:
+        raise ValueError("Could not load at least 2 valid equities to compare.")
+
+    prompt = (
+        f"You are an institutional equity research strategist comparing {', '.join(clean)} side-by-side.\n"
+        "Compare their valuation, cycle-adjusted Model Price Targets (model_base_target, model_upside_pct, model_asymmetry_rr, cycle_risk_level, durability_score), forward growth, balance-sheet quality, 4-pillar quant scores, active watchlist signals, technical setups, and whether the user already owns any of them.\n"
+        "Cite exact numbers and active signals from the JSON context below; do not invent data.\n\n"
+        f"Peer Comparison Data:\n{json.dumps(peers_ctx, default=str)}\n\n"
+        "Return a valid JSON object with these exact keys:\n"
+        f'- "top_pick": uppercase ticker symbol from {json.dumps(clean)} representing the strongest overall risk-adjusted setup right now\n'
+        '- "headline": crisp 1-sentence comparison verdict headline\n'
+        '- "executive_summary": 2-3 sentences synthesizing which peer leads on value/GARP, growth, balance sheet, and technical timing\n'
+        '- "peer_verdicts": array with one object per compared ticker: {"symbol": "<TICKER>", "role": "2-4 word archetype e.g. Top GARP Leader or Income Anchor or Overextended Momentum", "takeaway": "1-2 concise sentences summarizing bull/bear case and active signals"}\n'
+        '- "key_differentiators": array of 3-4 concise bullets highlighting decisive metric or signal gaps between peers\n'
+        '- "risks_and_tradeoffs": array of 2-3 concise bullets noting key valuation, balance sheet, earnings, or technical risks across the group\n'
+    )
+
+    parsed = call_gemini_json(api_key, prompt, temperature=0.2)
+
+    raw_top = str(parsed.get("top_pick") or "").strip().upper()
+    if raw_top not in clean:
+        best_peer = max(peers_ctx, key=lambda s: float(s.get("composite_score") or -1))
+        raw_top = str(best_peer.get("symbol") or clean[0]).upper()
+
+    parsed_verdicts = parsed.get("peer_verdicts")
+    verdict_by_sym: Dict[str, Dict[str, str]] = {}
+    if isinstance(parsed_verdicts, list):
+        for item in parsed_verdicts:
+            if not isinstance(item, dict):
+                continue
+            sym = str(item.get("symbol") or "").strip().upper()
+            if sym in clean and sym not in verdict_by_sym:
+                verdict_by_sym[sym] = {
+                    "symbol": sym,
+                    "role": str(item.get("role") or "Peer Contender").strip()[:60],
+                    "takeaway": str(item.get("takeaway") or "").strip(),
+                }
+
+    peer_verdicts: List[Dict[str, str]] = []
+    for p in peers_ctx:
+        sym = str(p["symbol"]).upper()
+        if sym in verdict_by_sym and verdict_by_sym[sym]["takeaway"]:
+            peer_verdicts.append(verdict_by_sym[sym])
+        else:
+            peer_verdicts.append({
+                "symbol": sym,
+                "role": str(p.get("signal_tier") or "Peer"),
+                "takeaway": f"Composite score {p.get('composite_score', 'N/A')} with signal tier {p.get('signal_tier') or 'N/A'}.",
+            })
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    result = {
+        "symbols": clean,
+        "top_pick": raw_top,
+        "headline": str(parsed.get("headline") or f"{raw_top} leads the peer group on risk-adjusted setup").strip(),
+        "executive_summary": str(parsed.get("executive_summary") or "").strip(),
+        "peer_verdicts": peer_verdicts,
+        "key_differentiators": _str_list(parsed.get("key_differentiators"), 5),
+        "risks_and_tradeoffs": _str_list(parsed.get("risks_and_tradeoffs"), 4),
+        "model_used": DEFAULT_GEMINI_MODEL,
+        "generated_at": now_iso,
+    }
+    _save_cached_ai(conn, cache_key, result, DEFAULT_GEMINI_MODEL)
+    return result

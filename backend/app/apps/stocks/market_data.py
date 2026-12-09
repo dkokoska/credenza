@@ -1,0 +1,952 @@
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime, timezone
+import json
+import sqlite3
+import threading
+from typing import Any, Dict, List, Optional, Tuple
+
+import yfinance as yf
+
+from ...core.database import get_connection
+from .catalysts import (
+    _EXCHANGE_LABELS,
+    _build_financial_points,
+    _extract_company_profile,
+    _extract_dividend_events,
+    _extract_financial_history,
+    _extract_next_earnings_date,
+    _format_fin_period,
+    _lookup_stmt_row,
+    _parse_news_items,
+    _to_iso_date,
+    fetch_stock_catalysts,
+)
+from .charts import (
+    _downsample_candles_weekly,
+    compute_performance_from_candles,
+    fetch_chart_series,
+)
+from .schema import get_settings, record_score_snapshot
+from .scoring import score_stock
+from .technicals import compute_technicals
+
+_REFRESH_LOCK = threading.Lock()
+
+
+def _safe_num(val: Any) -> Optional[float]:
+    if val is None:
+        return None
+    try:
+        f = float(val)
+        if f != f:  # NaN
+            return None
+        return f
+    except (ValueError, TypeError):
+        return None
+
+
+def _pick_first(*vals: Any) -> Optional[float]:
+    for v in vals:
+        n = _safe_num(v)
+        if n is not None:
+            return n
+    return None
+
+
+def _normalize_dividend_yield(info: Dict[str, Any], price: Optional[float]) -> Optional[float]:
+    """Normalize Yahoo dividendYield into a decimal ratio (e.g. 0.0245 for 2.45%)."""
+    raw_yield = _safe_num(info.get("dividendYield"))
+    div_rate = _safe_num(info.get("dividendRate"))
+    trailing_y = _safe_num(info.get("trailingAnnualDividendYield"))
+
+    ref_yield: Optional[float] = None
+    if div_rate is not None and div_rate > 0 and price is not None and price > 0:
+        cand = div_rate / price
+        if 0 < cand < 0.35:
+            ref_yield = cand
+    if ref_yield is None and trailing_y is not None and 0 < trailing_y < 0.35:
+        ref_yield = trailing_y
+
+    if raw_yield is None:
+        return ref_yield
+    if raw_yield <= 0:
+        return 0.0
+
+    if ref_yield is not None:
+        div100 = raw_yield / 100.0
+        return div100 if abs(div100 - ref_yield) <= abs(raw_yield - ref_yield) else raw_yield
+
+    return raw_yield / 100.0 if raw_yield > 0.25 else raw_yield
+
+
+def _extract_latest_quarterly_eps(ticker: Any) -> Tuple[Optional[float], Optional[float]]:
+    """Return (eps_estimate, eps_actual) from the most recent reported quarter in earnings_history."""
+    try:
+        eh = getattr(ticker, "earnings_history", None)
+        if eh is not None and hasattr(eh, "empty") and not eh.empty:
+            df = eh.sort_index()
+            for _, row in df.iloc[::-1].iterrows():
+                est = _safe_num(row.get("epsEstimate"))
+                act = _safe_num(row.get("epsActual"))
+                if est is not None and act is not None:
+                    return est, act
+    except Exception:
+        pass
+    return None, None
+
+
+def fetch_yahoo_ticker_data(yahoo_symbol: str) -> Dict[str, Any]:
+    """Fetch quote, info fundamentals, and 3Y daily OHLCV + technicals from Yahoo Finance."""
+    result: Dict[str, Any] = {"ok": False, "yahoo_symbol": yahoo_symbol, "fields": {}, "series": {}}
+    try:
+        ticker = yf.Ticker(yahoo_symbol)
+        hist = ticker.history(period="3y", interval="1d")
+        if hist is None or hist.empty:
+            hist = ticker.history(period="1y", interval="1d")
+
+        tech = compute_technicals(hist) if hist is not None and not hist.empty else {"latest": {}, "series": {}}
+        latest_tech = tech.get("latest", {})
+        result["series"] = tech.get("series", {})
+
+        info: Dict[str, Any] = {}
+        try:
+            info = ticker.info or {}
+        except Exception:
+            info = {}
+
+        # Derive price/change from latest candles if info is sparse
+        price = _pick_first(info.get("currentPrice"), info.get("regularMarketPrice"))
+        prev_close = _pick_first(info.get("previousClose"), info.get("regularMarketPreviousClose"))
+        open_p = _pick_first(info.get("open"), info.get("regularMarketOpen"))
+        day_low = _pick_first(info.get("dayLow"), info.get("regularMarketDayLow"))
+        day_high = _pick_first(info.get("dayHigh"), info.get("regularMarketDayHigh"))
+        vol = _pick_first(info.get("volume"), info.get("regularMarketVolume"))
+
+        candles = result["series"].get("candles", [])
+        if candles:
+            last_c = candles[-1]
+            if price is None:
+                price = last_c["close"]
+            if prev_close is None and len(candles) >= 2:
+                prev_close = candles[-2]["close"]
+            if open_p is None:
+                open_p = last_c["open"]
+            if day_low is None:
+                day_low = last_c["low"]
+            if day_high is None:
+                day_high = last_c["high"]
+            if vol is None:
+                vol = last_c["volume"]
+
+        change = (price - prev_close) if (price is not None and prev_close) else _safe_num(info.get("regularMarketChange"))
+        change_pct = (change / prev_close) if (change is not None and prev_close) else None
+        if change_pct is None and info.get("regularMarketChangePercent") is not None:
+            raw_cp = _safe_num(info.get("regularMarketChangePercent"))
+            if raw_cp is not None:
+                change_pct = raw_cp / 100.0
+
+        # 3M and 3Y performance from candles if missing
+        perf_3m = None
+        perf_3y = None
+        if candles and price:
+            if len(candles) >= 64:
+                p_3m = candles[-64]["close"]
+                if p_3m > 0:
+                    perf_3m = (price - p_3m) / p_3m
+            if len(candles) >= 250:
+                p_start = candles[0]["close"]
+                if p_start > 0 and len(candles) >= 650:
+                    perf_3y = (price - p_start) / p_start
+
+        # Free cash flow / Debt-to-FCF if available
+        total_debt = _safe_num(info.get("totalDebt"))
+        fcf = _safe_num(info.get("freeCashflow"))
+        ocf = _safe_num(info.get("operatingCashflow"))
+        debt_to_fcf = (total_debt / fcf) if (total_debt is not None and fcf and fcf > 0) else None
+        mcap = _safe_num(info.get("marketCap"))
+        price_to_cf = (mcap / ocf) if (mcap is not None and ocf and ocf > 0) else None
+        total_cash = _safe_num(info.get("totalCash"))
+        lt_debt_to_cap = None
+        if total_debt is not None and mcap and mcap > 0:
+            # Approximate LT debt to capital if Debt/Equity present
+            dte = _safe_num(info.get("debtToEquity"))
+            if dte is not None and dte >= 0:
+                lt_debt_to_cap = (dte / 100.0) / (1.0 + (dte / 100.0))
+
+        div_yield = _normalize_dividend_yield(info, price)
+        q_eps_est, q_eps_act = _extract_latest_quarterly_eps(ticker)
+        is_etf = str(info.get("quoteType") or "").upper() == "ETF"
+
+        fields: Dict[str, Any] = {
+            "name": info.get("shortName") or info.get("longName"),
+            "sector": info.get("sector"),
+            "industry": info.get("industry"),
+            "price": price,
+            "change": change,
+            "change_pct": change_pct,
+            "volume": vol,
+            "avg_vol": _pick_first(info.get("averageVolume"), info.get("averageDailyVolume10Day")),
+            "prev_close": prev_close,
+            "open_price": open_p,
+            "day_low": day_low,
+            "day_high": day_high,
+            "week52_low": _safe_num(info.get("fiftyTwoWeekLow")),
+            "week52_high": _safe_num(info.get("fiftyTwoWeekHigh")),
+            "market_cap": mcap,
+            "pe_fwd": None if is_etf else _safe_num(info.get("forwardPE")),
+            "peg_fwd": _pick_first(info.get("pegRatio"), info.get("trailingPegRatio")),
+            "price_to_cf": price_to_cf,
+            "eps_growth_fwd": _safe_num(info.get("earningsGrowth")),
+            "revenue_fwd": _safe_num(info.get("revenueGrowth")),
+            "eps_estimate": q_eps_est,
+            "eps_actual": q_eps_act,
+            "perf_3m": perf_3m,
+            "perf_3y": perf_3y,
+            "debt_to_fcf": debt_to_fcf,
+            "total_cash": total_cash,
+            "lt_debt_to_cap": lt_debt_to_cap,
+            "beta_24m": _safe_num(info.get("beta")),
+            "insider_pct": _safe_num(info.get("heldPercentInsiders")),
+            "short_interest": _safe_num(info.get("shortPercentOfFloat")),
+            "yield_fwd": div_yield,
+            "div_rate_fwd": _safe_num(info.get("dividendRate")),
+            "payout_ratio": _safe_num(info.get("payoutRatio")),
+            "next_earnings_date": _extract_next_earnings_date(ticker, info),
+            **latest_tech,
+        }
+
+        # Drop None values so snapshot data isn't overwritten by missing Yahoo fields
+        result["fields"] = {k: v for k, v in fields.items() if v is not None}
+        result["ok"] = bool(result["fields"]) or bool(candles)
+        return result
+    except Exception as exc:
+        result["error"] = str(exc)
+        return result
+
+
+def refresh_single_stock(conn: sqlite3.Connection, symbol: str) -> Tuple[bool, Optional[Dict[str, Any]]]:
+    row = conn.execute("SELECT * FROM stocks WHERE symbol = ?", (symbol.upper(),)).fetchone()
+    if not row:
+        return False, None
+    existing = dict(row)
+    yahoo_sym = existing.get("yahoo_symbol") or existing["symbol"]
+    fetched = fetch_yahoo_ticker_data(yahoo_sym)
+    if not fetched.get("ok"):
+        return False, existing
+
+    fresh_row = conn.execute("SELECT * FROM stocks WHERE symbol = ?", (symbol.upper(),)).fetchone()
+    if not fresh_row:
+        return False, None
+    existing = dict(fresh_row)
+    merged = dict(existing)
+    # Preserve Seeking Alpha snapshot metrics when Yahoo only provides rough approximations
+    preserve_if_present = {
+        "debt_to_fcf", "lt_debt_to_cap", "eps_growth_fwd", "revenue_fwd",
+        "ebitda_fwd", "peg_fwd", "price_to_cf", "insider_pct", "short_interest",
+        "yield_4y_avg", "payout_4y_avg", "div_growth_3y", "div_growth_5y",
+        "div_years_growth", "div_consecutive_years",
+    }
+    for k, v in fetched["fields"].items():
+        if k in preserve_if_present and existing.get(k) is not None and existing.get("data_source") != "yahoo_live":
+            continue
+        merged[k] = v
+
+    if existing.get("data_source") == "yahoo_live" and "ebitda_fwd" not in fetched["fields"]:
+        merged["ebitda_fwd"] = None
+
+    merged["data_source"] = "hybrid_live" if existing.get("data_source") in ("seeking_alpha_import", "hybrid_live") else "yahoo_live"
+    merged["last_updated"] = datetime.now(timezone.utc).isoformat()
+
+    if not merged.get("is_benchmark"):
+        settings = get_settings(conn)
+        scored = score_stock(merged, settings)
+        merged["composite_score"] = scored["composite_score"]
+        merged["valuation_score"] = scored["valuation_score"]
+        merged["growth_score"] = scored["growth_score"]
+        merged["health_score"] = scored["health_score"]
+        merged["technical_score"] = scored["technical_score"]
+        merged["signal_tier"] = scored["signal_tier"]
+        merged["score_breakdown_json"] = json.dumps({
+            "breakdown": scored["score_breakdown"],
+            "top_reasons": scored["top_reasons"],
+        })
+
+    updatable = [
+        k for k in merged.keys()
+        if k not in ("symbol", "notes")
+    ]
+    assignments = ", ".join(f"{col} = ?" for col in updatable)
+    conn.execute(
+        f"UPDATE stocks SET {assignments} WHERE symbol = ?",
+        [merged[col] for col in updatable] + [merged["symbol"]],
+    )
+    if not merged.get("is_benchmark"):
+        record_score_snapshot(
+            conn,
+            merged["symbol"],
+            merged.get("composite_score"),
+            merged.get("price"),
+            merged.get("signal_tier"),
+        )
+    conn.commit()
+    try:
+        if merged.get("model_updated_at") is None:
+            from .durability import backfill_baseline_price_targets
+
+            backfill_baseline_price_targets(conn)
+            refetched = conn.execute(
+                "SELECT * FROM stocks WHERE symbol = ?",
+                (merged["symbol"],),
+            ).fetchone()
+            if refetched:
+                merged = dict(refetched)
+    except Exception:
+        pass
+    return True, merged
+
+
+def _download_chunk_frames(
+    targets: List[Tuple[str, str]],
+    period: str,
+    chunk_size: int = 80,
+) -> Dict[str, Any]:
+    frames_by_sym: Dict[str, Any] = {}
+    for i in range(0, len(targets), chunk_size):
+        chunk = targets[i : i + chunk_size]
+        ysym_to_sym = {ysym: sym for sym, ysym in chunk}
+        ysyms = [ysym for _, ysym in chunk]
+        try:
+            raw = yf.download(
+                ysyms,
+                period=period,
+                interval="1d",
+                group_by="ticker",
+                threads=True,
+                progress=False,
+            )
+            if raw is None or raw.empty:
+                continue
+            if hasattr(raw.columns, "levels") and raw.columns.nlevels > 1:
+                lvl0 = set(raw.columns.get_level_values(0))
+                for ysym, sym in ysym_to_sym.items():
+                    if ysym in lvl0:
+                        df = raw[ysym].dropna(how="all")
+                        if not df.empty:
+                            frames_by_sym[sym] = df
+            elif len(chunk) == 1:
+                df = raw.dropna(how="all")
+                if not df.empty:
+                    frames_by_sym[chunk[0][0]] = df
+        except Exception:
+            continue
+    return frames_by_sym
+
+
+def _refresh_watchlist_batched(
+    conn: sqlite3.Connection,
+    targets: List[Tuple[str, str]],
+) -> Dict[str, Any]:
+    """Fast chunked yf.download refresh for large watchlists (prices + technicals)."""
+    settings = get_settings(conn)
+    now = datetime.now(timezone.utc).isoformat()
+    refreshed: List[str] = []
+    failed: List[str] = []
+
+    frames_by_sym = _download_chunk_frames(targets, period="1y", chunk_size=80)
+
+    # Fetch SPY benchmark 3-month return once for Relative Strength calculation
+    spy_3m_ret: Optional[float] = None
+    try:
+        spy_raw = frames_by_sym.get("SPY")
+        if spy_raw is None or spy_raw.empty:
+            spy_raw = yf.Ticker("SPY").history(period="1y", interval="1d")
+        if spy_raw is not None and not spy_raw.empty and "Close" in spy_raw.columns:
+            spy_close = spy_raw["Close"].squeeze().dropna().astype(float)
+            if len(spy_close) >= 64 and float(spy_close.iloc[-64]) > 0:
+                spy_3m_ret = (float(spy_close.iloc[-1]) - float(spy_close.iloc[-64])) / float(spy_close.iloc[-64])
+    except Exception:
+        spy_3m_ret = None
+
+    for sym, _ in targets:
+        df = frames_by_sym.get(sym)
+        if df is None or df.empty or "Close" not in df.columns:
+            failed.append(sym)
+            continue
+
+        row = conn.execute("SELECT * FROM stocks WHERE symbol = ?", (sym,)).fetchone()
+        if not row:
+            continue
+
+        close_s = df["Close"].dropna().astype(float)
+        if close_s.empty:
+            failed.append(sym)
+            continue
+
+        tech = compute_technicals(df)
+        latest_tech = tech.get("latest", {})
+        candles = tech.get("series", {}).get("candles", [])
+        if not candles:
+            failed.append(sym)
+            continue
+
+        last_c = candles[-1]
+        price = float(last_c["close"])
+        prev_close = float(candles[-2]["close"]) if len(candles) >= 2 else None
+        change = (price - prev_close) if prev_close else None
+        change_pct = (change / prev_close) if (change is not None and prev_close) else None
+
+        vols = [float(c["volume"]) for c in candles[-20:] if c.get("volume") is not None]
+        avg_vol = (sum(vols) / len(vols)) if vols else None
+        w52_high = max(float(c["high"]) for c in candles)
+        w52_low = min(float(c["low"]) for c in candles)
+
+        perf_3m = None
+        if len(candles) >= 64 and candles[-64]["close"] > 0:
+            perf_3m = (price - candles[-64]["close"]) / candles[-64]["close"]
+
+        existing = dict(row)
+        merged = dict(existing)
+        updates: Dict[str, Any] = {
+            "price": price,
+            "change": change,
+            "change_pct": change_pct,
+            "volume": float(last_c["volume"]),
+            "avg_vol": avg_vol,
+            "prev_close": prev_close,
+            "open_price": float(last_c["open"]),
+            "day_low": float(last_c["low"]),
+            "day_high": float(last_c["high"]),
+            "week52_low": w52_low,
+            "week52_high": w52_high,
+            "last_updated": now,
+            **{k: v for k, v in latest_tech.items() if v is not None},
+        }
+        if perf_3m is not None:
+            updates["perf_3m"] = perf_3m
+        if perf_3m is not None and spy_3m_ret is not None:
+            updates["rs_vs_spy_3m"] = round(perf_3m - spy_3m_ret, 6)
+
+        merged.update(updates)
+        if existing.get("data_source") == "seeking_alpha_import":
+            merged["data_source"] = "hybrid_live"
+
+        if not merged.get("is_benchmark"):
+            scored = score_stock(merged, settings)
+            merged["composite_score"] = scored["composite_score"]
+            merged["valuation_score"] = scored["valuation_score"]
+            merged["growth_score"] = scored["growth_score"]
+            merged["health_score"] = scored["health_score"]
+            merged["technical_score"] = scored["technical_score"]
+            merged["signal_tier"] = scored["signal_tier"]
+            merged["score_breakdown_json"] = json.dumps({
+                "breakdown": scored["score_breakdown"],
+                "top_reasons": scored["top_reasons"],
+            })
+
+        updatable = [k for k in merged.keys() if k not in ("symbol", "notes")]
+        assignments = ", ".join(f"{col} = ?" for col in updatable)
+        conn.execute(
+            f"UPDATE stocks SET {assignments} WHERE symbol = ?",
+            [merged[col] for col in updatable] + [sym],
+        )
+        if not merged.get("is_benchmark"):
+            record_score_snapshot(
+                conn,
+                sym,
+                merged.get("composite_score"),
+                merged.get("price"),
+                merged.get("signal_tier"),
+            )
+        refreshed.append(sym)
+
+    conn.commit()
+    try:
+        from .durability import backfill_baseline_price_targets
+
+        backfill_baseline_price_targets(conn)
+    except Exception:
+        pass
+    return {"refreshed": len(refreshed), "failed": len(failed), "symbols": refreshed}
+
+
+def refresh_watchlist_prices(conn: sqlite3.Connection) -> Dict[str, Any]:
+    """Lightweight price-only refresh using 5d daily bars without full technicals or scoring."""
+    with _REFRESH_LOCK:
+        return _refresh_watchlist_prices_impl(conn)
+
+
+def _refresh_watchlist_prices_impl(conn: sqlite3.Connection) -> Dict[str, Any]:
+    rows = conn.execute(
+        """
+        SELECT symbol, yahoo_symbol FROM stocks
+        WHERE in_watchlist = 1 OR is_benchmark = 1
+           OR symbol IN (SELECT symbol FROM portfolio_holdings)
+           OR symbol IN (SELECT symbol FROM prebuy_items)
+        """
+    ).fetchall()
+    targets = [(r["symbol"], r["yahoo_symbol"] or r["symbol"]) for r in rows]
+    if not targets:
+        return {"refreshed": 0, "failed": 0, "symbols": [], "mode": "prices_only"}
+
+    frames_by_sym = _download_chunk_frames(targets, period="5d", chunk_size=100)
+    now = datetime.now(timezone.utc).isoformat()
+    refreshed: List[str] = []
+    failed: List[str] = []
+
+    for sym, _ in targets:
+        df = frames_by_sym.get(sym)
+        if df is None or df.empty or "Close" not in df.columns:
+            failed.append(sym)
+            continue
+
+        valid = df.dropna(subset=["Close"])
+        if valid.empty:
+            failed.append(sym)
+            continue
+
+        row = conn.execute(
+            """
+            SELECT prev_close, open_price, day_high, day_low, volume, week52_high, week52_low
+            FROM stocks WHERE symbol = ?
+            """,
+            (sym,),
+        ).fetchone()
+        if not row:
+            continue
+
+        last = valid.iloc[-1]
+        price = _safe_num(last.get("Close"))
+        if price is None or price <= 0:
+            failed.append(sym)
+            continue
+
+        open_price = _safe_num(last.get("Open"))
+        if open_price is None:
+            open_price = _safe_num(row["open_price"])
+        day_high = _safe_num(last.get("High"))
+        if day_high is None:
+            day_high = _safe_num(row["day_high"])
+        day_low = _safe_num(last.get("Low"))
+        if day_low is None:
+            day_low = _safe_num(row["day_low"])
+        volume = _safe_num(last.get("Volume"))
+        if volume is None:
+            volume = _safe_num(row["volume"])
+
+        prev_close = _safe_num(valid.iloc[-2].get("Close")) if len(valid) >= 2 else _safe_num(row["prev_close"])
+        change = (price - prev_close) if (prev_close is not None and prev_close > 0) else None
+        change_pct = (change / prev_close) if (change is not None and prev_close is not None and prev_close > 0) else None
+
+        existing_w52_high = _safe_num(row["week52_high"])
+        existing_w52_low = _safe_num(row["week52_low"])
+        hi_probe = day_high if (day_high is not None and day_high > 0) else price
+        lo_probe = day_low if (day_low is not None and day_low > 0) else price
+        w52_high = max(existing_w52_high, hi_probe) if existing_w52_high is not None else hi_probe
+        w52_low = min(existing_w52_low, lo_probe) if existing_w52_low is not None else lo_probe
+
+        conn.execute(
+            """
+            UPDATE stocks
+            SET price = ?,
+                prev_close = ?,
+                change = ?,
+                change_pct = ?,
+                open_price = ?,
+                day_high = ?,
+                day_low = ?,
+                volume = ?,
+                week52_high = ?,
+                week52_low = ?,
+                last_updated = ?
+            WHERE symbol = ?
+            """,
+            (
+                price,
+                prev_close,
+                change,
+                change_pct,
+                open_price,
+                day_high,
+                day_low,
+                volume,
+                w52_high,
+                w52_low,
+                now,
+                sym,
+            ),
+        )
+        refreshed.append(sym)
+
+    conn.commit()
+    return {"refreshed": len(refreshed), "failed": len(failed), "symbols": refreshed, "mode": "prices_only"}
+
+
+def refresh_watchlist_stocks(conn: sqlite3.Connection) -> Dict[str, Any]:
+    with _REFRESH_LOCK:
+        return _refresh_watchlist_stocks_impl(conn)
+
+
+def _refresh_watchlist_stocks_impl(conn: sqlite3.Connection) -> Dict[str, Any]:
+    rows = conn.execute(
+        """
+        SELECT symbol, yahoo_symbol FROM stocks
+        WHERE in_watchlist = 1 OR is_benchmark = 1
+           OR symbol IN (SELECT symbol FROM portfolio_holdings)
+           OR symbol IN (SELECT symbol FROM prebuy_items)
+        """
+    ).fetchall()
+    targets = [(r["symbol"], r["yahoo_symbol"] or r["symbol"]) for r in rows]
+    if not targets:
+        return {"refreshed": 0, "failed": 0, "symbols": []}
+
+    if len(targets) > 40:
+        return _refresh_watchlist_batched(conn, targets)
+
+    fetched_map: Dict[str, Dict[str, Any]] = {}
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        futures = {pool.submit(fetch_yahoo_ticker_data, ysym): sym for sym, ysym in targets}
+        for fut in as_completed(futures):
+            sym = futures[fut]
+            try:
+                fetched_map[sym] = fut.result()
+            except Exception as exc:
+                fetched_map[sym] = {"ok": False, "error": str(exc)}
+
+    settings = get_settings(conn)
+    now = datetime.now(timezone.utc).isoformat()
+    refreshed: List[str] = []
+    failed: List[str] = []
+
+    preserve_if_present = {
+        "debt_to_fcf", "lt_debt_to_cap", "eps_growth_fwd", "revenue_fwd",
+        "ebitda_fwd", "peg_fwd", "price_to_cf", "insider_pct", "short_interest",
+        "yield_4y_avg", "payout_4y_avg", "div_growth_3y", "div_growth_5y",
+        "div_years_growth", "div_consecutive_years",
+    }
+
+    for sym, _ in targets:
+        fetched = fetched_map.get(sym, {})
+        if not fetched.get("ok"):
+            failed.append(sym)
+            continue
+        row = conn.execute("SELECT * FROM stocks WHERE symbol = ?", (sym,)).fetchone()
+        if not row:
+            continue
+        existing = dict(row)
+        merged = dict(existing)
+        for k, v in fetched.get("fields", {}).items():
+            if k in preserve_if_present and existing.get(k) is not None and existing.get("data_source") != "yahoo_live":
+                continue
+            merged[k] = v
+
+        merged["data_source"] = "hybrid_live" if existing.get("data_source") in ("seeking_alpha_import", "hybrid_live") else "yahoo_live"
+        merged["last_updated"] = now
+
+        if not merged.get("is_benchmark"):
+            scored = score_stock(merged, settings)
+            merged["composite_score"] = scored["composite_score"]
+            merged["valuation_score"] = scored["valuation_score"]
+            merged["growth_score"] = scored["growth_score"]
+            merged["health_score"] = scored["health_score"]
+            merged["technical_score"] = scored["technical_score"]
+            merged["signal_tier"] = scored["signal_tier"]
+            merged["score_breakdown_json"] = json.dumps({
+                "breakdown": scored["score_breakdown"],
+                "top_reasons": scored["top_reasons"],
+            })
+
+        updatable = [k for k in merged.keys() if k not in ("symbol", "notes")]
+        assignments = ", ".join(f"{col} = ?" for col in updatable)
+        conn.execute(
+            f"UPDATE stocks SET {assignments} WHERE symbol = ?",
+            [merged[col] for col in updatable] + [sym],
+        )
+        if not merged.get("is_benchmark"):
+            record_score_snapshot(
+                conn,
+                sym,
+                merged.get("composite_score"),
+                merged.get("price"),
+                merged.get("signal_tier"),
+            )
+        refreshed.append(sym)
+
+    conn.commit()
+    try:
+        from .durability import backfill_baseline_price_targets
+
+        backfill_baseline_price_targets(conn)
+    except Exception:
+        pass
+    return {"refreshed": len(refreshed), "failed": len(failed), "symbols": refreshed}
+
+
+_HYDRATE_LOCK = threading.Lock()
+_HYDRATE_STATE: Dict[str, Any] = {
+    "running": False,
+    "total": 0,
+    "completed": 0,
+    "succeeded": 0,
+    "failed": 0,
+    "current_symbol": None,
+    "started_at": None,
+    "finished_at": None,
+}
+
+
+def fetch_yahoo_fundamentals_only(yahoo_symbol: str) -> Dict[str, Any]:
+    """Fetch Yahoo Finance ticker.info fundamentals + next earnings date without candle history."""
+    result: Dict[str, Any] = {"ok": False, "yahoo_symbol": yahoo_symbol, "fields": {}}
+    try:
+        ticker = yf.Ticker(yahoo_symbol)
+        info: Dict[str, Any] = {}
+        try:
+            info = ticker.info or {}
+        except Exception:
+            info = {}
+
+        if not info:
+            return result
+
+        mcap = _safe_num(info.get("marketCap"))
+        price = _pick_first(
+            _safe_num(info.get("currentPrice")),
+            _safe_num(info.get("regularMarketPrice")),
+            _safe_num(info.get("previousClose")),
+        )
+        total_debt = _safe_num(info.get("totalDebt"))
+        fcf = _safe_num(info.get("freeCashflow"))
+        ocf = _safe_num(info.get("operatingCashflow"))
+        debt_to_fcf = (total_debt / fcf) if (total_debt is not None and fcf and fcf > 0) else None
+        price_to_cf = (mcap / ocf) if (mcap is not None and ocf and ocf > 0) else None
+
+        lt_debt_to_cap = None
+        dte = _safe_num(info.get("debtToEquity"))
+        if dte is not None and dte >= 0:
+            lt_debt_to_cap = (dte / 100.0) / (1.0 + (dte / 100.0))
+
+        div_yield = _normalize_dividend_yield(info, price)
+        is_etf = str(info.get("quoteType") or "").upper() == "ETF"
+
+        fields: Dict[str, Any] = {
+            "name": info.get("shortName") or info.get("longName"),
+            "sector": info.get("sector"),
+            "industry": info.get("industry"),
+            "market_cap": mcap,
+            "pe_fwd": None if is_etf else _safe_num(info.get("forwardPE")),
+            "peg_fwd": _pick_first(info.get("pegRatio"), info.get("trailingPegRatio")),
+            "price_to_cf": price_to_cf,
+            "eps_growth_fwd": _safe_num(info.get("earningsGrowth")),
+            "revenue_fwd": _safe_num(info.get("revenueGrowth")),
+            "debt_to_fcf": debt_to_fcf,
+            "total_cash": _safe_num(info.get("totalCash")),
+            "lt_debt_to_cap": lt_debt_to_cap,
+            "beta_24m": _safe_num(info.get("beta")),
+            "insider_pct": _safe_num(info.get("heldPercentInsiders")),
+            "short_interest": _safe_num(info.get("shortPercentOfFloat")),
+            "yield_fwd": div_yield,
+            "div_rate_fwd": _safe_num(info.get("dividendRate")),
+            "payout_ratio": _safe_num(info.get("payoutRatio")),
+            "week52_low": _safe_num(info.get("fiftyTwoWeekLow")),
+            "week52_high": _safe_num(info.get("fiftyTwoWeekHigh")),
+            "next_earnings_date": _extract_next_earnings_date(ticker, info),
+        }
+        result["fields"] = {k: v for k, v in fields.items() if v is not None}
+        result["ok"] = bool(result["fields"])
+        return result
+    except Exception as exc:
+        result["error"] = str(exc)
+        return result
+
+
+def get_hydration_status() -> Dict[str, Any]:
+    conn = get_connection()
+    try:
+        missing_count = conn.execute(
+            """
+            SELECT COUNT(*) AS cnt FROM stocks
+            WHERE is_benchmark = 0 AND in_watchlist = 1
+              AND (
+                data_source IN ('sp500_seed', 'pack_seed')
+                OR price IS NULL
+                OR (
+                  COALESCE(universe_pack, '') != 'etfs'
+                  AND COALESCE(sector, '') != 'ETF'
+                  AND market_cap IS NULL
+                  AND pe_fwd IS NULL
+                )
+              )
+            """
+        ).fetchone()["cnt"]
+    finally:
+        conn.close()
+
+    with _HYDRATE_LOCK:
+        return {**_HYDRATE_STATE, "missing_count": missing_count}
+
+
+def _hydrate_worker(targets: List[Tuple[str, str]]) -> None:
+    preserve_if_present = {
+        "debt_to_fcf", "lt_debt_to_cap", "eps_growth_fwd", "revenue_fwd",
+        "ebitda_fwd", "peg_fwd", "price_to_cf", "insider_pct", "short_interest",
+        "yield_4y_avg", "payout_4y_avg", "div_growth_3y", "div_growth_5y",
+        "div_years_growth", "div_consecutive_years",
+    }
+
+    conn = get_connection()
+    try:
+        settings = get_settings(conn)
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            futures = {pool.submit(fetch_yahoo_fundamentals_only, ysym): sym for sym, ysym in targets}
+            for fut in as_completed(futures):
+                sym = futures[fut]
+                ok = False
+                try:
+                    fetched = fut.result()
+                    if fetched.get("ok"):
+                        row = conn.execute("SELECT * FROM stocks WHERE symbol = ?", (sym,)).fetchone()
+                        if row:
+                            existing = dict(row)
+                            merged = dict(existing)
+                            is_sa = existing.get("data_source") in ("seeking_alpha_import", "hybrid_live")
+                            for k, v in fetched.get("fields", {}).items():
+                                if is_sa and k in preserve_if_present and existing.get(k) is not None:
+                                    continue
+                                merged[k] = v
+
+                            if existing.get("data_source") == "seeking_alpha_import":
+                                merged["data_source"] = "hybrid_live"
+                            elif existing.get("data_source") in ("sp500_seed", "pack_seed"):
+                                merged["data_source"] = "yahoo_live"
+                            merged["last_updated"] = datetime.now(timezone.utc).isoformat()
+
+                            scored = score_stock(merged, settings)
+                            merged["composite_score"] = scored["composite_score"]
+                            merged["valuation_score"] = scored["valuation_score"]
+                            merged["growth_score"] = scored["growth_score"]
+                            merged["health_score"] = scored["health_score"]
+                            merged["technical_score"] = scored["technical_score"]
+                            merged["signal_tier"] = scored["signal_tier"]
+                            merged["score_breakdown_json"] = json.dumps({
+                                "breakdown": scored["score_breakdown"],
+                                "top_reasons": scored["top_reasons"],
+                            })
+
+                            updatable = [k for k in merged.keys() if k not in ("symbol", "notes")]
+                            assignments = ", ".join(f"{col} = ?" for col in updatable)
+                            conn.execute(
+                                f"UPDATE stocks SET {assignments} WHERE symbol = ?",
+                                [merged[col] for col in updatable] + [sym],
+                            )
+                            record_score_snapshot(
+                                conn,
+                                sym,
+                                merged.get("composite_score"),
+                                merged.get("price"),
+                                merged.get("signal_tier"),
+                            )
+                            conn.commit()
+                            ok = True
+                except Exception:
+                    ok = False
+
+                with _HYDRATE_LOCK:
+                    _HYDRATE_STATE["completed"] += 1
+                    _HYDRATE_STATE["current_symbol"] = sym
+                    if ok:
+                        _HYDRATE_STATE["succeeded"] += 1
+                    else:
+                        _HYDRATE_STATE["failed"] += 1
+        try:
+            from .durability import backfill_baseline_price_targets
+
+            backfill_baseline_price_targets(conn)
+        except Exception:
+            pass
+    finally:
+        conn.close()
+        with _HYDRATE_LOCK:
+            _HYDRATE_STATE["running"] = False
+            _HYDRATE_STATE["current_symbol"] = None
+            _HYDRATE_STATE["finished_at"] = datetime.now(timezone.utc).isoformat()
+
+
+def start_fundamentals_hydration(only_missing: bool = True) -> Dict[str, Any]:
+    with _HYDRATE_LOCK:
+        if _HYDRATE_STATE["running"]:
+            already_running = True
+        else:
+            already_running = False
+            _HYDRATE_STATE["running"] = True
+    if already_running:
+        return get_hydration_status()
+
+    try:
+        conn = get_connection()
+        try:
+            if only_missing:
+                rows = conn.execute(
+                    """
+                    SELECT symbol, yahoo_symbol FROM stocks
+                    WHERE is_benchmark = 0 AND in_watchlist = 1
+                      AND (
+                        data_source IN ('sp500_seed', 'pack_seed')
+                        OR price IS NULL
+                        OR (
+                          COALESCE(universe_pack, '') != 'etfs'
+                          AND COALESCE(sector, '') != 'ETF'
+                          AND market_cap IS NULL
+                          AND pe_fwd IS NULL
+                        )
+                      )
+                    ORDER BY symbol ASC
+                    """
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT symbol, yahoo_symbol FROM stocks
+                    WHERE is_benchmark = 0 AND in_watchlist = 1
+                    ORDER BY symbol ASC
+                    """
+                ).fetchall()
+            targets = [(r["symbol"], r["yahoo_symbol"] or r["symbol"]) for r in rows]
+        finally:
+            conn.close()
+
+        now = datetime.now(timezone.utc).isoformat()
+        if not targets:
+            with _HYDRATE_LOCK:
+                _HYDRATE_STATE.update({
+                    "running": False,
+                    "total": 0,
+                    "completed": 0,
+                    "succeeded": 0,
+                    "failed": 0,
+                    "current_symbol": None,
+                    "started_at": now,
+                    "finished_at": now,
+                })
+            return get_hydration_status()
+
+        with _HYDRATE_LOCK:
+            _HYDRATE_STATE.update({
+                "running": True,
+                "total": len(targets),
+                "completed": 0,
+                "succeeded": 0,
+                "failed": 0,
+                "current_symbol": targets[0][0],
+                "started_at": now,
+                "finished_at": None,
+            })
+
+        thread = threading.Thread(target=_hydrate_worker, args=(targets,), daemon=True)
+        thread.start()
+        return get_hydration_status()
+    except Exception:
+        with _HYDRATE_LOCK:
+            _HYDRATE_STATE["running"] = False
+            _HYDRATE_STATE["current_symbol"] = None
+            _HYDRATE_STATE["finished_at"] = datetime.now(timezone.utc).isoformat()
+        raise

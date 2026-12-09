@@ -1,0 +1,39 @@
+# Databases & local data
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+*.sqlite
+*.sqlite3
+*.xlsx
+.run/
+
+# Environment & secrets
+.env
+.env.*
+.watchroom_adbkey*
+.watchroom_googletv_*.pem
+
+# Python / Virtualenv / Tests
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+
+# Node / Frontend builds
+node_modules/
+dist/
+.vite/
+*.tsbuildinfo
+
+# OS / Editor / Logs
+.DS_Store
+Thumbs.db
+*.log
+.vscode/
+.idea/

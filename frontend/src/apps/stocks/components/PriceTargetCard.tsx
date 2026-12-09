@@ -1,0 +1,432 @@
+import React, { useMemo, useState } from "react";
+import { BookmarkPlus, Check, LineChart, Target } from "lucide-react";
+import type { PriceTargetModel } from "../types";
+import { fmtPct, fmtPrice } from "../utils/format";
+
+interface Props {
+  symbol: string;
+  priceTarget?: PriceTargetModel | null;
+  loading?: boolean;
+  wallStreetTargetFallback?: number | null;
+  plottedOnChart?: boolean;
+  onTogglePlotOnChart?: () => void;
+  onStageFromModel?: (patch: {
+    target_entry?: number | null;
+    stop_loss?: number | null;
+    price_target?: number | null;
+    notes?: string;
+  }) => Promise<void> | void;
+}
+
+function regimeStyle(regime: string): string {
+  switch (regime) {
+    case "Growth-Led":
+      return "bg-emerald-500/15 border-emerald-500/40 text-emerald-300";
+    case "Mid-Cycle Heavy":
+      return "bg-amber-500/15 border-amber-500/40 text-amber-300";
+    default:
+      return "bg-cyan-500/15 border-cyan-500/40 text-cyan-300";
+  }
+}
+
+function confidenceStyle(conf: string): string {
+  switch (conf) {
+    case "High":
+      return "bg-emerald-500/15 border-emerald-500/40 text-emerald-300";
+    case "Low":
+      return "bg-rose-500/15 border-rose-500/40 text-rose-300";
+    default:
+      return "bg-slate-800 border-slate-700 text-slate-300";
+  }
+}
+
+export const PriceTargetCard: React.FC<Props> = ({
+  symbol,
+  priceTarget,
+  loading = false,
+  wallStreetTargetFallback,
+  plottedOnChart = false,
+  onTogglePlotOnChart,
+  onStageFromModel,
+}) => {
+  const [staging, setStaging] = useState(false);
+  const [staged, setStaged] = useState(false);
+
+  const effectiveWs = useMemo(() => {
+    if (!priceTarget) return null;
+    const raw = priceTarget.wall_street_target ?? wallStreetTargetFallback ?? null;
+    return raw != null && raw > 0 ? raw : null;
+  }, [priceTarget, wallStreetTargetFallback]);
+
+  const vsWsPct = useMemo(() => {
+    if (!priceTarget || effectiveWs == null || effectiveWs <= 0) return null;
+    if (
+      priceTarget.wall_street_target != null &&
+      priceTarget.vs_wall_street_pct != null
+    ) {
+      return priceTarget.vs_wall_street_pct;
+    }
+    return (priceTarget.base_target - effectiveWs) / effectiveWs;
+  }, [priceTarget, effectiveWs]);
+
+  const track = useMemo(() => {
+    if (!priceTarget) return null;
+    const pts = [
+      priceTarget.bear_target,
+      priceTarget.current_price,
+      priceTarget.base_target,
+      priceTarget.bull_target,
+      ...(effectiveWs != null ? [effectiveWs] : []),
+    ];
+    const minVal = Math.min(...pts);
+    const maxVal = Math.max(...pts);
+    const span = Math.max(maxVal - minVal, priceTarget.current_price * 0.15, 1);
+    const lo = Math.max(0, minVal - span * 0.08);
+    const hi = maxVal + span * 0.08;
+    const denom = Math.max(hi - lo, 0.01);
+    const pct = (v: number) => Math.max(2, Math.min(98, ((v - lo) / denom) * 100));
+
+    return {
+      bearPos: pct(priceTarget.bear_target),
+      curPos: pct(priceTarget.current_price),
+      basePos: pct(priceTarget.base_target),
+      bullPos: pct(priceTarget.bull_target),
+      wsPos: effectiveWs != null ? pct(effectiveWs) : null,
+    };
+  }, [priceTarget, effectiveWs]);
+
+  if (loading && !priceTarget) {
+    return (
+      <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-5 animate-pulse space-y-3">
+        <div className="h-5 w-60 bg-slate-800 rounded" />
+        <div className="h-20 bg-slate-800/70 rounded-lg" />
+        <div className="h-24 bg-slate-800/60 rounded-lg" />
+      </div>
+    );
+  }
+
+  if (!priceTarget || !track) {
+    return null;
+  }
+
+  const handleStagePreBuy = async () => {
+    if (!onStageFromModel || staging) return;
+    setStaging(true);
+    try {
+      const targetEntry = Number(priceTarget.bear_target.toFixed(2));
+      const stopLoss = Number((priceTarget.bear_target * 0.92).toFixed(2));
+      const targetExit = Number(priceTarget.base_target.toFixed(2));
+      await onStageFromModel({
+        target_entry: targetEntry,
+        stop_loss: stopLoss,
+        price_target: targetExit,
+        notes: `Model PT (${priceTarget.weighting_regime}): Bear ${fmtPrice(priceTarget.bear_target)} / Base ${fmtPrice(priceTarget.base_target)} / Bull ${fmtPrice(priceTarget.bull_target)}`,
+      });
+      setStaged(true);
+      setTimeout(() => setStaged(false), 2500);
+    } finally {
+      setStaging(false);
+    }
+  };
+
+  const baseUpside = priceTarget.upside_to_base_pct;
+  const bearDownside = priceTarget.downside_to_bear_pct;
+  const bullUpside = priceTarget.upside_to_bull_pct;
+
+  return (
+    <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-5 space-y-4">
+      {/* Header Row */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex items-center gap-2">
+            <Target className="w-4 h-4 text-indigo-400" />
+            <h3 className="text-sm font-bold text-slate-100 tracking-tight">
+              Cycle-Adjusted Price Target — {symbol}
+            </h3>
+          </div>
+          <span
+            className={`px-2 py-0.5 rounded border text-[11px] font-semibold ${regimeStyle(
+              priceTarget.weighting_regime
+            )}`}
+            title="Anchor weighting adapts dynamically to multi-year cycle risk"
+          >
+            {priceTarget.weighting_regime}
+          </span>
+          <span
+            className={`px-2 py-0.5 rounded border text-[11px] font-semibold ${confidenceStyle(
+              priceTarget.confidence
+            )}`}
+            title="Confidence reflects anchor availability, XBRL history depth, and consensus coverage"
+          >
+            {priceTarget.confidence} Confidence
+          </span>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {onTogglePlotOnChart && (
+            <button
+              type="button"
+              onClick={onTogglePlotOnChart}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition ${
+                plottedOnChart
+                  ? "bg-indigo-500/20 border-indigo-400/50 text-indigo-200"
+                  : "bg-slate-950/70 hover:bg-slate-800 border-slate-700 text-slate-300"
+              }`}
+              title="Toggle Bear / Base / Bull lines on Candlestick Charts"
+            >
+              <LineChart className="w-3.5 h-3.5" />
+              {plottedOnChart ? "Plotted on Chart" : "Plot Range on Chart"}
+            </button>
+          )}
+          {onStageFromModel && (
+            <button
+              type="button"
+              onClick={handleStagePreBuy}
+              disabled={staging}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border bg-cyan-500/15 hover:bg-cyan-500/25 border-cyan-500/40 text-cyan-200 text-xs font-semibold disabled:opacity-50 transition"
+              title="Set Pre-Buy Entry = Bear Case, Stop = 8% below Bear, Target = Base Case"
+            >
+              {staged ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <BookmarkPlus className="w-3.5 h-3.5" />}
+              {staged ? "Pre-Buy Staged!" : staging ? "Staging..." : "Stage Pre-Buy from Model"}
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* 4-Scenario Metric Strip */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <div className="bg-slate-950/75 border border-rose-500/25 rounded-lg p-3 space-y-0.5">
+          <div className="text-[10px] font-semibold uppercase tracking-wider text-rose-300/80">
+            Bear Case
+          </div>
+          <div className="text-lg font-bold tabular-nums text-rose-300">
+            {fmtPrice(priceTarget.bear_target)}
+          </div>
+          <div className="text-[11px] font-medium tabular-nums text-slate-400">
+            {fmtPct(bearDownside, true)} vs current
+          </div>
+        </div>
+
+        <div
+          className={`bg-slate-950/85 border rounded-lg p-3 space-y-0.5 ${
+            baseUpside >= 0 ? "border-emerald-500/45" : "border-rose-500/40"
+          }`}
+        >
+          <div className="text-[10px] font-semibold uppercase tracking-wider text-indigo-300">
+            Base Target (Weighted)
+          </div>
+          <div
+            className={`text-lg font-bold tabular-nums ${
+              baseUpside >= 0.05
+                ? "text-emerald-400"
+                : baseUpside <= -0.05
+                ? "text-rose-400"
+                : "text-slate-100"
+            }`}
+          >
+            {fmtPrice(priceTarget.base_target)}
+          </div>
+          <div
+            className={`text-[11px] font-semibold tabular-nums ${
+              baseUpside >= 0 ? "text-emerald-400" : "text-rose-400"
+            }`}
+          >
+            {fmtPct(baseUpside, true)} implied {baseUpside >= 0 ? "upside" : "downside"}
+          </div>
+        </div>
+
+        <div className="bg-slate-950/75 border border-sky-500/25 rounded-lg p-3 space-y-0.5">
+          <div className="text-[10px] font-semibold uppercase tracking-wider text-sky-300/80">
+            Bull Case
+          </div>
+          <div className="text-lg font-bold tabular-nums text-sky-300">
+            {fmtPrice(priceTarget.bull_target)}
+          </div>
+          <div className="text-[11px] font-medium tabular-nums text-slate-400">
+            {fmtPct(bullUpside, true)} vs current
+          </div>
+        </div>
+
+        <div className="bg-slate-950/75 border border-slate-800 rounded-lg p-3 space-y-0.5">
+          <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+            Asymmetry &amp; vs. Street
+          </div>
+          <div className="text-lg font-bold tabular-nums text-slate-100">
+            {priceTarget.current_price <= priceTarget.bear_target ? (
+              <span className="text-emerald-400">Below Bear</span>
+            ) : priceTarget.asymmetry_rr != null ? (
+              <span
+                className={
+                  priceTarget.asymmetry_rr >= 1.5
+                    ? "text-emerald-400"
+                    : priceTarget.asymmetry_rr >= 0.8
+                    ? "text-amber-300"
+                    : "text-rose-400"
+                }
+              >
+                {priceTarget.asymmetry_rr.toFixed(2)}x R:R
+              </span>
+            ) : (
+              "—"
+            )}
+          </div>
+          <div className="text-[11px] tabular-nums text-slate-400">
+            {effectiveWs != null && vsWsPct != null ? (
+              <>
+                Street {fmtPrice(effectiveWs)}{" "}
+                <span
+                  className={
+                    vsWsPct >= 0 ? "text-emerald-400 font-semibold" : "text-amber-300 font-semibold"
+                  }
+                >
+                  ({fmtPct(vsWsPct, true)})
+                </span>
+              </>
+            ) : (
+              <>Peer P/E {priceTarget.peer_median_pe.toFixed(1)}x · r {(priceTarget.discount_rate * 100).toFixed(1)}%</>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Horizontal Range Track: Bear — Current — Base — Wall Street — Bull */}
+      <div className="bg-slate-950/60 border border-slate-800/80 rounded-lg px-4 py-3.5 space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
+          <span className="font-semibold uppercase tracking-wider text-slate-300">
+            Valuation Range Map
+          </span>
+          <div className="flex flex-wrap items-center gap-3 text-[10px]">
+            <span className="inline-flex items-center gap-1 text-rose-300">
+              <span className="w-2 h-2 rounded-full bg-rose-400" /> Bear {fmtPrice(priceTarget.bear_target)}
+            </span>
+            <span className="inline-flex items-center gap-1 text-cyan-200 font-semibold">
+              <span className="w-2 h-2 rounded-full bg-white ring-2 ring-cyan-400" /> Cur {fmtPrice(priceTarget.current_price)}
+            </span>
+            <span className="inline-flex items-center gap-1 text-indigo-300 font-semibold">
+              <span className="w-2 h-2 rounded-full bg-indigo-400" /> Base {fmtPrice(priceTarget.base_target)}
+            </span>
+            {effectiveWs != null && (
+              <span className="inline-flex items-center gap-1 text-amber-300">
+                <span className="w-2 h-2 rotate-45 bg-amber-400" /> Street {fmtPrice(effectiveWs)}
+              </span>
+            )}
+            <span className="inline-flex items-center gap-1 text-sky-300">
+              <span className="w-2 h-2 rounded-full bg-sky-400" /> Bull {fmtPrice(priceTarget.bull_target)}
+            </span>
+          </div>
+        </div>
+
+        <div className="relative h-8 flex items-center select-none">
+          {/* Track baseline */}
+          <div className="w-full h-2 rounded-full bg-slate-800 relative overflow-hidden">
+            {/* Bear to Base range */}
+            <div
+              className="absolute top-0 bottom-0 bg-gradient-to-r from-rose-500/45 via-amber-400/40 to-indigo-500/60"
+              style={{
+                left: `${Math.min(track.bearPos, track.basePos)}%`,
+                width: `${Math.max(2, Math.abs(track.basePos - track.bearPos))}%`,
+              }}
+            />
+            {/* Base to Bull range */}
+            <div
+              className="absolute top-0 bottom-0 bg-gradient-to-r from-indigo-500/60 to-sky-400/55"
+              style={{
+                left: `${Math.min(track.basePos, track.bullPos)}%`,
+                width: `${Math.max(2, Math.abs(track.bullPos - track.basePos))}%`,
+              }}
+            />
+          </div>
+
+          {/* Bear Pin */}
+          <div
+            className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-2.5 h-4 rounded-sm bg-rose-400 border border-slate-950"
+            style={{ left: `${track.bearPos}%` }}
+            title={`Bear Case: ${fmtPrice(priceTarget.bear_target)}`}
+          />
+
+          {/* Bull Pin */}
+          <div
+            className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-2.5 h-4 rounded-sm bg-sky-400 border border-slate-950"
+            style={{ left: `${track.bullPos}%` }}
+            title={`Bull Case: ${fmtPrice(priceTarget.bull_target)}`}
+          />
+
+          {/* Wall Street Diamond (optional) */}
+          {track.wsPos != null && effectiveWs != null && (
+            <div
+              className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-3 h-3 rotate-45 bg-amber-400 border border-slate-950 z-10"
+              style={{ left: `${track.wsPos}%` }}
+              title={`Wall Street Mean Target: ${fmtPrice(effectiveWs)}`}
+            />
+          )}
+
+          {/* Base Target Pin */}
+          <div
+            className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-3.5 h-5 rounded bg-indigo-400 border-2 border-slate-950 shadow-[0_0_8px_rgba(129,140,248,0.65)] z-20"
+            style={{ left: `${track.basePos}%` }}
+            title={`Model Base Target: ${fmtPrice(priceTarget.base_target)}`}
+          />
+
+          {/* Current Price Glowing Dot */}
+          <div
+            className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-3.5 h-3.5 rounded-full bg-white border-2 border-cyan-400 shadow-[0_0_10px_rgba(34,211,238,0.85)] z-30"
+            style={{ left: `${track.curPos}%` }}
+            title={`Current Price: ${fmtPrice(priceTarget.current_price)}`}
+          />
+        </div>
+      </div>
+
+      {/* 3-Anchor Breakdown Table */}
+      <div className="overflow-x-auto rounded-lg border border-slate-800/80 bg-slate-950/50">
+        <table className="w-full text-xs">
+          <thead className="bg-slate-950/90 text-[10px] uppercase tracking-wider text-slate-400 border-b border-slate-800/80">
+            <tr>
+              <th className="text-left py-2 px-3 font-semibold">Valuation Anchor</th>
+              <th className="text-right py-2 px-3 font-semibold">Weight</th>
+              <th className="text-right py-2 px-3 font-semibold">Implied</th>
+              <th className="text-right py-2 px-3 font-semibold">vs Cur</th>
+              <th className="text-left py-2 px-3 font-semibold">Assumptions</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-800/60">
+            {priceTarget.anchors.map((a) => {
+              const diffPct =
+                priceTarget.current_price > 0
+                  ? (a.implied_price - priceTarget.current_price) / priceTarget.current_price
+                  : null;
+              return (
+                <tr key={a.id} className="hover:bg-slate-900/50">
+                  <td className="py-2 px-3 font-semibold text-slate-200 whitespace-nowrap">
+                    {a.name}
+                  </td>
+                  <td className="py-2 px-3 text-right tabular-nums text-indigo-300 font-semibold">
+                    {a.weight_pct.toFixed(1)}%
+                  </td>
+                  <td className="py-2 px-3 text-right tabular-nums font-bold text-slate-100">
+                    {fmtPrice(a.implied_price)}
+                  </td>
+                  <td
+                    className={`py-2 px-3 text-right tabular-nums font-semibold ${
+                      diffPct != null && diffPct >= 0 ? "text-emerald-400" : "text-rose-400"
+                    }`}
+                  >
+                    {diffPct != null ? fmtPct(diffPct, true) : "—"}
+                  </td>
+                  <td className="py-2 px-3 text-slate-400">{a.summary}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+
+      {/* Footer Note */}
+      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
+        <span>{priceTarget.methodology_summary}</span>
+        <span className="text-[10px] text-slate-500">
+          Quantitative model output for research only — not investment advice.
+        </span>
+      </div>
+    </div>
+  );
+};

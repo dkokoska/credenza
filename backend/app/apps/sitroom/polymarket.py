@@ -1,0 +1,300 @@
+from datetime import datetime, timezone
+import json
+import sqlite3
+import threading
+from typing import Any, Dict, List, Optional, Tuple
+
+import requests
+
+from .theaters import classify_theater
+
+GAMMA_EVENTS_URL = "https://gamma-api.polymarket.com/events"
+POLYMARKET_TIMEOUT_SECONDS = 8
+POLYMARKET_SNAPSHOT_KEY = "polymarket_markets"
+DEGRADED_TTL_SECONDS = 60
+_HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
+
+_POLYMARKET_LOCK = threading.Lock()
+_POLYMARKET_CACHE: Dict[str, Any] = {"ts": None, "data": None, "degraded": False}
+
+
+def invalidate_polymarket_cache() -> None:
+    with _POLYMARKET_LOCK:
+        _POLYMARKET_CACHE.update({"ts": None, "data": None, "degraded": False})
+
+
+def _parse_json_list(raw: Any) -> List[Any]:
+    if isinstance(raw, list):
+        return raw
+    if isinstance(raw, str):
+        text = raw.strip()
+        if not text:
+            return []
+        try:
+            parsed = json.loads(text)
+            return parsed if isinstance(parsed, list) else []
+        except Exception:
+            return []
+    return []
+
+
+def _safe_float(val: Any, default: Optional[float] = None) -> Optional[float]:
+    if val is None or val == "":
+        return default
+    try:
+        num = float(val)
+        return num
+    except (TypeError, ValueError):
+        return default
+
+
+def _load_polymarket_snapshot(conn: Optional[sqlite3.Connection]) -> Optional[Tuple[datetime, List[Dict[str, Any]]]]:
+    if conn is None:
+        return None
+    try:
+        row = conn.execute(
+            "SELECT payload_json, updated_at FROM sitroom_snapshot_cache WHERE cache_key = ?",
+            (POLYMARKET_SNAPSHOT_KEY,),
+        ).fetchone()
+        if not row:
+            return None
+        ts = datetime.fromisoformat(str(row["updated_at"]).replace("Z", "+00:00"))
+        if ts.tzinfo is None:
+            ts = ts.replace(tzinfo=timezone.utc)
+        data = json.loads(row["payload_json"])
+        if isinstance(data, list):
+            return ts, data
+        return None
+    except Exception:
+        return None
+
+
+def _save_polymarket_snapshot(conn: Optional[sqlite3.Connection], data: List[Dict[str, Any]], ts: datetime) -> None:
+    if conn is None:
+        return
+    try:
+        conn.execute(
+            """
+            INSERT INTO sitroom_snapshot_cache (cache_key, payload_json, updated_at)
+            VALUES (?, ?, ?)
+            ON CONFLICT(cache_key) DO UPDATE SET
+                payload_json = excluded.payload_json,
+                updated_at = excluded.updated_at
+            """,
+            (POLYMARKET_SNAPSHOT_KEY, json.dumps(data), ts.isoformat()),
+        )
+        conn.commit()
+    except Exception:
+        pass
+
+
+def get_polymarket_updated_at(conn: Optional[sqlite3.Connection]) -> Optional[str]:
+    with _POLYMARKET_LOCK:
+        ts = _POLYMARKET_CACHE.get("ts")
+    if ts is not None:
+        return ts.isoformat()
+    snap = _load_polymarket_snapshot(conn)
+    return snap[0].isoformat() if snap is not None else None
+
+
+def _extract_event_market(event: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    raw_markets = [m for m in (event.get("markets") or []) if isinstance(m, dict)]
+    if not raw_markets:
+        return None
+
+    candidates: List[Tuple[Dict[str, Any], float, int, float, float, float]] = []
+    for m in raw_markets:
+        if m.get("closed"):
+            continue
+        if m.get("active") is False:
+            continue
+        prices = _parse_json_list(m.get("outcomePrices"))
+        if not prices:
+            continue
+        outcomes = [str(o).strip().lower() for o in _parse_json_list(m.get("outcomes"))]
+        yes_idx = outcomes.index("yes") if "yes" in outcomes else 0
+        if yes_idx >= len(prices):
+            yes_idx = 0
+        p_yes = _safe_float(prices[yes_idx])
+        if p_yes is None or not (0.0 <= p_yes <= 1.0):
+            continue
+
+        vol_24h = _safe_float(m.get("volume24hr"), _safe_float(event.get("volume24hr"), 0.0)) or 0.0
+        tot_vol = _safe_float(m.get("volumeNum"), _safe_float(m.get("volume"), _safe_float(event.get("volume"), 0.0))) or 0.0
+        liq = _safe_float(m.get("liquidityNum"), _safe_float(m.get("liquidity"), _safe_float(event.get("liquidity"), 0.0))) or 0.0
+        candidates.append((m, p_yes, yes_idx, vol_24h, tot_vol, liq))
+
+    if not candidates:
+        return None
+
+    non_extreme = [c for c in candidates if 0.01 < c[1] < 0.99]
+    pool = non_extreme if non_extreme else candidates
+    pool.sort(key=lambda c: (c[3], c[4], c[5]), reverse=True)
+    m, p_yes, yes_idx, vol_24h, tot_vol, liq = pool[0]
+
+    yes_prob = round(max(0.0, min(100.0, p_yes * 100.0)), 1)
+    raw_chg = _safe_float(m.get("oneDayPriceChange"))
+    change_24h_pts: Optional[float] = None
+    if raw_chg is not None:
+        if yes_idx == 1:
+            raw_chg = -raw_chg
+        change_24h_pts = round(raw_chg * 100.0, 1)
+
+    event_id = str(event.get("id") or m.get("id") or "")
+    event_title = str(event.get("title") or m.get("question") or "Polymarket Contract").strip()
+    question = str(m.get("question") or event_title).strip()
+    group_label = str(m.get("groupItemTitle") or "").strip()
+    outcome_label = (
+        group_label
+        if len(raw_markets) > 1 and group_label and group_label.lower() != event_title.lower()
+        else None
+    )
+
+    slug = str(event.get("slug") or m.get("slug") or "").strip()
+    url = f"https://polymarket.com/event/{slug}" if slug else "https://polymarket.com"
+    text_blob = f"{event_title} {question} {event.get('description') or ''}".strip()
+    theater = classify_theater(text_blob, default_theater="global")
+
+    return {
+        "id": str(m.get("id") or event_id),
+        "event_id": event_id,
+        "slug": slug,
+        "title": event_title,
+        "question": question,
+        "outcome_label": outcome_label,
+        "theater": theater,
+        "yes_prob": yes_prob,
+        "change_24h_pts": change_24h_pts,
+        "volume_24h": round(vol_24h, 2),
+        "total_volume": round(tot_vol, 2),
+        "liquidity": round(liq, 2),
+        "end_date": str(m.get("endDate") or event.get("endDate") or "") or None,
+        "url": url,
+        "source": "Polymarket",
+    }
+
+
+def _fetch_gamma_events(tag_slug: str, limit: int = 60) -> Tuple[List[Dict[str, Any]], bool]:
+    try:
+        resp = requests.get(
+            GAMMA_EVENTS_URL,
+            params={
+                "tag_slug": tag_slug,
+                "active": "true",
+                "closed": "false",
+                "limit": limit,
+                "order": "volume24hr",
+                "ascending": "false",
+            },
+            headers=_HEADERS,
+            timeout=POLYMARKET_TIMEOUT_SECONDS,
+        )
+        if resp.status_code != 200:
+            return [], True
+        payload = resp.json()
+        return (payload if isinstance(payload, list) else []), False
+    except Exception:
+        return [], True
+
+
+def fetch_polymarket_markets(
+    conn: sqlite3.Connection,
+    theater: str = "all",
+    force: bool = False,
+) -> Tuple[List[Dict[str, Any]], str, bool]:
+    now = datetime.now(timezone.utc)
+    base_markets: Optional[List[Dict[str, Any]]] = None
+    stale_markets: Optional[List[Dict[str, Any]]] = None
+    cache_ts: Optional[datetime] = None
+    degraded = False
+
+    with _POLYMARKET_LOCK:
+        if _POLYMARKET_CACHE["data"] is not None and _POLYMARKET_CACHE["ts"] is not None:
+            stale_markets = [dict(x) for x in _POLYMARKET_CACHE["data"]] or None
+            has_items = bool(_POLYMARKET_CACHE["data"])
+            if not force and (has_items or (now - _POLYMARKET_CACHE["ts"]).total_seconds() < DEGRADED_TTL_SECONDS):
+                base_markets = [dict(x) for x in _POLYMARKET_CACHE["data"]]
+                cache_ts = _POLYMARKET_CACHE["ts"]
+                degraded = bool(_POLYMARKET_CACHE["degraded"])
+
+    if base_markets is None and not force:
+        snap = _load_polymarket_snapshot(conn)
+        if snap is not None:
+            snap_ts, snap_data = snap
+            if snap_data:
+                base_markets = [dict(x) for x in snap_data]
+                cache_ts = snap_ts
+                with _POLYMARKET_LOCK:
+                    _POLYMARKET_CACHE.update({"ts": snap_ts, "data": snap_data, "degraded": False})
+
+    if base_markets is None:
+        if stale_markets is None:
+            snap = _load_polymarket_snapshot(conn)
+            if snap is not None and snap[1]:
+                stale_markets = list(snap[1])
+
+        raw_events, degraded = _fetch_gamma_events("geopolitics", limit=60)
+        if not degraded and not raw_events:
+            raw_events, degraded = _fetch_gamma_events("world", limit=60)
+
+        parsed: List[Dict[str, Any]] = []
+        seen_events: set[str] = set()
+        for ev in raw_events:
+            if not isinstance(ev, dict):
+                continue
+            item = _extract_event_market(ev)
+            if item is None:
+                continue
+            key = item["event_id"] or item["id"]
+            if key in seen_events:
+                continue
+            seen_events.add(key)
+            parsed.append(item)
+
+        significant = [m for m in parsed if m["total_volume"] >= 1000.0]
+        if len(significant) >= 6:
+            parsed = significant
+
+        parsed.sort(key=lambda m: (m["volume_24h"], m["total_volume"]), reverse=True)
+        parsed = parsed[:45]
+
+        if parsed and not degraded:
+            _save_polymarket_snapshot(conn, parsed, now)
+            cache_ts = now
+        elif (degraded or not parsed) and stale_markets:
+            parsed = list(stale_markets)
+            degraded = True
+            cache_ts = now
+        else:
+            cache_ts = now
+
+        base_markets = parsed
+        with _POLYMARKET_LOCK:
+            _POLYMARKET_CACHE.update({"ts": now, "data": parsed, "degraded": degraded})
+
+    filtered = base_markets
+    if theater and theater not in ("all", "global"):
+        filtered = [m for m in filtered if m.get("theater") == theater]
+
+    return filtered, (cache_ts or now).isoformat(), degraded
+
+
+def get_polymarket_payload(
+    conn: sqlite3.Connection,
+    theater: str = "all",
+    limit: int = 24,
+    force: bool = False,
+) -> Dict[str, Any]:
+    markets, updated_at, degraded = fetch_polymarket_markets(conn, theater=theater, force=force)
+    movers = [m for m in markets if m.get("change_24h_pts") is not None]
+    movers.sort(
+        key=lambda m: (abs(float(m.get("change_24h_pts") or 0.0)), float(m.get("volume_24h") or 0.0)),
+        reverse=True,
+    )
+    return {
+        "markets": markets[:limit],
+        "movers": movers[:8],
+        "total": len(markets),
+        "degraded": degraded,
+        "updated_at": updated_at,
+    }

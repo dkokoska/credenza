@@ -1,0 +1,220 @@
+import { request } from "../../core/http";
+import type {
+  FlashpointsResponse,
+  GlobalBriefResponse,
+  GlobalBriefStatusResponse,
+  MapResponse,
+  MarketImpactResponse,
+  NewsResponse,
+  PredictionMarketsResponse,
+  RssFeedItem,
+  SitRepResponse,
+  SitRoomRefreshStatus,
+  TheaterDetailResponse,
+  TheaterSummary,
+  VideoAnalysisResponse,
+  WatchAlertsResponse,
+  WatchRuleItem,
+  YouTubeChannelItem,
+  YouTubeFeedResponse,
+} from "./types";
+
+export const sitroomApi = {
+  getMap: (theater: string, window: string, force = false) =>
+    request<MapResponse>(
+      `/api/sitroom/map?theater=${encodeURIComponent(theater)}&window=${encodeURIComponent(window)}&force=${force}`
+    ),
+
+  getRefreshStatus: () => request<SitRoomRefreshStatus>("/api/sitroom/refresh-status"),
+
+  startRefresh: (opts?: { includeGdelt?: boolean; includeMarket?: boolean }) =>
+    request<SitRoomRefreshStatus>(
+      `/api/sitroom/refresh?include_gdelt=${Boolean(opts?.includeGdelt)}&include_market=${opts?.includeMarket ?? true}`,
+      { method: "POST" }
+    ),
+
+  getTheaters: (force = false) =>
+    request<TheaterSummary[]>(`/api/sitroom/theaters?force=${force}`),
+
+  getTheaterDetail: (theaterId: string, force = false) =>
+    request<TheaterDetailResponse>(
+      `/api/sitroom/theaters/${encodeURIComponent(theaterId)}?force=${force}`
+    ),
+
+  generateSitRep: (theaterId: string, force = false) =>
+    request<SitRepResponse>(
+      `/api/sitroom/theaters/${encodeURIComponent(theaterId)}/sitrep?force=${force}`,
+      { method: "POST" }
+    ),
+
+  getFlashpoints: (force = false) =>
+    request<FlashpointsResponse>(`/api/sitroom/flashpoints?force=${force}`),
+
+  getMarketImpact: (force = false) =>
+    request<MarketImpactResponse>(`/api/sitroom/market-impact?force=${force}`),
+
+  getPredictionMarkets: (theater = "all", limit = 24, force = false) =>
+    request<PredictionMarketsResponse>(
+      `/api/sitroom/prediction-markets?theater=${encodeURIComponent(theater)}&limit=${limit}&force=${force}`
+    ),
+
+  getNews: (params: { theater?: string; category?: string; q?: string; force?: boolean }) => {
+    const qs = new URLSearchParams();
+    if (params.theater) qs.set("theater", params.theater);
+    if (params.category) qs.set("category", params.category);
+    if (params.q) qs.set("q", params.q);
+    if (params.force) qs.set("force", "true");
+    return request<NewsResponse>(`/api/sitroom/news?${qs.toString()}`);
+  },
+
+  getRssFeeds: () => request<RssFeedItem[]>("/api/sitroom/rss-feeds"),
+
+  addRssFeed: (payload: { name: string; url: string; theater: string; category: string }) =>
+    request<RssFeedItem>("/api/sitroom/rss-feeds", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  toggleRssFeed: (feedId: number, enabled: boolean) =>
+    request<RssFeedItem>(`/api/sitroom/rss-feeds/${feedId}`, {
+      method: "PATCH",
+      body: JSON.stringify({ enabled }),
+    }),
+
+  deleteRssFeed: (feedId: number) =>
+    request<{ deleted: boolean; id: number }>(`/api/sitroom/rss-feeds/${feedId}`, {
+      method: "DELETE",
+    }),
+
+  getYouTubeFeed: (theater = "all", force = false) =>
+    request<YouTubeFeedResponse>(
+      `/api/sitroom/youtube?theater=${encodeURIComponent(theater)}&force=${force}`
+    ),
+
+  addYouTubeChannel: (query: string, focus = "global") =>
+    request<YouTubeChannelItem>("/api/sitroom/youtube/channels", {
+      method: "POST",
+      body: JSON.stringify({ query, focus }),
+    }),
+
+  deleteYouTubeChannel: (channelId: string) =>
+    request<{ deleted: boolean; channel_id: string }>(
+      `/api/sitroom/youtube/channels/${encodeURIComponent(channelId)}`,
+      { method: "DELETE" }
+    ),
+
+  analyzeVideo: (payload: {
+    url_or_id: string;
+    title?: string;
+    channel_name?: string;
+    force?: boolean;
+  }) =>
+    request<VideoAnalysisResponse>("/api/sitroom/youtube/analyze", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  getGlobalBrief: () =>
+    request<GlobalBriefStatusResponse>("/api/sitroom/global-brief"),
+
+  generateGlobalBrief: (force = false) =>
+    request<GlobalBriefResponse>(`/api/sitroom/global-brief?force=${force}`, {
+      method: "POST",
+    }),
+
+  getWatches: (force = false) =>
+    request<WatchAlertsResponse>(`/api/sitroom/watches?force=${force}`),
+
+  addWatchRule: (payload: { keyword: string; theater: string; min_severity: string }) =>
+    request<WatchRuleItem>("/api/sitroom/watches", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  toggleWatchRule: (ruleId: number, enabled: boolean) =>
+    request<WatchRuleItem>(`/api/sitroom/watches/${ruleId}`, {
+      method: "PATCH",
+      body: JSON.stringify({ enabled }),
+    }),
+
+  deleteWatchRule: (ruleId: number) =>
+    request<{ deleted: boolean; id: number }>(`/api/sitroom/watches/${ruleId}`, {
+      method: "DELETE",
+    }),
+};
+
+export function buildOsintLinks(lat: number, lng: number) {
+  const lt = lat.toFixed(3);
+  const ln = lng.toFixed(3);
+  return {
+    adsb: `https://globe.adsbexchange.com/?lat=${lt}&lon=${ln}&zoom=7`,
+    ais: `https://www.marinetraffic.com/en/ais/home/centerx:${ln}/centery:${lt}/zoom:7`,
+    firms: `https://firms.modaps.eosdis.nasa.gov/map/#d:24hrs;@${ln},${lt},7z`,
+  };
+}
+
+export const THEATER_LABELS: Record<string, string> = {
+  global: "Global Overview",
+  iran_me: "Iran & Middle East",
+  ukraine: "Ukraine & Black Sea",
+  korea: "Korean Peninsula",
+  indo_pacific: "Taiwan Strait & Indo-Pacific",
+  africa_other: "Sudan, Red Sea & Sahel",
+};
+
+export const CATEGORY_LABELS: Record<string, string> = {
+  airstrike_missile: "Airstrikes & Missiles",
+  ground_combat: "Ground Combat",
+  naval_maritime: "Naval & Maritime",
+  nuclear_wmd: "Nuclear / WMD",
+  energy_infra: "Energy & Infra",
+  diplomacy_sanctions: "Diplomacy & Sanctions",
+  cyber_intel: "Cyber & Intel",
+  general: "General Security",
+};
+
+export function alertBadgeStyle(level: string): string {
+  switch (level.toUpperCase()) {
+    case "CRITICAL":
+      return "bg-rose-500/20 border-rose-500/50 text-rose-300";
+    case "HIGH":
+      return "bg-orange-500/20 border-orange-500/50 text-orange-300";
+    case "ELEVATED":
+      return "bg-amber-500/20 border-amber-500/50 text-amber-300";
+    default:
+      return "bg-cyan-500/15 border-cyan-500/40 text-cyan-300";
+  }
+}
+
+export function severityBadgeStyle(sev: string): string {
+  switch (sev.toLowerCase()) {
+    case "critical":
+      return "bg-rose-500/20 border-rose-500/50 text-rose-300";
+    case "high":
+      return "bg-orange-500/20 border-orange-500/50 text-orange-300";
+    case "elevated":
+      return "bg-amber-500/20 border-amber-500/50 text-amber-300";
+    default:
+      return "bg-cyan-500/15 border-cyan-500/40 text-cyan-300";
+  }
+}
+
+export function formatRelativeTime(iso?: string | null): string {
+  if (!iso) return "Recent";
+  const ts = Date.parse(iso);
+  if (Number.isNaN(ts)) return "Recent";
+  const diffMin = Math.max(0, Math.round((Date.now() - ts) / 60000));
+  if (diffMin < 1) return "Just now";
+  if (diffMin < 60) return `${diffMin}m ago`;
+  const hrs = Math.round(diffMin / 60);
+  if (hrs < 24) return `${hrs}h ago`;
+  const days = Math.round(hrs / 24);
+  return `${days}d ago`;
+}
+
+export function formatUsdCompact(val?: number | null): string {
+  if (val == null || !Number.isFinite(val) || val <= 0) return "$0";
+  if (val >= 1_000_000) return `$${(val / 1_000_000).toFixed(1)}M`;
+  if (val >= 1_000) return `$${Math.round(val / 1_000)}K`;
+  return `$${Math.round(val)}`;
+}
