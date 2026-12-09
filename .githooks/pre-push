@@ -1,0 +1,21 @@
+#!/usr/bin/env sh
+set -eu
+
+# 1. Block forbidden database, spreadsheet, certificate, key, or env filenames
+bad_files="$(git ls-files | grep -E '\.(db|db-wal|db-shm|db-journal|sqlite|sqlite3|xlsx|pem|key|crt)$|(^|/)\.env(\.|$)|adbkey|(^|/)\.run/' || true)"
+if [ -n "$bad_files" ]; then
+  echo "[pre-push] BLOCKED: Forbidden local data or credential file(s) tracked in git:" >&2
+  echo "$bad_files" >&2
+  exit 1
+fi
+
+# 2. Block high-confidence secret/key patterns in tracked text files
+secret_hits="$(git grep -n -I -E 'AIza[0-9A-Za-z_-]{20,}|sk-[0-9A-Za-z]{20,}|ghp_[0-9A-Za-z]{20,}|-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY-----' -- ':!.githooks/pre-push' || true)"
+if [ -n "$secret_hits" ]; then
+  echo "[pre-push] BLOCKED: Potential secret or private key detected in tracked files:" >&2
+  echo "$secret_hits" >&2
+  exit 1
+fi
+
+echo "[pre-push] Credenza secret & data guard passed."
+exit 0
