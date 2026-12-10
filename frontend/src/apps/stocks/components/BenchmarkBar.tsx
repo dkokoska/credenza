@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Bell, ChevronDown, RefreshCw, Search, Sparkles, TrendingDown, TrendingUp, X, Zap } from "lucide-react";
 import type { StockTab } from "../StocksApp";
-import type { StockAlertsResponse, StockSummary } from "../types";
+import type { OpeningTapeSignal, StockAlertsResponse, StockSummary } from "../types";
 import { fmtIndex, fmtPct, fmtPrice } from "../utils/format";
 
 interface Props {
@@ -9,6 +9,7 @@ interface Props {
   pinnedStocks?: StockSummary[];
   watchlist?: StockSummary[];
   alerts?: StockAlertsResponse | null;
+  openingTape?: OpeningTapeSignal | null;
   refreshing: boolean;
   refreshMode?: "prices" | "full" | null;
   onRefreshPrices: () => void;
@@ -48,6 +49,7 @@ export const BenchmarkBar: React.FC<Props> = ({
   pinnedStocks = [],
   watchlist = [],
   alerts = null,
+  openingTape = null,
   refreshing,
   refreshMode = null,
   onRefreshPrices,
@@ -214,6 +216,37 @@ export const BenchmarkBar: React.FC<Props> = ({
           <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
           <span className="hidden sm:inline">Markets</span>
         </button>
+
+        {openingTape && (openingTape.es_change_pct != null || openingTape.nq_change_pct != null) && (
+          <button
+            type="button"
+            onClick={() => onOpenMarkets?.()}
+            title={`${openingTape.session_label} · ${openingTape.regime} — ${openingTape.headline}`}
+            className={`hidden md:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-[11px] font-semibold tabular-nums shrink-0 transition ${
+              openingTape.tone === "bearish"
+                ? "bg-rose-500/15 border-rose-500/40 text-rose-300 hover:border-rose-400"
+                : openingTape.tone === "bullish"
+                ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-300 hover:border-emerald-400"
+                : "bg-slate-900 border-slate-700 text-slate-300 hover:border-cyan-500/45"
+            }`}
+          >
+            <span className="uppercase text-[10px] opacity-80">
+              {openingTape.session === "premarket"
+                ? "PRE"
+                : openingTape.session === "overnight"
+                ? "23×5"
+                : openingTape.session === "afterhours"
+                ? "AH"
+                : "FUT"}
+            </span>
+            {openingTape.es_change_pct != null && (
+              <span>ES {fmtPct(openingTape.es_change_pct, true)}</span>
+            )}
+            {openingTape.nq_change_pct != null && (
+              <span className="opacity-90">NQ {fmtPct(openingTape.nq_change_pct, true)}</span>
+            )}
+          </button>
+        )}
 
         <div className="ticker-container flex-1 min-w-0 overflow-hidden relative">
           <div className="pointer-events-none absolute inset-y-0 left-0 w-4 bg-gradient-to-r from-[#0d1424] to-transparent z-10" />

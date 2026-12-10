@@ -44,11 +44,23 @@ _PKCE_TTL_SECONDS = 900
 
 _MEDIA_META_CACHE_TTL_SEC = 6 * 3600
 _MADE_FOR_YOU_CACHE_TTL_SEC = 600
+_PLAYER_CACHE_TTL_SEC = 2.0
+_DEVICES_CACHE_TTL_SEC = 15.0
 _MEDIA_META_CACHE_MAX = 200
 _LYRICS_CACHE: Dict[str, Tuple[float, Dict[str, Any]]] = {}
 _VIDEO_CACHE: Dict[str, Tuple[float, Dict[str, Any]]] = {}
 _MADE_FOR_YOU_CACHE: Dict[str, Tuple[float, List[Dict[str, Any]]]] = {}
+_PLAYER_CACHE: Optional[Tuple[float, Dict[str, Any]]] = None
+_DEVICES_CACHE: Optional[Tuple[float, List[Dict[str, Any]]]] = None
 _MEDIA_CACHE_LOCK = threading.Lock()
+
+
+def _clear_playback_caches(include_devices: bool = True) -> None:
+    global _PLAYER_CACHE, _DEVICES_CACHE
+    with _MEDIA_CACHE_LOCK:
+        _PLAYER_CACHE = None
+        if include_devices:
+            _DEVICES_CACHE = None
 
 _LRC_LINE_RE = re.compile(r"((?:\[\d{1,3}:\d{2}(?:[.:]\d{1,3})?\])+)(.*)")
 _LRC_TS_RE = re.compile(r"\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]")
@@ -645,6 +657,7 @@ def save_spotify_config(payload: SpotifyConfigRequest):
         conn.commit()
         with _MEDIA_CACHE_LOCK:
             _MADE_FOR_YOU_CACHE.clear()
+        _clear_playback_caches(include_devices=True)
         return _status_from_row(_load_auth_row(conn))
     finally:
         conn.close()
@@ -800,6 +813,10 @@ def spotify_oauth_callback(
     finally:
         conn.close()
 
+    with _MEDIA_CACHE_LOCK:
+        _MADE_FOR_YOU_CACHE.clear()
+    _clear_playback_caches(include_devices=True)
+
     greeting = f"Connected as {user_display_name}. You can return to Credenza Desk." if user_display_name else "Connected to Spotify."
     return _callback_html(True, greeting, user_display_name=user_display_name)
 
@@ -835,16 +852,24 @@ def disconnect_spotify(payload: Optional[SpotifyDisconnectRequest] = None):
         conn.commit()
         with _MEDIA_CACHE_LOCK:
             _MADE_FOR_YOU_CACHE.clear()
+        _clear_playback_caches(include_devices=True)
         return _status_from_row(_load_auth_row(conn))
     finally:
         conn.close()
 
 
 @router.get("/player")
-def get_spotify_player():
+def get_spotify_player(force: bool = Query(default=False)):
+    global _PLAYER_CACHE
+    if not force:
+        now = time.time()
+        with _MEDIA_CACHE_LOCK:
+            if _PLAYER_CACHE is not None and (now - _PLAYER_CACHE[0]) < _PLAYER_CACHE_TTL_SEC:
+                return _PLAYER_CACHE[1]
+
     status_code, data = _spotify_request("GET", "/me/player", params={"additional_types": "track,episode"})
     if status_code == 204 or not isinstance(data, dict):
-        return {
+        result: Dict[str, Any] = {
             "active": False,
             "is_playing": False,
             "progress_ms": 0,
@@ -855,35 +880,46 @@ def get_spotify_player():
             "device": None,
             "item": None,
         }
+    else:
+        dev = data.get("device") if isinstance(data.get("device"), dict) else None
+        item = _normalize_track(data.get("item"))
+        result = {
+            "active": bool(dev or item),
+            "is_playing": bool(data.get("is_playing")),
+            "progress_ms": int(data.get("progress_ms") or 0),
+            "duration_ms": int((item or {}).get("duration_ms") or 0),
+            "shuffle_state": bool(data.get("shuffle_state")),
+            "repeat_state": str(data.get("repeat_state") or "off"),
+            "timestamp_ms": int(data.get("timestamp") or time.time() * 1000),
+            "device": (
+                {
+                    "id": str(dev.get("id") or ""),
+                    "name": str(dev.get("name") or "Spotify Device"),
+                    "type": str(dev.get("type") or "Computer"),
+                    "is_active": bool(dev.get("is_active")),
+                    "is_restricted": bool(dev.get("is_restricted")),
+                    "volume_percent": dev.get("volume_percent"),
+                }
+                if dev
+                else None
+            ),
+            "item": item,
+        }
 
-    dev = data.get("device") if isinstance(data.get("device"), dict) else None
-    item = _normalize_track(data.get("item"))
-    return {
-        "active": bool(dev or item),
-        "is_playing": bool(data.get("is_playing")),
-        "progress_ms": int(data.get("progress_ms") or 0),
-        "duration_ms": int((item or {}).get("duration_ms") or 0),
-        "shuffle_state": bool(data.get("shuffle_state")),
-        "repeat_state": str(data.get("repeat_state") or "off"),
-        "timestamp_ms": int(data.get("timestamp") or time.time() * 1000),
-        "device": (
-            {
-                "id": str(dev.get("id") or ""),
-                "name": str(dev.get("name") or "Spotify Device"),
-                "type": str(dev.get("type") or "Computer"),
-                "is_active": bool(dev.get("is_active")),
-                "is_restricted": bool(dev.get("is_restricted")),
-                "volume_percent": dev.get("volume_percent"),
-            }
-            if dev
-            else None
-        ),
-        "item": item,
-    }
+    with _MEDIA_CACHE_LOCK:
+        _PLAYER_CACHE = (time.time(), result)
+    return result
 
 
 @router.get("/devices")
-def get_spotify_devices():
+def get_spotify_devices(force: bool = Query(default=False)):
+    global _DEVICES_CACHE
+    if not force:
+        now = time.time()
+        with _MEDIA_CACHE_LOCK:
+            if _DEVICES_CACHE is not None and (now - _DEVICES_CACHE[0]) < _DEVICES_CACHE_TTL_SEC:
+                return {"devices": _DEVICES_CACHE[1]}
+
     _, data = _spotify_request("GET", "/me/player/devices")
     raw_devices = data.get("devices") if isinstance(data, dict) else []
     devices = []
@@ -901,6 +937,8 @@ def get_spotify_devices():
                     "volume_percent": d.get("volume_percent"),
                 }
             )
+    with _MEDIA_CACHE_LOCK:
+        _DEVICES_CACHE = (time.time(), devices)
     return {"devices": devices}
 
 
@@ -922,18 +960,22 @@ def spotify_player_control(payload: SpotifyControlRequest):
             if payload.offset_position is not None and payload.offset_position >= 0:
                 body["offset"] = {"position": int(payload.offset_position)}
         _spotify_request("PUT", "/me/player/play", params=params or None, json_body=body)
+        _clear_playback_caches(include_devices=False)
         return {"ok": True, "action": action}
 
     if action == "pause":
         _spotify_request("PUT", "/me/player/pause", params=params or None)
+        _clear_playback_caches(include_devices=False)
         return {"ok": True, "action": action}
 
     if action == "next":
         _spotify_request("POST", "/me/player/next", params=params or None)
+        _clear_playback_caches(include_devices=False)
         return {"ok": True, "action": action}
 
     if action == "previous":
         _spotify_request("POST", "/me/player/previous", params=params or None)
+        _clear_playback_caches(include_devices=False)
         return {"ok": True, "action": action}
 
     if action == "seek":
@@ -941,6 +983,7 @@ def spotify_player_control(payload: SpotifyControlRequest):
             raise HTTPException(status_code=400, detail="position_ms is required for seek.")
         params["position_ms"] = max(0, int(payload.position_ms))
         _spotify_request("PUT", "/me/player/seek", params=params)
+        _clear_playback_caches(include_devices=False)
         return {"ok": True, "action": action}
 
     if action == "volume":
@@ -948,6 +991,7 @@ def spotify_player_control(payload: SpotifyControlRequest):
             raise HTTPException(status_code=400, detail="volume_percent is required for volume.")
         params["volume_percent"] = max(0, min(100, int(payload.volume_percent)))
         _spotify_request("PUT", "/me/player/volume", params=params)
+        _clear_playback_caches(include_devices=False)
         return {"ok": True, "action": action}
 
     if action == "shuffle":
@@ -955,6 +999,7 @@ def spotify_player_control(payload: SpotifyControlRequest):
             raise HTTPException(status_code=400, detail="shuffle boolean is required.")
         params["state"] = "true" if payload.shuffle else "false"
         _spotify_request("PUT", "/me/player/shuffle", params=params)
+        _clear_playback_caches(include_devices=False)
         return {"ok": True, "action": action}
 
     if action == "repeat":
@@ -962,6 +1007,7 @@ def spotify_player_control(payload: SpotifyControlRequest):
             raise HTTPException(status_code=400, detail="repeat mode is required.")
         params["state"] = payload.repeat
         _spotify_request("PUT", "/me/player/repeat", params=params)
+        _clear_playback_caches(include_devices=False)
         return {"ok": True, "action": action}
 
     if action == "transfer":
@@ -972,6 +1018,7 @@ def spotify_player_control(payload: SpotifyControlRequest):
             "/me/player",
             json_body={"device_ids": [payload.device_id], "play": bool(payload.play_on_transfer)},
         )
+        _clear_playback_caches(include_devices=True)
         return {"ok": True, "action": action}
 
     raise HTTPException(status_code=400, detail=f"Unsupported playback action: {action}")

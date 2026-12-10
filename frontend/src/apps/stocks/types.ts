@@ -362,7 +362,24 @@ export interface MacroSignalItem {
   sparkline?: number[];
 }
 
+export interface OpeningTapeSignal {
+  session: string;
+  session_label: string;
+  regime: string;
+  tone: "bullish" | "bearish" | "neutral" | string;
+  headline: string;
+  avg_futures_pct?: number | null;
+  es_change_pct?: number | null;
+  nq_change_pct?: number | null;
+  ym_change_pct?: number | null;
+  rty_change_pct?: number | null;
+  lead_index?: string | null;
+  drivers: string[];
+  updated_at: string;
+}
+
 export interface MarketsOverviewResponse {
+  futures?: MarketAssetItem[];
   indices: MarketAssetItem[];
   europe?: MarketAssetItem[];
   asia?: MarketAssetItem[];
@@ -372,6 +389,7 @@ export interface MarketsOverviewResponse {
   sectors?: MarketAssetItem[];
   macro_signals?: MacroSignalItem[];
   sentiment: MarketSentiment;
+  opening_tape?: OpeningTapeSignal | null;
   updated_at: string;
 }
 
@@ -649,6 +667,12 @@ export interface PortfolioHoldingItem {
   cycle_risk_level?: string | null;
   durability_score?: number | null;
   model_updated_at?: string | null;
+  market_state?: string | null;
+  ext_session?: "pre" | "post" | string | null;
+  ext_price?: number | null;
+  ext_change?: number | null;
+  ext_change_pct?: number | null;
+  ext_pnl?: number | null;
   updated_at: string;
 }
 
@@ -682,6 +706,11 @@ export interface PortfolioSummaryResponse {
   stress_spy_down_15_pnl?: number;
   upcoming_dividends?: PortfolioDividendEvent[];
   recent_transactions?: PortfolioTransactionItem[];
+  extended_session?: "pre" | "post" | string | null;
+  extended_pnl?: number | null;
+  extended_pnl_pct?: number | null;
+  extended_quote_count?: number;
+  extended_updated_at?: string | null;
 }
 
 export interface PortfolioAiReviewResponse {
@@ -814,6 +843,13 @@ export interface PreBuyItem {
   cycle_risk_level?: string | null;
   durability_score?: number | null;
   model_updated_at?: string | null;
+  market_state?: string | null;
+  ext_session?: "pre" | "post" | string | null;
+  ext_price?: number | null;
+  ext_change?: number | null;
+  ext_change_pct?: number | null;
+  ext_in_buy_zone?: boolean;
+  ext_pct_to_entry?: number | null;
   added_at: string;
   updated_at: string;
 }
@@ -829,6 +865,9 @@ export interface PreBuySummaryResponse {
   portfolio_cash: number;
   total_planned_amount: number;
   cash_remaining_after_plan: number;
+  extended_session?: "pre" | "post" | string | null;
+  extended_in_buy_zone_count?: number;
+  extended_updated_at?: string | null;
 }
 
 export interface PreBuyPromoteResponse {

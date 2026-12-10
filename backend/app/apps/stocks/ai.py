@@ -22,8 +22,8 @@ from .schema import (
     get_score_history,
     get_settings,
 )
-from .market_data import fetch_chart_series, fetch_stock_catalysts
-from .markets import get_markets_overview
+from .market_data import fetch_chart_series, fetch_extended_quotes, fetch_stock_catalysts
+from .markets import get_markets_overview, summarize_opening_tape_for_ai
 from .news import get_recent_form4_symbols, get_wsj_news, get_wsj_news_for_stock
 
 
@@ -112,7 +112,10 @@ def generate_morning_brief(
                 for x in arr
             ]
         sent = ov.get("sentiment") or {}
+        opening_tape_ctx = summarize_opening_tape_for_ai(ov)
         markets_ctx = {
+            "opening_tape": opening_tape_ctx,
+            "us_futures": _slim(ov.get("futures", [])),
             "us_indices": _slim(ov.get("indices", [])),
             "europe": _slim(ov.get("europe", [])),
             "asia": _slim(ov.get("asia", [])),
@@ -166,12 +169,13 @@ def generate_morning_brief(
 
     prompt = (
         "You are a senior macro strategist and equity portfolio manager writing the morning briefing for an institutional terminal.\n"
-        "Synthesize today's global market action, sentiment internals, financial news, macro YouTube analyses, and top quant-scored watchlist setups.\n\n"
+        "Synthesize today's global market action, 23x5 US equity futures / opening_tape regime, sentiment internals, financial news, macro YouTube analyses, and top quant-scored watchlist setups.\n"
+        "Whenever opening_tape.session is 'premarket', 'overnight', or 'afterhours', lead with live 23x5 US equity futures (ES/NQ/YM/RTY) and overnight Europe/Asia/VIX/10Y drivers to frame the expected opening posture rather than only recapping the prior cash close.\n\n"
         f"Data Context:\n{json.dumps({'markets': markets_ctx, 'headlines': news_ctx, 'youtube_analyses': yt_ctx, 'top_scored_stocks': top_stocks, 'top_7d_score_movers': top_movers}, default=str)}\n\n"
         "Return a valid JSON object with these exact keys:\n"
         '- "headline": crisp 1-sentence morning headline\n'
         '- "regime": one of "Risk-On", "Neutral", or "Risk-Off"\n'
-        '- "macro_summary": 2-3 sentences tying together US/Europe/Asia indices, yields/VIX, sentiment, news, and macro video themes\n'
+        '- "macro_summary": 2-3 sentences tying together 23x5 US futures / opening tape, US/Europe/Asia indices, yields/VIX, sentiment, news, and macro video themes\n'
         '- "key_themes": array of 3-4 concise bullet strings on dominant macro or sector themes\n'
         '- "watchlist_highlights": array of 3-4 concise bullet strings calling out standout Strong Buy setups or 7D score movers from the watchlist context\n'
         '- "risks_to_watch": array of 2-3 concise bullet strings covering key near-term macro or market risks\n'
@@ -265,10 +269,14 @@ def generate_stock_memo(
     def _get_mkt() -> Dict[str, Any]:
         return get_markets_overview(force_refresh=False)
 
-    with ThreadPoolExecutor(max_workers=3) as pool:
+    def _get_ext() -> Dict[str, Any]:
+        return fetch_extended_quotes([yahoo_sym], force_refresh=False) or {}
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
         fut_cat = pool.submit(_get_cat)
         fut_chart = pool.submit(_get_chart)
         fut_mkt = pool.submit(_get_mkt)
+        fut_ext = pool.submit(_get_ext)
         try:
             cat = fut_cat.result()
         except Exception:
@@ -281,6 +289,10 @@ def generate_stock_memo(
             ov_mkt = fut_mkt.result()
         except Exception:
             ov_mkt = {}
+        try:
+            ext_quotes = fut_ext.result()
+        except Exception:
+            ext_quotes = {}
 
     analyst_targets: Optional[Dict[str, Any]] = cat.get("analyst_targets")
     next_earnings_date: Optional[str] = cat.get("next_earnings_date") or stock.get("next_earnings_date")
@@ -440,12 +452,29 @@ def generate_stock_memo(
         technical_levels_ctx = {}
 
     market_sentiment_ctx: Dict[str, Any] = {}
+    opening_tape_ctx: Dict[str, Any] = {}
     try:
         sent = ov_mkt.get("sentiment") or {}
         if sent:
             market_sentiment_ctx = {"score": sent.get("score"), "label": sent.get("sentiment")}
+        opening_tape_ctx = summarize_opening_tape_for_ai(ov_mkt)
     except Exception:
         pass
+
+    extended_quote_ctx: Dict[str, Any] = {}
+    try:
+        ext_raw = ext_quotes.get(yahoo_sym) or ext_quotes.get(sym) or {}
+        if ext_raw.get("ext_price") is not None:
+            ext_chg_pct = ext_raw.get("ext_change_pct")
+            extended_quote_ctx = {
+                "market_state": ext_raw.get("market_state"),
+                "ext_session": ext_raw.get("ext_session"),
+                "ext_price": ext_raw.get("ext_price"),
+                "ext_change": ext_raw.get("ext_change"),
+                "ext_change_pct_pts": round(float(ext_chg_pct) * 100.0, 2) if ext_chg_pct is not None else None,
+            }
+    except Exception:
+        extended_quote_ctx = {}
 
     # Pull YouTube analyses mentioning this ticker
     yt_rows = conn.execute(
@@ -503,6 +532,8 @@ def generate_stock_memo(
         "score_trend": score_trend_ctx,
         "technical_levels": technical_levels_ctx,
         "market_sentiment": market_sentiment_ctx,
+        "opening_tape": opening_tape_ctx,
+        **({"extended_hours_quote": extended_quote_ctx} if extended_quote_ctx else {}),
         "analyst_targets": analyst_targets,
         "recent_news": news_items[:8],
         "youtube_mentions": yt_mentions[:3],
@@ -524,7 +555,7 @@ def generate_stock_memo(
         '- "bull_case": array of 3-4 specific bullet strings citing metrics, financials, insider buys, or catalysts\n'
         '- "bear_case": array of 2-3 specific bullet strings citing valuation, margin/FCF, balance-sheet, insider sales, or macro risks\n'
         '- "catalyst_watch": array of 2-3 near-term catalysts (earnings dates, EPS beat streak, Form 4s, headlines, price targets, macro drivers)\n'
-        '- "entry_timing": 1-2 sentences evaluating current technical entry (RSI-14, distance from 52W high, SMA 50/200 slopes/stack, key S/R levels & confluence, ATR, extension from 50D SMA, score_trend, market_sentiment, and Pre-Buy entry/stop levels if provided)\n'
+        '- "entry_timing": 1-2 sentences evaluating current technical entry (RSI-14, distance from 52W high, SMA 50/200 slopes/stack, key S/R levels & confluence, ATR, extension from 50D SMA, score_trend, market_sentiment, opening_tape 23x5 futures backdrop, any extended_hours_quote move as tactical timing context without overriding fundamental valuation/verdict, and Pre-Buy entry/stop levels if provided)\n'
     )
 
     if local_only:
@@ -674,12 +705,40 @@ def ask_copilot(
         pass
 
     sentiment_ctx: Dict[str, Any] = {}
+    opening_tape_ctx: Dict[str, Any] = {}
     try:
         ov = get_markets_overview(force_refresh=False)
         s = ov.get("sentiment") or {}
         sentiment_ctx = {"score": s.get("score"), "label": s.get("sentiment")}
+        opening_tape_ctx = summarize_opening_tape_for_ai(ov)
     except Exception:
         pass
+
+    ext_syms = list(dict.fromkeys(([act_sym] if act_sym else []) + mentioned_syms))[:6]
+    if ext_syms:
+        try:
+            ext_map = fetch_extended_quotes(ext_syms, force_refresh=False) or {}
+            if active_ctx and active_ctx.get("stock"):
+                ext_act = ext_map.get(act_sym) or {}
+                if ext_act.get("ext_price") is not None:
+                    ext_pct = ext_act.get("ext_change_pct")
+                    active_ctx["stock"]["ext_session"] = ext_act.get("ext_session")
+                    active_ctx["stock"]["ext_price"] = ext_act.get("ext_price")
+                    active_ctx["stock"]["ext_change_pct_pts"] = (
+                        round(float(ext_pct) * 100.0, 2) if ext_pct is not None else None
+                    )
+            for idx_item in selected_slice:
+                sym_i = str(idx_item.get("symbol") or "").upper()
+                ext_i = ext_map.get(sym_i) or {}
+                if ext_i.get("ext_price") is not None:
+                    ext_pct = ext_i.get("ext_change_pct")
+                    idx_item["ext_session"] = ext_i.get("ext_session")
+                    idx_item["ext_price"] = ext_i.get("ext_price")
+                    idx_item["ext_change_pct_pts"] = (
+                        round(float(ext_pct) * 100.0, 2) if ext_pct is not None else None
+                    )
+        except Exception:
+            pass
 
     yt_rows = conn.execute(
         "SELECT title, channel_name, stance, summary, tickers_json FROM youtube_analyses ORDER BY analyzed_at DESC LIMIT 4"
@@ -690,8 +749,12 @@ def ask_copilot(
     portfolio_ctx: Dict[str, Any] = {}
     try:
         from .portfolio import get_portfolio_summary
-        ps = get_portfolio_summary(conn)
+        try:
+            ps = get_portfolio_summary(conn, include_extended=True)
+        except Exception:
+            ps = get_portfolio_summary(conn, include_extended=False)
         if ps["holdings"] or ps["cash"] > 0:
+            ext_pnl_pct = ps.get("extended_pnl_pct")
             portfolio_ctx = {
                 "total_value": ps["total_value"],
                 "cash": ps["cash"],
@@ -699,6 +762,9 @@ def ask_copilot(
                 "total_pnl_pct": ps["total_pnl_pct"],
                 "weighted_score": ps["weighted_score"],
                 "weighted_beta": ps["weighted_beta"],
+                "extended_session": ps.get("extended_session"),
+                "extended_pnl": ps.get("extended_pnl"),
+                "extended_pnl_pct_pts": round(float(ext_pnl_pct) * 100.0, 2) if ext_pnl_pct is not None else None,
                 "holdings": [
                     {
                         "symbol": h["symbol"],
@@ -710,6 +776,14 @@ def ask_copilot(
                         "composite_score": h["composite_score"],
                         "signal_tier": h["signal_tier"],
                         "next_earnings_date": h["next_earnings_date"],
+                        "ext_session": h.get("ext_session"),
+                        "ext_price": h.get("ext_price"),
+                        "ext_change_pct_pts": (
+                            round(float(h["ext_change_pct"]) * 100.0, 2)
+                            if h.get("ext_change_pct") is not None
+                            else None
+                        ),
+                        "ext_pnl": h.get("ext_pnl"),
                     }
                     for h in ps["holdings"]
                 ],
@@ -732,6 +806,7 @@ def ask_copilot(
         + (f"Currently Open Stock Detail: {json.dumps(active_ctx, default=str)}\n" if active_ctx else "")
         + f"User Portfolio: {json.dumps(portfolio_ctx, default=str)}\n"
         f"Market Sentiment: {json.dumps(sentiment_ctx)}\n"
+        f"Opening Tape & 23x5 Futures: {json.dumps(opening_tape_ctx, default=str)}\n"
         f"Relevant Watchlist Equities (up to 25): {json.dumps(selected_slice, default=str)}\n"
         f"Recent Headlines: {json.dumps(news_ctx)}\n"
         f"Recent YouTube Analyses: {json.dumps(yt_ctx)}\n\n"
@@ -1117,11 +1192,18 @@ def generate_local_watchlist_digest(
     except Exception:
         pass
 
+    opening_tape_ctx: Dict[str, Any] = {}
+    try:
+        opening_tape_ctx = summarize_opening_tape_for_ai()
+    except Exception:
+        opening_tape_ctx = {}
+
     prompt = (
         "You are a quantitative equity research assistant scanning a user's watchlist locally.\n"
-        "Summarize the top catalysts, technical setups, earnings/SEC notes, and risks across the watchlist below.\n\n"
+        "Summarize the top catalysts, technical setups, earnings/SEC notes, and risks across the watchlist below, factoring in the current 23x5 opening tape regime when provided.\n\n"
         f"Watchlist Stocks ({len(ticker_ctx)}):\n{json.dumps(ticker_ctx, default=str)[:9500]}\n\n"
-        "Recent Market Headlines:\n"
+        + (f"Opening Tape (23x5 Futures): {json.dumps(opening_tape_ctx, default=str)}\n\n" if opening_tape_ctx else "")
+        + "Recent Market Headlines:\n"
         + ("\n".join(news_lines) if news_lines else "- None cached.")
         + "\n\nReturn a valid JSON object with these exact keys:\n"
         '- "headline": crisp 7-12 word headline summarizing today\'s watchlist posture\n'

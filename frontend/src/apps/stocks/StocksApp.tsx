@@ -9,6 +9,7 @@ import { PreBuyDrawer } from "./components/PreBuyDrawer";
 import { DashboardPage } from "./pages/DashboardPage";
 import { HomePage } from "./pages/HomePage";
 import type {
+  OpeningTapeSignal,
   PortfolioHoldingItem,
   PreBuyItem,
   PreBuyPromoteResponse,
@@ -108,6 +109,7 @@ export const StocksApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
   );
   const [stocks, setStocks] = useState<StockSummary[]>([]);
   const [benchmarks, setBenchmarks] = useState<StockSummary[]>([]);
+  const [openingTape, setOpeningTape] = useState<OpeningTapeSignal | null>(null);
   const [ownedMap, setOwnedMap] = useState<Record<string, PortfolioHoldingItem>>({});
   const [prebuy, setPrebuy] = useState<PreBuySummaryResponse | null>(null);
   const [alerts, setAlerts] = useState<StockAlertsResponse | null>(null);
@@ -163,6 +165,15 @@ export const StocksApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
     }
   }, []);
 
+  const loadOpeningTape = useCallback(async () => {
+    try {
+      const overview = await api.getMarketsOverview();
+      setOpeningTape(overview.opening_tape ?? null);
+    } catch {
+      // non-fatal
+    }
+  }, []);
+
   const loadPortfolioMap = useCallback(async () => {
     const seq = mutationSeqRef.current;
     try {
@@ -211,10 +222,11 @@ export const StocksApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
       loadPortfolioMap();
       loadPreBuy();
       loadAlerts();
+      loadOpeningTape();
     } catch {
       // non-fatal
     }
-  }, [loadPortfolioMap, loadPreBuy, loadAlerts]);
+  }, [loadPortfolioMap, loadPreBuy, loadAlerts, loadOpeningTape]);
 
   useEffect(() => {
     loadWatchlistAndBenchmarks();
@@ -392,6 +404,7 @@ export const StocksApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
     <>
       <BenchmarkBar
         benchmarks={benchmarks}
+        openingTape={openingTape}
         pinnedStocks={pinnedHeaderStocks}
         watchlist={stocks}
         alerts={alerts}

@@ -32,6 +32,7 @@ from .endgame_models import (
     EndgameSummaryMetrics,
     EndgameYearRow,
 )
+from .markets import summarize_opening_tape_for_ai
 from .portfolio import get_portfolio_summary
 
 ENDGAME_REVIEW_CACHE_KEY = "endgame_review"
@@ -1578,11 +1579,20 @@ def generate_endgame_review(
         "alpha_live_sync": proj.alpha_live.model_dump(),
     }
 
+    opening_tape_ctx: Dict[str, Any] = {}
+    try:
+        opening_tape_ctx = summarize_opening_tape_for_ai()
+    except Exception:
+        opening_tape_ctx = {}
+    if opening_tape_ctx:
+        context["market_opening_tape"] = opening_tape_ctx
+
     prompt = (
         "You are a fee-only Certified Financial Planner (CFP) reviewing a Married Filing Jointly retirement plan.\n"
         "Use ONLY the structured numbers below. Evaluate Monte Carlo probability, tax-bucket diversification "
         "(Taxable vs Traditional vs Roth vs HSA), sequence-of-returns risk around retirement age & pre-65 healthcare bridge, "
-        "dual Social Security claiming timing, fixed-benefit pension inflation drag & survivor coverage, RMD tax drag, and dividend coverage.\n\n"
+        "dual Social Security claiming timing, fixed-benefit pension inflation drag & survivor coverage, RMD tax drag, and dividend coverage. "
+        "Treat any market_opening_tape strictly as short-term macro backdrop for near-term cash-buffer or sequence-of-returns pacing, never letting a single session's futures move override multi-decade retirement fundamentals.\n\n"
         f"Plan Snapshot:\n{json.dumps(context, default=str)}\n\n"
         "Return a valid JSON object with these exact keys:\n"
         '- "grade": readiness letter grade ("A", "A-", "B+", "B", "B-", "C+", "C", or "D")\n'

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowDown,
   ArrowUp,
@@ -144,6 +144,7 @@ export const PortfolioPage: React.FC<Props> = ({
   const [reviewLoading, setReviewLoading] = useState(false);
   const [reviewError, setReviewError] = useState<string | null>(null);
   const [valRefreshing, setValRefreshing] = useState(false);
+  const portfolioReqSeqRef = useRef(0);
 
   const syncCashFields = (res: PortfolioSummaryResponse) => {
     setData(res);
@@ -154,15 +155,33 @@ export const PortfolioPage: React.FC<Props> = ({
   };
 
   const loadPortfolio = async () => {
+    const seq = ++portfolioReqSeqRef.current;
     setLoading(true);
     setError(null);
     try {
-      const res = await api.getPortfolio();
+      const res = await api.getPortfolio(false);
+      if (portfolioReqSeqRef.current !== seq) return;
       syncCashFields(res);
+      if (res.holdings.length > 0) {
+        void api
+          .getPortfolio(true)
+          .then((extRes) => {
+            if (portfolioReqSeqRef.current === seq) {
+              syncCashFields(extRes);
+            }
+          })
+          .catch(() => {
+            // Non-fatal extended-hours enrichment
+          });
+      }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load portfolio");
+      if (portfolioReqSeqRef.current === seq) {
+        setError(err instanceof Error ? err.message : "Failed to load portfolio");
+      }
     } finally {
-      setLoading(false);
+      if (portfolioReqSeqRef.current === seq) {
+        setLoading(false);
+      }
     }
   };
 
@@ -635,6 +654,18 @@ export const PortfolioPage: React.FC<Props> = ({
                 </span>
               )}
             </div>
+            {data.extended_session && data.extended_pnl != null && (data.extended_quote_count ?? 0) > 0 && (
+              <div
+                className={`text-[11px] mt-1 tabular-nums font-medium ${
+                  data.extended_pnl >= 0 ? "text-emerald-300" : "text-rose-300"
+                }`}
+                title={`Extended-hours quote coverage: ${data.extended_quote_count} of ${data.holdings.length} holdings`}
+              >
+                {data.extended_session === "pre" ? "Pre-Mkt Est:" : "After-Hrs:"}{" "}
+                {fmtSignedCurrency(data.extended_pnl)}
+                {data.extended_pnl_pct != null && ` (${fmtPct(data.extended_pnl_pct, true)})`}
+              </div>
+            )}
           </div>
 
           <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-4">
@@ -1205,7 +1236,22 @@ export const PortfolioPage: React.FC<Props> = ({
                     </td>
 
                     <td className="py-3 px-3 text-right tabular-nums text-slate-200">
-                      {fmtPrice(h.price)}
+                      <div>{fmtPrice(h.price)}</div>
+                      {h.ext_session && h.ext_price != null && (
+                        <div
+                          className={`text-[10px] font-medium mt-0.5 ${
+                            (h.ext_change_pct ?? 0) >= 0 ? "text-emerald-300" : "text-rose-300"
+                          }`}
+                          title={
+                            h.ext_pnl != null
+                              ? `${h.ext_session === "pre" ? "Pre-market" : "After-hours"} P&L impact: ${fmtSignedCurrency(h.ext_pnl)}`
+                              : undefined
+                          }
+                        >
+                          {h.ext_session.toUpperCase()} {fmtPrice(h.ext_price)}
+                          {h.ext_change_pct != null && ` (${fmtPct(h.ext_change_pct, true)})`}
+                        </div>
+                      )}
                     </td>
 
                     <td className="py-3 px-3 text-right tabular-nums">

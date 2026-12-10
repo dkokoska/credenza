@@ -95,10 +95,10 @@ export const coreApi = {
       method: "POST",
       body: JSON.stringify({ clear_config: clearConfig }),
     }),
-  getSpotifyPlayer: () =>
-    request<SpotifyPlayerState>("/api/system/spotify/player"),
-  getSpotifyDevices: () =>
-    request<{ devices: SpotifyDevice[] }>("/api/system/spotify/devices"),
+  getSpotifyPlayer: (force = false) =>
+    request<SpotifyPlayerState>(`/api/system/spotify/player${force ? "?force=true" : ""}`),
+  getSpotifyDevices: (force = false) =>
+    request<{ devices: SpotifyDevice[] }>(`/api/system/spotify/devices${force ? "?force=true" : ""}`),
   spotifyPlayerControl: (payload: SpotifyControlRequest) =>
     request<{ ok: boolean; action: string }>("/api/system/spotify/player/control", {
       method: "POST",

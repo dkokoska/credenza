@@ -54,7 +54,7 @@ function formatAssetPrice(item: MarketAssetItem): string {
   if (YIELD_SYMBOLS.has(item.symbol)) return `${p.toFixed(2)}%`;
   if (FX_FOUR_DECIMAL_SYMBOLS.has(item.symbol)) return p.toFixed(4);
   if (NO_DOLLAR_FX_SYMBOLS.has(item.symbol)) return p.toFixed(2);
-  if (item.category === "indices" || item.category === "europe" || item.category === "asia") {
+  if (item.category === "indices" || item.category === "futures" || item.category === "europe" || item.category === "asia") {
     return p.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   }
   const decimals = p < 5 ? 4 : 2;
@@ -72,6 +72,14 @@ function getGlobalSessionStatus(): {
   const mins = now.getUTCHours() * 60 + now.getUTCMinutes();
 
   return [
+    {
+      region: "23×5 Futures",
+      hours: "Sun 18:00 – Fri 17:00 ET (1h break 17–18 ET)",
+      open:
+        (day >= 1 && day <= 4 && !(mins >= 22 * 60 && mins < 23 * 60)) ||
+        (day === 5 && mins < 22 * 60) ||
+        (day === 0 && mins >= 23 * 60),
+    },
     {
       region: "US (NYSE/Nasdaq)",
       hours: "09:30–16:00 ET",
@@ -523,6 +531,103 @@ export const MarketsPage: React.FC<MarketsProps> = ({ refreshVersion = 0 }) => {
         </div>
       </div>
 
+      {/* 23×5 Opening Tape & US Equity Futures Strip */}
+      {(data.opening_tape || (data.futures && data.futures.length > 0)) && (
+        <section
+          className={`rounded-xl border p-4 space-y-3 ${
+            data.opening_tape?.tone === "bearish"
+              ? "bg-rose-500/[0.06] border-rose-500/35"
+              : data.opening_tape?.tone === "bullish"
+              ? "bg-emerald-500/[0.06] border-emerald-500/35"
+              : "bg-slate-900/75 border-slate-800"
+          }`}
+        >
+          {data.opening_tape && (
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="space-y-1 min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="px-2 py-0.5 rounded bg-slate-900/90 border border-slate-700 text-[10px] font-semibold uppercase tracking-wider text-slate-300">
+                    {data.opening_tape.session_label}
+                  </span>
+                  <span
+                    className={`px-2.5 py-0.5 rounded-full text-xs font-bold ${
+                      data.opening_tape.tone === "bearish"
+                        ? "bg-rose-500/20 border border-rose-500/45 text-rose-300"
+                        : data.opening_tape.tone === "bullish"
+                        ? "bg-emerald-500/20 border border-emerald-500/45 text-emerald-300"
+                        : "bg-slate-800 border border-slate-700 text-slate-200"
+                    }`}
+                  >
+                    {data.opening_tape.regime}
+                  </span>
+                  {data.opening_tape.lead_index && (
+                    <span className="text-[11px] font-medium text-cyan-300">
+                      {data.opening_tape.lead_index}
+                    </span>
+                  )}
+                </div>
+                <p className="text-xs text-slate-200 font-medium">
+                  {data.opening_tape.headline}
+                </p>
+              </div>
+
+              {data.opening_tape.drivers && data.opening_tape.drivers.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {data.opening_tape.drivers.map((drv) => (
+                    <span
+                      key={drv}
+                      className="px-2 py-1 rounded-md bg-slate-950/75 border border-slate-800 text-[11px] text-slate-300 tabular-nums"
+                    >
+                      {drv}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {data.futures && data.futures.length > 0 && (
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
+              {data.futures.map((fut) => {
+                const pos = (fut.change_pct ?? 0) >= 0;
+                return (
+                  <button
+                    key={fut.symbol}
+                    type="button"
+                    onClick={() => {
+                      setChartPeriod("1Y");
+                      setSelectedAsset(fut);
+                    }}
+                    className="text-left bg-slate-950/70 hover:bg-slate-900 border border-slate-800 hover:border-cyan-500/40 rounded-lg px-3 py-2.5 transition"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-cyan-300">{fut.display_symbol}</span>
+                      <span
+                        className={`text-[11px] font-bold tabular-nums ${
+                          fut.change_pct == null
+                            ? "text-slate-400"
+                            : pos
+                            ? "text-emerald-400"
+                            : "text-rose-400"
+                        }`}
+                      >
+                        {fmtPct(fut.change_pct, true)}
+                      </span>
+                    </div>
+                    <div className="flex items-baseline justify-between gap-2 mt-1">
+                      <span className="text-sm font-bold text-slate-100 tabular-nums">
+                        {formatAssetPrice(fut)}
+                      </span>
+                      <span className="text-[10px] text-slate-400 truncate">{fut.name}</span>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      )}
+
       {/* Regional Breadth Pulse Strip */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3">
         {regionalPulse.map((p) => {
@@ -735,6 +840,16 @@ export const MarketsPage: React.FC<MarketsProps> = ({ refreshVersion = 0 }) => {
 
       {/* Market Asset Tables */}
       <div className="grid grid-cols-1 xl:grid-cols-2 gap-5">
+        {data.futures && data.futures.length > 0 && (
+          <AssetTableCard
+            title="US Equity Futures (23×5)"
+            items={data.futures}
+            onSelectAsset={(item) => {
+              setChartPeriod("1Y");
+              setSelectedAsset(item);
+            }}
+          />
+        )}
         <AssetTableCard
           title="US Markets & Rates"
           items={data.indices}

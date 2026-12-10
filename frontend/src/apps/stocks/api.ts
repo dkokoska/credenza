@@ -205,7 +205,13 @@ export const api = {
     request<StockAlertsResponse>(`/api/stocks/alerts/${encodeURIComponent(alertId)}/dismiss`, {
       method: "POST",
     }),
-  getPortfolio: () => request<PortfolioSummaryResponse>("/api/portfolio"),
+  getPortfolio: (includeExtended = false, forceExtended = false) => {
+    const params = new URLSearchParams();
+    if (includeExtended) params.set("include_extended", "true");
+    if (forceExtended) params.set("force_extended", "true");
+    const qs = params.toString();
+    return request<PortfolioSummaryResponse>(`/api/portfolio${qs ? `?${qs}` : ""}`);
+  },
   addPortfolioHolding: (payload: {
     symbol: string;
     shares: number;
@@ -297,7 +303,13 @@ export const api = {
     request<InsiderFeedResponse>(`/api/insider/feed?force_refresh=${forceRefresh ? "true" : "false"}`),
   getInsiderForStock: (symbol: string) =>
     request<InsiderTransactionItem[]>(`/api/insider/stock/${encodeURIComponent(symbol)}`),
-  getPreBuy: () => request<PreBuySummaryResponse>("/api/prebuy"),
+  getPreBuy: (includeExtended = false, forceExtended = false) => {
+    const params = new URLSearchParams();
+    if (includeExtended) params.set("include_extended", "true");
+    if (forceExtended) params.set("force_extended", "true");
+    const qs = params.toString();
+    return request<PreBuySummaryResponse>(`/api/prebuy${qs ? `?${qs}` : ""}`);
+  },
   upsertPreBuy: (payload: {
     symbol: string;
     stage?: PreBuyStage | string;

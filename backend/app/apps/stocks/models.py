@@ -377,7 +377,43 @@ class MacroSignalItem(BaseModel):
     sparkline: List[float] = Field(default_factory=list)
 
 
+class OpeningTapeSignal(BaseModel):
+    session: str = "regular"
+    session_label: str = "Regular Session"
+    regime: str = "Flat / Mixed"
+    tone: str = "neutral"
+    headline: str = ""
+    avg_futures_pct: Optional[float] = None
+    es_change_pct: Optional[float] = None
+    nq_change_pct: Optional[float] = None
+    ym_change_pct: Optional[float] = None
+    rty_change_pct: Optional[float] = None
+    lead_index: Optional[str] = None
+    drivers: List[str] = Field(default_factory=list)
+    updated_at: str = ""
+
+
+class ExtendedQuoteItem(BaseModel):
+    symbol: str
+    market_state: Optional[str] = None
+    regular_price: Optional[float] = None
+    regular_prev_close: Optional[float] = None
+    regular_change: Optional[float] = None
+    regular_change_pct: Optional[float] = None
+    ext_session: Optional[str] = None
+    ext_price: Optional[float] = None
+    ext_change: Optional[float] = None
+    ext_change_pct: Optional[float] = None
+    updated_at: Optional[str] = None
+
+
+class ExtendedQuotesResponse(BaseModel):
+    quotes: Dict[str, ExtendedQuoteItem] = Field(default_factory=dict)
+    updated_at: str
+
+
 class MarketsOverviewResponse(BaseModel):
+    futures: List[MarketAssetItem] = Field(default_factory=list)
     indices: List[MarketAssetItem] = Field(default_factory=list)
     europe: List[MarketAssetItem] = Field(default_factory=list)
     asia: List[MarketAssetItem] = Field(default_factory=list)
@@ -387,6 +423,7 @@ class MarketsOverviewResponse(BaseModel):
     sectors: List[MarketAssetItem] = Field(default_factory=list)
     macro_signals: List[MacroSignalItem] = Field(default_factory=list)
     sentiment: MarketSentiment
+    opening_tape: Optional[OpeningTapeSignal] = None
     updated_at: str
 
 
@@ -655,6 +692,12 @@ class PortfolioHoldingItem(BaseModel):
     cycle_risk_level: Optional[str] = None
     durability_score: Optional[int] = None
     model_updated_at: Optional[str] = None
+    market_state: Optional[str] = None
+    ext_session: Optional[str] = None
+    ext_price: Optional[float] = None
+    ext_change: Optional[float] = None
+    ext_change_pct: Optional[float] = None
+    ext_pnl: Optional[float] = None
     updated_at: str
 
 
@@ -688,6 +731,11 @@ class PortfolioSummaryResponse(BaseModel):
     stress_spy_down_15_pnl: float = 0.0
     upcoming_dividends: List[PortfolioDividendEvent] = Field(default_factory=list)
     recent_transactions: List[PortfolioTransactionItem] = Field(default_factory=list)
+    extended_session: Optional[str] = None
+    extended_pnl: Optional[float] = None
+    extended_pnl_pct: Optional[float] = None
+    extended_quote_count: int = 0
+    extended_updated_at: Optional[str] = None
 
 
 class PortfolioHistoryPoint(BaseModel):
@@ -890,6 +938,13 @@ class PreBuyItemView(BaseModel):
     cycle_risk_level: Optional[str] = None
     durability_score: Optional[int] = None
     model_updated_at: Optional[str] = None
+    market_state: Optional[str] = None
+    ext_session: Optional[str] = None
+    ext_price: Optional[float] = None
+    ext_change: Optional[float] = None
+    ext_change_pct: Optional[float] = None
+    ext_in_buy_zone: bool = False
+    ext_pct_to_entry: Optional[float] = None
     added_at: str
     updated_at: str
 
@@ -905,6 +960,9 @@ class PreBuySummaryResponse(BaseModel):
     portfolio_cash: float = 0.0
     total_planned_amount: float = 0.0
     cash_remaining_after_plan: float = 0.0
+    extended_session: Optional[str] = None
+    extended_in_buy_zone_count: int = 0
+    extended_updated_at: Optional[str] = None
 
 
 class PreBuyPromoteResponse(BaseModel):

@@ -1,9 +1,19 @@
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
+from zoneinfo import ZoneInfo
 
 import numpy as np
 import pandas as pd
 import yfinance as yf
+
+from .market_data import fetch_extended_quotes
+
+US_FUTURES: List[Tuple[str, str, str]] = [
+    ("ES=F", "ES", "S&P 500 Futures"),
+    ("NQ=F", "NQ", "Nasdaq 100 Futures"),
+    ("YM=F", "YM", "Dow 30 Futures"),
+    ("RTY=F", "RTY", "Russell 2000 Futures"),
+]
 
 INDICES: List[Tuple[str, str, str]] = [
     ("^GSPC", "SPX", "S&P 500"),
@@ -616,7 +626,8 @@ def get_markets_overview(force_refresh: bool = False) -> Dict[str, Any]:
         return _CACHE["data"]
 
     all_symbols = (
-        [s[0] for s in INDICES]
+        [s[0] for s in US_FUTURES]
+        + [s[0] for s in INDICES]
         + [s[0] for s in EUROPEAN_INDICES]
         + [s[0] for s in ASIAN_INDICES]
         + [s[0] for s in FX_RATES]
@@ -629,6 +640,24 @@ def get_markets_overview(force_refresh: bool = False) -> Dict[str, Any]:
     dedup_symbols = list(dict.fromkeys(all_symbols))
     frames = _download_frames(dedup_symbols)
 
+    futures = [_build_asset_item(sym, disp, name, "futures", frames.get(sym)) for sym, disp, name in US_FUTURES]
+    live_fut = fetch_extended_quotes([s[0] for s in US_FUTURES], force_refresh=force_refresh)
+    for item in futures:
+        live = live_fut.get(item["symbol"])
+        if not live:
+            continue
+        reg_p = live.get("regular_price")
+        if reg_p is not None and reg_p > 0:
+            item["price"] = round(float(reg_p), 4)
+            if live.get("regular_change") is not None:
+                item["change"] = round(float(live["regular_change"]), 4)
+            if live.get("regular_change_pct") is not None:
+                item["change_pct"] = round(float(live["regular_change_pct"]), 6)
+            spark = list(item.get("sparkline") or [])
+            if not spark or abs(float(spark[-1]) - float(reg_p)) > 1e-6:
+                spark.append(round(float(reg_p), 4))
+                item["sparkline"] = spark[-30:]
+
     indices = [_build_asset_item(sym, disp, name, "indices", frames.get(sym)) for sym, disp, name in INDICES]
     europe = [_build_asset_item(sym, disp, name, "europe", frames.get(sym)) for sym, disp, name in EUROPEAN_INDICES]
     asia = [_build_asset_item(sym, disp, name, "asia", frames.get(sym)) for sym, disp, name in ASIAN_INDICES]
@@ -638,8 +667,18 @@ def get_markets_overview(force_refresh: bool = False) -> Dict[str, Any]:
     sectors = [_build_asset_item(sym, sym, SECTOR_NAMES[sym], "sectors", frames.get(sym)) for sym in SECTOR_ETFS]
     macro_signals = compute_macro_signals(frames)
     sentiment = compute_sentiment_from_frames(frames)
+    opening_tape = compute_opening_tape(
+        futures=futures,
+        europe=europe,
+        asia=asia,
+        indices=indices,
+        fx_rates=fx_rates,
+        commodities=commodities,
+        now_utc=now,
+    )
 
     payload = {
+        "futures": futures,
         "indices": indices,
         "europe": europe,
         "asia": asia,
@@ -649,12 +688,219 @@ def get_markets_overview(force_refresh: bool = False) -> Dict[str, Any]:
         "sectors": sectors,
         "macro_signals": macro_signals,
         "sentiment": sentiment,
+        "opening_tape": opening_tape,
         "updated_at": now.isoformat(),
     }
     has_live_price = any(
-        item.get("price") is not None for item in (indices + sectors + crypto)
+        item.get("price") is not None for item in (futures + indices + sectors + crypto)
     )
     if has_live_price:
         _CACHE["ts"] = now
         _CACHE["data"] = payload
     return payload
+
+
+def _us_eastern_now(now_utc: Optional[datetime] = None) -> datetime:
+    base = now_utc or datetime.now(timezone.utc)
+    if base.tzinfo is None:
+        base = base.replace(tzinfo=timezone.utc)
+    try:
+        return base.astimezone(ZoneInfo("America/New_York"))
+    except Exception:
+        return base.astimezone(timezone(timedelta(hours=-5)))
+
+
+def get_us_market_session(now_utc: Optional[datetime] = None) -> Tuple[str, str]:
+    """Return (session_key, human_label) for US 23x5 equities/futures clock."""
+    now_et = _us_eastern_now(now_utc)
+    wd = now_et.weekday()  # 0=Mon .. 6=Sun
+    mins = now_et.hour * 60 + now_et.minute
+
+    if wd == 5 or (wd == 6 and mins < 18 * 60) or (wd == 4 and mins >= 20 * 60):
+        return ("weekend", "Weekend (Closed)")
+    if wd <= 4 and (4 * 60) <= mins < (9 * 60 + 30):
+        return ("premarket", "Pre-Market (23×5)")
+    if wd <= 4 and (9 * 60 + 30) <= mins < (16 * 60):
+        return ("regular", "Regular Session")
+    if wd <= 4 and (16 * 60) <= mins < (20 * 60):
+        return ("afterhours", "After-Hours (23×5)")
+    return ("overnight", "Overnight Futures (23×5)")
+
+
+def compute_opening_tape(
+    futures: List[Dict[str, Any]],
+    europe: List[Dict[str, Any]],
+    asia: List[Dict[str, Any]],
+    indices: List[Dict[str, Any]],
+    fx_rates: List[Dict[str, Any]],
+    commodities: List[Dict[str, Any]],
+    now_utc: Optional[datetime] = None,
+) -> Dict[str, Any]:
+    """Synthesize a 23x5 Opening Tape regime signal from US futures, Europe/Asia, VIX, 10Y, and DXY."""
+    now_ts = now_utc or datetime.now(timezone.utc)
+    session_key, session_label = get_us_market_session(now_ts)
+
+    fut_by_sym = {str(it.get("symbol") or ""): it for it in futures}
+    weights = [("ES=F", 0.40), ("NQ=F", 0.35), ("YM=F", 0.15), ("RTY=F", 0.10)]
+    w_sum = 0.0
+    weighted_ret = 0.0
+    for sym, w in weights:
+        chg = fut_by_sym.get(sym, {}).get("change_pct")
+        if chg is not None:
+            weighted_ret += float(chg) * w
+            w_sum += w
+
+    avg_fut: Optional[float] = (weighted_ret / w_sum) if w_sum > 0 else None
+    es_chg = fut_by_sym.get("ES=F", {}).get("change_pct")
+    nq_chg = fut_by_sym.get("NQ=F", {}).get("change_pct")
+    ym_chg = fut_by_sym.get("YM=F", {}).get("change_pct")
+    rty_chg = fut_by_sym.get("RTY=F", {}).get("change_pct")
+
+    suffix = "Open" if session_key in ("premarket", "overnight") else "Tape"
+    if avg_fut is None:
+        regime, tone = "Flat / Mixed", "neutral"
+    elif avg_fut <= -0.010:
+        regime, tone = f"Risk-Off {suffix}", "bearish"
+    elif avg_fut <= -0.003:
+        regime, tone = f"Soft {suffix}", "bearish"
+    elif avg_fut < 0.003:
+        regime, tone = "Flat / Mixed", "neutral"
+    elif avg_fut < 0.010:
+        regime, tone = f"Firm {suffix}", "bullish"
+    else:
+        regime, tone = f"Risk-On {suffix}", "bullish"
+
+    lead_index: Optional[str] = None
+    if es_chg is not None and nq_chg is not None and abs(nq_chg - es_chg) >= 0.0025:
+        lead_index = "Tech leading" if nq_chg > es_chg else "Tech lagging"
+    else:
+        named_moves = [
+            (name, val)
+            for name, val in [("S&P 500", es_chg), ("Nasdaq 100", nq_chg), ("Dow 30", ym_chg), ("Russell 2000", rty_chg)]
+            if val is not None
+        ]
+        if named_moves:
+            if avg_fut is not None and avg_fut < 0:
+                weakest = min(named_moves, key=lambda x: x[1])
+                lead_index = f"{weakest[0]} dragging ({weakest[1] * 100:+.2f}%)"
+            else:
+                strongest = max(named_moves, key=lambda x: x[1])
+                lead_index = f"{strongest[0]} leading ({strongest[1] * 100:+.2f}%)"
+
+    drivers: List[str] = []
+    if es_chg is not None and nq_chg is not None:
+        drivers.append(f"ES {es_chg * 100:+.2f}% · NQ {nq_chg * 100:+.2f}%")
+    elif avg_fut is not None:
+        drivers.append(f"US Futures {avg_fut * 100:+.2f}%")
+
+    eu_chgs = [float(x["change_pct"]) for x in europe if x.get("change_pct") is not None]
+    if eu_chgs:
+        eu_avg = sum(eu_chgs) / len(eu_chgs)
+        if abs(eu_avg) >= 0.003:
+            drivers.append(f"Europe {'up' if eu_avg >= 0 else 'down'} ({eu_avg * 100:+.2f}%)")
+
+    asia_chgs = [float(x["change_pct"]) for x in asia if x.get("change_pct") is not None]
+    if asia_chgs:
+        asia_avg = sum(asia_chgs) / len(asia_chgs)
+        if abs(asia_avg) >= 0.005:
+            drivers.append(f"Asia {'up' if asia_avg >= 0 else 'down'} ({asia_avg * 100:+.2f}%)")
+
+    vix_item = next((x for x in indices if x.get("symbol") == "^VIX"), None)
+    if vix_item and vix_item.get("price") is not None:
+        vix_val = float(vix_item["price"])
+        if vix_val >= 18.0 or vix_val < 14.0:
+            vix_lbl = "elevated" if vix_val >= 20.0 else ("firm" if vix_val >= 18.0 else "calm")
+            drivers.append(f"VIX {vix_val:.1f} ({vix_lbl})")
+
+    tnx_item = next((x for x in indices if x.get("symbol") == "^TNX"), None)
+    if tnx_item and tnx_item.get("price") is not None and tnx_item.get("change") is not None:
+        tnx_p = float(tnx_item["price"])
+        tnx_bps = float(tnx_item["change"]) * 100.0
+        if abs(tnx_bps) >= 3.0:
+            drivers.append(f"US10Y {tnx_p:.2f}% ({tnx_bps:+.0f} bps)")
+
+    dxy_item = next((x for x in fx_rates if x.get("symbol") == "DX-Y.NYB"), None)
+    if dxy_item and dxy_item.get("change_pct") is not None:
+        dxy_chg = float(dxy_item["change_pct"])
+        if abs(dxy_chg) >= 0.003:
+            drivers.append(f"DXY {dxy_chg * 100:+.2f}%")
+
+    wti_item = next((x for x in commodities if x.get("symbol") == "CL=F"), None)
+    if wti_item and wti_item.get("change_pct") is not None:
+        wti_chg = float(wti_item["change_pct"])
+        if abs(wti_chg) >= 0.015:
+            drivers.append(f"WTI {wti_chg * 100:+.1f}%")
+
+    if avg_fut is None:
+        headline = "Live futures unavailable — check regional sessions and commodities."
+    else:
+        dir_word = "pointing lower" if avg_fut <= -0.003 else ("pointing higher" if avg_fut >= 0.003 else "little changed")
+        lead_note = f" with {lead_index.lower()}" if lead_index else ""
+        if session_key in ("premarket", "overnight"):
+            headline = f"US equity futures {dir_word} ({avg_fut * 100:+.2f}% wtd) ahead of the cash open{lead_note}."
+        elif session_key == "afterhours":
+            headline = f"After-hours US futures {dir_word} ({avg_fut * 100:+.2f}% wtd){lead_note}."
+        elif session_key == "regular":
+            headline = f"Intraday US futures {dir_word} ({avg_fut * 100:+.2f}% wtd){lead_note}."
+        else:
+            headline = f"Weekend closure — latest US futures settled {avg_fut * 100:+.2f}% wtd{lead_note}."
+
+    return {
+        "session": session_key,
+        "session_label": session_label,
+        "regime": regime,
+        "tone": tone,
+        "headline": headline,
+        "avg_futures_pct": round(avg_fut, 6) if avg_fut is not None else None,
+        "es_change_pct": round(float(es_chg), 6) if es_chg is not None else None,
+        "nq_change_pct": round(float(nq_chg), 6) if nq_chg is not None else None,
+        "ym_change_pct": round(float(ym_chg), 6) if ym_chg is not None else None,
+        "rty_change_pct": round(float(rty_chg), 6) if rty_chg is not None else None,
+        "lead_index": lead_index,
+        "drivers": drivers[:4],
+        "updated_at": now_ts.isoformat(),
+    }
+
+
+def summarize_opening_tape_for_ai(overview: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Serialize 23x5 futures and Opening Tape signal with unambiguous percentage-point units for LLMs."""
+    ov = overview
+    if ov is None:
+        try:
+            ov = get_markets_overview(force_refresh=False)
+        except Exception:
+            return {}
+    if not isinstance(ov, dict):
+        return {}
+
+    tape = ov.get("opening_tape") or {}
+    futs = ov.get("futures") or []
+    if not tape and not futs:
+        return {}
+
+    avg_pct = tape.get("avg_futures_pct")
+    return {
+        "session": tape.get("session"),
+        "session_label": tape.get("session_label"),
+        "regime": tape.get("regime"),
+        "tone": tape.get("tone"),
+        "headline": tape.get("headline"),
+        "avg_futures_chg_pct_pts": round(float(avg_pct) * 100.0, 2) if avg_pct is not None else None,
+        "lead_index": tape.get("lead_index"),
+        "drivers": list(tape.get("drivers") or []),
+        "futures": [
+            {
+                "symbol": f.get("display_symbol") or f.get("symbol"),
+                "name": f.get("name"),
+                "price": f.get("price"),
+                "chg_pct_pts": (
+                    round(float(f["change_pct"]) * 100.0, 2)
+                    if f.get("change_pct") is not None
+                    else None
+                ),
+            }
+            for f in futs
+            if f.get("price") is not None or f.get("change_pct") is not None
+        ],
+        "updated_at": tape.get("updated_at"),
+    }

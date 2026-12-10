@@ -12,7 +12,8 @@ from .ai import (
     _str_list,
     call_gemini_json,
 )
-from .markets import get_markets_overview
+from .market_data import fetch_extended_quotes
+from .markets import get_markets_overview, summarize_opening_tape_for_ai
 from .portfolio import (
     PORTFOLIO_REVIEW_CACHE_KEY,
     _ensure_stock_row,
@@ -76,7 +77,11 @@ def _to_float_opt(val: Any) -> Optional[float]:
         return None
 
 
-def get_prebuy_summary(conn: sqlite3.Connection) -> Dict[str, Any]:
+def get_prebuy_summary(
+    conn: sqlite3.Connection,
+    include_extended: bool = False,
+    force_extended: bool = False,
+) -> Dict[str, Any]:
     settings = get_settings(conn)
     try:
         cash = max(0.0, float(settings.get("portfolio_cash") or 0.0))
@@ -208,14 +213,59 @@ def get_prebuy_summary(conn: sqlite3.Connection) -> Dict[str, Any]:
                 "cycle_risk_level": r["cycle_risk_level"],
                 "durability_score": int(r["durability_score"]) if r["durability_score"] is not None else None,
                 "model_updated_at": r["model_updated_at"],
+                "market_state": None,
+                "ext_session": None,
+                "ext_price": None,
+                "ext_change": None,
+                "ext_change_pct": None,
+                "ext_in_buy_zone": False,
+                "ext_pct_to_entry": None,
                 "added_at": r["added_at"],
                 "updated_at": r["updated_at"],
             }
         )
 
+    extended_session: Optional[str] = None
+    extended_in_buy_zone_count = 0
+    extended_updated_at: Optional[str] = None
+    if include_extended and items:
+        ext_map = fetch_extended_quotes(
+            [str(it["symbol"]) for it in items],
+            force_refresh=force_extended,
+        )
+        session_counts: Dict[str, int] = {}
+        ext_ts_list: List[str] = []
+        for it in items:
+            q = ext_map.get(str(it["symbol"]).upper())
+            if not q:
+                continue
+            it["market_state"] = q.get("market_state")
+            ext_sess = q.get("ext_session")
+            ext_px = q.get("ext_price")
+            if ext_sess and ext_px is not None:
+                ext_val = float(ext_px)
+                it["ext_session"] = ext_sess
+                it["ext_price"] = round(ext_val, 4)
+                it["ext_change"] = q.get("ext_change")
+                it["ext_change_pct"] = q.get("ext_change_pct")
+                te = it.get("target_entry")
+                if te is not None and float(te) > 0:
+                    te_f = float(te)
+                    it["ext_pct_to_entry"] = round(((ext_val - te_f) / te_f) * 100.0, 2)
+                    in_ext_bz = ext_val <= te_f
+                    it["ext_in_buy_zone"] = in_ext_bz
+                    if in_ext_bz:
+                        extended_in_buy_zone_count += 1
+                session_counts[ext_sess] = session_counts.get(ext_sess, 0) + 1
+                if q.get("updated_at"):
+                    ext_ts_list.append(str(q["updated_at"]))
+        if session_counts:
+            extended_session = max(session_counts.items(), key=lambda kv: kv[1])[0]
+            extended_updated_at = max(ext_ts_list) if ext_ts_list else None
+
     items.sort(
         key=lambda x: (
-            0 if x["in_buy_zone"] else 1,
+            0 if (x["in_buy_zone"] or x.get("ext_in_buy_zone")) else 1,
             STAGE_PRIORITY.get(x["stage"], 9),
             -(x["composite_score"] if x["composite_score"] is not None else -1.0),
             x["symbol"],
@@ -234,6 +284,9 @@ def get_prebuy_summary(conn: sqlite3.Connection) -> Dict[str, Any]:
         "portfolio_cash": round(cash, 2),
         "total_planned_amount": total_planned_rounded,
         "cash_remaining_after_plan": round(cash - total_planned_rounded, 2),
+        "extended_session": extended_session,
+        "extended_in_buy_zone_count": extended_in_buy_zone_count,
+        "extended_updated_at": extended_updated_at,
     }
 
 
@@ -458,7 +511,10 @@ def generate_prebuy_ranker(
         if cached:
             return cached
 
-    prebuy = get_prebuy_summary(conn)
+    try:
+        prebuy = get_prebuy_summary(conn, include_extended=True)
+    except Exception:
+        prebuy = get_prebuy_summary(conn, include_extended=False)
     if not prebuy["items"]:
         raise ValueError("Add at least one stock to your Pre-Buy Pad before running the AI Ranker.")
 
@@ -471,10 +527,12 @@ def generate_prebuy_ranker(
         sector_weights[sec] = round(sector_weights.get(sec, 0.0) + h["weight_pct"], 2)
 
     sentiment_ctx: Dict[str, Any] = {}
+    opening_tape_ctx: Dict[str, Any] = {}
     try:
         ov = get_markets_overview(force_refresh=False)
         s = ov.get("sentiment") or {}
         sentiment_ctx = {"score": s.get("score"), "label": s.get("sentiment")}
+        opening_tape_ctx = summarize_opening_tape_for_ai(ov)
     except Exception:
         pass
 
@@ -489,6 +547,15 @@ def generate_prebuy_ranker(
             "target_entry": it["target_entry"],
             "pct_to_entry": it["pct_to_entry"],
             "in_buy_zone": it["in_buy_zone"],
+            "ext_session": it.get("ext_session"),
+            "ext_price": it.get("ext_price"),
+            "ext_chg_pct_pts": (
+                round(float(it["ext_change_pct"]) * 100.0, 2)
+                if it.get("ext_change_pct") is not None
+                else None
+            ),
+            "ext_in_buy_zone": it.get("ext_in_buy_zone"),
+            "ext_pct_to_entry": it.get("ext_pct_to_entry"),
             "stop_loss": it["stop_loss"],
             "price_target": it["price_target"],
             "reward_risk": it["reward_risk"],
@@ -545,8 +612,9 @@ def generate_prebuy_ranker(
 
     prompt = (
         "You are an institutional equity portfolio manager ranking a trader's Pre-Buy Watch Queue.\n"
-        "Compare the staged Pre-Buy candidates against the trader's current portfolio holdings, sector concentration, available cash, valuations, cycle-adjusted Model Price Targets (model_upside_pct, model_asymmetry_rr, cycle_risk_level, durability_score), technical setup, buy-zone status, reward-to-risk, upcoming earnings risk, and any cached_ai_memo deep-dive verdicts. Favor high-asymmetry positive-upside setups with manageable cycle risk.\n\n"
-        f"Context:\n{json.dumps({'prebuy_candidates': staged_ctx, 'total_planned_amount': prebuy['total_planned_amount'], 'portfolio': portfolio_ctx, 'market_sentiment': sentiment_ctx}, default=str)}\n\n"
+        "Compare the staged Pre-Buy candidates against the trader's current portfolio holdings, sector concentration, available cash, valuations, cycle-adjusted Model Price Targets (model_upside_pct, model_asymmetry_rr, cycle_risk_level, durability_score), technical setup, buy-zone status, reward-to-risk, upcoming earnings risk, any cached_ai_memo deep-dive verdicts, the 23x5 opening_tape regime, and live extended-hours triggers (ext_in_buy_zone / ext_pct_to_entry). "
+        "Favor high-asymmetry positive-upside setups with manageable cycle risk. Factor opening_tape (e.g., Risk-Off Open / Soft Open vs Risk-On Open) and any ext_in_buy_zone triggers into action selection and cash_plan pacing (such as staging tranches into opening volatility rather than deploying 100% at the bell or chasing gap-ups).\n\n"
+        f"Context:\n{json.dumps({'prebuy_candidates': staged_ctx, 'total_planned_amount': prebuy['total_planned_amount'], 'extended_in_buy_zone_count': prebuy.get('extended_in_buy_zone_count', 0), 'portfolio': portfolio_ctx, 'market_sentiment': sentiment_ctx, 'opening_tape': opening_tape_ctx}, default=str)}\n\n"
         "Return a valid JSON object with these exact keys:\n"
         '- "headline": crisp 1-sentence actionable takeaway summarizing top priority buy(s)\n'
         '- "summary": 2-3 sentences evaluating queue quality, buy-zone readiness, sector overlap vs existing holdings, and cash pacing\n'

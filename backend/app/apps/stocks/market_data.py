@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 import json
 import sqlite3
 import threading
+import time
 from typing import Any, Dict, List, Optional, Tuple
 
 import yfinance as yf
@@ -31,6 +32,15 @@ from .scoring import score_stock
 from .technicals import compute_technicals
 
 _REFRESH_LOCK = threading.Lock()
+_EXT_QUOTE_CACHE: Dict[str, Tuple[float, Dict[str, Any]]] = {}
+_EXT_QUOTE_LOCK = threading.Lock()
+_EXT_QUOTE_TTL_SECONDS = 60.0
+
+
+def clear_extended_quote_cache() -> None:
+    """Clear cached extended-hours / 23x5 quotes (used by tests and manual resets)."""
+    with _EXT_QUOTE_LOCK:
+        _EXT_QUOTE_CACHE.clear()
 
 
 def _safe_num(val: Any) -> Optional[float]:
@@ -968,3 +978,125 @@ def start_fundamentals_hydration(only_missing: bool = True) -> Dict[str, Any]:
             _HYDRATE_STATE["current_symbol"] = None
             _HYDRATE_STATE["finished_at"] = datetime.now(timezone.utc).isoformat()
         raise
+
+
+def _fetch_single_extended_quote(symbol: str) -> Dict[str, Any]:
+    """Fetch regular + extended-hours (pre/post) or 23x5 futures quote via Yahoo Finance."""
+    try:
+        tk = yf.Ticker(symbol)
+        info = tk.info or {}
+        if not info:
+            return {}
+
+        market_state = str(info.get("marketState") or "").strip().upper() or None
+        reg_price = _pick_first(info.get("regularMarketPrice"), info.get("currentPrice"))
+        reg_prev = _pick_first(info.get("regularMarketPreviousClose"), info.get("previousClose"))
+
+        if reg_price is not None and reg_prev is not None and reg_prev > 0:
+            reg_change: Optional[float] = reg_price - reg_prev
+            reg_change_pct: Optional[float] = reg_change / reg_prev
+        else:
+            reg_change = _safe_num(info.get("regularMarketChange"))
+            raw_reg_pct = _safe_num(info.get("regularMarketChangePercent"))
+            reg_change_pct = (raw_reg_pct / 100.0) if raw_reg_pct is not None else None
+
+        pre_price = _safe_num(info.get("preMarketPrice"))
+        post_price = _safe_num(info.get("postMarketPrice"))
+        raw_pre_pct = _safe_num(info.get("preMarketChangePercent"))
+        raw_post_pct = _safe_num(info.get("postMarketChangePercent"))
+
+        ext_session: Optional[str] = None
+        ext_price: Optional[float] = None
+        ext_change: Optional[float] = None
+        ext_change_pct: Optional[float] = None
+
+        if market_state in ("PRE", "PREPRE") and pre_price is not None and pre_price > 0:
+            ext_session = "pre"
+            ext_price = pre_price
+            if reg_price is not None and reg_price > 0:
+                ext_change = pre_price - reg_price
+                ext_change_pct = ext_change / reg_price
+            else:
+                ext_change = _safe_num(info.get("preMarketChange"))
+                ext_change_pct = (raw_pre_pct / 100.0) if raw_pre_pct is not None else None
+        elif market_state in ("POST", "POSTPOST", "CLOSED") and post_price is not None and post_price > 0:
+            ext_session = "post"
+            ext_price = post_price
+            if reg_price is not None and reg_price > 0:
+                ext_change = post_price - reg_price
+                ext_change_pct = ext_change / reg_price
+            else:
+                ext_change = _safe_num(info.get("postMarketChange"))
+                ext_change_pct = (raw_post_pct / 100.0) if raw_post_pct is not None else None
+
+        return {
+            "symbol": symbol,
+            "market_state": market_state,
+            "regular_price": round(reg_price, 4) if reg_price is not None else None,
+            "regular_prev_close": round(reg_prev, 4) if reg_prev is not None else None,
+            "regular_change": round(reg_change, 4) if reg_change is not None else None,
+            "regular_change_pct": round(reg_change_pct, 6) if reg_change_pct is not None else None,
+            "ext_session": ext_session,
+            "ext_price": round(ext_price, 4) if ext_price is not None else None,
+            "ext_change": round(ext_change, 4) if ext_change is not None else None,
+            "ext_change_pct": round(ext_change_pct, 6) if ext_change_pct is not None else None,
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+        }
+    except Exception:
+        return {}
+
+
+def fetch_extended_quotes(
+    symbols: List[str],
+    force_refresh: bool = False,
+) -> Dict[str, Dict[str, Any]]:
+    """Fetch extended-hours / 23x5 quotes for up to 60 symbols with a 60s TTL cache."""
+    clean_syms: List[str] = []
+    seen = set()
+    for raw in symbols:
+        sym = str(raw or "").strip().upper()
+        if sym and sym not in seen:
+            seen.add(sym)
+            clean_syms.append(sym)
+        if len(clean_syms) >= 60:
+            break
+
+    if not clean_syms:
+        return {}
+
+    now_mono = time.monotonic()
+    out: Dict[str, Dict[str, Any]] = {}
+    missing: List[str] = []
+
+    if not force_refresh:
+        with _EXT_QUOTE_LOCK:
+            for sym in clean_syms:
+                cached = _EXT_QUOTE_CACHE.get(sym)
+                if cached and (now_mono - cached[0]) < _EXT_QUOTE_TTL_SECONDS:
+                    out[sym] = dict(cached[1])
+                else:
+                    missing.append(sym)
+    else:
+        missing = list(clean_syms)
+
+    if missing:
+        fetched: Dict[str, Dict[str, Any]] = {}
+        workers = min(8, len(missing))
+        with ThreadPoolExecutor(max_workers=workers) as ex:
+            future_map = {ex.submit(_fetch_single_extended_quote, sym): sym for sym in missing}
+            for fut in as_completed(future_map):
+                sym = future_map[fut]
+                try:
+                    data = fut.result()
+                    if data:
+                        fetched[sym] = data
+                except Exception:
+                    pass
+
+        store_ts = time.monotonic()
+        with _EXT_QUOTE_LOCK:
+            for sym, data in fetched.items():
+                _EXT_QUOTE_CACHE[sym] = (store_ts, dict(data))
+                out[sym] = data
+
+    return out

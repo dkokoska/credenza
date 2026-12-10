@@ -860,6 +860,7 @@ def get_workspace(conn: sqlite3.Connection, game_id: Optional[str] = None) -> Si
 
 
 _KNOWN_MAPGENIE_EMBEDS: Dict[str, str] = {
+    "crimson-desert": "https://mapgenie.io/crimson-desert/maps/pywel?embed=light",
     "palworld": "https://mapgenie.io/palworld/maps/palpagos-islands?embed=light",
     "enshrouded": "https://mapgenie.io/enshrouded/maps/embervale?embed=light",
     "elden-ring": "https://mapgenie.io/elden-ring/maps/the-lands-between?embed=light",

@@ -36,10 +36,17 @@ router = APIRouter(prefix="/api/portfolio", tags=["portfolio"])
 
 
 @router.get("", response_model=PortfolioSummaryResponse)
-def read_portfolio():
+def read_portfolio(
+    include_extended: bool = Query(default=False),
+    force_extended: bool = Query(default=False),
+):
     conn = get_connection()
     try:
-        return get_portfolio_summary(conn)
+        return get_portfolio_summary(
+            conn,
+            include_extended=include_extended,
+            force_extended=force_extended,
+        )
     finally:
         conn.close()
 

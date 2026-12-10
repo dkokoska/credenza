@@ -96,16 +96,24 @@ STOCKS_TOOLS: List[Dict[str, Any]] = [
     },
     {
         "name": "get_portfolio_and_prebuy",
-        "description": "Read the user's current Portfolio holdings, cash balance, weights, P&L, and Pre-Buy staging pad items.",
-        "parameters": {"type": "OBJECT", "properties": {}},
-    },
-    {
-        "name": "get_insider_and_market_pulse",
-        "description": "Read macro market sentiment, S&P/rate/commodity signals, and the latest SEC Form 4 insider purchases/sales.",
+        "description": "Read the user's current Portfolio holdings, cash balance, weights, P&L, extended-hours quotes/P&L, and Pre-Buy staging pad items including pre-market/after-hours buy-zone triggers.",
         "parameters": {
             "type": "OBJECT",
             "properties": {
-                "include_markets": {"type": "BOOLEAN", "description": "Include global market indices & macro sentiment (default true)."},
+                "include_extended": {
+                    "type": "BOOLEAN",
+                    "description": "Include live pre-market/after-hours quotes, estimated P&L, and extended-hours buy-zone flags (default true).",
+                },
+            },
+        },
+    },
+    {
+        "name": "get_insider_and_market_pulse",
+        "description": "Read 23x5 US equity futures (ES=F, NQ=F, YM=F, RTY=F), the synthesized opening_tape regime signal, macro market sentiment, S&P/rate/commodity signals, and the latest SEC Form 4 insider purchases/sales.",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "include_markets": {"type": "BOOLEAN", "description": "Include 23x5 futures, opening_tape regime, global market indices & macro sentiment (default true)."},
                 "include_insiders": {"type": "BOOLEAN", "description": "Include recent Form 4 insider activity (default true)."},
             },
         },
@@ -279,8 +287,15 @@ def _exec_stocks_tool(
         return {"stock": rec, **extras}, f"Inspected {sym} (${rec.get('price') or 0:.2f}, score {rec.get('composite_score')})"
 
     if fn == "get_portfolio_and_prebuy":
-        port = get_portfolio_summary(conn)
-        pre = get_prebuy_summary(conn)
+        inc_ext = bool(args.get("include_extended", True))
+        try:
+            port = get_portfolio_summary(conn, include_extended=inc_ext)
+        except Exception:
+            port = get_portfolio_summary(conn, include_extended=False)
+        try:
+            pre = get_prebuy_summary(conn, include_extended=inc_ext)
+        except Exception:
+            pre = get_prebuy_summary(conn, include_extended=False)
         for h in (port.get("holdings") or [])[:4]:
             add_action_card(
                 cards,
@@ -2068,6 +2083,7 @@ def register_builtin_app_agents() -> None:
                 "You are Alpha's disciplined Quantitative Equity & Portfolio Copilot.\n"
                 "Never invent prices, P/E ratios, composite scores, or holdings — always query your tools first.\n"
                 "Give crisp, risk-aware analysis covering valuation, durability, technical setups (RSI/SMAs), and position sizing. "
+                "When discussing near-term timing, market open direction, or extended-hours moves, check `get_insider_and_market_pulse` for live 23x5 US futures (`opening_tape`) and `get_portfolio_and_prebuy` for extended-hours P&L and pre-market buy-zone triggers. "
                 "When the user asks to stage a buy setup or save research notes, call `stage_stock_in_prebuy` or `save_stock_research_note`."
             ),
             tools=STOCKS_TOOLS,

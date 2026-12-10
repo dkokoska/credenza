@@ -41,6 +41,7 @@ def spotify_client(tmp_path, monkeypatch):
     monkeypatch.setattr(database, "DB_PATH", core_db)
     database.init_db(core_db)
     spotify_router._PKCE_STATES.clear()
+    spotify_router._clear_playback_caches(include_devices=True)
     return TestClient(main.app)
 
 
@@ -730,3 +731,117 @@ def test_spotify_like_contains_and_toggle_with_fallback(spotify_client, monkeypa
     )
     assert r_403.status_code == 403
     assert "INSUFFICIENT_SCOPE" in r_403.json()["detail"]
+
+
+def test_spotify_player_and_devices_caching_and_invalidation(spotify_client, monkeypatch):
+    conn = database.get_connection()
+    try:
+        spotify_router._ensure_spotify_table(conn)
+        conn.execute(
+            """
+            UPDATE spotify_auth
+            SET client_id = 'cid_12345678',
+                access_token = 'tok_cache_1',
+                refresh_token = 'ref_cache_1',
+                expires_at = ?,
+                user_display_name = 'David',
+                user_product = 'premium'
+            WHERE id = 1
+            """,
+            (int(time.time()) + 3600,),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    counts = {"player": 0, "devices": 0, "control": 0}
+
+    def fake_request(method, url, headers=None, params=None, json=None, timeout=12):
+        if url.endswith("/me/player/devices") and method == "GET":
+            counts["devices"] += 1
+            return _DummyResp(
+                200,
+                {
+                    "devices": [
+                        {
+                            "id": "dev_pc",
+                            "name": f"Desktop PC #{counts['devices']}",
+                            "type": "Computer",
+                            "is_active": True,
+                            "is_restricted": False,
+                            "volume_percent": 70,
+                        }
+                    ]
+                },
+            )
+        if url.endswith("/me/player") and method == "GET":
+            counts["player"] += 1
+            return _DummyResp(
+                200,
+                {
+                    "is_playing": True,
+                    "progress_ms": 10000 * counts["player"],
+                    "shuffle_state": False,
+                    "repeat_state": "off",
+                    "device": {
+                        "id": "dev_pc",
+                        "name": "Desktop PC",
+                        "type": "Computer",
+                        "is_active": True,
+                        "volume_percent": 70,
+                    },
+                    "item": {
+                        "id": "t1",
+                        "uri": "spotify:track:t1",
+                        "name": "Test Track",
+                        "duration_ms": 180000,
+                        "artists": [{"name": "Artist One"}],
+                        "album": {"name": "Album One", "images": []},
+                    },
+                },
+            )
+        if method in ("PUT", "POST"):
+            counts["control"] += 1
+            return _DummyResp(204)
+        raise AssertionError(f"Unexpected call: {method} {url}")
+
+    monkeypatch.setattr(spotify_router.requests, "request", fake_request)
+
+    # Devices: 2 consecutive GETs hit upstream once; force=true hits upstream; transfer invalidates
+    d1 = spotify_client.get("/api/system/spotify/devices")
+    d2 = spotify_client.get("/api/system/spotify/devices")
+    assert d1.status_code == 200 and d2.status_code == 200
+    assert counts["devices"] == 1
+    assert d2.json()["devices"][0]["name"] == "Desktop PC #1"
+
+    d3 = spotify_client.get("/api/system/spotify/devices?force=true")
+    assert d3.status_code == 200
+    assert counts["devices"] == 2
+    assert d3.json()["devices"][0]["name"] == "Desktop PC #2"
+
+    tr = spotify_client.post(
+        "/api/system/spotify/player/control",
+        json={"action": "transfer", "device_id": "dev_pc", "play_on_transfer": True},
+    )
+    assert tr.status_code == 200
+    d4 = spotify_client.get("/api/system/spotify/devices")
+    assert d4.status_code == 200
+    assert counts["devices"] == 3
+
+    # Player: 2 consecutive GETs hit upstream once; force=true hits upstream; pause invalidates
+    p1 = spotify_client.get("/api/system/spotify/player")
+    p2 = spotify_client.get("/api/system/spotify/player")
+    assert p1.status_code == 200 and p2.status_code == 200
+    assert counts["player"] == 1
+    assert p2.json()["progress_ms"] == 10000
+
+    p3 = spotify_client.get("/api/system/spotify/player?force=true")
+    assert p3.status_code == 200
+    assert counts["player"] == 2
+    assert p3.json()["progress_ms"] == 20000
+
+    ps = spotify_client.post("/api/system/spotify/player/control", json={"action": "pause"})
+    assert ps.status_code == 200
+    p4 = spotify_client.get("/api/system/spotify/player")
+    assert p4.status_code == 200
+    assert counts["player"] == 3

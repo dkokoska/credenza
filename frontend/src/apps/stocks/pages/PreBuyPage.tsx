@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowRightCircle,
@@ -94,6 +94,7 @@ export const PreBuyPage: React.FC<Props> = ({
   const [rankerLoading, setRankerLoading] = useState(false);
   const [rankerError, setRankerError] = useState<string | null>(null);
   const [valRefreshing, setValRefreshing] = useState(false);
+  const extLoadedKeyRef = useRef<string>("");
 
   useEffect(() => {
     if (!prebuy) return;
@@ -110,6 +111,27 @@ export const PreBuyPage: React.FC<Props> = ({
       active = false;
     };
   }, [prebuy?.total_count]);
+
+  useEffect(() => {
+    if (!prebuy || prebuy.total_count === 0) return;
+    const key = prebuy.items.map((it) => it.symbol).join(",");
+    if (!key || extLoadedKeyRef.current === key) return;
+    extLoadedKeyRef.current = key;
+    let active = true;
+    api
+      .getPreBuy(true)
+      .then((extRes) => {
+        if (active) {
+          onPreBuyUpdated(extRes);
+        }
+      })
+      .catch(() => {
+        // Non-fatal extended-hours enrichment
+      });
+    return () => {
+      active = false;
+    };
+  }, [prebuy, onPreBuyUpdated]);
 
   const parseOptNum = (raw: string): number | null => {
     const t = raw.trim();
@@ -361,6 +383,12 @@ export const PreBuyPage: React.FC<Props> = ({
           <div className="text-[11px] text-slate-500">
             Live price at or below your staged entry
           </div>
+          {(prebuy?.extended_in_buy_zone_count ?? 0) > 0 && (
+            <div className="text-[11px] text-amber-300 font-semibold tabular-nums">
+              {prebuy?.extended_session === "pre" ? "Pre-Mkt" : "After-Hrs"}:{" "}
+              {prebuy?.extended_in_buy_zone_count} in buy zone
+            </div>
+          )}
         </div>
 
         <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-4 space-y-1">
@@ -715,6 +743,11 @@ export const PreBuyPage: React.FC<Props> = ({
                                 BUY ZONE
                               </span>
                             )}
+                            {!it.in_buy_zone && it.ext_in_buy_zone && (
+                              <span className="px-1.5 py-0.2 rounded bg-amber-500/25 border border-amber-400/50 text-[9px] font-bold text-amber-200">
+                                {it.ext_session === "pre" ? "PRE BUY ZONE" : "POST BUY ZONE"}
+                              </span>
+                            )}
                             {it.in_portfolio && (
                               <span className="px-1.5 py-0.2 rounded bg-slate-800 border border-slate-700 text-[9px] font-semibold text-slate-300">
                                 OWNED
@@ -741,7 +774,17 @@ export const PreBuyPage: React.FC<Props> = ({
                           </select>
                         </td>
                         <td className="py-2.5 px-2 text-right tabular-nums font-semibold text-slate-100">
-                          {fmtPrice(it.price)}
+                          <div>{fmtPrice(it.price)}</div>
+                          {it.ext_session && it.ext_price != null && (
+                            <div
+                              className={`text-[10px] font-medium mt-0.5 ${
+                                (it.ext_change_pct ?? 0) >= 0 ? "text-emerald-300" : "text-rose-300"
+                              }`}
+                            >
+                              {it.ext_session.toUpperCase()} {fmtPrice(it.ext_price)}
+                              {it.ext_change_pct != null && ` (${fmtPct(it.ext_change_pct, true)})`}
+                            </div>
+                          )}
                         </td>
                         <td className="py-2.5 px-2 text-right tabular-nums">
                           <div>{it.target_entry ? fmtPrice(it.target_entry) : "—"}</div>

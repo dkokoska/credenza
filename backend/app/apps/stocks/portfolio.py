@@ -23,8 +23,8 @@ from .schema import (
     record_score_snapshot,
     save_settings,
 )
-from .market_data import fetch_yahoo_ticker_data
-from .markets import get_markets_overview
+from .market_data import fetch_extended_quotes, fetch_yahoo_ticker_data
+from .markets import get_markets_overview, summarize_opening_tape_for_ai
 from .scoring import score_stock
 
 PORTFOLIO_REVIEW_CACHE_KEY = "portfolio_review"
@@ -275,7 +275,11 @@ def record_portfolio_snapshot(
     return {"date": today, "total_value": float(snap_sum["total_value"])}
 
 
-def get_portfolio_summary(conn: sqlite3.Connection) -> Dict[str, Any]:
+def get_portfolio_summary(
+    conn: sqlite3.Connection,
+    include_extended: bool = False,
+    force_extended: bool = False,
+) -> Dict[str, Any]:
     cash = _get_cash(conn)
     cash_apy_pct = _get_cash_apy(conn)
 
@@ -523,8 +527,61 @@ def get_portfolio_summary(conn: sqlite3.Connection) -> Dict[str, Any]:
             "cycle_risk_level": r["cycle_risk_level"],
             "durability_score": dur_score,
             "model_updated_at": r["model_updated_at"],
+            "market_state": None,
+            "ext_session": None,
+            "ext_price": None,
+            "ext_change": None,
+            "ext_change_pct": None,
+            "ext_pnl": None,
             "updated_at": r["updated_at"],
         })
+
+    extended_session: Optional[str] = None
+    extended_pnl: Optional[float] = None
+    extended_pnl_pct: Optional[float] = None
+    extended_quote_count = 0
+    extended_updated_at: Optional[str] = None
+    if include_extended and raw_items:
+        ext_map = fetch_extended_quotes(
+            [str(it["symbol"]) for it in raw_items],
+            force_refresh=force_extended,
+        )
+        session_counts: Dict[str, int] = {}
+        ext_pnl_sum = 0.0
+        ext_ts_list: List[str] = []
+        for it in raw_items:
+            q = ext_map.get(str(it["symbol"]).upper())
+            if not q:
+                continue
+            it["market_state"] = q.get("market_state")
+            ext_sess = q.get("ext_session")
+            ext_px = q.get("ext_price")
+            if ext_sess and ext_px is not None:
+                ext_chg = q.get("ext_change")
+                ext_pct = q.get("ext_change_pct")
+                sh = float(it.get("shares") or 0.0)
+                reg_px = it.get("price")
+                if ext_chg is None and reg_px is not None and reg_px > 0:
+                    ext_chg = float(ext_px) - float(reg_px)
+                    ext_pct = ext_chg / float(reg_px)
+                item_ext_pnl = round(sh * float(ext_chg), 2) if ext_chg is not None else None
+                it["ext_session"] = ext_sess
+                it["ext_price"] = round(float(ext_px), 4)
+                it["ext_change"] = round(float(ext_chg), 4) if ext_chg is not None else None
+                it["ext_change_pct"] = round(float(ext_pct), 6) if ext_pct is not None else None
+                it["ext_pnl"] = item_ext_pnl
+                if item_ext_pnl is not None:
+                    ext_pnl_sum += item_ext_pnl
+                extended_quote_count += 1
+                session_counts[ext_sess] = session_counts.get(ext_sess, 0) + 1
+                if q.get("updated_at"):
+                    ext_ts_list.append(str(q["updated_at"]))
+        if extended_quote_count > 0:
+            extended_session = max(session_counts.items(), key=lambda kv: kv[1])[0]
+            extended_pnl = round(ext_pnl_sum, 2)
+            if equities_value > 0:
+                extended_pnl_pct = round(ext_pnl_sum / equities_value, 6)
+            extended_updated_at = max(ext_ts_list) if ext_ts_list else None
 
     total_value = equities_value + cash
     hhi = 0.0
@@ -661,6 +718,11 @@ def get_portfolio_summary(conn: sqlite3.Connection) -> Dict[str, Any]:
         "stress_spy_down_15_pnl": round(spy_down_15_pnl, 2),
         "upcoming_dividends": upcoming_dividends,
         "recent_transactions": recent_transactions,
+        "extended_session": extended_session,
+        "extended_pnl": extended_pnl,
+        "extended_pnl_pct": extended_pnl_pct,
+        "extended_quote_count": extended_quote_count,
+        "extended_updated_at": extended_updated_at,
     }
 
 
@@ -1403,7 +1465,10 @@ def generate_portfolio_review(
         if cached:
             return cached
 
-    summary = get_portfolio_summary(conn)
+    try:
+        summary = get_portfolio_summary(conn, include_extended=True)
+    except Exception:
+        summary = get_portfolio_summary(conn, include_extended=False)
     if not summary["holdings"]:
         raise ValueError("Add at least one holding to run an AI Portfolio Review.")
 
@@ -1440,12 +1505,41 @@ def generate_portfolio_review(
     add_candidates = add_candidates[:8]
 
     sentiment_ctx: Dict[str, Any] = {}
+    opening_tape_ctx: Dict[str, Any] = {}
     try:
         ov = get_markets_overview(force_refresh=False)
         s = ov.get("sentiment") or {}
         sentiment_ctx = {"score": s.get("score"), "label": s.get("sentiment")}
+        opening_tape_ctx = summarize_opening_tape_for_ai(ov)
     except Exception:
         pass
+
+    ext_movers = sorted(
+        [h for h in summary["holdings"] if h.get("ext_price") is not None],
+        key=lambda h: abs(float(h.get("ext_change_pct") or 0.0)),
+        reverse=True,
+    )[:8]
+    ext_pnl_pct = summary.get("extended_pnl_pct")
+    extended_hours_ctx: Dict[str, Any] = {
+        "session": summary.get("extended_session"),
+        "estimated_pnl_usd": summary.get("extended_pnl"),
+        "estimated_pnl_pct_pts": round(float(ext_pnl_pct) * 100.0, 2) if ext_pnl_pct is not None else None,
+        "quote_count": summary.get("extended_quote_count", 0),
+        "movers": [
+            {
+                "symbol": h["symbol"],
+                "ext_session": h.get("ext_session"),
+                "ext_price": h.get("ext_price"),
+                "ext_chg_pct_pts": (
+                    round(float(h["ext_change_pct"]) * 100.0, 2)
+                    if h.get("ext_change_pct") is not None
+                    else None
+                ),
+                "ext_pnl": h.get("ext_pnl"),
+            }
+            for h in ext_movers
+        ],
+    }
 
     memo_map = get_cached_memo_ratings(conn)
     cached_ai_memos = {
@@ -1461,9 +1555,10 @@ def generate_portfolio_review(
 
     prompt = (
         "You are an institutional equity portfolio manager performing a risk, concentration, and quality audit on a live portfolio.\n"
-        "Use ONLY the holdings, sector weights, quant scores, technicals, cycle-adjusted Model Price Targets (model_upside_pct, model_asymmetry_rr, cycle_risk_level, durability_score), cached_ai_memos, and watchlist candidates below. "
-        "Explicitly flag any holding whose cached AI memo verdict is Avoid or Hold / Watch, OR whose price trades meaningfully above model_base_target (negative model_upside_pct) with Elevated/High cycle_risk_level, when assessing risks and trim_candidates. Favor positive model_upside_pct with Low/Moderate cycle risk for add_ideas.\n\n"
-        f"Portfolio Context:\n{json.dumps({'summary': {k: v for k, v in summary.items() if k != 'holdings'}, 'holdings': summary['holdings'], 'sector_weights_pct': sector_weights, 'market_sentiment': sentiment_ctx, 'cached_ai_memos': cached_ai_memos, 'top_unowned_watchlist_candidates': add_candidates}, default=str)}\n\n"
+        "Use ONLY the holdings, sector weights, quant scores, technicals, cycle-adjusted Model Price Targets (model_upside_pct, model_asymmetry_rr, cycle_risk_level, durability_score), cached_ai_memos, watchlist candidates, opening_tape (23x5 US futures regime & drivers), and extended_hours_snapshot below. "
+        "Explicitly flag any holding whose cached AI memo verdict is Avoid or Hold / Watch, OR whose price trades meaningfully above model_base_target (negative model_upside_pct) with Elevated/High cycle_risk_level, when assessing risks and trim_candidates. Favor positive model_upside_pct with Low/Moderate cycle risk for add_ideas. "
+        "Incorporate opening_tape and extended_hours_snapshot into near-term tactical risk framing, trim/add timing, and cash-buffer commentary, while treating thin extended-hours liquidity as tactical context rather than overriding fundamental quality or Model Price Target discipline.\n\n"
+        f"Portfolio Context:\n{json.dumps({'summary': {k: v for k, v in summary.items() if k != 'holdings'}, 'holdings': summary['holdings'], 'sector_weights_pct': sector_weights, 'market_sentiment': sentiment_ctx, 'opening_tape': opening_tape_ctx, 'extended_hours_snapshot': extended_hours_ctx, 'cached_ai_memos': cached_ai_memos, 'top_unowned_watchlist_candidates': add_candidates}, default=str)}\n\n"
         "Return a valid JSON object with these exact keys:\n"
         '- "grade": portfolio health letter grade ("A", "A-", "B+", "B", "B-", "C+", "C", or "D")\n'
         '- "summary": concise 2-3 sentence assessment of quality, valuation/growth balance, beta, cash buffer, and diversification\n'

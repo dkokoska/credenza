@@ -164,6 +164,8 @@ export const DeskMusicView: React.FC<DeskMusicViewProps> = ({
   const volumeTimerRef = useRef<number | null>(null);
   const isVisibleRef = useRef(isVisible);
   isVisibleRef.current = isVisible;
+  const lastDevicesFetchAtRef = useRef<number>(0);
+  const prevVisibleRef = useRef<boolean>(isVisible);
   const videoMutedRef = useRef(videoMuted);
   videoMutedRef.current = videoMuted;
   const localProgressMsRef = useRef(localProgressMs);
@@ -199,9 +201,9 @@ export const DeskMusicView: React.FC<DeskMusicViewProps> = ({
     });
   }, [connected, player?.is_playing, player?.item?.name, player?.item?.artists, player?.device?.name, onPlaybackStateChange]);
 
-  const loadPlayerState = useCallback(async () => {
+  const loadPlayerState = useCallback(async (force = false) => {
     try {
-      const state = await coreApi.getSpotifyPlayer();
+      const state = await coreApi.getSpotifyPlayer(force);
       setPlayer(state);
       setLocalProgressMs(state.progress_ms || 0);
       setPlayerError(null);
@@ -229,10 +231,11 @@ export const DeskMusicView: React.FC<DeskMusicViewProps> = ({
     }
   }, [onPlaybackStart]);
 
-  const loadDevices = useCallback(async () => {
+  const loadDevices = useCallback(async (force = false) => {
     try {
-      const res = await coreApi.getSpotifyDevices();
+      const res = await coreApi.getSpotifyDevices(force);
       setDevices(res.devices || []);
+      lastDevicesFetchAtRef.current = Date.now();
     } catch {
       // Non-fatal
     }
@@ -389,18 +392,63 @@ export const DeskMusicView: React.FC<DeskMusicViewProps> = ({
     };
   }, [loadStatusAndSync]);
 
-  // Background polling so Now Playing bar & handoff detection stay fresh
+  // Adaptive player poll: fast when visible & playing, calm when idle or hidden
   useEffect(() => {
     if (!connected) return;
-    const intervalMs = isVisible ? 3000 : 6000;
+    const isPlaying = Boolean(player?.is_playing);
+    const intervalMs = isVisible
+      ? isPlaying
+        ? 5000
+        : 12000
+      : isPlaying
+      ? 10000
+      : 20000;
     const id = window.setInterval(() => {
-      void loadPlayerState();
-      if (isVisibleRef.current) {
-        void loadDevices();
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+        return;
       }
+      void loadPlayerState(false);
     }, intervalMs);
     return () => window.clearInterval(id);
-  }, [connected, isVisible, loadPlayerState, loadDevices]);
+  }, [connected, isVisible, Boolean(player?.is_playing), loadPlayerState]);
+
+  // Calm device poll only while Music view is active
+  useEffect(() => {
+    if (!connected || !isVisible) return;
+    const id = window.setInterval(() => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+        return;
+      }
+      void loadDevices(false);
+    }, 45000);
+    return () => window.clearInterval(id);
+  }, [connected, isVisible, loadDevices]);
+
+  // Immediate sync when returning to the Music view or browser tab
+  useEffect(() => {
+    const becameVisible = isVisible && !prevVisibleRef.current;
+    prevVisibleRef.current = isVisible;
+    if (becameVisible && connected) {
+      void loadPlayerState(false);
+      if (Date.now() - lastDevicesFetchAtRef.current > 20_000) {
+        void loadDevices(false);
+      }
+    }
+  }, [isVisible, connected, loadPlayerState, loadDevices]);
+
+  useEffect(() => {
+    if (!connected || typeof document === "undefined") return;
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        void loadPlayerState(false);
+        if (isVisibleRef.current && Date.now() - lastDevicesFetchAtRef.current > 30_000) {
+          void loadDevices(false);
+        }
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => document.removeEventListener("visibilitychange", onVisibilityChange);
+  }, [connected, loadPlayerState, loadDevices]);
 
   // Smooth 250ms progress ticker while playing so synced lyrics highlight accurately
   useEffect(() => {
@@ -592,7 +640,7 @@ export const DeskMusicView: React.FC<DeskMusicViewProps> = ({
   // Manual top-bar refresh
   useEffect(() => {
     if (refreshToken > 0 && connected) {
-      void Promise.allSettled([loadPlayerState(), loadDevices(), loadLibrary(), loadQueue()]);
+      void Promise.allSettled([loadPlayerState(true), loadDevices(true), loadLibrary(), loadQueue()]);
     }
   }, [refreshToken, connected, loadPlayerState, loadDevices, loadLibrary, loadQueue]);
 
@@ -612,7 +660,7 @@ export const DeskMusicView: React.FC<DeskMusicViewProps> = ({
     void coreApi
       .spotifyPlayerControl({ action: "pause" })
       .then(() => {
-        window.setTimeout(() => void loadPlayerState(), 400);
+        window.setTimeout(() => void loadPlayerState(true), 400);
       })
       .catch(() => {
         // Non-fatal if device went idle
@@ -734,7 +782,10 @@ export const DeskMusicView: React.FC<DeskMusicViewProps> = ({
         if (pref) targetPayload.device_id = pref;
       }
       await coreApi.spotifyPlayerControl(targetPayload);
-      window.setTimeout(() => void loadPlayerState(), 350);
+      window.setTimeout(() => void loadPlayerState(true), 350);
+      if (targetPayload.action === "transfer") {
+        window.setTimeout(() => void loadDevices(true), 450);
+      }
     } catch (err) {
       setPlayerError(err instanceof Error ? err.message : "Spotify playback command failed");
     } finally {
@@ -1473,6 +1524,11 @@ export const DeskMusicView: React.FC<DeskMusicViewProps> = ({
               <DeviceIcon type={activeDevice?.type} />
               <select
                 value={activeDevice?.id || ""}
+                onFocus={() => {
+                  if (Date.now() - lastDevicesFetchAtRef.current > 10_000) {
+                    void loadDevices(false);
+                  }
+                }}
                 onChange={(e) => {
                   const devId = e.target.value;
                   if (devId) {
@@ -1493,7 +1549,7 @@ export const DeskMusicView: React.FC<DeskMusicViewProps> = ({
               </select>
               <button
                 type="button"
-                onClick={() => void loadDevices()}
+                onClick={() => void loadDevices(true)}
                 title="Refresh Spotify devices"
                 className="hover:opacity-100 opacity-75"
               >

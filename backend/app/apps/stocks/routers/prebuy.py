@@ -1,6 +1,6 @@
 from typing import Optional
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 
 from ....core.database import get_connection
 from ..models import (
@@ -26,10 +26,17 @@ router = APIRouter(prefix="/api/prebuy", tags=["prebuy"])
 
 
 @router.get("", response_model=PreBuySummaryResponse)
-def read_prebuy():
+def read_prebuy(
+    include_extended: bool = Query(default=False),
+    force_extended: bool = Query(default=False),
+):
     conn = get_connection()
     try:
-        return get_prebuy_summary(conn)
+        return get_prebuy_summary(
+            conn,
+            include_extended=include_extended,
+            force_extended=force_extended,
+        )
     finally:
         conn.close()
 
