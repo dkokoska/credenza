@@ -359,3 +359,92 @@ def test_assignments_analytics_submissions_overrides_and_insights(essay_client):
     arch = essay_client.put(f"/api/essays/assignments/{aid}/archive", json={"archived": True})
     assert arch.status_code == 200
     assert arch.json()["is_archived"] is True
+
+
+def test_local_force_grade_and_dual_judge_calibration(essay_client, monkeypatch):
+    from app.apps.essays import service as essay_service
+
+    def fake_local(conn, prompt, temperature=0.2, timeout=90):
+        return (
+            {
+                "summary": "Clear claim with minor fluency gaps.",
+                "criteria_scores": [
+                    {"name": "IDEAS", "score": 27, "level_label": "Effective", "feedback": "Solid central claim"},
+                    {"name": "ORGANIZATION", "score": 24, "level_label": "Effective", "feedback": "Good transitions"},
+                    {"name": "WORD CHOICE", "score": 12, "level_label": "Effective", "feedback": "Good diction"},
+                    {"name": "SENTENCE FLUENCY", "score": 12, "level_label": "Effective", "feedback": "Steady rhythm"},
+                    {"name": "CONVENTIONS", "score": 12, "level_label": "Developing", "feedback": "Comma slips"},
+                    {"name": "FORMAT", "score": 12, "level_label": "Effective", "feedback": "Follows structure"},
+                ],
+                "strengths": ["Clear thesis statement"],
+                "improvements": ["Proofread commas"],
+                "line_edits": [{"original": "it was nice", "suggestion": "it was compelling", "reason": "word choice"}],
+                "sample_rewrite": "Elevated sample paragraph.",
+                "ai_check": {"score": 10, "risk_level": "Low", "summary": "Natural voice.", "signals": []},
+            },
+            "local:Phi-4-mini-instruct",
+        )
+
+    def fake_cloud(conn, prompt, temperature=0.15, timeout=50):
+        return (
+            {
+                "criteria_scores": [
+                    {"name": "IDEAS", "score": 26, "feedback": "Thesis works"},
+                    {"name": "ORGANIZATION", "score": 25, "feedback": "Cohesive flow"},
+                    {"name": "WORD CHOICE", "score": 12, "feedback": "Appropriate"},
+                    {"name": "SENTENCE FLUENCY", "score": 12, "feedback": "Natural"},
+                    {"name": "CONVENTIONS", "score": 18, "feedback": "Mostly clean conventions"},
+                    {"name": "FORMAT", "score": 12, "feedback": "Meets targets"},
+                ]
+            },
+            "gemini-3.5-flash-lite",
+        )
+
+    monkeypatch.setattr(essay_service, "call_local_loaded_json", fake_local)
+    monkeypatch.setattr(essay_service, "call_gemini_cloud_only_json", fake_cloud)
+
+    res = essay_client.post(
+        "/api/essays/grade",
+        json={
+            "title": "Energy Storage Essay",
+            "student_name": "Jordan Taylor",
+            "grade_level": "Middle School",
+            "rubric_id": "expository",
+            "essay_text": "Modern electrical grids rely on battery banks and pumped hydro storage to balance solar and wind generation across day and night.",
+            "force_local": True,
+        },
+    )
+    assert res.status_code == 200, res.text
+    graded = res.json()
+    sid = graded["id"]
+    assert graded["model_used"] == "local:Phi-4-mini-instruct"
+    assert graded["dual_judge"] is None
+
+    cal = essay_client.post(f"/api/essays/submissions/{sid}/dual-judge")
+    assert cal.status_code == 200, cal.text
+    dj = cal.json()["dual_judge"]
+    assert dj is not None
+    assert dj["local_model"] == "local:Phi-4-mini-instruct"
+    assert dj["cloud_model"] == "gemini-3.5-flash-lite"
+    # CONVENTIONS differs by |12 - 18| / 20 = 30.0% (> 10%), so needs_review=True
+    conv = next(c for c in dj["criteria_diffs"] if c["name"] == "CONVENTIONS")
+    assert conv["diff_pct"] == 30.0
+    assert conv["flagged"] is True
+    assert dj["needs_review"] is True
+
+    subs = essay_client.get("/api/essays/submissions").json()
+    target = next(s for s in subs if s["id"] == sid)
+    assert target["dual_judge_flagged"] is True
+    assert target["model_used"] == "local:Phi-4-mini-instruct"
+
+    ins = essay_client.get("/api/essays/insights?scope=class")
+    assert ins.status_code == 200, ins.text
+    rollup = ins.json()["dual_judge_rollup"]
+    assert rollup is not None
+    assert rollup["calibrated_count"] == 1
+    assert rollup["flagged_count"] == 1
+    assert rollup["agreement_rate_pct"] == 0.0
+    assert "local:Phi-4-mini-instruct" in rollup["local_models"]
+    conv_bias = next(c for c in rollup["criteria_bias"] if c["name"] == "CONVENTIONS")
+    assert conv_bias["avg_signed_bias_pct"] == -30.0
+    assert conv_bias["flagged_count"] == 1

@@ -3,6 +3,7 @@ import json
 import sqlite3
 from typing import Any, Dict, List, Optional
 
+from ...core.llm import call_local_loaded_json, get_last_llm_model_used
 from .ai import (
     DEFAULT_GEMINI_MODEL,
     _get_cached_ai,
@@ -15,7 +16,9 @@ from .markets import get_markets_overview
 from .portfolio import (
     PORTFOLIO_REVIEW_CACHE_KEY,
     _ensure_stock_row,
+    _log_tx,
     get_portfolio_summary,
+    record_portfolio_snapshot,
     upsert_holding,
 )
 from .schema import (
@@ -201,7 +204,7 @@ def get_prebuy_summary(conn: sqlite3.Connection) -> Dict[str, Any]:
                 "model_base_target": _to_float_opt(r["model_base_target"]),
                 "model_bull_target": _to_float_opt(r["model_bull_target"]),
                 "model_upside_pct": live_up,
-                "model_asymmetry_rr": live_rr if live_rr is not None else stored_rr,
+                "model_asymmetry_rr": live_rr if live_up is not None else (live_rr if live_rr is not None else stored_rr),
                 "cycle_risk_level": r["cycle_risk_level"],
                 "durability_score": int(r["durability_score"]) if r["durability_score"] is not None else None,
                 "model_updated_at": r["model_updated_at"],
@@ -333,21 +336,30 @@ def promote_prebuy_to_portfolio(
     avg_cost: float,
     notes: str = "",
     deduct_cash: bool = True,
+    stop_loss: Optional[float] = None,
+    price_target: Optional[float] = None,
 ) -> Dict[str, Any]:
     sym = (symbol or "").strip().upper()
     if shares <= 0:
         raise ValueError("Shares must be greater than 0.")
     if avg_cost < 0:
         raise ValueError("Average cost basis cannot be negative.")
+    s_loss = _validate_non_negative_opt(stop_loss, "Stop loss")
+    p_target = _validate_non_negative_opt(price_target, "Price target")
 
-    prebuy_row = conn.execute("SELECT notes FROM prebuy_items WHERE symbol = ?", (sym,)).fetchone()
+    prebuy_row = conn.execute(
+        "SELECT notes, stop_loss, price_target FROM prebuy_items WHERE symbol = ?",
+        (sym,),
+    ).fetchone()
     if not prebuy_row:
         raise ValueError(f"{sym} is not staged in the Pre-Buy Pad.")
     prebuy_notes = str(prebuy_row["notes"] or "").strip()
     chosen_notes = (notes or "").strip() or prebuy_notes
+    prebuy_stop = _to_float_opt(prebuy_row["stop_loss"])
+    prebuy_target = _to_float_opt(prebuy_row["price_target"])
 
     existing_holding = conn.execute(
-        "SELECT shares, avg_cost, notes FROM portfolio_holdings WHERE symbol = ?",
+        "SELECT shares, avg_cost, stop_loss, price_target, notes FROM portfolio_holdings WHERE symbol = ?",
         (sym,),
     ).fetchone()
 
@@ -363,24 +375,64 @@ def promote_prebuy_to_portfolio(
             )
             old_notes = str(existing_holding["notes"] or "").strip()
             merged_notes = chosen_notes or old_notes
-            upsert_holding(conn, sym, total_shares, weighted_cost, notes=merged_notes, commit=False)
+            eff_stop = s_loss if s_loss is not None else (
+                prebuy_stop if prebuy_stop is not None else _to_float_opt(existing_holding["stop_loss"])
+            )
+            eff_target = p_target if p_target is not None else (
+                prebuy_target if prebuy_target is not None else _to_float_opt(existing_holding["price_target"])
+            )
+            upsert_holding(
+                conn,
+                sym,
+                total_shares,
+                weighted_cost,
+                notes=merged_notes,
+                commit=False,
+                stop_loss=eff_stop,
+                price_target=eff_target,
+                log_tx=False,
+            )
         else:
-            upsert_holding(conn, sym, float(shares), float(avg_cost), notes=chosen_notes, commit=False)
+            eff_stop = s_loss if s_loss is not None else prebuy_stop
+            eff_target = p_target if p_target is not None else prebuy_target
+            upsert_holding(
+                conn,
+                sym,
+                float(shares),
+                float(avg_cost),
+                notes=chosen_notes,
+                commit=False,
+                stop_loss=eff_stop,
+                price_target=eff_target,
+                log_tx=False,
+            )
 
+        cash_delta = 0.0
         if deduct_cash:
             settings = get_settings(conn)
             try:
                 cur_cash = max(0.0, float(settings.get("portfolio_cash") or 0.0))
             except Exception:
                 cur_cash = 0.0
-            new_cash = round(max(0.0, cur_cash - float(shares) * float(avg_cost)), 2)
+            cash_delta = round(-float(shares) * float(avg_cost), 2)
+            new_cash = round(max(0.0, cur_cash + cash_delta), 2)
             save_settings(conn, {"portfolio_cash": new_cash}, commit=False)
 
+        _log_tx(
+            conn,
+            sym,
+            "PROMOTE",
+            float(shares),
+            float(avg_cost),
+            cash_delta,
+            notes=chosen_notes or "Promoted from Pre-Buy Pad",
+        )
         conn.execute("DELETE FROM prebuy_items WHERE symbol = ?", (sym,))
         conn.execute(
             "DELETE FROM ai_cache WHERE cache_key IN (?, ?)",
             (PREBUY_RANKER_CACHE_KEY, PORTFOLIO_REVIEW_CACHE_KEY),
         )
+        record_portfolio_snapshot(conn, commit=False)
         conn.commit()
     except Exception:
         conn.rollback()
@@ -399,6 +451,7 @@ def get_cached_prebuy_ranker(conn: sqlite3.Connection) -> Optional[Dict[str, Any
 def generate_prebuy_ranker(
     conn: sqlite3.Connection,
     force_refresh: bool = False,
+    local_only: bool = False,
 ) -> Dict[str, Any]:
     if not force_refresh:
         cached = _get_cached_ai(conn, PREBUY_RANKER_CACHE_KEY)
@@ -409,7 +462,7 @@ def generate_prebuy_ranker(
     if not prebuy["items"]:
         raise ValueError("Add at least one stock to your Pre-Buy Pad before running the AI Ranker.")
 
-    api_key = _require_gemini_key(conn)
+    api_key = "" if local_only else _require_gemini_key(conn)
     portfolio = get_portfolio_summary(conn)
 
     sector_weights: Dict[str, float] = {}
@@ -503,7 +556,11 @@ def generate_prebuy_ranker(
         '- "cash_plan": 1-2 sentences recommending capital deployment pacing given portfolio_cash vs total_planned_amount\n'
     )
 
-    parsed = call_gemini_json(api_key, prompt, temperature=0.25)
+    if local_only:
+        parsed, actual_model = call_local_loaded_json(conn, prompt, temperature=0.25, timeout=90)
+    else:
+        parsed = call_gemini_json(api_key, prompt, temperature=0.25)
+        actual_model = get_last_llm_model_used() or DEFAULT_GEMINI_MODEL
 
     valid_syms = {it["symbol"] for it in prebuy["items"]}
     raw_picks = parsed.get("ranked_picks") if isinstance(parsed.get("ranked_picks"), list) else []
@@ -548,8 +605,8 @@ def generate_prebuy_ranker(
         "ranked_picks": ranked_picks,
         "portfolio_fit_notes": _str_list(parsed.get("portfolio_fit_notes"), 4),
         "cash_plan": str(parsed.get("cash_plan") or "").strip(),
-        "model_used": DEFAULT_GEMINI_MODEL,
+        "model_used": actual_model,
         "generated_at": now_iso,
     }
-    _save_cached_ai(conn, PREBUY_RANKER_CACHE_KEY, result, DEFAULT_GEMINI_MODEL)
+    _save_cached_ai(conn, PREBUY_RANKER_CACHE_KEY, result, actual_model)
     return result

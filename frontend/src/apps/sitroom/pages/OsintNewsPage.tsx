@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ExternalLink, Plus, Rss, Search, Trash2 } from "lucide-react";
+import { ChevronDown, ChevronUp, Cpu, ExternalLink, Loader2, Plus, Rss, Search, Trash2 } from "lucide-react";
 import {
   CATEGORY_LABELS,
   THEATER_LABELS,
@@ -8,7 +8,7 @@ import {
   sitroomApi,
 } from "../api";
 import { RefreshControls } from "../components/RefreshControls";
-import type { NewsResponse, RssFeedItem } from "../types";
+import type { LocalOsintTriageResponse, NewsResponse, RssFeedItem } from "../types";
 import type { SitRoomRefreshHandle } from "../useSitRoomRefresh";
 
 interface Props {
@@ -28,6 +28,10 @@ export const OsintNewsPage: React.FC<Props> = ({ refresh }) => {
   const [newTheater, setNewTheater] = useState("global");
   const [newCategory, setNewCategory] = useState("osint");
   const [feedErr, setFeedErr] = useState<string | null>(null);
+  const [triage, setTriage] = useState<LocalOsintTriageResponse | null>(null);
+  const [triageLoading, setTriageLoading] = useState(false);
+  const [triageErr, setTriageErr] = useState<string | null>(null);
+  const [triageOpen, setTriageOpen] = useState(true);
   const prevRevisionRef = useRef(refresh.revision);
 
   const loadNews = useCallback(
@@ -50,6 +54,29 @@ export const OsintNewsPage: React.FC<Props> = ({ refresh }) => {
   useEffect(() => {
     void loadNews(false);
   }, [loadNews]);
+
+  useEffect(() => {
+    sitroomApi
+      .getLocalTriage()
+      .then((res) => {
+        if (res.triage) setTriage(res.triage);
+      })
+      .catch(() => {});
+  }, []);
+
+  const handleRunLocalTriage = async () => {
+    setTriageLoading(true);
+    setTriageErr(null);
+    setTriageOpen(true);
+    try {
+      const res = await sitroomApi.runLocalTriage(true);
+      setTriage(res);
+    } catch (err) {
+      setTriageErr(err instanceof Error ? err.message : "Local OSINT triage failed");
+    } finally {
+      setTriageLoading(false);
+    }
+  };
 
   useEffect(() => {
     if (refresh.revision > prevRevisionRef.current) {
@@ -167,6 +194,120 @@ export const OsintNewsPage: React.FC<Props> = ({ refresh }) => {
           </button>
           <RefreshControls refresh={refresh} fallbackUpdatedAt={data?.updated_at} />
         </div>
+      </div>
+
+      {/* Local OSINT Triage Card */}
+      <div className="bg-[#0d1424] border border-slate-800 rounded-xl p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <button
+            type="button"
+            onClick={() => setTriageOpen((v) => !v)}
+            className="flex items-center gap-2 text-left"
+          >
+            <Cpu className="w-4 h-4 text-emerald-400" />
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs font-bold uppercase tracking-wider text-slate-100">
+                  Local OSINT Triage &amp; Incident Clustering
+                </span>
+                {triage && (
+                  <span className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-[10px] text-emerald-300 font-mono">
+                    {triage.clusters.length} clusters · {triage.deduped_count} deduped · {triage.model_used}
+                  </span>
+                )}
+              </div>
+              <p className="text-[11px] text-slate-400">
+                Consolidates overlapping wire dispatches, extracts actors/locations, and triages Watch Alerts on your loaded local model
+              </p>
+            </div>
+            {triage && (triageOpen ? <ChevronUp className="w-4 h-4 text-slate-400" /> : <ChevronDown className="w-4 h-4 text-slate-400" />)}
+          </button>
+
+          <button
+            type="button"
+            disabled={triageLoading}
+            onClick={() => void handleRunLocalTriage()}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-xs font-semibold text-emerald-300 disabled:opacity-50 transition"
+          >
+            {triageLoading ? (
+              <>
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                Triaging Dispatches...
+              </>
+            ) : (
+              <>
+                <Cpu className="w-3.5 h-3.5" />
+                {triage ? "Re-run Local Triage" : "Run Local Triage"}
+              </>
+            )}
+          </button>
+        </div>
+
+        {triageErr && (
+          <div className="p-2.5 rounded-lg bg-rose-500/10 border border-rose-500/35 text-xs text-rose-300">
+            {triageErr}
+          </div>
+        )}
+
+        {triage && triageOpen && (
+          <div className="space-y-3 pt-1">
+            {triage.watch_triage.length > 0 && (
+              <div className="flex flex-wrap gap-2">
+                {triage.watch_triage.map((wt, i) => (
+                  <div
+                    key={`${wt.rule_keyword}-${i}`}
+                    className={`px-2.5 py-1.5 rounded-lg border text-[11px] flex items-center gap-2 ${severityBadgeStyle(
+                      wt.urgency === "low" ? "moderate" : wt.urgency
+                    )}`}
+                  >
+                    <span className="font-bold uppercase">{wt.urgency}</span>
+                    <span className="font-semibold">"{wt.rule_keyword}"</span>
+                    {wt.rationale && <span className="text-slate-200/90">· {wt.rationale}</span>}
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+              {triage.clusters.map((cl, i) => (
+                <div
+                  key={`${cl.headline}-${i}`}
+                  className="bg-slate-950/60 border border-slate-800 rounded-lg p-3 space-y-1.5"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="text-xs font-semibold text-slate-100 leading-snug">{cl.headline}</div>
+                    <span
+                      className={`px-1.5 py-0.5 rounded border text-[10px] font-bold uppercase shrink-0 ${severityBadgeStyle(
+                        cl.severity
+                      )}`}
+                    >
+                      {cl.severity} · {cl.escalation_score}
+                    </span>
+                  </div>
+                  {cl.summary && <p className="text-[11px] text-slate-300 leading-relaxed">{cl.summary}</p>}
+                  <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-slate-400">
+                    <span className="px-1.5 py-0.2 rounded bg-slate-900 border border-slate-800 text-slate-300">
+                      {THEATER_LABELS[cl.theater] || cl.theater}
+                    </span>
+                    <span className="px-1.5 py-0.2 rounded bg-slate-900 border border-slate-800 tabular-nums">
+                      {cl.source_count} source{cl.source_count === 1 ? "" : "s"}
+                    </span>
+                    {cl.actors.map((a) => (
+                      <span key={a} className="px-1.5 py-0.2 rounded bg-cyan-500/10 border border-cyan-500/25 text-cyan-300">
+                        {a}
+                      </span>
+                    ))}
+                    {cl.locations.map((loc) => (
+                      <span key={loc} className="px-1.5 py-0.2 rounded bg-indigo-500/10 border border-indigo-500/25 text-indigo-300">
+                        {loc}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Manage RSS Feeds Drawer */}

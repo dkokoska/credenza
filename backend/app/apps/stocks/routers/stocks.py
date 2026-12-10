@@ -8,7 +8,14 @@ from fastapi import APIRouter, HTTPException, Query
 
 from ....core import database
 from ....core.database import get_connection
-from ..durability import get_stock_durability, refresh_valuations_batch
+from ..alerts import dismiss_stock_alert, get_stock_alerts
+from ..durability import (
+    cancel_valuation_upgrade_job,
+    get_stock_durability,
+    get_valuation_upgrade_status,
+    refresh_valuations_batch,
+    start_valuation_upgrade_job,
+)
 from ..filings import (
     analyze_earnings_call,
     diff_sec_filings,
@@ -48,11 +55,13 @@ from ..models import (
     SecFilingDiffResponse,
     SecFilingsResponse,
     SecFilingSummarizeRequest,
+    StockAlertsResponse,
     StockDetailResponse,
     StockDurabilityResponse,
     StockSummary,
     UniversePackInfo,
     ValuationBatchRequest,
+    ValuationUpgradeStatusResponse,
 )
 from ..scoring import rescore_all_stocks, score_stock
 from ..screener import lookup_ticker
@@ -95,7 +104,8 @@ def row_to_summary(row: sqlite3.Row | Dict[str, Any]) -> StockSummary:
     )
     if live_up is not None:
         d["model_upside_pct"] = live_up
-    if live_rr is not None:
+        d["model_asymmetry_rr"] = live_rr
+    elif live_rr is not None:
         d["model_asymmetry_rr"] = live_rr
     return StockSummary(**d)
 
@@ -187,6 +197,27 @@ def refresh_valuations(payload: ValuationBatchRequest):
     return refresh_valuations_batch(symbols, force_refresh=payload.force_refresh)
 
 
+@router.get("/stocks/upgrade-cycle-pts/status", response_model=ValuationUpgradeStatusResponse)
+def get_upgrade_cycle_pts_status():
+    return get_valuation_upgrade_status()
+
+
+@router.post("/stocks/upgrade-cycle-pts", response_model=ValuationUpgradeStatusResponse)
+def start_upgrade_cycle_pts(payload: ValuationBatchRequest):
+    symbols = [s.strip().upper() for s in (payload.symbols or []) if s and s.strip()]
+    return start_valuation_upgrade_job(
+        symbols=symbols or None,
+        limit=payload.limit,
+        force_refresh=payload.force_refresh,
+        stale_days=payload.stale_days,
+    )
+
+
+@router.post("/stocks/upgrade-cycle-pts/cancel", response_model=ValuationUpgradeStatusResponse)
+def cancel_upgrade_cycle_pts():
+    return cancel_valuation_upgrade_job()
+
+
 @router.post("/stocks/seed-sp500")
 def seed_sp500_watchlist():
     conn = get_connection()
@@ -263,6 +294,24 @@ def compare_stocks(payload: CompareRequest):
         conn.close()
 
 
+@router.get("/stocks/alerts", response_model=StockAlertsResponse)
+def read_stock_alerts():
+    conn = get_connection()
+    try:
+        return get_stock_alerts(conn)
+    finally:
+        conn.close()
+
+
+@router.post("/stocks/alerts/{alert_id:path}/dismiss", response_model=StockAlertsResponse)
+def dismiss_alert_endpoint(alert_id: str):
+    conn = get_connection()
+    try:
+        return dismiss_stock_alert(conn, alert_id)
+    finally:
+        conn.close()
+
+
 @router.get("/stocks/universe-packs", response_model=List[UniversePackInfo])
 def get_universe_packs():
     conn = get_connection()
@@ -294,7 +343,7 @@ def get_stock_detail(symbol: str, period: str = Query(default="1Y")):
             if (
                 not stock_summary.is_benchmark
                 and (
-                    stock_summary.data_source == "sp500_seed"
+                    stock_summary.data_source in ("sp500_seed", "pack_seed")
                     or (stock_summary.market_cap is None and stock_summary.pe_fwd is None)
                 )
             ):

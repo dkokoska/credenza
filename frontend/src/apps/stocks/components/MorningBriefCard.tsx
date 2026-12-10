@@ -21,7 +21,7 @@ function regimeBadge(regime: string): string {
 export const MorningBriefCard: React.FC<Props> = ({ onSelectStock }) => {
   const [brief, setBrief] = useState<MorningBriefResponse | null>(null);
   const [loading, setLoading] = useState(false);
-  const [collapsed, setCollapsed] = useState(false);
+  const [collapsed, setCollapsed] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {

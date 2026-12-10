@@ -1,14 +1,19 @@
 import React, { useEffect, useMemo, useState } from "react";
 import {
   ArrowRight,
+  Bell,
   Briefcase,
   Calendar,
+  ChevronDown,
+  ChevronUp,
+  Cpu,
   ExternalLink,
   Gauge,
   Globe,
   LayoutDashboard,
   Newspaper,
   Sparkles,
+  X,
   Youtube,
 } from "lucide-react";
 import { api } from "../api";
@@ -18,10 +23,12 @@ import { MorningBriefCard } from "../components/MorningBriefCard";
 import { sentimentTextColor } from "../components/SentimentGauge";
 import type { StockTab } from "../StocksApp";
 import type {
+  LocalWatchlistDigestResponse,
   MarketsOverviewResponse,
   NewsDigestResponse,
   NewsFeedResponse,
   PortfolioSummaryResponse,
+  StockAlertsResponse,
   StockSummary,
   YouTubeAnalysis,
 } from "../types";
@@ -31,10 +38,12 @@ import { computeStockBubbles } from "../utils/signals";
 interface Props {
   stocks: StockSummary[];
   ownedSymbols: Set<string>;
+  alerts?: StockAlertsResponse | null;
   refreshVersion?: number;
   portfolioVersion?: number;
   onSelectStock: (symbol: string) => void;
   onNavigate: (tab: StockTab) => void;
+  onDismissAlert?: (alertId: string) => void;
 }
 
 function fmtSignedMoney(val: number): string {
@@ -102,15 +111,21 @@ function stanceBadge(stance: string): string {
 export const HomePage: React.FC<Props> = ({
   stocks,
   ownedSymbols,
+  alerts = null,
   refreshVersion = 0,
   portfolioVersion = 0,
   onSelectStock,
   onNavigate,
+  onDismissAlert,
 }) => {
   const [portfolio, setPortfolio] = useState<PortfolioSummaryResponse | null>(null);
   const [markets, setMarkets] = useState<MarketsOverviewResponse | null>(null);
   const [news, setNews] = useState<NewsFeedResponse | null>(null);
   const [newsDigest, setNewsDigest] = useState<NewsDigestResponse | null>(null);
+  const [localDigest, setLocalDigest] = useState<LocalWatchlistDigestResponse | null>(null);
+  const [localDigestCollapsed, setLocalDigestCollapsed] = useState(true);
+  const [localDigestLoading, setLocalDigestLoading] = useState(false);
+  const [localDigestErr, setLocalDigestErr] = useState<string | null>(null);
   const [ytAnalyses, setYtAnalyses] = useState<YouTubeAnalysis[]>([]);
   const [loaded, setLoaded] = useState(false);
 
@@ -121,14 +136,16 @@ export const HomePage: React.FC<Props> = ({
       api.getMarketsOverview(false).catch(() => null),
       api.getNews(false).catch(() => null),
       api.getCachedNewsDigest().catch(() => null),
+      api.getCachedLocalWatchlistDigest().catch(() => null),
       api.getYouTubeAnalyses().catch(() => [] as YouTubeAnalysis[]),
     ])
-      .then(([p, m, n, d, yt]) => {
+      .then(([p, m, n, d, ld, yt]) => {
         if (!active) return;
         setPortfolio(p);
         setMarkets(m);
         setNews(n);
         setNewsDigest(d);
+        setLocalDigest(ld);
         setYtAnalyses(yt);
       })
       .finally(() => {
@@ -228,11 +245,85 @@ export const HomePage: React.FC<Props> = ({
     return ytAnalyses.slice(0, 3);
   }, [ytAnalyses]);
 
+  const handleRunLocalDigest = async () => {
+    setLocalDigestLoading(true);
+    setLocalDigestErr(null);
+    try {
+      const res = await api.generateLocalWatchlistDigest(true);
+      setLocalDigest(res);
+      setLocalDigestCollapsed(false);
+    } catch (err) {
+      setLocalDigestErr(err instanceof Error ? err.message : "Local watchlist sweep failed");
+    } finally {
+      setLocalDigestLoading(false);
+    }
+  };
+
   return (
     <div className="space-y-5">
-      {/* Row 1: Buy Signals Marquee & AI Morning Brief */}
+      {/* Row 1: Buy Signals Marquee & Active Triggers */}
       <BuySignalsTicker stocks={stocks} onSelectStock={onSelectStock} />
-      <MorningBriefCard onSelectStock={onSelectStock} />
+
+      {alerts && alerts.alerts.length > 0 && (
+        <div className="bg-[#0d1424] border border-slate-800 rounded-xl p-3 space-y-2">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-slate-200">
+              <Bell className="w-3.5 h-3.5 text-amber-400" />
+              Active Triggers &amp; Alerts ({alerts.total_count})
+            </div>
+            <div className="flex items-center gap-2 text-[11px] text-slate-400">
+              {alerts.critical_count > 0 && (
+                <span className="text-rose-300 font-semibold">{alerts.critical_count} critical</span>
+              )}
+              {alerts.warning_count > 0 && (
+                <span className="text-amber-300 font-semibold">{alerts.warning_count} warnings</span>
+              )}
+              {alerts.opportunity_count > 0 && (
+                <span className="text-emerald-300 font-semibold">{alerts.opportunity_count} setups</span>
+              )}
+            </div>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-2">
+            {alerts.alerts.slice(0, 4).map((a) => (
+              <div
+                key={a.id}
+                className={`flex items-start gap-2 px-2.5 py-2 rounded-lg border text-xs ${
+                  a.severity === "critical"
+                    ? "bg-rose-500/10 border-rose-500/35"
+                    : a.severity === "warning"
+                    ? "bg-amber-500/10 border-amber-500/35"
+                    : "bg-emerald-500/10 border-emerald-500/35"
+                }`}
+              >
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (a.action_tab === "portfolio" || a.action_tab === "prebuy") {
+                      onNavigate(a.action_tab);
+                    } else {
+                      onSelectStock(a.symbol);
+                    }
+                  }}
+                  className="flex-1 min-w-0 text-left"
+                >
+                  <div className="font-semibold text-slate-100 truncate">{a.title}</div>
+                  <div className="text-[11px] text-slate-400 truncate">{a.detail}</div>
+                </button>
+                {onDismissAlert && (
+                  <button
+                    type="button"
+                    onClick={() => onDismissAlert(a.id)}
+                    className="p-0.5 text-slate-500 hover:text-slate-200 shrink-0"
+                    title="Dismiss for today"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Row 2: 4-Card Executive Pulse Strip */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
@@ -442,6 +533,102 @@ export const HomePage: React.FC<Props> = ({
         </button>
       </div>
 
+      <MorningBriefCard onSelectStock={onSelectStock} />
+
+      {/* Local Watchlist SEC & News Digest (collapsible) */}
+      <div className="bg-[#0d1424] border border-slate-800 rounded-xl p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2 min-w-0">
+            <Cpu className="w-4 h-4 text-emerald-400 shrink-0" />
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs font-bold uppercase tracking-wider text-slate-100">
+                  Local Watchlist SEC &amp; Catalyst Digest
+                </span>
+                {localDigest && (
+                  <span className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-[10px] font-mono text-emerald-300">
+                    {localDigest.tickers_scanned} scanned · {localDigest.model_used}
+                  </span>
+                )}
+              </div>
+              <p className="text-[11px] text-slate-400 truncate">
+                {localDigest
+                  ? localDigest.headline
+                  : "Sweep your watchlist quant scores, earnings dates & cached SEC memos locally on your GPU"}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              disabled={localDigestLoading}
+              onClick={() => void handleRunLocalDigest()}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-xs font-semibold text-emerald-300 disabled:opacity-50 transition"
+            >
+              <Cpu className={`w-3.5 h-3.5 ${localDigestLoading ? "animate-spin" : ""}`} />
+              {localDigestLoading ? "Sweeping..." : localDigest ? "Refresh Sweep" : "Run Local Sweep"}
+            </button>
+            {localDigest && (
+              <button
+                type="button"
+                onClick={() => setLocalDigestCollapsed((c) => !c)}
+                className="p-1.5 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300"
+                title={localDigestCollapsed ? "Expand local digest" : "Collapse local digest"}
+              >
+                {localDigestCollapsed ? (
+                  <ChevronDown className="w-3.5 h-3.5" />
+                ) : (
+                  <ChevronUp className="w-3.5 h-3.5" />
+                )}
+              </button>
+            )}
+          </div>
+        </div>
+
+        {localDigestErr && (
+          <div className="p-2.5 rounded-lg bg-rose-500/10 border border-rose-500/35 text-xs text-rose-300">
+            {localDigestErr}
+          </div>
+        )}
+
+        {localDigest && !localDigestCollapsed && (
+          <div className="space-y-2.5">
+            {localDigest.ticker_signals.length > 0 && (
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-2">
+                {localDigest.ticker_signals.slice(0, 8).map((sig) => (
+                  <button
+                    key={sig.symbol}
+                    type="button"
+                    onClick={() => onSelectStock(sig.symbol)}
+                    className="text-left bg-slate-950/60 hover:bg-slate-900 border border-slate-800 rounded-lg p-2.5 space-y-1 transition"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-cyan-300">{sig.symbol}</span>
+                      <span className={`px-1.5 py-0.2 rounded border text-[10px] font-semibold ${stanceBadge(sig.stance)}`}>
+                        {sig.stance}
+                      </span>
+                    </div>
+                    {sig.catalyst && <div className="text-[11px] text-emerald-300/90 truncate">{sig.catalyst}</div>}
+                    <div className="text-[11px] text-slate-400 line-clamp-2">{sig.summary}</div>
+                    {sig.risk_flag && <div className="text-[10px] text-amber-300/90 truncate">Risk: {sig.risk_flag}</div>}
+                  </button>
+                ))}
+              </div>
+            )}
+            {localDigest.top_action_items.length > 0 && (
+              <div className="flex flex-wrap gap-2 text-[11px] text-slate-300 pt-1">
+                {localDigest.top_action_items.map((item, idx) => (
+                  <span key={idx} className="px-2.5 py-1 rounded-md bg-slate-950/70 border border-slate-800">
+                    • {item}
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
       {/* Row 3: Actionable Ideas */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
         {/* Top Strong Buys & 7D Upgrades */}
@@ -503,7 +690,7 @@ export const HomePage: React.FC<Props> = ({
                           {s.name ?? s.symbol}
                         </span>
                         {ownedSymbols.has(s.symbol) && (
-                          <span className="px-1.5 py-0.2 rounded bg-cyan-500/20 border border-cyan-500/40 text-cyan-300 text-[9px] font-bold shrink-0">
+                          <span className="px-1.5 py-0.2 rounded bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 text-[9px] font-bold shrink-0">
                             OWNED
                           </span>
                         )}

@@ -281,7 +281,11 @@ const AssetTableCard: React.FC<{
   );
 };
 
-export const MarketsPage: React.FC = () => {
+interface MarketsProps {
+  refreshVersion?: number;
+}
+
+export const MarketsPage: React.FC<MarketsProps> = ({ refreshVersion = 0 }) => {
   const [data, setData] = useState<MarketsOverviewResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -312,7 +316,16 @@ export const MarketsPage: React.FC = () => {
 
   useEffect(() => {
     loadData(false);
-  }, []);
+  }, [refreshVersion]);
+
+  useEffect(() => {
+    if (!selectedAsset) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setSelectedAsset(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [selectedAsset]);
 
   useEffect(() => {
     if (!selectedAsset) {
@@ -774,8 +787,14 @@ export const MarketsPage: React.FC = () => {
 
       {/* Interactive Asset Chart Modal */}
       {selectedAsset && (
-        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-[#0b1120] border border-slate-700 rounded-2xl max-w-5xl w-full max-h-[92vh] overflow-y-auto p-5 space-y-4 shadow-2xl">
+        <div
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setSelectedAsset(null)}
+        >
+          <div
+            className="bg-[#0b1120] border border-slate-700 rounded-2xl max-w-5xl w-full max-h-[92vh] overflow-y-auto p-5 space-y-4 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="flex items-start justify-between gap-4">
               <div>
                 <div className="flex items-center gap-2.5">

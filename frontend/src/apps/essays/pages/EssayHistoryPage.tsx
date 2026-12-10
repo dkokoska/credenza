@@ -28,6 +28,7 @@ import {
   Users,
 } from "lucide-react";
 import { api } from "../api";
+import { DualJudgeCard } from "../components/DualJudgeCard";
 import {
   downloadCanvasGradebookCsv,
   formatStudentFeedbackText,
@@ -141,6 +142,7 @@ export const EssayHistoryPage: React.FC<Props> = ({ initialAssignmentId, onRevis
   const [savingNote, setSavingNote] = useState(false);
   const [noteSaved, setNoteSaved] = useState(false);
   const [togglingReviewId, setTogglingReviewId] = useState<number | null>(null);
+  const [runningDualJudge, setRunningDualJudge] = useState(false);
 
   const loadData = async () => {
     setLoading(true);
@@ -521,6 +523,21 @@ export const EssayHistoryPage: React.FC<Props> = ({ initialAssignmentId, onRevis
       setError(err instanceof Error ? err.message : "Failed to save score adjustments");
     } finally {
       setSavingOverrides(false);
+    }
+  };
+
+  const handleRunDualJudge = async () => {
+    if (!selectedDetail) return;
+    setRunningDualJudge(true);
+    setError(null);
+    try {
+      const updated = await api.runDualJudge(selectedDetail.id);
+      setDetailsById((prev) => ({ ...prev, [updated.id]: updated }));
+      setItems((prev) => prev.map((it) => (it.id === updated.id ? { ...it, ...updated } : it)));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Dual-Judge calibration failed");
+    } finally {
+      setRunningDualJudge(false);
     }
   };
 
@@ -1045,6 +1062,11 @@ export const EssayHistoryPage: React.FC<Props> = ({ initialAssignmentId, onRevis
                               {item.assignment_name}
                             </span>
                           )}
+                          {item.dual_judge_flagged && (
+                            <span className="px-1.5 py-0.2 rounded bg-amber-500/15 border border-amber-500/35 text-[10px] text-amber-300 font-semibold">
+                              Dual-Judge Flag
+                            </span>
+                          )}
                         </div>
                       )}
                     </td>
@@ -1238,6 +1260,11 @@ export const EssayHistoryPage: React.FC<Props> = ({ initialAssignmentId, onRevis
                           )}
                           {item.is_reviewed ? "Reviewed" : "Unreviewed"}
                         </button>
+                        {item.dual_judge_flagged && (
+                          <span className="px-1.5 py-0.5 rounded border bg-amber-500/15 border-amber-500/35 text-[10px] font-semibold text-amber-300">
+                            Judge Δ&gt;10%
+                          </span>
+                        )}
                         {item.ai_risk_level && (
                           <span
                             className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold tabular-nums ${aiRiskBadgeCls(
@@ -1731,6 +1758,14 @@ export const EssayHistoryPage: React.FC<Props> = ({ initialAssignmentId, onRevis
                         })}
                       </div>
                     </div>
+
+                    {/* Dual-Judge Calibration */}
+                    <DualJudgeCard
+                      report={selectedDetail.dual_judge}
+                      modelUsed={selectedDetail.model_used}
+                      running={runningDualJudge}
+                      onRunDualJudge={() => void handleRunDualJudge()}
+                    />
 
                     {/* Strengths & Revisions */}
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">

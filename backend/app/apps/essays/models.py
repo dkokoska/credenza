@@ -116,6 +116,7 @@ class EssayGradeRequest(BaseModel):
     rubric_id: str = "expository"
     prompt_text: str = ""
     essay_text: str
+    force_local: bool = False
 
 
 class EssayScoreOverrideRequest(BaseModel):
@@ -151,6 +152,29 @@ class EssayAiCheck(BaseModel):
     stylometrics: EssayAiStylometrics = Field(default_factory=EssayAiStylometrics)
 
 
+class DualJudgeCriterionDiff(BaseModel):
+    name: str
+    max_points: float
+    local_score: float
+    cloud_score: float
+    diff_pct: float
+    flagged: bool = False
+    local_feedback: str = ""
+    cloud_feedback: str = ""
+
+
+class DualJudgeReport(BaseModel):
+    local_model: str
+    cloud_model: str
+    local_overall_pct: float
+    cloud_overall_pct: float
+    overall_diff_pct: float
+    needs_review: bool = False
+    flagged_count: int = 0
+    criteria_diffs: List[DualJudgeCriterionDiff] = Field(default_factory=list)
+    generated_at: str
+
+
 class EssaySubmissionSummary(BaseModel):
     id: int
     title: str
@@ -174,6 +198,8 @@ class EssaySubmissionSummary(BaseModel):
     is_reviewed: bool = False
     canvas_student_id: str = ""
     parent_submission_id: Optional[int] = None
+    model_used: Optional[str] = None
+    dual_judge_flagged: bool = False
     created_at: str
 
 
@@ -186,7 +212,7 @@ class EssaySubmissionDetail(EssaySubmissionSummary):
     line_edits: List[EssayLineEdit] = Field(default_factory=list)
     sample_rewrite: str = ""
     ai_check: Optional[EssayAiCheck] = None
-    model_used: Optional[str] = None
+    dual_judge: Optional[DualJudgeReport] = None
 
 
 class InsightDistributionBucket(BaseModel):
@@ -231,6 +257,30 @@ class InsightTimelinePoint(BaseModel):
     letter_grade: str
 
 
+class InsightDualJudgeCriterionBias(BaseModel):
+    name: str
+    calibrated_count: int
+    avg_local_pct: float
+    avg_cloud_pct: float
+    avg_signed_bias_pct: float
+    avg_abs_diff_pct: float
+    flagged_count: int = 0
+
+
+class InsightDualJudgeRollup(BaseModel):
+    calibrated_count: int
+    total_submissions: int
+    flagged_count: int
+    agreement_rate_pct: float
+    avg_local_pct: float
+    avg_cloud_pct: float
+    avg_signed_bias_pct: float
+    avg_abs_diff_pct: float
+    local_models: List[str] = Field(default_factory=list)
+    cloud_models: List[str] = Field(default_factory=list)
+    criteria_bias: List[InsightDualJudgeCriterionBias] = Field(default_factory=list)
+
+
 class EssayInsightsResponse(BaseModel):
     scope: str
     scope_label: str
@@ -247,6 +297,7 @@ class EssayInsightsResponse(BaseModel):
     rubric_breakdown: List[InsightCriterionStat] = Field(default_factory=list)
     error_breakdown: List[InsightErrorCategory] = Field(default_factory=list)
     timeline: List[InsightTimelinePoint] = Field(default_factory=list)
+    dual_judge_rollup: Optional[InsightDualJudgeRollup] = None
     available_periods: List[str] = Field(default_factory=list)
     available_students: List[str] = Field(default_factory=list)
 

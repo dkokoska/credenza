@@ -473,6 +473,25 @@ class YouTubeAnalyzeRequest(BaseModel):
 
 class AiBriefRequest(BaseModel):
     force_refresh: bool = False
+    local_only: bool = False
+
+
+class LocalTickerSignal(BaseModel):
+    symbol: str
+    stance: str = "Neutral"
+    catalyst: str = ""
+    risk_flag: str = ""
+    summary: str = ""
+
+
+class LocalWatchlistDigestResponse(BaseModel):
+    headline: str
+    ticker_signals: List[LocalTickerSignal] = Field(default_factory=list)
+    top_action_items: List[str] = Field(default_factory=list)
+    tickers_scanned: int = 0
+    model_used: str = ""
+    generated_at: str
+    cached: bool = False
 
 
 class MorningBriefResponse(BaseModel):
@@ -508,6 +527,7 @@ class CopilotMessage(BaseModel):
 class CopilotRequest(BaseModel):
     question: str
     history: List[CopilotMessage] = Field(default_factory=list)
+    active_symbol: Optional[str] = None
 
 
 class CopilotResponse(BaseModel):
@@ -521,17 +541,70 @@ class PortfolioHoldingCreate(BaseModel):
     symbol: str
     shares: float
     avg_cost: float
+    stop_loss: Optional[float] = None
+    price_target: Optional[float] = None
+    target_weight_pct: Optional[float] = None
+    adjust_cash: bool = False
     notes: str = ""
 
 
 class PortfolioHoldingUpdate(BaseModel):
     shares: float
     avg_cost: float
+    stop_loss: Optional[float] = None
+    price_target: Optional[float] = None
+    target_weight_pct: Optional[float] = None
+    adjust_cash: bool = False
+    execution_price: Optional[float] = None
+    notes: str = ""
+
+
+class PortfolioTradeRequest(BaseModel):
+    action: str  # "buy" | "sell"
+    shares: float
+    price: float
+    adjust_cash: bool = True
+    stop_loss: Optional[float] = None
+    price_target: Optional[float] = None
+    target_weight_pct: Optional[float] = None
     notes: str = ""
 
 
 class PortfolioCashUpdate(BaseModel):
     cash: float
+    cash_apy_pct: Optional[float] = None
+
+
+class PortfolioCashFlowRequest(BaseModel):
+    action: str  # "deposit" | "withdraw" | "set"
+    amount: float
+    notes: str = ""
+
+
+class PortfolioTransactionItem(BaseModel):
+    id: int
+    symbol: Optional[str] = None
+    action: str
+    shares_delta: float = 0.0
+    price: Optional[float] = None
+    cash_delta: float = 0.0
+    realized_pnl: Optional[float] = None
+    notes: str = ""
+    created_at: str
+
+
+class PortfolioDividendEvent(BaseModel):
+    symbol: str
+    name: Optional[str] = None
+    shares: float
+    ex_div_date: Optional[str] = None
+    payout_date: Optional[str] = None
+    div_frequency: Optional[str] = None
+    div_rate_fwd: Optional[float] = None
+    yield_fwd: Optional[float] = None
+    annual_dividend: float = 0.0
+    est_next_payout: float = 0.0
+    days_until_ex: Optional[int] = None
 
 
 class PortfolioHoldingItem(BaseModel):
@@ -540,6 +613,14 @@ class PortfolioHoldingItem(BaseModel):
     sector: Optional[str] = None
     shares: float
     avg_cost: float
+    stop_loss: Optional[float] = None
+    price_target: Optional[float] = None
+    target_weight_pct: Optional[float] = None
+    weight_drift_pct: Optional[float] = None
+    rebalance_delta_usd: Optional[float] = None
+    stop_distance_pct: Optional[float] = None
+    target_distance_pct: Optional[float] = None
+    risk_flags: List[str] = Field(default_factory=list)
     notes: str = ""
     price: Optional[float] = None
     change: Optional[float] = None
@@ -549,9 +630,14 @@ class PortfolioHoldingItem(BaseModel):
     total_pnl: float
     total_pnl_pct: Optional[float] = None
     day_pnl: float
+    day_pnl_pct: Optional[float] = None
+    intraday_basis: bool = False
     weight_pct: float
     annual_dividend: float
     yield_fwd: Optional[float] = None
+    ex_div_date: Optional[str] = None
+    payout_date: Optional[str] = None
+    div_frequency: Optional[str] = None
     beta_24m: Optional[float] = None
     composite_score: Optional[float] = None
     signal_tier: Optional[str] = None
@@ -575,17 +661,70 @@ class PortfolioHoldingItem(BaseModel):
 class PortfolioSummaryResponse(BaseModel):
     holdings: List[PortfolioHoldingItem] = Field(default_factory=list)
     cash: float = 0.0
+    cash_apy_pct: float = 3.25
+    annual_cash_interest: float = 0.0
+    total_annual_income: float = 0.0
     equities_value: float = 0.0
     total_value: float = 0.0
     total_cost: float = 0.0
     day_pnl: float = 0.0
     day_pnl_pct: Optional[float] = None
+    equities_day_pnl_pct: Optional[float] = None
     total_pnl: float = 0.0
     total_pnl_pct: Optional[float] = None
+    realized_pnl_total: float = 0.0
+    total_return_with_realized: float = 0.0
     annual_dividend: float = 0.0
     portfolio_yield: Optional[float] = None
     weighted_score: Optional[float] = None
     weighted_beta: Optional[float] = None
+    sector_weights: List[Dict[str, Any]] = Field(default_factory=list)
+    concentration_hhi: float = 0.0
+    max_position_weight_pct: float = 0.0
+    bear_case_value: float = 0.0
+    bear_case_drawdown_pct: Optional[float] = None
+    base_case_value: float = 0.0
+    base_case_upside_pct: Optional[float] = None
+    stress_spy_down_15_pnl: float = 0.0
+    upcoming_dividends: List[PortfolioDividendEvent] = Field(default_factory=list)
+    recent_transactions: List[PortfolioTransactionItem] = Field(default_factory=list)
+
+
+class PortfolioHistoryPoint(BaseModel):
+    date: str
+    total_value: float
+    equities_value: float
+    cash: float
+    portfolio_return_pct: float = 0.0
+    spy_return_pct: Optional[float] = None
+    source: str = "backfill"
+
+
+class PortfolioHistoryResponse(BaseModel):
+    period: str = "3M"
+    mode: str = "auto"
+    points: List[PortfolioHistoryPoint] = Field(default_factory=list)
+    portfolio_return_pct: Optional[float] = None
+    spy_return_pct: Optional[float] = None
+    alpha_vs_spy_pct: Optional[float] = None
+    max_drawdown_pct: Optional[float] = None
+    snapshot_count: int = 0
+    updated_at: str
+
+
+class PortfolioCorrelationPair(BaseModel):
+    symbol_a: str
+    symbol_b: str
+    correlation: float
+
+
+class PortfolioCorrelationResponse(BaseModel):
+    symbols: List[str] = Field(default_factory=list)
+    matrix: List[List[Optional[float]]] = Field(default_factory=list)
+    pairs: List[PortfolioCorrelationPair] = Field(default_factory=list)
+    high_overlap_pairs: List[PortfolioCorrelationPair] = Field(default_factory=list)
+    lookback_days: int = 90
+    updated_at: str
 
 
 class PortfolioAiReviewResponse(BaseModel):
@@ -685,8 +824,30 @@ class PreBuyItemUpdate(BaseModel):
 class PreBuyPromoteRequest(BaseModel):
     shares: float
     avg_cost: float
+    stop_loss: Optional[float] = None
+    price_target: Optional[float] = None
     notes: str = ""
     deduct_cash: bool = True
+
+
+class StockAlertItem(BaseModel):
+    id: str
+    symbol: str
+    category: str
+    severity: str = "opportunity"
+    title: str
+    detail: str
+    metric_label: Optional[str] = None
+    action_tab: str = "detail"
+
+
+class StockAlertsResponse(BaseModel):
+    alerts: List[StockAlertItem] = Field(default_factory=list)
+    critical_count: int = 0
+    warning_count: int = 0
+    opportunity_count: int = 0
+    total_count: int = 0
+    updated_at: str
 
 
 class PreBuyItemView(BaseModel):
@@ -963,7 +1124,23 @@ class PriceTargetModel(BaseModel):
 
 class ValuationBatchRequest(BaseModel):
     symbols: Optional[List[str]] = None
+    limit: Optional[int] = None
     force_refresh: bool = False
+    stale_days: Optional[int] = None
+
+
+class ValuationUpgradeStatusResponse(BaseModel):
+    running: bool
+    total: int
+    completed: int
+    succeeded: int
+    failed: int
+    current_symbol: Optional[str] = None
+    started_at: Optional[str] = None
+    finished_at: Optional[str] = None
+    cancelled: bool = False
+    remaining_baseline_count: int = 0
+    stale_cycle_count: int = 0
 
 
 class UniversePackInfo(BaseModel):

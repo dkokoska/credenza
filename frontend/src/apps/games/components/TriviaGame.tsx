@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
-import { ArrowRight, CheckCircle2, Eye, RefreshCw, Sparkles, Trophy, XCircle } from "lucide-react";
+import { ArrowRight, Bot, CheckCircle2, Eye, Loader2, RefreshCw, Sparkles, Trophy, XCircle } from "lucide-react";
+import { gamesApi } from "../api";
 import type { ProjectedRoom, TriviaProjected } from "../types";
 import { PuzzlePictureCard } from "./PuzzlePictureCard";
 
@@ -8,6 +9,59 @@ interface Props {
   playerId: string;
   onAction: (action: string, payload?: Record<string, unknown>) => void;
 }
+
+const TriviaBotBar: React.FC<{
+  roomCode: string;
+  playerId: string;
+  isRevealed: boolean;
+  hasBotAnswered: boolean;
+}> = ({ roomCode, playerId, isRevealed, hasBotAnswered }) => {
+  const [busy, setBusy] = useState(false);
+  const [difficulty, setDifficulty] = useState<"casual" | "sharp">("sharp");
+  const [quip, setQuip] = useState<string | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+
+  const handleBotPlay = async () => {
+    setBusy(true);
+    setErr(null);
+    try {
+      const res = await gamesApi.botPlay(roomCode, { player_id: playerId, difficulty });
+      setQuip(res.quip ? `${res.bot_name}: "${res.quip}"` : "Local Bot locked in an answer.");
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : "Local Bot failed.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="space-y-1.5">
+      {!isRevealed && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setDifficulty((d) => (d === "sharp" ? "casual" : "sharp"))}
+            className="px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 text-[11px] font-semibold text-slate-300 hover:border-slate-500"
+            title="Toggle Local Bot skill"
+          >
+            Bot: {difficulty === "sharp" ? "Sharp" : "Casual"}
+          </button>
+          <button
+            type="button"
+            disabled={busy || hasBotAnswered}
+            onClick={handleBotPlay}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 disabled:opacity-50 border border-emerald-500/40 text-xs font-semibold text-emerald-200"
+          >
+            {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Bot className="w-3.5 h-3.5" />}
+            <span>{hasBotAnswered ? "Bot Locked" : "Local Bot Answer"}</span>
+          </button>
+        </div>
+      )}
+      {quip && <div className="text-[11px] text-emerald-300/90 italic">{quip}</div>}
+      {err && <div className="text-[11px] text-rose-300">{err}</div>}
+    </div>
+  );
+};
 
 const LETTERS = ["A", "B", "C", "D"];
 
@@ -156,24 +210,32 @@ export const TriviaGame: React.FC<Props> = ({ room, playerId, onAction }) => {
 
         {/* Fun Fact & Next Controls */}
         {!isRevealed ? (
-          <div className="flex items-center justify-between gap-2 pt-1 text-xs text-slate-400">
-            <span>
-              {state.my_answer !== null && state.my_answer !== undefined
-                ? "Answer locked! Waiting for partner (or reveal early)."
-                : "Tap an option to lock in your answer."}
-            </span>
-            <button
-              type="button"
-              onClick={handleRevealClick}
-              className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border font-medium shrink-0 transition ${
-                confirmReveal
-                  ? "bg-amber-500 hover:bg-amber-400 border-amber-400 text-slate-950 font-bold"
-                  : "bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200"
-              }`}
-            >
-              <Eye className="w-3.5 h-3.5" />
-              <span>{confirmReveal ? "Confirm Reveal?" : "Reveal Now"}</span>
-            </button>
+          <div className="space-y-2 pt-1">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
+              <span>
+                {state.my_answer !== null && state.my_answer !== undefined
+                  ? "Answer locked! Waiting for partner (or reveal early)."
+                  : "Tap an option to lock in your answer."}
+              </span>
+              <button
+                type="button"
+                onClick={handleRevealClick}
+                className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border font-medium shrink-0 transition ${
+                  confirmReveal
+                    ? "bg-amber-500 hover:bg-amber-400 border-amber-400 text-slate-950 font-bold"
+                    : "bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200"
+                }`}
+              >
+                <Eye className="w-3.5 h-3.5" />
+                <span>{confirmReveal ? "Confirm Reveal?" : "Reveal Now"}</span>
+              </button>
+            </div>
+            <TriviaBotBar
+              roomCode={room.room_code}
+              playerId={playerId}
+              isRevealed={isRevealed}
+              hasBotAnswered={Boolean(state.locked_players?.bot_local)}
+            />
           </div>
         ) : (
           <div className="space-y-3 pt-1">

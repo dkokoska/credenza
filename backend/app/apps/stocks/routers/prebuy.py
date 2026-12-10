@@ -86,6 +86,8 @@ def promote_item_to_portfolio(symbol: str, payload: PreBuyPromoteRequest):
             symbol=symbol,
             shares=payload.shares,
             avg_cost=payload.avg_cost,
+            stop_loss=payload.stop_loss,
+            price_target=payload.price_target,
             notes=payload.notes,
             deduct_cash=payload.deduct_cash,
         )
@@ -108,7 +110,11 @@ def read_cached_prebuy_ranker():
 def create_prebuy_ranker(payload: AiBriefRequest = AiBriefRequest()):
     conn = get_connection()
     try:
-        return generate_prebuy_ranker(conn, force_refresh=payload.force_refresh)
+        return generate_prebuy_ranker(
+            conn,
+            force_refresh=payload.force_refresh,
+            local_only=payload.local_only,
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     finally:

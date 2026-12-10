@@ -709,6 +709,24 @@ class BaseballNewsDigestResponse(BaseModel):
     generated_at: str
 
 
+class LocalPlayerBadge(BaseModel):
+    player_id: Optional[int] = None
+    player_name: str
+    team: str = ""
+    tag_type: str = "Role Change"
+    severity: str = "medium"
+    note: str = ""
+    source_title: str = ""
+
+
+class LocalPlayerBadgesResponse(BaseModel):
+    badges: List[LocalPlayerBadge] = Field(default_factory=list)
+    articles_scanned: int = 0
+    model_used: str = ""
+    generated_at: str
+    cached: bool = False
+
+
 class BaseballYouTubeChannel(BaseModel):
     channel_id: str
     name: str

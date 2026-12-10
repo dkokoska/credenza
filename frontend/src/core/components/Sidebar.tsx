@@ -1,18 +1,255 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { Check, ChevronsUpDown, Menu, PanelLeftClose, PanelLeftOpen, Tv, Wrench, X } from "lucide-react";
+import { Check, ChevronsUpDown, Menu, Monitor, PanelLeftClose, PanelLeftOpen, Plus, Tv, Wrench, X } from "lucide-react";
 
 const SIDEBAR_COLLAPSED_KEY = "app_suite_sidebar_collapsed";
 import { useWatchRoomTvDevices } from "../../apps/watchroom/tvStore";
-import type { AppManifest } from "../types";
+import { coreApi } from "../api";
+import type { AppManifest, LocalLlmProbeResponse, SystemSettingsResponse } from "../types";
 
 interface Props {
   apps: AppManifest[];
   activeApp: AppManifest;
   activeTab: string;
   isSystemActive: boolean;
+  systemSettings?: SystemSettingsResponse | null;
   onNavigateHash: (hash: string) => void;
   onSwitchApp: (app: AppManifest) => void;
 }
+
+function formatShortModelName(raw: string): string {
+  return (raw || "")
+    .trim()
+    .replace(/^[^/]+\//, "")
+    .replace(/-GGUF(?=(:|$))/i, "");
+}
+
+const SidebarAiStatus: React.FC<{
+  activeAppId: string;
+  isSystemActive: boolean;
+  systemSettings?: SystemSettingsResponse | null;
+  onOpenSettings: () => void;
+}> = ({ activeAppId, isSystemActive, systemSettings, onOpenSettings }) => {
+  const [probe, setProbe] = useState<LocalLlmProbeResponse | null>(null);
+  const [probing, setProbing] = useState(false);
+
+  const localEnabled = Boolean(systemSettings?.local_llm_enabled);
+  const localUrl = (systemSettings?.local_llm_url || "http://127.0.0.1:8081").trim();
+  const localModelCfg = (systemSettings?.local_llm_model || "").trim();
+
+  useEffect(() => {
+    if (!localEnabled) {
+      setProbe(null);
+      setProbing(false);
+      return;
+    }
+
+    let cancelled = false;
+    const runProbe = async () => {
+      if (document.hidden) return;
+      if (!cancelled) setProbing(true);
+      try {
+        const res = await coreApi.probeLocalLlm({
+          url: localUrl,
+          model: localModelCfg,
+          run_test: false,
+        });
+        if (!cancelled) setProbe(res);
+      } catch {
+        if (!cancelled) {
+          setProbe({
+            reachable: false,
+            url: localUrl,
+            models: [],
+            loaded_model: "",
+            selected_model: localModelCfg,
+            test_reply: "",
+            error: "Probe failed",
+          });
+        }
+      } finally {
+        if (!cancelled) setProbing(false);
+      }
+    };
+
+    runProbe();
+    const timer = window.setInterval(runProbe, 30000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [localEnabled, localUrl, localModelCfg]);
+
+  if (!systemSettings) {
+    return null;
+  }
+
+  let effectiveMode: "cloud" | "hybrid" | "local_only" = "cloud";
+  if (localEnabled) {
+    const appOverride = !isSystemActive
+      ? (systemSettings.local_llm_app_routes?.[activeAppId] || "inherit").toLowerCase()
+      : "inherit";
+    if (appOverride === "cloud") {
+      effectiveMode = "cloud";
+    } else if (appOverride === "local") {
+      effectiveMode = "hybrid";
+    } else if (appOverride === "local_only") {
+      effectiveMode = "local_only";
+    } else {
+      const globalRoute = (systemSettings.local_llm_routing || "hybrid").toLowerCase();
+      effectiveMode =
+        globalRoute === "local_only"
+          ? "local_only"
+          : globalRoute === "cloud"
+          ? "cloud"
+          : "hybrid";
+    }
+  }
+
+  const geminiConfigured = Boolean(systemSettings.gemini_api_key_configured);
+  const geminiModelId = systemSettings.gemini_model || "gemini-3.5-flash-lite";
+  const geminiLabel =
+    systemSettings.available_gemini_models?.find((m) => m.id === geminiModelId)?.label ||
+    geminiModelId;
+
+  const isCheckingLocal =
+    localEnabled && (probe === null || (probing && !probe.reachable && !probe.error));
+  const localReachable = Boolean(localEnabled && probe?.reachable);
+  const fullLocalModel = localReachable
+    ? probe?.selected_model || probe?.loaded_model || localModelCfg || "Local LLM"
+    : "";
+  const localMatchedMeta = localReachable
+    ? probe?.models.find((m) => m.id === fullLocalModel)
+    : undefined;
+  const vramPart =
+    localMatchedMeta?.vram_gb != null ? ` · ${localMatchedMeta.vram_gb} GB` : "";
+
+  let localDotClass = "bg-slate-600";
+  let localText = "Off";
+  let localTextClass = "text-slate-500";
+  let localBadge: { text: string; cls: string } | null = null;
+
+  if (!localEnabled) {
+    localDotClass = "bg-slate-600";
+    localText = "Off";
+    localTextClass = "text-slate-500";
+  } else if (isCheckingLocal) {
+    localDotClass = "bg-amber-400 animate-pulse";
+    localText = "Checking...";
+    localTextClass = "text-slate-400";
+  } else if (localReachable) {
+    localDotClass = "bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.85)]";
+    localText = formatShortModelName(fullLocalModel);
+    localTextClass = effectiveMode !== "cloud" ? "text-slate-100" : "text-slate-300";
+    if (effectiveMode === "local_only") {
+      localBadge = {
+        text: "Only",
+        cls: "text-emerald-300 bg-emerald-500/15 border border-emerald-500/30",
+      };
+    } else if (effectiveMode === "hybrid") {
+      localBadge = {
+        text: "Primary",
+        cls: "text-emerald-300 bg-emerald-500/15 border border-emerald-500/30",
+      };
+    } else {
+      localBadge = {
+        text: "Idle",
+        cls: "text-slate-400 bg-slate-800/80 border border-slate-700/60",
+      };
+    }
+  } else {
+    localDotClass = "bg-rose-400";
+    localText = "Offline";
+    localTextClass = "text-rose-300";
+  }
+
+  let cloudDotClass = "bg-slate-600";
+  let cloudText = "No key";
+  let cloudTextClass = "text-slate-500";
+  let cloudBadge: { text: string; cls: string } | null = null;
+
+  if (geminiConfigured) {
+    cloudText = geminiLabel;
+    if (effectiveMode === "cloud") {
+      cloudDotClass = "bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.8)]";
+      cloudTextClass = "text-slate-100";
+      cloudBadge = {
+        text: "Primary",
+        cls: "text-cyan-300 bg-cyan-500/15 border border-cyan-500/30",
+      };
+    } else if (effectiveMode === "hybrid") {
+      const localDownFallbackActive = localEnabled && !isCheckingLocal && !localReachable;
+      if (localDownFallbackActive) {
+        cloudDotClass = "bg-amber-400 shadow-[0_0_6px_rgba(251,191,36,0.6)]";
+        cloudTextClass = "text-slate-100";
+        cloudBadge = {
+          text: "Active",
+          cls: "text-amber-300 bg-amber-500/15 border border-amber-500/30",
+        };
+      } else {
+        cloudDotClass = "bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.55)]";
+        cloudTextClass = "text-slate-300";
+        cloudBadge = {
+          text: "Fallback",
+          cls: "text-slate-300 bg-slate-800/90 border border-slate-700/70",
+        };
+      }
+    } else {
+      cloudDotClass = "bg-emerald-400/45";
+      cloudTextClass = "text-slate-400";
+      cloudBadge = {
+        text: "Paused",
+        cls: "text-slate-500 bg-slate-800/60 border border-slate-800",
+      };
+    }
+  }
+
+  const localSummary = localReachable
+    ? `${fullLocalModel}${vramPart} @ ${probe?.url || localUrl}`
+    : localEnabled
+    ? `${localUrl} (${isCheckingLocal ? "checking" : probe?.error || "offline"})`
+    : "Disabled";
+  const cloudSummary = geminiConfigured ? geminiModelId : "Not configured";
+  const tooltipText = `App route: ${effectiveMode}\nLocal: ${localSummary}\nCloud: ${cloudSummary}`;
+
+  return (
+    <button
+      type="button"
+      onClick={onOpenSettings}
+      title={tooltipText}
+      className="w-full rounded-lg bg-slate-900/75 hover:bg-slate-800/80 border border-slate-800/90 px-2.5 py-2 space-y-1.5 text-left transition"
+    >
+      <div className="flex items-center gap-2 min-w-0">
+        <span className={`w-2 h-2 rounded-full shrink-0 ${localDotClass}`} />
+        <span className="text-[9.5px] uppercase tracking-wider text-slate-500 w-9 shrink-0">
+          Local
+        </span>
+        <span className={`text-[11px] font-medium truncate flex-1 ${localTextClass}`}>
+          {localText}
+        </span>
+        {localBadge && (
+          <span className={`text-[9px] px-1 py-0.5 rounded shrink-0 leading-none ${localBadge.cls}`}>
+            {localBadge.text}
+          </span>
+        )}
+      </div>
+
+      <div className="flex items-center gap-2 min-w-0">
+        <span className={`w-2 h-2 rounded-full shrink-0 ${cloudDotClass}`} />
+        <span className="text-[9.5px] uppercase tracking-wider text-slate-500 w-9 shrink-0">
+          Cloud
+        </span>
+        <span className={`text-[11px] font-medium truncate flex-1 ${cloudTextClass}`}>
+          {cloudText}
+        </span>
+        {cloudBadge && (
+          <span className={`text-[9px] px-1 py-0.5 rounded shrink-0 leading-none ${cloudBadge.cls}`}>
+            {cloudBadge.text}
+          </span>
+        )}
+      </div>
+    </button>
+  );
+};
 
 const WatchRoomSidebarTv: React.FC<{ onNavigateHash: (hash: string) => void }> = ({
   onNavigateHash,
@@ -64,6 +301,7 @@ export const Sidebar: React.FC<Props> = ({
   activeApp,
   activeTab,
   isSystemActive,
+  systemSettings,
   onNavigateHash,
   onSwitchApp,
 }) => {
@@ -380,10 +618,61 @@ export const Sidebar: React.FC<Props> = ({
         {activeApp.id === "watchroom" && (
           <WatchRoomSidebarTv onNavigateHash={onNavigateHash} />
         )}
+
+        {activeApp.id === "sidequest" && (
+          <div className="px-3 pb-2">
+            <button
+              type="button"
+              onClick={() => {
+                if (isSystemActive) {
+                  onNavigateHash("#/sidequest/hub");
+                  window.setTimeout(() => {
+                    window.dispatchEvent(new CustomEvent("sidequest:open-add-game"));
+                  }, 60);
+                } else {
+                  window.dispatchEvent(new CustomEvent("sidequest:open-add-game"));
+                }
+              }}
+              className="w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-[13px] font-semibold text-left transition bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 border border-amber-500/35"
+            >
+              <span className="flex items-center gap-2 min-w-0">
+                <Plus className="w-4 h-4 shrink-0 text-amber-300" />
+                <span>Add / AI Game</span>
+              </span>
+            </button>
+          </div>
+        )}
       </div>
 
       <div className="mt-auto">
-        <div className="px-3 pb-3">
+        <div className="px-3 pb-3 space-y-1">
+          <button
+            type="button"
+            onClick={() => {
+              const params = new URLSearchParams({ popout: "1", app: activeApp.id, automove: "1" });
+              const url = `${window.location.origin}${window.location.pathname}#/companion?${params.toString()}`;
+              const popupWidth = Math.min(2560, Math.max(1280, window.screen.availWidth - 40));
+              const pop = window.open(
+                url,
+                "credenza-desk-companion",
+                `popup=yes,width=${popupWidth},height=680,menubar=no,toolbar=no,location=no,status=no,resizable=yes`
+              );
+              if (pop) pop.focus();
+            }}
+            title="Open 2560x720 Desk Companion pop-out window (Clock, Weather, Timer, Tickers & Auto-Follow)"
+            className="w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-[13px] font-medium text-left transition text-slate-300 hover:text-cyan-200 hover:bg-cyan-500/10 border border-transparent hover:border-cyan-500/25"
+          >
+            <span className="flex items-center gap-2.5 min-w-0">
+              <span className="shrink-0 text-cyan-400">
+                <Monitor className="w-4 h-4" />
+              </span>
+              <span className="leading-snug text-left">Desk Companion</span>
+            </span>
+            <span className="text-[9.5px] uppercase tracking-wider px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">
+              Pop Out
+            </span>
+          </button>
+
           <button
             onClick={() => onNavigateHash("#/system")}
             className={`w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-[13px] font-medium text-left transition ${
@@ -401,9 +690,17 @@ export const Sidebar: React.FC<Props> = ({
           </button>
         </div>
 
-        <div className="p-4 border-t border-slate-800/80 text-[11px] text-slate-500 space-y-1">
-          <div>Credenza</div>
-          <div>Local SQLite Persistence</div>
+        <div className="px-3 py-3 border-t border-slate-800/80 space-y-2.5">
+          <SidebarAiStatus
+            activeAppId={activeApp.id}
+            isSystemActive={isSystemActive}
+            systemSettings={systemSettings}
+            onOpenSettings={() => onNavigateHash("#/system")}
+          />
+          <div className="px-1 text-[11px] text-slate-500 flex items-center justify-between gap-2">
+            <span>Credenza</span>
+            <span className="text-slate-600">Local SQLite</span>
+          </div>
         </div>
       </div>
       </div>

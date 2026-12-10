@@ -46,6 +46,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "refresh_interval_minutes": 15,
     "gemini_api_key": "",
     "portfolio_cash": 0.0,
+    "portfolio_cash_apy_pct": 3.25,
 }
 
 DEFAULT_YOUTUBE_CHANNELS: List[tuple[str, str, str, str]] = [
@@ -202,9 +203,38 @@ def init_schema(conn: sqlite3.Connection) -> None:
             symbol TEXT NOT NULL UNIQUE,
             shares REAL NOT NULL,
             avg_cost REAL NOT NULL,
+            stop_loss REAL,
+            price_target REAL,
+            target_weight_pct REAL,
             notes TEXT NOT NULL DEFAULT '',
             updated_at TEXT NOT NULL
         );
+
+        CREATE TABLE IF NOT EXISTS portfolio_transactions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            symbol TEXT,
+            action TEXT NOT NULL,
+            shares_delta REAL NOT NULL DEFAULT 0,
+            price REAL,
+            cash_delta REAL NOT NULL DEFAULT 0,
+            realized_pnl REAL,
+            notes TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS portfolio_snapshots (
+            date TEXT PRIMARY KEY,
+            total_value REAL NOT NULL,
+            equities_value REAL NOT NULL,
+            cash REAL NOT NULL,
+            total_cost REAL NOT NULL,
+            realized_pnl_cum REAL NOT NULL DEFAULT 0,
+            weighted_score REAL,
+            spy_close REAL,
+            recorded_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_portfolio_tx_created ON portfolio_transactions(created_at DESC);
 
         CREATE TABLE IF NOT EXISTS prebuy_items (
             symbol TEXT PRIMARY KEY,
@@ -215,6 +245,21 @@ def init_schema(conn: sqlite3.Connection) -> None:
             planned_amount REAL,
             notes TEXT NOT NULL DEFAULT '',
             added_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS endgame_plan (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            plan_json TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS endgame_scenarios (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            description TEXT NOT NULL DEFAULT '',
+            plan_json TEXT NOT NULL,
+            created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL
         );
 
@@ -246,6 +291,17 @@ def init_schema(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE stocks ADD COLUMN model_updated_at TEXT")
     if "universe_pack" not in cols:
         conn.execute("ALTER TABLE stocks ADD COLUMN universe_pack TEXT DEFAULT 'sp500'")
+
+    ph_cols = {r["name"] for r in conn.execute("PRAGMA table_info(portfolio_holdings)").fetchall()}
+    if "stop_loss" not in ph_cols:
+        conn.execute("ALTER TABLE portfolio_holdings ADD COLUMN stop_loss REAL")
+    if "price_target" not in ph_cols:
+        conn.execute("ALTER TABLE portfolio_holdings ADD COLUMN price_target REAL")
+    if "target_weight_pct" not in ph_cols:
+        conn.execute("ALTER TABLE portfolio_holdings ADD COLUMN target_weight_pct REAL")
+    if "created_at" not in ph_cols:
+        conn.execute("ALTER TABLE portfolio_holdings ADD COLUMN created_at TEXT")
+        conn.execute("UPDATE portfolio_holdings SET created_at = updated_at WHERE created_at IS NULL")
 
     for key, val in DEFAULT_SETTINGS.items():
         conn.execute(

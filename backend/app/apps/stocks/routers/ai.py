@@ -4,9 +4,11 @@ from fastapi import APIRouter, HTTPException, Query
 
 from ..ai import (
     ask_copilot,
+    generate_local_watchlist_digest,
     generate_morning_brief,
     generate_peer_comparison,
     generate_stock_memo,
+    get_cached_local_watchlist_digest,
     get_cached_morning_brief,
     get_cached_peer_comparison,
     get_cached_stock_memo,
@@ -16,6 +18,7 @@ from ..models import (
     AiBriefRequest,
     CopilotRequest,
     CopilotResponse,
+    LocalWatchlistDigestResponse,
     MorningBriefResponse,
     PeerCompareAiRequest,
     PeerCompareAiResponse,
@@ -65,7 +68,11 @@ def read_cached_brief():
 def create_morning_brief(payload: AiBriefRequest = AiBriefRequest()):
     conn = get_connection()
     try:
-        return generate_morning_brief(conn, force_refresh=payload.force_refresh)
+        return generate_morning_brief(
+            conn,
+            force_refresh=payload.force_refresh,
+            local_only=payload.local_only,
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     finally:
@@ -85,7 +92,12 @@ def read_cached_memo(symbol: str):
 def create_stock_memo(symbol: str, payload: AiBriefRequest = AiBriefRequest()):
     conn = get_connection()
     try:
-        return generate_stock_memo(conn, symbol, force_refresh=payload.force_refresh)
+        return generate_stock_memo(
+            conn,
+            symbol,
+            force_refresh=payload.force_refresh,
+            local_only=payload.local_only,
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     finally:
@@ -97,7 +109,32 @@ def post_copilot(payload: CopilotRequest):
     conn = get_connection()
     try:
         history = [m.model_dump() for m in payload.history]
-        return ask_copilot(conn, payload.question, history=history)
+        return ask_copilot(
+            conn,
+            payload.question,
+            history=history,
+            active_symbol=payload.active_symbol,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.get("/local-watchlist-digest", response_model=Optional[LocalWatchlistDigestResponse])
+def read_cached_local_watchlist_digest():
+    conn = get_connection()
+    try:
+        return get_cached_local_watchlist_digest(conn)
+    finally:
+        conn.close()
+
+
+@router.post("/local-watchlist-digest", response_model=LocalWatchlistDigestResponse)
+def create_local_watchlist_digest(payload: AiBriefRequest = AiBriefRequest()):
+    conn = get_connection()
+    try:
+        return generate_local_watchlist_digest(conn, force_refresh=payload.force_refresh)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     finally:

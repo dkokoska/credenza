@@ -1,9 +1,13 @@
-import React, { Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { coreApi } from "./core/api";
 import { Sidebar } from "./core/components/Sidebar";
 import { SystemSettingsPage } from "./core/pages/SystemSettingsPage";
 import { APP_REGISTRY, resolveRoute } from "./core/registry";
 import type { AppId, AppManifest, SystemSettingsResponse } from "./core/types";
+
+const CredenzaCompanionDeck = React.lazy(() =>
+  import("./core/pages/CredenzaCompanionDeck").then((m) => ({ default: m.CredenzaCompanionDeck }))
+);
 
 export function App() {
   const [hash, setHash] = useState<string>(() => window.location.hash || "");
@@ -11,6 +15,11 @@ export function App() {
   const [lastAppId, setLastAppId] = useState<AppId>(() => {
     const initial = resolveRoute(window.location.hash || "");
     return initial.appId ?? APP_REGISTRY[0].id;
+  });
+  const [lastNonSystemHash, setLastNonSystemHash] = useState<string>(() => {
+    const initialHash = window.location.hash || "";
+    const initial = resolveRoute(initialHash);
+    return !initial.isSystem && initialHash ? initialHash : APP_REGISTRY[0].defaultHash;
   });
 
   useEffect(() => {
@@ -41,6 +50,11 @@ export function App() {
   }, [systemSettings]);
 
   const route = useMemo(() => resolveRoute(hash), [hash]);
+  const isPopout = useMemo(() => {
+    const qIdx = hash.indexOf("?");
+    if (qIdx < 0) return false;
+    return new URLSearchParams(hash.slice(qIdx + 1)).get("popout") === "1";
+  }, [hash]);
 
   const navigateHash = useCallback((targetHash: string) => {
     if (window.location.hash !== targetHash) {
@@ -54,7 +68,7 @@ export function App() {
   useEffect(() => {
     const clean = (hash || "").trim();
     const isRoot = clean === "" || clean === "#" || clean === "#/";
-    if (!isRoot || route.isSystem || !route.appId) return;
+    if (!isRoot || route.isSystem || route.isCompanion || !route.appId) return;
     const targetEnabled = enabledApps.some((a) => a.id === route.appId);
     if (!targetEnabled && enabledApps[0]) {
       navigateHash(enabledApps[0].defaultHash);
@@ -62,10 +76,37 @@ export function App() {
   }, [hash, route, enabledApps, navigateHash]);
 
   useEffect(() => {
-    if (!route.isSystem && route.appId && enabledApps.some((a) => a.id === route.appId)) {
+    if (!route.isSystem && !route.isCompanion && route.appId && enabledApps.some((a) => a.id === route.appId)) {
       setLastAppId(route.appId);
     }
-  }, [route, enabledApps]);
+    if (!route.isSystem && !route.isCompanion && hash) {
+      setLastNonSystemHash(hash);
+    }
+  }, [route, hash, enabledApps]);
+
+  const companionChannelRef = useRef<BroadcastChannel | null>(null);
+  useEffect(() => {
+    if (isPopout || route.isCompanion || typeof BroadcastChannel === "undefined") return;
+    const ch = new BroadcastChannel("credenza-companion");
+    companionChannelRef.current = ch;
+    return () => {
+      if (companionChannelRef.current === ch) companionChannelRef.current = null;
+      ch.close();
+    };
+  }, [isPopout, route.isCompanion]);
+
+  useEffect(() => {
+    if (isPopout || route.isCompanion || route.isSystem || !route.appId) return;
+    try {
+      companionChannelRef.current?.postMessage({
+        type: "active_app",
+        appId: route.appId,
+        hash,
+      });
+    } catch {
+      // Ignore BroadcastChannel errors
+    }
+  }, [isPopout, route.isCompanion, route.isSystem, route.appId, hash]);
 
   const routeManifest = useMemo(
     () => APP_REGISTRY.find((a) => a.id === route.appId) ?? enabledApps[0],
@@ -87,8 +128,12 @@ export function App() {
   useEffect(() => {
     document.title = route.isSystem
       ? "System Settings — Credenza"
+      : route.isCompanion
+      ? "Credenza — Desk Companion"
+      : isPopout && routeManifest.id === "sidequest"
+      ? "Sidequest Companion — Live Map"
       : routeManifest.pageTitle;
-  }, [route.isSystem, routeManifest.pageTitle]);
+  }, [route.isSystem, route.isCompanion, isPopout, routeManifest.id, routeManifest.pageTitle]);
 
   const handleSwitchApp = useCallback(
     (app: AppManifest) => {
@@ -100,6 +145,34 @@ export function App() {
 
   const ActiveAppComponent = routeManifest.Component;
 
+  if (route.isCompanion) {
+    return (
+      <div className="h-screen w-screen overflow-hidden flex flex-col bg-[#060a13] text-slate-100">
+        <Suspense
+          fallback={<div className="py-16 text-center text-sm text-slate-400">Loading Desk Companion...</div>}
+        >
+          <CredenzaCompanionDeck hash={hash} onNavigateHash={navigateHash} />
+        </Suspense>
+      </div>
+    );
+  }
+
+  if (isPopout && !route.isSystem && isRouteAppEnabled) {
+    return (
+      <div className="h-screen w-screen overflow-hidden flex flex-col bg-[#070b14] text-slate-100">
+        <Suspense
+          fallback={<div className="py-16 text-center text-sm text-slate-400">Loading app...</div>}
+        >
+          <ActiveAppComponent
+            activeTab={route.tab}
+            hash={hash}
+            onNavigateHash={navigateHash}
+          />
+        </Suspense>
+      </div>
+    );
+  }
+
   return (
     <div className="min-h-screen flex flex-col md:flex-row bg-[#0b1120] text-slate-100">
       <Sidebar
@@ -107,6 +180,7 @@ export function App() {
         activeApp={sidebarApp}
         activeTab={route.tab}
         isSystemActive={route.isSystem}
+        systemSettings={systemSettings}
         onNavigateHash={navigateHash}
         onSwitchApp={handleSwitchApp}
       />
@@ -114,7 +188,10 @@ export function App() {
       <div className="flex-1 flex flex-col min-w-0">
         {route.isSystem ? (
           <main className="flex-1 p-4 lg:p-6 max-w-[1600px] w-full mx-auto">
-            <SystemSettingsPage onSettingsSaved={setSystemSettings} />
+            <SystemSettingsPage
+              onSettingsSaved={setSystemSettings}
+              onExit={() => navigateHash(lastNonSystemHash || sidebarApp.defaultHash)}
+            />
           </main>
         ) : !isRouteAppEnabled ? (
           <main className="flex-1 p-4 lg:p-6 max-w-[1600px] w-full mx-auto flex items-center justify-center">

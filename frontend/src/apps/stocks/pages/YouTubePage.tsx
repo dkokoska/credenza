@@ -24,6 +24,7 @@ import type { PreBuyItem, PreBuyStage, YouTubeAnalysis, YouTubeFeedResponse } fr
 interface Props {
   ownedSymbols?: Set<string>;
   prebuyMap?: Record<string, PreBuyItem>;
+  refreshVersion?: number;
   onStagePreBuy?: (symbol: string, stage: PreBuyStage) => Promise<void> | void;
   onRemovePreBuy?: (symbol: string) => Promise<void> | void;
   onSelectStock: (symbol: string) => void;
@@ -114,6 +115,7 @@ const VideoThumbnail: React.FC<{
 export const YouTubePage: React.FC<Props> = ({
   ownedSymbols,
   prebuyMap,
+  refreshVersion = 0,
   onStagePreBuy,
   onRemovePreBuy,
   onSelectStock,
@@ -190,7 +192,7 @@ export const YouTubePage: React.FC<Props> = ({
 
   useEffect(() => {
     loadFeed(false);
-  }, []);
+  }, [refreshVersion]);
 
   useEffect(() => {
     setVisibleLimit(PAGE_STEP);

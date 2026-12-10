@@ -9,6 +9,8 @@ import {
   Calculator,
   Calendar,
   ExternalLink,
+  Eye,
+  EyeOff,
   Pencil,
   RefreshCw,
   Save,
@@ -125,6 +127,8 @@ export const StockDetailPage: React.FC<Props> = ({
   const [notes, setNotes] = useState("");
   const [savingNotes, setSavingNotes] = useState(false);
   const [notesSaved, setNotesSaved] = useState(false);
+  const [notesError, setNotesError] = useState<string | null>(null);
+  const [togglingWatchlist, setTogglingWatchlist] = useState(false);
   const [fairValuePrice, setFairValuePrice] = useState<number | null>(null);
   const [catalysts, setCatalysts] = useState<CatalystsResponse | null>(null);
   const [catalystsLoading, setCatalystsLoading] = useState(false);
@@ -250,7 +254,15 @@ export const StockDetailPage: React.FC<Props> = ({
         if (active && mountedRef.current) {
           setDurability(res);
           if (res.price_target) {
-            onWatchlistChanged();
+            const existing = watchlist.find((w) => w.symbol === symbol);
+            const ptChanged =
+              !existing ||
+              !existing.cycle_risk_level ||
+              existing.model_base_target !== res.price_target.base_target ||
+              existing.durability_score !== res.durability_score;
+            if (ptChanged) {
+              onWatchlistChanged();
+            }
           }
         }
       })
@@ -335,12 +347,37 @@ export const StockDetailPage: React.FC<Props> = ({
   const handleSaveNotes = async () => {
     setSavingNotes(true);
     setNotesSaved(false);
+    setNotesError(null);
     try {
       await api.saveNotes(symbol, notes);
       setNotesSaved(true);
       setTimeout(() => setNotesSaved(false), 2500);
+    } catch (err) {
+      setNotesError(err instanceof Error ? err.message : "Failed to save notes");
     } finally {
       setSavingNotes(false);
+    }
+  };
+
+  const handleToggleWatchlist = async () => {
+    if (!detail || togglingWatchlist) return;
+    setTogglingWatchlist(true);
+    try {
+      const currentlyIn = detail.stock.in_watchlist === 1;
+      if (currentlyIn) {
+        await api.removeFromWatchlist(detail.stock.symbol);
+        setDetail((prev) =>
+          prev ? { ...prev, stock: { ...prev.stock, in_watchlist: 0 } } : prev
+        );
+      } else {
+        const updated = await api.addToWatchlist(detail.stock.symbol);
+        setDetail((prev) => (prev ? { ...prev, stock: updated } : prev));
+      }
+      onWatchlistChanged();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to update watchlist status");
+    } finally {
+      setTogglingWatchlist(false);
     }
   };
 
@@ -684,6 +721,33 @@ export const StockDetailPage: React.FC<Props> = ({
             </div>
 
             <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {!s.is_benchmark && (
+                <button
+                  type="button"
+                  onClick={() => void handleToggleWatchlist()}
+                  disabled={togglingWatchlist}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border text-xs font-semibold disabled:opacity-50 transition ${
+                    s.in_watchlist === 1
+                      ? "bg-slate-900/90 hover:bg-rose-500/15 border-slate-700 hover:border-rose-500/40 text-slate-300 hover:text-rose-200"
+                      : "bg-cyan-500/15 hover:bg-cyan-500/25 border-cyan-500/40 text-cyan-200"
+                  }`}
+                  title={
+                    s.in_watchlist === 1
+                      ? "Remove from Screening Room watchlist"
+                      : "Add ticker to Screening Room watchlist"
+                  }
+                >
+                  {s.in_watchlist === 1 ? (
+                    <EyeOff className="w-3.5 h-3.5" />
+                  ) : (
+                    <Eye className="w-3.5 h-3.5" />
+                  )}
+                  <span className="hidden sm:inline">
+                    {s.in_watchlist === 1 ? "In Watchlist" : "+ Watchlist"}
+                  </span>
+                </button>
+              )}
+
               {onStagePreBuy && onRemovePreBuy && (
                 <PreBuyPillButton
                   symbol={s.symbol}
@@ -851,7 +915,7 @@ export const StockDetailPage: React.FC<Props> = ({
                 <button
                   type="button"
                   onClick={() => {
-                    setDetailTab("technicals");
+                    setDetailTab("overview");
                     setTimeout(() => {
                       document.getElementById("ai-stock-memo")?.scrollIntoView({ behavior: "smooth", block: "center" });
                     }, 50);
@@ -1169,6 +1233,16 @@ export const StockDetailPage: React.FC<Props> = ({
             defaultShowSubCharts={false}
           />
 
+          <div id="ai-stock-memo">
+            <AiStockMemoCard
+              symbol={s.symbol}
+              onMemoLoaded={setCachedMemo}
+              onMemoGenerated={() => {
+                onWatchlistChanged();
+              }}
+            />
+          </div>
+
           <div className="grid grid-cols-1 xl:grid-cols-2 gap-5">
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-4">
@@ -1231,6 +1305,11 @@ export const StockDetailPage: React.FC<Props> = ({
                     {notesSaved ? "Saved!" : savingNotes ? "Saving..." : "Save Notes"}
                   </button>
                 </div>
+                {notesError && (
+                  <div className="text-xs text-rose-300 bg-rose-500/10 border border-rose-500/30 rounded-lg px-2.5 py-1.5">
+                    {notesError}
+                  </div>
+                )}
                 <textarea
                   rows={4}
                   value={notes}
@@ -1247,16 +1326,6 @@ export const StockDetailPage: React.FC<Props> = ({
       {/* TAB 2: Technicals */}
       {detailTab === "technicals" && (
         <div className="space-y-5">
-          <div id="ai-stock-memo">
-            <AiStockMemoCard
-              symbol={s.symbol}
-              onMemoLoaded={setCachedMemo}
-              onMemoGenerated={() => {
-                onWatchlistChanged();
-              }}
-            />
-          </div>
-
           {/* Alpha Signals Strip */}
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
             <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-3.5 space-y-1">
@@ -1387,6 +1456,7 @@ export const StockDetailPage: React.FC<Props> = ({
               wallStreetTargetFallback={catalysts?.analyst_targets?.target_mean}
               plottedOnChart={plotModelTargets}
               onTogglePlotOnChart={() => setPlotModelTargets((v) => !v)}
+              onViewOnChart={() => setDetailTab("overview")}
               onStageFromModel={
                 onUpdatePreBuyPlan ? (patch) => onUpdatePreBuyPlan(s.symbol, patch) : undefined
               }

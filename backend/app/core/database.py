@@ -59,6 +59,11 @@ def _default_core_settings() -> Dict[str, Any]:
         "gemini_api_key": "",
         "gemini_model": "gemini-3.5-flash-lite",
         "gemini_live_model": "gemini-4-live",
+        "local_llm_enabled": False,
+        "local_llm_url": "http://127.0.0.1:8081",
+        "local_llm_model": "",
+        "local_llm_routing": "hybrid",
+        "local_llm_app_routes": {},
         "tmdb_api_key": "",
         "google_places_api_key": "",
         "ticketmaster_api_key": "",
@@ -164,6 +169,11 @@ def get_core_settings(conn: sqlite3.Connection) -> Dict[str, Any]:
         "gemini_api_key": defaults["gemini_api_key"],
         "gemini_model": defaults["gemini_model"],
         "gemini_live_model": defaults["gemini_live_model"],
+        "local_llm_enabled": defaults["local_llm_enabled"],
+        "local_llm_url": defaults["local_llm_url"],
+        "local_llm_model": defaults["local_llm_model"],
+        "local_llm_routing": defaults["local_llm_routing"],
+        "local_llm_app_routes": dict(defaults["local_llm_app_routes"]),
         "tmdb_api_key": defaults["tmdb_api_key"],
         "google_places_api_key": defaults["google_places_api_key"],
         "ticketmaster_api_key": defaults["ticketmaster_api_key"],
@@ -183,6 +193,10 @@ def get_core_settings(conn: sqlite3.Connection) -> Dict[str, Any]:
             for k, v in parsed.items():
                 merged[str(k)] = bool(v)
             result[key] = merged
+        elif key == "local_llm_app_routes" and isinstance(parsed, dict):
+            result[key] = {str(k): str(v) for k, v in parsed.items()}
+        elif key == "local_llm_enabled":
+            result[key] = bool(parsed)
         else:
             result[key] = parsed
     return result
@@ -193,6 +207,11 @@ def save_core_settings(conn: sqlite3.Connection, payload: Dict[str, Any]) -> Dic
         "gemini_api_key",
         "gemini_model",
         "gemini_live_model",
+        "local_llm_enabled",
+        "local_llm_url",
+        "local_llm_model",
+        "local_llm_routing",
+        "local_llm_app_routes",
         "tmdb_api_key",
         "google_places_api_key",
         "ticketmaster_api_key",

@@ -10,6 +10,7 @@ import {
   ClipboardCheck,
   ClipboardList,
   Copy,
+  Cpu,
   Download,
   Eye,
   EyeOff,
@@ -31,6 +32,7 @@ import {
   X,
 } from "lucide-react";
 import { api } from "../api";
+import { DualJudgeCard } from "../components/DualJudgeCard";
 import { downloadCanvasGradebookCsv, formatStudentFeedbackText } from "../feedbackExport";
 import type {
   EssayAssignment,
@@ -178,6 +180,13 @@ export const EssayGraderPage: React.FC<Props> = ({
   const [batchRunning, setBatchRunning] = useState(false);
   const [batchDone, setBatchDone] = useState(0);
   const [batchTotal, setBatchTotal] = useState(0);
+  const [batchFailed, setBatchFailed] = useState(0);
+  const [batchCurrentLabel, setBatchCurrentLabel] = useState<string | null>(null);
+  const [batchCancelling, setBatchCancelling] = useState(false);
+  const [batchElapsedSec, setBatchElapsedSec] = useState(0);
+  const [forceLocalBatch, setForceLocalBatch] = useState(false);
+  const [runningDualJudge, setRunningDualJudge] = useState(false);
+  const batchCancelRef = useRef(false);
 
   const [pasteOpen, setPasteOpen] = useState(false);
   const [pasteStudent, setPasteStudent] = useState("");
@@ -473,17 +482,17 @@ export const EssayGraderPage: React.FC<Props> = ({
     setPasteOpen(false);
   };
 
-  const gradeSingleItem = async (item: QueueItem) => {
+  const gradeSingleItem = async (item: QueueItem): Promise<boolean> => {
     if (!activeAssignment) {
       setGlobalError("Select or create an assignment before grading.");
-      return;
+      return false;
     }
     if (item.essayText.trim().length < 30) {
       updateItem(item.id, {
         status: "error",
         error: "Essay text must be at least 30 characters.",
       });
-      return;
+      return false;
     }
     updateItem(item.id, { status: "grading", error: undefined });
     try {
@@ -499,11 +508,14 @@ export const EssayGraderPage: React.FC<Props> = ({
         rubric_id: activeAssignment.rubric_id,
         prompt_text: activeAssignment.prompt_text || "",
         essay_text: item.essayText,
+        force_local: forceLocalBatch,
       });
       updateItem(item.id, { status: "graded", result: res, error: undefined });
+      return true;
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Failed to grade essay";
       updateItem(item.id, { status: "error", error: msg });
+      return false;
     }
   };
 
@@ -512,23 +524,45 @@ export const EssayGraderPage: React.FC<Props> = ({
       (q) => (q.status === "ready" || q.status === "error") && q.essayText.trim().length >= 30
     );
     if (targets.length === 0) return;
+    batchCancelRef.current = false;
+    setBatchCancelling(false);
     setBatchRunning(true);
     setBatchDone(0);
+    setBatchFailed(0);
     setBatchTotal(targets.length);
+    setBatchElapsedSec(0);
+    setBatchCurrentLabel(null);
     setGlobalError(null);
 
-    const remaining = [...targets];
-    const concurrency = Math.min(2, remaining.length);
-    const workers = Array.from({ length: concurrency }, async () => {
-      while (remaining.length > 0) {
-        const next = remaining.shift();
-        if (!next) break;
-        await gradeSingleItem(next);
-        setBatchDone((d) => d + 1);
-      }
-    });
-    await Promise.all(workers);
-    setBatchRunning(false);
+    const startedAt = Date.now();
+    const timer = window.setInterval(() => {
+      setBatchElapsedSec(Math.floor((Date.now() - startedAt) / 1000));
+    }, 1000);
+
+    try {
+      const remaining = [...targets];
+      const concurrency = forceLocalBatch ? 1 : Math.min(2, remaining.length);
+      const workers = Array.from({ length: concurrency }, async () => {
+        while (remaining.length > 0 && !batchCancelRef.current) {
+          const next = remaining.shift();
+          if (!next) break;
+          const label =
+            next.studentName.trim() || next.title.trim() || next.filename || "Untitled Essay";
+          setBatchCurrentLabel(label);
+          const ok = await gradeSingleItem(next);
+          if (!ok) {
+            setBatchFailed((f) => f + 1);
+          }
+          setBatchDone((d) => d + 1);
+        }
+      });
+      await Promise.all(workers);
+    } finally {
+      window.clearInterval(timer);
+      setBatchRunning(false);
+      setBatchCurrentLabel(null);
+      setBatchCancelling(false);
+    }
   };
 
   const handleRemoveItem = (id: string, e?: React.MouseEvent) => {
@@ -576,6 +610,20 @@ export const EssayGraderPage: React.FC<Props> = ({
       setGlobalError(err instanceof Error ? err.message : "Failed to save score adjustments");
     } finally {
       setSavingOverrides(false);
+    }
+  };
+
+  const handleRunDualJudge = async () => {
+    if (!selectedItem?.result) return;
+    setRunningDualJudge(true);
+    setGlobalError(null);
+    try {
+      const updated = await api.runDualJudge(selectedItem.result.id);
+      updateItem(selectedItem.id, { result: updated });
+    } catch (err) {
+      setGlobalError(err instanceof Error ? err.message : "Dual-Judge calibration failed");
+    } finally {
+      setRunningDualJudge(false);
     }
   };
 
@@ -723,6 +771,21 @@ export const EssayGraderPage: React.FC<Props> = ({
                 </button>
               </>
             )}
+
+            <button
+              type="button"
+              disabled={batchRunning}
+              onClick={() => setForceLocalBatch((v) => !v)}
+              title="Force grading sequentially on your loaded local LLM (keeps essays on your LAN, zero cloud calls)"
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold transition disabled:opacity-45 ${
+                forceLocalBatch
+                  ? "bg-emerald-500/20 border-emerald-500/45 text-emerald-300"
+                  : "bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-300"
+              }`}
+            >
+              <Cpu className="w-3.5 h-3.5" />
+              Local Batch {forceLocalBatch ? "ON" : "OFF"}
+            </button>
 
             <button
               type="button"
@@ -921,14 +984,40 @@ export const EssayGraderPage: React.FC<Props> = ({
 
       {/* Batch Progress Bar */}
       {batchRunning && batchTotal > 0 && (
-        <div className="bg-[#0d1424] border border-indigo-500/35 rounded-xl px-4 py-2.5 space-y-1.5">
-          <div className="flex justify-between text-xs">
+        <div className="bg-[#0d1424] border border-indigo-500/35 rounded-xl px-4 py-3 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
             <span className="text-indigo-300 font-semibold">
-              Batch Grading in Progress (2 essays concurrently)...
+              {forceLocalBatch
+                ? "Local Batch Grading (loaded local model, sequential)"
+                : "Batch Grading (2 essays concurrently)"}
+              {batchCurrentLabel ? ` — ${batchCurrentLabel}` : ""}
             </span>
-            <span className="text-slate-300 tabular-nums">
-              {batchDone} / {batchTotal} completed
-            </span>
+            <div className="flex items-center gap-3 text-slate-300 tabular-nums">
+              <span>
+                {batchDone} / {batchTotal} done
+                {batchFailed > 0 ? ` (${batchFailed} err)` : ""}
+              </span>
+              <span className="text-slate-400">
+                {batchElapsedSec}s elapsed
+                {batchDone > 0 && batchDone < batchTotal
+                  ? ` · ~${Math.max(
+                      1,
+                      Math.round(((batchElapsedSec || 1) / batchDone) * (batchTotal - batchDone))
+                    )}s left`
+                  : ""}
+              </span>
+              <button
+                type="button"
+                disabled={batchCancelling}
+                onClick={() => {
+                  batchCancelRef.current = true;
+                  setBatchCancelling(true);
+                }}
+                className="px-2 py-0.5 rounded bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/35 text-rose-300 text-[11px] font-medium disabled:opacity-50"
+              >
+                {batchCancelling ? "Stopping..." : "Stop"}
+              </button>
+            </div>
           </div>
           <div className="h-2 rounded-full bg-slate-800 overflow-hidden">
             <div
@@ -1560,6 +1649,14 @@ export const EssayGraderPage: React.FC<Props> = ({
                         })}
                       </div>
                     </div>
+
+                    {/* Dual-Judge Calibration */}
+                    <DualJudgeCard
+                      report={selectedItem.result.dual_judge}
+                      modelUsed={selectedItem.result.model_used}
+                      running={runningDualJudge}
+                      onRunDualJudge={() => void handleRunDualJudge()}
+                    />
 
                     {/* Strengths & Priority Revisions */}
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">

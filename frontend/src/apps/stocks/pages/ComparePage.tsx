@@ -24,8 +24,9 @@ import {
 import { api } from "../api";
 import { AiRatingBadge } from "../components/AiRatingBadge";
 import { daysUntil } from "../components/CatalystsPanel";
+import { PreBuyPillButton } from "../components/PreBuyPillButton";
 import { SectorHeatmap } from "../components/SectorHeatmap";
-import type { MarketAssetItem, PeerCompareAiResponse, StockSummary } from "../types";
+import type { MarketAssetItem, PeerCompareAiResponse, PreBuyItem, PreBuyStage, StockSummary } from "../types";
 import {
   canonicalSector,
   fmtCompact,
@@ -40,7 +41,11 @@ import { computeStockBubbles } from "../utils/signals";
 interface Props {
   watchlist: StockSummary[];
   initialSymbols?: string[] | null;
+  ownedSymbols?: Set<string>;
+  prebuyMap?: Record<string, PreBuyItem>;
   refreshVersion?: number;
+  onStagePreBuy?: (symbol: string, stage: PreBuyStage) => Promise<void> | void;
+  onRemovePreBuy?: (symbol: string) => Promise<void> | void;
   onSeedConsumed?: () => void;
   onSelectStock: (symbol: string) => void;
 }
@@ -151,7 +156,11 @@ function formatPriceVsSma(s: StockSummary): string {
 export const ComparePage: React.FC<Props> = ({
   watchlist,
   initialSymbols,
+  ownedSymbols,
+  prebuyMap,
   refreshVersion = 0,
+  onStagePreBuy,
+  onRemovePreBuy,
   onSeedConsumed,
   onSelectStock,
 }) => {
@@ -970,7 +979,21 @@ export const ComparePage: React.FC<Props> = ({
                               {fmtPct(s.change_pct, true)}
                             </span>
                           </div>
-                          <div className="mt-1.5 flex items-center justify-end gap-1.5">
+                          <div className="mt-1.5 flex items-center justify-end gap-1.5 flex-wrap">
+                            {ownedSymbols?.has(s.symbol) && (
+                              <span className="px-1.5 py-0.2 rounded bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-[9px] font-bold">
+                                OWNED
+                              </span>
+                            )}
+                            {onStagePreBuy && onRemovePreBuy && (
+                              <PreBuyPillButton
+                                compact
+                                symbol={s.symbol}
+                                item={prebuyMap?.[s.symbol]}
+                                onStage={onStagePreBuy}
+                                onRemove={onRemovePreBuy}
+                              />
+                            )}
                             <span className={`text-xs font-bold tabular-nums ${scoreTextColor(s.composite_score)}`}>
                               {s.composite_score != null ? s.composite_score.toFixed(1) : "—"}
                             </span>
@@ -1160,6 +1183,15 @@ export const ComparePage: React.FC<Props> = ({
                           <Trophy className="w-3 h-3" />
                           Top Pick: {aiReview.top_pick}
                         </button>
+                        {onStagePreBuy && onRemovePreBuy && (
+                          <PreBuyPillButton
+                            compact
+                            symbol={aiReview.top_pick}
+                            item={prebuyMap?.[aiReview.top_pick]}
+                            onStage={onStagePreBuy}
+                            onRemove={onRemovePreBuy}
+                          />
+                        )}
                         <span className="text-[11px] text-slate-500">
                           {new Date(aiReview.generated_at).toLocaleTimeString()}
                         </span>

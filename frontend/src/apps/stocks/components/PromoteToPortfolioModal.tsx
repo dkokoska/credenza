@@ -21,6 +21,8 @@ export const PromoteToPortfolioModal: React.FC<Props> = ({
 }) => {
   const [shares, setShares] = useState("");
   const [avgCost, setAvgCost] = useState("");
+  const [stopLoss, setStopLoss] = useState("");
+  const [priceTarget, setPriceTarget] = useState("");
   const [notes, setNotes] = useState("");
   const [deductCash, setDeductCash] = useState(true);
   const [submitting, setSubmitting] = useState(false);
@@ -37,10 +39,14 @@ export const PromoteToPortfolioModal: React.FC<Props> = ({
         : "";
     setAvgCost(defaultCost > 0 ? String(Number(defaultCost.toFixed(2))) : "");
     setShares(defaultShares ? String(defaultShares) : "");
+    const sl = item.stop_loss ?? existingHolding?.stop_loss;
+    const pt = item.price_target ?? existingHolding?.price_target ?? item.model_base_target;
+    setStopLoss(sl != null && sl > 0 ? String(Number(sl.toFixed(2))) : "");
+    setPriceTarget(pt != null && pt > 0 ? String(Number(pt.toFixed(2))) : "");
     setNotes(item.notes || "");
     setDeductCash(true);
     setError(null);
-  }, [item]);
+  }, [item, existingHolding]);
 
   useEffect(() => {
     if (!item) return;
@@ -71,12 +77,24 @@ export const PromoteToPortfolioModal: React.FC<Props> = ({
       setError("Enter a valid execution cost basis (>= 0).");
       return;
     }
+    const slNum = stopLoss.trim() ? Number(stopLoss) : null;
+    const ptNum = priceTarget.trim() ? Number(priceTarget) : null;
+    if (slNum !== null && (!Number.isFinite(slNum) || slNum < 0)) {
+      setError("Enter a valid non-negative Stop Loss.");
+      return;
+    }
+    if (ptNum !== null && (!Number.isFinite(ptNum) || ptNum < 0)) {
+      setError("Enter a valid non-negative Price Target.");
+      return;
+    }
     setSubmitting(true);
     setError(null);
     try {
       const res = await api.promotePreBuy(item.symbol, {
         shares: sharesNum,
         avg_cost: costNum,
+        stop_loss: slNum,
+        price_target: ptNum,
         notes: notes.trim(),
         deduct_cash: deductCash,
       });
@@ -158,6 +176,34 @@ export const PromoteToPortfolioModal: React.FC<Props> = ({
                 value={avgCost}
                 onChange={(e) => setAvgCost(e.target.value)}
                 placeholder="e.g. 185.50"
+                className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-slate-100 focus:outline-none focus:border-emerald-400"
+              />
+            </label>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <label className="space-y-1">
+              <span className="text-slate-400 block font-medium">Stop Loss ($)</span>
+              <input
+                type="number"
+                step="any"
+                min="0"
+                value={stopLoss}
+                onChange={(e) => setStopLoss(e.target.value)}
+                placeholder="Optional"
+                className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-slate-100 focus:outline-none focus:border-rose-400"
+              />
+            </label>
+
+            <label className="space-y-1">
+              <span className="text-slate-400 block font-medium">Take-Profit Target ($)</span>
+              <input
+                type="number"
+                step="any"
+                min="0"
+                value={priceTarget}
+                onChange={(e) => setPriceTarget(e.target.value)}
+                placeholder="Optional"
                 className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-slate-100 focus:outline-none focus:border-emerald-400"
               />
             </label>

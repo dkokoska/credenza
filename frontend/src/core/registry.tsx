@@ -12,6 +12,7 @@ import {
   Database,
   FilePenLine,
   Film,
+  Flag,
   Flame,
   Gamepad2,
   Gauge,
@@ -19,6 +20,8 @@ import {
   Globe,
   GraduationCap,
   Grid3X3,
+  Hammer,
+  HardDrive,
   History,
   Home,
   Layers,
@@ -39,7 +42,6 @@ import {
   Trophy,
   Tv,
   Type,
-  UserCheck,
   Users,
   Youtube,
 } from "lucide-react";
@@ -66,15 +68,18 @@ const TripDeskApp = React.lazy(() =>
 const GamesApp = React.lazy(() =>
   import("../apps/games/GamesApp").then((m) => ({ default: m.GamesApp }))
 );
+const SidequestApp = React.lazy(() =>
+  import("../apps/sidequest/SidequestApp").then((m) => ({ default: m.SidequestApp }))
+);
 
 const STOCK_NAV_ITEMS = [
   { id: "home", label: "Home", hash: "#/home", icon: <Home className="w-4 h-4" /> },
   { id: "portfolio", label: "Portfolio", hash: "#/portfolio", icon: <Briefcase className="w-4 h-4" /> },
+  { id: "endgame", label: "Endgame", hash: "#/endgame", icon: <Flag className="w-4 h-4" /> },
   { id: "prebuy", label: "Pre-Buy Pad", hash: "#/prebuy", icon: <Bookmark className="w-4 h-4" /> },
   { id: "dashboard", label: "Screening Room", hash: "#/screening", icon: <LayoutDashboard className="w-4 h-4" /> },
   { id: "compare", label: "Comparison Tool", hash: "#/compare", icon: <GitCompare className="w-4 h-4" /> },
   { id: "lists", label: "Curated Themes", hash: "#/themes", icon: <LayoutGrid className="w-4 h-4" /> },
-  { id: "insider", label: "Insider Trading", hash: "#/insider", icon: <UserCheck className="w-4 h-4" /> },
   { id: "markets", label: "Global Market Data", hash: "#/markets", icon: <Globe className="w-4 h-4" /> },
   { id: "sentiment", label: "Sentiment Hub", hash: "#/sentiment", icon: <Gauge className="w-4 h-4" /> },
   { id: "news", label: "Market Scoop", hash: "#/news", icon: <Newspaper className="w-4 h-4" /> },
@@ -145,6 +150,17 @@ const GAMES_NAV_ITEMS = [
   { id: "games_agent", label: "Game Master", hash: "#/games/agent", icon: <Bot className="w-4 h-4" /> },
 ];
 
+const SIDEQUEST_NAV_ITEMS = [
+  { id: "sidequest_hub", label: "Hub", hash: "#/sidequest/hub", icon: <Compass className="w-4 h-4" /> },
+  { id: "sidequest_map", label: "World Map", hash: "#/sidequest/map", icon: <MapIcon className="w-4 h-4" /> },
+  { id: "sidequest_crafting", label: "Crafting", hash: "#/sidequest/crafting", icon: <Hammer className="w-4 h-4" /> },
+  { id: "sidequest_tech", label: "Tech Tree", hash: "#/sidequest/tech", icon: <Layers className="w-4 h-4" /> },
+  { id: "sidequest_compendium", label: "Compendium", hash: "#/sidequest/compendium", icon: <Flame className="w-4 h-4" /> },
+  { id: "sidequest_quests", label: "Quests & Journal", hash: "#/sidequest/quests", icon: <ListChecks className="w-4 h-4" /> },
+  { id: "sidequest_steam", label: "Steam Library", hash: "#/sidequest/steam", icon: <HardDrive className="w-4 h-4" /> },
+  { id: "sidequest_agent", label: "Guide Agent", hash: "#/sidequest/agent", icon: <Bot className="w-4 h-4" /> },
+];
+
 export const APP_REGISTRY: AppManifest[] = [
   {
     id: "stocks",
@@ -162,6 +178,7 @@ export const APP_REGISTRY: AppManifest[] = [
       if (/^#\/stock\/[^/?#]+$/i.test(cleanHash)) return "detail";
       if (cleanHash === "#/watchlist") return "dashboard";
       if (cleanHash === "#/lists") return "lists";
+      if (cleanHash === "#/insider") return "news";
       const found = STOCK_NAV_ITEMS.find((n) => n.hash === cleanHash);
       return found ? found.id : null;
     },
@@ -240,6 +257,24 @@ export const APP_REGISTRY: AppManifest[] = [
     Component: GamesApp,
   },
   {
+    id: "sidequest",
+    name: "Sidequest",
+    subtitle: "Game Maps, Crafting & Quests",
+    pageTitle: "Sidequest — Interactive Game Maps, Crafting & Quest Atlas",
+    badgeCls: "from-amber-400 to-yellow-600 text-slate-950",
+    activeNavCls: "bg-amber-500/15 text-amber-300 border border-amber-500/30",
+    icon: <Compass className="w-4 h-4" />,
+    defaultTab: "sidequest_hub",
+    defaultHash: "#/sidequest/hub",
+    navItems: SIDEQUEST_NAV_ITEMS,
+    matchHash: (cleanHash: string) => {
+      if (cleanHash === "#/sidequest") return "sidequest_hub";
+      const found = SIDEQUEST_NAV_ITEMS.find((n) => n.hash === cleanHash);
+      return found ? found.id : null;
+    },
+    Component: SidequestApp,
+  },
+  {
     id: "watchroom",
     name: "Tube",
     subtitle: "Streaming Hub & TV Remotes",
@@ -279,6 +314,7 @@ export const APP_REGISTRY: AppManifest[] = [
 
 export function resolveRoute(rawHash: string): {
   isSystem: boolean;
+  isCompanion: boolean;
   appId: AppId | null;
   tab: string;
 } {
@@ -286,14 +322,17 @@ export function resolveRoute(rawHash: string): {
   const withoutQuery = trimmed.split("?")[0];
   const clean = withoutQuery === "#/" ? "#/" : withoutQuery.replace(/\/+$/, "");
   if (clean === "#/system") {
-    return { isSystem: true, appId: null, tab: "system" };
+    return { isSystem: true, isCompanion: false, appId: null, tab: "system" };
+  }
+  if (clean === "#/companion") {
+    return { isSystem: false, isCompanion: true, appId: null, tab: "companion" };
   }
   for (const app of APP_REGISTRY) {
     const tab = app.matchHash(clean);
     if (tab !== null) {
-      return { isSystem: false, appId: app.id, tab };
+      return { isSystem: false, isCompanion: false, appId: app.id, tab };
     }
   }
   const fallback = APP_REGISTRY[0];
-  return { isSystem: false, appId: fallback.id, tab: fallback.defaultTab };
+  return { isSystem: false, isCompanion: false, appId: fallback.id, tab: fallback.defaultTab };
 }

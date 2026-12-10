@@ -8,6 +8,7 @@ import {
   Loader2,
   Printer,
   RefreshCw,
+  Scale,
   Sparkles,
   Target,
   TrendingUp,
@@ -547,6 +548,125 @@ export const EssayInsightsPage: React.FC = () => {
                   </>
                 )}
               </div>
+
+              {/* Assignment / Scope Dual-Judge Calibration Rollup */}
+              {insights.dual_judge_rollup && insights.dual_judge_rollup.calibrated_count > 0 && (
+                <div className="bg-[#0d1424] border border-indigo-500/30 rounded-xl p-5 space-y-3 print-card">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Scale className="w-4 h-4 text-indigo-300" />
+                      <h2 className="text-sm font-bold text-slate-100">
+                        Dual-Judge Calibration Rollup (Local vs. Gemini)
+                      </h2>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                      <span className="px-2 py-0.5 rounded-full bg-slate-800 text-slate-300 font-medium tabular-nums">
+                        {insights.dual_judge_rollup.calibrated_count} /{" "}
+                        {insights.dual_judge_rollup.total_submissions} calibrated
+                      </span>
+                      <span
+                        className={`px-2 py-0.5 rounded-full font-semibold tabular-nums ${
+                          insights.dual_judge_rollup.agreement_rate_pct >= 80
+                            ? "bg-emerald-500/15 text-emerald-300 border border-emerald-500/30"
+                            : "bg-amber-500/15 text-amber-300 border border-amber-500/30"
+                        }`}
+                      >
+                        {insights.dual_judge_rollup.agreement_rate_pct.toFixed(0)}% agreement
+                      </span>
+                      <span
+                        className={`px-2 py-0.5 rounded-full font-semibold tabular-nums ${
+                          Math.abs(insights.dual_judge_rollup.avg_signed_bias_pct) <= 3
+                            ? "bg-slate-800 text-slate-300"
+                            : insights.dual_judge_rollup.avg_signed_bias_pct < 0
+                            ? "bg-amber-500/15 text-amber-300 border border-amber-500/30"
+                            : "bg-cyan-500/15 text-cyan-300 border border-cyan-500/30"
+                        }`}
+                      >
+                        {Math.abs(insights.dual_judge_rollup.avg_signed_bias_pct) <= 1
+                          ? "Balanced"
+                          : insights.dual_judge_rollup.avg_signed_bias_pct < 0
+                          ? `Local ${Math.abs(insights.dual_judge_rollup.avg_signed_bias_pct).toFixed(1)}% stricter`
+                          : `Local +${insights.dual_judge_rollup.avg_signed_bias_pct.toFixed(1)}% lenient`}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-2.5 text-xs">
+                    <div className="bg-slate-950/70 border border-slate-800 rounded-lg px-3 py-2">
+                      <div className="text-[10px] uppercase tracking-wider text-slate-500">
+                        Local Avg
+                      </div>
+                      <div className="text-sm font-bold text-slate-100 tabular-nums mt-0.5">
+                        {insights.dual_judge_rollup.avg_local_pct.toFixed(1)}%
+                      </div>
+                    </div>
+                    <div className="bg-slate-950/70 border border-slate-800 rounded-lg px-3 py-2">
+                      <div className="text-[10px] uppercase tracking-wider text-slate-500">
+                        Gemini Avg
+                      </div>
+                      <div className="text-sm font-bold text-slate-100 tabular-nums mt-0.5">
+                        {insights.dual_judge_rollup.avg_cloud_pct.toFixed(1)}%
+                      </div>
+                    </div>
+                    <div className="bg-slate-950/70 border border-slate-800 rounded-lg px-3 py-2">
+                      <div className="text-[10px] uppercase tracking-wider text-slate-500">
+                        Mean Abs Drift
+                      </div>
+                      <div className="text-sm font-bold text-indigo-300 tabular-nums mt-0.5">
+                        {insights.dual_judge_rollup.avg_abs_diff_pct.toFixed(1)}%
+                      </div>
+                    </div>
+                  </div>
+
+                  {insights.dual_judge_rollup.criteria_bias.length > 0 && (
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-[11px] text-left">
+                        <thead>
+                          <tr className="border-b border-slate-800 text-slate-400">
+                            <th className="py-1.5 pr-2 font-medium">Criterion</th>
+                            <th className="py-1.5 px-2 text-right font-medium">Local</th>
+                            <th className="py-1.5 px-2 text-right font-medium">Gemini</th>
+                            <th className="py-1.5 px-2 text-right font-medium">Bias</th>
+                            <th className="py-1.5 pl-2 text-right font-medium">Flagged</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-800/70">
+                          {insights.dual_judge_rollup.criteria_bias.map((c) => (
+                            <tr key={c.name}>
+                              <td className="py-1.5 pr-2 font-medium text-slate-200">{c.name}</td>
+                              <td className="py-1.5 px-2 text-right tabular-nums text-slate-300">
+                                {c.avg_local_pct.toFixed(1)}%
+                              </td>
+                              <td className="py-1.5 px-2 text-right tabular-nums text-slate-300">
+                                {c.avg_cloud_pct.toFixed(1)}%
+                              </td>
+                              <td
+                                className={`py-1.5 px-2 text-right tabular-nums font-semibold ${
+                                  Math.abs(c.avg_signed_bias_pct) > 10
+                                    ? "text-amber-300"
+                                    : "text-slate-300"
+                                }`}
+                              >
+                                {c.avg_signed_bias_pct >= 0 ? "+" : ""}
+                                {c.avg_signed_bias_pct.toFixed(1)}%
+                              </td>
+                              <td className="py-1.5 pl-2 text-right tabular-nums">
+                                {c.flagged_count > 0 ? (
+                                  <span className="px-1.5 py-0.5 rounded bg-rose-500/15 border border-rose-500/35 text-rose-300 font-semibold">
+                                    {c.flagged_count}
+                                  </span>
+                                ) : (
+                                  <span className="text-slate-500">0</span>
+                                )}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+              )}
 
               {/* Score Growth Timeline (especially useful in Student / Class view) */}
               {insights.timeline.length >= 2 && (

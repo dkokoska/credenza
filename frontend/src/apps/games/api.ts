@@ -1,5 +1,8 @@
 import { request } from "../../core/http";
 import type {
+  AiJudgeEntry,
+  AiJudgeResponse,
+  BotPlayResponse,
   CustomPuzzleSummary,
   GameHistoryEntry,
   GamesStatusResponse,
@@ -90,6 +93,21 @@ export const gamesApi = {
         body: JSON.stringify(payload),
       }
     ),
+
+  botPlay: (
+    roomCode: string,
+    payload: { player_id?: string; difficulty?: "casual" | "sharp" }
+  ) =>
+    request<BotPlayResponse>(`/api/games/rooms/${encodeURIComponent(roomCode)}/bot-play`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  judgeRound: (payload: { prompt: string; entries: AiJudgeEntry[] }) =>
+    request<AiJudgeResponse>("/api/games/ai/judge", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
 
   listCustomPuzzles: (gameType?: string) =>
     request<{ custom_puzzles: CustomPuzzleSummary[] }>(

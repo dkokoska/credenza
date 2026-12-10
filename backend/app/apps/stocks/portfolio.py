@@ -1,8 +1,11 @@
-from datetime import datetime, timezone
+from concurrent.futures import ThreadPoolExecutor
+from datetime import date, datetime, timedelta, timezone
 import json
+import math
 import sqlite3
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
+from ...core.llm import call_local_loaded_json, get_last_llm_model_used
 from .ai import (
     DEFAULT_GEMINI_MODEL,
     _clean_tickers,
@@ -25,6 +28,36 @@ from .markets import get_markets_overview
 from .scoring import score_stock
 
 PORTFOLIO_REVIEW_CACHE_KEY = "portfolio_review"
+
+
+def _us_eastern_tz(utc_dt: Optional[datetime] = None) -> timezone:
+    try:
+        from zoneinfo import ZoneInfo
+
+        return ZoneInfo("America/New_York")  # type: ignore[return-value]
+    except Exception:
+        ref = utc_dt or datetime.now(timezone.utc)
+        yr = ref.year
+        # Second Sunday in March (DST start) to First Sunday in November (DST end)
+        mar_first_wday = datetime(yr, 3, 1, tzinfo=timezone.utc).weekday()  # Mon=0..Sun=6
+        dst_start_day = 1 + (6 - mar_first_wday) % 7 + 7
+        nov_first_wday = datetime(yr, 11, 1, tzinfo=timezone.utc).weekday()
+        dst_end_day = 1 + (6 - nov_first_wday) % 7
+        dst_start = datetime(yr, 3, dst_start_day, 7, 0, tzinfo=timezone.utc)
+        dst_end = datetime(yr, 11, dst_end_day, 6, 0, tzinfo=timezone.utc)
+        return timezone(timedelta(hours=-4 if dst_start <= ref < dst_end else -5))
+
+
+def _to_et_date(iso_str: Optional[str]) -> Optional[date]:
+    if not iso_str:
+        return None
+    try:
+        dt = datetime.fromisoformat(str(iso_str).replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(_us_eastern_tz(dt)).date()
+    except Exception:
+        return None
 
 
 def _invalidate_portfolio_review(conn: sqlite3.Connection) -> None:
@@ -96,19 +129,163 @@ def _ensure_stock_row(conn: sqlite3.Connection, sym: str) -> None:
     )
 
 
-def get_portfolio_summary(conn: sqlite3.Connection) -> Dict[str, Any]:
+def _days_until_str(date_str: Optional[str]) -> Optional[int]:
+    if not date_str:
+        return None
+    raw = str(date_str).strip()[:10]
+    if len(raw) < 10:
+        return None
+    try:
+        target = date.fromisoformat(raw)
+    except ValueError:
+        return None
+    return (target - datetime.now(timezone.utc).date()).days
+
+
+def _validate_opt_nonneg(val: Optional[float], label: str) -> Optional[float]:
+    if val is None:
+        return None
+    num = float(val)
+    if num < 0:
+        raise ValueError(f"{label} cannot be negative.")
+    return num
+
+
+def _validate_target_weight(val: Optional[float]) -> Optional[float]:
+    if val is None:
+        return None
+    num = float(val)
+    if num < 0 or num > 100:
+        raise ValueError("Target weight % must be between 0 and 100.")
+    return round(num, 2)
+
+
+def _get_cash(conn: sqlite3.Connection) -> float:
     settings = get_settings(conn)
     try:
-        cash = max(0.0, float(settings.get("portfolio_cash") or 0.0))
+        return max(0.0, float(settings.get("portfolio_cash") or 0.0))
     except Exception:
-        cash = 0.0
+        return 0.0
+
+
+def _set_cash(conn: sqlite3.Connection, value: float, commit: bool = False) -> float:
+    clamped = round(max(0.0, float(value)), 2)
+    save_settings(conn, {"portfolio_cash": clamped}, commit=commit)
+    return clamped
+
+
+def _get_cash_apy(conn: sqlite3.Connection) -> float:
+    settings = get_settings(conn)
+    try:
+        raw = settings.get("portfolio_cash_apy_pct")
+        val = 3.25 if raw is None else float(raw)
+        return round(max(0.0, min(25.0, val)), 3)
+    except Exception:
+        return 3.25
+
+
+def _set_cash_apy(conn: sqlite3.Connection, value: float, commit: bool = False) -> float:
+    clamped = round(max(0.0, min(25.0, float(value))), 3)
+    save_settings(conn, {"portfolio_cash_apy_pct": clamped}, commit=commit)
+    return clamped
+
+
+def _log_tx(
+    conn: sqlite3.Connection,
+    symbol: Optional[str],
+    action: str,
+    shares_delta: float = 0.0,
+    price: Optional[float] = None,
+    cash_delta: float = 0.0,
+    realized_pnl: Optional[float] = None,
+    notes: str = "",
+) -> None:
+    now_iso = datetime.now(timezone.utc).isoformat()
+    conn.execute(
+        """
+        INSERT INTO portfolio_transactions (
+            symbol, action, shares_delta, price, cash_delta, realized_pnl, notes, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            symbol.strip().upper() if symbol else None,
+            action.strip().upper(),
+            round(float(shares_delta), 6),
+            round(float(price), 4) if price is not None else None,
+            round(float(cash_delta), 2),
+            round(float(realized_pnl), 2) if realized_pnl is not None else None,
+            (notes or "").strip(),
+            now_iso,
+        ),
+    )
+
+
+def _div_periods_per_year(freq: Optional[str]) -> float:
+    f = (freq or "").strip().lower()
+    if "month" in f:
+        return 12.0
+    if "semi" in f or "biannual" in f:
+        return 2.0
+    if "annual" in f or "year" in f:
+        return 1.0
+    return 4.0
+
+
+def record_portfolio_snapshot(
+    conn: sqlite3.Connection,
+    summary: Optional[Dict[str, Any]] = None,
+    commit: bool = True,
+) -> Optional[Dict[str, Any]]:
+    snap_sum = summary if summary is not None else get_portfolio_summary(conn)
+    if not snap_sum["holdings"] and snap_sum["cash"] <= 0:
+        return None
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    now_iso = datetime.now(timezone.utc).isoformat()
+    spy_row = conn.execute("SELECT price FROM stocks WHERE symbol IN ('SPY', '^GSPC') ORDER BY symbol DESC LIMIT 1").fetchone()
+    spy_close = float(spy_row["price"]) if (spy_row and spy_row["price"] is not None) else None
+    conn.execute(
+        """
+        INSERT INTO portfolio_snapshots (
+            date, total_value, equities_value, cash, total_cost, realized_pnl_cum, weighted_score, spy_close, recorded_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(date) DO UPDATE SET
+            total_value = excluded.total_value,
+            equities_value = excluded.equities_value,
+            cash = excluded.cash,
+            total_cost = excluded.total_cost,
+            realized_pnl_cum = excluded.realized_pnl_cum,
+            weighted_score = excluded.weighted_score,
+            spy_close = COALESCE(excluded.spy_close, portfolio_snapshots.spy_close),
+            recorded_at = excluded.recorded_at
+        """,
+        (
+            today,
+            float(snap_sum["total_value"]),
+            float(snap_sum["equities_value"]),
+            float(snap_sum["cash"]),
+            float(snap_sum["total_cost"]),
+            float(snap_sum.get("realized_pnl_total") or 0.0),
+            snap_sum.get("weighted_score"),
+            spy_close,
+            now_iso,
+        ),
+    )
+    if commit:
+        conn.commit()
+    return {"date": today, "total_value": float(snap_sum["total_value"])}
+
+
+def get_portfolio_summary(conn: sqlite3.Connection) -> Dict[str, Any]:
+    cash = _get_cash(conn)
+    cash_apy_pct = _get_cash_apy(conn)
 
     rows = conn.execute(
         """
-        SELECT h.symbol, h.shares, h.avg_cost, h.notes, h.updated_at,
-               s.name, s.sector, s.price, s.change, s.change_pct,
-               s.yield_fwd, s.div_rate_fwd, s.beta_24m,
-               s.composite_score, s.signal_tier, s.rsi_14, s.next_earnings_date,
+        SELECT h.symbol, h.shares, h.avg_cost, h.stop_loss, h.price_target, h.target_weight_pct, h.notes,
+               h.created_at, h.updated_at,
+               s.name, s.sector, s.price, s.change, s.change_pct, s.day_low, s.day_high,
+               s.yield_fwd, s.div_rate_fwd, s.ex_div_date, s.payout_date, s.div_frequency,
+               s.beta_24m, s.composite_score, s.signal_tier, s.rsi_14, s.next_earnings_date,
                s.model_bear_target, s.model_base_target, s.model_bull_target,
                s.model_asymmetry_rr, s.cycle_risk_level, s.durability_score, s.model_updated_at
         FROM portfolio_holdings h
@@ -116,6 +293,31 @@ def get_portfolio_summary(conn: sqlite3.Connection) -> Dict[str, Any]:
         ORDER BY h.symbol ASC
         """
     ).fetchall()
+
+    today_et = datetime.now(timezone.utc).astimezone(_us_eastern_tz()).date()
+    intraday_buys: Dict[str, Dict[str, float]] = {}
+    symbols_with_prior_tx = set()
+    buy_tx_rows = conn.execute(
+        """
+        SELECT symbol, shares_delta, price, cash_delta, created_at
+        FROM portfolio_transactions
+        WHERE symbol IS NOT NULL AND shares_delta > 0
+          AND action IN ('BUY', 'ADD', 'PROMOTE')
+        """
+    ).fetchall()
+    for tx in buy_tx_rows:
+        tx_sym = tx["symbol"]
+        tx_dt = _to_et_date(tx["created_at"])
+        if tx_dt is None:
+            continue
+        if tx_dt < today_et:
+            symbols_with_prior_tx.add(tx_sym)
+        elif tx_dt == today_et and tx["price"] is not None and float(tx["cash_delta"] or 0.0) < 0:
+            lot = intraday_buys.setdefault(tx_sym, {"shares": 0.0, "cost": 0.0})
+            sh_d = float(tx["shares_delta"])
+            px_d = float(tx["price"])
+            lot["shares"] += sh_d
+            lot["cost"] += sh_d * px_d
 
     deltas = get_score_deltas_7d(conn)
     memo_map = get_cached_memo_ratings(conn)
@@ -130,12 +332,20 @@ def get_portfolio_summary(conn: sqlite3.Connection) -> Dict[str, Any]:
     score_den = 0.0
     beta_num = 0.0
     beta_den = 0.0
+    bear_equities_val = 0.0
+    base_equities_val = 0.0
+    spy_down_15_pnl = 0.0
+    sector_buckets: Dict[str, Dict[str, Any]] = {}
 
     for r in rows:
         shares = float(r["shares"])
         avg_cost = float(r["avg_cost"])
+        stop_loss = float(r["stop_loss"]) if r["stop_loss"] is not None else None
+        price_target = float(r["price_target"]) if r["price_target"] is not None else None
+        target_wt = float(r["target_weight_pct"]) if r["target_weight_pct"] is not None else None
         cost_basis = shares * avg_cost
-        price = float(r["price"]) if r["price"] is not None else avg_cost
+        live_price = float(r["price"]) if r["price"] is not None else None
+        price = live_price if live_price is not None else avg_cost
         market_value = shares * price
         total_pnl = market_value - cost_basis
         total_pnl_pct = (total_pnl / cost_basis) if cost_basis > 0 else None
@@ -143,12 +353,45 @@ def get_portfolio_summary(conn: sqlite3.Connection) -> Dict[str, Any]:
         chg = float(r["change"]) if r["change"] is not None else None
         chg_pct = float(r["change_pct"]) if r["change_pct"] is not None else None
         if chg is not None:
-            day_pnl = shares * chg
+            per_share_chg = chg
         elif chg_pct is not None and (1.0 + chg_pct) > 0:
-            prev_px = price / (1.0 + chg_pct)
-            day_pnl = shares * (price - prev_px)
+            prev_px_est = price / (1.0 + chg_pct)
+            per_share_chg = price - prev_px_est
         else:
-            day_pnl = 0.0
+            per_share_chg = 0.0
+        prev_px = price - per_share_chg
+
+        lot_today = intraday_buys.get(r["symbol"])
+        created_et = _to_et_date(r["created_at"] or r["updated_at"])
+        day_low = float(r["day_low"]) if r["day_low"] is not None else None
+        day_high = float(r["day_high"]) if r["day_high"] is not None else None
+
+        if lot_today and lot_today["shares"] > 0:
+            intraday_sh = min(shares, lot_today["shares"])
+            overnight_sh = max(0.0, shares - intraday_sh)
+            avg_intraday_px = lot_today["cost"] / lot_today["shares"]
+            day_pnl = overnight_sh * per_share_chg + intraday_sh * (price - avg_intraday_px)
+            day_basis = overnight_sh * prev_px + intraday_sh * avg_intraday_px
+            holding_day_pnl_pct = (day_pnl / day_basis) if day_basis > 0 else chg_pct
+            intraday_basis = True
+        elif (
+            created_et == today_et
+            and r["symbol"] not in symbols_with_prior_tx
+            and live_price is not None
+            and day_low is not None
+            and day_high is not None
+            and day_low > 0
+            and day_high >= day_low
+            and (day_low * 0.995) <= avg_cost <= (day_high * 1.005)
+        ):
+            day_pnl = shares * (price - avg_cost)
+            day_basis = shares * avg_cost
+            holding_day_pnl_pct = (day_pnl / day_basis) if day_basis > 0 else chg_pct
+            intraday_basis = True
+        else:
+            day_pnl = shares * per_share_chg
+            holding_day_pnl_pct = chg_pct
+            intraday_basis = False
 
         yield_fwd = float(r["yield_fwd"]) if r["yield_fwd"] is not None else None
         div_rate_fwd = float(r["div_rate_fwd"]) if r["div_rate_fwd"] is not None else None
@@ -161,11 +404,62 @@ def get_portfolio_summary(conn: sqlite3.Connection) -> Dict[str, Any]:
 
         beta = float(r["beta_24m"]) if r["beta_24m"] is not None else None
         comp_score = float(r["composite_score"]) if r["composite_score"] is not None else None
+        rsi = float(r["rsi_14"]) if r["rsi_14"] is not None else None
+        delta_7d = deltas.get(r["symbol"])
+        m_bear = float(r["model_bear_target"]) if r["model_bear_target"] is not None else None
+        m_base = float(r["model_base_target"]) if r["model_base_target"] is not None else None
+        m_bull = float(r["model_bull_target"]) if r["model_bull_target"] is not None else None
+        dur_score = int(r["durability_score"]) if r["durability_score"] is not None else None
 
-        live_up, live_rr = compute_live_model_metrics(
-            r["price"], r["model_bear_target"], r["model_base_target"]
-        )
+        live_up, live_rr = compute_live_model_metrics(r["price"], r["model_bear_target"], r["model_base_target"])
         stored_rr = float(r["model_asymmetry_rr"]) if r["model_asymmetry_rr"] is not None else None
+
+        stop_dist_pct: Optional[float] = None
+        if stop_loss is not None and stop_loss > 0 and live_price is not None and live_price > 0:
+            stop_dist_pct = round((live_price - stop_loss) / live_price, 4)
+
+        target_dist_pct: Optional[float] = None
+        if price_target is not None and price_target > 0 and live_price is not None and live_price > 0:
+            target_dist_pct = round((price_target - live_price) / live_price, 4)
+
+        risk_flags: List[str] = []
+        if stop_dist_pct is not None:
+            if stop_dist_pct <= 0:
+                risk_flags.append("Stop Hit")
+            elif stop_dist_pct <= 0.03:
+                risk_flags.append("Near Stop")
+        if target_dist_pct is not None and target_dist_pct <= 0:
+            risk_flags.append("Target Hit")
+        if dur_score is not None and m_base is not None and live_price is not None and live_price >= m_base:
+            risk_flags.append("Model Base Hit")
+        if rsi is not None and rsi >= 75.0:
+            risk_flags.append("RSI Overbought")
+        if delta_7d is not None and delta_7d <= -8.0:
+            risk_flags.append("Score Drop")
+        edays = _days_until_str(r["next_earnings_date"])
+        if edays is not None and 0 <= edays <= 5:
+            risk_flags.append(f"Earnings {edays}d")
+        if r["cycle_risk_level"] == "High":
+            risk_flags.append("High Cycle Risk")
+
+        bear_px = (
+            m_bear
+            if (m_bear is not None and m_bear > 0)
+            else (stop_loss if (stop_loss is not None and stop_loss > 0) else price * 0.85)
+        )
+        base_px = (
+            m_base
+            if (m_base is not None and m_base > 0)
+            else (price_target if (price_target is not None and price_target > 0) else price)
+        )
+        bear_equities_val += shares * bear_px
+        base_equities_val += shares * base_px
+        spy_down_15_pnl += -0.15 * (beta if (beta is not None and beta > 0) else 1.0) * market_value
+
+        sec_name = (r["sector"] or "Other").strip() or "Other"
+        bucket = sector_buckets.setdefault(sec_name, {"sector": sec_name, "value": 0.0, "count": 0})
+        bucket["value"] += market_value
+        bucket["count"] += 1
 
         equities_value += market_value
         total_cost += cost_basis
@@ -186,6 +480,14 @@ def get_portfolio_summary(conn: sqlite3.Connection) -> Dict[str, Any]:
             "sector": r["sector"],
             "shares": round(shares, 6),
             "avg_cost": round(avg_cost, 4),
+            "stop_loss": round(stop_loss, 4) if stop_loss is not None else None,
+            "price_target": round(price_target, 4) if price_target is not None else None,
+            "target_weight_pct": round(target_wt, 2) if target_wt is not None else None,
+            "weight_drift_pct": None,
+            "rebalance_delta_usd": None,
+            "stop_distance_pct": stop_dist_pct,
+            "target_distance_pct": target_dist_pct,
+            "risk_flags": risk_flags,
             "notes": r["notes"] or "",
             "price": round(float(r["price"]), 4) if r["price"] is not None else None,
             "change": round(chg, 4) if chg is not None else None,
@@ -195,54 +497,170 @@ def get_portfolio_summary(conn: sqlite3.Connection) -> Dict[str, Any]:
             "total_pnl": round(total_pnl, 2),
             "total_pnl_pct": round(total_pnl_pct, 6) if total_pnl_pct is not None else None,
             "day_pnl": round(day_pnl, 2),
+            "day_pnl_pct": round(holding_day_pnl_pct, 6) if holding_day_pnl_pct is not None else None,
+            "intraday_basis": intraday_basis,
             "weight_pct": 0.0,
             "annual_dividend": round(annual_div, 2),
             "yield_fwd": yield_fwd,
+            "div_rate_fwd": div_rate_fwd,
+            "ex_div_date": r["ex_div_date"],
+            "payout_date": r["payout_date"],
+            "div_frequency": r["div_frequency"],
             "beta_24m": beta,
             "composite_score": comp_score,
             "signal_tier": r["signal_tier"],
-            "score_delta_7d": deltas.get(r["symbol"]),
-            "rsi_14": float(r["rsi_14"]) if r["rsi_14"] is not None else None,
+            "score_delta_7d": delta_7d,
+            "rsi_14": rsi,
             "next_earnings_date": r["next_earnings_date"],
             "ai_verdict": (memo_map.get(r["symbol"]) or {}).get("ai_verdict"),
             "ai_conviction": (memo_map.get(r["symbol"]) or {}).get("ai_conviction"),
             "ai_memo_at": (memo_map.get(r["symbol"]) or {}).get("ai_memo_at"),
-            "model_bear_target": float(r["model_bear_target"]) if r["model_bear_target"] is not None else None,
-            "model_base_target": float(r["model_base_target"]) if r["model_base_target"] is not None else None,
-            "model_bull_target": float(r["model_bull_target"]) if r["model_bull_target"] is not None else None,
+            "model_bear_target": m_bear,
+            "model_base_target": m_base,
+            "model_bull_target": m_bull,
             "model_upside_pct": live_up,
-            "model_asymmetry_rr": live_rr if live_rr is not None else stored_rr,
+            "model_asymmetry_rr": live_rr if live_up is not None else (live_rr if live_rr is not None else stored_rr),
             "cycle_risk_level": r["cycle_risk_level"],
-            "durability_score": int(r["durability_score"]) if r["durability_score"] is not None else None,
+            "durability_score": dur_score,
             "model_updated_at": r["model_updated_at"],
             "updated_at": r["updated_at"],
         })
 
     total_value = equities_value + cash
+    hhi = 0.0
+    max_pos_w = 0.0
     for item in raw_items:
-        item["weight_pct"] = round((item["market_value"] / total_value) * 100.0, 2) if total_value > 0 else 0.0
+        w_pct = round((item["market_value"] / total_value) * 100.0, 2) if total_value > 0 else 0.0
+        item["weight_pct"] = w_pct
+        if item.get("target_weight_pct") is not None and total_value > 0:
+            tw = float(item["target_weight_pct"])
+            item["weight_drift_pct"] = round(w_pct - tw, 2)
+            target_val = (tw / 100.0) * total_value
+            item["rebalance_delta_usd"] = round(target_val - item["market_value"], 2)
+        hhi += w_pct * w_pct
+        if w_pct > max_pos_w:
+            max_pos_w = w_pct
+    if cash > 0 and total_value > 0:
+        cash_w = round((cash / total_value) * 100.0, 2)
+        hhi += cash_w * cash_w
+        sector_buckets["Cash"] = {"sector": "Cash", "value": cash, "count": 0}
+
+    sector_weights: List[Dict[str, Any]] = [
+        {
+            "sector": b["sector"],
+            "value": round(b["value"], 2),
+            "weight_pct": round((b["value"] / total_value) * 100.0, 1) if total_value > 0 else 0.0,
+            "count": b["count"],
+        }
+        for b in sector_buckets.values()
+    ]
+    sector_weights.sort(key=lambda x: x["weight_pct"], reverse=True)
 
     raw_items.sort(key=lambda x: x["market_value"], reverse=True)
 
     total_pnl = equities_value - total_cost
     total_pnl_pct = (total_pnl / total_cost) if total_cost > 0 else None
     day_pnl_pct = (total_day_pnl / (prev_equities_value + cash)) if (prev_equities_value + cash) > 0 and equities_value > 0 else None
-    portfolio_yield = (total_annual_div / total_value) if total_value > 0 else None
+    equities_day_pnl_pct = (total_day_pnl / prev_equities_value) if prev_equities_value > 0 and equities_value > 0 else None
+    annual_cash_interest = round(cash * (cash_apy_pct / 100.0), 2)
+    total_annual_income = round(total_annual_div + annual_cash_interest, 2)
+    portfolio_yield = (total_annual_income / total_value) if total_value > 0 else None
+
+    bear_case_value = round(bear_equities_val + cash, 2)
+    base_case_value = round(base_equities_val + cash, 2)
+    bear_dd_pct = round((bear_case_value - total_value) / total_value, 4) if total_value > 0 and raw_items else None
+    base_up_pct = round((base_case_value - total_value) / total_value, 4) if total_value > 0 and raw_items else None
+
+    realized_row = conn.execute(
+        "SELECT COALESCE(SUM(realized_pnl), 0) AS total_r FROM portfolio_transactions WHERE realized_pnl IS NOT NULL"
+    ).fetchone()
+    realized_pnl_total = round(float(realized_row["total_r"] or 0.0), 2) if realized_row else 0.0
+
+    tx_rows = conn.execute(
+        """
+        SELECT id, symbol, action, shares_delta, price, cash_delta, realized_pnl, notes, created_at
+        FROM portfolio_transactions
+        ORDER BY id DESC
+        LIMIT 30
+        """
+    ).fetchall()
+    recent_transactions = [
+        {
+            "id": int(t["id"]),
+            "symbol": t["symbol"],
+            "action": t["action"],
+            "shares_delta": float(t["shares_delta"] or 0.0),
+            "price": float(t["price"]) if t["price"] is not None else None,
+            "cash_delta": float(t["cash_delta"] or 0.0),
+            "realized_pnl": float(t["realized_pnl"]) if t["realized_pnl"] is not None else None,
+            "notes": t["notes"] or "",
+            "created_at": t["created_at"],
+        }
+        for t in tx_rows
+    ]
+
+    upcoming_dividends: List[Dict[str, Any]] = []
+    for item in raw_items:
+        div_rate = item.pop("div_rate_fwd", None)
+        ann_div = float(item.get("annual_dividend") or 0.0)
+        ex_dt = item.get("ex_div_date")
+        if ann_div > 0 or ex_dt:
+            d_ex = _days_until_str(ex_dt)
+            periods = _div_periods_per_year(item.get("div_frequency"))
+            est_next = round(ann_div / periods, 2) if ann_div > 0 else 0.0
+            upcoming_dividends.append(
+                {
+                    "symbol": item["symbol"],
+                    "name": item.get("name"),
+                    "shares": item["shares"],
+                    "ex_div_date": ex_dt,
+                    "payout_date": item.get("payout_date"),
+                    "div_frequency": item.get("div_frequency"),
+                    "div_rate_fwd": div_rate,
+                    "yield_fwd": item.get("yield_fwd"),
+                    "annual_dividend": round(ann_div, 2),
+                    "est_next_payout": est_next,
+                    "days_until_ex": d_ex,
+                }
+            )
+    upcoming_dividends.sort(
+        key=lambda d: (
+            0 if (d["days_until_ex"] is not None and d["days_until_ex"] >= 0) else 1,
+            d["days_until_ex"] if (d["days_until_ex"] is not None and d["days_until_ex"] >= 0) else 9999,
+            -d["annual_dividend"],
+        )
+    )
 
     return {
         "holdings": raw_items,
         "cash": round(cash, 2),
+        "cash_apy_pct": cash_apy_pct,
+        "annual_cash_interest": annual_cash_interest,
+        "total_annual_income": total_annual_income,
         "equities_value": round(equities_value, 2),
         "total_value": round(total_value, 2),
         "total_cost": round(total_cost, 2),
         "day_pnl": round(total_day_pnl, 2),
         "day_pnl_pct": round(day_pnl_pct, 6) if day_pnl_pct is not None else None,
+        "equities_day_pnl_pct": round(equities_day_pnl_pct, 6) if equities_day_pnl_pct is not None else None,
         "total_pnl": round(total_pnl, 2),
         "total_pnl_pct": round(total_pnl_pct, 6) if total_pnl_pct is not None else None,
+        "realized_pnl_total": realized_pnl_total,
+        "total_return_with_realized": round(total_pnl + realized_pnl_total, 2),
         "annual_dividend": round(total_annual_div, 2),
         "portfolio_yield": round(portfolio_yield, 6) if portfolio_yield is not None else None,
         "weighted_score": round(score_num / score_den, 1) if score_den > 0 else None,
         "weighted_beta": round(beta_num / beta_den, 2) if beta_den > 0 else None,
+        "sector_weights": sector_weights,
+        "concentration_hhi": round(hhi, 0),
+        "max_position_weight_pct": round(max_pos_w, 2),
+        "bear_case_value": bear_case_value,
+        "bear_case_drawdown_pct": bear_dd_pct,
+        "base_case_value": base_case_value,
+        "base_case_upside_pct": base_up_pct,
+        "stress_spy_down_15_pnl": round(spy_down_15_pnl, 2),
+        "upcoming_dividends": upcoming_dividends,
+        "recent_transactions": recent_transactions,
     }
 
 
@@ -253,6 +671,11 @@ def upsert_holding(
     avg_cost: float,
     notes: str = "",
     commit: bool = True,
+    stop_loss: Optional[float] = None,
+    price_target: Optional[float] = None,
+    target_weight_pct: Optional[float] = None,
+    adjust_cash: bool = False,
+    log_tx: bool = True,
 ) -> Dict[str, Any]:
     sym = (symbol or "").strip().upper()
     if not sym:
@@ -261,23 +684,53 @@ def upsert_holding(
         raise ValueError("Shares must be greater than 0.")
     if avg_cost < 0:
         raise ValueError("Average cost basis cannot be negative.")
+    s_loss = _validate_opt_nonneg(stop_loss, "Stop loss")
+    p_target = _validate_opt_nonneg(price_target, "Price target")
+    t_wt = _validate_target_weight(target_weight_pct)
+
+    prev = conn.execute(
+        "SELECT shares, avg_cost FROM portfolio_holdings WHERE symbol = ?",
+        (sym,),
+    ).fetchone()
+    old_shares = float(prev["shares"]) if prev else 0.0
+    delta_shares = float(shares) - old_shares
+    cash_delta = 0.0
+    if adjust_cash and abs(delta_shares) > 1e-9:
+        cur_cash = _get_cash(conn)
+        cash_delta = round(-delta_shares * float(avg_cost), 2)
+        _set_cash(conn, cur_cash + cash_delta, commit=False)
 
     _ensure_stock_row(conn, sym)
     now_iso = datetime.now(timezone.utc).isoformat()
     conn.execute(
         """
-        INSERT INTO portfolio_holdings (symbol, shares, avg_cost, notes, updated_at)
-        VALUES (?, ?, ?, ?, ?)
+        INSERT INTO portfolio_holdings (symbol, shares, avg_cost, stop_loss, price_target, target_weight_pct, notes, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(symbol) DO UPDATE SET
             shares = excluded.shares,
             avg_cost = excluded.avg_cost,
+            stop_loss = excluded.stop_loss,
+            price_target = excluded.price_target,
+            target_weight_pct = excluded.target_weight_pct,
             notes = excluded.notes,
+            created_at = COALESCE(portfolio_holdings.created_at, excluded.created_at),
             updated_at = excluded.updated_at
         """,
-        (sym, float(shares), float(avg_cost), (notes or "").strip(), now_iso),
+        (sym, float(shares), float(avg_cost), s_loss, p_target, t_wt, (notes or "").strip(), now_iso, now_iso),
     )
+    if log_tx:
+        _log_tx(
+            conn,
+            sym,
+            "BUY" if prev is None else "EDIT",
+            delta_shares,
+            float(avg_cost),
+            cash_delta,
+            notes=notes,
+        )
     _invalidate_portfolio_review(conn)
     if commit:
+        record_portfolio_snapshot(conn, commit=False)
         conn.commit()
     return get_portfolio_summary(conn)
 
@@ -288,45 +741,652 @@ def update_holding(
     shares: float,
     avg_cost: float,
     notes: str = "",
+    stop_loss: Optional[float] = None,
+    price_target: Optional[float] = None,
+    target_weight_pct: Optional[float] = None,
+    adjust_cash: bool = False,
+    execution_price: Optional[float] = None,
 ) -> Dict[str, Any]:
     sym = (symbol or "").strip().upper()
     if shares <= 0:
         raise ValueError("Shares must be greater than 0.")
     if avg_cost < 0:
         raise ValueError("Average cost basis cannot be negative.")
+    s_loss = _validate_opt_nonneg(stop_loss, "Stop loss")
+    p_target = _validate_opt_nonneg(price_target, "Price target")
+    t_wt = _validate_target_weight(target_weight_pct)
+
+    prev = conn.execute(
+        "SELECT shares, avg_cost FROM portfolio_holdings WHERE symbol = ?",
+        (sym,),
+    ).fetchone()
+    if not prev:
+        raise ValueError(f"Holding {sym} not found in portfolio.")
+    old_shares = float(prev["shares"])
+    old_cost = float(prev["avg_cost"])
+    delta_shares = float(shares) - old_shares
+    cash_delta = 0.0
+    realized_pnl: Optional[float] = None
+    exec_px = float(execution_price) if execution_price is not None else float(avg_cost)
+
+    if adjust_cash and abs(delta_shares) > 1e-9:
+        cur_cash = _get_cash(conn)
+        cash_delta = round(-delta_shares * exec_px, 2)
+        _set_cash(conn, cur_cash + cash_delta, commit=False)
+        if delta_shares < 0:
+            realized_pnl = round(abs(delta_shares) * (exec_px - old_cost), 2)
+
     now_iso = datetime.now(timezone.utc).isoformat()
-    res = conn.execute(
+    conn.execute(
         """
         UPDATE portfolio_holdings
-        SET shares = ?, avg_cost = ?, notes = ?, updated_at = ?
+        SET shares = ?, avg_cost = ?, stop_loss = ?, price_target = ?, target_weight_pct = ?, notes = ?, updated_at = ?
         WHERE symbol = ?
         """,
-        (float(shares), float(avg_cost), (notes or "").strip(), now_iso, sym),
+        (float(shares), float(avg_cost), s_loss, p_target, t_wt, (notes or "").strip(), now_iso, sym),
     )
-    if res.rowcount == 0:
-        raise ValueError(f"Holding {sym} not found in portfolio.")
+    tx_action = "ADD" if (adjust_cash and delta_shares > 1e-9) else ("TRIM" if (adjust_cash and delta_shares < -1e-9) else "EDIT")
+    _log_tx(
+        conn,
+        sym,
+        tx_action,
+        delta_shares,
+        exec_px,
+        cash_delta,
+        realized_pnl=realized_pnl,
+        notes=notes,
+    )
     _invalidate_portfolio_review(conn)
+    record_portfolio_snapshot(conn, commit=False)
     conn.commit()
     return get_portfolio_summary(conn)
 
 
-def delete_holding(conn: sqlite3.Connection, symbol: str) -> Dict[str, Any]:
+def execute_trade(
+    conn: sqlite3.Connection,
+    symbol: str,
+    action: str,
+    shares: float,
+    price: float,
+    adjust_cash: bool = True,
+    stop_loss: Optional[float] = None,
+    price_target: Optional[float] = None,
+    target_weight_pct: Optional[float] = None,
+    notes: str = "",
+) -> Dict[str, Any]:
     sym = (symbol or "").strip().upper()
-    res = conn.execute("DELETE FROM portfolio_holdings WHERE symbol = ?", (sym,))
-    if res.rowcount == 0:
-        raise ValueError(f"Holding {sym} not found in portfolio.")
+    act = (action or "").strip().lower()
+    if not sym:
+        raise ValueError("Ticker symbol is required.")
+    if act not in ("buy", "sell"):
+        raise ValueError("Trade action must be 'buy' or 'sell'.")
+    if shares <= 0:
+        raise ValueError("Trade shares must be greater than 0.")
+    if price < 0:
+        raise ValueError("Trade price cannot be negative.")
+    s_loss = _validate_opt_nonneg(stop_loss, "Stop loss")
+    p_target = _validate_opt_nonneg(price_target, "Price target")
+    t_wt = _validate_target_weight(target_weight_pct)
+
+    existing = conn.execute(
+        "SELECT shares, avg_cost, stop_loss, price_target, target_weight_pct, notes FROM portfolio_holdings WHERE symbol = ?",
+        (sym,),
+    ).fetchone()
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    if act == "buy":
+        cash_delta = round(-float(shares) * float(price), 2) if adjust_cash else 0.0
+        if adjust_cash:
+            _set_cash(conn, _get_cash(conn) + cash_delta, commit=False)
+
+        if existing:
+            old_sh = float(existing["shares"])
+            old_cost = float(existing["avg_cost"])
+            new_sh = round(old_sh + float(shares), 6)
+            new_cost = ((old_sh * old_cost) + (float(shares) * float(price))) / new_sh
+            eff_stop = s_loss if s_loss is not None else existing["stop_loss"]
+            eff_target = p_target if p_target is not None else existing["price_target"]
+            eff_wt = t_wt if t_wt is not None else existing["target_weight_pct"]
+            eff_notes = (notes or "").strip() or (existing["notes"] or "")
+            conn.execute(
+                """
+                UPDATE portfolio_holdings
+                SET shares = ?, avg_cost = ?, stop_loss = ?, price_target = ?, target_weight_pct = ?, notes = ?, updated_at = ?
+                WHERE symbol = ?
+                """,
+                (new_sh, new_cost, eff_stop, eff_target, eff_wt, eff_notes, now_iso, sym),
+            )
+            _log_tx(conn, sym, "ADD", float(shares), float(price), cash_delta, notes=notes)
+        else:
+            upsert_holding(
+                conn,
+                sym,
+                float(shares),
+                float(price),
+                notes=notes,
+                commit=False,
+                stop_loss=s_loss,
+                price_target=p_target,
+                target_weight_pct=t_wt,
+                adjust_cash=False,
+                log_tx=False,
+            )
+            _log_tx(conn, sym, "BUY", float(shares), float(price), cash_delta, notes=notes)
+    else:
+        if not existing:
+            raise ValueError(f"Holding {sym} not found in portfolio.")
+        old_sh = float(existing["shares"])
+        old_cost = float(existing["avg_cost"])
+        if float(shares) > old_sh + 1e-6:
+            raise ValueError(f"Cannot sell {shares} shares of {sym} (only {old_sh} held).")
+        sell_sh = min(float(shares), old_sh)
+        realized_pnl = round((float(price) - old_cost) * sell_sh, 2)
+        cash_delta = round(sell_sh * float(price), 2) if adjust_cash else 0.0
+        if adjust_cash:
+            _set_cash(conn, _get_cash(conn) + cash_delta, commit=False)
+
+        rem_sh = round(old_sh - sell_sh, 6)
+        if rem_sh <= 1e-6:
+            conn.execute("DELETE FROM portfolio_holdings WHERE symbol = ?", (sym,))
+            tx_action = "SELL"
+        else:
+            conn.execute(
+                "UPDATE portfolio_holdings SET shares = ?, updated_at = ? WHERE symbol = ?",
+                (rem_sh, now_iso, sym),
+            )
+            tx_action = "TRIM"
+        _log_tx(
+            conn,
+            sym,
+            tx_action,
+            -sell_sh,
+            float(price),
+            cash_delta,
+            realized_pnl=realized_pnl,
+            notes=notes,
+        )
+
     _invalidate_portfolio_review(conn)
+    record_portfolio_snapshot(conn, commit=False)
     conn.commit()
     return get_portfolio_summary(conn)
 
 
-def update_portfolio_cash(conn: sqlite3.Connection, cash: float) -> Dict[str, Any]:
+def delete_holding(
+    conn: sqlite3.Connection,
+    symbol: str,
+    adjust_cash: bool = False,
+    sale_price: Optional[float] = None,
+) -> Dict[str, Any]:
+    sym = (symbol or "").strip().upper()
+    row = conn.execute(
+        """
+        SELECT h.shares, h.avg_cost, s.price AS live_price
+        FROM portfolio_holdings h
+        LEFT JOIN stocks s ON s.symbol = h.symbol
+        WHERE h.symbol = ?
+        """,
+        (sym,),
+    ).fetchone()
+    if not row:
+        raise ValueError(f"Holding {sym} not found in portfolio.")
+
+    shares = float(row["shares"])
+    avg_cost = float(row["avg_cost"])
+    live_px = float(row["live_price"]) if row["live_price"] is not None else None
+    cash_delta = 0.0
+    realized_pnl: Optional[float] = None
+    used_px: Optional[float] = None
+    if adjust_cash:
+        used_px = float(sale_price) if sale_price is not None else (live_px if live_px is not None else avg_cost)
+        if used_px < 0:
+            raise ValueError("Sale price cannot be negative.")
+        cash_delta = round(shares * used_px, 2)
+        realized_pnl = round((used_px - avg_cost) * shares, 2)
+        _set_cash(conn, _get_cash(conn) + cash_delta, commit=False)
+
+    conn.execute("DELETE FROM portfolio_holdings WHERE symbol = ?", (sym,))
+    _log_tx(
+        conn,
+        sym,
+        "SELL" if adjust_cash else "REMOVE",
+        -shares,
+        used_px,
+        cash_delta,
+        realized_pnl=realized_pnl,
+        notes="Closed position" if adjust_cash else "Removed position",
+    )
+    _invalidate_portfolio_review(conn)
+    record_portfolio_snapshot(conn, commit=False)
+    conn.commit()
+    return get_portfolio_summary(conn)
+
+
+def update_portfolio_cash(
+    conn: sqlite3.Connection,
+    cash: float,
+    cash_apy_pct: Optional[float] = None,
+) -> Dict[str, Any]:
     if cash < 0:
         raise ValueError("Cash balance cannot be negative.")
-    save_settings(conn, {"portfolio_cash": float(cash)})
+    if cash_apy_pct is not None and (cash_apy_pct < 0 or cash_apy_pct > 25):
+        raise ValueError("Cash APY % must be between 0 and 25.")
+    old_cash = _get_cash(conn)
+    new_cash = _set_cash(conn, float(cash), commit=False)
+    if cash_apy_pct is not None:
+        _set_cash_apy(conn, float(cash_apy_pct), commit=False)
+    delta = round(new_cash - old_cash, 2)
+    if abs(delta) >= 0.01:
+        _log_tx(conn, None, "CASH_SET", 0.0, None, delta, notes=f"Cash balance set to ${new_cash:,.2f}")
     _invalidate_portfolio_review(conn)
+    record_portfolio_snapshot(conn, commit=False)
     conn.commit()
     return get_portfolio_summary(conn)
+
+
+def apply_cash_flow(
+    conn: sqlite3.Connection,
+    action: str,
+    amount: float,
+    notes: str = "",
+) -> Dict[str, Any]:
+    act = (action or "").strip().lower()
+    if act not in ("deposit", "withdraw", "set"):
+        raise ValueError("Cash action must be 'deposit', 'withdraw', or 'set'.")
+    old_cash = _get_cash(conn)
+    if act == "set":
+        if amount < 0:
+            raise ValueError("Cash balance cannot be negative.")
+        new_cash = _set_cash(conn, float(amount), commit=False)
+        delta = round(new_cash - old_cash, 2)
+        tx_act = "CASH_SET"
+    elif act == "deposit":
+        if amount <= 0:
+            raise ValueError("Deposit amount must be greater than 0.")
+        new_cash = _set_cash(conn, old_cash + float(amount), commit=False)
+        delta = round(float(amount), 2)
+        tx_act = "CASH_DEPOSIT"
+    else:
+        if amount <= 0:
+            raise ValueError("Withdrawal amount must be greater than 0.")
+        new_cash = _set_cash(conn, old_cash - float(amount), commit=False)
+        delta = round(new_cash - old_cash, 2)
+        tx_act = "CASH_WITHDRAW"
+
+    _log_tx(conn, None, tx_act, 0.0, None, delta, notes=notes)
+    _invalidate_portfolio_review(conn)
+    record_portfolio_snapshot(conn, commit=False)
+    conn.commit()
+    return get_portfolio_summary(conn)
+
+
+def list_transactions(conn: sqlite3.Connection, limit: int = 50) -> List[Dict[str, Any]]:
+    rows = conn.execute(
+        """
+        SELECT id, symbol, action, shares_delta, price, cash_delta, realized_pnl, notes, created_at
+        FROM portfolio_transactions
+        ORDER BY id DESC
+        LIMIT ?
+        """,
+        (max(1, min(limit, 200)),),
+    ).fetchall()
+    return [
+        {
+            "id": int(r["id"]),
+            "symbol": r["symbol"],
+            "action": r["action"],
+            "shares_delta": float(r["shares_delta"] or 0.0),
+            "price": float(r["price"]) if r["price"] is not None else None,
+            "cash_delta": float(r["cash_delta"] or 0.0),
+            "realized_pnl": float(r["realized_pnl"]) if r["realized_pnl"] is not None else None,
+            "notes": r["notes"] or "",
+            "created_at": r["created_at"],
+        }
+        for r in rows
+    ]
+
+
+def delete_transaction(conn: sqlite3.Connection, tx_id: int) -> Dict[str, Any]:
+    res = conn.execute("DELETE FROM portfolio_transactions WHERE id = ?", (int(tx_id),))
+    if res.rowcount == 0:
+        raise ValueError(f"Transaction #{tx_id} not found.")
+    conn.commit()
+    return get_portfolio_summary(conn)
+
+
+def _max_drawdown_pct(values: List[float]) -> Optional[float]:
+    if len(values) < 2:
+        return None
+    peak = values[0]
+    worst_dd = 0.0
+    for v in values:
+        if v > peak:
+            peak = v
+        if peak > 0:
+            dd = (v - peak) / peak
+            if dd < worst_dd:
+                worst_dd = dd
+    return round(worst_dd * 100.0, 2)
+
+
+def get_portfolio_history(
+    conn: sqlite3.Connection,
+    period: str = "3M",
+    mode: str = "auto",
+) -> Dict[str, Any]:
+    p_upper = (period or "3M").strip().upper()
+    if p_upper not in ("1M", "3M", "6M", "1Y", "3Y", "ALL"):
+        p_upper = "3M"
+    m_clean = (mode or "auto").strip().lower()
+    if m_clean not in ("auto", "snapshots", "backfill"):
+        m_clean = "auto"
+
+    days_map = {"1M": 32, "3M": 95, "6M": 185, "1Y": 366, "3Y": 1100, "ALL": 3650}
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=days_map[p_upper])).strftime("%Y-%m-%d")
+    now_iso = datetime.now(timezone.utc).isoformat()
+
+    summary = get_portfolio_summary(conn)
+    if summary["holdings"] or summary["cash"] > 0:
+        record_portfolio_snapshot(conn, summary=summary, commit=True)
+
+    snap_rows = conn.execute(
+        """
+        SELECT date, total_value, equities_value, cash, spy_close
+        FROM portfolio_snapshots
+        WHERE date >= ?
+        ORDER BY date ASC
+        """,
+        (cutoff,),
+    ).fetchall()
+    total_snap_count = conn.execute("SELECT COUNT(*) AS cnt FROM portfolio_snapshots").fetchone()["cnt"]
+
+    use_snapshots = (m_clean == "snapshots") or (m_clean == "auto" and len(snap_rows) >= 5)
+    if use_snapshots and snap_rows:
+        base_val = float(snap_rows[0]["total_value"] or 0.0)
+        base_spy = next((float(r["spy_close"]) for r in snap_rows if r["spy_close"]), None)
+        points: List[Dict[str, Any]] = []
+        vals: List[float] = []
+        for r in snap_rows:
+            tv = round(float(r["total_value"] or 0.0), 2)
+            eq = round(float(r["equities_value"] or 0.0), 2)
+            ca = round(float(r["cash"] or 0.0), 2)
+            vals.append(tv)
+            p_ret = round(((tv - base_val) / base_val) * 100.0, 2) if base_val > 0 else 0.0
+            spy_ret = (
+                round(((float(r["spy_close"]) - base_spy) / base_spy) * 100.0, 2)
+                if (base_spy and base_spy > 0 and r["spy_close"])
+                else None
+            )
+            points.append(
+                {
+                    "date": r["date"],
+                    "total_value": tv,
+                    "equities_value": eq,
+                    "cash": ca,
+                    "portfolio_return_pct": p_ret,
+                    "spy_return_pct": spy_ret,
+                    "source": "snapshots",
+                }
+            )
+        p_total_ret = points[-1]["portfolio_return_pct"] if points else None
+        s_total_ret = points[-1]["spy_return_pct"] if points else None
+        alpha = round(p_total_ret - s_total_ret, 2) if (p_total_ret is not None and s_total_ret is not None) else None
+        return {
+            "period": p_upper,
+            "mode": "snapshots",
+            "points": points,
+            "portfolio_return_pct": p_total_ret,
+            "spy_return_pct": s_total_ret,
+            "alpha_vs_spy_pct": alpha,
+            "max_drawdown_pct": _max_drawdown_pct(vals),
+            "snapshot_count": int(total_snap_count or 0),
+            "updated_at": now_iso,
+        }
+
+    # Backfill mode using current holdings & cash against cached daily closes + SPY benchmark
+    from .charts import fetch_chart_series
+
+    h_rows = conn.execute(
+        """
+        SELECT h.symbol, h.shares, COALESCE(s.yahoo_symbol, h.symbol) AS yahoo_symbol
+        FROM portfolio_holdings h
+        LEFT JOIN stocks s ON s.symbol = h.symbol
+        ORDER BY h.shares * COALESCE(s.price, h.avg_cost) DESC
+        LIMIT 15
+        """
+    ).fetchall()
+    cash = float(summary["cash"])
+
+    if not h_rows:
+        today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        pts = (
+            [
+                {
+                    "date": today,
+                    "total_value": round(cash, 2),
+                    "equities_value": 0.0,
+                    "cash": round(cash, 2),
+                    "portfolio_return_pct": 0.0,
+                    "spy_return_pct": 0.0,
+                    "source": "backfill",
+                }
+            ]
+            if cash > 0
+            else []
+        )
+        return {
+            "period": p_upper,
+            "mode": "backfill",
+            "points": pts,
+            "portfolio_return_pct": 0.0 if pts else None,
+            "spy_return_pct": 0.0 if pts else None,
+            "alpha_vs_spy_pct": 0.0 if pts else None,
+            "max_drawdown_pct": 0.0 if pts else None,
+            "snapshot_count": int(total_snap_count or 0),
+            "updated_at": now_iso,
+        }
+
+    fetch_targets: List[Tuple[str, str]] = [("__SPY__", "SPY")] + [
+        (str(r["symbol"]).upper(), str(r["yahoo_symbol"] or r["symbol"]).upper()) for r in h_rows
+    ]
+    closes_by_sym: Dict[str, Dict[str, float]] = {}
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        futs = {pool.submit(fetch_chart_series, ysym, p_upper): sym for sym, ysym in fetch_targets}
+        for fut, sym in futs.items():
+            try:
+                res = fut.result()
+                closes_by_sym[sym] = {
+                    str(c["time"])[:10]: float(c["close"])
+                    for c in (res.get("candles") or [])
+                    if c.get("time") and c.get("close") is not None and float(c["close"]) > 0
+                }
+            except Exception:
+                closes_by_sym[sym] = {}
+
+    spy_dates = sorted(closes_by_sym.get("__SPY__", {}).keys())
+    if not spy_dates:
+        all_dts = sorted({dt for dmap in closes_by_sym.values() for dt in dmap.keys()})
+        spy_dates = all_dts
+
+    if not spy_dates:
+        return {
+            "period": p_upper,
+            "mode": "backfill",
+            "points": [],
+            "portfolio_return_pct": None,
+            "spy_return_pct": None,
+            "alpha_vs_spy_pct": None,
+            "max_drawdown_pct": None,
+            "snapshot_count": int(total_snap_count or 0),
+            "updated_at": now_iso,
+        }
+
+    # Precompute earliest known close & forward-filled daily closes per holding
+    shares_map = {str(r["symbol"]).upper(): float(r["shares"]) for r in h_rows}
+    last_known: Dict[str, float] = {}
+    first_known: Dict[str, float] = {}
+    for sym in shares_map:
+        dmap = closes_by_sym.get(sym, {})
+        if dmap:
+            first_known[sym] = dmap[min(dmap.keys())]
+
+    raw_pts: List[Dict[str, Any]] = []
+    spy_map = closes_by_sym.get("__SPY__", {})
+    last_spy: Optional[float] = None
+    first_spy: Optional[float] = None
+    if spy_map:
+        first_spy = spy_map[min(spy_map.keys())]
+
+    for dt in spy_dates:
+        eq_val = 0.0
+        for sym, sh in shares_map.items():
+            dmap = closes_by_sym.get(sym, {})
+            if dt in dmap:
+                last_known[sym] = dmap[dt]
+            px = last_known.get(sym) or first_known.get(sym)
+            if px is not None:
+                eq_val += sh * px
+        if dt in spy_map:
+            last_spy = spy_map[dt]
+        tv = round(eq_val + cash, 2)
+        raw_pts.append(
+            {
+                "date": dt,
+                "total_value": tv,
+                "equities_value": round(eq_val, 2),
+                "cash": round(cash, 2),
+                "spy_close": last_spy or first_spy,
+            }
+        )
+
+    base_val = raw_pts[0]["total_value"] if raw_pts else 0.0
+    base_spy = raw_pts[0].get("spy_close") if raw_pts else None
+    points = []
+    vals = []
+    for rp in raw_pts:
+        tv = rp["total_value"]
+        vals.append(tv)
+        p_ret = round(((tv - base_val) / base_val) * 100.0, 2) if base_val > 0 else 0.0
+        sc = rp.get("spy_close")
+        s_ret = round(((sc - base_spy) / base_spy) * 100.0, 2) if (base_spy and base_spy > 0 and sc) else None
+        points.append(
+            {
+                "date": rp["date"],
+                "total_value": tv,
+                "equities_value": rp["equities_value"],
+                "cash": rp["cash"],
+                "portfolio_return_pct": p_ret,
+                "spy_return_pct": s_ret,
+                "source": "backfill",
+            }
+        )
+
+    p_total_ret = points[-1]["portfolio_return_pct"] if points else None
+    s_total_ret = points[-1]["spy_return_pct"] if points else None
+    alpha = round(p_total_ret - s_total_ret, 2) if (p_total_ret is not None and s_total_ret is not None) else None
+    return {
+        "period": p_upper,
+        "mode": "backfill",
+        "points": points,
+        "portfolio_return_pct": p_total_ret,
+        "spy_return_pct": s_total_ret,
+        "alpha_vs_spy_pct": alpha,
+        "max_drawdown_pct": _max_drawdown_pct(vals),
+        "snapshot_count": int(total_snap_count or 0),
+        "updated_at": now_iso,
+    }
+
+
+def _pearson_corr(xs: List[float], ys: List[float]) -> Optional[float]:
+    n = len(xs)
+    if n < 10 or n != len(ys):
+        return None
+    mx = sum(xs) / n
+    my = sum(ys) / n
+    num = sum((x - mx) * (y - my) for x, y in zip(xs, ys))
+    dx = sum((x - mx) ** 2 for x in xs)
+    dy = sum((y - my) ** 2 for y in ys)
+    if dx <= 1e-12 or dy <= 1e-12:
+        return None
+    return round(max(-1.0, min(1.0, num / math.sqrt(dx * dy))), 2)
+
+
+def get_portfolio_correlation(
+    conn: sqlite3.Connection,
+    lookback_days: int = 90,
+) -> Dict[str, Any]:
+    from .charts import fetch_chart_series
+
+    lb = max(20, min(int(lookback_days or 90), 252))
+    now_iso = datetime.now(timezone.utc).isoformat()
+    h_rows = conn.execute(
+        """
+        SELECT h.symbol, COALESCE(s.yahoo_symbol, h.symbol) AS yahoo_symbol
+        FROM portfolio_holdings h
+        LEFT JOIN stocks s ON s.symbol = h.symbol
+        ORDER BY h.shares * COALESCE(s.price, h.avg_cost) DESC
+        LIMIT 12
+        """
+    ).fetchall()
+    symbols = [str(r["symbol"]).upper() for r in h_rows]
+    if len(symbols) < 2:
+        return {
+            "symbols": symbols,
+            "matrix": [[1.0]] if symbols else [],
+            "pairs": [],
+            "high_overlap_pairs": [],
+            "lookback_days": lb,
+            "updated_at": now_iso,
+        }
+
+    ret_by_sym: Dict[str, Dict[str, float]] = {}
+    targets = [(str(r["symbol"]).upper(), str(r["yahoo_symbol"] or r["symbol"]).upper()) for r in h_rows]
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        futs = {pool.submit(fetch_chart_series, ysym, "6M"): sym for sym, ysym in targets}
+        for fut, sym in futs.items():
+            try:
+                res = fut.result()
+                candles = [
+                    (str(c["time"])[:10], float(c["close"]))
+                    for c in (res.get("candles") or [])
+                    if c.get("time") and c.get("close") is not None and float(c["close"]) > 0
+                ]
+                candles.sort(key=lambda x: x[0])
+                rets: Dict[str, float] = {}
+                for idx in range(1, len(candles)):
+                    prev_c = candles[idx - 1][1]
+                    cur_dt, cur_c = candles[idx]
+                    if prev_c > 0:
+                        rets[cur_dt] = (cur_c - prev_c) / prev_c
+                ret_by_sym[sym] = rets
+            except Exception:
+                ret_by_sym[sym] = {}
+
+    n = len(symbols)
+    matrix: List[List[Optional[float]]] = [[1.0 if i == j else None for j in range(n)] for i in range(n)]
+    pairs: List[Dict[str, Any]] = []
+    for i in range(n):
+        for j in range(i + 1, n):
+            sa, sb = symbols[i], symbols[j]
+            ra = ret_by_sym.get(sa, {})
+            rb = ret_by_sym.get(sb, {})
+            common_dts = sorted(set(ra.keys()) & set(rb.keys()))[-lb:]
+            corr = _pearson_corr([ra[d] for d in common_dts], [rb[d] for d in common_dts])
+            matrix[i][j] = corr
+            matrix[j][i] = corr
+            if corr is not None:
+                pairs.append({"symbol_a": sa, "symbol_b": sb, "correlation": corr})
+
+    pairs.sort(key=lambda p: abs(p["correlation"]), reverse=True)
+    high_overlap = [p for p in pairs if abs(p["correlation"]) >= 0.70]
+    return {
+        "symbols": symbols,
+        "matrix": matrix,
+        "pairs": pairs,
+        "high_overlap_pairs": high_overlap,
+        "lookback_days": lb,
+        "updated_at": now_iso,
+    }
 
 
 def get_cached_portfolio_review(conn: sqlite3.Connection) -> Optional[Dict[str, Any]]:
@@ -336,6 +1396,7 @@ def get_cached_portfolio_review(conn: sqlite3.Connection) -> Optional[Dict[str, 
 def generate_portfolio_review(
     conn: sqlite3.Connection,
     force_refresh: bool = False,
+    local_only: bool = False,
 ) -> Dict[str, Any]:
     if not force_refresh:
         cached = _get_cached_ai(conn, PORTFOLIO_REVIEW_CACHE_KEY)
@@ -346,7 +1407,10 @@ def generate_portfolio_review(
     if not summary["holdings"]:
         raise ValueError("Add at least one holding to run an AI Portfolio Review.")
 
-    api_key = _require_gemini_key(conn)
+    if not local_only:
+        api_key = _require_gemini_key(conn)
+    else:
+        api_key = ""
 
     # Sector exposure summary
     sector_weights: Dict[str, float] = {}
@@ -409,7 +1473,12 @@ def generate_portfolio_review(
         '- "action_tickers": array of 2-8 uppercase ticker symbols mentioned\n'
     )
 
-    parsed = call_gemini_json(api_key, prompt, temperature=0.25)
+    if local_only:
+        parsed, actual_model = call_local_loaded_json(conn, prompt, temperature=0.25, timeout=90)
+    else:
+        parsed = call_gemini_json(api_key, prompt, temperature=0.25)
+        actual_model = get_last_llm_model_used() or DEFAULT_GEMINI_MODEL
+
     now_iso = datetime.now(timezone.utc).isoformat()
     result = {
         "grade": str(parsed.get("grade") or "B").strip()[:4] or "B",
@@ -418,8 +1487,8 @@ def generate_portfolio_review(
         "trim_candidates": _str_list(parsed.get("trim_candidates"), 4),
         "add_ideas": _str_list(parsed.get("add_ideas"), 4),
         "action_tickers": _clean_tickers(parsed.get("action_tickers"), 8),
-        "model_used": DEFAULT_GEMINI_MODEL,
+        "model_used": actual_model,
         "generated_at": now_iso,
     }
-    _save_cached_ai(conn, PORTFOLIO_REVIEW_CACHE_KEY, result, DEFAULT_GEMINI_MODEL)
+    _save_cached_ai(conn, PORTFOLIO_REVIEW_CACHE_KEY, result, actual_model)
     return result

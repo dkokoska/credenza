@@ -328,7 +328,7 @@ export const PreBuyDrawer: React.FC<Props> = ({
             <div className="py-12 text-center text-xs text-slate-500 space-y-2">
               <p>No staged candidates match this filter.</p>
               <p className="text-[11px] text-slate-600">
-                Use &ldquo;+Pre-Buy&rdquo; anywhere in Screening Room, Themes, Insider Trading, or Stock Detail.
+                Use &ldquo;+Pre-Buy&rdquo; anywhere in Screening Room, Themes, Market Scoop, or Stock Detail.
               </p>
             </div>
           ) : (

@@ -16,8 +16,11 @@ from ...core.llm import (
     DEFAULT_GEMINI_MODEL,
     _require_gemini_key,
     _str_list,
+    call_gemini_cloud_only_json,
     call_gemini_json,
     call_gemini_multimodal_json,
+    call_local_loaded_json,
+    get_last_llm_model_used,
 )
 from .models import (
     EssayAssignmentCreate,
@@ -1003,8 +1006,22 @@ def compute_stylometrics(essay_text: str, grade_level: str = "Middle School") ->
     }
 
 
+def _parse_dual_judge_row(row: sqlite3.Row) -> Optional[Dict[str, Any]]:
+    keys = row.keys()
+    if "dual_judge_json" not in keys or not row["dual_judge_json"]:
+        return None
+    try:
+        parsed = json.loads(row["dual_judge_json"] or "{}")
+        if isinstance(parsed, dict) and parsed.get("criteria_diffs") is not None:
+            return parsed
+    except Exception:
+        pass
+    return None
+
+
 def _submission_summary_dict(row: sqlite3.Row) -> Dict[str, Any]:
     keys = row.keys()
+    dual_judge = _parse_dual_judge_row(row)
     return {
         "id": row["id"],
         "title": row["title"],
@@ -1028,6 +1045,8 @@ def _submission_summary_dict(row: sqlite3.Row) -> Dict[str, Any]:
         "is_reviewed": bool(row["is_reviewed"]) if "is_reviewed" in keys else False,
         "canvas_student_id": (row["canvas_student_id"] if "canvas_student_id" in keys else "") or "",
         "parent_submission_id": row["parent_submission_id"] if "parent_submission_id" in keys else None,
+        "model_used": (row["model_used"] if "model_used" in keys else None) or None,
+        "dual_judge_flagged": bool(dual_judge and dual_judge.get("needs_review")),
         "created_at": row["created_at"],
     }
 
@@ -1060,6 +1079,7 @@ def _submission_detail_dict(row: sqlite3.Row) -> Dict[str, Any]:
         "line_edits": _loads(row["line_edits_json"]),
         "sample_rewrite": row["sample_rewrite"] or "",
         "ai_check": ai_check,
+        "dual_judge": _parse_dual_judge_row(row),
         "model_used": row["model_used"],
     })
     return base
@@ -1126,7 +1146,6 @@ def grade_essay(conn: sqlite3.Connection, payload: EssayGradeRequest) -> Dict[st
         raise ValueError(f"Rubric '{target_rubric_id}' not found.")
     rubric = _rubric_row_to_dict(rubric_row)
 
-    api_key = _require_gemini_key(conn)
     word_count = len(re.findall(r"\b\S+\b", essay_text))
     title = (payload.title or "").strip() or "Untitled Essay"
     student_name = (payload.student_name or "").strip()
@@ -1169,7 +1188,12 @@ def grade_essay(conn: sqlite3.Connection, payload: EssayGradeRequest) -> Dict[st
         '"verification_questions": ["2-3 quick verbal questions the teacher can ask the student to confirm authorship"]}\n'
     )
 
-    parsed = call_gemini_json(api_key, prompt, temperature=0.2)
+    if payload.force_local:
+        parsed, actual_model = call_local_loaded_json(conn, prompt, temperature=0.2, timeout=90)
+    else:
+        api_key = _require_gemini_key(conn)
+        parsed = call_gemini_json(api_key, prompt, temperature=0.2)
+        actual_model = get_last_llm_model_used() or DEFAULT_GEMINI_MODEL
 
     raw_cs = parsed.get("criteria_scores")
     cs_by_name: Dict[str, Dict[str, Any]] = {}
@@ -1307,7 +1331,7 @@ def grade_essay(conn: sqlite3.Connection, payload: EssayGradeRequest) -> Dict[st
             0,
             canvas_student_id,
             parent_submission_id,
-            DEFAULT_GEMINI_MODEL,
+            actual_model,
             now_iso,
         ),
     )
@@ -1436,14 +1460,14 @@ _SUBMISSION_SUMMARY_COLS = (
     "grade_level, rubric_id, rubric_name, word_count, earned_points, max_points, "
     "scoring_mode, overall_score, letter_grade, summary, ai_risk_level, "
     "ai_risk_score, teacher_notes, is_reviewed, canvas_student_id, "
-    "parent_submission_id, created_at"
+    "parent_submission_id, model_used, dual_judge_json, created_at"
 )
 
 _SUBMISSION_INSIGHT_COLS = (
     "id, title, student_name, class_period, assignment_id, assignment_name, "
     "rubric_name, earned_points, max_points, scoring_mode, overall_score, "
     "letter_grade, criteria_scores_json, improvements_json, line_edits_json, "
-    "ai_risk_level, created_at"
+    "ai_risk_level, dual_judge_json, created_at"
 )
 
 
@@ -1474,6 +1498,177 @@ def delete_submission(conn: sqlite3.Connection, submission_id: int) -> Dict[str,
     conn.execute("DELETE FROM essay_submissions WHERE id = ?", (submission_id,))
     conn.commit()
     return {"deleted": submission_id}
+
+
+def _normalize_judge_scores(
+    raw_parsed: Dict[str, Any],
+    rubric: Dict[str, Any],
+) -> Tuple[List[Dict[str, Any]], float]:
+    scoring_mode = rubric.get("scoring_mode") or "points"
+    raw_cs = raw_parsed.get("criteria_scores")
+    cs_by_name: Dict[str, Dict[str, Any]] = {}
+    if isinstance(raw_cs, list):
+        for item in raw_cs:
+            if isinstance(item, dict) and item.get("name"):
+                cs_by_name[str(item["name"]).strip().lower()] = item
+
+    scores_out: List[Dict[str, Any]] = []
+    for idx, crit in enumerate(rubric.get("criteria") or []):
+        cname = str(crit["name"])
+        weight = float(crit.get("weight") or 0.0)
+        max_pts = float(crit.get("max_points") or (100.0 if scoring_mode == "percentage" else 20.0))
+        levels = crit.get("levels") or []
+
+        matched = cs_by_name.get(cname.lower())
+        if matched is None and isinstance(raw_cs, list) and idx < len(raw_cs) and isinstance(raw_cs[idx], dict):
+            matched = raw_cs[idx]
+
+        raw_sc = matched.get("score") if matched else None
+        try:
+            sc = float(raw_sc)
+        except (TypeError, ValueError):
+            sc = round(max_pts * 0.75, 1)
+
+        if scoring_mode == "points" and sc > max_pts and max_pts < 100:
+            sc = round((sc / 100.0) * max_pts, 1)
+        sc = round(max(0.0, min(max_pts, sc)), 1)
+
+        lvl_label = str((matched or {}).get("level_label") or "").strip()
+        if not lvl_label and levels:
+            lvl_label = _closest_level_label(sc, levels)
+
+        scores_out.append(
+            {
+                "name": cname,
+                "weight": round(weight, 1),
+                "max_points": round(max_pts, 2),
+                "score": sc,
+                "level_label": lvl_label,
+                "feedback": str((matched or {}).get("feedback") or "").strip(),
+            }
+        )
+
+    _, _, overall_pct, _ = _compute_totals(scores_out, scoring_mode)
+    return scores_out, overall_pct
+
+
+def run_dual_judge_calibration(conn: sqlite3.Connection, submission_id: int) -> Dict[str, Any]:
+    """Compare loaded Local LLM vs Gemini Cloud rubric scoring and flag >10% criterion divergence."""
+    row = conn.execute("SELECT * FROM essay_submissions WHERE id = ?", (submission_id,)).fetchone()
+    if not row:
+        raise ValueError(f"Essay submission #{submission_id} not found.")
+
+    rubric_row = conn.execute(
+        "SELECT * FROM essay_rubrics WHERE id = ?",
+        (row["rubric_id"],),
+    ).fetchone()
+    if not rubric_row:
+        raise ValueError(f"Rubric '{row['rubric_id']}' not found.")
+    rubric = _rubric_row_to_dict(rubric_row)
+    scoring_mode = rubric["scoring_mode"]
+    grade_level = row["grade_level"] or "Middle School"
+    essay_text = row["essay_text"] or ""
+    prompt_text = row["prompt_text"] or ""
+
+    scale_instruction = (
+        f"This is a POINT-BASED rubric totaling {rubric['total_points']} points. "
+        "Score each criterion between 0 and that criterion's max_points."
+        if scoring_mode == "points"
+        else "This is a PERCENTAGE-WEIGHTED rubric. Score each criterion on a 0-100 scale."
+    )
+    prompt = (
+        f"You are an experienced {grade_level} writing instructor calibrating a rubric grade.\n"
+        f"{scale_instruction}\n\n"
+        f"Rubric: {rubric['name']} ({rubric['rubric_type']})\n"
+        f"Rubric Matrix:\n{json.dumps(rubric['criteria'])}\n\n"
+        + (f"Assignment Prompt: {prompt_text}\n\n" if prompt_text else "")
+        + f"Essay Title: {row['title']}\n"
+        + f"Essay Text:\n\"\"\"\n{essay_text[:20000]}\n\"\"\"\n\n"
+        "Return a valid JSON object with this exact key:\n"
+        '- "criteria_scores": array matching every rubric criterion in order: '
+        '{"name": "<criterion name>", "score": <number>, "feedback": "1 concise calibration note"}'
+    )
+
+    try:
+        existing_cs = json.loads(row["criteria_scores_json"] or "[]")
+        if not isinstance(existing_cs, list):
+            existing_cs = []
+    except Exception:
+        existing_cs = []
+
+    existing_model = str(row["model_used"] or "").strip()
+    local_scores: List[Dict[str, Any]]
+    cloud_scores: List[Dict[str, Any]]
+    local_model: str
+    cloud_model: str
+
+    if existing_cs and existing_model.startswith("local:"):
+        local_scores, local_overall_pct = _normalize_judge_scores({"criteria_scores": existing_cs}, rubric)
+        local_model = existing_model
+        cloud_parsed, cloud_model = call_gemini_cloud_only_json(conn, prompt, temperature=0.15, timeout=50)
+        cloud_scores, cloud_overall_pct = _normalize_judge_scores(cloud_parsed, rubric)
+    elif existing_cs and existing_model and existing_model != "gemini-test":
+        cloud_scores, cloud_overall_pct = _normalize_judge_scores({"criteria_scores": existing_cs}, rubric)
+        cloud_model = existing_model
+        local_parsed, local_model = call_local_loaded_json(conn, prompt, temperature=0.15, timeout=90)
+        local_scores, local_overall_pct = _normalize_judge_scores(local_parsed, rubric)
+    else:
+        local_parsed, local_model = call_local_loaded_json(conn, prompt, temperature=0.15, timeout=90)
+        local_scores, local_overall_pct = _normalize_judge_scores(local_parsed, rubric)
+        cloud_parsed, cloud_model = call_gemini_cloud_only_json(conn, prompt, temperature=0.15, timeout=50)
+        cloud_scores, cloud_overall_pct = _normalize_judge_scores(cloud_parsed, rubric)
+
+    local_map = {str(c["name"]).lower(): c for c in local_scores}
+    cloud_map = {str(c["name"]).lower(): c for c in cloud_scores}
+
+    criteria_diffs: List[Dict[str, Any]] = []
+    for crit in rubric.get("criteria") or []:
+        cname = str(crit["name"])
+        key = cname.lower()
+        lc = local_map.get(key) or {"score": 0.0, "max_points": crit.get("max_points", 100.0), "feedback": ""}
+        cc = cloud_map.get(key) or {"score": 0.0, "max_points": crit.get("max_points", 100.0), "feedback": ""}
+        max_pts = float(crit.get("max_points") or lc.get("max_points") or 100.0)
+        l_sc = float(lc.get("score") or 0.0)
+        c_sc = float(cc.get("score") or 0.0)
+        l_pct = (l_sc / max_pts) * 100.0 if max_pts > 0 else 0.0
+        c_pct = (c_sc / max_pts) * 100.0 if max_pts > 0 else 0.0
+        diff_pct = round(abs(l_pct - c_pct), 1)
+        criteria_diffs.append(
+            {
+                "name": cname,
+                "max_points": round(max_pts, 2),
+                "local_score": round(l_sc, 1),
+                "cloud_score": round(c_sc, 1),
+                "diff_pct": diff_pct,
+                "flagged": diff_pct > 10.0,
+                "local_feedback": str(lc.get("feedback") or "").strip(),
+                "cloud_feedback": str(cc.get("feedback") or "").strip(),
+            }
+        )
+
+    overall_diff_pct = round(abs(local_overall_pct - cloud_overall_pct), 1)
+    flagged_count = sum(1 for c in criteria_diffs if c["flagged"])
+    needs_review = flagged_count > 0 or overall_diff_pct > 10.0
+    now_iso = datetime.now(timezone.utc).isoformat()
+
+    report = {
+        "local_model": local_model,
+        "cloud_model": cloud_model,
+        "local_overall_pct": local_overall_pct,
+        "cloud_overall_pct": cloud_overall_pct,
+        "overall_diff_pct": overall_diff_pct,
+        "needs_review": needs_review,
+        "flagged_count": flagged_count,
+        "criteria_diffs": criteria_diffs,
+        "generated_at": now_iso,
+    }
+    conn.execute(
+        "UPDATE essay_submissions SET dual_judge_json = ? WHERE id = ?",
+        (json.dumps(report), submission_id),
+    )
+    conn.commit()
+    refreshed = conn.execute("SELECT * FROM essay_submissions WHERE id = ?", (submission_id,)).fetchone()
+    return _submission_detail_dict(refreshed)
 
 
 _ERROR_CATEGORY_META: List[Tuple[str, str, str, Tuple[str, ...]]] = [
@@ -1633,6 +1828,7 @@ def get_essay_insights(
             "rubric_breakdown": [],
             "error_breakdown": [],
             "timeline": [],
+            "dual_judge_rollup": None,
             "available_periods": available_periods,
             "available_students": available_students,
         }
@@ -1684,9 +1880,13 @@ def get_essay_insights(
     # Rubric breakdown aggregation
     crit_acc: Dict[str, Dict[str, Any]] = {}
     err_acc: Dict[str, List[Dict[str, str]]] = {}
+    dj_records: List[Dict[str, Any]] = []
 
     timeline: List[Dict[str, Any]] = []
     for r in rows:
+        dj_parsed = _parse_dual_judge_row(r)
+        if dj_parsed:
+            dj_records.append(dj_parsed)
         timeline.append({
             "id": r["id"],
             "date": r["created_at"],
@@ -1770,6 +1970,66 @@ def get_essay_insights(
         })
     error_breakdown.sort(key=lambda x: x["count"], reverse=True)
 
+    dual_judge_rollup: Optional[Dict[str, Any]] = None
+    if dj_records:
+        dj_count = len(dj_records)
+        dj_flagged = sum(1 for d in dj_records if d.get("needs_review"))
+        local_vals = [float(d.get("local_overall_pct") or 0.0) for d in dj_records]
+        cloud_vals = [float(d.get("cloud_overall_pct") or 0.0) for d in dj_records]
+        signed_vals = [l - c for l, c in zip(local_vals, cloud_vals)]
+        abs_vals = [float(d.get("overall_diff_pct") or abs(l - c)) for d, l, c in zip(dj_records, local_vals, cloud_vals)]
+        local_models = sorted({str(d.get("local_model") or "").strip() for d in dj_records if str(d.get("local_model") or "").strip()})
+        cloud_models = sorted({str(d.get("cloud_model") or "").strip() for d in dj_records if str(d.get("cloud_model") or "").strip()})
+
+        crit_dj_acc: Dict[str, Dict[str, Any]] = {}
+        for d in dj_records:
+            for cd in d.get("criteria_diffs") or []:
+                if not isinstance(cd, dict) or not cd.get("name"):
+                    continue
+                cname = str(cd["name"])
+                max_pts = float(cd.get("max_points") or 100.0)
+                l_pct = (float(cd.get("local_score") or 0.0) / max_pts) * 100.0 if max_pts > 0 else 0.0
+                c_pct = (float(cd.get("cloud_score") or 0.0) / max_pts) * 100.0 if max_pts > 0 else 0.0
+                abs_d = float(cd.get("diff_pct") if cd.get("diff_pct") is not None else abs(l_pct - c_pct))
+                entry = crit_dj_acc.setdefault(
+                    cname,
+                    {"local": [], "cloud": [], "signed": [], "abs": [], "flagged": 0},
+                )
+                entry["local"].append(l_pct)
+                entry["cloud"].append(c_pct)
+                entry["signed"].append(l_pct - c_pct)
+                entry["abs"].append(abs_d)
+                if cd.get("flagged"):
+                    entry["flagged"] += 1
+
+        criteria_bias: List[Dict[str, Any]] = []
+        for cname, stats in crit_dj_acc.items():
+            cnt = len(stats["local"])
+            criteria_bias.append({
+                "name": cname,
+                "calibrated_count": cnt,
+                "avg_local_pct": round(sum(stats["local"]) / cnt, 1),
+                "avg_cloud_pct": round(sum(stats["cloud"]) / cnt, 1),
+                "avg_signed_bias_pct": round(sum(stats["signed"]) / cnt, 1),
+                "avg_abs_diff_pct": round(sum(stats["abs"]) / cnt, 1),
+                "flagged_count": int(stats["flagged"]),
+            })
+        criteria_bias.sort(key=lambda item: item["avg_abs_diff_pct"], reverse=True)
+
+        dual_judge_rollup = {
+            "calibrated_count": dj_count,
+            "total_submissions": n,
+            "flagged_count": dj_flagged,
+            "agreement_rate_pct": round(((dj_count - dj_flagged) / dj_count) * 100.0, 1),
+            "avg_local_pct": round(sum(local_vals) / dj_count, 1),
+            "avg_cloud_pct": round(sum(cloud_vals) / dj_count, 1),
+            "avg_signed_bias_pct": round(sum(signed_vals) / dj_count, 1),
+            "avg_abs_diff_pct": round(sum(abs_vals) / dj_count, 1),
+            "local_models": local_models,
+            "cloud_models": cloud_models,
+            "criteria_bias": criteria_bias,
+        }
+
     return {
         "scope": scope if scope in {"assignment", "class", "student"} else "assignment",
         "scope_label": scope_label,
@@ -1786,6 +2046,7 @@ def get_essay_insights(
         "rubric_breakdown": rubric_breakdown,
         "error_breakdown": error_breakdown,
         "timeline": timeline,
+        "dual_judge_rollup": dual_judge_rollup,
         "available_periods": available_periods,
         "available_students": available_students,
     }

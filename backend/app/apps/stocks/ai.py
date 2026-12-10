@@ -1,3 +1,4 @@
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 import json
 import re
@@ -11,6 +12,8 @@ from ...core.llm import (
     _str_list,
     call_gemini_json,
     call_gemini_multimodal_json,
+    call_local_loaded_json,
+    get_last_llm_model_used,
 )
 from .insider import INSIDER_FEED_CACHE_KEY
 from .schema import (
@@ -83,6 +86,7 @@ def get_cached_morning_brief(conn: sqlite3.Connection) -> Optional[Dict[str, Any
 def generate_morning_brief(
     conn: sqlite3.Connection,
     force_refresh: bool = False,
+    local_only: bool = False,
 ) -> Dict[str, Any]:
     cache_key = _today_brief_key()
     if not force_refresh:
@@ -90,7 +94,7 @@ def generate_morning_brief(
         if cached:
             return cached
 
-    api_key = _require_gemini_key(conn)
+    api_key = "" if local_only else _require_gemini_key(conn)
 
     # 1. Markets & Sentiment
     markets_ctx: Dict[str, Any] = {}
@@ -174,7 +178,11 @@ def generate_morning_brief(
         '- "featured_tickers": array of 3-8 uppercase ticker symbols explicitly referenced\n'
     )
 
-    parsed = call_gemini_json(api_key, prompt, temperature=0.25)
+    if local_only:
+        parsed, actual_model = call_local_loaded_json(conn, prompt, temperature=0.25, timeout=75)
+    else:
+        parsed = call_gemini_json(api_key, prompt, temperature=0.25)
+        actual_model = get_last_llm_model_used() or DEFAULT_GEMINI_MODEL
     regime = str(parsed.get("regime") or "Neutral").strip()
     if regime not in ("Risk-On", "Neutral", "Risk-Off"):
         regime = "Neutral"
@@ -188,10 +196,10 @@ def generate_morning_brief(
         "watchlist_highlights": _str_list(parsed.get("watchlist_highlights"), 5),
         "risks_to_watch": _str_list(parsed.get("risks_to_watch"), 4),
         "featured_tickers": _clean_tickers(parsed.get("featured_tickers"), 8),
-        "model_used": DEFAULT_GEMINI_MODEL,
+        "model_used": actual_model,
         "generated_at": now_iso,
     }
-    _save_cached_ai(conn, cache_key, result, DEFAULT_GEMINI_MODEL)
+    _save_cached_ai(conn, cache_key, result, actual_model)
     return result
 
 
@@ -203,6 +211,7 @@ def generate_stock_memo(
     conn: sqlite3.Connection,
     symbol: str,
     force_refresh: bool = False,
+    local_only: bool = False,
 ) -> Dict[str, Any]:
     sym = symbol.strip().upper()
     cache_key = f"memo:{sym}"
@@ -211,56 +220,95 @@ def generate_stock_memo(
         if cached:
             return cached
 
-    api_key = _require_gemini_key(conn)
+    api_key = "" if local_only else _require_gemini_key(conn)
 
     row = conn.execute("SELECT * FROM stocks WHERE symbol = ?", (sym,)).fetchone()
     if not row:
         raise ValueError(f"Stock {sym} not found in database.")
     stock = dict(row)
     stock.pop("score_breakdown_json", None)
+    yahoo_sym = stock.get("yahoo_symbol") or sym
 
-    # 1. Catalysts, News, Financial Trajectory & Profile
+    # Peek warm in-memory catalysts cache before spawning network fetches
+    cached_cat_dict: Optional[Dict[str, Any]] = None
+    try:
+        from ...core import database as _db
+        from .routers import stocks as _stocks_router
+
+        _c_key = (str(_db.DB_PATH), sym)
+        with _stocks_router._CATALYSTS_LOCK:
+            _entry = _stocks_router._CATALYSTS_CACHE.get(_c_key)
+            if _entry is not None:
+                _ts, _resp = _entry
+                if (datetime.now(timezone.utc) - _ts).total_seconds() < _stocks_router._CATALYSTS_TTL_SECONDS:
+                    cached_cat_dict = (
+                        _resp.model_dump() if hasattr(_resp, "model_dump") else dict(_resp)
+                    )
+    except Exception:
+        cached_cat_dict = None
+
+    # 1. Fetch WSJ news on main thread (uses conn), and run network-bound catalysts/chart/markets concurrently
     news_items: List[Dict[str, Any]] = []
-    analyst_targets: Optional[Dict[str, Any]] = None
-    company_profile_ctx: Optional[Dict[str, Any]] = None
-    next_earnings_date: Optional[str] = None
-    earnings_history: List[Dict[str, Any]] = []
-    financials_annual: List[Dict[str, Any]] = []
-    financials_quarterly: List[Dict[str, Any]] = []
     try:
         news_items.extend(get_wsj_news_for_stock(sym, name=stock.get("name"), conn=conn, limit=5))
     except Exception:
         pass
-    try:
-        cat = fetch_stock_catalysts(stock.get("yahoo_symbol") or sym) or {}
-        analyst_targets = cat.get("analyst_targets")
-        next_earnings_date = cat.get("next_earnings_date") or stock.get("next_earnings_date")
-        earnings_history = (cat.get("earnings_history") or [])[:6]
-        financials_annual = (cat.get("financials_annual") or [])[:4]
-        financials_quarterly = (cat.get("financials_quarterly") or [])[:4]
-        raw_prof = cat.get("company_profile") or {}
-        if raw_prof:
-            company_profile_ctx = {
-                k: raw_prof.get(k)
-                for k in (
-                    "industry",
-                    "gross_margin",
-                    "operating_margin",
-                    "profit_margin",
-                    "roe",
-                    "roa",
-                    "total_revenue",
-                    "free_cashflow",
-                    "ev_to_ebitda",
-                    "price_to_book",
-                    "institutional_pct",
-                )
-                if raw_prof.get(k) is not None
-            }
-        for n in cat.get("news", [])[:5]:
-            news_items.append({"publisher": n.get("publisher"), "title": n.get("title")})
-    except Exception:
-        pass
+
+    def _get_cat() -> Dict[str, Any]:
+        if cached_cat_dict is not None:
+            return cached_cat_dict
+        return fetch_stock_catalysts(yahoo_sym) or {}
+
+    def _get_chart() -> Dict[str, Any]:
+        return fetch_chart_series(yahoo_sym, period="1Y") or {}
+
+    def _get_mkt() -> Dict[str, Any]:
+        return get_markets_overview(force_refresh=False)
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        fut_cat = pool.submit(_get_cat)
+        fut_chart = pool.submit(_get_chart)
+        fut_mkt = pool.submit(_get_mkt)
+        try:
+            cat = fut_cat.result()
+        except Exception:
+            cat = {}
+        try:
+            chart_res = fut_chart.result()
+        except Exception:
+            chart_res = {}
+        try:
+            ov_mkt = fut_mkt.result()
+        except Exception:
+            ov_mkt = {}
+
+    analyst_targets: Optional[Dict[str, Any]] = cat.get("analyst_targets")
+    next_earnings_date: Optional[str] = cat.get("next_earnings_date") or stock.get("next_earnings_date")
+    earnings_history: List[Dict[str, Any]] = (cat.get("earnings_history") or [])[:6]
+    financials_annual: List[Dict[str, Any]] = (cat.get("financials_annual") or [])[:4]
+    financials_quarterly: List[Dict[str, Any]] = (cat.get("financials_quarterly") or [])[:4]
+    company_profile_ctx: Optional[Dict[str, Any]] = None
+    raw_prof = cat.get("company_profile") or {}
+    if raw_prof:
+        company_profile_ctx = {
+            k: raw_prof.get(k)
+            for k in (
+                "industry",
+                "gross_margin",
+                "operating_margin",
+                "profit_margin",
+                "roe",
+                "roa",
+                "total_revenue",
+                "free_cashflow",
+                "ev_to_ebitda",
+                "price_to_book",
+                "institutional_pct",
+            )
+            if raw_prof.get(k) is not None
+        }
+    for n in cat.get("news", [])[:5]:
+        news_items.append({"publisher": n.get("publisher"), "title": n.get("title")})
 
     # 2. Sector Peers & Medians (relative valuation context)
     sector_peers_ctx: Dict[str, Any] = {}
@@ -362,7 +410,6 @@ def generate_stock_memo(
     }
     technical_levels_ctx: Dict[str, Any] = {}
     try:
-        chart_res = fetch_chart_series(stock.get("yahoo_symbol") or sym, period="1Y") or {}
         t_ov = chart_res.get("technical_overview") or {}
         if t_ov:
             sr_list = t_ov.get("support_resistance") or []
@@ -394,8 +441,7 @@ def generate_stock_memo(
 
     market_sentiment_ctx: Dict[str, Any] = {}
     try:
-        ov = get_markets_overview(force_refresh=False)
-        sent = ov.get("sentiment") or {}
+        sent = ov_mkt.get("sentiment") or {}
         if sent:
             market_sentiment_ctx = {"score": sent.get("score"), "label": sent.get("sentiment")}
     except Exception:
@@ -481,7 +527,11 @@ def generate_stock_memo(
         '- "entry_timing": 1-2 sentences evaluating current technical entry (RSI-14, distance from 52W high, SMA 50/200 slopes/stack, key S/R levels & confluence, ATR, extension from 50D SMA, score_trend, market_sentiment, and Pre-Buy entry/stop levels if provided)\n'
     )
 
-    parsed = call_gemini_json(api_key, prompt, temperature=0.2)
+    if local_only:
+        parsed, actual_model = call_local_loaded_json(conn, prompt, temperature=0.2, timeout=90)
+    else:
+        parsed = call_gemini_json(api_key, prompt, temperature=0.2)
+        actual_model = get_last_llm_model_used() or DEFAULT_GEMINI_MODEL
     verdict = str(parsed.get("verdict") or stock.get("signal_tier") or "Hold / Watch").strip()
     if verdict not in ("Strong Buy", "Buy", "Hold / Watch", "Avoid"):
         verdict = stock.get("signal_tier") or "Hold / Watch"
@@ -499,10 +549,10 @@ def generate_stock_memo(
         "bear_case": _str_list(parsed.get("bear_case"), 4),
         "catalyst_watch": _str_list(parsed.get("catalyst_watch"), 4),
         "entry_timing": str(parsed.get("entry_timing") or "").strip(),
-        "model_used": DEFAULT_GEMINI_MODEL,
+        "model_used": actual_model,
         "generated_at": now_iso,
     }
-    _save_cached_ai(conn, cache_key, result, DEFAULT_GEMINI_MODEL)
+    _save_cached_ai(conn, cache_key, result, actual_model)
     return result
 
 
@@ -510,6 +560,7 @@ def ask_copilot(
     conn: sqlite3.Connection,
     question: str,
     history: List[Dict[str, str]] | None = None,
+    active_symbol: Optional[str] = None,
 ) -> Dict[str, Any]:
     q = (question or "").strip()
     if not q:
@@ -568,6 +619,31 @@ def ask_copilot(
 
     selected_slice: List[Dict[str, Any]] = []
     seen_s: set[str] = set()
+    active_ctx: Dict[str, Any] = {}
+    act_sym = (active_symbol or "").strip().upper()
+    if act_sym:
+        act_row = conn.execute(
+            """
+            SELECT symbol, name, sector, industry, price, change_pct, market_cap, pe_fwd, peg_fwd,
+                   price_to_cf, eps_growth_fwd, revenue_fwd, yield_fwd, debt_to_fcf, rsi_14,
+                   sma_50, sma_200, composite_score, signal_tier, next_earnings_date,
+                   model_bear_target, model_base_target, model_bull_target,
+                   cycle_risk_level, durability_score
+            FROM stocks WHERE symbol = ?
+            """,
+            (act_sym,),
+        ).fetchone()
+        if act_row:
+            act_dict = dict(act_row)
+            seen_s.add(act_sym)
+            selected_slice.append(act_dict)
+            act_memo = _get_cached_ai(conn, f"memo:{act_sym}")
+            active_ctx = {
+                "active_symbol": act_sym,
+                "stock": act_dict,
+                "cached_memo_summary": act_memo.get("executive_summary") if act_memo else None,
+                "cached_memo_verdict": act_memo.get("verdict") if act_memo else None,
+            }
     for sym in mentioned_syms:
         if sym not in seen_s:
             seen_s.add(sym)
@@ -653,7 +729,8 @@ def ask_copilot(
         "Answer the user's question accurately using ONLY the live database snapshot below (do not invent stock numbers not in the context).\n"
         "Keep answers concise, scannable, and data-backed.\n\n"
         f"Watchlist Summary ({len(all_stocks)} stocks): {json.dumps(tier_counts)}\n"
-        f"User Portfolio: {json.dumps(portfolio_ctx, default=str)}\n"
+        + (f"Currently Open Stock Detail: {json.dumps(active_ctx, default=str)}\n" if active_ctx else "")
+        + f"User Portfolio: {json.dumps(portfolio_ctx, default=str)}\n"
         f"Market Sentiment: {json.dumps(sentiment_ctx)}\n"
         f"Relevant Watchlist Equities (up to 25): {json.dumps(selected_slice, default=str)}\n"
         f"Recent Headlines: {json.dumps(news_ctx)}\n"
@@ -671,7 +748,7 @@ def ask_copilot(
         "answer": str(parsed.get("answer") or "").strip(),
         "tickers": _clean_tickers(parsed.get("tickers"), 8),
         "follow_ups": _str_list(parsed.get("follow_ups"), 3),
-        "model_used": DEFAULT_GEMINI_MODEL,
+        "model_used": get_last_llm_model_used() or DEFAULT_GEMINI_MODEL,
     }
 
 
@@ -685,13 +762,14 @@ def get_cached_news_digest(conn: sqlite3.Connection) -> Optional[Dict[str, Any]]
 def generate_news_digest(
     conn: sqlite3.Connection,
     force_refresh: bool = False,
+    local_only: bool = False,
 ) -> Dict[str, Any]:
     if not force_refresh:
         cached = _get_cached_ai(conn, NEWS_DIGEST_CACHE_KEY)
         if cached:
             return cached
 
-    api_key = _require_gemini_key(conn)
+    api_key = "" if local_only else _require_gemini_key(conn)
     feed = get_wsj_news(conn=conn, force_refresh=False)
     articles = feed.get("articles", [])[:30]
     if not articles:
@@ -719,7 +797,11 @@ def generate_news_digest(
         '- "tickers": array of up to 8 uppercase ticker symbols featured or impacted\n'
     )
 
-    parsed = call_gemini_json(api_key, prompt, temperature=0.25)
+    if local_only:
+        parsed, actual_model = call_local_loaded_json(conn, prompt, temperature=0.25, timeout=75)
+    else:
+        parsed = call_gemini_json(api_key, prompt, temperature=0.25)
+        actual_model = get_last_llm_model_used() or DEFAULT_GEMINI_MODEL
     tone = str(parsed.get("tone") or "Mixed").strip().title()
     if tone not in ("Bullish", "Mixed", "Bearish"):
         tone = "Mixed"
@@ -731,10 +813,10 @@ def generate_news_digest(
         "top_stories": _str_list(parsed.get("top_stories"), 4),
         "catalyst_highlights": _str_list(parsed.get("catalyst_highlights"), 4),
         "tickers": _clean_tickers(parsed.get("tickers"), 8),
-        "model_used": DEFAULT_GEMINI_MODEL,
+        "model_used": actual_model,
         "generated_at": now_iso,
     }
-    _save_cached_ai(conn, NEWS_DIGEST_CACHE_KEY, result, DEFAULT_GEMINI_MODEL)
+    _save_cached_ai(conn, NEWS_DIGEST_CACHE_KEY, result, actual_model)
     return result
 
 
@@ -878,7 +960,8 @@ def generate_peer_comparison(
         )
         if live_up is not None:
             stock["model_upside_pct"] = live_up
-        if live_rr is not None:
+            stock["model_asymmetry_rr"] = live_rr
+        elif live_rr is not None:
             stock["model_asymmetry_rr"] = live_rr
         if sym in owned_map:
             stock["user_owned_position"] = owned_map[sym]
@@ -934,6 +1017,7 @@ def generate_peer_comparison(
                 "takeaway": f"Composite score {p.get('composite_score', 'N/A')} with signal tier {p.get('signal_tier') or 'N/A'}.",
             })
 
+    actual_model = get_last_llm_model_used() or DEFAULT_GEMINI_MODEL
     now_iso = datetime.now(timezone.utc).isoformat()
     result = {
         "symbols": clean,
@@ -943,8 +1027,142 @@ def generate_peer_comparison(
         "peer_verdicts": peer_verdicts,
         "key_differentiators": _str_list(parsed.get("key_differentiators"), 5),
         "risks_and_tradeoffs": _str_list(parsed.get("risks_and_tradeoffs"), 4),
-        "model_used": DEFAULT_GEMINI_MODEL,
+        "model_used": actual_model,
         "generated_at": now_iso,
     }
-    _save_cached_ai(conn, cache_key, result, DEFAULT_GEMINI_MODEL)
+    _save_cached_ai(conn, cache_key, result, actual_model)
+    return result
+
+
+LOCAL_WATCHLIST_DIGEST_CACHE_KEY = "local_watchlist_digest"
+_LOCAL_WATCHLIST_TTL_SECONDS = 1800
+
+
+def get_cached_local_watchlist_digest(conn: sqlite3.Connection) -> Optional[Dict[str, Any]]:
+    cached = _get_cached_ai(conn, LOCAL_WATCHLIST_DIGEST_CACHE_KEY)
+    if not isinstance(cached, dict):
+        return None
+    out = dict(cached)
+    out["cached"] = True
+    return out
+
+
+def generate_local_watchlist_digest(
+    conn: sqlite3.Connection,
+    force_refresh: bool = False,
+) -> Dict[str, Any]:
+    """Run a loaded-model local LLM sweep over top watchlist tickers, news & cached SEC catalysts."""
+    if not force_refresh:
+        cached = get_cached_local_watchlist_digest(conn)
+        if cached and cached.get("generated_at"):
+            try:
+                gen_dt = datetime.fromisoformat(str(cached["generated_at"]).replace("Z", "+00:00"))
+                if (datetime.now(timezone.utc) - gen_dt).total_seconds() < _LOCAL_WATCHLIST_TTL_SECONDS:
+                    return cached
+            except Exception:
+                pass
+
+    rows = conn.execute(
+        """
+        SELECT symbol, name, sector, price, composite_score, signal_tier, pe_fwd, peg_fwd,
+               rsi_14, next_earnings_date, model_base_target, cycle_risk_level, durability_score
+        FROM stocks
+        WHERE is_benchmark = 0 AND in_watchlist = 1
+        ORDER BY COALESCE(composite_score, 0) DESC, symbol ASC
+        LIMIT 20
+        """
+    ).fetchall()
+    if not rows:
+        raise ValueError("Add at least one stock to your Alpha watchlist before running a local sweep.")
+
+    memo_rows = conn.execute(
+        "SELECT cache_key, payload_json FROM ai_cache WHERE cache_key LIKE 'memo:%'"
+    ).fetchall()
+    memo_by_sym: Dict[str, str] = {}
+    for mr in memo_rows:
+        sym = str(mr["cache_key"]).split(":", 1)[-1].upper()
+        try:
+            mp = json.loads(mr["payload_json"] or "{}")
+            cat_list = mp.get("catalyst_watch") or []
+            verdict = mp.get("verdict") or ""
+            memo_by_sym[sym] = f"{verdict}; {'; '.join(str(x) for x in cat_list[:2])}".strip("; ")
+        except Exception:
+            pass
+
+    ticker_ctx = []
+    valid_syms: set[str] = set()
+    for r in rows:
+        sym = str(r["symbol"]).upper()
+        valid_syms.add(sym)
+        ticker_ctx.append(
+            {
+                "symbol": sym,
+                "name": r["name"],
+                "sector": r["sector"],
+                "price": r["price"],
+                "score": r["composite_score"],
+                "tier": r["signal_tier"],
+                "rsi_14": r["rsi_14"],
+                "next_earnings": r["next_earnings_date"],
+                "cycle_risk": r["cycle_risk_level"],
+                "cached_sec_memo": memo_by_sym.get(sym, ""),
+            }
+        )
+
+    news_lines: List[str] = []
+    try:
+        wsj = get_wsj_news(conn, force_refresh=False)
+        for art in (wsj.get("articles") or [])[:15]:
+            news_lines.append(f"- {art.get('title') or ''} ({', '.join(art.get('tickers') or [])})")
+    except Exception:
+        pass
+
+    prompt = (
+        "You are a quantitative equity research assistant scanning a user's watchlist locally.\n"
+        "Summarize the top catalysts, technical setups, earnings/SEC notes, and risks across the watchlist below.\n\n"
+        f"Watchlist Stocks ({len(ticker_ctx)}):\n{json.dumps(ticker_ctx, default=str)[:9500]}\n\n"
+        "Recent Market Headlines:\n"
+        + ("\n".join(news_lines) if news_lines else "- None cached.")
+        + "\n\nReturn a valid JSON object with these exact keys:\n"
+        '- "headline": crisp 7-12 word headline summarizing today\'s watchlist posture\n'
+        '- "ticker_signals": array of 4-8 highest-signal tickers:\n'
+        '  {"symbol": "<TICKER>", "stance": "Bullish|Neutral|Bearish", "catalyst": "short catalyst/SEC note", '
+        '"risk_flag": "short risk or empty", "summary": "1 concise sentence"}\n'
+        '- "top_action_items": array of 3-4 concise monitoring or research action items\n'
+    )
+
+    parsed, model_used = call_local_loaded_json(conn, prompt, temperature=0.2, timeout=75)
+
+    signals: List[Dict[str, str]] = []
+    raw_sigs = parsed.get("ticker_signals") or []
+    if isinstance(raw_sigs, list):
+        for item in raw_sigs[:8]:
+            if not isinstance(item, dict):
+                continue
+            sym = re.sub(r"[^A-Z0-9.-]", "", str(item.get("symbol") or "").upper())
+            if not sym:
+                continue
+            stance_raw = str(item.get("stance") or "Neutral").strip().title()
+            stance = stance_raw if stance_raw in ("Bullish", "Neutral", "Bearish") else "Neutral"
+            signals.append(
+                {
+                    "symbol": sym,
+                    "stance": stance,
+                    "catalyst": str(item.get("catalyst") or "").strip(),
+                    "risk_flag": str(item.get("risk_flag") or "").strip(),
+                    "summary": str(item.get("summary") or "").strip(),
+                }
+            )
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    result = {
+        "headline": str(parsed.get("headline") or "Local Watchlist Catalyst & Risk Digest").strip(),
+        "ticker_signals": signals,
+        "top_action_items": _str_list(parsed.get("top_action_items"), 4),
+        "tickers_scanned": len(ticker_ctx),
+        "model_used": model_used,
+        "generated_at": now_iso,
+        "cached": False,
+    }
+    _save_cached_ai(conn, LOCAL_WATCHLIST_DIGEST_CACHE_KEY, result, model_used)
     return result

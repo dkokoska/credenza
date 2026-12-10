@@ -1,5 +1,5 @@
 import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Bookmark } from "lucide-react";
+import { X } from "lucide-react";
 import type { AppShellProps } from "../../core/types";
 import { StandardAgentWorkspace } from "../../core/components/StandardAgentWorkspace";
 import { api } from "./api";
@@ -14,20 +14,21 @@ import type {
   PreBuyPromoteResponse,
   PreBuyStage,
   PreBuySummaryResponse,
+  StockAlertsResponse,
   StockSummary,
 } from "./types";
 
 const PortfolioPage = React.lazy(() =>
   import("./pages/PortfolioPage").then((m) => ({ default: m.PortfolioPage }))
 );
+const EndgamePage = React.lazy(() =>
+  import("./pages/EndgamePage").then((m) => ({ default: m.EndgamePage }))
+);
 const PreBuyPage = React.lazy(() =>
   import("./pages/PreBuyPage").then((m) => ({ default: m.PreBuyPage }))
 );
 const StockListsPage = React.lazy(() =>
   import("./pages/StockListsPage").then((m) => ({ default: m.StockListsPage }))
-);
-const InsiderPage = React.lazy(() =>
-  import("./pages/InsiderPage").then((m) => ({ default: m.InsiderPage }))
 );
 const MarketsPage = React.lazy(() =>
   import("./pages/MarketsPage").then((m) => ({ default: m.MarketsPage }))
@@ -55,8 +56,8 @@ export type StockTab =
   | "home"
   | "dashboard"
   | "lists"
-  | "insider"
   | "portfolio"
+  | "endgame"
   | "prebuy"
   | "markets"
   | "sentiment"
@@ -71,8 +72,8 @@ const TAB_TO_HASH: Record<Exclude<StockTab, "detail">, string> = {
   home: "#/home",
   dashboard: "#/screening",
   lists: "#/themes",
-  insider: "#/insider",
   portfolio: "#/portfolio",
+  endgame: "#/endgame",
   prebuy: "#/prebuy",
   markets: "#/markets",
   sentiment: "#/sentiment",
@@ -87,8 +88,8 @@ const TAB_LABELS: Record<StockTab, string> = {
   home: "Home",
   dashboard: "Screening Room",
   lists: "Curated Themes",
-  insider: "Insider Trading",
   portfolio: "Portfolio",
+  endgame: "Endgame",
   prebuy: "Pre-Buy Pad",
   markets: "Global Market Data",
   sentiment: "Sentiment Hub",
@@ -102,12 +103,17 @@ const TAB_LABELS: Record<StockTab, string> = {
 
 export const StocksApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigateHash }) => {
   const [previousTab, setPreviousTab] = useState<Exclude<StockTab, "detail">>("home");
+  const [visitedTabs, setVisitedTabs] = useState<Set<Exclude<StockTab, "detail">>>(
+    () => new Set([activeTab === "detail" ? "home" : (activeTab as Exclude<StockTab, "detail">)])
+  );
   const [stocks, setStocks] = useState<StockSummary[]>([]);
   const [benchmarks, setBenchmarks] = useState<StockSummary[]>([]);
   const [ownedMap, setOwnedMap] = useState<Record<string, PortfolioHoldingItem>>({});
   const [prebuy, setPrebuy] = useState<PreBuySummaryResponse | null>(null);
+  const [alerts, setAlerts] = useState<StockAlertsResponse | null>(null);
   const [prebuyOpen, setPrebuyOpen] = useState(false);
   const [refreshMode, setRefreshMode] = useState<"prices" | "full" | null>(null);
+  const [refreshToast, setRefreshToast] = useState<{ tone: "ok" | "err"; message: string } | null>(null);
   const [copilotOpen, setCopilotOpen] = useState(false);
   const [compareSeed, setCompareSeed] = useState<string[] | null>(null);
   const [refreshVersion, setRefreshVersion] = useState(0);
@@ -115,6 +121,13 @@ export const StocksApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
   const [portfolioVersion, setPortfolioVersion] = useState(0);
   const btcHydratedRef = useRef(false);
   const mutationSeqRef = useRef(0);
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const showToast = useCallback((tone: "ok" | "err", message: string) => {
+    setRefreshToast({ tone, message });
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => setRefreshToast(null), 4500);
+  }, []);
 
   const selectedSymbol = useMemo(() => {
     const m = (hash || "").trim().match(/^#\/stock\/([^/?#]+)$/i);
@@ -128,9 +141,27 @@ export const StocksApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
 
   useEffect(() => {
     if (activeTab !== "detail" && activeTab in TAB_TO_HASH) {
-      setPreviousTab(activeTab as Exclude<StockTab, "detail">);
+      const tabKey = activeTab as Exclude<StockTab, "detail">;
+      setPreviousTab(tabKey);
+      setVisitedTabs((prev) => {
+        if (prev.has(tabKey)) return prev;
+        const next = new Set(prev);
+        next.add(tabKey);
+        return next;
+      });
     }
   }, [activeTab]);
+
+  const loadAlerts = useCallback(async () => {
+    const seq = mutationSeqRef.current;
+    try {
+      const a = await api.getStockAlerts();
+      if (mutationSeqRef.current !== seq) return;
+      setAlerts(a);
+    } catch {
+      // non-fatal
+    }
+  }, []);
 
   const loadPortfolioMap = useCallback(async () => {
     const seq = mutationSeqRef.current;
@@ -179,10 +210,11 @@ export const StocksApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
       }
       loadPortfolioMap();
       loadPreBuy();
+      loadAlerts();
     } catch {
       // non-fatal
     }
-  }, [loadPortfolioMap, loadPreBuy]);
+  }, [loadPortfolioMap, loadPreBuy, loadAlerts]);
 
   useEffect(() => {
     loadWatchlistAndBenchmarks();
@@ -226,12 +258,13 @@ export const StocksApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
   const handleRefreshPrices = async () => {
     setRefreshMode("prices");
     try {
-      await api.refreshPrices();
+      const res = await api.refreshPrices();
       await loadWatchlistAndBenchmarks();
       setPortfolioVersion((v) => v + 1);
       setPriceRefreshVersion((v) => v + 1);
-    } catch {
-      // non-fatal
+      showToast("ok", `Quick Prices updated ${res.refreshed} tickers`);
+    } catch (err) {
+      showToast("err", err instanceof Error ? err.message : "Quick price refresh failed");
     } finally {
       setRefreshMode(null);
     }
@@ -240,12 +273,13 @@ export const StocksApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
   const handleRefreshAll = async () => {
     setRefreshMode("full");
     try {
-      await api.refreshAll();
+      const res = await api.refreshAll();
       await loadWatchlistAndBenchmarks();
       setPortfolioVersion((v) => v + 1);
       setRefreshVersion((v) => v + 1);
-    } catch {
-      // non-fatal
+      showToast("ok", `Full Refresh completed (${res.refreshed} tickers updated)`);
+    } catch (err) {
+      showToast("err", err instanceof Error ? err.message : "Full refresh failed");
     } finally {
       setRefreshMode(null);
     }
@@ -253,9 +287,28 @@ export const StocksApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
 
   const ownedSymbols = useMemo(() => new Set(Object.keys(ownedMap)), [ownedMap]);
   const pinnedHeaderStocks = useMemo(
-    () => stocks.filter((s) => s.symbol === "GOOG"),
-    [stocks]
+    () => stocks.filter((s) => ownedSymbols.has(s.symbol)).slice(0, 3),
+    [stocks, ownedSymbols]
   );
+
+  const handleDismissAlert = useCallback(async (alertId: string) => {
+    mutationSeqRef.current += 1;
+    setAlerts((prev) =>
+      prev
+        ? {
+            ...prev,
+            alerts: prev.alerts.filter((a) => a.id !== alertId),
+            total_count: Math.max(0, prev.total_count - 1),
+          }
+        : prev
+    );
+    try {
+      const next = await api.dismissStockAlert(alertId);
+      setAlerts(next);
+    } catch {
+      // keep optimistic dismiss
+    }
+  }, []);
 
   const prebuyMap = useMemo(() => {
     const map: Record<string, PreBuyItem> = {};
@@ -269,13 +322,15 @@ export const StocksApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
     mutationSeqRef.current += 1;
     const updated = await api.upsertPreBuy({ symbol, stage });
     setPrebuy(updated);
-  }, []);
+    void loadAlerts();
+  }, [loadAlerts]);
 
   const handleRemovePreBuy = useCallback(async (symbol: string) => {
     mutationSeqRef.current += 1;
     const updated = await api.deletePreBuy(symbol);
     setPrebuy(updated);
-  }, []);
+    void loadAlerts();
+  }, [loadAlerts]);
 
   const handleSetPreBuyTargetEntry = useCallback(
     async (symbol: string, targetEntry: number) => {
@@ -285,8 +340,9 @@ export const StocksApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
         ? await api.updatePreBuy(symbol, { target_entry: targetEntry })
         : await api.upsertPreBuy({ symbol, stage: "pullback", target_entry: targetEntry });
       setPrebuy(updated);
+      void loadAlerts();
     },
-    [prebuyMap]
+    [prebuyMap, loadAlerts]
   );
 
   const handleUpdatePreBuyPlan = useCallback(
@@ -306,15 +362,16 @@ export const StocksApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
         ? await api.updatePreBuy(symbol, patch)
         : await api.upsertPreBuy({ symbol, stage: "pullback", ...patch });
       setPrebuy(updated);
+      void loadAlerts();
     },
-    [prebuyMap]
+    [prebuyMap, loadAlerts]
   );
 
   const handlePortfolioChanged = useCallback(async () => {
     mutationSeqRef.current += 1;
-    await Promise.all([loadPortfolioMap(), loadPreBuy()]);
+    await Promise.all([loadPortfolioMap(), loadPreBuy(), loadAlerts()]);
     setPortfolioVersion((v) => v + 1);
-  }, [loadPortfolioMap, loadPreBuy]);
+  }, [loadPortfolioMap, loadPreBuy, loadAlerts]);
 
   const handlePromoted = useCallback(
     (res: PreBuyPromoteResponse) => {
@@ -336,121 +393,183 @@ export const StocksApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
       <BenchmarkBar
         benchmarks={benchmarks}
         pinnedStocks={pinnedHeaderStocks}
+        watchlist={stocks}
+        alerts={alerts}
         refreshing={refreshMode !== null}
         refreshMode={refreshMode}
         onRefreshPrices={handleRefreshPrices}
         onRefresh={handleRefreshAll}
         onSearchTicker={openStockDetail}
+        onDismissAlert={handleDismissAlert}
+        onNavigateTab={navigateStockTab}
         onOpenCopilot={() => setCopilotOpen(true)}
         onOpenMarkets={() => navigateStockTab("markets")}
       />
+
+      {refreshToast && (
+        <div
+          className={`fixed bottom-16 right-5 z-40 px-3.5 py-2 rounded-xl border text-xs font-semibold shadow-xl flex items-center gap-2 backdrop-blur ${
+            refreshToast.tone === "ok"
+              ? "bg-emerald-950/90 border-emerald-500/45 text-emerald-200"
+              : "bg-rose-950/90 border-rose-500/45 text-rose-200"
+          }`}
+        >
+          <span>{refreshToast.message}</span>
+          <button
+            type="button"
+            onClick={() => setRefreshToast(null)}
+            className="opacity-70 hover:opacity-100"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
 
       <main className="flex-1 p-4 lg:p-6 max-w-[1600px] w-full mx-auto">
         <Suspense
           fallback={<div className="py-16 text-center text-sm text-slate-400">Loading view...</div>}
         >
-          {activeTab === "home" && (
-            <HomePage
-              stocks={stocks}
-              ownedSymbols={ownedSymbols}
-              refreshVersion={refreshVersion}
-              portfolioVersion={portfolioVersion}
-              onSelectStock={openStockDetail}
-              onNavigate={navigateStockTab}
-            />
+          {visitedTabs.has("home") && (
+            <div className={activeTab === "home" ? "block" : "hidden"}>
+              <HomePage
+                stocks={stocks}
+                ownedSymbols={ownedSymbols}
+                alerts={alerts}
+                refreshVersion={refreshVersion}
+                portfolioVersion={portfolioVersion}
+                onSelectStock={openStockDetail}
+                onNavigate={navigateStockTab}
+                onDismissAlert={handleDismissAlert}
+              />
+            </div>
           )}
 
-          {activeTab === "dashboard" && (
-            <DashboardPage
-              stocks={stocks}
-              ownedSymbols={ownedSymbols}
-              prebuyMap={prebuyMap}
-              onStagePreBuy={handleStagePreBuy}
-              onRemovePreBuy={handleRemovePreBuy}
-              onSelectStock={openStockDetail}
-              onRefreshWatchlist={loadWatchlistAndBenchmarks}
-            />
+          {visitedTabs.has("dashboard") && (
+            <div className={activeTab === "dashboard" ? "block" : "hidden"}>
+              <DashboardPage
+                stocks={stocks}
+                ownedSymbols={ownedSymbols}
+                prebuyMap={prebuyMap}
+                onStagePreBuy={handleStagePreBuy}
+                onRemovePreBuy={handleRemovePreBuy}
+                onSelectStock={openStockDetail}
+                onCompareSymbols={openCompareWith}
+                onRefreshWatchlist={loadWatchlistAndBenchmarks}
+              />
+            </div>
           )}
 
-          {activeTab === "lists" && (
-            <StockListsPage
-              stocks={stocks}
-              ownedSymbols={ownedSymbols}
-              prebuyMap={prebuyMap}
-              onStagePreBuy={handleStagePreBuy}
-              onRemovePreBuy={handleRemovePreBuy}
-              onSelectStock={openStockDetail}
-              onCompareSymbols={openCompareWith}
-            />
+          {visitedTabs.has("lists") && (
+            <div className={activeTab === "lists" ? "block" : "hidden"}>
+              <StockListsPage
+                stocks={stocks}
+                ownedSymbols={ownedSymbols}
+                prebuyMap={prebuyMap}
+                onStagePreBuy={handleStagePreBuy}
+                onRemovePreBuy={handleRemovePreBuy}
+                onSelectStock={openStockDetail}
+                onCompareSymbols={openCompareWith}
+              />
+            </div>
           )}
 
-          {activeTab === "insider" && (
-            <InsiderPage
-              stocks={stocks}
-              ownedSymbols={ownedSymbols}
-              prebuyMap={prebuyMap}
-              onStagePreBuy={handleStagePreBuy}
-              onRemovePreBuy={handleRemovePreBuy}
-              onSelectStock={openStockDetail}
-            />
+          {visitedTabs.has("portfolio") && (
+            <div className={activeTab === "portfolio" ? "block" : "hidden"}>
+              <PortfolioPage
+                watchlist={stocks}
+                refreshVersion={refreshVersion}
+                portfolioVersion={portfolioVersion}
+                onSelectStock={openStockDetail}
+                onCompareSymbols={openCompareWith}
+                onPortfolioChanged={handlePortfolioChanged}
+              />
+            </div>
           )}
 
-          {activeTab === "portfolio" && (
-            <PortfolioPage
-              watchlist={stocks}
-              refreshVersion={refreshVersion}
-              portfolioVersion={portfolioVersion}
-              onSelectStock={openStockDetail}
-              onPortfolioChanged={handlePortfolioChanged}
-            />
+          {visitedTabs.has("endgame") && (
+            <div className={activeTab === "endgame" ? "block" : "hidden"}>
+              <EndgamePage
+                portfolioVersion={portfolioVersion}
+                onNavigatePortfolio={() => navigateStockTab("portfolio")}
+              />
+            </div>
           )}
 
-          {activeTab === "prebuy" && (
-            <PreBuyPage
-              prebuy={prebuy}
-              ownedMap={ownedMap}
-              onSelectStock={openStockDetail}
-              onCompareSymbols={openCompareWith}
-              onPreBuyUpdated={setPrebuy}
-              onPromoted={handlePromoted}
-            />
+          {visitedTabs.has("prebuy") && (
+            <div className={activeTab === "prebuy" ? "block" : "hidden"}>
+              <PreBuyPage
+                prebuy={prebuy}
+                ownedMap={ownedMap}
+                onSelectStock={openStockDetail}
+                onCompareSymbols={openCompareWith}
+                onPreBuyUpdated={setPrebuy}
+                onPromoted={handlePromoted}
+              />
+            </div>
           )}
 
-          {activeTab === "markets" && <MarketsPage />}
-
-          {activeTab === "sentiment" && (
-            <SentimentPage stocks={stocks} onSelectStock={openStockDetail} />
+          {visitedTabs.has("markets") && (
+            <div className={activeTab === "markets" ? "block" : "hidden"}>
+              <MarketsPage refreshVersion={refreshVersion} />
+            </div>
           )}
 
-          {activeTab === "news" && (
-            <NewsPage
-              watchlist={stocks}
-              ownedSymbols={ownedSymbols}
-              prebuyMap={prebuyMap}
-              onStagePreBuy={handleStagePreBuy}
-              onRemovePreBuy={handleRemovePreBuy}
-              onSelectStock={openStockDetail}
-            />
+          {visitedTabs.has("sentiment") && (
+            <div className={activeTab === "sentiment" ? "block" : "hidden"}>
+              <SentimentPage
+                stocks={stocks}
+                refreshVersion={refreshVersion}
+                ownedSymbols={ownedSymbols}
+                prebuyMap={prebuyMap}
+                onStagePreBuy={handleStagePreBuy}
+                onRemovePreBuy={handleRemovePreBuy}
+                onSelectStock={openStockDetail}
+              />
+            </div>
           )}
 
-          {activeTab === "youtube" && (
-            <YouTubePage
-              ownedSymbols={ownedSymbols}
-              prebuyMap={prebuyMap}
-              onStagePreBuy={handleStagePreBuy}
-              onRemovePreBuy={handleRemovePreBuy}
-              onSelectStock={openStockDetail}
-            />
+          {visitedTabs.has("news") && (
+            <div className={activeTab === "news" ? "block" : "hidden"}>
+              <NewsPage
+                watchlist={stocks}
+                ownedSymbols={ownedSymbols}
+                prebuyMap={prebuyMap}
+                refreshVersion={refreshVersion}
+                initialView={hash.startsWith("#/insider") ? "form4" : undefined}
+                onStagePreBuy={handleStagePreBuy}
+                onRemovePreBuy={handleRemovePreBuy}
+                onSelectStock={openStockDetail}
+              />
+            </div>
           )}
 
-          {activeTab === "compare" && (
-            <ComparePage
-              watchlist={stocks}
-              initialSymbols={compareSeed}
-              refreshVersion={refreshVersion}
-              onSeedConsumed={() => setCompareSeed(null)}
-              onSelectStock={openStockDetail}
-            />
+          {visitedTabs.has("youtube") && (
+            <div className={activeTab === "youtube" ? "block" : "hidden"}>
+              <YouTubePage
+                ownedSymbols={ownedSymbols}
+                prebuyMap={prebuyMap}
+                refreshVersion={refreshVersion}
+                onStagePreBuy={handleStagePreBuy}
+                onRemovePreBuy={handleRemovePreBuy}
+                onSelectStock={openStockDetail}
+              />
+            </div>
+          )}
+
+          {visitedTabs.has("compare") && (
+            <div className={activeTab === "compare" ? "block" : "hidden"}>
+              <ComparePage
+                watchlist={stocks}
+                initialSymbols={compareSeed}
+                ownedSymbols={ownedSymbols}
+                prebuyMap={prebuyMap}
+                refreshVersion={refreshVersion}
+                onStagePreBuy={handleStagePreBuy}
+                onRemovePreBuy={handleRemovePreBuy}
+                onSeedConsumed={() => setCompareSeed(null)}
+                onSelectStock={openStockDetail}
+              />
+            </div>
           )}
 
           {activeTab === "detail" && selectedSymbol && (
@@ -493,27 +612,6 @@ export const StocksApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
         </Suspense>
       </main>
 
-      {activeTab !== "prebuy" && (
-        <button
-          type="button"
-          onClick={() => setPrebuyOpen(true)}
-          className="fixed bottom-5 right-5 z-30 inline-flex items-center gap-2 px-3.5 py-2.5 rounded-full bg-[#0d1424]/95 hover:bg-slate-800 border border-cyan-500/45 text-cyan-300 shadow-xl shadow-black/50 backdrop-blur text-xs font-bold transition-transform hover:scale-[1.02]"
-          title="Open Pre-Buy Pad drawer"
-        >
-          <Bookmark className="w-4 h-4 text-cyan-400" />
-          <span>Pre-Buy Pad</span>
-          <span className="px-1.5 py-0.5 rounded-full bg-cyan-500/20 text-cyan-200 text-[11px] tabular-nums">
-            {prebuy?.total_count ?? 0}
-          </span>
-          {(prebuy?.in_buy_zone_count ?? 0) > 0 && (
-            <span
-              className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"
-              title={`${prebuy?.in_buy_zone_count} stock(s) in Buy Zone`}
-            />
-          )}
-        </button>
-      )}
-
       <PreBuyDrawer
         open={prebuyOpen}
         prebuy={prebuy}
@@ -531,6 +629,8 @@ export const StocksApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
 
       <AiCopilotDrawer
         open={copilotOpen}
+        watchlistCount={stocks.length}
+        activeSymbol={activeTab === "detail" ? selectedSymbol : null}
         onClose={() => setCopilotOpen(false)}
         onSelectStock={openStockDetail}
       />

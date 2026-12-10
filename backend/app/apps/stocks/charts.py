@@ -1,9 +1,20 @@
 from datetime import datetime, timedelta, timezone
+import threading
 from typing import Any, Dict, List, Optional, Tuple
 
 import yfinance as yf
 
 from .technicals import compute_technicals
+
+_CHART_LOCK = threading.Lock()
+_CHART_CACHE: Dict[Tuple[str, str], Tuple[datetime, Dict[str, Any]]] = {}
+_CHART_TTL_SECONDS = 600
+_CHART_MAX_ENTRIES = 150
+
+
+def clear_chart_cache() -> None:
+    with _CHART_LOCK:
+        _CHART_CACHE.clear()
 
 
 def _safe_num(val: Any) -> Optional[float]:
@@ -156,29 +167,57 @@ def fetch_chart_series(
     days = days_map.get(p_upper, 366)
     cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).strftime("%Y-%m-%d")
     empty_perf = compute_performance_from_candles([], fallback)
+    cache_key = (yahoo_symbol.strip().upper(), "max" if is_all else "3y")
+
+    def _build_empty_resp() -> Dict[str, Any]:
+        return {
+            "period": "ALL" if is_all else period,
+            "candles": [],
+            "sma_20": [],
+            "sma_50": [],
+            "sma_200": [],
+            "ema_12": [],
+            "ema_26": [],
+            "rsi_14": [],
+            "macd": [],
+            "bb_upper": [],
+            "bb_lower": [],
+            "performance": empty_perf,
+            "technical_overview": {},
+        }
 
     try:
-        ticker = yf.Ticker(yahoo_symbol)
-        hist = ticker.history(period="max" if is_all else "3y", interval="1d")
-        if hist is None or hist.empty:
-            return {
-                "period": "ALL" if is_all else period,
-                "candles": [],
-                "sma_20": [],
-                "sma_50": [],
-                "sma_200": [],
-                "ema_12": [],
-                "ema_26": [],
-                "rsi_14": [],
-                "macd": [],
-                "bb_upper": [],
-                "bb_lower": [],
-                "performance": empty_perf,
-                "technical_overview": {},
+        cached_tech: Optional[Dict[str, Any]] = None
+        now = datetime.now(timezone.utc)
+        with _CHART_LOCK:
+            entry = _CHART_CACHE.get(cache_key)
+            if entry is not None:
+                ts, payload = entry
+                if (now - ts).total_seconds() < _CHART_TTL_SECONDS:
+                    cached_tech = payload
+                else:
+                    _CHART_CACHE.pop(cache_key, None)
+
+        if cached_tech is None:
+            ticker = yf.Ticker(yahoo_symbol)
+            hist = ticker.history(period="max" if is_all else "3y", interval="1d")
+            if hist is None or hist.empty:
+                return _build_empty_resp()
+            tech = compute_technicals(hist)
+            all_candles = (tech.get("series") or {}).get("candles", [])
+            cached_tech = {
+                "series": tech.get("series", {}),
+                "overview": tech.get("overview", {}),
+                "all_candles": all_candles,
             }
-        tech = compute_technicals(hist)
-        series = tech.get("series", {})
-        all_candles = series.get("candles", [])
+            with _CHART_LOCK:
+                if len(_CHART_CACHE) >= _CHART_MAX_ENTRIES:
+                    oldest_key = min(_CHART_CACHE, key=lambda k: _CHART_CACHE[k][0])
+                    _CHART_CACHE.pop(oldest_key, None)
+                _CHART_CACHE[cache_key] = (datetime.now(timezone.utc), cached_tech)
+
+        series = cached_tech.get("series", {})
+        all_candles = cached_tech.get("all_candles", [])
         perf = compute_performance_from_candles(all_candles, fallback)
 
         if is_all:
@@ -197,7 +236,7 @@ def fetch_chart_series(
                 "bb_upper": [p for p in series.get("bb_upper", []) if p["time"] in keep_times],
                 "bb_lower": [p for p in series.get("bb_lower", []) if p["time"] in keep_times],
                 "performance": perf,
-                "technical_overview": tech.get("overview", {}),
+                "technical_overview": dict(cached_tech.get("overview", {})),
             }
 
         return {
@@ -213,21 +252,7 @@ def fetch_chart_series(
             "bb_upper": [p for p in series.get("bb_upper", []) if p["time"] >= cutoff],
             "bb_lower": [p for p in series.get("bb_lower", []) if p["time"] >= cutoff],
             "performance": perf,
-            "technical_overview": tech.get("overview", {}),
+            "technical_overview": dict(cached_tech.get("overview", {})),
         }
     except Exception:
-        return {
-            "period": period,
-            "candles": [],
-            "sma_20": [],
-            "sma_50": [],
-            "sma_200": [],
-            "ema_12": [],
-            "ema_26": [],
-            "rsi_14": [],
-            "macd": [],
-            "bb_upper": [],
-            "bb_lower": [],
-            "performance": empty_perf,
-            "technical_overview": {},
-        }
+        return _build_empty_resp()

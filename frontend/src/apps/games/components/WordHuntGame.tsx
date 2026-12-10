@@ -1,8 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowRight,
+  Bot,
   Clock,
   Flag,
+  Loader2,
   Pause,
   Play,
   RotateCcw,
@@ -13,6 +15,7 @@ import {
   Volume2,
   VolumeX,
 } from "lucide-react";
+import { gamesApi } from "../api";
 import type { ProjectedRoom, WordHuntProjected, WordHuntWordItem } from "../types";
 
 interface Props {
@@ -20,6 +23,51 @@ interface Props {
   playerId: string;
   onAction: (action: string, payload?: Record<string, unknown>) => void;
 }
+
+const WordHuntBotBar: React.FC<{
+  roomCode: string;
+  playerId: string;
+  isPaused: boolean;
+}> = ({ roomCode, playerId, isPaused }) => {
+  const [busy, setBusy] = useState(false);
+  const [statusNote, setStatusNote] = useState<string | null>(null);
+
+  const handleBotPlay = async () => {
+    setBusy(true);
+    setStatusNote(null);
+    try {
+      const res = await gamesApi.botPlay(roomCode, { player_id: playerId, difficulty: "sharp" });
+      const count = res.submitted_words?.length ?? 0;
+      setStatusNote(
+        res.quip ? `Local Bot (+${count} words): "${res.quip}"` : `Local Bot submitted ${count} words.`
+      );
+    } catch (e) {
+      setStatusNote(e instanceof Error ? e.message : "Local Bot failed.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="inline-flex items-center gap-1.5">
+      <button
+        type="button"
+        disabled={busy || isPaused}
+        onClick={handleBotPlay}
+        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold border bg-emerald-500/15 hover:bg-emerald-500/25 disabled:opacity-50 border-emerald-500/40 text-emerald-200 transition-colors"
+        title={isPaused ? "Resume timer first" : "Have Local Bot submit a rival burst of words"}
+      >
+        {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Bot className="w-3.5 h-3.5" />}
+        <span>Bot Rival</span>
+      </button>
+      {statusNote && (
+        <span className="hidden sm:inline text-[11px] text-emerald-300/90 max-w-[220px] truncate" title={statusNote}>
+          {statusNote}
+        </span>
+      )}
+    </div>
+  );
+};
 
 const SOUND_KEY = "gameroom_boggle_sound";
 const BOGGLE_THEME_KEY = "gameroom_wordhunt_theme";
@@ -548,19 +596,26 @@ export const WordHuntGame: React.FC<Props> = ({ room, playerId, onAction }) => {
           </button>
 
           {state.phase === "playing" && (
-            <button
-              type="button"
-              onClick={() => onAction("toggle_pause")}
-              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold border transition-colors ${
-                isPaused
-                  ? "bg-emerald-500 hover:bg-emerald-400 border-emerald-400 text-slate-950"
-                  : "bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200"
-              }`}
-              title={isPaused ? "Resume timer" : "Pause timer"}
-            >
-              {isPaused ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
-              <span>{isPaused ? "Resume" : "Pause"}</span>
-            </button>
+            <>
+              <WordHuntBotBar
+                roomCode={room.room_code}
+                playerId={playerId}
+                isPaused={isPaused}
+              />
+              <button
+                type="button"
+                onClick={() => onAction("toggle_pause")}
+                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold border transition-colors ${
+                  isPaused
+                    ? "bg-emerald-500 hover:bg-emerald-400 border-emerald-400 text-slate-950"
+                    : "bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200"
+                }`}
+                title={isPaused ? "Resume timer" : "Pause timer"}
+              >
+                {isPaused ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
+                <span>{isPaused ? "Resume" : "Pause"}</span>
+              </button>
+            </>
           )}
 
           <div

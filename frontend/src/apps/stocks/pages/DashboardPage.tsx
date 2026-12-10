@@ -1,10 +1,17 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowDown, ArrowUp, ArrowUpDown, ChevronLeft, ChevronRight, Database, Filter, Globe, Plus, RefreshCw, RotateCcw, Search, SlidersHorizontal, X } from "lucide-react";
+import { ArrowDown, ArrowUp, ArrowUpDown, ChevronLeft, ChevronRight, Database, Filter, GitCompare, Globe, Plus, RefreshCw, RotateCcw, Search, SlidersHorizontal, X } from "lucide-react";
 import { api } from "../api";
 import { AiRatingBadge } from "../components/AiRatingBadge";
 import { daysUntil } from "../components/CatalystsPanel";
 import { PreBuyPillButton } from "../components/PreBuyPillButton";
-import type { HydrationStatus, PreBuyItem, PreBuyStage, StockSummary, UniversePackInfo } from "../types";
+import type {
+  HydrationStatus,
+  PreBuyItem,
+  PreBuyStage,
+  StockSummary,
+  UniversePackInfo,
+  ValuationUpgradeStatus,
+} from "../types";
 import {
   canonicalSector,
   fmtCompact,
@@ -24,6 +31,7 @@ interface Props {
   onStagePreBuy?: (symbol: string, stage: PreBuyStage) => Promise<void> | void;
   onRemovePreBuy?: (symbol: string) => Promise<void> | void;
   onSelectStock: (symbol: string) => void;
+  onCompareSymbols?: (symbols: string[]) => void;
   onRefreshWatchlist: () => Promise<void> | void;
 }
 
@@ -214,6 +222,7 @@ export const DashboardPage: React.FC<Props> = ({
   onStagePreBuy,
   onRemovePreBuy,
   onSelectStock,
+  onCompareSymbols,
   onRefreshWatchlist,
 }) => {
   const [search, setSearch] = useState("");
@@ -233,12 +242,24 @@ export const DashboardPage: React.FC<Props> = ({
   const [sortKey, setSortKey] = useState<SortKey>("composite_score");
   const [sortAsc, setSortAsc] = useState(false);
   const [hydration, setHydration] = useState<HydrationStatus | null>(null);
-  const [upgradingPts, setUpgradingPts] = useState(false);
+  const [ptUpgrade, setPtUpgrade] = useState<ValuationUpgradeStatus | null>(null);
+  const [ptBatchLimit, setPtBatchLimit] = useState<number>(50);
   const [packs, setPacks] = useState<UniversePackInfo[]>([]);
   const [universeFilter, setUniverseFilter] = useState<string>("all_equities");
   const [seedingPackId, setSeedingPackId] = useState<string | null>(null);
   const [presetExtra, setPresetExtra] = useState<PresetExtra | null>(null);
+  const [selectedCompare, setSelectedCompare] = useState<string[]>([]);
+  const [actionError, setActionError] = useState<string | null>(null);
   const pollCountRef = useRef(0);
+  const ptPollCountRef = useRef(0);
+
+  const toggleCompareSym = (sym: string) => {
+    setSelectedCompare((prev) => {
+      if (prev.includes(sym)) return prev.filter((x) => x !== sym);
+      if (prev.length >= 4) return [...prev.slice(1), sym];
+      return [...prev, sym];
+    });
+  };
 
   const { bubblesBySymbol, bubbleOptions } = useMemo(() => {
     const bySym = new Map<string, StockBubble[]>();
@@ -274,19 +295,23 @@ export const DashboardPage: React.FC<Props> = ({
       Object.values(rangeFilters).filter((v) => v.trim() !== "").length +
       (earningsWithin14d ? 1 : 0) +
       (excludeHighCycleRisk ? 1 : 0) +
+      (prebuyOnly ? 1 : 0) +
       activeExtraCount +
       (alphaFilter ? 1 : 0) +
       (bubbleFilter ? 1 : 0) +
       (aiMemoFilter !== "all" ? 1 : 0),
-    [rangeFilters, earningsWithin14d, excludeHighCycleRisk, activeExtraCount, alphaFilter, bubbleFilter, aiMemoFilter]
+    [rangeFilters, earningsWithin14d, excludeHighCycleRisk, prebuyOnly, activeExtraCount, alphaFilter, bubbleFilter, aiMemoFilter]
   );
+
+  const hasAnyResettableFilter =
+    activeFilterCount > 0 ||
+    tierFilter !== "ALL" ||
+    sectorFilter !== "ALL" ||
+    search.trim() !== "" ||
+    universeFilter !== "all_equities";
 
   const updateRange = (patch: Partial<RangeFilters>) => {
     setActivePreset(null);
-    setAlphaFilter(null);
-    setPresetExtra(null);
-    setEarningsWithin14d(false);
-    setExcludeHighCycleRisk(false);
     setRangeFilters((f) => ({ ...f, ...patch }));
   };
 
@@ -429,6 +454,7 @@ export const DashboardPage: React.FC<Props> = ({
 
   useEffect(() => {
     api.getHydrateStatus().then(setHydration).catch(() => {});
+    api.getCyclePtUpgradeStatus().then(setPtUpgrade).catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -442,11 +468,14 @@ export const DashboardPage: React.FC<Props> = ({
       return;
     }
     setSeedingPackId(pack.id);
+    setActionError(null);
     try {
       const res = await api.seedUniversePack(pack.id);
       setPacks(res.packs);
       setUniverseFilter(pack.id);
       await onRefreshWatchlist();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : `Failed to load ${pack.label}`);
     } finally {
       setSeedingPackId(null);
     }
@@ -470,10 +499,32 @@ export const DashboardPage: React.FC<Props> = ({
   }, [hydration?.running, onRefreshWatchlist]);
 
   const handleHydrate = async () => {
-    const onlyMissing = (hydration?.missing_count ?? 1) > 0;
-    const st = await api.startHydrateFundamentals(onlyMissing);
-    setHydration(st);
+    setActionError(null);
+    try {
+      const onlyMissing = (hydration?.missing_count ?? 1) > 0;
+      const st = await api.startHydrateFundamentals(onlyMissing);
+      setHydration(st);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Failed to start fundamentals hydration");
+    }
   };
+
+  useEffect(() => {
+    if (!ptUpgrade?.running) return;
+    const timer = setInterval(async () => {
+      try {
+        const st = await api.getCyclePtUpgradeStatus();
+        setPtUpgrade(st);
+        ptPollCountRef.current += 1;
+        if (!st.running || ptPollCountRef.current % 3 === 0) {
+          await onRefreshWatchlist();
+        }
+      } catch {
+        // ignore transient poll error
+      }
+    }, 2000);
+    return () => clearInterval(timer);
+  }, [ptUpgrade?.running, onRefreshWatchlist]);
 
   const sectors = useMemo(() => {
     const set = new Set<string>();
@@ -602,19 +653,70 @@ export const DashboardPage: React.FC<Props> = ({
     setPage(1);
   }, [universeFilter, search, tierFilter, sectorFilter, rangeFilters, earningsWithin14d, excludeHighCycleRisk, presetExtra, prebuyOnly, alphaFilter, bubbleFilter, aiMemoFilter, pageSize]);
 
-  const baselineCandidates = useMemo(
-    () => filtered.filter((s) => !s.cycle_risk_level).slice(0, 15).map((s) => s.symbol),
+  const allBaselineCandidates = useMemo(
+    () => filtered.filter((s) => !s.cycle_risk_level).map((s) => s.symbol),
     [filtered]
   );
 
+  const selectedUpgradeCandidates = useMemo(
+    () =>
+      ptBatchLimit > 0
+        ? allBaselineCandidates.slice(0, ptBatchLimit)
+        : allBaselineCandidates,
+    [allBaselineCandidates, ptBatchLimit]
+  );
+
+  const staleCycleCandidates = useMemo(() => {
+    const cutoffMs = Date.now() - 7 * 86400 * 1000;
+    return filtered
+      .filter((s) => {
+        if (!s.cycle_risk_level) return false;
+        if (!s.model_updated_at) return true;
+        const parsed = Date.parse(s.model_updated_at);
+        return Number.isNaN(parsed) || parsed < cutoffMs;
+      })
+      .map((s) => s.symbol);
+  }, [filtered]);
+
+  const selectedStaleCandidates = useMemo(
+    () =>
+      ptBatchLimit > 0
+        ? staleCycleCandidates.slice(0, ptBatchLimit)
+        : staleCycleCandidates,
+    [staleCycleCandidates, ptBatchLimit]
+  );
+
   const handleUpgradeCyclePts = async () => {
-    if (baselineCandidates.length === 0 || upgradingPts) return;
-    setUpgradingPts(true);
+    if (selectedUpgradeCandidates.length === 0 || ptUpgrade?.running) return;
+    setActionError(null);
     try {
-      await api.refreshValuations(baselineCandidates, false);
-      await onRefreshWatchlist();
-    } finally {
-      setUpgradingPts(false);
+      ptPollCountRef.current = 0;
+      const st = await api.startCyclePtUpgrade(selectedUpgradeCandidates, null, false);
+      setPtUpgrade(st);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Failed to start Cycle PT upgrade");
+    }
+  };
+
+  const handleRefreshStalePts = async () => {
+    if (selectedStaleCandidates.length === 0 || ptUpgrade?.running) return;
+    setActionError(null);
+    try {
+      ptPollCountRef.current = 0;
+      const st = await api.startCyclePtUpgrade(selectedStaleCandidates, null, true, 7);
+      setPtUpgrade(st);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Failed to refresh stale PTs");
+    }
+  };
+
+  const handleCancelCyclePts = async () => {
+    setActionError(null);
+    try {
+      const st = await api.cancelCyclePtUpgrade();
+      setPtUpgrade(st);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Failed to stop Cycle PT upgrade");
     }
   };
 
@@ -750,24 +852,50 @@ export const DashboardPage: React.FC<Props> = ({
             Filters{activeFilterCount > 0 ? ` (${activeFilterCount})` : ""}
           </button>
 
-          {activeFilterCount > 0 && (
+          {hasAnyResettableFilter && (
             <button
               onClick={() => {
                 setRangeFilters(EMPTY_RANGE_FILTERS);
                 setEarningsWithin14d(false);
                 setExcludeHighCycleRisk(false);
+                setPrebuyOnly(false);
                 setPresetExtra(null);
                 setAlphaFilter(null);
                 setBubbleFilter(null);
                 setAiMemoFilter("all");
+                setTierFilter("ALL");
+                setSectorFilter("ALL");
+                setSearch("");
+                setUniverseFilter("all_equities");
                 setActivePreset(null);
               }}
               className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs text-slate-400 hover:text-slate-200"
-              title="Reset numeric filters"
+              title="Reset all filters and search"
             >
               <RotateCcw className="w-3 h-3" />
               Reset
             </button>
+          )}
+
+          {onCompareSymbols && selectedCompare.length >= 2 && (
+            <div className="inline-flex items-center rounded-lg border border-cyan-500/45 bg-cyan-500/15 overflow-hidden">
+              <button
+                type="button"
+                onClick={() => onCompareSymbols(selectedCompare)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 hover:bg-cyan-500/25 text-cyan-200 text-xs font-semibold transition"
+              >
+                <GitCompare className="w-3.5 h-3.5" />
+                Compare ({selectedCompare.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setSelectedCompare([])}
+                className="px-1.5 py-1.5 border-l border-cyan-500/35 text-cyan-300 hover:text-white hover:bg-cyan-500/25"
+                title="Clear selection"
+              >
+                <X className="w-3 h-3" />
+              </button>
+            </div>
           )}
 
           <button
@@ -788,19 +916,50 @@ export const DashboardPage: React.FC<Props> = ({
               : "Re-hydrate Fundamentals"}
           </button>
 
-          {baselineCandidates.length > 0 && (
-            <button
-              type="button"
-              onClick={handleUpgradeCyclePts}
-              disabled={upgradingPts}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/35 text-indigo-200 text-xs font-medium disabled:opacity-50 transition"
-              title="Upgrade top filtered stocks from Baseline (Est) to full SEC XBRL + Consensus Revision Cycle-Adjusted PTs"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${upgradingPts ? "animate-spin" : ""}`} />
-              {upgradingPts
-                ? `Upgrading (${baselineCandidates.length})...`
-                : `Upgrade Cycle PTs (${baselineCandidates.length})`}
-            </button>
+          {(allBaselineCandidates.length > 0 || staleCycleCandidates.length > 0 || ptUpgrade?.running) && (
+            <div className="inline-flex items-center rounded-lg border border-indigo-500/35 bg-indigo-500/10 overflow-hidden">
+              {(allBaselineCandidates.length > 0 || ptUpgrade?.running) && (
+                <button
+                  type="button"
+                  onClick={handleUpgradeCyclePts}
+                  disabled={Boolean(ptUpgrade?.running) || selectedUpgradeCandidates.length === 0}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 hover:bg-indigo-500/20 text-indigo-200 text-xs font-medium disabled:opacity-50 transition"
+                  title="Upgrade filtered stocks from Baseline (Est) to full SEC XBRL + Consensus Revision Cycle-Adjusted PTs"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${ptUpgrade?.running ? "animate-spin" : ""}`} />
+                  {ptUpgrade?.running
+                    ? `Upgrading PTs ${ptUpgrade.completed}/${ptUpgrade.total}...`
+                    : `Upgrade Cycle PTs (${selectedUpgradeCandidates.length})`}
+                </button>
+              )}
+              {staleCycleCandidates.length > 0 && !ptUpgrade?.running && (
+                <button
+                  type="button"
+                  onClick={handleRefreshStalePts}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 border-l border-indigo-500/30 bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 text-xs font-medium transition"
+                  title="Force-refresh filtered Cycle-Adjusted PTs whose model_updated_at is older than 7 days using the selected batch size"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  Refresh Stale PTs ({selectedStaleCandidates.length})
+                </button>
+              )}
+              <select
+                aria-label="Cycle PT batch size"
+                value={ptBatchLimit}
+                disabled={Boolean(ptUpgrade?.running)}
+                onChange={(e) => setPtBatchLimit(Number(e.target.value))}
+                className="bg-slate-950/70 border-l border-indigo-500/30 px-2 py-1.5 text-[11px] font-medium text-indigo-200 focus:outline-none disabled:opacity-50"
+                title="Choose how many filtered stocks to upgrade or refresh in this batch"
+              >
+                <option value={25}>25</option>
+                <option value={50}>50</option>
+                <option value={100}>100</option>
+                <option value={250}>250</option>
+                <option value={0}>
+                  All ({Math.max(allBaselineCandidates.length, staleCycleCandidates.length)})
+                </option>
+              </select>
+            </div>
           )}
         </div>
 
@@ -1113,6 +1272,15 @@ export const DashboardPage: React.FC<Props> = ({
         </div>
       )}
 
+      {actionError && (
+        <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/35 text-xs text-rose-300 flex items-center justify-between gap-2">
+          <span>{actionError}</span>
+          <button type="button" onClick={() => setActionError(null)} className="text-rose-300 hover:text-white">
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
       {/* Hydration Progress Banner */}
       {hydration?.running && (
         <div className="bg-slate-900/80 border border-emerald-500/30 rounded-xl p-4 space-y-2">
@@ -1145,12 +1313,58 @@ export const DashboardPage: React.FC<Props> = ({
         </div>
       )}
 
+      {/* Cycle PT Upgrade Progress Banner */}
+      {ptUpgrade?.running && (
+        <div className="bg-slate-900/80 border border-indigo-500/35 rounded-xl p-4 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-2 font-medium text-indigo-300">
+              <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+              <span>
+                Upgrading Cycle-Adjusted PTs (SEC XBRL + Consensus Revisions)
+                {ptUpgrade.current_symbol ? ` — ${ptUpgrade.current_symbol}` : ""}
+              </span>
+            </div>
+            <div className="flex items-center gap-3 tabular-nums text-slate-300">
+              <span>
+                {ptUpgrade.completed} / {ptUpgrade.total} (
+                {ptUpgrade.total > 0 ? Math.round((ptUpgrade.completed / ptUpgrade.total) * 100) : 0}%)
+                <span className="text-slate-500 ml-2">
+                  {ptUpgrade.succeeded} ok · {ptUpgrade.failed} failed
+                </span>
+              </span>
+              <button
+                type="button"
+                onClick={handleCancelCyclePts}
+                className="px-2 py-0.5 rounded bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/35 text-rose-300 text-[11px] font-medium"
+              >
+                Stop
+              </button>
+            </div>
+          </div>
+          <div className="h-2 bg-slate-800 rounded-full overflow-hidden">
+            <div
+              className="h-full bg-indigo-500 transition-all duration-300"
+              style={{
+                width: `${
+                  ptUpgrade.total > 0 ? Math.min(100, (ptUpgrade.completed / ptUpgrade.total) * 100) : 0
+                }%`,
+              }}
+            />
+          </div>
+        </div>
+      )}
+
       {/* Main Table */}
       <div className="bg-slate-900/70 border border-slate-800 rounded-xl overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-xs text-left">
             <thead>
               <tr className="border-b border-slate-800 bg-slate-950/60 text-slate-400 uppercase text-[10px] tracking-wider">
+                {onCompareSymbols && (
+                  <th className="py-3 pl-3 pr-1 w-8 text-center" title="Select up to 4 stocks to compare">
+                    Cmp
+                  </th>
+                )}
                 <th className="py-3 px-4 cursor-pointer" onClick={() => handleSort("symbol")}>
                   <span className="inline-flex items-center gap-1">Symbol <SortIcon col="symbol" /></span>
                 </th>
@@ -1207,6 +1421,23 @@ export const DashboardPage: React.FC<Props> = ({
                     onClick={() => onSelectStock(s.symbol)}
                     className="hover:bg-slate-800/50 cursor-pointer transition"
                   >
+                    {onCompareSymbols && (
+                      <td
+                        className="py-3 pl-3 pr-1 text-center"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          toggleCompareSym(s.symbol);
+                        }}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={selectedCompare.includes(s.symbol)}
+                          onChange={() => {}}
+                          aria-label={`Select ${s.symbol} to compare`}
+                          className="accent-cyan-400 cursor-pointer"
+                        />
+                      </td>
+                    )}
                     <td className="py-3 px-4">
                       <div className="flex items-center gap-1.5 flex-wrap">
                         <span className="font-bold text-slate-100">{s.symbol}</span>
@@ -1440,7 +1671,7 @@ export const DashboardPage: React.FC<Props> = ({
               })}
               {filtered.length === 0 && (
                 <tr>
-                  <td colSpan={14} className="py-10 text-center text-slate-500">
+                  <td colSpan={onCompareSymbols ? 15 : 14} className="py-10 text-center text-slate-500">
                     No stocks match the current filter.
                   </td>
                 </tr>

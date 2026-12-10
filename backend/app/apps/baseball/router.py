@@ -18,8 +18,10 @@ from .media import (
     generate_baseball_news_digest,
     get_baseball_news,
     get_baseball_youtube_feed,
+    get_cached_local_player_badges,
     get_player_news,
     list_news_feeds,
+    run_local_player_badge_tagger,
 )
 from .mlb_sync import sync_mlb_and_statcast, sync_spring_training_stats
 from .rosters import compute_depth_charts, get_park_factor, import_roster_resource, is_il_status, sync_mlb_rosters
@@ -47,6 +49,7 @@ from .models import (
     ImportLogItem,
     LeagueSettingsModel,
     LeagueSettingsUpdate,
+    LocalPlayerBadgesResponse,
     MlbSyncRequest,
     MlbSyncResponse,
     PlayerAiScoutResponse,
@@ -994,6 +997,29 @@ def build_baseball_news_digest(
     try:
         return BaseballNewsDigestResponse(
             **generate_baseball_news_digest(conn, draft_id=draft_id, force_refresh=force)
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.get("/news/local-badges", response_model=Optional[LocalPlayerBadgesResponse])
+def read_local_player_badges():
+    conn = get_connection()
+    try:
+        cached = get_cached_local_player_badges(conn)
+        return LocalPlayerBadgesResponse(**cached) if cached else None
+    finally:
+        conn.close()
+
+
+@router.post("/news/local-badges", response_model=LocalPlayerBadgesResponse)
+def build_local_player_badges(force: bool = Query(True)):
+    conn = get_connection()
+    try:
+        return LocalPlayerBadgesResponse(
+            **run_local_player_badge_tagger(conn, force_refresh=force)
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))

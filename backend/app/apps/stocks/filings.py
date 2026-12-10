@@ -13,6 +13,7 @@ from ...core.llm import (
     _require_gemini_key,
     _str_list,
     call_gemini_json,
+    get_last_llm_model_used,
 )
 from ...core.url_safety import validate_outbound_url
 from .insider import SEC_HEADERS
@@ -289,20 +290,68 @@ def _resolve_best_8k_doc_url(filing_url: str, accession_number: str) -> str:
     return filing_url
 
 
+_ITEM_HEADING_RE = re.compile(r"\bitem\s+\d+[a-z]?\.", re.IGNORECASE)
+_TOC_PAGE_ITEM_RE = re.compile(r"\b\d{1,3}\s+item\b", re.IGNORECASE)
+
+
+def _find_section_body(
+    text: str,
+    anchors: Tuple[str, ...],
+    min_body_chars: int = 1200,
+) -> int:
+    """Locate the actual filing section body, skipping Table-of-Contents entries near the top."""
+    lower = text.lower()
+    text_len = len(text)
+    if text_len == 0:
+        return -1
+
+    all_matches: List[int] = []
+    for anchor in anchors:
+        start = 0
+        while True:
+            pos = lower.find(anchor, start)
+            if pos == -1:
+                break
+            if pos + min_body_chars < text_len:
+                all_matches.append(pos)
+            start = pos + len(anchor)
+
+    if not all_matches:
+        return -1
+
+    all_matches.sort()
+    has_later_candidate = any(p > text_len * 0.15 for p in all_matches)
+
+    for pos in all_matches:
+        window = lower[pos + 12 : pos + 240]
+        is_early = pos < text_len * 0.20
+        looks_like_toc = is_early and (
+            bool(_ITEM_HEADING_RE.search(window))
+            or bool(_TOC_PAGE_ITEM_RE.search(window))
+            or has_later_candidate
+        )
+        if not looks_like_toc:
+            return pos
+
+    return all_matches[-1]
+
+
 def _slice_filing_text(text: str, form: str, limit: int = 18000) -> str:
     if len(text) <= limit:
         return text
     if form.upper() in ("10-Q", "10-K"):
-        lower = text.lower()
-        for anchor in (
-            "management's discussion and analysis",
-            "management’s discussion and analysis",
-            "item 2. management",
-            "item 7. management",
-        ):
-            pos = lower.find(anchor)
-            if pos != -1 and pos + 2000 < len(text):
-                return text[pos : pos + limit]
+        pos = _find_section_body(
+            text,
+            (
+                "management's discussion and analysis",
+                "management’s discussion and analysis",
+                "item 2. management",
+                "item 7. management",
+            ),
+            min_body_chars=2000,
+        )
+        if pos != -1:
+            return text[pos : pos + limit]
     return text[:limit]
 
 
@@ -377,15 +426,15 @@ def summarize_sec_filing(
         "guidance_updates": _str_list(parsed.get("guidance_updates"), 4),
         "segment_highlights": _str_list(parsed.get("segment_highlights"), 4),
         "risk_flags": _str_list(parsed.get("risk_flags"), 4),
-        "model_used": DEFAULT_GEMINI_MODEL,
+        "model_used": get_last_llm_model_used() or DEFAULT_GEMINI_MODEL,
         "generated_at": now_iso,
     }
-    _save_cached_ai_local(conn, cache_key, result, DEFAULT_GEMINI_MODEL)
+    _save_cached_ai_local(conn, cache_key, result, result["model_used"])
     latest_key = f"filing_brief_latest:{sym}"
     prev_latest = _get_cached_ai_local(conn, latest_key)
     prev_date = prev_latest.get("filing_date") if isinstance(prev_latest, dict) else None
     if not prev_latest or not prev_date or not filing_date or filing_date >= prev_date:
-        _save_cached_ai_local(conn, latest_key, result, DEFAULT_GEMINI_MODEL)
+        _save_cached_ai_local(conn, latest_key, result, result["model_used"])
     return result
 
 
@@ -406,25 +455,21 @@ def _extract_diff_sections(text: str, form: str, limit: int = 14000) -> str:
     """Extract Risk Factors (Item 1A) + MD&A (Item 2/7) slices for YoY comparison."""
     if len(text) <= limit:
         return text
-    lower = text.lower()
-    risk_slice = ""
-    for anchor in ("item 1a. risk factors", "item 1a risk factors", "risk factors"):
-        pos = lower.find(anchor)
-        if pos != -1 and pos + 1000 < len(text):
-            risk_slice = text[pos : pos + 5500]
-            break
 
-    mda_slice = ""
-    anchors = (
+    risk_pos = _find_section_body(
+        text,
+        ("item 1a. risk factors", "item 1a risk factors", "risk factors"),
+        min_body_chars=1000,
+    )
+    risk_slice = text[risk_pos : risk_pos + 5500] if risk_pos != -1 else ""
+
+    mda_anchors = (
         ("item 7. management", "management's discussion and analysis", "management’s discussion and analysis")
         if form.upper() == "10-K"
         else ("item 2. management", "management's discussion and analysis", "management’s discussion and analysis")
     )
-    for anchor in anchors:
-        pos = lower.find(anchor)
-        if pos != -1 and pos + 1500 < len(text):
-            mda_slice = text[pos : pos + 8000]
-            break
+    mda_pos = _find_section_body(text, mda_anchors, min_body_chars=1500)
+    mda_slice = text[mda_pos : mda_pos + 8000] if mda_pos != -1 else ""
 
     combined = "\n\n".join(s for s in (risk_slice, mda_slice) if s)
     if combined:
@@ -561,11 +606,11 @@ def diff_sec_filings(
         "customer_concentration_changes": _str_list(parsed.get("customer_concentration_changes"), 3),
         "new_risk_factors": _str_list(parsed.get("new_risk_factors"), 4),
         "removed_or_eased_risks": _str_list(parsed.get("removed_or_eased_risks"), 3),
-        "model_used": DEFAULT_GEMINI_MODEL,
+        "model_used": get_last_llm_model_used() or DEFAULT_GEMINI_MODEL,
         "generated_at": now_iso,
     }
-    _save_cached_ai_local(conn, cache_key, result, DEFAULT_GEMINI_MODEL)
-    _save_cached_ai_local(conn, f"filing_diff_latest:{sym}", result, DEFAULT_GEMINI_MODEL)
+    _save_cached_ai_local(conn, cache_key, result, result["model_used"])
+    _save_cached_ai_local(conn, f"filing_diff_latest:{sym}", result, result["model_used"])
     return result
 
 
@@ -652,10 +697,10 @@ def analyze_earnings_call(
         "key_quotes": _str_list(parsed.get("key_quotes"), 3),
         "bullish_signals": _str_list(parsed.get("bullish_signals"), 4),
         "red_flags": _str_list(parsed.get("red_flags"), 4),
-        "model_used": DEFAULT_GEMINI_MODEL,
+        "model_used": get_last_llm_model_used() or DEFAULT_GEMINI_MODEL,
         "generated_at": now_iso,
     }
-    _save_cached_ai_local(conn, cache_key, result, DEFAULT_GEMINI_MODEL)
+    _save_cached_ai_local(conn, cache_key, result, result["model_used"])
     return result
 
 

@@ -10,7 +10,9 @@ from .ai_brief import (
     generate_global_brief,
     generate_theater_sitrep,
     get_cached_global_brief,
+    get_cached_osint_triage,
     get_cached_sitrep,
+    run_local_osint_triage,
 )
 from .watches import (
     add_watch_rule,
@@ -36,6 +38,8 @@ from .models import (
     FlashpointsResponse,
     GlobalBriefResponse,
     GlobalBriefStatusResponse,
+    LocalOsintTriageResponse,
+    LocalOsintTriageStatusResponse,
     MapResponse,
     MarketImpactResponse,
     NewsResponse,
@@ -375,5 +379,25 @@ def remove_watch_rule(rule_id: int):
         if not delete_watch_rule(conn, rule_id):
             raise HTTPException(status_code=404, detail="Watch rule not found.")
         return {"deleted": True, "id": rule_id}
+    finally:
+        conn.close()
+
+
+@router.get("/local-triage", response_model=LocalOsintTriageStatusResponse)
+def read_local_osint_triage():
+    conn = get_connection()
+    try:
+        return {"triage": get_cached_osint_triage(conn)}
+    finally:
+        conn.close()
+
+
+@router.post("/local-triage", response_model=LocalOsintTriageResponse)
+def trigger_local_osint_triage(force: bool = Query(True)):
+    conn = get_connection()
+    try:
+        return run_local_osint_triage(conn, force=force)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     finally:
         conn.close()

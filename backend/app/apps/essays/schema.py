@@ -160,6 +160,7 @@ def init_schema(conn: sqlite3.Connection) -> None:
             canvas_student_id TEXT NOT NULL DEFAULT '',
             parent_submission_id INTEGER,
             model_used TEXT,
+            dual_judge_json TEXT NOT NULL DEFAULT '{}',
             created_at TEXT NOT NULL
         );
 
@@ -207,6 +208,8 @@ def init_schema(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE essay_submissions ADD COLUMN canvas_student_id TEXT NOT NULL DEFAULT ''")
     if "parent_submission_id" not in sub_cols:
         conn.execute("ALTER TABLE essay_submissions ADD COLUMN parent_submission_id INTEGER")
+    if "dual_judge_json" not in sub_cols:
+        conn.execute("ALTER TABLE essay_submissions ADD COLUMN dual_judge_json TEXT NOT NULL DEFAULT '{}'")
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_essay_submissions_assignment ON essay_submissions(assignment_id)"
     )

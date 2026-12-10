@@ -1,21 +1,32 @@
-from typing import Optional
+from typing import List, Optional
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 
 from ....core.database import get_connection
 from ..models import (
     AiBriefRequest,
     PortfolioAiReviewResponse,
+    PortfolioCashFlowRequest,
     PortfolioCashUpdate,
+    PortfolioCorrelationResponse,
+    PortfolioHistoryResponse,
     PortfolioHoldingCreate,
     PortfolioHoldingUpdate,
     PortfolioSummaryResponse,
+    PortfolioTradeRequest,
+    PortfolioTransactionItem,
 )
 from ..portfolio import (
+    apply_cash_flow,
     delete_holding,
+    delete_transaction,
+    execute_trade,
     generate_portfolio_review,
     get_cached_portfolio_review,
+    get_portfolio_correlation,
+    get_portfolio_history,
     get_portfolio_summary,
+    list_transactions,
     update_holding,
     update_portfolio_cash,
     upsert_holding,
@@ -42,6 +53,10 @@ def add_portfolio_holding(payload: PortfolioHoldingCreate):
             symbol=payload.symbol,
             shares=payload.shares,
             avg_cost=payload.avg_cost,
+            stop_loss=payload.stop_loss,
+            price_target=payload.price_target,
+            target_weight_pct=payload.target_weight_pct,
+            adjust_cash=payload.adjust_cash,
             notes=payload.notes,
         )
     except ValueError as exc:
@@ -59,6 +74,33 @@ def edit_portfolio_holding(symbol: str, payload: PortfolioHoldingUpdate):
             symbol=symbol,
             shares=payload.shares,
             avg_cost=payload.avg_cost,
+            stop_loss=payload.stop_loss,
+            price_target=payload.price_target,
+            target_weight_pct=payload.target_weight_pct,
+            adjust_cash=payload.adjust_cash,
+            execution_price=payload.execution_price,
+            notes=payload.notes,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.post("/holdings/{symbol}/trade", response_model=PortfolioSummaryResponse)
+def trade_portfolio_holding(symbol: str, payload: PortfolioTradeRequest):
+    conn = get_connection()
+    try:
+        return execute_trade(
+            conn,
+            symbol=symbol,
+            action=payload.action,
+            shares=payload.shares,
+            price=payload.price,
+            adjust_cash=payload.adjust_cash,
+            stop_loss=payload.stop_loss,
+            price_target=payload.price_target,
+            target_weight_pct=payload.target_weight_pct,
             notes=payload.notes,
         )
     except ValueError as exc:
@@ -68,12 +110,16 @@ def edit_portfolio_holding(symbol: str, payload: PortfolioHoldingUpdate):
 
 
 @router.delete("/holdings/{symbol}", response_model=PortfolioSummaryResponse)
-def remove_portfolio_holding(symbol: str):
+def remove_portfolio_holding(
+    symbol: str,
+    adjust_cash: bool = Query(default=False),
+    sale_price: Optional[float] = Query(default=None),
+):
     conn = get_connection()
     try:
-        return delete_holding(conn, symbol)
+        return delete_holding(conn, symbol, adjust_cash=adjust_cash, sale_price=sale_price)
     except ValueError as exc:
-        raise HTTPException(status_code=404, detail=str(exc))
+        raise HTTPException(status_code=404 if "not found" in str(exc).lower() else 400, detail=str(exc))
     finally:
         conn.close()
 
@@ -82,9 +128,61 @@ def remove_portfolio_holding(symbol: str):
 def set_portfolio_cash(payload: PortfolioCashUpdate):
     conn = get_connection()
     try:
-        return update_portfolio_cash(conn, payload.cash)
+        return update_portfolio_cash(conn, payload.cash, cash_apy_pct=payload.cash_apy_pct)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.post("/cash-flow", response_model=PortfolioSummaryResponse)
+def post_portfolio_cash_flow(payload: PortfolioCashFlowRequest):
+    conn = get_connection()
+    try:
+        return apply_cash_flow(conn, payload.action, payload.amount, notes=payload.notes)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.get("/transactions", response_model=List[PortfolioTransactionItem])
+def read_portfolio_transactions(limit: int = Query(default=50, ge=1, le=200)):
+    conn = get_connection()
+    try:
+        return list_transactions(conn, limit=limit)
+    finally:
+        conn.close()
+
+
+@router.delete("/transactions/{tx_id}", response_model=PortfolioSummaryResponse)
+def remove_portfolio_transaction(tx_id: int):
+    conn = get_connection()
+    try:
+        return delete_transaction(conn, tx_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.get("/history", response_model=PortfolioHistoryResponse)
+def read_portfolio_history(
+    period: str = Query(default="3M"),
+    mode: str = Query(default="auto"),
+):
+    conn = get_connection()
+    try:
+        return get_portfolio_history(conn, period=period, mode=mode)
+    finally:
+        conn.close()
+
+
+@router.get("/correlation", response_model=PortfolioCorrelationResponse)
+def read_portfolio_correlation(lookback_days: int = Query(default=90, ge=20, le=252)):
+    conn = get_connection()
+    try:
+        return get_portfolio_correlation(conn, lookback_days=lookback_days)
     finally:
         conn.close()
 
@@ -102,7 +200,11 @@ def read_cached_review():
 def create_portfolio_review(payload: AiBriefRequest = AiBriefRequest()):
     conn = get_connection()
     try:
-        return generate_portfolio_review(conn, force_refresh=payload.force_refresh)
+        return generate_portfolio_review(
+            conn,
+            force_refresh=payload.force_refresh,
+            local_only=payload.local_only,
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     finally:

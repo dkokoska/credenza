@@ -8,7 +8,13 @@ import unicodedata
 
 import requests
 
-from ...core.llm import DEFAULT_GEMINI_MODEL, _str_list, call_gemini_json, require_gemini_key
+from ...core.llm import (
+    DEFAULT_GEMINI_MODEL,
+    _str_list,
+    call_gemini_json,
+    call_local_loaded_json,
+    require_gemini_key,
+)
 from ...core.url_safety import validate_outbound_url
 from ..stocks.news import _parse_pubdate, parse_feed_xml
 from ..stocks.youtube import (
@@ -618,6 +624,150 @@ def generate_baseball_news_digest(
             created_at = excluded.created_at
         """,
         (cache_key, json.dumps(payload), DEFAULT_GEMINI_MODEL, now_iso),
+    )
+    conn.commit()
+    return payload
+
+
+LOCAL_BADGES_CACHE_KEY = "local_player_badges"
+_LOCAL_BADGES_TTL_SECONDS = 1800
+_VALID_BADGE_TYPES = {
+    "Injury Risk",
+    "Closer Committee",
+    "Role Change",
+    "Pitch-Mix / Velo",
+    "Call-Up Watch",
+    "Lineup Boost",
+}
+
+
+def get_cached_local_player_badges(conn: sqlite3.Connection) -> Optional[Dict[str, Any]]:
+    row = conn.execute(
+        "SELECT payload_json FROM baseball_ai_cache WHERE cache_key = ?",
+        (LOCAL_BADGES_CACHE_KEY,),
+    ).fetchone()
+    if not row:
+        return None
+    try:
+        payload = json.loads(row["payload_json"])
+        if isinstance(payload, dict):
+            payload["cached"] = True
+            return payload
+    except Exception:
+        pass
+    return None
+
+
+def run_local_player_badge_tagger(
+    conn: sqlite3.Connection,
+    force_refresh: bool = False,
+) -> Dict[str, Any]:
+    """Tag fantasy baseball player-pool news locally for injury, closer, role, and pitch-mix alerts."""
+    if not force_refresh:
+        cached = get_cached_local_player_badges(conn)
+        if cached and cached.get("generated_at"):
+            try:
+                gen_dt = datetime.fromisoformat(str(cached["generated_at"]).replace("Z", "+00:00"))
+                if (datetime.now(timezone.utc) - gen_dt).total_seconds() < _LOCAL_BADGES_TTL_SECONDS:
+                    return cached
+            except Exception:
+                pass
+
+    news_res = get_baseball_news(conn, force_refresh=False)
+    articles = news_res.get("articles") or []
+    prioritized = sorted(
+        articles,
+        key=lambda a: (1 if a.get("matched_players") else 0, str(a.get("published_at") or "")),
+        reverse=True,
+    )[:35]
+
+    player_lookup: Dict[str, Tuple[int, str, str]] = {}
+    for art in prioritized:
+        for mp in art.get("matched_players") or []:
+            pname = str(mp.get("name") or "").strip()
+            pid = mp.get("player_id")
+            if pname and pid is not None:
+                player_lookup[normalize_player_name(pname)] = (int(pid), pname, str(mp.get("team") or ""))
+
+    if len(player_lookup) < 20:
+        for pr in conn.execute("SELECT id, name, team FROM baseball_players LIMIT 1500").fetchall():
+            norm = normalize_player_name(pr["name"])
+            if norm not in player_lookup:
+                player_lookup[norm] = (int(pr["id"]), str(pr["name"]), str(pr["team"] or ""))
+
+    article_inputs = [
+        {
+            "title": a.get("title"),
+            "summary": (a.get("summary") or "")[:200],
+            "topics": a.get("topics") or [],
+            "players": [mp.get("name") for mp in (a.get("matched_players") or [])],
+        }
+        for a in prioritized
+    ]
+
+    prompt = (
+        "You are an NFBC Draft Champions scout scanning baseball news locally.\n"
+        "Extract up to 20 concrete player badges for injury risks, closer committees, role changes, velocity/pitch-mix gains, "
+        "prospect call-ups, or lineup boosts.\n\n"
+        f"Articles ({len(article_inputs)}):\n{json.dumps(article_inputs, default=str)[:9500]}\n\n"
+        "Return a valid JSON object with this exact key:\n"
+        '- "badges": array of player alerts:\n'
+        '  {"player_name": "<Exact Player Name>", '
+        '"tag_type": "Injury Risk|Closer Committee|Role Change|Pitch-Mix / Velo|Call-Up Watch|Lineup Boost", '
+        '"severity": "high|medium|positive", "note": "concise 1-sentence reason", "source_title": "headline"}\n'
+    )
+
+    parsed, model_used = call_local_loaded_json(conn, prompt, temperature=0.15, timeout=75)
+
+    badges: List[Dict[str, Any]] = []
+    seen_names: set[str] = set()
+    raw_badges = parsed.get("badges") or []
+    if isinstance(raw_badges, list):
+        for item in raw_badges[:20]:
+            if not isinstance(item, dict):
+                continue
+            pname = str(item.get("player_name") or "").strip()
+            if not pname:
+                continue
+            norm = normalize_player_name(pname)
+            if norm in seen_names:
+                continue
+            seen_names.add(norm)
+            matched = player_lookup.get(norm)
+            tag_raw = str(item.get("tag_type") or "Role Change").strip()
+            tag_type = tag_raw if tag_raw in _VALID_BADGE_TYPES else "Role Change"
+            sev_raw = str(item.get("severity") or "medium").strip().lower()
+            severity = sev_raw if sev_raw in ("high", "medium", "positive") else "medium"
+            badges.append(
+                {
+                    "player_id": matched[0] if matched else None,
+                    "player_name": matched[1] if matched else pname,
+                    "team": matched[2] if matched else str(item.get("team") or ""),
+                    "tag_type": tag_type,
+                    "severity": severity,
+                    "note": str(item.get("note") or "").strip(),
+                    "source_title": str(item.get("source_title") or "").strip(),
+                }
+            )
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    payload = {
+        "badges": badges,
+        "articles_scanned": len(prioritized),
+        "model_used": model_used,
+        "generated_at": now_iso,
+        "cached": False,
+    }
+    conn.execute(
+        """
+        INSERT INTO baseball_ai_cache (cache_key, payload_json, model_used, created_at)
+        VALUES (?, ?, ?, ?)
+        ON CONFLICT(cache_key) DO UPDATE SET
+            payload_json = excluded.payload_json,
+            model_used = excluded.model_used,
+            created_at = excluded.created_at
+        """,
+        (LOCAL_BADGES_CACHE_KEY, json.dumps(payload), model_used, now_iso),
     )
     conn.commit()
     return payload

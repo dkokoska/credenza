@@ -7,6 +7,13 @@
 *.sqlite3
 *.xlsx
 .run/
+sidequest_maps/
+sidequest_icons/
+tools/sidequest-ue-extract/bin/
+tools/sidequest-ue-extract/obj/
+tools/sidequest-ue-extract/exports/
+tools/sidequest-ue-extract/*.dll
+tools/sidequest-ue-extract/*.usmap
 
 # Environment & secrets
 .env

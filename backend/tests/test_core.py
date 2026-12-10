@@ -2966,6 +2966,714 @@ def test_hydration_excludes_live_etfs_and_handles_pack_seed(temp_db, monkeypatch
         assert tsm["pe_fwd"] == pytest.approx(22.0)
 
 
+def test_local_watchlist_digest_and_private_portfolio_audit(temp_db, monkeypatch):
+    from app.apps.stocks import ai as stocks_ai
+    from app.apps.stocks import portfolio as stocks_portfolio
+
+    conn = database.get_connection(temp_db)
+    try:
+        conn.execute(
+            """
+            INSERT INTO stocks (symbol, yahoo_symbol, name, sector, universe_pack, is_benchmark, in_watchlist, price, data_source)
+            VALUES ('AAPL', 'AAPL', 'Apple Inc.', 'Technology', 'mega_cap', 0, 1, 225.0, 'yahoo_live'),
+                   ('MSFT', 'MSFT', 'Microsoft Corp.', 'Technology', 'mega_cap', 0, 1, 440.0, 'yahoo_live')
+            """
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    monkeypatch.setattr(
+        stocks_ai,
+        "call_local_loaded_json",
+        lambda conn, prompt, temperature=0.2, timeout=75: (
+            {
+                "headline": "Cloud and AI leaders hold technical uptrends",
+                "ticker_signals": [
+                    {
+                        "symbol": "AAPL",
+                        "stance": "Bullish",
+                        "catalyst": "Services margin expansion",
+                        "risk_flag": "",
+                        "summary": "Strong cash flow supports valuation.",
+                    }
+                ],
+                "top_action_items": ["Monitor AAPL earnings guidance"],
+            },
+            "local/Phi-4-mini",
+        ),
+    )
+    monkeypatch.setattr(
+        stocks_portfolio,
+        "call_local_loaded_json",
+        lambda conn, prompt, temperature=0.25, timeout=90: (
+            {
+                "grade": "A-",
+                "summary": "Balanced core equity exposure.",
+                "risks": ["Tech weight elevated"],
+                "trim_candidates": ["None"],
+                "add_ideas": ["Consider healthcare defensive"],
+                "action_tickers": ["AAPL"],
+            },
+            "local/Phi-4-mini",
+        ),
+    )
+
+    with TestClient(main.app) as client:
+        r_hold = client.post(
+            "/api/portfolio/holdings",
+            json={"symbol": "AAPL", "shares": 10.0, "avg_cost": 180.0, "notes": "Core"},
+        )
+        assert r_hold.status_code == 200, r_hold.text
+
+        r_empty = client.get("/api/ai/local-watchlist-digest")
+        assert r_empty.status_code == 200
+        assert r_empty.json() is None
+
+        r_gen = client.post("/api/ai/local-watchlist-digest")
+        assert r_gen.status_code == 200, r_gen.text
+        digest = r_gen.json()
+        assert digest["model_used"] == "local/Phi-4-mini"
+        assert digest["cached"] is False
+        assert digest["tickers_scanned"] >= 2
+        assert len(digest["ticker_signals"]) == 1
+        assert digest["ticker_signals"][0]["symbol"] == "AAPL"
+
+        r_cached = client.get("/api/ai/local-watchlist-digest")
+        assert r_cached.status_code == 200
+        assert r_cached.json()["cached"] is True
+
+        r_audit = client.post(
+            "/api/portfolio/ai-review",
+            json={"force_refresh": True, "local_only": True},
+        )
+        assert r_audit.status_code == 200, r_audit.text
+        audit = r_audit.json()
+        assert audit["model_used"] == "local/Phi-4-mini"
+        assert audit["grade"] == "A-"
+
+
+def test_cycle_pt_background_upgrade_job_and_limit(temp_db, monkeypatch):
+    import time
+    from app.apps.stocks import durability
+
+    conn = database.get_connection(temp_db)
+    try:
+        for idx in range(25):
+            sym = f"TST{idx:02d}"
+            conn.execute(
+                """
+                INSERT INTO stocks (symbol, yahoo_symbol, name, sector, universe_pack, is_benchmark, in_watchlist, price, composite_score, data_source)
+                VALUES (?, ?, ?, 'Technology', 'mega_cap', 0, 1, 100.0, ?, 'yahoo_live')
+                """,
+                (sym, sym, f"Test Corp {idx}", 90.0 - idx * 0.5),
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+    def _fake_durability(c, sym, force_refresh=False):
+        c.execute(
+            """
+            UPDATE stocks
+            SET durability_score = 78,
+                cycle_risk_level = 'Moderate',
+                model_base_target = 120.0
+            WHERE symbol = ?
+            """,
+            (sym,),
+        )
+        c.commit()
+        return {"symbol": sym, "price_target": {"base_target": 120.0}}
+
+    monkeypatch.setattr(durability, "get_stock_durability", _fake_durability)
+
+    with TestClient(main.app) as client:
+        st0 = client.get("/api/stocks/upgrade-cycle-pts/status")
+        assert st0.status_code == 200, st0.text
+        assert st0.json()["remaining_baseline_count"] == 25
+
+        res = client.post("/api/stocks/upgrade-cycle-pts", json={"limit": 20})
+        assert res.status_code == 200, res.text
+        body = res.json()
+        for _ in range(60):
+            body = client.get("/api/stocks/upgrade-cycle-pts/status").json()
+            if not body["running"]:
+                break
+            time.sleep(0.05)
+
+        assert body["running"] is False
+        assert body["total"] == 20
+        assert body["completed"] == 20
+        assert body["succeeded"] == 20
+        assert body["failed"] == 0
+        assert body["remaining_baseline_count"] == 5
+
+
+def test_cycle_pt_stale_refresh_mode(temp_db, monkeypatch):
+    import time
+    from datetime import datetime, timedelta, timezone
+    from app.apps.stocks import durability
+
+    now = datetime.now(timezone.utc)
+    fresh_iso = (now - timedelta(days=2)).isoformat()
+    stale_iso = (now - timedelta(days=12)).isoformat()
+
+    conn = database.get_connection(temp_db)
+    try:
+        rows = [
+            ("FRESH1", "Fresh Corp", fresh_iso),
+            ("STALE1", "Stale Corp One", stale_iso),
+            ("STALE2", "Stale Corp Two", stale_iso),
+        ]
+        for sym, name, updated_at in rows:
+            conn.execute(
+                """
+                INSERT INTO stocks (
+                    symbol, yahoo_symbol, name, sector, universe_pack, is_benchmark, in_watchlist,
+                    price, composite_score, cycle_risk_level, durability_score, model_base_target,
+                    model_updated_at, data_source
+                )
+                VALUES (?, ?, ?, 'Technology', 'mega_cap', 0, 1, 100.0, 80.0, 'Low', 85, 115.0, ?, 'yahoo_live')
+                """,
+                (sym, sym, name, updated_at),
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+    def _fake_durability(c, sym, force_refresh=False):
+        assert force_refresh is True
+        c.execute(
+            """
+            UPDATE stocks
+            SET durability_score = 88,
+                cycle_risk_level = 'Moderate',
+                model_base_target = 135.0,
+                model_updated_at = ?
+            WHERE symbol = ?
+            """,
+            (datetime.now(timezone.utc).isoformat(), sym),
+        )
+        c.commit()
+        return {"symbol": sym, "price_target": {"base_target": 135.0}}
+
+    monkeypatch.setattr(durability, "get_stock_durability", _fake_durability)
+
+    with TestClient(main.app) as client:
+        st0 = client.get("/api/stocks/upgrade-cycle-pts/status")
+        assert st0.status_code == 200, st0.text
+        assert st0.json()["stale_cycle_count"] == 2
+
+        res = client.post("/api/stocks/upgrade-cycle-pts", json={"stale_days": 7})
+        assert res.status_code == 200, res.text
+        body = res.json()
+        for _ in range(60):
+            body = client.get("/api/stocks/upgrade-cycle-pts/status").json()
+            if not body["running"]:
+                break
+            time.sleep(0.05)
+
+        assert body["running"] is False
+        assert body["total"] == 2
+        assert body["completed"] == 2
+        assert body["succeeded"] == 2
+        assert body["failed"] == 0
+        assert body["stale_cycle_count"] == 0
+
+
+def test_alpha_track_a_quant_and_filing_fixes(temp_db, monkeypatch):
+    from datetime import datetime, timezone
+    import pandas as pd
+    from app.apps.stocks import charts as charts_mod, durability as dur_mod, filings as filings_mod, price_target as pt_mod
+    from app.apps.stocks.routers import stocks as stocks_router
+    from app.core import database as db_mod
+
+    # 1. Wall Street target cache bridge reads from stocks_router._CATALYSTS_CACHE
+    cache_key = (str(db_mod.DB_PATH), "WSBRIDGE")
+    with stocks_router._CATALYSTS_LOCK:
+        stocks_router._CATALYSTS_CACHE[cache_key] = (
+            datetime.now(timezone.utc),
+            {"analyst_targets": {"target_mean": 212.5}},
+        )
+    try:
+        assert pt_mod._peek_cached_wall_street_target("WSBRIDGE") == pytest.approx(212.5)
+    finally:
+        with stocks_router._CATALYSTS_LOCK:
+            stocks_router._CATALYSTS_CACHE.pop(cache_key, None)
+
+    # 2. SEC filing TOC skipping
+    toc_prefix = "Item 1. Business 3\nItem 1A. Risk Factors 12\nItem 7. Management's Discussion and Analysis 24\n"
+    padding = ("Filler intro paragraph. " * 250)
+    real_body = (
+        "\nItem 1A. Risk Factors\nActual risk factors body describing supply chain concentration. " * 30
+        + "\nItem 7. Management's Discussion and Analysis\nActual MD&A revenue commentary. " * 40
+    )
+    full_filing = toc_prefix + padding + real_body
+    sliced_mda = filings_mod._slice_filing_text(full_filing, "10-K", limit=5000)
+    assert "Actual MD&A revenue commentary" in sliced_mda
+    assert "Item 1A. Risk Factors 12" not in sliced_mda
+
+    diff_sections = filings_mod._extract_diff_sections(full_filing, "10-K", limit=6000)
+    assert "Actual risk factors body" in diff_sections
+    assert "Actual MD&A revenue commentary" in diff_sections
+
+    # 3. ASC 606 XBRL multi-tag merge & date-aware quarterly YoY alignment
+    facts_root = {
+        "facts": {
+            "us-gaap": {
+                "RevenueFromContractWithCustomerExcludingAssessedTax": {
+                    "units": {
+                        "USD": [
+                            {"form": "10-K", "start": "2023-01-01", "end": "2023-12-31", "filed": "2024-02-01", "val": 500e6},
+                            {"form": "10-K", "start": "2024-01-01", "end": "2024-12-31", "filed": "2025-02-01", "val": 550e6},
+                            {"form": "10-K", "start": "2025-01-01", "end": "2025-12-31", "filed": "2026-02-01", "val": 600e6},
+                        ]
+                    }
+                },
+                "Revenues": {
+                    "units": {
+                        "USD": [
+                            {"form": "10-K", "start": "2017-01-01", "end": "2017-12-31", "filed": "2018-02-01", "val": 200e6},
+                            {"form": "10-K", "start": "2018-01-01", "end": "2018-12-31", "filed": "2019-02-01", "val": 240e6},
+                        ]
+                    }
+                },
+            }
+        }
+    }
+    merged_revs = dur_mod._extract_annual_xbrl_series(
+        facts_root,
+        ("RevenueFromContractWithCustomerExcludingAssessedTax", "Revenues"),
+    )
+    assert set(merged_revs.keys()) == {"2017", "2018", "2023", "2024", "2025"}
+
+    # Missing Q4 2025 means index-based i-4 would compare 2026-03-31 vs 2024-12-31 (455d) -> skipped
+    q_gap_map = {
+        "2024-12-31": 100.0,
+        "2025-03-31": 110.0,
+        "2025-06-30": 120.0,
+        "2025-09-30": 130.0,
+        "2026-03-31": 132.0,
+    }
+    latest_yoy, traj = dur_mod._yoy_from_quarterly_map(q_gap_map)
+    assert len(traj) == 1
+    assert traj[0]["quarter"] == "2026-03-31"
+    assert latest_yoy == pytest.approx(0.20)
+
+    # 4. Quant scoring hardening: negative FCF & dist-volume penalties, plus damped single low-weight valuation
+    cfg = {
+        "weights": {"valuation": 30, "growth": 25, "health": 20, "technical": 25},
+        "thresholds": {"strong_buy": 80, "buy": 65, "hold": 45},
+    }
+    s_burn = score_stock(
+        {"price": 50.0, "change_pct": -0.06, "volume": 3000000, "avg_vol": 1000000, "pe_fwd": -12.0, "price_to_cf": -5.0, "debt_to_fcf": -4.0},
+        cfg,
+    )
+    s_accum = score_stock(
+        {"price": 50.0, "change_pct": 0.04, "volume": 3000000, "avg_vol": 1000000, "pe_fwd": 15.0, "price_to_cf": 12.0, "debt_to_fcf": 1.0},
+        cfg,
+    )
+    assert s_burn["valuation_score"] < s_accum["valuation_score"]
+    assert s_burn["health_score"] < s_accum["health_score"]
+    assert s_burn["technical_score"] < s_accum["technical_score"]
+
+    s_yield_only = score_stock({"yield_fwd": 0.05}, cfg)
+    assert s_yield_only["valuation_score"] < 75.0  # Damped toward 50 instead of 90.0
+
+    # 5. Live model_asymmetry_rr does not leak stale DB value below bear target
+    conn = database.get_connection(temp_db)
+    try:
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO stocks (
+                symbol, yahoo_symbol, name, is_benchmark, in_watchlist, price,
+                model_bear_target, model_base_target, model_bull_target, model_asymmetry_rr
+            ) VALUES ('BELOWBEAR', 'BELOWBEAR', 'Below Bear Inc', 0, 1, 70.0, 80.0, 110.0, 130.0, 3.25)
+            """
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    with TestClient(main.app) as client:
+        rows = client.get("/api/stocks").json()
+        bb = next(x for x in rows if x["symbol"] == "BELOWBEAR")
+        assert bb["model_upside_pct"] is not None and bb["model_upside_pct"] > 0
+        assert bb["model_asymmetry_rr"] is None
+
+    # 6. Chart TTL cache reuses underlying history across period switches
+    charts_mod.clear_chart_cache()
+    fetch_calls = {"n": 0}
+    idx = pd.date_range(end=datetime.now(timezone.utc).date(), periods=300, freq="B")
+    df_bars = pd.DataFrame(
+        {
+            "Open": [100.0 + i * 0.1 for i in range(len(idx))],
+            "High": [102.0 + i * 0.1 for i in range(len(idx))],
+            "Low": [99.0 + i * 0.1 for i in range(len(idx))],
+            "Close": [101.0 + i * 0.1 for i in range(len(idx))],
+            "Volume": [1_000_000] * len(idx),
+        },
+        index=idx,
+    )
+
+    class _FakeChartTicker:
+        def __init__(self, _sym):
+            pass
+
+        def history(self, period="3y", interval="1d"):
+            fetch_calls["n"] += 1
+            return df_bars
+
+    monkeypatch.setattr(charts_mod.yf, "Ticker", _FakeChartTicker)
+    try:
+        c_1y = charts_mod.fetch_chart_series("CACHEME", period="1Y")
+        c_3m = charts_mod.fetch_chart_series("CACHEME", period="3M")
+        assert len(c_1y["candles"]) > len(c_3m["candles"]) > 0
+        assert fetch_calls["n"] == 1
+    finally:
+        charts_mod.clear_chart_cache()
+
+
+def test_alpha_track_b_portfolio_risk_promote_and_alerts(temp_db, monkeypatch):
+    async def noop_loop():
+        return
+
+    monkeypatch.setattr(main, "_background_refresh_loop", noop_loop)
+
+    conn = database.get_connection(temp_db)
+    try:
+        conn.executemany(
+            """
+            INSERT OR REPLACE INTO stocks (
+                symbol, yahoo_symbol, name, sector, is_benchmark, in_watchlist,
+                price, beta_24m, composite_score, signal_tier, rsi_14,
+                model_bear_target, model_base_target, model_bull_target,
+                cycle_risk_level, durability_score
+            ) VALUES (?, ?, ?, ?, 0, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            [
+                ("ACME", "ACME", "Acme Tech", "Technology", 90.0, 1.2, 62.0, "Hold / Watch", 45.0, 75.0, 120.0, 140.0, "Low", 82),
+                ("BZON", "BZON", "BuyZone Co", "Healthcare", 48.0, 0.9, 86.0, "Strong Buy", 38.0, 42.0, 65.0, 80.0, "Low", 88),
+            ],
+        )
+        conn.execute(
+            "INSERT OR REPLACE INTO score_history (symbol, date, composite_score, price, signal_tier) VALUES ('ACME', '2026-12-01', 75.0, 95.0, 'Buy')"
+        )
+        conn.execute(
+            "INSERT OR REPLACE INTO score_history (symbol, date, composite_score, price, signal_tier) VALUES ('ACME', '2026-12-09', 62.0, 90.0, 'Hold / Watch')"
+        )
+        conn.execute(
+            "INSERT OR REPLACE INTO score_history (symbol, date, composite_score, price, signal_tier) VALUES ('BZON', '2026-12-01', 78.0, 50.0, 'Buy')"
+        )
+        conn.execute(
+            "INSERT OR REPLACE INTO score_history (symbol, date, composite_score, price, signal_tier) VALUES ('BZON', '2026-12-09', 86.0, 48.0, 'Strong Buy')"
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    with TestClient(main.app) as client:
+        client.put("/api/portfolio/cash", json={"cash": 2000.0})
+
+        # Stage ACME with stop=95 (currently breached @ 90!) and target=130, and BZON @ target_entry=50 (in buy zone!)
+        r_pb1 = client.post(
+            "/api/prebuy",
+            json={"symbol": "ACME", "stage": "ready", "target_entry": 92.0, "stop_loss": 95.0, "price_target": 130.0, "planned_amount": 900.0},
+        )
+        assert r_pb1.status_code == 200, r_pb1.text
+        r_pb2 = client.post(
+            "/api/prebuy",
+            json={"symbol": "BZON", "stage": "ready", "target_entry": 50.0, "stop_loss": 44.0, "price_target": 70.0},
+        )
+        assert r_pb2.status_code == 200, r_pb2.text
+
+        # Promote ACME without re-specifying stop/target -> carries forward stop_loss=95, price_target=130
+        promo = client.post(
+            "/api/prebuy/ACME/promote",
+            json={"shares": 10.0, "avg_cost": 92.0, "deduct_cash": True},
+        )
+        assert promo.status_code == 200, promo.text
+        port = promo.json()["portfolio"]
+        assert port["cash"] == pytest.approx(1080.0)
+        acme = port["holdings"][0]
+        assert acme["stop_loss"] == pytest.approx(95.0)
+        assert acme["price_target"] == pytest.approx(130.0)
+        assert acme["stop_distance_pct"] < 0
+        assert "Stop Hit" in acme["risk_flags"]
+        assert "Score Drop" in acme["risk_flags"]
+        assert port["concentration_hhi"] > 0
+        assert len(port["sector_weights"]) >= 2  # Technology + Cash
+        assert port["bear_case_drawdown_pct"] < 0
+        assert port["stress_spy_down_15_pnl"] < 0
+
+        # Live alerts should report STOP_BREACH:ACME, SCORE_DROP:ACME, and BUY_ZONE_HIT:BZON
+        al = client.get("/api/stocks/alerts")
+        assert al.status_code == 200, al.text
+        al_json = al.json()
+        ids = {a["id"] for a in al_json["alerts"]}
+        assert "STOP_BREACH:ACME" in ids
+        assert "SCORE_DROP:ACME" in ids
+        assert "BUY_ZONE_HIT:BZON" in ids
+        assert al_json["critical_count"] >= 1
+
+        # Dismiss STOP_BREACH:ACME and confirm it disappears cleanly
+        al_after = client.post("/api/stocks/alerts/STOP_BREACH:ACME/dismiss")
+        assert al_after.status_code == 200, al_after.text
+        ids_after = {a["id"] for a in al_after.json()["alerts"]}
+        assert "STOP_BREACH:ACME" not in ids_after
+        assert "BUY_ZONE_HIT:BZON" in ids_after
+
+
+def test_portfolio_cash_sync_trades_ledger_history_and_correlation(temp_db, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    from app.apps.stocks import charts
+
+    charts.clear_chart_cache()
+    try:
+        today = datetime.now(timezone.utc).date()
+        start_dt = today - timedelta(days=140)
+        dates = pd.bdate_range(start=start_dt.isoformat(), end=today.isoformat())
+        n = len(dates)
+        t = np.linspace(0.0, 6.0, n)
+        now_iso = datetime.now(timezone.utc).isoformat()
+        ex_soon = (today + timedelta(days=5)).isoformat()
+
+        # Seed two stocks (AAPL & MSFT) in DB with prices & dividend metadata
+        with database.get_connection() as conn:
+            for sym, name, px, div_yld, ex_dt in [
+                ("AAPL", "Apple Inc.", 190.0, 0.0055, ex_soon),
+                ("MSFT", "Microsoft Corp.", 420.0, 0.0075, ex_soon),
+            ]:
+                conn.execute(
+                    """
+                    INSERT OR REPLACE INTO stocks (
+                        symbol, yahoo_symbol, name, sector, is_benchmark, in_watchlist,
+                        price, yield_fwd, ex_div_date, data_source, last_updated
+                    ) VALUES (?, ?, ?, 'Technology', 0, 1, ?, ?, ?, 'test_seed', ?)
+                    """,
+                    (sym, sym, name, px, div_yld, ex_dt, now_iso),
+                )
+            conn.commit()
+
+        # Mock yf.Ticker so AAPL and MSFT move together (correlation >= 0.70) and SPY rises moderately
+        class _FakeTicker:
+            def __init__(self, sym: str):
+                self.sym = sym.upper()
+
+            def history(self, period="3y", interval="1d"):
+                if self.sym == "AAPL":
+                    closes = 160.0 * np.exp(0.0012 * np.arange(n) + 0.03 * np.sin(t))
+                elif self.sym == "MSFT":
+                    closes = 360.0 * np.exp(0.0011 * np.arange(n) + 0.031 * np.sin(t))
+                else:
+                    closes = 480.0 * np.exp(0.0005 * np.arange(n) + 0.005 * np.cos(t))
+                return pd.DataFrame(
+                    {
+                        "Open": closes * 0.995,
+                        "High": closes * 1.008,
+                        "Low": closes * 0.992,
+                        "Close": closes,
+                        "Volume": np.full(n, 2_500_000.0),
+                    },
+                    index=dates,
+                )
+
+        monkeypatch.setattr(charts.yf, "Ticker", lambda sym: _FakeTicker(sym))
+
+        with TestClient(main.app) as client:
+            # 1. Cash deposit & withdraw
+            dep = client.post("/api/portfolio/cash-flow", json={"action": "deposit", "amount": 10000.0, "notes": "Seed cash"})
+            assert dep.status_code == 200, dep.text
+            assert dep.json()["cash"] == pytest.approx(10000.0)
+
+            wdr = client.post("/api/portfolio/cash-flow", json={"action": "withdraw", "amount": 1000.0, "notes": "Transfer out"})
+            assert wdr.status_code == 200, wdr.text
+            assert wdr.json()["cash"] == pytest.approx(9000.0)
+
+            # 2. Add holdings with adjust_cash=True and target_weight_pct
+            add_aapl = client.post(
+                "/api/portfolio/holdings",
+                json={
+                    "symbol": "AAPL",
+                    "shares": 10.0,
+                    "avg_cost": 180.0,
+                    "target_weight_pct": 40.0,
+                    "adjust_cash": True,
+                },
+            )
+            assert add_aapl.status_code == 200, add_aapl.text
+            s1 = add_aapl.json()
+            assert s1["cash"] == pytest.approx(7200.0)
+            aapl_row = next(h for h in s1["holdings"] if h["symbol"] == "AAPL")
+            assert aapl_row["target_weight_pct"] == pytest.approx(40.0)
+            assert len(s1["upcoming_dividends"]) >= 1
+
+            add_msft = client.post(
+                "/api/portfolio/holdings",
+                json={
+                    "symbol": "MSFT",
+                    "shares": 5.0,
+                    "avg_cost": 400.0,
+                    "target_weight_pct": 30.0,
+                    "adjust_cash": True,
+                },
+            )
+            assert add_msft.status_code == 200, add_msft.text
+            assert add_msft.json()["cash"] == pytest.approx(5200.0)
+
+            # 3. Trade buy & sell trim (weighted cost + realized P&L + cash sync)
+            buy_more = client.post(
+                "/api/portfolio/holdings/AAPL/trade",
+                json={"action": "buy", "shares": 10.0, "price": 200.0, "adjust_cash": True, "notes": "Scale in"},
+            )
+            assert buy_more.status_code == 200, buy_more.text
+            s_buy = buy_more.json()
+            assert s_buy["cash"] == pytest.approx(3200.0)
+            aapl_after_buy = next(h for h in s_buy["holdings"] if h["symbol"] == "AAPL")
+            assert aapl_after_buy["shares"] == pytest.approx(20.0)
+            assert aapl_after_buy["avg_cost"] == pytest.approx(190.0)
+
+            trim_aapl = client.post(
+                "/api/portfolio/holdings/AAPL/trade",
+                json={"action": "sell", "shares": 5.0, "price": 210.0, "adjust_cash": True, "notes": "Take partial profits"},
+            )
+            assert trim_aapl.status_code == 200, trim_aapl.text
+            s_trim = trim_aapl.json()
+            assert s_trim["cash"] == pytest.approx(4250.0)
+            assert s_trim["realized_pnl_total"] == pytest.approx(100.0)
+            aapl_after_trim = next(h for h in s_trim["holdings"] if h["symbol"] == "AAPL")
+            assert aapl_after_trim["shares"] == pytest.approx(15.0)
+
+            # 4. Delete with adjust_cash=true credits market value back to cash
+            del_msft = client.delete("/api/portfolio/holdings/MSFT?adjust_cash=true")
+            assert del_msft.status_code == 200, del_msft.text
+            assert del_msft.json()["cash"] == pytest.approx(4250.0 + 5.0 * 420.0)
+
+            # Re-add MSFT without altering cash so we have 2 holdings for history & correlation
+            readd_msft = client.post(
+                "/api/portfolio/holdings",
+                json={"symbol": "MSFT", "shares": 5.0, "avg_cost": 420.0, "adjust_cash": False},
+            )
+            assert readd_msft.status_code == 200, readd_msft.text
+
+            # 5. Ledger list & delete a transaction
+            tx_resp = client.get("/api/portfolio/transactions?limit=50")
+            assert tx_resp.status_code == 200, tx_resp.text
+            txs = tx_resp.json()
+            actions = {tx["action"] for tx in txs}
+            assert "CASH_DEPOSIT" in actions
+            assert "CASH_WITHDRAW" in actions
+            assert "TRIM" in actions or "SELL" in actions
+            first_id = txs[0]["id"]
+            del_tx = client.delete(f"/api/portfolio/transactions/{first_id}")
+            assert del_tx.status_code == 200, del_tx.text
+
+            # 6. Historical performance (backfill vs SPY & recorded snapshots)
+            hist_bf = client.get("/api/portfolio/history?period=3M&mode=backfill")
+            assert hist_bf.status_code == 200, hist_bf.text
+            hb = hist_bf.json()
+            assert hb["mode"] == "backfill"
+            assert len(hb["points"]) >= 30
+            assert hb["portfolio_return_pct"] is not None
+            assert hb["spy_return_pct"] is not None
+            assert hb["alpha_vs_spy_pct"] is not None
+
+            hist_snap = client.get("/api/portfolio/history?period=3M&mode=snapshots")
+            assert hist_snap.status_code == 200, hist_snap.text
+            assert hist_snap.json()["snapshot_count"] >= 1
+
+            # 7. 90D correlation matrix & high-overlap pairs
+            corr_resp = client.get("/api/portfolio/correlation?days=90")
+            assert corr_resp.status_code == 200, corr_resp.text
+            corr = corr_resp.json()
+            assert sorted(corr["symbols"]) == ["AAPL", "MSFT"]
+            assert len(corr["matrix"]) == 2
+            assert corr["matrix"][0][0] == pytest.approx(1.0)
+            assert corr["matrix"][0][1] >= 0.70
+            assert len(corr["high_overlap_pairs"]) == 1
+    finally:
+        charts.clear_chart_cache()
+
+
+def test_portfolio_day_pnl_intraday_vs_overnight_lots(temp_db):
+    from datetime import datetime, timedelta, timezone
+
+    yesterday_iso = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()
+    with database.get_connection() as conn:
+        conn.executemany(
+            """
+            INSERT OR REPLACE INTO stocks (
+                symbol, yahoo_symbol, name, sector, is_benchmark, in_watchlist,
+                price, prev_close, change, change_pct, day_low, day_high,
+                data_source, last_updated
+            ) VALUES (?, ?, ?, 'Technology', 0, 1, ?, ?, ?, ?, ?, ?, 'test_seed', ?)
+            """,
+            [
+                # Overnight stock: price 110, prev_close 100 (+10/sh)
+                ("OVRN", "OVRN", "Overnight Corp", 110.0, 100.0, 10.0, 0.10, 101.0, 112.0, yesterday_iso),
+                # Stock bought today at 44.96: price 44.715, prev_close 44.62 (+0.095 stock 1D, but -0.245 vs buy)
+                ("INTR", "INTR", "Intraday Buy Corp", 44.715, 44.62, 0.095, 0.002129, 44.47, 45.085, yesterday_iso),
+                # Historical position imported without adjust_cash: price 50, avg_cost 30, prev_close 48 (+2/sh)
+                ("HIST", "HIST", "Historical Corp", 50.0, 48.0, 2.0, 0.041667, 48.0, 51.0, yesterday_iso),
+            ],
+        )
+        # Seed OVRN as held since yesterday (10 sh @ avg 90)
+        conn.execute(
+            """
+            INSERT INTO portfolio_holdings (symbol, shares, avg_cost, notes, created_at, updated_at)
+            VALUES ('OVRN', 10.0, 90.0, 'Overnight position', ?, ?)
+            """,
+            (yesterday_iso, yesterday_iso),
+        )
+        conn.commit()
+
+    with TestClient(main.app) as client:
+        assert client.put("/api/portfolio/cash", json={"cash": 10000.0}).status_code == 200
+
+        # 1. Buy brand-new INTR today (100 sh @ 44.96 with adjust_cash=True) -> Day P&L = 100 * (44.715 - 44.96) = -24.50
+        r_intr = client.post(
+            "/api/portfolio/holdings",
+            json={"symbol": "INTR", "shares": 100.0, "avg_cost": 44.96, "adjust_cash": True},
+        )
+        assert r_intr.status_code == 200, r_intr.text
+
+        # 2. Add 5 intraday shares of OVRN @ 108 via /trade -> blended: 10*10 + 5*(110-108) = +110.00
+        r_add = client.post(
+            "/api/portfolio/holdings/OVRN/trade",
+            json={"action": "buy", "shares": 5.0, "price": 108.0, "adjust_cash": True},
+        )
+        assert r_add.status_code == 200, r_add.text
+
+        # 3. Record historical import HIST (20 sh @ avg 30, adjust_cash=False) -> uses 20 * 2.0 = +40.00
+        r_hist = client.post(
+            "/api/portfolio/holdings",
+            json={"symbol": "HIST", "shares": 20.0, "avg_cost": 30.0, "adjust_cash": False},
+        )
+        assert r_hist.status_code == 200, r_hist.text
+
+        summary = r_hist.json()
+        by_sym = {h["symbol"]: h for h in summary["holdings"]}
+
+        assert by_sym["INTR"]["day_pnl"] == pytest.approx(-24.50)
+        assert by_sym["INTR"]["intraday_basis"] is True
+        assert by_sym["OVRN"]["day_pnl"] == pytest.approx(110.00)
+        assert by_sym["OVRN"]["intraday_basis"] is True
+        assert by_sym["HIST"]["day_pnl"] == pytest.approx(40.00)
+        assert by_sym["HIST"]["intraday_basis"] is False
+
+        expected_total_day_pnl = -24.50 + 110.00 + 40.00
+        assert summary["day_pnl"] == pytest.approx(expected_total_day_pnl)
+        assert summary["equities_day_pnl_pct"] is not None
+        assert summary["day_pnl_pct"] is not None
+        assert summary["equities_day_pnl_pct"] > summary["day_pnl_pct"]
+
+
+
+
+
+
+
 
 
 

@@ -5,7 +5,14 @@ import sqlite3
 import time
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
-from .llm import call_gemini_tool_turn, get_active_gemini_model, require_gemini_key
+from .llm import (
+    call_gemini_tool_turn,
+    get_active_gemini_model,
+    get_last_llm_model_used,
+    require_gemini_key,
+    reset_active_llm_app,
+    set_active_llm_app,
+)
 
 MAX_AGENT_STEPS = 8
 MAX_ACTION_CARDS = 12
@@ -155,116 +162,126 @@ def run_core_agent_chat(
     if not clean_msg:
         raise ValueError("Message cannot be empty.")
 
-    api_key = require_gemini_key(conn)
-    now = datetime.now(timezone.utc).isoformat()
-    ctx_clean = context if isinstance(context, dict) else {}
+    app_token = set_active_llm_app(spec.app_id)
+    try:
+        api_key = require_gemini_key(conn)
+        now = datetime.now(timezone.utc).isoformat()
+        ctx_clean = context if isinstance(context, dict) else {}
 
-    if thread_id is None:
-        title = clean_msg[:64] + ("..." if len(clean_msg) > 64 else "")
-        cur = conn.execute(
-            "INSERT INTO core_agent_threads (app_id, title, context_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
-            (spec.app_id, title, json.dumps(ctx_clean), now, now),
+        if thread_id is None:
+            title = clean_msg[:64] + ("..." if len(clean_msg) > 64 else "")
+            cur = conn.execute(
+                "INSERT INTO core_agent_threads (app_id, title, context_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+                (spec.app_id, title, json.dumps(ctx_clean), now, now),
+            )
+            conn.commit()
+            tid = int(cur.lastrowid)
+            history_rows: List[sqlite3.Row] = []
+        else:
+            row = conn.execute(
+                "SELECT id FROM core_agent_threads WHERE id = ? AND app_id = ?",
+                (thread_id, spec.app_id),
+            ).fetchone()
+            if not row:
+                raise ValueError("Agent thread not found.")
+            tid = int(thread_id)
+            history_rows = conn.execute(
+                "SELECT * FROM core_agent_messages WHERE thread_id = ? ORDER BY id DESC LIMIT 10",
+                (tid,),
+            ).fetchall()
+            history_rows.reverse()
+
+        ctx_prefix = ""
+        if ctx_clean:
+            pairs = [f"{k}={v}" for k, v in ctx_clean.items() if v is not None and str(v).strip()]
+            if pairs:
+                ctx_prefix = f"[Active Context: {', '.join(pairs)}]\n\n"
+
+        contents: List[Dict[str, Any]] = []
+        for hr in history_rows:
+            contents.append(
+                {
+                    "role": "user" if hr["role"] == "user" else "model",
+                    "parts": [{"text": str(hr["content"] or "")}],
+                }
+            )
+        contents.append({"role": "user", "parts": [{"text": ctx_prefix + clean_msg}]})
+
+        tool_steps: List[Dict[str, Any]] = []
+        cards: Dict[str, Dict[str, Any]] = {}
+        mutated = False
+        final_text = ""
+        used_model = ""
+
+        for _ in range(MAX_AGENT_STEPS):
+            turn = call_gemini_tool_turn(
+                api_key,
+                contents=contents,
+                function_declarations=spec.tools,
+                system_instruction=spec.system_instruction,
+                temperature=0.25,
+                timeout=65,
+            )
+            if turn.get("model"):
+                used_model = str(turn["model"])
+            fcalls = turn["function_calls"]
+            if not fcalls:
+                final_text = turn["text"] or "Completed analysis."
+                break
+
+            contents.append(turn["content"])
+            resp_parts: List[Dict[str, Any]] = []
+            for fc in fcalls:
+                fn = fc["name"]
+                fargs = fc.get("args") or {}
+                t0 = time.perf_counter()
+                try:
+                    out_obj, sum_txt = spec.execute_tool(conn, fn, fargs, cards)
+                    elapsed = round((time.perf_counter() - t0) * 1000.0, 1)
+                    tool_steps.append({"tool": fn, "status": "ok", "summary": sum_txt, "duration_ms": elapsed})
+                    if fn in spec.mutating_tools:
+                        mutated = True
+                    resp_parts.append({"functionResponse": {"name": fn, "response": out_obj}})
+                except Exception as exc:
+                    elapsed = round((time.perf_counter() - t0) * 1000.0, 1)
+                    tool_steps.append({"tool": fn, "status": "error", "summary": f"Error: {exc}", "duration_ms": elapsed})
+                    resp_parts.append({"functionResponse": {"name": fn, "response": {"error": str(exc)}}})
+            contents.append({"role": "user", "parts": resp_parts})
+
+        if not final_text:
+            synth = call_gemini_tool_turn(
+                api_key,
+                contents=contents
+                + [{"role": "user", "parts": [{"text": "Summarize your findings clearly and concisely using the tool outputs above."}]}],
+                function_declarations=[],
+                system_instruction=spec.system_instruction,
+                temperature=0.2,
+                timeout=45,
+            )
+            if synth.get("model"):
+                used_model = str(synth["model"])
+            final_text = synth["text"] or "Completed tool workflow."
+
+        if not used_model:
+            used_model = get_last_llm_model_used() or get_active_gemini_model()
+        card_list = list(cards.values())[:MAX_ACTION_CARDS]
+        ts = datetime.now(timezone.utc).isoformat()
+        conn.execute(
+            "INSERT INTO core_agent_messages (thread_id, role, content, tool_steps_json, cards_json, model, created_at) "
+            "VALUES (?, 'user', ?, '[]', '[]', '', ?)",
+            (tid, clean_msg, ts),
         )
+        cur_asst = conn.execute(
+            "INSERT INTO core_agent_messages (thread_id, role, content, tool_steps_json, cards_json, model, created_at) "
+            "VALUES (?, 'assistant', ?, ?, ?, ?, ?)",
+            (tid, final_text, json.dumps(tool_steps), json.dumps(card_list), used_model, ts),
+        )
+        asst_id = int(cur_asst.lastrowid)
+        conn.execute("UPDATE core_agent_threads SET updated_at = ? WHERE id = ?", (ts, tid))
         conn.commit()
-        tid = int(cur.lastrowid)
-        history_rows: List[sqlite3.Row] = []
-    else:
-        row = conn.execute(
-            "SELECT id FROM core_agent_threads WHERE id = ? AND app_id = ?",
-            (thread_id, spec.app_id),
-        ).fetchone()
-        if not row:
-            raise ValueError("Agent thread not found.")
-        tid = int(thread_id)
-        history_rows = conn.execute(
-            "SELECT * FROM core_agent_messages WHERE thread_id = ? ORDER BY id DESC LIMIT 10",
-            (tid,),
-        ).fetchall()
-        history_rows.reverse()
 
-    ctx_prefix = ""
-    if ctx_clean:
-        pairs = [f"{k}={v}" for k, v in ctx_clean.items() if v is not None and str(v).strip()]
-        if pairs:
-            ctx_prefix = f"[Active Context: {', '.join(pairs)}]\n\n"
-
-    contents: List[Dict[str, Any]] = []
-    for hr in history_rows:
-        contents.append(
-            {
-                "role": "user" if hr["role"] == "user" else "model",
-                "parts": [{"text": str(hr["content"] or "")}],
-            }
-        )
-    contents.append({"role": "user", "parts": [{"text": ctx_prefix + clean_msg}]})
-
-    tool_steps: List[Dict[str, Any]] = []
-    cards: Dict[str, Dict[str, Any]] = {}
-    mutated = False
-    final_text = ""
-
-    for _ in range(MAX_AGENT_STEPS):
-        turn = call_gemini_tool_turn(
-            api_key,
-            contents=contents,
-            function_declarations=spec.tools,
-            system_instruction=spec.system_instruction,
-            temperature=0.25,
-            timeout=65,
-        )
-        fcalls = turn["function_calls"]
-        if not fcalls:
-            final_text = turn["text"] or "Completed analysis."
-            break
-
-        contents.append(turn["content"])
-        resp_parts: List[Dict[str, Any]] = []
-        for fc in fcalls:
-            fn = fc["name"]
-            fargs = fc.get("args") or {}
-            t0 = time.perf_counter()
-            try:
-                out_obj, sum_txt = spec.execute_tool(conn, fn, fargs, cards)
-                elapsed = round((time.perf_counter() - t0) * 1000.0, 1)
-                tool_steps.append({"tool": fn, "status": "ok", "summary": sum_txt, "duration_ms": elapsed})
-                if fn in spec.mutating_tools:
-                    mutated = True
-                resp_parts.append({"functionResponse": {"name": fn, "response": out_obj}})
-            except Exception as exc:
-                elapsed = round((time.perf_counter() - t0) * 1000.0, 1)
-                tool_steps.append({"tool": fn, "status": "error", "summary": f"Error: {exc}", "duration_ms": elapsed})
-                resp_parts.append({"functionResponse": {"name": fn, "response": {"error": str(exc)}}})
-        contents.append({"role": "user", "parts": resp_parts})
-
-    if not final_text:
-        synth = call_gemini_tool_turn(
-            api_key,
-            contents=contents
-            + [{"role": "user", "parts": [{"text": "Summarize your findings clearly and concisely using the tool outputs above."}]}],
-            function_declarations=[],
-            system_instruction=spec.system_instruction,
-            temperature=0.2,
-            timeout=45,
-        )
-        final_text = synth["text"] or "Completed tool workflow."
-
-    used_model = get_active_gemini_model()
-    card_list = list(cards.values())[:MAX_ACTION_CARDS]
-    ts = datetime.now(timezone.utc).isoformat()
-    conn.execute(
-        "INSERT INTO core_agent_messages (thread_id, role, content, tool_steps_json, cards_json, model, created_at) "
-        "VALUES (?, 'user', ?, '[]', '[]', '', ?)",
-        (tid, clean_msg, ts),
-    )
-    cur_asst = conn.execute(
-        "INSERT INTO core_agent_messages (thread_id, role, content, tool_steps_json, cards_json, model, created_at) "
-        "VALUES (?, 'assistant', ?, ?, ?, ?, ?)",
-        (tid, final_text, json.dumps(tool_steps), json.dumps(card_list), used_model, ts),
-    )
-    asst_id = int(cur_asst.lastrowid)
-    conn.execute("UPDATE core_agent_threads SET updated_at = ? WHERE id = ?", (ts, tid))
-    conn.commit()
-
-    detail = get_core_agent_thread(conn, spec.app_id, tid)
-    asst_msg = next((m for m in detail["messages"] if m["id"] == asst_id), detail["messages"][-1])
-    return {"thread": detail["thread"], "message": asst_msg, "mutated": mutated}
+        detail = get_core_agent_thread(conn, spec.app_id, tid)
+        asst_msg = next((m for m in detail["messages"] if m["id"] == asst_id), detail["messages"][-1])
+        return {"thread": detail["thread"], "message": asst_msg, "mutated": mutated}
+    finally:
+        reset_active_llm_app(app_token)

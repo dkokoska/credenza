@@ -10,6 +10,7 @@ interface Props {
   wallStreetTargetFallback?: number | null;
   plottedOnChart?: boolean;
   onTogglePlotOnChart?: () => void;
+  onViewOnChart?: () => void;
   onStageFromModel?: (patch: {
     target_entry?: number | null;
     stop_loss?: number | null;
@@ -47,6 +48,7 @@ export const PriceTargetCard: React.FC<Props> = ({
   wallStreetTargetFallback,
   plottedOnChart = false,
   onTogglePlotOnChart,
+  onViewOnChart,
   onStageFromModel,
 }) => {
   const [staging, setStaging] = useState(false);
@@ -176,6 +178,15 @@ export const PriceTargetCard: React.FC<Props> = ({
             >
               <LineChart className="w-3.5 h-3.5" />
               {plottedOnChart ? "Plotted on Chart" : "Plot Range on Chart"}
+            </button>
+          )}
+          {plottedOnChart && onViewOnChart && (
+            <button
+              type="button"
+              onClick={onViewOnChart}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border bg-indigo-500/15 hover:bg-indigo-500/25 border-indigo-500/40 text-indigo-200 text-xs font-semibold transition"
+            >
+              View on Chart &rarr;
             </button>
           )}
           {onStageFromModel && (

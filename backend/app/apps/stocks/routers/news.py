@@ -32,7 +32,11 @@ def read_cached_news_digest():
 def create_news_digest(payload: AiBriefRequest = AiBriefRequest()):
     conn = get_connection()
     try:
-        return generate_news_digest(conn, force_refresh=payload.force_refresh)
+        return generate_news_digest(
+            conn,
+            force_refresh=payload.force_refresh,
+            local_only=payload.local_only,
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     finally:

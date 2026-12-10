@@ -903,7 +903,7 @@ export const PreBuyPage: React.FC<Props> = ({
                       </tr>
                       {isEditing && (
                         <tr className="bg-slate-950/80">
-                          <td colSpan={10} className="px-4 py-3">
+                          <td colSpan={11} className="px-4 py-3">
                             <div className="flex flex-wrap items-end gap-2.5 text-xs">
                               <label className="space-y-1">
                                 <span className="text-[10px] text-slate-400 block">Target Entry ($)</span>

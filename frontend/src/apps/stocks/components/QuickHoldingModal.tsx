@@ -28,6 +28,7 @@ export const QuickHoldingModal: React.FC<Props> = ({
       : ""
   );
   const [notes, setNotes] = useState<string>(holding?.notes ?? "");
+  const [adjustCash, setAdjustCash] = useState<boolean>(!holding);
   const [saving, setSaving] = useState(false);
   const [removing, setRemoving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -46,7 +47,7 @@ export const QuickHoldingModal: React.FC<Props> = ({
     Number.isFinite(sharesNum) &&
     Number.isFinite(avgCostNum) &&
     sharesNum > 0 &&
-    avgCostNum > 0
+    avgCostNum >= 0
       ? sharesNum * avgCostNum
       : null;
 
@@ -56,8 +57,8 @@ export const QuickHoldingModal: React.FC<Props> = ({
       setError("Enter a valid positive number of shares.");
       return;
     }
-    if (!Number.isFinite(avgCostNum) || avgCostNum <= 0) {
-      setError("Enter a valid positive average cost.");
+    if (!Number.isFinite(avgCostNum) || avgCostNum < 0) {
+      setError("Enter a valid non-negative average cost.");
       return;
     }
     setSaving(true);
@@ -67,6 +68,7 @@ export const QuickHoldingModal: React.FC<Props> = ({
         await api.updatePortfolioHolding(symbol, {
           shares: sharesNum,
           avg_cost: avgCostNum,
+          adjust_cash: adjustCash,
           notes: notes.trim(),
         });
       } else {
@@ -74,6 +76,7 @@ export const QuickHoldingModal: React.FC<Props> = ({
           symbol,
           shares: sharesNum,
           avg_cost: avgCostNum,
+          adjust_cash: adjustCash,
           notes: notes.trim(),
         });
       }
@@ -169,6 +172,20 @@ export const QuickHoldingModal: React.FC<Props> = ({
               {previewCost != null ? fmtPrice(previewCost) : "—"}
             </span>
           </div>
+
+          <label className="flex items-center gap-2 text-slate-300 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={adjustCash}
+              onChange={(e) => setAdjustCash(e.target.checked)}
+              className="accent-cyan-400"
+            />
+            <span>
+              {holding
+                ? "Adjust Portfolio Cash balance for share change"
+                : "Deduct cost basis from Portfolio Cash balance"}
+            </span>
+          </label>
 
           <label className="block space-y-1">
             <span className="text-slate-400 font-medium">Position Notes</span>

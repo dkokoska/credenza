@@ -19,7 +19,7 @@ import { BreakoutBadge } from "../components/BreakoutBadge";
 import { ExposureBadge } from "../components/ExposureBadge";
 import { RosterBadge } from "../components/RosterBadge";
 import { TagPillButton, type DraftTag } from "../components/TagPillButton";
-import type { PlayerRaterResponse, PlayerRaterRow } from "../types";
+import type { LocalPlayerBadge, PlayerRaterResponse, PlayerRaterRow } from "../types";
 
 interface Props {
   source: string;
@@ -128,6 +128,23 @@ export const PlayerRaterPage: React.FC<Props> = ({
 
   const [sortKey, setSortKey] = useState<string>("dollars");
   const [sortDir, setSortDir] = useState<"asc" | "desc">("desc");
+  const [localBadgeMap, setLocalBadgeMap] = useState<Record<number, LocalPlayerBadge>>({});
+
+  useEffect(() => {
+    baseballApi
+      .getLocalPlayerBadges()
+      .then((res) => {
+        if (!res?.badges) return;
+        const map: Record<number, LocalPlayerBadge> = {};
+        for (const b of res.badges) {
+          if (b.player_id != null && !map[b.player_id]) {
+            map[b.player_id] = b;
+          }
+        }
+        setLocalBadgeMap(map);
+      })
+      .catch(() => {});
+  }, [dataVersion]);
 
   useEffect(() => {
     let cancelled = false;
@@ -801,6 +818,20 @@ export const PlayerRaterPage: React.FC<Props> = ({
                           {p.draft_status === "my_team" && (
                             <span className="px-1.5 py-0.2 rounded bg-emerald-500/20 border border-emerald-500/40 text-[9px] font-bold uppercase text-emerald-300 tabular-nums">
                               MY TEAM{p.drafted_pick ? ` · #${p.drafted_pick}` : ""}
+                            </span>
+                          )}
+                          {localBadgeMap[p.player_id] && (
+                            <span
+                              title={`Local AI: ${localBadgeMap[p.player_id].note}`}
+                              className={`px-1.5 py-0.2 rounded border text-[9px] font-semibold ${
+                                localBadgeMap[p.player_id].severity === "high"
+                                  ? "bg-rose-500/15 border-rose-500/35 text-rose-300"
+                                  : localBadgeMap[p.player_id].severity === "positive"
+                                  ? "bg-emerald-500/15 border-emerald-500/35 text-emerald-300"
+                                  : "bg-amber-500/15 border-amber-500/35 text-amber-300"
+                              }`}
+                            >
+                              {localBadgeMap[p.player_id].tag_type}
                             </span>
                           )}
                           {isTaken && (

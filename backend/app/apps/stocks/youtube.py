@@ -12,6 +12,7 @@ import xml.etree.ElementTree as ET
 import requests
 from youtube_transcript_api import YouTubeTranscriptApi
 
+from ...core.llm import get_last_llm_model_used, require_gemini_key
 from ...core.url_safety import validate_outbound_url
 from .ai import DEFAULT_GEMINI_MODEL, call_gemini_json
 from .schema import get_settings
@@ -270,11 +271,10 @@ def get_youtube_analyses_for_stock(conn: sqlite3.Connection, symbol: str) -> Lis
 
 
 def _get_gemini_api_key(conn: sqlite3.Connection) -> str:
-    cfg = get_settings(conn)
-    key = str(cfg.get("gemini_api_key") or "").strip()
-    if key:
-        return key
-    return os.environ.get("GEMINI_API_KEY", "").strip()
+    try:
+        return require_gemini_key(conn, app_id="stocks")
+    except ValueError:
+        return ""
 
 
 def get_youtube_feed(
@@ -512,6 +512,7 @@ def analyze_youtube_video(
 
     ai_result = _call_gemini_analysis(api_key, title, channel_name, transcript)
     merged_tickers = sorted(set(ai_result["tickers"]) | set(fallback_tickers))[:8]
+    actual_model = get_last_llm_model_used() or DEFAULT_GEMINI_MODEL
 
     conn.execute(
         """
@@ -550,7 +551,7 @@ def analyze_youtube_video(
             json.dumps(ai_result["valuation_notes"]),
             json.dumps(merged_tickers),
             excerpt,
-            DEFAULT_GEMINI_MODEL,
+            actual_model,
             now_iso,
         ),
     )

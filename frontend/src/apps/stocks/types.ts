@@ -394,6 +394,20 @@ export interface HydrationStatus {
   missing_count: number;
 }
 
+export interface ValuationUpgradeStatus {
+  running: boolean;
+  total: number;
+  completed: number;
+  succeeded: number;
+  failed: number;
+  current_symbol?: string | null;
+  started_at?: string | null;
+  finished_at?: string | null;
+  cancelled: boolean;
+  remaining_baseline_count: number;
+  stale_cycle_count: number;
+}
+
 export interface WsjArticle {
   title: string;
   link: string;
@@ -497,12 +511,110 @@ export interface CopilotResponse {
   model_used: string;
 }
 
+export interface PortfolioSectorWeight {
+  sector: string;
+  value: number;
+  weight_pct: number;
+  count: number;
+}
+
+export interface StockAlertItem {
+  id: string;
+  symbol: string;
+  category: string;
+  severity: "critical" | "warning" | "opportunity" | string;
+  title: string;
+  detail: string;
+  metric_label?: string | null;
+  action_tab: string;
+}
+
+export interface StockAlertsResponse {
+  alerts: StockAlertItem[];
+  critical_count: number;
+  warning_count: number;
+  opportunity_count: number;
+  total_count: number;
+  updated_at: string;
+}
+
+export interface PortfolioTransactionItem {
+  id: number;
+  symbol?: string | null;
+  action: string;
+  shares_delta: number;
+  price?: number | null;
+  cash_delta: number;
+  realized_pnl?: number | null;
+  notes: string;
+  created_at: string;
+}
+
+export interface PortfolioDividendEvent {
+  symbol: string;
+  name?: string | null;
+  shares: number;
+  ex_div_date?: string | null;
+  payout_date?: string | null;
+  div_frequency?: string | null;
+  div_rate_fwd?: number | null;
+  yield_fwd?: number | null;
+  annual_dividend: number;
+  est_next_payout: number;
+  days_until_ex?: number | null;
+}
+
+export interface PortfolioHistoryPoint {
+  date: string;
+  total_value: number;
+  equities_value: number;
+  cash: number;
+  portfolio_return_pct: number;
+  spy_return_pct?: number | null;
+  source: string;
+}
+
+export interface PortfolioHistoryResponse {
+  period: string;
+  mode: string;
+  points: PortfolioHistoryPoint[];
+  portfolio_return_pct?: number | null;
+  spy_return_pct?: number | null;
+  alpha_vs_spy_pct?: number | null;
+  max_drawdown_pct?: number | null;
+  snapshot_count: number;
+  updated_at: string;
+}
+
+export interface PortfolioCorrelationPair {
+  symbol_a: string;
+  symbol_b: string;
+  correlation: number;
+}
+
+export interface PortfolioCorrelationResponse {
+  symbols: string[];
+  matrix: (number | null)[][];
+  pairs: PortfolioCorrelationPair[];
+  high_overlap_pairs: PortfolioCorrelationPair[];
+  lookback_days: number;
+  updated_at: string;
+}
+
 export interface PortfolioHoldingItem {
   symbol: string;
   name?: string | null;
   sector?: string | null;
   shares: number;
   avg_cost: number;
+  stop_loss?: number | null;
+  price_target?: number | null;
+  target_weight_pct?: number | null;
+  weight_drift_pct?: number | null;
+  rebalance_delta_usd?: number | null;
+  stop_distance_pct?: number | null;
+  target_distance_pct?: number | null;
+  risk_flags?: string[];
   notes: string;
   price?: number | null;
   change?: number | null;
@@ -512,9 +624,14 @@ export interface PortfolioHoldingItem {
   total_pnl: number;
   total_pnl_pct?: number | null;
   day_pnl: number;
+  day_pnl_pct?: number | null;
+  intraday_basis?: boolean;
   weight_pct: number;
   annual_dividend: number;
   yield_fwd?: number | null;
+  ex_div_date?: string | null;
+  payout_date?: string | null;
+  div_frequency?: string | null;
   beta_24m?: number | null;
   composite_score?: number | null;
   signal_tier?: string | null;
@@ -538,17 +655,33 @@ export interface PortfolioHoldingItem {
 export interface PortfolioSummaryResponse {
   holdings: PortfolioHoldingItem[];
   cash: number;
+  cash_apy_pct?: number;
+  annual_cash_interest?: number;
+  total_annual_income?: number;
   equities_value: number;
   total_value: number;
   total_cost: number;
   day_pnl: number;
   day_pnl_pct?: number | null;
+  equities_day_pnl_pct?: number | null;
   total_pnl: number;
   total_pnl_pct?: number | null;
+  realized_pnl_total?: number;
+  total_return_with_realized?: number;
   annual_dividend: number;
   portfolio_yield?: number | null;
   weighted_score?: number | null;
   weighted_beta?: number | null;
+  sector_weights?: PortfolioSectorWeight[];
+  concentration_hhi?: number;
+  max_position_weight_pct?: number;
+  bear_case_value?: number;
+  bear_case_drawdown_pct?: number | null;
+  base_case_value?: number;
+  base_case_upside_pct?: number | null;
+  stress_spy_down_15_pnl?: number;
+  upcoming_dividends?: PortfolioDividendEvent[];
+  recent_transactions?: PortfolioTransactionItem[];
 }
 
 export interface PortfolioAiReviewResponse {
@@ -560,6 +693,24 @@ export interface PortfolioAiReviewResponse {
   action_tickers: string[];
   model_used: string;
   generated_at: string;
+}
+
+export interface LocalTickerSignal {
+  symbol: string;
+  stance: string;
+  catalyst: string;
+  risk_flag: string;
+  summary: string;
+}
+
+export interface LocalWatchlistDigestResponse {
+  headline: string;
+  ticker_signals: LocalTickerSignal[];
+  top_action_items: string[];
+  tickers_scanned: number;
+  model_used: string;
+  generated_at: string;
+  cached?: boolean;
 }
 
 export interface NewsDigestResponse {
@@ -912,6 +1063,306 @@ export interface SecFilingDiffResponse {
   removed_or_eased_risks: string[];
   model_used: string;
   generated_at: string;
+}
+
+export type EndgameAccountType = "taxable" | "traditional" | "roth" | "hsa" | "cash";
+export type EndgameAccountOwner = "primary" | "spouse" | "joint";
+export type EndgameWithdrawalStrategy = "tax_smart" | "traditional_first" | "proportional";
+export type EndgameStressRegime = "none" | "year1_crash" | "stagflation_1966" | "dotcom_2000" | "gfc_2008";
+
+export interface EndgameAccount {
+  id: string;
+  name: string;
+  account_type: EndgameAccountType;
+  owner: EndgameAccountOwner;
+  balance: number;
+  cost_basis_pct: number;
+  annual_contribution: number;
+  employer_match: number;
+  expected_return_pct?: number | null;
+  dividend_yield_pct: number;
+  sync_with_alpha: boolean;
+}
+
+export interface EndgameIncomeStream {
+  id: string;
+  name: string;
+  annual_amount: number;
+  start_age: number;
+  end_age: number;
+  inflation_adjusted: boolean;
+  taxable: boolean;
+}
+
+export interface EndgameMilestone {
+  id: string;
+  name: string;
+  primary_age: number;
+  amount: number;
+  inflation_adjusted: boolean;
+}
+
+export interface EndgamePlan {
+  primary_name: string;
+  primary_age: number;
+  primary_retire_age: number;
+  primary_life_expectancy: number;
+  spouse_name: string;
+  spouse_age: number;
+  spouse_retire_age: number;
+  spouse_life_expectancy: number;
+  filing_status: "mfj";
+  state_tax_rate_pct: number;
+  accounts: EndgameAccount[];
+  income_streams: EndgameIncomeStream[];
+  milestones: EndgameMilestone[];
+  primary_ss_fra_monthly: number;
+  primary_ss_claim_age: number;
+  spouse_ss_fra_monthly: number;
+  spouse_ss_claim_age: number;
+  ss_cola_pct: number;
+  primary_pension_monthly: number;
+  primary_pension_start_age: number;
+  primary_pension_cola_pct: number;
+  primary_pension_survivor_pct: number;
+  spouse_pension_monthly: number;
+  spouse_pension_start_age: number;
+  spouse_pension_cola_pct: number;
+  spouse_pension_survivor_pct: number;
+  home_current_value: number;
+  home_cost_basis: number;
+  home_mortgage_balance: number;
+  home_mortgage_rate_pct: number;
+  home_mortgage_years_left: number;
+  home_appreciation_pct: number;
+  home_downsize_enabled: boolean;
+  home_downsize_age: number;
+  home_replacement_price_today: number;
+  home_selling_cost_pct: number;
+  home_buy_closing_cost_pct: number;
+  home_annual_expense_delta_today: number;
+  base_annual_spending: number;
+  go_go_multiplier: number;
+  slow_go_age: number;
+  slow_go_multiplier: number;
+  no_go_age: number;
+  no_go_multiplier: number;
+  pre65_healthcare_per_person: number;
+  medicare_per_person: number;
+  inflation_pct: number;
+  pre_retire_return_pct: number;
+  post_retire_return_pct: number;
+  return_volatility_pct: number;
+  swr_pct: number;
+  withdrawal_strategy: EndgameWithdrawalStrategy;
+  mc_trials: number;
+  stress_year1_crash_pct: number;
+  roth_conversion_bracket_pct: number;
+  roth_conversion_end_age: number;
+  guardrails_enabled: boolean;
+  guardrails_cut_pct: number;
+  guardrails_raise_pct: number;
+  stress_regime: EndgameStressRegime;
+}
+
+export interface EndgameYearRow {
+  year: number;
+  primary_age: number;
+  spouse_age: number;
+  phase: string;
+  contributions_real: number;
+  dividend_income_real: number;
+  ss_income_real: number;
+  pension_income_real: number;
+  other_income_real: number;
+  spending_real: number;
+  healthcare_real: number;
+  milestones_real: number;
+  rmd_real: number;
+  taxes_real: number;
+  portfolio_withdrawal_real: number;
+  roth_conversion_real: number;
+  magi_real: number;
+  irmaa_tier: number;
+  irmaa_surcharge_real: number;
+  taxable_end_real: number;
+  traditional_end_real: number;
+  roth_end_real: number;
+  hsa_end_real: number;
+  cash_end_real: number;
+  total_end_real: number;
+  home_equity_real: number;
+  home_cash_event_real: number;
+  contributions_nominal: number;
+  dividend_income_nominal: number;
+  ss_income_nominal: number;
+  pension_income_nominal: number;
+  other_income_nominal: number;
+  spending_nominal: number;
+  healthcare_nominal: number;
+  milestones_nominal: number;
+  rmd_nominal: number;
+  taxes_nominal: number;
+  portfolio_withdrawal_nominal: number;
+  roth_conversion_nominal: number;
+  irmaa_surcharge_nominal: number;
+  taxable_end_nominal: number;
+  traditional_end_nominal: number;
+  roth_end_nominal: number;
+  hsa_end_nominal: number;
+  cash_end_nominal: number;
+  total_end_nominal: number;
+  home_equity_nominal: number;
+  home_cash_event_nominal: number;
+  effective_tax_rate_pct: number;
+  depleted: boolean;
+}
+
+export interface EndgameMonteCarloPoint {
+  year: number;
+  primary_age: number;
+  p10_real: number;
+  p25_real: number;
+  p50_real: number;
+  p75_real: number;
+  p90_real: number;
+  p10_nominal: number;
+  p25_nominal: number;
+  p50_nominal: number;
+  p75_nominal: number;
+  p90_nominal: number;
+}
+
+export interface EndgameMonteCarloSummary {
+  trials: number;
+  success_rate_pct: number;
+  median_ending_real: number;
+  p10_ending_real: number;
+  p90_ending_real: number;
+  median_ending_nominal: number;
+  worst_depletion_age?: number | null;
+  bands: EndgameMonteCarloPoint[];
+}
+
+export interface EndgameSummaryMetrics {
+  current_net_worth: number;
+  taxable_total: number;
+  traditional_total: number;
+  roth_total: number;
+  hsa_total: number;
+  cash_total: number;
+  fi_number: number;
+  fi_number_net_of_ss: number;
+  fi_progress_pct: number;
+  coast_fi_number: number;
+  coast_fi_reached: boolean;
+  projected_retire_nest_egg_real: number;
+  projected_retire_nest_egg_nominal: number;
+  safe_annual_withdrawal: number;
+  current_dividend_annual: number;
+  current_dividend_coverage_pct: number;
+  retire_dividend_annual_real: number;
+  retire_dividend_coverage_pct: number;
+  primary_ss_annual: number;
+  spouse_ss_annual: number;
+  combined_ss_monthly: number;
+  combined_ss_annual: number;
+  primary_pension_annual: number;
+  spouse_pension_annual: number;
+  combined_pension_monthly: number;
+  combined_pension_annual: number;
+  lifetime_taxes_real: number;
+  ending_legacy_real: number;
+  funded_through_age: number;
+  current_home_equity: number;
+  downsize_net_proceeds_real: number;
+  downsize_taxable_gain_real: number;
+  ending_home_equity_real: number;
+  lifetime_roth_converted_real: number;
+  irmaa_breach_years: number;
+  lifetime_irmaa_real: number;
+}
+
+export interface EndgameSsMatrixRow {
+  label: string;
+  primary_claim_age: number;
+  spouse_claim_age: number;
+  combined_monthly: number;
+  survivor_monthly_floor: number;
+  lifetime_real_total: number;
+  breakeven_age_vs_62?: number | null;
+  is_active: boolean;
+}
+
+export interface EndgameAlphaLiveInfo {
+  total_value: number;
+  annual_dividend: number;
+  portfolio_yield_pct: number;
+  cash?: number;
+  cash_apy_pct?: number;
+  annual_cash_interest?: number;
+  weighted_beta?: number | null;
+  holding_count: number;
+  synced_account_ids: string[];
+}
+
+export interface EndgameProjectionResponse {
+  summary: EndgameSummaryMetrics;
+  alpha_live: EndgameAlphaLiveInfo;
+  monte_carlo: EndgameMonteCarloSummary;
+  yearly: EndgameYearRow[];
+  ss_matrix: EndgameSsMatrixRow[];
+}
+
+export interface EndgameScenarioItem {
+  id: number;
+  name: string;
+  description: string;
+  plan: EndgamePlan;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface EndgameScenarioCompareItem {
+  key: string;
+  name: string;
+  description: string;
+  retire_ages_label: string;
+  success_rate_pct: number;
+  retire_nest_egg_real: number;
+  fi_progress_pct: number;
+  ending_legacy_real: number;
+  lifetime_taxes_real: number;
+  funded_through_age: number;
+  retire_dividend_coverage_pct: number;
+  combined_ss_monthly: number;
+  combined_pension_monthly: number;
+  trajectory: EndgameMonteCarloPoint[];
+}
+
+export interface EndgameScenarioCompareResponse {
+  items: EndgameScenarioCompareItem[];
+}
+
+export interface EndgameAiReviewResponse {
+  grade: string;
+  readiness_verdict: string;
+  summary: string;
+  strengths: string[];
+  risks: string[];
+  action_plan: string[];
+  model_used: string;
+  generated_at: string;
+  cached?: boolean;
+  is_stale?: boolean;
+  plan_fingerprint?: string | null;
+}
+
+export interface EndgameWorkspaceResponse {
+  plan: EndgamePlan;
+  projection: EndgameProjectionResponse;
+  scenarios: EndgameScenarioItem[];
+  cached_review?: EndgameAiReviewResponse | null;
 }
 
 

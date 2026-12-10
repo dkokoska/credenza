@@ -66,3 +66,38 @@ def validate_outbound_url(
         pass
 
     return cleaned
+
+
+def validate_local_llm_url(url: str) -> str:
+    """Validate an internal/loopback/LAN HTTP(S) URL for local LLM servers (rejects public/metadata hosts)."""
+    cleaned = (url or "").strip().rstrip("/")
+    if not cleaned:
+        raise ValueError("Local LLM server URL cannot be empty.")
+
+    parsed = urlparse(cleaned)
+    scheme = (parsed.scheme or "").lower()
+    if scheme not in ("http", "https"):
+        raise ValueError("Only http:// and https:// URLs are allowed for local LLM servers.")
+    if parsed.username or parsed.password:
+        raise ValueError("Credentials in local LLM server URLs are not allowed.")
+
+    host = (parsed.hostname or "").strip().lower().rstrip(".")
+    if not host:
+        raise ValueError("Local LLM server URL must include a valid hostname or IP.")
+
+    if host in ("localhost", "localhost.localdomain") or host.endswith((".localhost", ".local")):
+        return cleaned
+
+    try:
+        ip_obj = ipaddress.ip_address(host)
+    except ValueError:
+        raise ValueError(
+            "Local LLM server URL must use localhost, a private LAN IP (10.x / 172.16-31.x / 192.168.x), or a .local hostname."
+        )
+
+    if ip_obj.is_link_local or ip_obj.is_multicast or ip_obj.is_unspecified:
+        raise ValueError("Link-local, multicast, or unspecified IP addresses are not allowed.")
+    if not (ip_obj.is_loopback or ip_obj.is_private):
+        raise ValueError("Public IP addresses are not allowed for Local LLM servers.")
+
+    return cleaned

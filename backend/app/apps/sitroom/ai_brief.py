@@ -3,11 +3,18 @@ import json
 import sqlite3
 from typing import Any, Dict, List, Optional
 
-from ...core.llm import DEFAULT_GEMINI_MODEL, _str_list, call_gemini_json, require_gemini_key
+from ...core.llm import (
+    DEFAULT_GEMINI_MODEL,
+    _str_list,
+    call_gemini_json,
+    call_local_loaded_json,
+    require_gemini_key,
+)
 from ..stocks.youtube import _fetch_transcript_text, _fetch_video_oembed, extract_video_id
 from .intel import fetch_osint_news, get_flashpoints_radar, get_market_impact, get_theater_detail
 from .polymarket import get_polymarket_payload
 from .theaters import THEATER_BY_ID
+from .watches import list_watch_rules
 
 
 def _parse_sitrep_row(row: sqlite3.Row, cached: bool = True) -> Dict[str, Any]:
@@ -373,3 +380,150 @@ def generate_global_brief(conn: sqlite3.Connection, force: bool = False) -> Dict
         "generated_at": now,
         "cached": False,
     }
+
+
+LOCAL_TRIAGE_CACHE_KEY = "local_osint_triage"
+_LOCAL_TRIAGE_TTL_SECONDS = 900
+
+
+def get_cached_osint_triage(conn: sqlite3.Connection) -> Optional[Dict[str, Any]]:
+    row = conn.execute(
+        "SELECT payload_json, updated_at FROM sitroom_snapshot_cache WHERE cache_key = ?",
+        (LOCAL_TRIAGE_CACHE_KEY,),
+    ).fetchone()
+    if not row:
+        return None
+    try:
+        payload = json.loads(row["payload_json"])
+        if isinstance(payload, dict):
+            payload["cached"] = True
+            return payload
+    except Exception:
+        pass
+    return None
+
+
+def run_local_osint_triage(conn: sqlite3.Connection, force: bool = False) -> Dict[str, Any]:
+    """Deduplicate latest OSINT dispatches into incident clusters & triage Watch Alerts locally."""
+    if not force:
+        cached = get_cached_osint_triage(conn)
+        if cached is not None:
+            try:
+                gen_dt = datetime.fromisoformat(str(cached["generated_at"]).replace("Z", "+00:00"))
+                if (datetime.now(timezone.utc) - gen_dt).total_seconds() < _LOCAL_TRIAGE_TTL_SECONDS:
+                    return cached
+            except Exception:
+                pass
+
+    articles, _, _ = fetch_osint_news(conn, theater="all", category="all", q="", force=False)
+    sample = articles[:35]
+    rules = [r for r in list_watch_rules(conn) if r.get("enabled")]
+
+    headline_lines = [
+        f"- [{a.get('theater') or 'global'} | {str(a.get('severity') or 'moderate').upper()} | {a.get('publisher') or 'Wire'}] "
+        f"{a.get('title') or ''} ({a.get('location_name') or 'unspecified'})"
+        for a in sample
+    ]
+    rule_lines = [
+        f"- \"{r['keyword']}\" (theater={r['theater']}, min_severity={r['min_severity']})"
+        for r in rules[:12]
+    ]
+
+    prompt = (
+        "You are an OSINT desk analyst triaging raw wire dispatches on a local GPU.\n"
+        "Deduplicate overlapping multi-source reports of the same event into 3-8 distinct incident clusters, "
+        "extract actors and locations, score escalation 0-100, and triage any Watch Rules triggered by these headlines.\n\n"
+        "Raw OSINT Dispatches:\n"
+        + ("\n".join(headline_lines) if headline_lines else "- No recent headlines available.")
+        + "\n\nActive Watch Rules:\n"
+        + ("\n".join(rule_lines) if rule_lines else "- None configured.")
+        + "\n\nReturn a valid JSON object with these exact keys:\n"
+        '- "clusters": array of 3-8 incident objects:\n'
+        '  {"headline": "concise cluster title", "theater": "global|iran_me|ukraine|korea|indo_pacific|africa_other", '
+        '"severity": "critical|high|elevated|moderate", "escalation_score": <0-100 int>, '
+        '"actors": ["actor1", ...], "locations": ["loc1", ...], "source_count": <int >= 1>, '
+        '"summary": "1-2 sentence consolidated summary"}\n'
+        '- "watch_triage": array of triggered or noteworthy Watch Rule assessments:\n'
+        '  {"rule_keyword": "<keyword>", "urgency": "critical|high|elevated|low", "rationale": "1 short sentence"}\n'
+    )
+
+    parsed, model_used = call_local_loaded_json(conn, prompt, temperature=0.15, timeout=75)
+
+    clusters: List[Dict[str, Any]] = []
+    raw_clusters = parsed.get("clusters") or []
+    if isinstance(raw_clusters, list):
+        for item in raw_clusters[:8]:
+            if not isinstance(item, dict):
+                continue
+            hl = str(item.get("headline") or "").strip()
+            if not hl:
+                continue
+            th = str(item.get("theater") or "global").strip().lower()
+            if th not in ("global", "iran_me", "ukraine", "korea", "indo_pacific", "africa_other"):
+                th = "global"
+            sev = str(item.get("severity") or "elevated").strip().lower()
+            if sev not in ("critical", "high", "elevated", "moderate"):
+                sev = "elevated"
+            try:
+                esc = max(0, min(100, int(round(float(item.get("escalation_score") or 50)))))
+            except (TypeError, ValueError):
+                esc = 50
+            try:
+                sc = max(1, int(item.get("source_count") or 1))
+            except (TypeError, ValueError):
+                sc = 1
+            clusters.append(
+                {
+                    "headline": hl,
+                    "theater": th,
+                    "severity": sev,
+                    "escalation_score": esc,
+                    "actors": _str_list(item.get("actors"), 5),
+                    "locations": _str_list(item.get("locations"), 5),
+                    "source_count": sc,
+                    "summary": str(item.get("summary") or "").strip(),
+                }
+            )
+
+    watch_triage: List[Dict[str, str]] = []
+    raw_wt = parsed.get("watch_triage") or []
+    if isinstance(raw_wt, list):
+        for item in raw_wt[:10]:
+            if not isinstance(item, dict):
+                continue
+            kw = str(item.get("rule_keyword") or "").strip()
+            if not kw:
+                continue
+            urg = str(item.get("urgency") or "elevated").strip().lower()
+            if urg not in ("critical", "high", "elevated", "low"):
+                urg = "elevated"
+            watch_triage.append(
+                {
+                    "rule_keyword": kw,
+                    "urgency": urg,
+                    "rationale": str(item.get("rationale") or "").strip(),
+                }
+            )
+
+    now = datetime.now(timezone.utc).isoformat()
+    payload = {
+        "clusters": clusters,
+        "watch_triage": watch_triage,
+        "total_articles_scanned": len(sample),
+        "deduped_count": max(0, len(sample) - len(clusters)),
+        "model_used": model_used,
+        "generated_at": now,
+        "cached": False,
+    }
+    conn.execute(
+        """
+        INSERT INTO sitroom_snapshot_cache (cache_key, payload_json, updated_at)
+        VALUES (?, ?, ?)
+        ON CONFLICT(cache_key) DO UPDATE SET
+            payload_json = excluded.payload_json,
+            updated_at = excluded.updated_at
+        """,
+        (LOCAL_TRIAGE_CACHE_KEY, json.dumps(payload), now),
+    )
+    conn.commit()
+    return payload

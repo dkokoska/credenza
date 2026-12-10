@@ -1,12 +1,17 @@
 import json
 import os
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, HTTPException, Query, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field
 
 from ...core.database import get_connection, get_core_settings
-from .ai_themes import generate_custom_theme_puzzle
+from .ai_themes import (
+    generate_custom_theme_puzzle,
+    judge_freeform_round,
+    pick_local_bot_trivia_move,
+    pick_local_bot_wordhunt_moves,
+)
 from .puzzles import list_crossword_themes, list_picture_packs
 from .db import (
     delete_custom_puzzle,
@@ -68,6 +73,21 @@ class GenerateThemeRequest(BaseModel):
     picture_query: str = ""
     hide_caption: bool = True
     image_base64: Optional[str] = None
+
+
+class BotPlayRequest(BaseModel):
+    player_id: str = "p1"
+    difficulty: str = "sharp"
+
+
+class JudgeEntryInput(BaseModel):
+    player: str
+    answer: str
+
+
+class JudgeRoundRequest(BaseModel):
+    prompt: str
+    entries: List[JudgeEntryInput] = Field(..., min_length=2)
 
 
 @router.get("/status")
@@ -241,6 +261,142 @@ def api_generate_theme(req: GenerateThemeRequest) -> Dict[str, Any]:
         return {"custom_puzzle": saved}
     finally:
         gconn.close()
+
+
+@router.post("/rooms/{room_code}/bot-play")
+async def api_room_bot_play(room_code: str, req: BotPlayRequest) -> Dict[str, Any]:
+    """Have the loaded local LLM take a rival turn as 'Local Bot' in Trivia or Word Hunt."""
+    gconn = get_games_connection()
+    core_conn = get_connection()
+    bot_id = "bot_local"
+    bot_name = "Local Bot"
+    try:
+        room = load_room(gconn, room_code)
+        if room is None:
+            raise HTTPException(status_code=404, detail=f"Room '{room_code}' not found.")
+
+        gt = str(room.get("game_type") or "")
+        puzzle = room.get("puzzle") or {}
+        state = room.get("state") or {}
+        difficulty = str(req.difficulty or "sharp").strip().lower()
+        if difficulty not in ("casual", "sharp"):
+            difficulty = "sharp"
+
+        if not any(p.get("id") == bot_id for p in (room.get("players") or [])):
+            room = join_room(gconn, room_code, bot_id, bot_name)
+            state = room.get("state") or {}
+
+        model_used = ""
+        quip = ""
+        extra: Dict[str, Any] = {}
+
+        if gt == "trivia":
+            if state.get("phase") != "answering":
+                raise HTTPException(
+                    status_code=400,
+                    detail="Trivia is not in answering phase right now.",
+                )
+            questions = puzzle.get("questions") or []
+            q_idx = int(state.get("q_index") or 0)
+            if not (0 <= q_idx < len(questions)):
+                raise HTTPException(status_code=400, detail="No active trivia question.")
+            cur_q = questions[q_idx]
+            try:
+                choice_idx, quip, model_used = pick_local_bot_trivia_move(
+                    core_conn,
+                    question=str(cur_q.get("question") or ""),
+                    options=list(cur_q.get("options") or []),
+                    difficulty=difficulty,
+                )
+            except Exception as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+            room = apply_room_action(
+                gconn,
+                room_code=room_code,
+                player_id=bot_id,
+                action="lock_answer",
+                payload={"option_index": choice_idx},
+                player_name=bot_name,
+            )
+            extra["choice_index"] = choice_idx
+
+        elif gt == "wordhunt":
+            if state.get("phase") != "playing":
+                raise HTTPException(
+                    status_code=400,
+                    detail="Word Hunt round is not currently active.",
+                )
+            if state.get("paused"):
+                raise HTTPException(
+                    status_code=400,
+                    detail="Resume the Word Hunt timer before asking the bot to play.",
+                )
+            board = puzzle.get("board") or []
+            words_by_player = state.get("words_by_player") or {}
+            try:
+                picked_words, quip, model_used = pick_local_bot_wordhunt_moves(
+                    core_conn,
+                    board=board,
+                    words_by_player=words_by_player,
+                    difficulty=difficulty,
+                )
+            except Exception as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+            submitted: List[str] = []
+            for word in picked_words:
+                try:
+                    room = apply_room_action(
+                        gconn,
+                        room_code=room_code,
+                        player_id=bot_id,
+                        action="submit_word",
+                        payload={"word": word},
+                        player_name=bot_name,
+                    )
+                    submitted.append(word)
+                except ValueError:
+                    continue
+            extra["submitted_words"] = submitted
+
+        else:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Local Couch Bot currently supports Trivia and Word Hunt (got '{gt}').",
+            )
+    finally:
+        core_conn.close()
+        gconn.close()
+
+    await ROOM_HUB.broadcast_room(room)
+    return {
+        "room": project_room_for_player(room, req.player_id),
+        "bot_player_id": bot_id,
+        "bot_name": bot_name,
+        "model_used": model_used,
+        "quip": quip,
+        **extra,
+    }
+
+
+@router.post("/ai/judge")
+def api_judge_round(req: JudgeRoundRequest) -> Dict[str, Any]:
+    """Score free-form couch party answers with the currently loaded local LLM."""
+    conn = get_connection()
+    try:
+        entries = [{"player": e.player, "answer": e.answer} for e in req.entries]
+        verdict, model_used = judge_freeform_round(conn, req.prompt, entries)
+        return {
+            **verdict,
+            "model_used": model_used,
+        }
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    finally:
+        conn.close()
 
 
 @router.get("/custom-puzzles")

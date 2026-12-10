@@ -22,6 +22,7 @@ import {
   YAxis,
 } from "recharts";
 import { api } from "../api";
+import { PreBuyPillButton } from "../components/PreBuyPillButton";
 import {
   SentimentGauge,
   sentimentBarColor,
@@ -30,12 +31,19 @@ import {
 import type {
   MarketsOverviewResponse,
   NewsDigestResponse,
+  PreBuyItem,
+  PreBuyStage,
   StockSummary,
   YouTubeAnalysis,
 } from "../types";
 
 interface Props {
   stocks?: StockSummary[];
+  refreshVersion?: number;
+  ownedSymbols?: Set<string>;
+  prebuyMap?: Record<string, PreBuyItem>;
+  onStagePreBuy?: (symbol: string, stage: PreBuyStage) => Promise<void> | void;
+  onRemovePreBuy?: (symbol: string) => Promise<void> | void;
   onSelectStock: (symbol: string) => void;
 }
 
@@ -94,7 +102,15 @@ function MacroSparkline({ values, tone }: { values?: number[]; tone: string }) {
   );
 }
 
-export const SentimentPage: React.FC<Props> = ({ stocks = [], onSelectStock }) => {
+export const SentimentPage: React.FC<Props> = ({
+  stocks = [],
+  refreshVersion = 0,
+  ownedSymbols,
+  prebuyMap,
+  onStagePreBuy,
+  onRemovePreBuy,
+  onSelectStock,
+}) => {
   const [data, setData] = useState<MarketsOverviewResponse | null>(null);
   const [newsDigest, setNewsDigest] = useState<NewsDigestResponse | null>(null);
   const [ytAnalyses, setYtAnalyses] = useState<YouTubeAnalysis[]>([]);
@@ -126,7 +142,7 @@ export const SentimentPage: React.FC<Props> = ({ stocks = [], onSelectStock }) =
 
   useEffect(() => {
     loadData(false);
-  }, []);
+  }, [refreshVersion]);
 
   const chartSeries = useMemo(() => {
     if (!data?.sentiment.history) return [];
@@ -941,14 +957,32 @@ export const SentimentPage: React.FC<Props> = ({ stocks = [], onSelectStock }) =
                   </div>
                   <div className="flex flex-wrap gap-1.5">
                     {breadth.oversold.slice(0, 6).map((s) => (
-                      <button
+                      <div
                         key={s.symbol}
-                        type="button"
-                        onClick={() => onSelectStock(s.symbol)}
-                        className="px-2 py-0.5 rounded bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-300 text-[11px] font-semibold tabular-nums"
+                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/35"
                       >
-                        {s.symbol} {s.rsi_14?.toFixed(0)}
-                      </button>
+                        <button
+                          type="button"
+                          onClick={() => onSelectStock(s.symbol)}
+                          className="text-emerald-300 hover:underline text-[11px] font-semibold tabular-nums"
+                        >
+                          {s.symbol} {s.rsi_14?.toFixed(0)}
+                        </button>
+                        {ownedSymbols?.has(s.symbol) && (
+                          <span className="px-1 rounded bg-emerald-500/20 text-emerald-200 text-[8px] font-bold">
+                            OWNED
+                          </span>
+                        )}
+                        {onStagePreBuy && onRemovePreBuy && (
+                          <PreBuyPillButton
+                            compact
+                            symbol={s.symbol}
+                            item={prebuyMap?.[s.symbol]}
+                            onStage={onStagePreBuy}
+                            onRemove={onRemovePreBuy}
+                          />
+                        )}
+                      </div>
                     ))}
                     {breadth.oversold.length === 0 && (
                       <span className="text-[11px] text-slate-500">None currently oversold</span>
@@ -963,14 +997,32 @@ export const SentimentPage: React.FC<Props> = ({ stocks = [], onSelectStock }) =
                   </div>
                   <div className="flex flex-wrap gap-1.5">
                     {breadth.overbought.slice(0, 6).map((s) => (
-                      <button
+                      <div
                         key={s.symbol}
-                        type="button"
-                        onClick={() => onSelectStock(s.symbol)}
-                        className="px-2 py-0.5 rounded bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-amber-300 text-[11px] font-semibold tabular-nums"
+                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500/10 border border-amber-500/35"
                       >
-                        {s.symbol} {s.rsi_14?.toFixed(0)}
-                      </button>
+                        <button
+                          type="button"
+                          onClick={() => onSelectStock(s.symbol)}
+                          className="text-amber-300 hover:underline text-[11px] font-semibold tabular-nums"
+                        >
+                          {s.symbol} {s.rsi_14?.toFixed(0)}
+                        </button>
+                        {ownedSymbols?.has(s.symbol) && (
+                          <span className="px-1 rounded bg-emerald-500/20 text-emerald-200 text-[8px] font-bold">
+                            OWNED
+                          </span>
+                        )}
+                        {onStagePreBuy && onRemovePreBuy && (
+                          <PreBuyPillButton
+                            compact
+                            symbol={s.symbol}
+                            item={prebuyMap?.[s.symbol]}
+                            onStage={onStagePreBuy}
+                            onRemove={onRemovePreBuy}
+                          />
+                        )}
+                      </div>
                     ))}
                     {breadth.overbought.length === 0 && (
                       <span className="text-[11px] text-slate-500">None currently overbought</span>

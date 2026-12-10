@@ -1082,3 +1082,85 @@ def test_games_agent_meta_and_tools(games_client):
         assert cust["count"] == 0
     finally:
         c_conn.close()
+
+
+def test_parlor_local_bot_play_and_ai_judge(games_client, monkeypatch):
+    _, _, client = games_client
+
+    def _fake_local_llm(conn, prompt, temperature=0.3, timeout=30):
+        if "Trivia Question:" in prompt:
+            return ({"choice_index": 1, "quip": "Easy trivia snag!"}, "local/Phi-4-mini")
+        if "Word Hunt candidate words" in prompt:
+            after_colon = prompt.split("board: ", 1)[1].split("\n", 1)[0]
+            words = [w.strip() for w in after_colon.split(",") if w.strip()][:3]
+            return ({"selected_words": words, "quip": "Fast thumbs!"}, "local/Phi-4-mini")
+        if "Category / Prompt:" in prompt:
+            return (
+                {
+                    "winner": "Alice",
+                    "summary": "Alice crushed it.",
+                    "scores": [
+                        {"player": "Alice", "score": 9, "commentary": "Clever."},
+                        {"player": "Bob", "score": 7, "commentary": "Fun."},
+                    ],
+                },
+                "local/Phi-4-mini",
+            )
+        raise AssertionError(f"Unexpected prompt: {prompt[:80]}")
+
+    monkeypatch.setattr(ai_themes, "call_local_loaded_json", _fake_local_llm)
+
+    # 1. Trivia Local Bot Rival
+    rt = client.post(
+        "/api/games/rooms",
+        json={"game_type": "trivia", "mode": "duel", "player_id": "p1", "player_name": "Alice"},
+    )
+    assert rt.status_code == 200, rt.text
+    tcode = rt.json()["room"]["room_code"]
+
+    r_tbot = client.post(
+        f"/api/games/rooms/{tcode}/bot-play",
+        json={"player_id": "p1", "difficulty": "sharp"},
+    )
+    assert r_tbot.status_code == 200, r_tbot.text
+    tbot = r_tbot.json()
+    assert tbot["bot_player_id"] == "bot_local"
+    assert tbot["choice_index"] == 1
+    assert tbot["model_used"] == "local/Phi-4-mini"
+    assert any(p["id"] == "bot_local" for p in tbot["room"]["players"])
+    assert tbot["room"]["state"]["locked_players"]["bot_local"] is True
+
+    # 2. Word Hunt Local Bot Rival
+    rw = client.post(
+        "/api/games/rooms",
+        json={"game_type": "wordhunt", "mode": "duel", "player_id": "p1", "player_name": "Alice"},
+    )
+    assert rw.status_code == 200, rw.text
+    wcode = rw.json()["room"]["room_code"]
+
+    r_wbot = client.post(
+        f"/api/games/rooms/{wcode}/bot-play",
+        json={"player_id": "p1", "difficulty": "sharp"},
+    )
+    assert r_wbot.status_code == 200, r_wbot.text
+    wbot = r_wbot.json()
+    assert len(wbot["submitted_words"]) >= 1
+    assert wbot["room"]["state"]["player_word_counts"]["bot_local"] >= 1
+
+    # 3. Free-form Local AI Couch Judge
+    r_judge = client.post(
+        "/api/games/ai/judge",
+        json={
+            "prompt": "Best absurd excuse for being late",
+            "entries": [
+                {"player": "Alice", "answer": "My sourdough starter escaped."},
+                {"player": "Bob", "answer": "Traffic was wild."},
+            ],
+        },
+    )
+    assert r_judge.status_code == 200, r_judge.text
+    judge = r_judge.json()
+    assert judge["winner"] == "Alice"
+    assert len(judge["scores"]) == 2
+    assert judge["model_used"] == "local/Phi-4-mini"
+

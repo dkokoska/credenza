@@ -943,3 +943,79 @@ def test_sitroom_polymarket_parsing_cache_first_and_ai_prompt(sitroom_client, mo
     assert r_sr.status_code == 200, r_sr.text
     assert seen_prompts and "YES 34.0%" in seen_prompts[0]
     assert "Strait of Hormuz" in seen_prompts[0]
+
+
+def test_sitroom_local_osint_triage_and_cache(sitroom_client, monkeypatch):
+    from app.apps.sitroom import ai_brief
+
+    db_file, client = sitroom_client
+
+    r0 = client.get("/api/sitroom/local-triage")
+    assert r0.status_code == 200
+    assert r0.json()["triage"] is None
+
+    conn = database.get_connection(db_file)
+    try:
+        conn.execute(
+            "INSERT INTO sitroom_watch_rules (keyword, theater, min_severity, enabled, created_at) "
+            "VALUES ('hormuz', 'iran_me', 'high', 1, '2026-12-08T00:00:00Z')"
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    monkeypatch.setattr(
+        ai_brief,
+        "fetch_osint_news",
+        lambda conn, theater="all", category="all", q="", force=False: (
+            [
+                {"title": "Tanker rerouted near Strait of Hormuz", "theater": "iran_me", "severity": "high", "publisher": "Wire A", "location_name": "Strait of Hormuz"},
+                {"title": "Maritime advisory issued in Hormuz corridor", "theater": "iran_me", "severity": "elevated", "publisher": "Wire B", "location_name": "Hormuz"},
+            ],
+            [],
+            "2026-12-08T00:00:00Z",
+        ),
+    )
+    monkeypatch.setattr(
+        ai_brief,
+        "call_local_loaded_json",
+        lambda conn, prompt, temperature=0.15, timeout=75: (
+            {
+                "clusters": [
+                    {
+                        "headline": "Strait of Hormuz Tanker Disruption",
+                        "theater": "iran_me",
+                        "severity": "high",
+                        "escalation_score": 78,
+                        "actors": ["IRGC Navy", "Commercial Tankers"],
+                        "locations": ["Strait of Hormuz"],
+                        "source_count": 2,
+                        "summary": "Two wire sources report commercial shipping advisories near Hormuz.",
+                    }
+                ],
+                "watch_triage": [
+                    {
+                        "rule_keyword": "hormuz",
+                        "urgency": "high",
+                        "rationale": "Multiple dispatches confirm shipping disruption in the Hormuz corridor.",
+                    }
+                ],
+            },
+            "local:Phi-4-mini-instruct",
+        ),
+    )
+
+    r_post = client.post("/api/sitroom/local-triage?force=true")
+    assert r_post.status_code == 200, r_post.text
+    triage = r_post.json()
+    assert triage["model_used"] == "local:Phi-4-mini-instruct"
+    assert triage["total_articles_scanned"] == 2
+    assert triage["deduped_count"] == 1
+    assert triage["clusters"][0]["escalation_score"] == 78
+    assert triage["watch_triage"][0]["rule_keyword"] == "hormuz"
+    assert triage["cached"] is False
+
+    r_get = client.get("/api/sitroom/local-triage")
+    assert r_get.status_code == 200
+    assert r_get.json()["triage"]["cached"] is True
+    assert len(r_get.json()["triage"]["clusters"]) == 1

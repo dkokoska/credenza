@@ -6,8 +6,10 @@ from typing import Any, Dict, List, Optional, Tuple
 from ...core.llm import (
     _post_gemini_json,
     call_gemini_multimodal_json,
+    call_local_loaded_json,
     require_gemini_key,
 )
+from .puzzles import compute_wordhunt_missed_summary
 from .puzzles import (
     CROSSWORD_SIZE_SPECS,
     _GENERAL_CROSSWORD_FILLER,
@@ -327,3 +329,164 @@ def generate_custom_theme_puzzle(
     raise ValueError(
         f"Custom AI themes are supported for crossword, connections, trivia, and spectrum (got '{game_type}')."
     )
+
+
+def judge_freeform_round(
+    conn: sqlite3.Connection,
+    prompt_text: str,
+    entries: List[Dict[str, str]],
+) -> Tuple[Dict[str, Any], str]:
+    """Use the currently loaded local model to judge free-form couch game answers."""
+    clean_prompt = str(prompt_text or "").strip()
+    if not clean_prompt:
+        raise ValueError("Prompt or category is required for AI judging.")
+    cleaned_entries = [
+        {
+            "player": str(e.get("player") or "").strip() or f"Player {idx + 1}",
+            "answer": str(e.get("answer") or "").strip(),
+        }
+        for idx, e in enumerate(entries)
+        if str(e.get("answer") or "").strip()
+    ]
+    if len(cleaned_entries) < 2:
+        raise ValueError("Provide at least 2 player answers to judge.")
+
+    formatted_entries = "\n".join(
+        f"- {item['player']}: {item['answer']}" for item in cleaned_entries
+    )
+    llm_prompt = (
+        "You are a witty, fair couch-party game judge.\n"
+        f"Category / Prompt: {clean_prompt}\n"
+        f"Player Submissions:\n{formatted_entries}\n\n"
+        "Score each player from 0 to 10 (integer), pick one winner (player name), and write a brief humorous verdict.\n"
+        "Return strict JSON matching:\n"
+        "{\n"
+        '  "winner": "<player name>",\n'
+        '  "summary": "<1-2 sentence entertaining verdict>",\n'
+        '  "scores": [\n'
+        '    {"player": "<player name>", "score": 8, "commentary": "<short 1 sentence reason>"}\n'
+        "  ]\n"
+        "}\n"
+    )
+    raw, model_used = call_local_loaded_json(conn, llm_prompt, temperature=0.35, timeout=45)
+    score_map: Dict[str, Dict[str, Any]] = {}
+    for row in raw.get("scores") or []:
+        if not isinstance(row, dict):
+            continue
+        pname = str(row.get("player") or "").strip()
+        if pname:
+            try:
+                val = max(0, min(10, int(row.get("score", 5))))
+            except (TypeError, ValueError):
+                val = 5
+            score_map[pname.lower()] = {
+                "player": pname,
+                "score": val,
+                "commentary": str(row.get("commentary") or "").strip() or "Solid effort!",
+            }
+
+    normalized_scores: List[Dict[str, Any]] = []
+    for item in cleaned_entries:
+        matched = score_map.get(item["player"].lower())
+        if matched:
+            normalized_scores.append({
+                "player": item["player"],
+                "score": matched["score"],
+                "commentary": matched["commentary"],
+            })
+        else:
+            normalized_scores.append({
+                "player": item["player"],
+                "score": 6,
+                "commentary": "Creative couch submission.",
+            })
+
+    winner = str(raw.get("winner") or "").strip()
+    valid_players = {item["player"] for item in cleaned_entries}
+    if winner not in valid_players:
+        top = max(normalized_scores, key=lambda r: r["score"])
+        winner = top["player"]
+
+    return {
+        "prompt": clean_prompt,
+        "winner": winner,
+        "summary": str(raw.get("summary") or "A close couch showdown!").strip(),
+        "scores": normalized_scores,
+    }, model_used
+
+
+def pick_local_bot_trivia_move(
+    conn: sqlite3.Connection,
+    question: str,
+    options: List[str],
+    difficulty: str = "sharp",
+) -> Tuple[int, str, str]:
+    """Have the loaded local LLM select a Trivia option index and short banter."""
+    if not options:
+        raise ValueError("No trivia options available.")
+    diff = str(difficulty or "sharp").strip().lower()
+    style_hint = (
+        "Answer carefully and pick the single best factual option."
+        if diff == "sharp"
+        else "Play casually like a fun couch friend; pick a plausible option."
+    )
+    numbered = "\n".join(f"{idx}: {opt}" for idx, opt in enumerate(options))
+    llm_prompt = (
+        f"Trivia Question: {question}\n"
+        f"Options:\n{numbered}\n\n"
+        f"Instruction: {style_hint}\n"
+        "Return strict JSON:\n"
+        '{"choice_index": 0, "quip": "<short playful 1-sentence couch remark>"}\n'
+    )
+    raw, model_used = call_local_loaded_json(conn, llm_prompt, temperature=0.25, timeout=30)
+    try:
+        idx = int(raw.get("choice_index", 0))
+    except (TypeError, ValueError):
+        idx = 0
+    idx = max(0, min(len(options) - 1, idx))
+    quip = str(raw.get("quip") or "Locked it in!").strip()
+    return idx, quip, model_used
+
+
+def pick_local_bot_wordhunt_moves(
+    conn: sqlite3.Connection,
+    board: List[List[str]],
+    words_by_player: Dict[str, List[str]],
+    difficulty: str = "sharp",
+    max_words: int = 8,
+) -> Tuple[List[str], str, str]:
+    """Have the loaded local LLM pick valid Word Hunt words from the remaining board pool."""
+    summary = compute_wordhunt_missed_summary(board, words_by_player, min_len=3, limit=40)
+    missed = [str(item.get("word") or "").upper() for item in (summary.get("missed_words") or []) if item.get("word")]
+    if not missed:
+        return [], "Board looks picked clean!", "local-fallback"
+
+    diff = str(difficulty or "sharp").strip().lower()
+    target_count = max(3, min(max_words, 7 if diff == "sharp" else 4))
+    pool = missed[:32]
+    llm_prompt = (
+        f"Word Hunt candidate words still unfound on the board: {', '.join(pool)}\n"
+        f"Pick up to {target_count} words from ONLY this list for the couch bot rival to submit.\n"
+        "Return strict JSON:\n"
+        '{"selected_words": ["WORD1", "WORD2"], "quip": "<short playful 1-sentence couch taunt>"}\n'
+    )
+    raw, model_used = call_local_loaded_json(conn, llm_prompt, temperature=0.3, timeout=30)
+    valid_set = set(pool)
+    picked: List[str] = []
+    seen = set()
+    for w in raw.get("selected_words") or []:
+        word_up = str(w or "").strip().upper()
+        if word_up in valid_set and word_up not in seen:
+            seen.add(word_up)
+            picked.append(word_up)
+        if len(picked) >= target_count:
+            break
+
+    if len(picked) < min(3, len(pool)):
+        remaining = [w for w in pool if w not in seen]
+        need = min(target_count, len(pool)) - len(picked)
+        if remaining and need > 0:
+            picked.extend(random.sample(remaining, min(need, len(remaining))))
+
+    quip = str(raw.get("quip") or f"Found {len(picked)} on that grid!").strip()
+    return picked, quip, model_used

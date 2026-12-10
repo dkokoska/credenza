@@ -2,21 +2,25 @@ import React, { useEffect, useMemo, useState } from "react";
 import {
   Activity,
   CheckCircle2,
+  Cpu,
   Eye,
   EyeOff,
   KeyRound,
   LayoutGrid,
+  Loader2,
   Save,
   Wrench,
+  X,
 } from "lucide-react";
 import { coreApi } from "../api";
-import type { SystemSettingsResponse } from "../types";
+import type { LocalLlmProbeResponse, SystemSettingsResponse } from "../types";
 
 interface Props {
   onSettingsSaved?: (updated: SystemSettingsResponse) => void;
+  onExit?: () => void;
 }
 
-export const SystemSettingsPage: React.FC<Props> = ({ onSettingsSaved }) => {
+export const SystemSettingsPage: React.FC<Props> = ({ onSettingsSaved, onExit }) => {
   const [settings, setSettings] = useState<SystemSettingsResponse | null>(null);
   const [saving, setSaving] = useState(false);
   const [savedMsg, setSavedMsg] = useState(false);
@@ -37,6 +41,13 @@ export const SystemSettingsPage: React.FC<Props> = ({ onSettingsSaved }) => {
   const [homeAirport, setHomeAirport] = useState("");
   const [geminiModel, setGeminiModel] = useState("gemini-3.5-flash-lite");
   const [geminiLiveModel, setGeminiLiveModel] = useState("gemini-4-live");
+  const [localLlmEnabled, setLocalLlmEnabled] = useState(false);
+  const [localLlmUrl, setLocalLlmUrl] = useState("http://127.0.0.1:8081");
+  const [localLlmModel, setLocalLlmModel] = useState("");
+  const [localLlmRouting, setLocalLlmRouting] = useState("hybrid");
+  const [localLlmAppRoutes, setLocalLlmAppRoutes] = useState<Record<string, string>>({});
+  const [probingLocal, setProbingLocal] = useState(false);
+  const [localProbe, setLocalProbe] = useState<LocalLlmProbeResponse | null>(null);
 
   const loadSettings = () => {
     setErrorMsg(null);
@@ -52,6 +63,11 @@ export const SystemSettingsPage: React.FC<Props> = ({ onSettingsSaved }) => {
         setHomeAirport(res.home_airport || "");
         setGeminiModel(res.gemini_model || "gemini-3.5-flash-lite");
         setGeminiLiveModel(res.gemini_live_model || "gemini-4-live");
+        setLocalLlmEnabled(Boolean(res.local_llm_enabled));
+        setLocalLlmUrl(res.local_llm_url || "http://127.0.0.1:8081");
+        setLocalLlmModel(res.local_llm_model || "");
+        setLocalLlmRouting(res.local_llm_routing || "hybrid");
+        setLocalLlmAppRoutes(res.local_llm_app_routes || {});
       })
       .catch((err) => setErrorMsg(err instanceof Error ? err.message : "Failed to load system settings"));
   };
@@ -59,6 +75,18 @@ export const SystemSettingsPage: React.FC<Props> = ({ onSettingsSaved }) => {
   useEffect(() => {
     loadSettings();
   }, []);
+
+  useEffect(() => {
+    if (!onExit) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !e.defaultPrevented) {
+        e.preventDefault();
+        onExit();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [onExit]);
 
   const enabledAppCount = useMemo(() => {
     if (!settings) return 0;
@@ -146,10 +174,20 @@ export const SystemSettingsPage: React.FC<Props> = ({ onSettingsSaved }) => {
         home_airport: homeAirport.trim().toUpperCase(),
         gemini_model: geminiModel,
         gemini_live_model: geminiLiveModel,
+        local_llm_enabled: localLlmEnabled,
+        local_llm_url: localLlmUrl.trim() || "http://127.0.0.1:8081",
+        local_llm_model: localLlmModel.trim(),
+        local_llm_routing: localLlmRouting,
+        local_llm_app_routes: localLlmAppRoutes,
         enabled_apps: settings.enabled_apps,
         background_jobs: settings.background_jobs,
       });
       setSettings(updated);
+      setLocalLlmEnabled(Boolean(updated.local_llm_enabled));
+      setLocalLlmUrl(updated.local_llm_url || "http://127.0.0.1:8081");
+      setLocalLlmModel(updated.local_llm_model || "");
+      setLocalLlmRouting(updated.local_llm_routing || "hybrid");
+      setLocalLlmAppRoutes(updated.local_llm_app_routes || {});
       setNewGeminiKey("");
       setClearGeminiKey(false);
       setNewTmdbKey("");
@@ -170,16 +208,49 @@ export const SystemSettingsPage: React.FC<Props> = ({ onSettingsSaved }) => {
     }
   };
 
+  const handleProbeLocalLlm = async (runTest: boolean) => {
+    setProbingLocal(true);
+    setErrorMsg(null);
+    try {
+      const res = await coreApi.probeLocalLlm({
+        url: localLlmUrl.trim() || "http://127.0.0.1:8081",
+        model: localLlmModel.trim(),
+        run_test: runTest,
+      });
+      setLocalProbe(res);
+      if (res.reachable && !localLlmModel.trim() && res.loaded_model) {
+        setLocalLlmModel(res.loaded_model);
+      }
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Failed to probe Local LLM server");
+    } finally {
+      setProbingLocal(false);
+    }
+  };
+
   return (
     <div className="max-w-3xl space-y-6">
-      <div className="flex items-center gap-2.5">
-        <Wrench className="w-5 h-5 text-cyan-400" />
-        <div>
-          <h1 className="text-xl font-bold text-slate-100">System Settings</h1>
-          <p className="text-xs text-slate-400">
-            Configure shared AI credentials, enabled apps, and background jobs across the suite
-          </p>
+      <div className="flex items-center justify-between gap-3">
+        <div className="flex items-center gap-2.5">
+          <Wrench className="w-5 h-5 text-cyan-400" />
+          <div>
+            <h1 className="text-xl font-bold text-slate-100">System Settings</h1>
+            <p className="text-xs text-slate-400">
+              Configure shared AI credentials, enabled apps, and background jobs across the suite
+            </p>
+          </div>
         </div>
+        {onExit && (
+          <button
+            type="button"
+            onClick={onExit}
+            title="Exit System Settings (Esc)"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs text-slate-300 hover:text-slate-100 transition shrink-0"
+          >
+            <span className="font-mono text-[10px] text-slate-400">Esc</span>
+            <X className="w-3.5 h-3.5" />
+          </button>
+        )}
       </div>
 
       {errorMsg && (
@@ -543,6 +614,201 @@ export const SystemSettingsPage: React.FC<Props> = ({ onSettingsSaved }) => {
                 placeholder="e.g. PIT"
                 className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-slate-100 placeholder:text-slate-500 font-mono uppercase focus:outline-none focus:border-cyan-500"
               />
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* 1.5 Local LLM (llama-server / OpenAI-Compatible) */}
+      <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-5 space-y-4">
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <Cpu className="w-4 h-4 text-emerald-400" />
+            <div>
+              <h2 className="text-base font-semibold text-slate-100">
+                Local LLM (llama-server / OpenAI-Compatible)
+              </h2>
+              <p className="text-xs text-slate-400">
+                Route text JSON, grading, OSINT triage, and tool-calling agents to a local model on your LAN or loopback
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            role="switch"
+            aria-checked={localLlmEnabled}
+            onClick={() => setLocalLlmEnabled((v) => !v)}
+            title={localLlmEnabled ? "Disable Local LLM" : "Enable Local LLM"}
+            className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors ${
+              localLlmEnabled ? "bg-emerald-500" : "bg-slate-700"
+            }`}
+          >
+            <span
+              className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow transition ${
+                localLlmEnabled ? "translate-x-4" : "translate-x-0"
+              }`}
+            />
+          </button>
+        </div>
+
+        <div className="space-y-3 text-xs">
+          <div className="flex flex-col sm:flex-row gap-2">
+            <input
+              type="text"
+              value={localLlmUrl}
+              onChange={(e) => setLocalLlmUrl(e.target.value)}
+              placeholder="http://127.0.0.1:8081"
+              className="flex-1 px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-slate-100 font-mono placeholder:text-slate-500 focus:outline-none focus:border-emerald-500"
+            />
+            <button
+              type="button"
+              disabled={probingLocal}
+              onClick={() => handleProbeLocalLlm(true)}
+              className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-300 font-semibold disabled:opacity-50 transition shrink-0"
+            >
+              {probingLocal && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              {probingLocal ? "Testing..." : "Detect Models & Test"}
+            </button>
+          </div>
+
+          {localProbe && (
+            <div
+              className={`p-3 rounded-lg border text-[11px] space-y-1 ${
+                localProbe.reachable && localProbe.test_ok !== false
+                  ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-200"
+                  : "bg-amber-500/10 border-amber-500/35 text-amber-200"
+              }`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-semibold">
+                  {localProbe.reachable
+                    ? localProbe.test_ok === true
+                      ? "Connected & JSON test passed"
+                      : localProbe.test_ok === false
+                      ? "Server reachable (chat test failed)"
+                      : "Server reachable"
+                    : "Server unreachable"}
+                </span>
+                <div className="flex flex-wrap items-center gap-2 font-mono text-[10.5px]">
+                  {localProbe.loaded_model && (
+                    <span className="px-1.5 py-0.5 rounded bg-slate-950/60 border border-slate-700/80">
+                      Loaded: {localProbe.loaded_model}
+                    </span>
+                  )}
+                  {localProbe.tokens_per_sec != null && (
+                    <span className="px-1.5 py-0.5 rounded bg-slate-950/60 border border-slate-700/80">
+                      {localProbe.tokens_per_sec} tok/s
+                    </span>
+                  )}
+                  {localProbe.test_latency_ms != null && (
+                    <span className="px-1.5 py-0.5 rounded bg-slate-950/60 border border-slate-700/80">
+                      {localProbe.test_latency_ms} ms
+                    </span>
+                  )}
+                </div>
+              </div>
+              {localProbe.error && <div className="text-rose-300">{localProbe.error}</div>}
+              {localProbe.test_reply && (
+                <div className="text-slate-300 font-mono truncate">Reply: {localProbe.test_reply}</div>
+              )}
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <div className="space-y-1">
+              <label className="block text-[11px] font-medium text-slate-300">
+                Local Model ID
+              </label>
+              {localProbe && localProbe.models.length > 0 ? (
+                <select
+                  value={localLlmModel}
+                  onChange={(e) => setLocalLlmModel(e.target.value)}
+                  className="w-full px-2.5 py-2 rounded-lg bg-slate-950 border border-slate-700 text-slate-100 text-xs focus:outline-none focus:border-emerald-500"
+                >
+                  <option value="">Auto (currently loaded model)</option>
+                  {localProbe.models.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.id} [{m.status}] ({m.modalities.join(", ")}
+                      {m.vram_gb != null ? `, ~${m.vram_gb} GB` : ""})
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <input
+                  type="text"
+                  value={localLlmModel}
+                  onChange={(e) => setLocalLlmModel(e.target.value)}
+                  placeholder="Blank = auto-pick loaded model (e.g. Phi-4-mini-instruct)"
+                  className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-slate-100 font-mono placeholder:text-slate-500 focus:outline-none focus:border-emerald-500"
+                />
+              )}
+              <p className="text-[10.5px] text-slate-500">
+                Leave blank to follow whichever model is currently loaded on your llama-server.
+              </p>
+            </div>
+
+            <div className="space-y-1">
+              <label className="block text-[11px] font-medium text-slate-300">
+                Global Routing Mode
+              </label>
+              <select
+                value={localLlmRouting}
+                onChange={(e) => setLocalLlmRouting(e.target.value)}
+                className="w-full px-2.5 py-2 rounded-lg bg-slate-950 border border-slate-700 text-slate-100 text-xs focus:outline-none focus:border-emerald-500"
+              >
+                <option value="hybrid">Hybrid (Local First, Gemini Fallback)</option>
+                <option value="local_only">Local Only (Strict Privacy — Never Cloud)</option>
+                <option value="cloud">Cloud Only (Gemini)</option>
+              </select>
+              <p className="text-[10.5px] text-slate-500">
+                Live Voice, Deep Research, and grounded web search always use Gemini Cloud unless blocked by an app override.
+              </p>
+            </div>
+          </div>
+
+          <div className="pt-2 border-t border-slate-800/80 space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] font-medium text-slate-300">
+                Per-App Routing Overrides
+              </span>
+              <span className="text-[10.5px] text-slate-500">
+                Lock Inkwell to Local Only for private grading while keeping Alpha on Cloud
+              </span>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {settings.registered_apps.map((app) => {
+                const routeVal = localLlmAppRoutes[app.id] || "inherit";
+                return (
+                  <div
+                    key={app.id}
+                    className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-slate-950/60 border border-slate-800"
+                  >
+                    <span className="text-xs font-medium text-slate-200 truncate">{app.name}</span>
+                    <select
+                      value={routeVal}
+                      onChange={(e) => {
+                        const nextVal = e.target.value;
+                        setLocalLlmAppRoutes((prev) => {
+                          const copy = { ...prev };
+                          if (nextVal === "inherit") {
+                            delete copy[app.id];
+                          } else {
+                            copy[app.id] = nextVal;
+                          }
+                          return copy;
+                        });
+                      }}
+                      className="px-2 py-1 rounded bg-slate-900 border border-slate-700 text-[11px] text-slate-200 focus:outline-none focus:border-emerald-500"
+                    >
+                      <option value="inherit">Inherit Global</option>
+                      <option value="local">Local First</option>
+                      <option value="local_only">Local Only (Private)</option>
+                      <option value="cloud">Cloud (Gemini)</option>
+                    </select>
+                  </div>
+                );
+              })}
             </div>
           </div>
         </div>

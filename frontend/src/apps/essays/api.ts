@@ -121,10 +121,15 @@ export const api = {
     rubric_id: string;
     prompt_text: string;
     essay_text: string;
+    force_local?: boolean;
   }) =>
     request<EssaySubmissionDetail>("/api/essays/grade", {
       method: "POST",
       body: JSON.stringify(payload),
+    }),
+  runDualJudge: (submissionId: number) =>
+    request<EssaySubmissionDetail>(`/api/essays/submissions/${submissionId}/dual-judge`, {
+      method: "POST",
     }),
   overrideEssayScores: (submissionId: number, criteria_scores: EssayCriterionScore[]) =>
     request<EssaySubmissionDetail>(`/api/essays/submissions/${submissionId}/scores`, {

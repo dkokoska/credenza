@@ -1,14 +1,20 @@
 import base64
+import contextvars
+import inspect
 import json
+import logging
 import os
 import re
 import sqlite3
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import requests
 
 from .database import get_connection, get_core_settings
+from .url_safety import validate_local_llm_url
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
 DEFAULT_GEMINI_LIVE_MODEL = "gemini-4-live"
@@ -18,6 +24,16 @@ EMBEDDING_GEMINI_MODEL = "gemini-embedding-2"
 DEEP_RESEARCH_AGENT = "deep-research-preview-04-2026"
 DEEP_RESEARCH_MAX_AGENT = "deep-research-max-preview-04-2026"
 INTERACTIONS_API_REVISION = "2026-05-20"
+
+LOCAL_LLM_SENTINEL = "__local_llm__"
+DEFAULT_LOCAL_LLM_URL = "http://127.0.0.1:8081"
+VALID_LOCAL_LLM_ROUTING = {"cloud", "hybrid", "local_only"}
+VALID_LOCAL_APP_ROUTES = {"inherit", "local", "local_only", "cloud"}
+
+_ACTIVE_LLM_APP_ID: contextvars.ContextVar[str] = contextvars.ContextVar("active_llm_app_id", default="")
+_LAST_LLM_MODEL_USED: contextvars.ContextVar[str] = contextvars.ContextVar("last_llm_model_used", default="")
+_LOCAL_MODELS_CACHE: Dict[str, Tuple[float, List[Dict[str, Any]]]] = {}
+_LOCAL_MODELS_CACHE_TTL = 30.0
 
 AVAILABLE_GEMINI_MODELS: List[Dict[str, str]] = [
     {
@@ -81,6 +97,314 @@ AVAILABLE_GEMINI_LIVE_MODELS: List[Dict[str, str]] = [
 
 VALID_GEMINI_MODEL_IDS = {m["id"] for m in AVAILABLE_GEMINI_MODELS}
 VALID_GEMINI_LIVE_MODEL_IDS = {m["id"] for m in AVAILABLE_GEMINI_LIVE_MODELS}
+REASONING_GEMINI_MODELS = {"gemini-4-carbon", "gemini-4-argon", "gemini-4-neon"}
+
+
+def set_active_llm_app(app_id: str) -> contextvars.Token:
+    return _ACTIVE_LLM_APP_ID.set((app_id or "").strip().lower())
+
+
+def reset_active_llm_app(token: contextvars.Token) -> None:
+    _ACTIVE_LLM_APP_ID.reset(token)
+
+
+def get_last_llm_model_used() -> str:
+    return _LAST_LLM_MODEL_USED.get()
+
+
+def get_active_llm_app() -> str:
+    ctx_val = _ACTIVE_LLM_APP_ID.get().strip().lower()
+    if ctx_val:
+        return ctx_val
+    frame = inspect.currentframe()
+    try:
+        cur = frame.f_back if frame else None
+        while cur is not None:
+            mod_name = str(cur.f_globals.get("__name__") or "")
+            m = re.match(r"^(?:backend\.)?app\.apps\.([a-z0-9_]+)\.", mod_name)
+            if m:
+                return m.group(1)
+            cur = cur.f_back
+    finally:
+        del frame
+    return ""
+
+
+def _parse_vram_gb(mem_obj: Any) -> Optional[float]:
+    if not isinstance(mem_obj, dict):
+        return None
+    bucket = mem_obj.get("effective") or mem_obj.get("min") or mem_obj.get("max")
+    if not isinstance(bucket, dict):
+        return None
+    devices = bucket.get("devices")
+    if not isinstance(devices, list):
+        return None
+    total_bytes = 0
+    for dev in devices:
+        if not isinstance(dev, dict):
+            continue
+        if str(dev.get("kind") or "").lower() != "device":
+            continue
+        total_bytes += (
+            int(dev.get("model") or 0)
+            + int(dev.get("context") or 0)
+            + int(dev.get("compute") or 0)
+        )
+    if total_bytes <= 0:
+        return None
+    return round(total_bytes / 1e9, 2)
+
+
+def fetch_local_llm_models(
+    base_url: str,
+    *,
+    force_refresh: bool = False,
+    timeout: int = 5,
+) -> List[Dict[str, Any]]:
+    clean_url = validate_local_llm_url(base_url)
+    now = time.time()
+    if not force_refresh:
+        cached = _LOCAL_MODELS_CACHE.get(clean_url)
+        if cached and (now - cached[0]) < _LOCAL_MODELS_CACHE_TTL:
+            return [dict(m) for m in cached[1]]
+
+    try:
+        resp = requests.get(f"{clean_url}/v1/models", timeout=timeout)
+    except requests.RequestException as exc:
+        raise ValueError(f"Local LLM server unreachable at {clean_url}: {exc}") from exc
+
+    if resp.status_code != 200:
+        raise ValueError(f"Local LLM /v1/models returned HTTP {resp.status_code}: {resp.text[:200]}")
+
+    try:
+        body = resp.json()
+    except (ValueError, json.JSONDecodeError) as exc:
+        raise ValueError(f"Local LLM /v1/models returned invalid JSON: {exc}") from exc
+
+    raw_list = body.get("data") if isinstance(body, dict) else None
+    if not isinstance(raw_list, list):
+        raw_list = []
+
+    models: List[Dict[str, Any]] = []
+    for item in raw_list:
+        if not isinstance(item, dict):
+            continue
+        mid = str(item.get("id") or "").strip()
+        if not mid:
+            continue
+        raw_status = item.get("status")
+        if isinstance(raw_status, dict):
+            status = str(raw_status.get("value") or "available").strip().lower()
+        elif isinstance(raw_status, str) and raw_status.strip():
+            status = raw_status.strip().lower()
+        else:
+            status = "available"
+        arch = item.get("architecture") if isinstance(item.get("architecture"), dict) else {}
+        mods_raw = arch.get("input_modalities") if isinstance(arch.get("input_modalities"), list) else ["text"]
+        modalities = [str(m).strip().lower() for m in mods_raw if str(m).strip()] or ["text"]
+        meta = item.get("meta") if isinstance(item.get("meta"), dict) else {}
+        ctx_raw = meta.get("n_ctx") or item.get("context_length")
+        try:
+            context_length = int(ctx_raw) if ctx_raw is not None else None
+        except (TypeError, ValueError):
+            context_length = None
+        models.append(
+            {
+                "id": mid,
+                "status": status,
+                "modalities": modalities,
+                "context_length": context_length,
+                "vram_gb": _parse_vram_gb(item.get("memory")),
+            }
+        )
+
+    _LOCAL_MODELS_CACHE[clean_url] = (now, [dict(m) for m in models])
+    return models
+
+
+def _resolve_local_model_and_modalities(
+    base_url: str,
+    configured_model: str,
+    need_modalities: bool = False,
+) -> Tuple[str, List[str]]:
+    clean_cfg = (configured_model or "").strip()
+    if clean_cfg and not need_modalities:
+        return clean_cfg, ["text"]
+
+    models = fetch_local_llm_models(base_url)
+    if clean_cfg:
+        for m in models:
+            if m["id"] == clean_cfg:
+                return clean_cfg, list(m.get("modalities") or ["text"])
+        return clean_cfg, ["text"]
+
+    for m in models:
+        if m.get("status") == "loaded":
+            return m["id"], list(m.get("modalities") or ["text"])
+    if models:
+        return models[0]["id"], list(models[0].get("modalities") or ["text"])
+    raise ValueError("No models are available on the local LLM server.")
+
+
+def get_loaded_local_model(
+    base_url: str,
+    *,
+    force_refresh: bool = True,
+) -> Tuple[str, List[str]]:
+    """Return the currently loaded local model (never triggers an automatic router VRAM swap)."""
+    models = fetch_local_llm_models(base_url, force_refresh=force_refresh)
+    for m in models:
+        if m.get("status") == "loaded":
+            return m["id"], list(m.get("modalities") or ["text"])
+    if models and all(m.get("status") == "available" for m in models):
+        return models[0]["id"], list(models[0].get("modalities") or ["text"])
+    raise ValueError(
+        "No model is currently loaded on your local llama-server (skipping to avoid automatic VRAM swap)."
+    )
+
+
+def _strip_think_tags(raw_text: str) -> str:
+    return re.sub(r"<think>.*?</think>", "", raw_text or "", flags=re.DOTALL | re.IGNORECASE).strip()
+
+
+def probe_local_llm(url: str, model: str = "", run_test: bool = False) -> Dict[str, Any]:
+    clean_url = validate_local_llm_url(url)
+    try:
+        models = fetch_local_llm_models(clean_url, force_refresh=True, timeout=5)
+    except ValueError as exc:
+        return {
+            "reachable": False,
+            "url": clean_url,
+            "models": [],
+            "loaded_model": "",
+            "selected_model": (model or "").strip(),
+            "test_ok": False if run_test else None,
+            "test_latency_ms": None,
+            "tokens_per_sec": None,
+            "test_reply": "",
+            "error": str(exc),
+        }
+
+    loaded_model = ""
+    for m in models:
+        if m.get("status") == "loaded":
+            loaded_model = m["id"]
+            break
+    if not loaded_model and models:
+        loaded_model = models[0]["id"]
+
+    selected_model = (model or "").strip() or loaded_model
+    res: Dict[str, Any] = {
+        "reachable": True,
+        "url": clean_url,
+        "models": models,
+        "loaded_model": loaded_model,
+        "selected_model": selected_model,
+        "test_ok": None,
+        "test_latency_ms": None,
+        "tokens_per_sec": None,
+        "test_reply": "",
+        "error": "",
+    }
+
+    if run_test:
+        if not selected_model:
+            res["test_ok"] = False
+            res["error"] = "Server is reachable, but no model was returned by /v1/models."
+            return res
+        t0 = time.perf_counter()
+        try:
+            payload = {
+                "model": selected_model,
+                "temperature": 0.1,
+                "max_tokens": 40,
+                "response_format": {"type": "json_object"},
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": 'Return a JSON object with key "status" equal to "ok".',
+                    }
+                ],
+            }
+            resp = requests.post(
+                f"{clean_url}/v1/chat/completions",
+                json=payload,
+                timeout=(10, 60),
+            )
+            elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+            res["test_latency_ms"] = elapsed_ms
+            if resp.status_code != 200:
+                res["test_ok"] = False
+                res["error"] = f"Local LLM chat test returned HTTP {resp.status_code}: {resp.text[:200]}"
+                return res
+            body = resp.json()
+            choices = body.get("choices") if isinstance(body, dict) else None
+            msg = (choices[0].get("message") if isinstance(choices, list) and choices else {}) or {}
+            raw_text = _strip_think_tags(str(msg.get("content") or ""))
+            parsed = _parse_gemini_json_text(raw_text)
+            timings = body.get("timings") if isinstance(body.get("timings"), dict) else {}
+            tps_raw = timings.get("predicted_per_second")
+            if tps_raw is not None:
+                try:
+                    res["tokens_per_sec"] = round(float(tps_raw), 1)
+                except (TypeError, ValueError):
+                    pass
+            res["test_ok"] = True
+            res["test_reply"] = json.dumps(parsed)
+        except Exception as exc:
+            res["test_latency_ms"] = round((time.perf_counter() - t0) * 1000.0, 1)
+            res["test_ok"] = False
+            res["error"] = str(exc)
+
+    return res
+
+
+def _resolve_llm_route(
+    conn: Optional[sqlite3.Connection] = None,
+    app_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    eff_app = (app_id or get_active_llm_app() or "").strip().lower()
+    own_conn = False
+    cfg: Dict[str, Any] = {}
+    try:
+        if conn is None:
+            conn = get_connection()
+            own_conn = True
+        cfg = get_core_settings(conn)
+    except Exception:
+        cfg = {}
+    finally:
+        if own_conn and conn is not None:
+            conn.close()
+
+    if not cfg.get("local_llm_enabled"):
+        return {"mode": "cloud", "url": "", "model": "", "app_id": eff_app}
+
+    raw_url = str(cfg.get("local_llm_url") or "").strip()
+    if not raw_url:
+        return {"mode": "cloud", "url": "", "model": "", "app_id": eff_app}
+
+    global_mode = str(cfg.get("local_llm_routing") or "hybrid").strip().lower()
+    if global_mode not in VALID_LOCAL_LLM_ROUTING:
+        global_mode = "hybrid"
+
+    app_routes = cfg.get("local_llm_app_routes") if isinstance(cfg.get("local_llm_app_routes"), dict) else {}
+    override = str(app_routes.get(eff_app) or "inherit").strip().lower() if eff_app else "inherit"
+    if override == "cloud":
+        mode = "cloud"
+    elif override == "local":
+        mode = "hybrid"
+    elif override == "local_only":
+        mode = "local_only"
+    else:
+        mode = global_mode
+
+    return {
+        "mode": mode,
+        "url": raw_url.rstrip("/"),
+        "model": str(cfg.get("local_llm_model") or "").strip(),
+        "app_id": eff_app,
+    }
 
 
 def get_active_gemini_model() -> str:
@@ -113,7 +437,7 @@ def get_active_gemini_live_model() -> str:
     return DEFAULT_GEMINI_LIVE_MODEL
 
 
-def require_gemini_key(conn: sqlite3.Connection) -> str:
+def require_gemini_key(conn: sqlite3.Connection, app_id: Optional[str] = None) -> str:
     core_cfg = get_core_settings(conn)
     key = str(core_cfg.get("gemini_api_key") or "").strip()
     if key:
@@ -132,6 +456,11 @@ def require_gemini_key(conn: sqlite3.Connection) -> str:
     env_key = os.environ.get("GEMINI_API_KEY", "").strip()
     if env_key:
         return env_key
+
+    route = _resolve_llm_route(conn, app_id=app_id)
+    if route["mode"] in ("hybrid", "local_only"):
+        return LOCAL_LLM_SENTINEL
+
     raise ValueError("Gemini API key not configured. Add it in System Settings -> AI Credentials (Gemini API).")
 
 
@@ -181,7 +510,15 @@ def _post_gemini_raw(
     model: Optional[str] = None,
     prefer_ai_studio: bool = False,
 ) -> Dict[str, Any]:
+    if not (api_key or "").strip() or api_key == LOCAL_LLM_SENTINEL:
+        raise ValueError("Gemini API key not configured. Add it in System Settings -> AI Credentials (Gemini API).")
+
     active_model = (model or get_active_gemini_model()).strip() or DEFAULT_GEMINI_MODEL
+    effective_timeout = (
+        max(int(timeout), 150)
+        if (active_model in REASONING_GEMINI_MODELS or prefer_ai_studio)
+        else int(timeout)
+    )
     headers = {
         "Content-Type": "application/json",
         "x-goog-api-key": api_key,
@@ -201,7 +538,7 @@ def _post_gemini_raw(
                     endpoint,
                     headers=headers,
                     json=payload_body,
-                    timeout=(20, timeout),
+                    timeout=(20, effective_timeout),
                 )
                 if resp.status_code in (429, 500, 502, 503, 504) and attempt == 0:
                     time.sleep(1.5)
@@ -213,7 +550,7 @@ def _post_gemini_raw(
                 break
     except requests.exceptions.Timeout as exc:
         raise ValueError(
-            f"Gemini API network error: timed out after {timeout}s (model={active_model})."
+            f"Gemini API network error: timed out after {effective_timeout}s (model={active_model})."
         ) from exc
     except requests.RequestException as exc:
         raise ValueError(f"Gemini API network error: {exc}") from exc
@@ -239,7 +576,279 @@ def _post_gemini_raw(
     candidates = body.get("candidates") or []
     if not candidates:
         raise ValueError("Gemini API returned no response candidates.")
+    _LAST_LLM_MODEL_USED.set(active_model)
     return body
+
+
+class _LocalMultimodalUnsupportedError(ValueError):
+    pass
+
+
+def _call_local_llm_json(
+    base_url: str,
+    configured_model: str,
+    parts_payload: List[Dict[str, Any]],
+    temperature: float = 0.2,
+    timeout: int = 45,
+) -> Dict[str, Any]:
+    clean_url = validate_local_llm_url(base_url)
+    has_inline = any(isinstance(p, dict) and isinstance(p.get("inlineData"), dict) for p in parts_payload)
+    model_id, modalities = _resolve_local_model_and_modalities(
+        clean_url, configured_model, need_modalities=has_inline
+    )
+
+    if has_inline:
+        content_blocks: List[Dict[str, Any]] = []
+        for p in parts_payload:
+            if not isinstance(p, dict):
+                continue
+            if p.get("text"):
+                content_blocks.append({"type": "text", "text": str(p["text"])})
+            elif isinstance(p.get("inlineData"), dict):
+                inl = p["inlineData"]
+                mime = str(inl.get("mimeType") or "").strip().lower()
+                b64 = str(inl.get("data") or "").strip()
+                if not mime.startswith("image/") or "image" not in modalities:
+                    raise _LocalMultimodalUnsupportedError(
+                        f"Local model '{model_id}' does not support '{mime or 'binary'}' uploads."
+                    )
+                content_blocks.append(
+                    {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}}
+                )
+        msg_content: Any = content_blocks
+    else:
+        msg_content = "\n".join(
+            str(p.get("text") or "") for p in parts_payload if isinstance(p, dict) and p.get("text")
+        ).strip()
+
+    req_body = {
+        "model": model_id,
+        "temperature": temperature,
+        "response_format": {"type": "json_object"},
+        "messages": [{"role": "user", "content": msg_content}],
+    }
+    try:
+        resp = requests.post(
+            f"{clean_url}/v1/chat/completions",
+            json=req_body,
+            timeout=(10, max(timeout, 90)),
+        )
+    except requests.exceptions.Timeout as exc:
+        raise ValueError(f"Local LLM network error: timed out (model={model_id}).") from exc
+    except requests.RequestException as exc:
+        raise ValueError(f"Local LLM network error: {exc}") from exc
+
+    if resp.status_code != 200:
+        raise ValueError(f"Local LLM error ({resp.status_code}): {resp.text[:300]}")
+
+    try:
+        body = resp.json()
+    except (ValueError, json.JSONDecodeError) as exc:
+        raise ValueError(f"Local LLM returned invalid JSON envelope: {exc}") from exc
+
+    choices = body.get("choices") if isinstance(body, dict) else None
+    if not isinstance(choices, list) or not choices:
+        raise ValueError("Local LLM returned no response choices.")
+    raw_text = _strip_think_tags(str(((choices[0] or {}).get("message") or {}).get("content") or ""))
+    parsed = _parse_gemini_json_text(raw_text)
+    _LAST_LLM_MODEL_USED.set(f"local:{model_id}")
+    return parsed
+
+
+def _gemini_schema_to_openai(schema: Any) -> Any:
+    if isinstance(schema, list):
+        return [_gemini_schema_to_openai(item) for item in schema]
+    if not isinstance(schema, dict):
+        return schema
+    out: Dict[str, Any] = {}
+    for k, v in schema.items():
+        if k == "type" and isinstance(v, str):
+            out[k] = v.lower()
+        else:
+            out[k] = _gemini_schema_to_openai(v)
+    return out
+
+
+def _call_local_llm_tool_turn(
+    base_url: str,
+    configured_model: str,
+    contents: List[Dict[str, Any]],
+    function_declarations: List[Dict[str, Any]],
+    system_instruction: str = "",
+    temperature: float = 0.25,
+    timeout: int = 60,
+) -> Dict[str, Any]:
+    clean_url = validate_local_llm_url(base_url)
+    model_id, _ = _resolve_local_model_and_modalities(clean_url, configured_model, need_modalities=False)
+
+    messages: List[Dict[str, Any]] = []
+    if system_instruction.strip():
+        messages.append({"role": "system", "content": system_instruction.strip()})
+
+    pending_calls: List[Tuple[str, str]] = []
+    call_seq = 0
+
+    for item in contents:
+        if not isinstance(item, dict):
+            continue
+        role_raw = str(item.get("role") or "user").strip().lower()
+        role = "assistant" if role_raw == "model" else "user"
+        parts = item.get("parts") or []
+        if not isinstance(parts, list):
+            parts = []
+
+        if role == "assistant":
+            text_parts: List[str] = []
+            tool_calls_out: List[Dict[str, Any]] = []
+            for p in parts:
+                if not isinstance(p, dict):
+                    continue
+                if isinstance(p.get("functionCall"), dict):
+                    fc = p["functionCall"]
+                    cid = str(fc.get("id") or f"call_{call_seq}")
+                    call_seq += 1
+                    fname = str(fc.get("name") or "")
+                    fargs = fc.get("args") if isinstance(fc.get("args"), dict) else {}
+                    pending_calls.append((cid, fname))
+                    tool_calls_out.append(
+                        {
+                            "id": cid,
+                            "type": "function",
+                            "function": {
+                                "name": fname,
+                                "arguments": json.dumps(fargs),
+                            },
+                        }
+                    )
+                elif p.get("text"):
+                    text_parts.append(str(p["text"]))
+            asst_msg: Dict[str, Any] = {
+                "role": "assistant",
+                "content": "\n".join(text_parts).strip() or None,
+            }
+            if tool_calls_out:
+                asst_msg["tool_calls"] = tool_calls_out
+            messages.append(asst_msg)
+        else:
+            user_texts: List[str] = []
+            for p in parts:
+                if not isinstance(p, dict):
+                    continue
+                if isinstance(p.get("functionResponse"), dict):
+                    fr = p["functionResponse"]
+                    fname = str(fr.get("name") or "")
+                    cid = ""
+                    for idx, (pcid, pfname) in enumerate(pending_calls):
+                        if pfname == fname:
+                            cid = pcid
+                            pending_calls.pop(idx)
+                            break
+                    if not cid:
+                        if pending_calls:
+                            cid = pending_calls.pop(0)[0]
+                        else:
+                            cid = f"call_{call_seq}"
+                            call_seq += 1
+                    messages.append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": cid,
+                            "content": json.dumps(fr.get("response") or {}),
+                        }
+                    )
+                elif p.get("text"):
+                    user_texts.append(str(p["text"]))
+            if user_texts:
+                messages.append({"role": "user", "content": "\n".join(user_texts).strip()})
+
+    req_body: Dict[str, Any] = {
+        "model": model_id,
+        "temperature": temperature,
+        "messages": messages,
+    }
+    if function_declarations:
+        req_body["tools"] = [
+            {
+                "type": "function",
+                "function": {
+                    "name": str(fd.get("name") or ""),
+                    "description": str(fd.get("description") or ""),
+                    "parameters": _gemini_schema_to_openai(
+                        fd.get("parameters") or {"type": "object", "properties": {}}
+                    ),
+                },
+            }
+            for fd in function_declarations
+            if isinstance(fd, dict) and fd.get("name")
+        ]
+
+    try:
+        resp = requests.post(
+            f"{clean_url}/v1/chat/completions",
+            json=req_body,
+            timeout=(10, max(timeout, 90)),
+        )
+    except requests.exceptions.Timeout as exc:
+        raise ValueError(f"Local LLM network error: timed out (model={model_id}).") from exc
+    except requests.RequestException as exc:
+        raise ValueError(f"Local LLM network error: {exc}") from exc
+
+    if resp.status_code != 200:
+        raise ValueError(f"Local LLM error ({resp.status_code}): {resp.text[:300]}")
+
+    try:
+        body = resp.json()
+    except (ValueError, json.JSONDecodeError) as exc:
+        raise ValueError(f"Local LLM returned invalid JSON envelope: {exc}") from exc
+
+    choices = body.get("choices") if isinstance(body, dict) else None
+    if not isinstance(choices, list) or not choices:
+        raise ValueError("Local LLM returned no response choices.")
+    msg = (choices[0] or {}).get("message") or {}
+
+    raw_text = _strip_think_tags(str(msg.get("content") or ""))
+    gemini_parts: List[Dict[str, Any]] = []
+    function_calls: List[Dict[str, Any]] = []
+
+    raw_tcs = msg.get("tool_calls")
+    if isinstance(raw_tcs, list):
+        for tc in raw_tcs:
+            if not isinstance(tc, dict):
+                continue
+            fn_obj = tc.get("function") if isinstance(tc.get("function"), dict) else {}
+            fname = str(fn_obj.get("name") or "").strip()
+            if not fname:
+                continue
+            raw_args = fn_obj.get("arguments")
+            if isinstance(raw_args, dict):
+                parsed_args = raw_args
+            elif isinstance(raw_args, str) and raw_args.strip():
+                try:
+                    loaded = json.loads(raw_args)
+                    parsed_args = loaded if isinstance(loaded, dict) else {}
+                except Exception:
+                    parsed_args = {}
+            else:
+                parsed_args = {}
+            tc_id = str(tc.get("id") or "").strip()
+            fc_entry: Dict[str, Any] = {"name": fname, "args": parsed_args}
+            gemini_fc: Dict[str, Any] = {"name": fname, "args": parsed_args}
+            if tc_id:
+                gemini_fc["id"] = tc_id
+            function_calls.append(fc_entry)
+            gemini_parts.append({"functionCall": gemini_fc})
+
+    if raw_text:
+        gemini_parts.append({"text": raw_text})
+
+    model_label = f"local:{model_id}"
+    _LAST_LLM_MODEL_USED.set(model_label)
+    return {
+        "content": {"role": "model", "parts": gemini_parts},
+        "function_calls": function_calls,
+        "text": raw_text,
+        "model": model_label,
+    }
 
 
 def _post_gemini_json(
@@ -251,6 +860,28 @@ def _post_gemini_json(
     thinking_level: Optional[str] = None,
     url_context: bool = False,
 ) -> Dict[str, Any]:
+    explicit_gemini_only = bool(url_context) or bool(thinking_level) or (
+        bool(model) and str(model).strip() in VALID_GEMINI_MODEL_IDS
+    )
+    if not explicit_gemini_only:
+        route = _resolve_llm_route()
+        if route["mode"] in ("hybrid", "local_only"):
+            try:
+                return _call_local_llm_json(
+                    route["url"],
+                    route["model"],
+                    parts_payload,
+                    temperature=temperature,
+                    timeout=timeout,
+                )
+            except Exception as exc:
+                if (
+                    route["mode"] == "local_only"
+                    or not (api_key or "").strip()
+                    or api_key == LOCAL_LLM_SENTINEL
+                ):
+                    raise ValueError(f"Local LLM error: {exc}") from exc
+                logger.warning("Local LLM failed for app=%s (%s); falling back to Gemini.", route["app_id"], exc)
     gen_cfg: Dict[str, Any] = {
         "temperature": temperature,
     }
@@ -289,6 +920,75 @@ def _post_gemini_json(
     return _parse_gemini_json_text(raw_text)
 
 
+def call_local_loaded_json(
+    conn: sqlite3.Connection,
+    prompt: str,
+    *,
+    temperature: float = 0.2,
+    timeout: int = 60,
+) -> Tuple[Dict[str, Any], str]:
+    """Run a JSON prompt strictly against the currently loaded local model (no VRAM swaps)."""
+    cfg = get_core_settings(conn)
+    if not cfg.get("local_llm_enabled"):
+        raise ValueError("Local LLM is disabled. Enable it in System Settings -> Local LLM.")
+    raw_url = str(cfg.get("local_llm_url") or "").strip()
+    if not raw_url:
+        raise ValueError("Local LLM URL is not configured in System Settings.")
+    clean_url = validate_local_llm_url(raw_url)
+    model_id, _ = get_loaded_local_model(clean_url)
+    parsed = _call_local_llm_json(
+        clean_url,
+        model_id,
+        [{"text": prompt}],
+        temperature=temperature,
+        timeout=timeout,
+    )
+    return parsed, f"local:{model_id}"
+
+
+def call_gemini_cloud_only_json(
+    conn: sqlite3.Connection,
+    prompt: str,
+    *,
+    temperature: float = 0.2,
+    timeout: int = 45,
+) -> Tuple[Dict[str, Any], str]:
+    """Force a JSON prompt directly to Gemini Cloud, bypassing local routing."""
+    core_cfg = get_core_settings(conn)
+    api_key = str(core_cfg.get("gemini_api_key") or "").strip()
+    if not api_key:
+        try:
+            row = conn.execute("SELECT value FROM settings WHERE key = 'gemini_api_key'").fetchone()
+            if row is not None:
+                api_key = str(json.loads(row["value"]) or "").strip()
+        except Exception:
+            pass
+    if not api_key:
+        api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if not api_key:
+        raise ValueError(
+            "Gemini API key not configured. Add it in System Settings -> AI Credentials (Gemini API)."
+        )
+
+    active_model = get_active_gemini_model()
+    payload_body: Dict[str, Any] = {
+        "contents": [{"parts": [{"text": prompt}]}],
+        "generationConfig": {
+            "temperature": temperature,
+            "responseMimeType": "application/json",
+        },
+    }
+    body = _post_gemini_raw(api_key, payload_body, timeout=timeout, model=active_model)
+    candidates = body.get("candidates") or []
+    parts = (candidates[0].get("content") or {}).get("parts") or []
+    raw_text = "".join(
+        str(p.get("text") or "")
+        for p in parts
+        if isinstance(p, dict) and not p.get("thought")
+    ).strip()
+    return _parse_gemini_json_text(raw_text), active_model
+
+
 def call_gemini_tool_turn(
     api_key: str,
     contents: List[Dict[str, Any]],
@@ -297,6 +997,31 @@ def call_gemini_tool_turn(
     temperature: float = 0.25,
     timeout: int = 60,
 ) -> Dict[str, Any]:
+    route = _resolve_llm_route()
+    if route["mode"] in ("hybrid", "local_only"):
+        try:
+            return _call_local_llm_tool_turn(
+                route["url"],
+                route["model"],
+                contents=contents,
+                function_declarations=function_declarations,
+                system_instruction=system_instruction,
+                temperature=temperature,
+                timeout=timeout,
+            )
+        except Exception as exc:
+            if (
+                route["mode"] == "local_only"
+                or not (api_key or "").strip()
+                or api_key == LOCAL_LLM_SENTINEL
+            ):
+                raise ValueError(f"Local LLM error: {exc}") from exc
+            logger.warning(
+                "Local LLM tool turn failed for app=%s (%s); falling back to Gemini.",
+                route["app_id"],
+                exc,
+            )
+
     payload_body: Dict[str, Any] = {
         "contents": contents,
         "generationConfig": {

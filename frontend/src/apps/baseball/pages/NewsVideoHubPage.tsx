@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
+  Cpu,
   ExternalLink,
   Loader2,
   Newspaper,
@@ -19,6 +20,7 @@ import type {
   BaseballNewsResponse,
   BaseballYouTubeAnalysis,
   BaseballYouTubeFeedResponse,
+  LocalPlayerBadgesResponse,
 } from "../types";
 
 interface Props {
@@ -90,6 +92,8 @@ export const NewsVideoHubPage: React.FC<Props> = ({
 
   const [digest, setDigest] = useState<BaseballNewsDigestResponse | null>(null);
   const [digestLoading, setDigestLoading] = useState(false);
+  const [localBadges, setLocalBadges] = useState<LocalPlayerBadgesResponse | null>(null);
+  const [localBadgesLoading, setLocalBadgesLoading] = useState(false);
 
   // --- YouTube state ---
   const [ytData, setYtData] = useState<BaseballYouTubeFeedResponse | null>(null);
@@ -148,6 +152,12 @@ export const NewsVideoHubPage: React.FC<Props> = ({
 
   useEffect(() => {
     void loadNews(false);
+    baseballApi
+      .getLocalPlayerBadges()
+      .then((res) => {
+        if (res) setLocalBadges(res);
+      })
+      .catch(() => {});
   }, [draftId, dataVersion]);
 
   useEffect(() => {
@@ -155,6 +165,19 @@ export const NewsVideoHubPage: React.FC<Props> = ({
       void loadYouTube(false);
     }
   }, [subTab, draftId]);
+
+  const handleRunLocalBadges = async () => {
+    setLocalBadgesLoading(true);
+    setNewsError(null);
+    try {
+      const res = await baseballApi.runLocalPlayerBadges(true);
+      setLocalBadges(res);
+    } catch (err) {
+      setNewsError(err instanceof Error ? err.message : "Local player badge tagging failed");
+    } finally {
+      setLocalBadgesLoading(false);
+    }
+  };
 
   const handleGenerateDigest = async (force = false) => {
     setDigestLoading(true);
@@ -457,6 +480,20 @@ export const NewsVideoHubPage: React.FC<Props> = ({
                 </button>
                 <button
                   type="button"
+                  disabled={localBadgesLoading}
+                  onClick={() => void handleRunLocalBadges()}
+                  title="Scan player-pool news locally for Injury Risk, Closer Committee, Role Change & Pitch-Mix tags"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-300 font-semibold disabled:opacity-50"
+                >
+                  {localBadgesLoading ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Cpu className="w-3.5 h-3.5" />
+                  )}
+                  {localBadges ? "Re-tag Badges (Local)" : "Tag Player Pool (Local)"}
+                </button>
+                <button
+                  type="button"
                   disabled={digestLoading}
                   onClick={() => void handleGenerateDigest(Boolean(digest))}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-300 font-semibold disabled:opacity-50"
@@ -604,6 +641,59 @@ export const NewsVideoHubPage: React.FC<Props> = ({
                   </div>
                 ))}
               </div>
+            </div>
+          )}
+
+          {/* Local Role & Injury Tagger */}
+          {localBadges && (
+            <div className="bg-[#0d1424] border border-emerald-500/35 rounded-xl p-4 space-y-2.5 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="font-bold text-emerald-300 flex items-center gap-2">
+                  <Cpu className="w-4 h-4" />
+                  Local Role &amp; Injury Badges ({localBadges.badges.length} players from {localBadges.articles_scanned} headlines)
+                </div>
+                <span className="text-[10px] font-mono text-slate-500">{localBadges.model_used}</span>
+              </div>
+              {localBadges.badges.length === 0 ? (
+                <div className="text-slate-400">No high-signal player alerts extracted in the latest headlines.</div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2">
+                  {localBadges.badges.map((b, idx) => {
+                    const pillCls =
+                      b.severity === "high"
+                        ? "bg-rose-500/15 border-rose-500/35 text-rose-300"
+                        : b.severity === "positive"
+                        ? "bg-emerald-500/15 border-emerald-500/35 text-emerald-300"
+                        : "bg-amber-500/15 border-amber-500/35 text-amber-300";
+                    return (
+                      <div
+                        key={`${b.player_name}-${idx}`}
+                        className="bg-slate-950/60 border border-slate-800 rounded-lg p-2.5 space-y-1"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          {b.player_id ? (
+                            <button
+                              type="button"
+                              onClick={() => onSelectPlayer(b.player_id!)}
+                              className="font-semibold text-cyan-300 hover:underline truncate text-left"
+                            >
+                              {b.player_name} {b.team ? `(${b.team})` : ""}
+                            </button>
+                          ) : (
+                            <span className="font-semibold text-slate-200 truncate">
+                              {b.player_name} {b.team ? `(${b.team})` : ""}
+                            </span>
+                          )}
+                          <span className={`px-1.5 py-0.2 rounded border text-[10px] font-semibold shrink-0 ${pillCls}`}>
+                            {b.tag_type}
+                          </span>
+                        </div>
+                        {b.note && <div className="text-[11px] text-slate-300 leading-snug">{b.note}</div>}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           )}
 

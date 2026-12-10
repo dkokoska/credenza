@@ -632,6 +632,24 @@ export interface BaseballNewsDigestResponse {
   generated_at: string;
 }
 
+export interface LocalPlayerBadge {
+  player_id?: number | null;
+  player_name: string;
+  team: string;
+  tag_type: string;
+  severity: "high" | "medium" | "positive" | string;
+  note: string;
+  source_title: string;
+}
+
+export interface LocalPlayerBadgesResponse {
+  badges: LocalPlayerBadge[];
+  articles_scanned: number;
+  model_used: string;
+  generated_at: string;
+  cached: boolean;
+}
+
 export interface BaseballYouTubeChannel {
   channel_id: string;
   name: string;

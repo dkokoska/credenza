@@ -15,6 +15,7 @@ import type {
   DraftSummary,
   FanGraphsImportResponse,
   ImportLogItem,
+  LocalPlayerBadgesResponse,
   MlbSyncResponse,
   PlayerAiScoutResponse,
   PlayerDetailResponse,
@@ -298,6 +299,13 @@ export const baseballApi = {
       method: "POST",
     });
   },
+  getLocalPlayerBadges: () =>
+    request<LocalPlayerBadgesResponse | null>("/api/baseball/news/local-badges"),
+  runLocalPlayerBadges: (force = true) =>
+    request<LocalPlayerBadgesResponse>(
+      `/api/baseball/news/local-badges?force=${force ? "true" : "false"}`,
+      { method: "POST" }
+    ),
   getPlayerNews: (playerId: number, limit = 8) =>
     request<BaseballNewsArticle[]>(`/api/baseball/players/${playerId}/news?limit=${limit}`),
   getYouTubeFeed: (params?: {

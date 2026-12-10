@@ -344,3 +344,34 @@ export interface WatchAlertsResponse {
   matches: WatchMatchItem[];
   total_matches: number;
 }
+
+export interface LocalOsintCluster {
+  headline: string;
+  theater: string;
+  severity: string;
+  escalation_score: number;
+  actors: string[];
+  locations: string[];
+  source_count: number;
+  summary: string;
+}
+
+export interface LocalWatchTriageItem {
+  rule_keyword: string;
+  urgency: string;
+  rationale: string;
+}
+
+export interface LocalOsintTriageResponse {
+  clusters: LocalOsintCluster[];
+  watch_triage: LocalWatchTriageItem[];
+  total_articles_scanned: number;
+  deduped_count: number;
+  model_used: string;
+  generated_at: string;
+  cached: boolean;
+}
+
+export interface LocalOsintTriageStatusResponse {
+  triage?: LocalOsintTriageResponse | null;
+}

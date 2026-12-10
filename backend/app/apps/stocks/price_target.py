@@ -61,19 +61,32 @@ def _get_cached_filing_diff_drift(conn: sqlite3.Connection, sym: str) -> Optiona
     return None
 
 
-def _peek_cached_wall_street_target(yahoo_sym: str) -> Optional[float]:
+def _peek_cached_wall_street_target(symbol: str) -> Optional[float]:
     try:
-        from . import market_data as md
+        from ...core import database
+        from .routers import stocks as stocks_router
 
-        key = (yahoo_sym or "").strip().upper()
+        key = (symbol or "").strip().upper()
         if not key:
             return None
-        with md._CATALYSTS_LOCK:
-            entry = md._CATALYSTS_CACHE.get(key)
+        cache_key = (str(database.DB_PATH), key)
+        with stocks_router._CATALYSTS_LOCK:
+            entry = stocks_router._CATALYSTS_CACHE.get(cache_key)
             if entry is not None:
                 data = entry[1]
-                targets = data.get("analyst_targets") or {}
-                return _safe_float(targets.get("target_mean"))
+                targets = (
+                    data.get("analyst_targets")
+                    if isinstance(data, dict)
+                    else getattr(data, "analyst_targets", None)
+                )
+                if targets is None:
+                    return None
+                target_mean = (
+                    targets.get("target_mean")
+                    if isinstance(targets, dict)
+                    else getattr(targets, "target_mean", None)
+                )
+                return _safe_float(target_mean)
     except Exception:
         pass
     return None
@@ -185,9 +198,15 @@ def _compute_price_target(
             }
 
     # Anchor 3: 5Y Multi-Stage Fade DCF
-    eps0 = cur_eps if (cur_eps is not None and cur_eps > 0) else (
-        (current_price / forward_pe) if (forward_pe is not None and forward_pe > 0) else None
-    )
+    eps0_is_fwd = False
+    if cur_eps is not None and cur_eps > 0:
+        eps0: Optional[float] = cur_eps
+    elif forward_pe is not None and forward_pe > 0:
+        eps0 = current_price / forward_pe
+        eps0_is_fwd = True
+    else:
+        eps0 = None
+
     if eps0 is not None and eps0 > 0:
         g_y2_raw = (
             next_eps_g
@@ -195,14 +214,24 @@ def _compute_price_target(
             else (eps_growth_fwd * 0.85 if eps_growth_fwd is not None else 0.09)
         )
         g_y2 = _clamp(g_y2_raw, -0.10, 0.35)
-        g_term = 0.06 if cycle_risk_level in ("Elevated", "High") else 0.075
-        growths = [
-            g_y2,
-            g_y2 + (g_term - g_y2) / 3.0,
-            g_y2 + 2.0 * (g_term - g_y2) / 3.0,
-            g_term,
-            g_term,
-        ]
+        g_term = 0.05 if cycle_risk_level in ("Elevated", "High") else 0.06
+        if eps0_is_fwd:
+            # eps0 is already +1Y forward EPS; Year 1 applies no additional growth before fading Years 2-5
+            growths = [
+                0.0,
+                g_y2,
+                g_y2 + (g_term - g_y2) / 2.0,
+                g_term,
+                g_term,
+            ]
+        else:
+            growths = [
+                g_y2,
+                g_y2 + (g_term - g_y2) / 3.0,
+                g_y2 + 2.0 * (g_term - g_y2) / 3.0,
+                g_term,
+                g_term,
+            ]
         fcf_mult = _clamp(fcf_conv, 0.55, 1.05) if fcf_conv is not None else 0.85
         term_mult = _clamp(peer_median_pe * 0.85, 12.0, 24.0)
 

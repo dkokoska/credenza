@@ -461,6 +461,12 @@ def _refresh_watchlist_batched(
 
     conn.commit()
     try:
+        from .portfolio import record_portfolio_snapshot
+
+        record_portfolio_snapshot(conn, commit=True)
+    except Exception:
+        pass
+    try:
         from .durability import backfill_baseline_price_targets
 
         backfill_baseline_price_targets(conn)
@@ -578,6 +584,12 @@ def _refresh_watchlist_prices_impl(conn: sqlite3.Connection) -> Dict[str, Any]:
         refreshed.append(sym)
 
     conn.commit()
+    try:
+        from .portfolio import record_portfolio_snapshot
+
+        record_portfolio_snapshot(conn, commit=True)
+    except Exception:
+        pass
     return {"refreshed": len(refreshed), "failed": len(failed), "symbols": refreshed, "mode": "prices_only"}
 
 
@@ -672,6 +684,12 @@ def _refresh_watchlist_stocks_impl(conn: sqlite3.Connection) -> Dict[str, Any]:
         refreshed.append(sym)
 
     conn.commit()
+    try:
+        from .portfolio import record_portfolio_snapshot
+
+        record_portfolio_snapshot(conn, commit=True)
+    except Exception:
+        pass
     try:
         from .durability import backfill_baseline_price_targets
 

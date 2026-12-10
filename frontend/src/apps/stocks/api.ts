@@ -4,10 +4,17 @@ import type {
   CopilotMessage,
   CopilotResponse,
   EarningsCallAnalysisResponse,
+  EndgameAiReviewResponse,
+  EndgamePlan,
+  EndgameProjectionResponse,
+  EndgameScenarioCompareResponse,
+  EndgameScenarioItem,
+  EndgameWorkspaceResponse,
   FilingBriefResponse,
   HydrationStatus,
   InsiderFeedResponse,
   InsiderTransactionItem,
+  LocalWatchlistDigestResponse,
   MarketChartResponse,
   MarketsOverviewResponse,
   MorningBriefResponse,
@@ -16,6 +23,8 @@ import type {
   OfficialYouTubeChannelResponse,
   PeerCompareAiResponse,
   PortfolioAiReviewResponse,
+  PortfolioCorrelationResponse,
+  PortfolioHistoryResponse,
   PortfolioSummaryResponse,
   PreBuyAiRankResponse,
   PreBuyPromoteResponse,
@@ -24,11 +33,13 @@ import type {
   SecFilingDiffResponse,
   SecFilingsResponse,
   SettingsModel,
+  StockAlertsResponse,
   StockDetailResponse,
   StockDurabilityResponse,
   StockMemoResponse,
   StockSummary,
   UniversePackInfo,
+  ValuationUpgradeStatus,
   YouTubeAnalysis,
   YouTubeChannel,
   YouTubeFeedResponse,
@@ -74,6 +85,27 @@ export const api = {
         }),
       }
     ),
+  getCyclePtUpgradeStatus: () =>
+    request<ValuationUpgradeStatus>("/api/stocks/upgrade-cycle-pts/status"),
+  startCyclePtUpgrade: (
+    symbols?: string[],
+    limit?: number | null,
+    forceRefresh = false,
+    staleDays?: number | null
+  ) =>
+    request<ValuationUpgradeStatus>("/api/stocks/upgrade-cycle-pts", {
+      method: "POST",
+      body: JSON.stringify({
+        symbols: symbols && symbols.length > 0 ? symbols : null,
+        limit: limit ?? null,
+        force_refresh: forceRefresh,
+        stale_days: staleDays ?? null,
+      }),
+    }),
+  cancelCyclePtUpgrade: () =>
+    request<ValuationUpgradeStatus>("/api/stocks/upgrade-cycle-pts/cancel", {
+      method: "POST",
+    }),
   getUniversePacks: () => request<UniversePackInfo[]>("/api/stocks/universe-packs"),
   seedUniversePack: (packId: string) =>
     request<{
@@ -138,6 +170,13 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ force_refresh }),
     }),
+  getCachedLocalWatchlistDigest: () =>
+    request<LocalWatchlistDigestResponse | null>("/api/ai/local-watchlist-digest"),
+  generateLocalWatchlistDigest: (force_refresh = false) =>
+    request<LocalWatchlistDigestResponse>("/api/ai/local-watchlist-digest", {
+      method: "POST",
+      body: JSON.stringify({ force_refresh }),
+    }),
   getCachedStockMemo: (symbol: string) =>
     request<StockMemoResponse | null>(`/api/ai/memo/${encodeURIComponent(symbol)}`),
   generateStockMemo: (symbol: string, force_refresh = false) =>
@@ -145,10 +184,14 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ force_refresh }),
     }),
-  askCopilot: (question: string, history: Pick<CopilotMessage, "role" | "content">[]) =>
+  askCopilot: (
+    question: string,
+    history: Pick<CopilotMessage, "role" | "content">[],
+    active_symbol?: string | null
+  ) =>
     request<CopilotResponse>("/api/ai/copilot", {
       method: "POST",
-      body: JSON.stringify({ question, history }),
+      body: JSON.stringify({ question, history, active_symbol: active_symbol || undefined }),
     }),
   getCachedPeerComparison: (symbols: string[]) =>
     request<PeerCompareAiResponse | null>(`/api/ai/compare?symbols=${encodeURIComponent(symbols.join(","))}`),
@@ -157,32 +200,98 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ symbols, force_refresh }),
     }),
+  getStockAlerts: () => request<StockAlertsResponse>("/api/stocks/alerts"),
+  dismissStockAlert: (alertId: string) =>
+    request<StockAlertsResponse>(`/api/stocks/alerts/${encodeURIComponent(alertId)}/dismiss`, {
+      method: "POST",
+    }),
   getPortfolio: () => request<PortfolioSummaryResponse>("/api/portfolio"),
-  addPortfolioHolding: (payload: { symbol: string; shares: number; avg_cost: number; notes: string }) =>
+  addPortfolioHolding: (payload: {
+    symbol: string;
+    shares: number;
+    avg_cost: number;
+    stop_loss?: number | null;
+    price_target?: number | null;
+    target_weight_pct?: number | null;
+    adjust_cash?: boolean;
+    notes: string;
+  }) =>
     request<PortfolioSummaryResponse>("/api/portfolio/holdings", {
       method: "POST",
       body: JSON.stringify(payload),
     }),
-  updatePortfolioHolding: (symbol: string, payload: { shares: number; avg_cost: number; notes: string }) =>
+  updatePortfolioHolding: (
+    symbol: string,
+    payload: {
+      shares: number;
+      avg_cost: number;
+      stop_loss?: number | null;
+      price_target?: number | null;
+      target_weight_pct?: number | null;
+      adjust_cash?: boolean;
+      execution_price?: number | null;
+      notes: string;
+    }
+  ) =>
     request<PortfolioSummaryResponse>(`/api/portfolio/holdings/${encodeURIComponent(symbol)}`, {
       method: "PUT",
       body: JSON.stringify(payload),
     }),
-  deletePortfolioHolding: (symbol: string) =>
-    request<PortfolioSummaryResponse>(`/api/portfolio/holdings/${encodeURIComponent(symbol)}`, {
-      method: "DELETE",
+  executePortfolioTrade: (
+    symbol: string,
+    payload: {
+      action: "buy" | "sell";
+      shares: number;
+      price: number;
+      adjust_cash?: boolean;
+      stop_loss?: number | null;
+      price_target?: number | null;
+      target_weight_pct?: number | null;
+      notes?: string;
+    }
+  ) =>
+    request<PortfolioSummaryResponse>(`/api/portfolio/holdings/${encodeURIComponent(symbol)}/trade`, {
+      method: "POST",
+      body: JSON.stringify(payload),
     }),
-  updatePortfolioCash: (cash: number) =>
+  deletePortfolioHolding: (symbol: string, adjustCash = false, salePrice?: number | null) => {
+    const params = new URLSearchParams();
+    if (adjustCash) params.set("adjust_cash", "true");
+    if (salePrice !== undefined && salePrice !== null) params.set("sale_price", String(salePrice));
+    const qs = params.toString();
+    return request<PortfolioSummaryResponse>(
+      `/api/portfolio/holdings/${encodeURIComponent(symbol)}${qs ? `?${qs}` : ""}`,
+      { method: "DELETE" }
+    );
+  },
+  updatePortfolioCash: (cash: number, cash_apy_pct?: number) =>
     request<PortfolioSummaryResponse>("/api/portfolio/cash", {
       method: "PUT",
-      body: JSON.stringify({ cash }),
+      body: JSON.stringify(
+        cash_apy_pct !== undefined ? { cash, cash_apy_pct } : { cash }
+      ),
     }),
+  applyPortfolioCashFlow: (payload: { action: "deposit" | "withdraw" | "set"; amount: number; notes?: string }) =>
+    request<PortfolioSummaryResponse>("/api/portfolio/cash-flow", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  deletePortfolioTransaction: (txId: number) =>
+    request<PortfolioSummaryResponse>(`/api/portfolio/transactions/${txId}`, {
+      method: "DELETE",
+    }),
+  getPortfolioHistory: (period = "3M", mode: "auto" | "snapshots" | "backfill" = "auto") =>
+    request<PortfolioHistoryResponse>(
+      `/api/portfolio/history?period=${encodeURIComponent(period)}&mode=${encodeURIComponent(mode)}`
+    ),
+  getPortfolioCorrelation: (lookbackDays = 90) =>
+    request<PortfolioCorrelationResponse>(`/api/portfolio/correlation?lookback_days=${lookbackDays}`),
   getCachedPortfolioReview: () =>
     request<PortfolioAiReviewResponse | null>("/api/portfolio/ai-review"),
-  generatePortfolioReview: (force_refresh = false) =>
+  generatePortfolioReview: (force_refresh = false, local_only = false) =>
     request<PortfolioAiReviewResponse>("/api/portfolio/ai-review", {
       method: "POST",
-      body: JSON.stringify({ force_refresh }),
+      body: JSON.stringify({ force_refresh, local_only }),
     }),
   getInsiderFeed: (forceRefresh = false) =>
     request<InsiderFeedResponse>(`/api/insider/feed?force_refresh=${forceRefresh ? "true" : "false"}`),
@@ -223,7 +332,14 @@ export const api = {
     }),
   promotePreBuy: (
     symbol: string,
-    payload: { shares: number; avg_cost: number; notes?: string; deduct_cash?: boolean }
+    payload: {
+      shares: number;
+      avg_cost: number;
+      stop_loss?: number | null;
+      price_target?: number | null;
+      notes?: string;
+      deduct_cash?: boolean;
+    }
   ) =>
     request<PreBuyPromoteResponse>(`/api/prebuy/${encodeURIComponent(symbol)}/promote`, {
       method: "POST",
@@ -294,5 +410,45 @@ export const api = {
     request<SecFilingDiffResponse>(`/api/stocks/${encodeURIComponent(symbol)}/filings/diff`, {
       method: "POST",
       body: JSON.stringify(payload),
+    }),
+  getEndgame: () => request<EndgameWorkspaceResponse>("/api/endgame"),
+  saveEndgamePlan: (plan: EndgamePlan) =>
+    request<{ plan: EndgamePlan; projection: EndgameProjectionResponse }>("/api/endgame/plan", {
+      method: "PUT",
+      body: JSON.stringify(plan),
+    }),
+  simulateEndgamePlan: (plan: EndgamePlan) =>
+    request<EndgameProjectionResponse>("/api/endgame/simulate", {
+      method: "POST",
+      body: JSON.stringify(plan),
+    }),
+  listEndgameScenarios: () => request<EndgameScenarioItem[]>("/api/endgame/scenarios"),
+  createEndgameScenario: (payload: { name: string; description?: string; plan?: EndgamePlan }) =>
+    request<EndgameScenarioItem>("/api/endgame/scenarios", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  deleteEndgameScenario: (scenarioId: number) =>
+    request<{ deleted: boolean }>(`/api/endgame/scenarios/${scenarioId}`, {
+      method: "DELETE",
+    }),
+  compareEndgameScenarios: (
+    scenarioIds: number[],
+    includeActive = true,
+    activePlan?: EndgamePlan
+  ) =>
+    request<EndgameScenarioCompareResponse>("/api/endgame/scenarios/compare", {
+      method: "POST",
+      body: JSON.stringify({
+        scenario_ids: scenarioIds,
+        include_active: includeActive,
+        active_plan: activePlan ?? null,
+      }),
+    }),
+  runEndgameAiReview: (force_refresh = false, local_only = false) =>
+    request<EndgameAiReviewResponse>("/api/endgame/ai-review", {
+      method: "POST",
+      body: JSON.stringify({ force_refresh, local_only }),
+      timeoutMs: 180_000,
     }),
 };

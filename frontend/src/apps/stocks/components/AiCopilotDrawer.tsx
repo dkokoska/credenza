@@ -5,6 +5,8 @@ import type { CopilotMessage } from "../types";
 
 interface Props {
   open: boolean;
+  watchlistCount?: number;
+  activeSymbol?: string | null;
   onClose: () => void;
   onSelectStock: (symbol: string) => void;
 }
@@ -16,8 +18,53 @@ const STARTER_PROMPTS = [
   "Best dividend + quality setups in Financials or Energy",
 ];
 
+function renderInlineMarkdown(text: string): React.ReactNode[] {
+  const parts = text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
+  return parts.map((part, i) => {
+    if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
+      return (
+        <strong key={i} className="font-semibold text-slate-100">
+          {part.slice(2, -2)}
+        </strong>
+      );
+    }
+    if (part.startsWith("`") && part.endsWith("`") && part.length > 2) {
+      return (
+        <code key={i} className="px-1 py-0.2 rounded bg-slate-900 text-cyan-300 font-mono text-[11px]">
+          {part.slice(1, -1)}
+        </code>
+      );
+    }
+    return <React.Fragment key={i}>{part}</React.Fragment>;
+  });
+}
+
+function renderFormattedReply(content: string): React.ReactNode {
+  const lines = content.split(/\r?\n/);
+  return (
+    <div className="space-y-1.5">
+      {lines.map((line, i) => {
+        const trimmed = line.trim();
+        if (!trimmed) return <div key={i} className="h-1" />;
+        const bulletMatch = trimmed.match(/^(?:[-*•])\s+(.*)$/);
+        if (bulletMatch) {
+          return (
+            <div key={i} className="flex items-start gap-1.5 pl-1">
+              <span className="text-cyan-400 mt-0.5">•</span>
+              <span>{renderInlineMarkdown(bulletMatch[1])}</span>
+            </div>
+          );
+        }
+        return <div key={i}>{renderInlineMarkdown(line)}</div>;
+      })}
+    </div>
+  );
+}
+
 export const AiCopilotDrawer: React.FC<Props> = ({
   open,
+  watchlistCount = 0,
+  activeSymbol = null,
   onClose,
   onSelectStock,
 }) => {
@@ -54,7 +101,7 @@ export const AiCopilotDrawer: React.FC<Props> = ({
     setLoading(true);
 
     try {
-      const res = await api.askCopilot(q, history);
+      const res = await api.askCopilot(q, history, activeSymbol);
       setMessages((prev) => [
         ...prev,
         {
@@ -85,9 +132,16 @@ export const AiCopilotDrawer: React.FC<Props> = ({
           <div className="flex items-center gap-2">
             <Sparkles className="w-4 h-4 text-cyan-400" />
             <div>
-              <h2 className="text-sm font-bold text-slate-100">Alpha AI Copilot</h2>
+              <div className="flex items-center gap-2">
+                <h2 className="text-sm font-bold text-slate-100">Alpha AI Copilot</h2>
+                {activeSymbol && (
+                  <span className="px-1.5 py-0.2 rounded bg-cyan-500/20 border border-cyan-500/40 text-[10px] font-bold text-cyan-300">
+                    Active: {activeSymbol}
+                  </span>
+                )}
+              </div>
               <p className="text-[10px] text-slate-400">
-                Grounded in your 508 watchlist stocks, news & YouTube theses
+                Grounded in your {watchlistCount > 0 ? watchlistCount : "live"} tracked stocks, news &amp; YouTube theses
               </p>
             </div>
           </div>
@@ -127,6 +181,19 @@ export const AiCopilotDrawer: React.FC<Props> = ({
                 <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
                   Suggested Prompts
                 </div>
+                {activeSymbol && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      sendQuestion(
+                        `Give me the bull/bear risk-reward, Model Price Target vs current price, and entry timing for ${activeSymbol}.`
+                      )
+                    }
+                    className="w-full text-left px-3 py-2 rounded-lg bg-cyan-500/10 hover:bg-cyan-500/20 border border-cyan-500/35 text-xs text-cyan-200 font-medium transition"
+                  >
+                    Analyze {activeSymbol} risk-reward, Model PT &amp; entry timing
+                  </button>
+                )}
                 {STARTER_PROMPTS.map((p) => (
                   <button
                     key={p}
@@ -148,13 +215,13 @@ export const AiCopilotDrawer: React.FC<Props> = ({
                 }`}
               >
                 <div
-                  className={`max-w-[92%] rounded-xl px-3.5 py-2.5 text-xs leading-relaxed whitespace-pre-wrap ${
+                  className={`max-w-[92%] rounded-xl px-3.5 py-2.5 text-xs leading-relaxed ${
                     msg.role === "user"
-                      ? "bg-cyan-500/20 border border-cyan-500/40 text-slate-100"
+                      ? "bg-cyan-500/20 border border-cyan-500/40 text-slate-100 whitespace-pre-wrap"
                       : "bg-[#0d1424] border border-slate-800 text-slate-200"
                   }`}
                 >
-                  {msg.content}
+                  {msg.role === "assistant" ? renderFormattedReply(msg.content) : msg.content}
                 </div>
 
                 {msg.role === "assistant" && msg.tickers && msg.tickers.length > 0 && (

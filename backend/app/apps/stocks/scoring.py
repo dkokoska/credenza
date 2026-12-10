@@ -43,14 +43,20 @@ def _score_valuation(s: Dict[str, Any]) -> Tuple[float, List[Dict[str, Any]]]:
         items.append(("peg_fwd", "PEG Forward", peg, _fmt_num(peg), sub, 0.35))
 
     pe = s.get("pe_fwd")
-    if pe is not None and pe > 0:
-        sub = _interp(pe, [(10, 95), (16, 84), (24, 68), (35, 45), (60, 22), (120, 8)])
-        items.append(("pe_fwd", "Forward P/E", pe, f"{pe:.1f}x", sub, 0.30))
+    if pe is not None:
+        if pe > 0:
+            sub = _interp(pe, [(10, 95), (16, 84), (24, 68), (35, 45), (60, 22), (120, 8)])
+            items.append(("pe_fwd", "Forward P/E", pe, f"{pe:.1f}x", sub, 0.30))
+        else:
+            items.append(("pe_fwd", "Forward P/E", pe, "Neg", 18.0, 0.30))
 
     pcf = s.get("price_to_cf")
-    if pcf is not None and pcf > 0:
-        sub = _interp(pcf, [(8, 95), (15, 82), (24, 65), (40, 40), (80, 15), (120, 5)])
-        items.append(("price_to_cf", "Price / Cash Flow", pcf, f"{pcf:.1f}x", sub, 0.25))
+    if pcf is not None:
+        if pcf > 0:
+            sub = _interp(pcf, [(8, 95), (15, 82), (24, 65), (40, 40), (80, 15), (120, 5)])
+            items.append(("price_to_cf", "Price / Cash Flow", pcf, f"{pcf:.1f}x", sub, 0.25))
+        else:
+            items.append(("price_to_cf", "Price / Cash Flow", pcf, "Neg FCF", 15.0, 0.25))
 
     y_fwd = s.get("yield_fwd")
     y_4y = s.get("yield_4y_avg")
@@ -109,9 +115,12 @@ def _score_health(s: Dict[str, Any]) -> Tuple[float, List[Dict[str, Any]]]:
     items: List[Tuple[str, str, Optional[float], str, float, float]] = []
 
     dtfcf = s.get("debt_to_fcf")
-    if dtfcf is not None and dtfcf >= 0:
-        sub = _interp(dtfcf, [(0.3, 96), (1.5, 84), (3.0, 68), (6.0, 44), (12.0, 22), (25.0, 10)])
-        items.append(("debt_to_fcf", "Debt / FCF", dtfcf, f"{dtfcf:.2f}x", sub, 0.30))
+    if dtfcf is not None:
+        if dtfcf >= 0:
+            sub = _interp(dtfcf, [(0.3, 96), (1.5, 84), (3.0, 68), (6.0, 44), (12.0, 22), (25.0, 10)])
+            items.append(("debt_to_fcf", "Debt / FCF", dtfcf, f"{dtfcf:.2f}x", sub, 0.30))
+        else:
+            items.append(("debt_to_fcf", "Debt / FCF", dtfcf, "Neg FCF", 20.0, 0.30))
 
     lt_debt = s.get("lt_debt_to_cap")
     if lt_debt is not None and lt_debt >= 0:
@@ -190,10 +199,16 @@ def _score_technical(s: Dict[str, Any]) -> Tuple[float, List[Dict[str, Any]]]:
 
     vol = s.get("volume")
     avg_vol = s.get("avg_vol")
+    change_pct = s.get("change_pct")
     if vol is not None and avg_vol is not None and avg_vol > 0:
         vratio = vol / avg_vol
-        sub = _interp(vratio, [(0.4, 48), (0.9, 62), (1.3, 78), (2.2, 85)])
-        items.append(("volume_ratio", "Volume / Avg Vol", vratio, f"{vratio:.2f}x", sub, 0.10))
+        if change_pct is not None and change_pct < -0.005:
+            sub = _interp(vratio, [(0.4, 52), (0.9, 48), (1.3, 35), (2.2, 18)])
+            disp = f"{vratio:.2f}x (Dist)"
+        else:
+            sub = _interp(vratio, [(0.4, 48), (0.9, 62), (1.3, 78), (2.2, 86)])
+            disp = f"{vratio:.2f}x"
+        items.append(("volume_ratio", "Volume / Avg Vol", vratio, disp, sub, 0.10))
 
     return _finalize_pillar("Technical", items)
 
@@ -221,6 +236,8 @@ def _finalize_pillar(
             "weight_in_pillar": round(norm_w * 100, 1),
             "contribution": round(contrib, 1),
         })
+    if len(items) == 1 and total_w < 0.25:
+        pillar_score = 0.5 * pillar_score + 0.5 * 50.0
     return round(_clamp(pillar_score), 1), breakdown
 
 

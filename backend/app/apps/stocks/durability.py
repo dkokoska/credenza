@@ -1,5 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import sqlite3
 import statistics
 import threading
@@ -32,8 +32,8 @@ from .price_target import (
 
 _DURABILITY_TTL_SECONDS = 900
 _XBRL_TTL_SECONDS = 86400
-_MAX_DURABILITY_ENTRIES = 150
-_MAX_XBRL_ENTRIES = 100
+_MAX_DURABILITY_ENTRIES = 600
+_MAX_XBRL_ENTRIES = 400
 
 _DURABILITY_LOCK = threading.Lock()
 _DURABILITY_CACHE: Dict[str, Tuple[datetime, Dict[str, Any]]] = {}
@@ -233,7 +233,7 @@ def _extract_annual_xbrl_series(facts_root: Dict[str, Any], tags: Tuple[str, ...
                 if prev is None or filed >= prev[0]:
                     best_by_year[yr] = (filed, val)
             if len(best_by_year) >= 3:
-                break
+                continue
         if len(best_by_year) >= 3:
             break
     return {yr: v for yr, (_, v) in best_by_year.items()}
@@ -304,6 +304,8 @@ def _extract_cycle_valuation(
     market_cap: Optional[float],
     forward_pe: Optional[float],
     force_refresh: bool = False,
+    total_debt: Optional[float] = None,
+    total_cash: Optional[float] = None,
 ) -> Dict[str, Any]:
     history: List[Dict[str, Any]] = []
     tax_rates: List[float] = []
@@ -422,7 +424,31 @@ def _extract_cycle_valuation(
     if market_cap and market_cap > 0 and latest_rev and latest_rev > 0 and median_op and median_op > 0:
         norm_ni = latest_rev * median_op * (1.0 - eff_tax)
         if norm_ni > 0:
-            normalized_pe = round(market_cap / norm_ni, 2)
+            valuation_num = market_cap
+            debt_val = total_debt
+            cash_val = total_cash
+            if debt_val is None or cash_val is None:
+                try:
+                    q_bs = getattr(ticker, "quarterly_balance_sheet", None)
+                    if debt_val is None:
+                        d_map = _find_row_series(q_bs, ("Total Debt", "Long Term Debt"))
+                        if d_map:
+                            debt_val = d_map[max(d_map.keys())]
+                    if cash_val is None:
+                        c_map = _find_row_series(
+                            q_bs,
+                            (
+                                "Cash Cash Equivalents And Short Term Investments",
+                                "Cash And Cash Equivalents",
+                            ),
+                        )
+                        if c_map:
+                            cash_val = c_map[max(c_map.keys())]
+                except Exception:
+                    pass
+            if debt_val is not None and cash_val is not None:
+                valuation_num = max(market_cap * 0.5, market_cap + float(debt_val) - float(cash_val))
+            normalized_pe = round(valuation_num / norm_ni, 2)
 
     cycle_pe_premium: Optional[float] = None
     if normalized_pe and forward_pe and forward_pe > 0:
@@ -447,15 +473,26 @@ def _extract_cycle_valuation(
 def _yoy_from_quarterly_map(q_map: Optional[Dict[str, float]]) -> Tuple[Optional[float], List[Dict[str, Any]]]:
     if not q_map:
         return None, []
-    items = sorted(q_map.items(), key=lambda x: x[0])
+    parsed: List[Tuple[datetime, str, float]] = []
+    for k, v in q_map.items():
+        try:
+            dt = datetime.strptime(str(k)[:10], "%Y-%m-%d")
+            parsed.append((dt, str(k)[:10], float(v)))
+        except (ValueError, TypeError):
+            continue
+    parsed.sort(key=lambda x: x[0])
     traj: List[Dict[str, Any]] = []
-    if len(items) >= 5:
-        for i in range(4, len(items)):
-            cur_dt, cur_val = items[i]
-            prev_val = items[i - 4][1]
-            if abs(prev_val) > 1e-6:
-                yoy = round((cur_val - prev_val) / abs(prev_val), 4)
-                traj.append({"quarter": cur_dt, "rev_yoy": yoy})
+    for idx, (cur_dt, cur_str, cur_val) in enumerate(parsed):
+        best_prev: Optional[Tuple[int, float]] = None
+        for prev_dt, _, prev_val in parsed[:idx]:
+            days = (cur_dt - prev_dt).days
+            if 330 <= days <= 400:
+                diff = abs(days - 365)
+                if best_prev is None or diff < best_prev[0]:
+                    best_prev = (diff, prev_val)
+        if best_prev is not None and abs(best_prev[1]) > 1e-6:
+            yoy = round((cur_val - best_prev[1]) / abs(best_prev[1]), 4)
+            traj.append({"quarter": cur_str, "rev_yoy": yoy})
     latest = traj[-1]["rev_yoy"] if traj else None
     return latest, traj[-4:]
 
@@ -709,7 +746,7 @@ def get_stock_durability(
 
     row = conn.execute(
         """
-        SELECT symbol, yahoo_symbol, sector, industry, market_cap, pe_fwd, price, beta_24m, eps_growth_fwd
+        SELECT symbol, yahoo_symbol, sector, industry, market_cap, pe_fwd, price, beta_24m, eps_growth_fwd, total_cash
         FROM stocks WHERE symbol = ?
         """,
         (sym,),
@@ -722,10 +759,13 @@ def get_stock_durability(
     current_price = _safe_float(row["price"]) if row else None
     beta = _safe_float(row["beta_24m"]) if row else None
     eps_growth_fwd = _safe_float(row["eps_growth_fwd"]) if row else None
-    wall_street_target = _peek_cached_wall_street_target(yahoo_sym)
+    total_cash = _safe_float(row["total_cash"]) if row else None
+    wall_street_target = _peek_cached_wall_street_target(sym)
+    if wall_street_target is None and yahoo_sym != sym:
+        wall_street_target = _peek_cached_wall_street_target(yahoo_sym)
 
     ticker = yf.Ticker(yahoo_sym)
-    if not sector or not industry or market_cap is None or current_price is None:
+    if not sector or not industry or market_cap is None or current_price is None or wall_street_target is None:
         try:
             info = ticker.info or {}
             sector = sector or info.get("sector")
@@ -746,7 +786,16 @@ def get_stock_durability(
     with ThreadPoolExecutor(max_workers=4) as pool:
         fut_cons = pool.submit(_extract_consensus_trajectory, ticker)
         fut_bs = pool.submit(_extract_balance_sheet_signals, ticker)
-        fut_cycle = pool.submit(_extract_cycle_valuation, sym, ticker, market_cap, forward_pe, force_refresh)
+        fut_cycle = pool.submit(
+            _extract_cycle_valuation,
+            sym,
+            ticker,
+            market_cap,
+            forward_pe,
+            force_refresh,
+            None,
+            total_cash,
+        )
         fut_eco = pool.submit(_get_ecosystem_capex, sym, sector, industry, force_refresh)
 
         consensus = fut_cons.result()
@@ -870,7 +919,7 @@ def refresh_valuations_batch(
         if sym and sym not in seen:
             seen.add(sym)
             clean.append(sym)
-        if len(clean) >= 30:
+        if len(clean) >= 100:
             break
 
     if not clean:
@@ -903,3 +952,216 @@ def refresh_valuations_batch(
     order = {s: i for i, s in enumerate(clean)}
     ok.sort(key=lambda s: order.get(s, 999))
     return {"refreshed": len(ok), "failed": len(failed), "symbols": ok}
+
+
+_VALUATION_JOB_LOCK = threading.Lock()
+_VALUATION_CANCEL_EVENT = threading.Event()
+_VALUATION_JOB_STATE: Dict[str, Any] = {
+    "running": False,
+    "total": 0,
+    "completed": 0,
+    "succeeded": 0,
+    "failed": 0,
+    "current_symbol": None,
+    "started_at": None,
+    "finished_at": None,
+    "cancelled": False,
+}
+
+
+def get_valuation_upgrade_status() -> Dict[str, Any]:
+    from ...core.database import get_connection
+
+    remaining = 0
+    stale_count = 0
+    stale_cutoff = (datetime.now(timezone.utc) - timedelta(days=7)).isoformat()
+    conn = get_connection()
+    try:
+        row = conn.execute(
+            """
+            SELECT COUNT(*) FROM stocks
+            WHERE in_watchlist = 1
+              AND is_benchmark = 0
+              AND (cycle_risk_level IS NULL OR cycle_risk_level = '')
+            """
+        ).fetchone()
+        remaining = int(row[0]) if row else 0
+        srow = conn.execute(
+            """
+            SELECT COUNT(*) FROM stocks
+            WHERE in_watchlist = 1
+              AND is_benchmark = 0
+              AND cycle_risk_level IS NOT NULL
+              AND cycle_risk_level != ''
+              AND (model_updated_at IS NULL OR model_updated_at < ?)
+            """,
+            (stale_cutoff,),
+        ).fetchone()
+        stale_count = int(srow[0]) if srow else 0
+    finally:
+        conn.close()
+
+    with _VALUATION_JOB_LOCK:
+        snap = dict(_VALUATION_JOB_STATE)
+    snap["remaining_baseline_count"] = remaining
+    snap["stale_cycle_count"] = stale_count
+    return snap
+
+
+def cancel_valuation_upgrade_job() -> Dict[str, Any]:
+    _VALUATION_CANCEL_EVENT.set()
+    with _VALUATION_JOB_LOCK:
+        if _VALUATION_JOB_STATE["running"]:
+            _VALUATION_JOB_STATE["cancelled"] = True
+    return get_valuation_upgrade_status()
+
+
+def start_valuation_upgrade_job(
+    symbols: Optional[List[str]] = None,
+    limit: Optional[int] = None,
+    force_refresh: bool = False,
+    stale_days: Optional[int] = None,
+) -> Dict[str, Any]:
+    from ...core.database import get_connection
+
+    with _VALUATION_JOB_LOCK:
+        if _VALUATION_JOB_STATE["running"]:
+            return get_valuation_upgrade_status()
+
+    effective_force = bool(force_refresh or (stale_days is not None and stale_days > 0))
+    seen = set()
+    clean: List[str] = []
+    if symbols:
+        for s in symbols:
+            sym = str(s or "").strip().upper()
+            if sym and sym not in seen:
+                seen.add(sym)
+                clean.append(sym)
+    elif stale_days is not None and stale_days > 0:
+        cutoff_iso = (datetime.now(timezone.utc) - timedelta(days=int(stale_days))).isoformat()
+        conn = get_connection()
+        try:
+            rows = conn.execute(
+                """
+                SELECT symbol FROM stocks
+                WHERE in_watchlist = 1
+                  AND is_benchmark = 0
+                  AND cycle_risk_level IS NOT NULL
+                  AND cycle_risk_level != ''
+                  AND (model_updated_at IS NULL OR model_updated_at < ?)
+                ORDER BY COALESCE(model_updated_at, '') ASC, COALESCE(composite_score, 0) DESC, symbol ASC
+                """,
+                (cutoff_iso,),
+            ).fetchall()
+            for r in rows:
+                sym = str(r["symbol"] or "").strip().upper()
+                if sym and sym not in seen:
+                    seen.add(sym)
+                    clean.append(sym)
+        finally:
+            conn.close()
+    else:
+        conn = get_connection()
+        try:
+            rows = conn.execute(
+                """
+                SELECT symbol FROM stocks
+                WHERE in_watchlist = 1
+                  AND is_benchmark = 0
+                  AND (cycle_risk_level IS NULL OR cycle_risk_level = '')
+                ORDER BY COALESCE(composite_score, 0) DESC, symbol ASC
+                """
+            ).fetchall()
+            for r in rows:
+                sym = str(r["symbol"] or "").strip().upper()
+                if sym and sym not in seen:
+                    seen.add(sym)
+                    clean.append(sym)
+        finally:
+            conn.close()
+
+    if limit is not None and limit > 0:
+        clean = clean[:limit]
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    if not clean:
+        with _VALUATION_JOB_LOCK:
+            _VALUATION_JOB_STATE.update(
+                {
+                    "running": False,
+                    "total": 0,
+                    "completed": 0,
+                    "succeeded": 0,
+                    "failed": 0,
+                    "current_symbol": None,
+                    "finished_at": now_iso,
+                    "cancelled": False,
+                }
+            )
+        return get_valuation_upgrade_status()
+
+    _VALUATION_CANCEL_EVENT.clear()
+    with _VALUATION_JOB_LOCK:
+        _VALUATION_JOB_STATE.update(
+            {
+                "running": True,
+                "total": len(clean),
+                "completed": 0,
+                "succeeded": 0,
+                "failed": 0,
+                "current_symbol": clean[0],
+                "started_at": now_iso,
+                "finished_at": None,
+                "cancelled": False,
+            }
+        )
+
+    def _run_one(sym: str) -> bool:
+        if _VALUATION_CANCEL_EVENT.is_set():
+            return False
+        c = get_connection()
+        try:
+            res = get_stock_durability(c, sym, force_refresh=effective_force)
+            return res.get("price_target") is not None
+        except Exception:
+            return False
+        finally:
+            c.close()
+
+    def _worker() -> None:
+        try:
+            chunk_size = 6
+            for i in range(0, len(clean), chunk_size):
+                if _VALUATION_CANCEL_EVENT.is_set():
+                    break
+                chunk = clean[i : i + chunk_size]
+                with _VALUATION_JOB_LOCK:
+                    _VALUATION_JOB_STATE["current_symbol"] = chunk[0]
+                with ThreadPoolExecutor(max_workers=3) as pool:
+                    futs = {pool.submit(_run_one, sym): sym for sym in chunk}
+                    for fut in as_completed(futs):
+                        sym = futs[fut]
+                        if _VALUATION_CANCEL_EVENT.is_set():
+                            continue
+                        ok_one = False
+                        try:
+                            ok_one = bool(fut.result())
+                        except Exception:
+                            ok_one = False
+                        with _VALUATION_JOB_LOCK:
+                            _VALUATION_JOB_STATE["current_symbol"] = sym
+                            _VALUATION_JOB_STATE["completed"] += 1
+                            if ok_one:
+                                _VALUATION_JOB_STATE["succeeded"] += 1
+                            else:
+                                _VALUATION_JOB_STATE["failed"] += 1
+        finally:
+            done_iso = datetime.now(timezone.utc).isoformat()
+            with _VALUATION_JOB_LOCK:
+                _VALUATION_JOB_STATE["running"] = False
+                _VALUATION_JOB_STATE["current_symbol"] = None
+                _VALUATION_JOB_STATE["finished_at"] = done_iso
+                _VALUATION_JOB_STATE["cancelled"] = _VALUATION_CANCEL_EVENT.is_set()
+
+    threading.Thread(target=_worker, daemon=True).start()
+    return get_valuation_upgrade_status()

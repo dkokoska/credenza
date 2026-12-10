@@ -36,6 +36,13 @@ APP_DEFINITIONS: List[AppDefinition] = [
                 description="Periodically refreshes watchlist quotes and technical indicators in the background.",
                 default_enabled=True,
             ),
+            BackgroundJobDefinition(
+                id="stocks_local_digest",
+                app_id="stocks",
+                name="Alpha Local Watchlist Digest",
+                description="Periodically runs a local LLM sweep of watchlist movers, news, and cached SEC catalysts (uses loaded model only).",
+                default_enabled=False,
+            ),
         ],
     ),
     AppDefinition(
@@ -52,6 +59,13 @@ APP_DEFINITIONS: List[AppDefinition] = [
                 description="Periodically warms Briefcase OSINT RSS, GDELT conflict pins/timelines, and market proxies in the background.",
                 default_enabled=True,
             ),
+            BackgroundJobDefinition(
+                id="sitroom_local_triage",
+                app_id="sitroom",
+                name="Briefcase Local OSINT Triage",
+                description="Periodically deduplicates OSINT dispatches and scores Watch Alert urgency using your loaded local model.",
+                default_enabled=False,
+            ),
         ],
     ),
     AppDefinition(
@@ -60,7 +74,15 @@ APP_DEFINITIONS: List[AppDefinition] = [
         subtitle="Roto Draft & Statcast Lab",
         description="Preseason Roto player rater, auction dollar valuations, FanGraphs multi-system consensus, Statcast breakout radar, and draft board.",
         default_enabled=True,
-        background_jobs=[],
+        background_jobs=[
+            BackgroundJobDefinition(
+                id="baseball_local_scout",
+                app_id="baseball",
+                name="Bullpen Local News & Role Tagger",
+                description="Periodically tags player-pool news for injuries, closer committees, and role changes using your loaded local model.",
+                default_enabled=False,
+            ),
+        ],
     ),
     AppDefinition(
         id="essays",
@@ -75,6 +97,14 @@ APP_DEFINITIONS: List[AppDefinition] = [
         name="Parlor",
         subtitle="Couch Puzzles & 2-Device Play",
         description="2-device Wi-Fi couch puzzles: Sudoku, Crosswords, Wordle, Connections, Spectrum, Trivia Duel, Word Hunt, plus Gemini custom themes.",
+        default_enabled=True,
+        background_jobs=[],
+    ),
+    AppDefinition(
+        id="sidequest",
+        name="Sidequest",
+        subtitle="Game Maps, Crafting & Quest Atlas",
+        description="Interactive game companion hub featuring Bellwright (Karvenia), custom map markers, resource proximity finder, multi-tier crafting calculator, tech tree, quest log, and spoiler-free AI guide.",
         default_enabled=True,
         background_jobs=[],
     ),

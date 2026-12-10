@@ -22,6 +22,7 @@ from .service import (
     list_rubrics,
     list_submissions,
     override_submission_scores,
+    run_dual_judge_calibration,
     set_assignment_archived,
     update_assignment,
     update_rubric,
@@ -197,6 +198,17 @@ def update_submission_scores(submission_id: int, payload: EssayScoreOverrideRequ
     conn = get_connection()
     try:
         return override_submission_scores(conn, submission_id, payload)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.post("/submissions/{submission_id}/dual-judge", response_model=EssaySubmissionDetail)
+def calibrate_submission_dual_judge(submission_id: int):
+    conn = get_connection()
+    try:
+        return run_dual_judge_calibration(conn, submission_id)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     finally:

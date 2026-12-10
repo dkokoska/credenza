@@ -384,3 +384,32 @@ export interface ProjectedRoom<TPuzzle = any, TState = any> {
   puzzle: TPuzzle;
   state: TState;
 }
+
+export interface BotPlayResponse {
+  room: ProjectedRoom;
+  bot_player_id: string;
+  bot_name: string;
+  model_used: string;
+  quip: string;
+  submitted_words?: string[];
+  choice_index?: number;
+}
+
+export interface AiJudgeEntry {
+  player: string;
+  answer: string;
+}
+
+export interface AiJudgeScoreItem {
+  player: string;
+  score: number;
+  commentary: string;
+}
+
+export interface AiJudgeResponse {
+  prompt: string;
+  winner: string;
+  summary: string;
+  scores: AiJudgeScoreItem[];
+  model_used: string;
+}

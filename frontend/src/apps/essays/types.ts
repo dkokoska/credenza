@@ -100,6 +100,29 @@ export interface EssayAiCheck {
   stylometrics: EssayAiStylometrics;
 }
 
+export interface DualJudgeCriterionDiff {
+  name: string;
+  max_points: number;
+  local_score: number;
+  cloud_score: number;
+  diff_pct: number;
+  flagged: boolean;
+  local_feedback: string;
+  cloud_feedback: string;
+}
+
+export interface DualJudgeReport {
+  local_model: string;
+  cloud_model: string;
+  local_overall_pct: number;
+  cloud_overall_pct: number;
+  overall_diff_pct: number;
+  needs_review: boolean;
+  flagged_count: number;
+  criteria_diffs: DualJudgeCriterionDiff[];
+  generated_at: string;
+}
+
 export interface EssaySubmissionSummary {
   id: number;
   title: string;
@@ -123,6 +146,8 @@ export interface EssaySubmissionSummary {
   is_reviewed?: boolean;
   canvas_student_id?: string;
   parent_submission_id?: number | null;
+  model_used?: string | null;
+  dual_judge_flagged?: boolean;
   created_at: string;
 }
 
@@ -135,7 +160,7 @@ export interface EssaySubmissionDetail extends EssaySubmissionSummary {
   line_edits: EssayLineEdit[];
   sample_rewrite: string;
   ai_check?: EssayAiCheck | null;
-  model_used?: string | null;
+  dual_judge?: DualJudgeReport | null;
 }
 
 export interface InsightDistributionBucket {
@@ -180,6 +205,30 @@ export interface InsightTimelinePoint {
   letter_grade: string;
 }
 
+export interface InsightDualJudgeCriterionBias {
+  name: string;
+  calibrated_count: number;
+  avg_local_pct: number;
+  avg_cloud_pct: number;
+  avg_signed_bias_pct: number;
+  avg_abs_diff_pct: number;
+  flagged_count: number;
+}
+
+export interface InsightDualJudgeRollup {
+  calibrated_count: number;
+  total_submissions: number;
+  flagged_count: number;
+  agreement_rate_pct: number;
+  avg_local_pct: number;
+  avg_cloud_pct: number;
+  avg_signed_bias_pct: number;
+  avg_abs_diff_pct: number;
+  local_models: string[];
+  cloud_models: string[];
+  criteria_bias: InsightDualJudgeCriterionBias[];
+}
+
 export interface EssayInsightsResponse {
   scope: "assignment" | "class" | "student" | string;
   scope_label: string;
@@ -196,6 +245,7 @@ export interface EssayInsightsResponse {
   rubric_breakdown: InsightCriterionStat[];
   error_breakdown: InsightErrorCategory[];
   timeline: InsightTimelinePoint[];
+  dual_judge_rollup?: InsightDualJudgeRollup | null;
   available_periods: string[];
   available_students: string[];
 }

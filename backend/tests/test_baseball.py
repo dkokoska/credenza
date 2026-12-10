@@ -1163,4 +1163,66 @@ def test_spring_stats_sync_and_player_compare_mocked(baseball_client, monkeypatc
     assert all(row["player"]["park_factor"] is not None for row in cmp_list)
 
 
+def test_baseball_local_player_badges_and_cache(baseball_client, monkeypatch):
+    r_bat = baseball_client.post(
+        "/api/baseball/import/fangraphs",
+        files={"file": ("atc_batters.csv", SAMPLE_BATTERS_ATC.encode("utf-8"), "text/csv")},
+        data={"system_name": "ATC", "season": "2027", "import_kind": "projection"},
+    )
+    assert r_bat.status_code == 200, r_bat.text
+
+    monkeypatch.setattr(
+        media,
+        "get_baseball_news",
+        lambda conn, force_refresh=False: {
+            "articles": [
+                {
+                    "title": "Spring Note",
+                    "summary": "Aaron Judge crushed another HR in camp.",
+                    "topics": ["Spring"],
+                    "published_at": "2026-03-01T12:00:00Z",
+                    "matched_players": [],
+                }
+            ]
+        },
+    )
+    monkeypatch.setattr(
+        media,
+        "call_local_loaded_json",
+        lambda conn, prompt, temperature=0.15, timeout=75: (
+            {
+                "badges": [
+                    {
+                        "player_name": "Aaron Judge",
+                        "tag_type": "Lineup Boost",
+                        "severity": "positive",
+                        "note": "Locked into 2-hole with elite barrel rate.",
+                        "source_title": "Spring Note",
+                    }
+                ]
+            },
+            "local/Phi-4-mini",
+        ),
+    )
+
+    r_empty = baseball_client.get("/api/baseball/news/local-badges")
+    assert r_empty.status_code == 200
+    assert r_empty.json() is None
+
+    r_post = baseball_client.post("/api/baseball/news/local-badges")
+    assert r_post.status_code == 200, r_post.text
+    body = r_post.json()
+    assert body["model_used"] == "local/Phi-4-mini"
+    assert body["cached"] is False
+    assert len(body["badges"]) == 1
+    assert body["badges"][0]["player_name"] == "Aaron Judge"
+    assert body["badges"][0]["player_id"] is not None
+    assert body["badges"][0]["tag_type"] == "Lineup Boost"
+
+    r_cached = baseball_client.get("/api/baseball/news/local-badges")
+    assert r_cached.status_code == 200
+    assert r_cached.json()["cached"] is True
+
+
+
 

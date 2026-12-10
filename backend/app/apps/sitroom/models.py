@@ -380,3 +380,34 @@ class SitRoomRefreshStatusResponse(BaseModel):
     gdelt_geo_count: int = 0
     error: Optional[str] = None
     revision: int = 0
+
+
+class LocalOsintCluster(BaseModel):
+    headline: str
+    theater: str = "global"
+    severity: str = "elevated"
+    escalation_score: int = 50
+    actors: List[str] = Field(default_factory=list)
+    locations: List[str] = Field(default_factory=list)
+    source_count: int = 1
+    summary: str = ""
+
+
+class LocalWatchTriageItem(BaseModel):
+    rule_keyword: str
+    urgency: str = "elevated"
+    rationale: str = ""
+
+
+class LocalOsintTriageResponse(BaseModel):
+    clusters: List[LocalOsintCluster] = Field(default_factory=list)
+    watch_triage: List[LocalWatchTriageItem] = Field(default_factory=list)
+    total_articles_scanned: int = 0
+    deduped_count: int = 0
+    model_used: str = ""
+    generated_at: str
+    cached: bool = False
+
+
+class LocalOsintTriageStatusResponse(BaseModel):
+    triage: Optional[LocalOsintTriageResponse] = None

@@ -13,9 +13,11 @@ import {
   Search,
   Sparkles,
   Tag,
+  UserCheck,
   X,
 } from "lucide-react";
 import { api } from "../api";
+import { InsiderForm4FeedPanel } from "../components/InsiderForm4FeedPanel";
 import { PreBuyPillButton } from "../components/PreBuyPillButton";
 import type {
   NewsDigestResponse,
@@ -31,6 +33,8 @@ interface Props {
   watchlist?: StockSummary[];
   ownedSymbols?: Set<string>;
   prebuyMap?: Record<string, PreBuyItem>;
+  refreshVersion?: number;
+  initialView?: "news" | "form4";
   onStagePreBuy?: (symbol: string, stage: PreBuyStage) => Promise<void> | void;
   onRemovePreBuy?: (symbol: string) => Promise<void> | void;
   onSelectStock: (symbol: string) => void;
@@ -111,10 +115,13 @@ export const NewsPage: React.FC<Props> = ({
   watchlist = [],
   ownedSymbols,
   prebuyMap,
+  refreshVersion = 0,
+  initialView,
   onStagePreBuy,
   onRemovePreBuy,
   onSelectStock,
 }) => {
+  const [scoopTab, setScoopTab] = useState<"news" | "form4">(initialView ?? "news");
   const [data, setData] = useState<NewsFeedResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -150,6 +157,12 @@ export const NewsPage: React.FC<Props> = ({
   };
 
   useEffect(() => {
+    if (initialView === "form4") {
+      setScoopTab("form4");
+    }
+  }, [initialView]);
+
+  useEffect(() => {
     loadNews(false);
     api
       .getCachedNewsDigest()
@@ -157,7 +170,7 @@ export const NewsPage: React.FC<Props> = ({
         if (res) setDigest(res);
       })
       .catch(() => {});
-  }, []);
+  }, [refreshVersion]);
 
   const handleGenerateDigest = async (forceRefresh = false) => {
     setDigestLoading(true);
@@ -329,24 +342,6 @@ export const NewsPage: React.FC<Props> = ({
     });
   }, [filteredArticles, groupStories, ownedSymbols]);
 
-  if (loading && !data) {
-    return (
-      <div className="py-16 text-center text-sm text-slate-400">
-        Fetching WSJ, Seeking Alpha, CNBC, MarketWatch, FT, Federal Reserve &amp; SEC EDGAR feeds...
-      </div>
-    );
-  }
-
-  if (error && !data) {
-    return (
-      <div className="p-6 rounded-xl bg-rose-500/10 border border-rose-500/30 text-sm text-rose-300">
-        {error}
-      </div>
-    );
-  }
-
-  if (!data) return null;
-
   return (
     <div className="space-y-5">
       {/* Header */}
@@ -361,20 +356,75 @@ export const NewsPage: React.FC<Props> = ({
           </div>
         </div>
 
-        <div className="flex items-center gap-3">
-          <span className="text-[11px] text-slate-500">
-            Updated: {new Date(data.updated_at).toLocaleTimeString()}
-          </span>
-          <button
-            onClick={() => loadNews(true)}
-            disabled={refreshing}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/30 text-cyan-300 text-xs font-medium disabled:opacity-50"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? "animate-spin" : ""}`} />
-            {refreshing ? "Refreshing..." : "Refresh Feed"}
-          </button>
-        </div>
+        {scoopTab === "news" && data && (
+          <div className="flex items-center gap-3">
+            <span className="text-[11px] text-slate-500">
+              Updated: {new Date(data.updated_at).toLocaleTimeString()}
+            </span>
+            <button
+              onClick={() => loadNews(true)}
+              disabled={refreshing}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/30 text-cyan-300 text-xs font-medium disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? "animate-spin" : ""}`} />
+              {refreshing ? "Refreshing..." : "Refresh Feed"}
+            </button>
+          </div>
+        )}
       </div>
+
+      {/* Scoop Tabs */}
+      <div className="flex flex-wrap items-center gap-1.5 border-b border-slate-800 pb-2.5 text-xs">
+        <button
+          type="button"
+          onClick={() => setScoopTab("news")}
+          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-semibold transition border ${
+            scoopTab === "news"
+              ? "bg-cyan-500/20 border-cyan-500/45 text-cyan-200"
+              : "border-transparent text-slate-400 hover:text-slate-200 hover:bg-slate-800/80"
+          }`}
+        >
+          <Newspaper className="w-3.5 h-3.5" />
+          News &amp; Filings
+          {data && (
+            <span className="px-1.5 py-0.2 rounded bg-slate-900/90 text-[10px] text-slate-300 tabular-nums">
+              {data.articles.length}
+            </span>
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setScoopTab("form4")}
+          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-semibold transition border ${
+            scoopTab === "form4"
+              ? "bg-cyan-500/20 border-cyan-500/45 text-cyan-200"
+              : "border-transparent text-slate-400 hover:text-slate-200 hover:bg-slate-800/80"
+          }`}
+        >
+          <UserCheck className="w-3.5 h-3.5" />
+          Form 4 Insider Filings
+        </button>
+      </div>
+
+      {scoopTab === "form4" ? (
+        <InsiderForm4FeedPanel
+          ownedSymbols={ownedSymbols}
+          prebuyMap={prebuyMap}
+          onStagePreBuy={onStagePreBuy}
+          onRemovePreBuy={onRemovePreBuy}
+          onSelectStock={onSelectStock}
+        />
+      ) : loading && !data ? (
+        <div className="py-16 text-center text-sm text-slate-400">
+          Fetching WSJ, Seeking Alpha, CNBC, MarketWatch, FT, Federal Reserve &amp; SEC EDGAR feeds...
+        </div>
+      ) : error && !data ? (
+        <div className="p-6 rounded-xl bg-rose-500/10 border border-rose-500/30 text-sm text-rose-300">
+          {error}
+        </div>
+      ) : !data ? null : (
+        <>
 
       {/* 1. AI News Digest & Market-Mover Pulse */}
       {digest ? (
@@ -851,6 +901,8 @@ export const NewsPage: React.FC<Props> = ({
             );
           })}
         </div>
+      )}
+        </>
       )}
     </div>
   );

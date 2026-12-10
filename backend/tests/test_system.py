@@ -10,7 +10,8 @@ BACKEND_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(BACKEND_DIR))
 
 from app import main
-from app.core import database
+from app.core import database, llm
+from app.core.url_safety import validate_local_llm_url
 
 
 @pytest.fixture
@@ -40,8 +41,17 @@ def test_system_settings_defaults_and_updates(system_client):
     assert body["enabled_apps"]["essays"] is True
     assert body["enabled_apps"]["watchroom"] is True
     assert body["background_jobs"]["stocks_watchlist_refresh"] is True
-    assert {a["id"] for a in body["registered_apps"]} == {"stocks", "essays", "baseball", "sitroom", "watchroom", "trips", "games"}
-    assert {j["id"] for j in body["registered_jobs"]} == {"stocks_watchlist_refresh", "sitroom_intel_refresh"}
+    assert {a["id"] for a in body["registered_apps"]} == {"stocks", "essays", "baseball", "sitroom", "watchroom", "trips", "games", "sidequest"}
+    assert {j["id"] for j in body["registered_jobs"]} == {
+        "stocks_watchlist_refresh",
+        "stocks_local_digest",
+        "sitroom_intel_refresh",
+        "sitroom_local_triage",
+        "baseball_local_scout",
+    }
+    assert body["background_jobs"]["stocks_local_digest"] is False
+    assert body["background_jobs"]["sitroom_local_triage"] is False
+    assert body["background_jobs"]["baseball_local_scout"] is False
 
     r_put = client.put(
         "/api/system/settings",
@@ -107,7 +117,7 @@ def test_system_settings_forbids_disabling_all_apps(system_client):
 
     r_bad = client.put(
         "/api/system/settings",
-        json={"enabled_apps": {"stocks": False, "essays": False, "baseball": False, "sitroom": False, "watchroom": False, "trips": False, "games": False}},
+        json={"enabled_apps": {"stocks": False, "essays": False, "baseball": False, "sitroom": False, "watchroom": False, "trips": False, "games": False, "sidequest": False}},
     )
     assert r_bad.status_code == 400
     assert "At least one app" in r_bad.json()["detail"]
@@ -170,3 +180,764 @@ def test_legacy_gemini_key_migration_and_refresh_guard(tmp_path):
         assert main._should_run_sitroom_refresh(conn2) is False
     finally:
         conn2.close()
+
+
+def test_local_llm_url_validation_and_settings_persistence(system_client):
+    _, client = system_client
+
+    assert validate_local_llm_url("http://127.0.0.1:8081/") == "http://127.0.0.1:8081"
+    assert validate_local_llm_url("http://192.168.1.50:8080") == "http://192.168.1.50:8080"
+    assert validate_local_llm_url("http://mac-studio.local:8081") == "http://mac-studio.local:8081"
+
+    for bad_url in (
+        "https://8.8.8.8:8081",
+        "http://169.254.169.254/latest",
+        "http://user:pass@127.0.0.1:8081",
+        "ftp://127.0.0.1:8081",
+        "https://evil.com",
+    ):
+        r_bad = client.put("/api/system/settings", json={"local_llm_url": bad_url})
+        assert r_bad.status_code == 400
+
+    assert client.put("/api/system/settings", json={"local_llm_routing": "bogus"}).status_code == 400
+    assert client.put("/api/system/settings", json={"local_llm_app_routes": {"essays": "bogus"}}).status_code == 400
+
+    r_ok = client.put(
+        "/api/system/settings",
+        json={
+            "local_llm_enabled": True,
+            "local_llm_url": "http://127.0.0.1:8081/",
+            "local_llm_model": "unsloth/Phi-4-mini-instruct-GGUF:Q4_K_M",
+            "local_llm_routing": "hybrid",
+            "local_llm_app_routes": {
+                "essays": "local_only",
+                "stocks": "cloud",
+                "games": "inherit",
+            },
+        },
+    )
+    assert r_ok.status_code == 200
+    body = r_ok.json()
+    assert body["local_llm_enabled"] is True
+    assert body["local_llm_url"] == "http://127.0.0.1:8081"
+    assert body["local_llm_model"] == "unsloth/Phi-4-mini-instruct-GGUF:Q4_K_M"
+    assert body["local_llm_routing"] == "hybrid"
+    assert body["local_llm_app_routes"] == {"essays": "local_only", "stocks": "cloud"}
+
+
+def test_local_llm_probe_endpoint_router_mode(system_client, monkeypatch):
+    _, client = system_client
+    llm._LOCAL_MODELS_CACHE.clear()
+
+    class _FakeResp:
+        def __init__(self, status_code, payload):
+            self.status_code = status_code
+            self._payload = payload
+            self.text = json.dumps(payload)
+
+        def json(self):
+            return self._payload
+
+    def fake_get(url, timeout=5):
+        assert url == "http://127.0.0.1:8081/v1/models"
+        return _FakeResp(
+            200,
+            {
+                "data": [
+                    {
+                        "id": "ggml-org/gemma-4-e4b-it-GGUF:Q4_0",
+                        "status": {"value": "unloaded"},
+                        "architecture": {"input_modalities": ["text", "image"]},
+                        "meta": {"n_ctx": 16384},
+                    },
+                    {
+                        "id": "unsloth/Phi-4-mini-instruct-GGUF:Q4_K_M",
+                        "status": {"value": "loaded"},
+                        "architecture": {"input_modalities": ["text"]},
+                        "meta": {"n_ctx": 16384},
+                        "memory": {
+                            "effective": {
+                                "devices": [
+                                    {"kind": "device", "model": 2483623296, "context": 1143472128, "compute": 92551184},
+                                    {"kind": "host", "model": 504161280, "context": 0, "compute": 42223712},
+                                ]
+                            }
+                        },
+                    },
+                ]
+            },
+        )
+
+    def fake_post(url, json=None, timeout=None):
+        assert url == "http://127.0.0.1:8081/v1/chat/completions"
+        assert json["model"] == "unsloth/Phi-4-mini-instruct-GGUF:Q4_K_M"
+        return _FakeResp(
+            200,
+            {
+                "choices": [{"message": {"role": "assistant", "content": '{"status": "ok"}'}}],
+                "timings": {"predicted_per_second": 64.25},
+            },
+        )
+
+    monkeypatch.setattr(llm.requests, "get", fake_get)
+    monkeypatch.setattr(llm.requests, "post", fake_post)
+
+    r = client.post("/api/system/local-llm/probe", json={"url": "http://127.0.0.1:8081", "run_test": True})
+    assert r.status_code == 200
+    data = r.json()
+    assert data["reachable"] is True
+    assert data["loaded_model"] == "unsloth/Phi-4-mini-instruct-GGUF:Q4_K_M"
+    assert data["test_ok"] is True
+    assert data["tokens_per_sec"] == 64.2 or data["tokens_per_sec"] == 64.3
+    assert data["models"][1]["vram_gb"] == 3.72
+
+    assert client.post("/api/system/local-llm/probe", json={"url": "https://8.8.8.8"}).status_code == 400
+
+
+def test_local_llm_hybrid_privacy_per_app_and_tool_calling(system_client, monkeypatch):
+    db_file, _ = system_client
+    llm._LOCAL_MODELS_CACHE.clear()
+
+    class _FakeResp:
+        def __init__(self, status_code, payload):
+            self.status_code = status_code
+            self._payload = payload
+            self.text = json.dumps(payload)
+
+        def json(self):
+            return self._payload
+
+    conn = database.get_connection(db_file)
+    try:
+        database.save_core_settings(
+            conn,
+            {
+                "gemini_api_key": "",
+                "local_llm_enabled": True,
+                "local_llm_url": "http://127.0.0.1:8081",
+                "local_llm_model": "Phi-4-mini",
+                "local_llm_routing": "hybrid",
+                "local_llm_app_routes": {"essays": "local_only", "stocks": "cloud"},
+            },
+        )
+        # Hybrid allows running without Gemini key via sentinel
+        assert llm.require_gemini_key(conn, app_id="essays") == llm.LOCAL_LLM_SENTINEL
+    finally:
+        conn.close()
+
+    # 1. Local text JSON call succeeds without Gemini key and strips <think> blocks
+    calls = []
+
+    def fake_post(url, headers=None, json=None, timeout=None):
+        calls.append((url, json))
+        if url.startswith("http://127.0.0.1:8081"):
+            return _FakeResp(
+                200,
+                {
+                    "choices": [
+                        {
+                            "message": {
+                                "role": "assistant",
+                                "content": '<think>private reasoning</think>\n{"answer": "local-ok"}',
+                            }
+                        }
+                    ]
+                },
+            )
+        return _FakeResp(
+            200,
+            {"candidates": [{"content": {"parts": [{"text": '{"answer": "cloud-ok"}'}]}}]},
+        )
+
+    monkeypatch.setattr(llm.requests, "post", fake_post)
+    monkeypatch.setattr(
+        llm.requests,
+        "get",
+        lambda url, timeout=5: _FakeResp(
+            200,
+            {
+                "data": [
+                    {
+                        "id": "Phi-4-mini",
+                        "status": {"value": "loaded"},
+                        "architecture": {"input_modalities": ["text"]},
+                    }
+                ]
+            },
+        ),
+    )
+
+    tok_essays = llm.set_active_llm_app("essays")
+    try:
+        out = llm.call_gemini_json(llm.LOCAL_LLM_SENTINEL, "Say ok")
+        assert out == {"answer": "local-ok"}
+        assert llm.get_last_llm_model_used() == "local:Phi-4-mini"
+    finally:
+        llm.reset_active_llm_app(tok_essays)
+
+    # 2. Per-app override: stocks=cloud uses Gemini even when global routing is hybrid
+    tok_stocks = llm.set_active_llm_app("stocks")
+    try:
+        out_cloud = llm.call_gemini_json("real-gemini-key", "Say ok")
+        assert out_cloud == {"answer": "cloud-ok"}
+        assert calls[-1][0].startswith("https://generativelanguage.googleapis.com/")
+    finally:
+        llm.reset_active_llm_app(tok_stocks)
+
+    # 3. Multimodal fallback on text-only local model: hybrid falls back to Gemini; local_only blocks
+    tok_games = llm.set_active_llm_app("games")
+    try:
+        out_mm_fallback = llm.call_gemini_multimodal_json(
+            "real-gemini-key", "Describe image", "image/png", b"\x89PNG\r\n\x1a\n"
+        )
+        assert out_mm_fallback == {"answer": "cloud-ok"}
+    finally:
+        llm.reset_active_llm_app(tok_games)
+
+    tok_essays = llm.set_active_llm_app("essays")
+    try:
+        with pytest.raises(ValueError, match="does not support"):
+            llm.call_gemini_multimodal_json(
+                "real-gemini-key", "Describe image", "image/png", b"\x89PNG\r\n\x1a\n"
+            )
+    finally:
+        llm.reset_active_llm_app(tok_essays)
+
+    # 4. Hybrid falls back to Gemini on local error; local_only refuses fallback
+    def failing_local_post(url, headers=None, json=None, timeout=None):
+        if url.startswith("http://127.0.0.1:8081"):
+            raise llm.requests.ConnectionError("connection refused")
+        return _FakeResp(
+            200,
+            {"candidates": [{"content": {"parts": [{"text": '{"answer": "cloud-fallback"}'}]}}]},
+        )
+
+    monkeypatch.setattr(llm.requests, "post", failing_local_post)
+    tok_games = llm.set_active_llm_app("games")
+    try:
+        assert llm.call_gemini_json("real-gemini-key", "hello") == {"answer": "cloud-fallback"}
+    finally:
+        llm.reset_active_llm_app(tok_games)
+
+    tok_essays = llm.set_active_llm_app("essays")
+    try:
+        with pytest.raises(ValueError, match="Local LLM error"):
+            llm.call_gemini_json("real-gemini-key", "hello")
+    finally:
+        llm.reset_active_llm_app(tok_essays)
+
+    # 5. Tool-calling translation (Gemini functionDeclarations <-> OpenAI tools/tool_calls)
+    tool_payloads = []
+
+    def fake_tool_post(url, headers=None, json=None, timeout=None):
+        tool_payloads.append(json)
+        if len(tool_payloads) == 1:
+            return _FakeResp(
+                200,
+                {
+                    "choices": [
+                        {
+                            "message": {
+                                "role": "assistant",
+                                "content": None,
+                                "tool_calls": [
+                                    {
+                                        "id": "call_abc",
+                                        "type": "function",
+                                        "function": {
+                                            "name": "lookup_quote",
+                                            "arguments": '{"ticker": "NVDA"}',
+                                        },
+                                    }
+                                ],
+                            }
+                        }
+                    ]
+                },
+            )
+        return _FakeResp(
+            200,
+            {"choices": [{"message": {"role": "assistant", "content": "NVDA is trading strongly."}}]},
+        )
+
+    monkeypatch.setattr(llm.requests, "post", fake_tool_post)
+    tok_games = llm.set_active_llm_app("games")
+    try:
+        decls = [
+            {
+                "name": "lookup_quote",
+                "description": "Fetch quote",
+                "parameters": {
+                    "type": "OBJECT",
+                    "properties": {"ticker": {"type": "STRING"}},
+                    "required": ["ticker"],
+                },
+            }
+        ]
+        contents = [{"role": "user", "parts": [{"text": "Check NVDA"}]}]
+        turn1 = llm.call_gemini_tool_turn(llm.LOCAL_LLM_SENTINEL, contents, decls, system_instruction="Be concise")
+        assert turn1["model"] == "local:Phi-4-mini"
+        assert turn1["function_calls"] == [{"name": "lookup_quote", "args": {"ticker": "NVDA"}}]
+        assert tool_payloads[0]["tools"][0]["function"]["parameters"]["type"] == "object"
+
+        contents.append(turn1["content"])
+        contents.append({"role": "user", "parts": [{"functionResponse": {"name": "lookup_quote", "response": {"price": 140}}}]})
+        turn2 = llm.call_gemini_tool_turn(llm.LOCAL_LLM_SENTINEL, contents, decls, system_instruction="Be concise")
+        assert turn2["text"] == "NVDA is trading strongly."
+        assert any(m.get("role") == "tool" and m.get("tool_call_id") == "call_abc" for m in tool_payloads[1]["messages"])
+    finally:
+        llm.reset_active_llm_app(tok_games)
+
+
+def test_call_local_loaded_json_avoids_vram_swap(system_client, monkeypatch):
+    db_file, _ = system_client
+    llm._LOCAL_MODELS_CACHE.clear()
+
+    class _FakeResp:
+        def __init__(self, status_code, payload):
+            self.status_code = status_code
+            self._payload = payload
+            self.text = json.dumps(payload)
+
+        def json(self):
+            return self._payload
+
+    conn = database.get_connection(db_file)
+    try:
+        database.save_core_settings(
+            conn,
+            {
+                "local_llm_enabled": True,
+                "local_llm_url": "http://127.0.0.1:8081",
+                "local_llm_model": "unloaded-30b",
+            },
+        )
+        # Case A: All router models are unloaded -> refuse rather than trigger VRAM swap
+        monkeypatch.setattr(
+            llm.requests,
+            "get",
+            lambda url, timeout=5: _FakeResp(
+                200,
+                {"data": [{"id": "unloaded-30b", "status": {"value": "unloaded"}}]},
+            ),
+        )
+        with pytest.raises(ValueError, match="automatic VRAM swap"):
+            llm.call_local_loaded_json(conn, "Ping")
+
+        # Case B: Loaded model exists -> ignores unloaded configured model and uses loaded one
+        posted_models = []
+
+        def fake_post(url, json=None, timeout=None):
+            posted_models.append(json["model"])
+            return _FakeResp(200, {"choices": [{"message": {"role": "assistant", "content": '{"ok": true}'}}]})
+
+        monkeypatch.setattr(
+            llm.requests,
+            "get",
+            lambda url, timeout=5: _FakeResp(
+                200,
+                {
+                    "data": [
+                        {"id": "unloaded-30b", "status": {"value": "unloaded"}},
+                        {"id": "loaded-phi4", "status": {"value": "loaded"}},
+                    ]
+                },
+            ),
+        )
+        monkeypatch.setattr(llm.requests, "post", fake_post)
+        res, model_used = llm.call_local_loaded_json(conn, "Ping")
+        assert res == {"ok": True}
+        assert model_used == "local:loaded-phi4"
+        assert posted_models == ["loaded-phi4"]
+    finally:
+        conn.close()
+
+
+def test_system_desk_weather_endpoint_mocked(system_client, monkeypatch):
+    from app.core import system_router
+
+    _, client = system_client
+    system_router._WEATHER_CACHE.clear()
+
+    r_home = client.put("/api/system/settings", json={"home_city": "Austin, TX"})
+    assert r_home.status_code == 200
+
+    class _FakeResp:
+        def __init__(self, status_code, payload):
+            self.status_code = status_code
+            self._payload = payload
+
+        def json(self):
+            return self._payload
+
+    calls = []
+
+    def fake_get(url, params=None, headers=None, timeout=6):
+        calls.append((url, dict(params or {})))
+        if "geocoding-api.open-meteo.com" in url:
+            q = (params or {}).get("name", "")
+            if q == "Austin, TX":
+                return _FakeResp(200, {"results": []})
+            if q == "Austin":
+                return _FakeResp(
+                    200,
+                    {
+                        "results": [
+                            {
+                                "name": "Austin",
+                                "admin1": "Texas",
+                                "country_code": "US",
+                                "latitude": 30.2672,
+                                "longitude": -97.7431,
+                            }
+                        ]
+                    },
+                )
+            return _FakeResp(
+                200,
+                {
+                    "results": [
+                        {
+                            "name": "Chicago",
+                            "admin1": "Illinois",
+                            "country_code": "US",
+                            "latitude": 41.8781,
+                            "longitude": -87.6298,
+                        }
+                    ]
+                },
+            )
+
+        assert "api.open-meteo.com" in url
+        return _FakeResp(
+            200,
+            {
+                "timezone": "America/Chicago",
+                "current": {
+                    "temperature_2m": 72.4,
+                    "apparent_temperature": 71.0,
+                    "relative_humidity_2m": 48,
+                    "weather_code": 1,
+                    "wind_speed_10m": 8.5,
+                    "is_day": 1,
+                },
+                "daily": {
+                    "time": ["2026-12-09", "2026-12-10"],
+                    "temperature_2m_max": [75.0, 77.2],
+                    "temperature_2m_min": [52.1, 54.0],
+                    "weather_code": [1, 2],
+                    "precipitation_probability_max": [10, 20],
+                },
+            },
+        )
+
+    monkeypatch.setattr(system_router.requests, "get", fake_get)
+
+    r1 = client.get("/api/system/weather")
+    assert r1.status_code == 200, r1.text
+    d1 = r1.json()
+    assert d1["location_label"] == "Austin, TX"
+    assert d1["temp_f"] == 72.4
+    assert d1["condition"] == "Mainly Clear"
+    assert len(d1["daily"]) == 2
+    assert len(calls) == 3  # Austin, TX empty -> Austin -> forecast
+
+    # Second call within TTL hits cache without triggering new HTTP calls
+    r2 = client.get("/api/system/weather")
+    assert r2.status_code == 200
+    assert r2.json()["location_label"] == "Austin, TX"
+    assert len(calls) == 3
+
+    # Explicit city + force bypasses cache
+    r3 = client.get("/api/system/weather?city=Chicago&force=true")
+    assert r3.status_code == 200
+    assert r3.json()["location_label"] == "Chicago, IL"
+    assert len(calls) == 5
+
+
+def test_system_desk_ask_endpoint_mocked(system_client, monkeypatch):
+    from app.core import system_router
+
+    _, client = system_client
+
+    # Empty question rejected with 400
+    assert client.post("/api/system/desk-ask", json={"question": "   "}).status_code == 400
+    assert (
+        client.post("/api/system/desk-ask", json={"question": "Hi", "provider": "invalid"}).status_code
+        == 400
+    )
+
+    assert client.put("/api/system/settings", json={"local_llm_enabled": True}).status_code == 200
+
+    local_calls = []
+    cloud_calls = []
+
+    def fake_local(conn, prompt, temperature=0.2, timeout=60):
+        local_calls.append(prompt)
+        if "TRIGGER_LOCAL_FAIL" in prompt:
+            raise RuntimeError("Local model offline")
+        return {"answer": "Local reply!"}, "local:phi-4-mini"
+
+    def fake_cloud(conn, prompt, temperature=0.2, timeout=45):
+        cloud_calls.append(prompt)
+        return {"answer": "Cloud reply!"}, "gemini-2.5-flash"
+
+    monkeypatch.setattr(system_router, "call_local_loaded_json", fake_local)
+    monkeypatch.setattr(system_router, "call_gemini_cloud_only_json", fake_cloud)
+
+    # provider="auto" uses local when enabled and healthy
+    r_auto = client.post(
+        "/api/system/desk-ask",
+        json={
+            "question": "What is P/E?",
+            "history": [{"role": "user", "text": "Prev Q"}, {"role": "assistant", "text": "Prev A"}],
+            "provider": "auto",
+        },
+    )
+    assert r_auto.status_code == 200, r_auto.text
+    d_auto = r_auto.json()
+    assert d_auto["answer"] == "Local reply!"
+    assert d_auto["model_used"] == "local:phi-4-mini"
+    assert d_auto["provider_used"] == "local"
+    assert len(local_calls) == 1
+    assert "Prev Q" in local_calls[0]
+
+    # provider="auto" falls back to cloud if local fails
+    r_fb = client.post(
+        "/api/system/desk-ask",
+        json={"question": "TRIGGER_LOCAL_FAIL", "provider": "auto"},
+    )
+    assert r_fb.status_code == 200
+    d_fb = r_fb.json()
+    assert d_fb["answer"] == "Cloud reply!"
+    assert d_fb["model_used"] == "gemini-2.5-flash"
+    assert d_fb["provider_used"] == "cloud"
+
+    # Explicit local & cloud routing
+    r_loc = client.post("/api/system/desk-ask", json={"question": "Hi local", "provider": "local"})
+    assert r_loc.status_code == 200
+    assert r_loc.json()["provider_used"] == "local"
+
+    r_cld = client.post("/api/system/desk-ask", json={"question": "Hi cloud", "provider": "cloud"})
+    assert r_cld.status_code == 200
+    assert r_cld.json()["provider_used"] == "cloud"
+
+
+def test_system_desk_weather_current_location_mocked(system_client, monkeypatch):
+    from app.core import system_router
+
+    _, client = system_client
+    system_router._WEATHER_CACHE.clear()
+    system_router._IP_LOC_CACHE = None
+
+    class _FakeResp:
+        def __init__(self, status_code, payload):
+            self.status_code = status_code
+            self._payload = payload
+
+        def json(self):
+            return self._payload
+
+    calls = []
+
+    def fake_get(url, params=None, headers=None, timeout=6):
+        calls.append(url)
+        if "bigdatacloud.net" in url:
+            return _FakeResp(
+                200,
+                {"city": "Charlotte", "principalSubdivision": "North Carolina", "countryCode": "US"},
+            )
+        if "ip-api.com" in url:
+            return _FakeResp(
+                200,
+                {
+                    "status": "success",
+                    "city": "Raleigh",
+                    "region": "NC",
+                    "countryCode": "US",
+                    "lat": 35.7796,
+                    "lon": -78.6382,
+                },
+            )
+        assert "api.open-meteo.com" in url
+        return _FakeResp(
+            200,
+            {
+                "timezone": "America/New_York",
+                "current": {
+                    "temperature_2m": 64.2,
+                    "apparent_temperature": 62.5,
+                    "relative_humidity_2m": 55,
+                    "weather_code": 2,
+                    "wind_speed_10m": 7.4,
+                    "is_day": 1,
+                },
+                "daily": {
+                    "time": ["2026-12-09", "2026-12-10"],
+                    "temperature_2m_max": [68.0, 70.0],
+                    "temperature_2m_min": [45.0, 47.0],
+                    "weather_code": [2, 0],
+                    "precipitation_probability_max": [15, 5],
+                },
+            },
+        )
+
+    monkeypatch.setattr(system_router.requests, "get", fake_get)
+
+    # 1. Explicit lat/lon (browser geolocation path)
+    r_geo = client.get("/api/system/weather?lat=35.22&lon=-80.84")
+    assert r_geo.status_code == 200, r_geo.text
+    d_geo = r_geo.json()
+    assert d_geo["location_label"] == "Charlotte, NC"
+    assert d_geo["temp_f"] == 64.2
+    assert d_geo["condition"] == "Partly Cloudy"
+
+    # 2. Invalid coordinates return 400
+    assert client.get("/api/system/weather?lat=120&lon=-80").status_code == 400
+
+    # 3. auto_location=true falls back to IP location when browser coordinates unavailable
+    r_ip = client.get("/api/system/weather?auto_location=true")
+    assert r_ip.status_code == 200, r_ip.text
+    assert r_ip.json()["location_label"] == "Raleigh, NC"
+    assert any("ip-api.com" in u for u in calls)
+
+
+def test_system_desk_window_dock_endpoint_and_monitor_selection(system_client, monkeypatch):
+    from app.core import system_router
+
+    _, client = system_client
+
+    # Unit-test monitor sorting and Monitor 2 ultrawide selection
+    monitors = [
+        {"left": 2480, "top": 2160, "width": 2560, "height": 720, "primary": False},
+        {"left": 0, "top": 0, "width": 7680, "height": 2160, "primary": True},
+    ]
+    idx, target = system_router._select_target_monitor(monitors, 2)
+    assert idx == 2
+    assert target["width"] == 2560 and target["height"] == 720
+    assert target["left"] == 2480 and target["top"] == 2160
+
+    idx_primary, target_primary = system_router._select_target_monitor(monitors, 1)
+    assert idx_primary == 1
+    assert target_primary["primary"] is True
+
+    # Single-monitor fallback stays valid
+    single = [{"left": 0, "top": 0, "width": 1920, "height": 1080, "primary": True}]
+    idx_single, mon_single = system_router._select_target_monitor(single, 2)
+    assert idx_single == 1
+    assert mon_single["width"] == 1920
+
+    # Endpoint validation
+    assert client.post("/api/system/desk-window/dock", json={"title_hint": "   "}).status_code == 400
+    assert client.post("/api/system/desk-window/dock", json={"title_hint": "Desk", "monitor": 0}).status_code == 400
+
+    # Mocked endpoint execution
+    captured = {}
+
+    def fake_dock(title_hint: str, monitor: int = 2, fullscreen=True):
+        captured["args"] = (title_hint, monitor, fullscreen)
+        return system_router.DeskWindowDockResponse(
+            ok=True,
+            message="Docked to Monitor 2 (2560x720) in borderless fullscreen.",
+            monitor_count=2,
+            monitor_index=2,
+            bounds={"left": 2480, "top": 2160, "width": 2560, "height": 720},
+            fullscreen=True,
+        )
+
+    monkeypatch.setattr(system_router, "_dock_desk_window_win32", fake_dock)
+    resp = client.post(
+        "/api/system/desk-window/dock",
+        json={"title_hint": "Credenza Desk Companion", "monitor": 2, "fullscreen": True},
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["ok"] is True
+    assert body["monitor_index"] == 2
+    assert body["bounds"]["width"] == 2560
+    assert body["fullscreen"] is True
+    assert captured["args"] == ("Credenza Desk Companion", 2, True)
+
+
+def test_system_desk_live_streams_presets_and_resolver_mocked(system_client, monkeypatch):
+    from app.core import system_router
+
+    _, client = system_client
+    system_router._DESK_STREAM_CACHE.clear()
+
+    r_presets = client.get("/api/system/desk-streams/presets")
+    assert r_presets.status_code == 200, r_presets.text
+    presets = r_presets.json()
+    preset_ids = {p["id"] for p in presets}
+    assert {
+        "bloomberg",
+        "yahoo_finance",
+        "cnbc",
+        "schwab",
+        "al_jazeera",
+        "dw_news",
+        "abc_news",
+        "aquarium",
+        "shibuya",
+        "times_square",
+        "jazz_cafe",
+    }.issubset(preset_ids)
+
+    class _FakeResp:
+        def __init__(self, status_code, text):
+            self.status_code = status_code
+            self.text = text
+
+    def fake_get(url, headers=None, timeout=10):
+        if "/@earthcam/streams" in url:
+            payload = {
+                "contents": [
+                    {
+                        "videoRenderer": {
+                            "videoId": "other123456",
+                            "title": {"runs": [{"text": "Miami Beach Skyline Cam"}]},
+                            "badges": [{"metadataBadgeRenderer": {"style": "BADGE_STYLE_TYPE_LIVE_NOW"}}],
+                        }
+                    },
+                    {
+                        "videoRenderer": {
+                            "videoId": "tsqLive1234",
+                            "title": {"runs": [{"text": "EarthCam Live: Times Square NYC 4K"}]},
+                            "badges": [{"metadataBadgeRenderer": {"style": "BADGE_STYLE_TYPE_LIVE_NOW"}}],
+                        }
+                    },
+                ]
+            }
+            html_doc = f'<html><script>var ytInitialData = {json.dumps(payload)};</script></html>'
+            return _FakeResp(200, html_doc)
+        if "/@YahooFinance/live" in url:
+            html_doc = (
+                '<html><head><link rel="canonical" href="https://www.youtube.com/watch?v=yfLive98765">'
+                '<meta property="og:title" content="Yahoo Finance Live Coverage"></head>'
+                '<script>{"externalId":"UC-iQfm48s_9f0-2jz_J5KeA"}</script></html>'
+            )
+            return _FakeResp(200, html_doc)
+        return _FakeResp(404, "")
+
+    monkeypatch.setattr(system_router.requests, "get", fake_get)
+
+    r_tsq = client.post("/api/system/desk-streams/resolve", json={"preset_id": "times_square"})
+    assert r_tsq.status_code == 200, r_tsq.text
+    tsq = r_tsq.json()
+    assert tsq["video_id"] == "tsqLive1234"
+    assert "youtube.com/embed/tsqLive1234" in tsq["embed_url"]
+    assert tsq["is_live"] is True
+
+    r_yf = client.post("/api/system/desk-streams/resolve", json={"url": "https://www.youtube.com/@YahooFinance/live"})
+    assert r_yf.status_code == 200, r_yf.text
+    yf = r_yf.json()
+    assert yf["video_id"] == "yfLive98765"
+    assert yf["channel_id"] == "UC-iQfm48s_9f0-2jz_J5KeA"
+
+    assert client.post("/api/system/desk-streams/resolve", json={"url": "https://evil.example.com/live"}).status_code == 400
+    assert client.post("/api/system/desk-streams/resolve", json={}).status_code == 400
+
+
+
+
+

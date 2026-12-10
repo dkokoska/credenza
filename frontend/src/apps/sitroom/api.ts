@@ -3,6 +3,8 @@ import type {
   FlashpointsResponse,
   GlobalBriefResponse,
   GlobalBriefStatusResponse,
+  LocalOsintTriageResponse,
+  LocalOsintTriageStatusResponse,
   MapResponse,
   MarketImpactResponse,
   NewsResponse,
@@ -140,6 +142,14 @@ export const sitroomApi = {
   deleteWatchRule: (ruleId: number) =>
     request<{ deleted: boolean; id: number }>(`/api/sitroom/watches/${ruleId}`, {
       method: "DELETE",
+    }),
+
+  getLocalTriage: () =>
+    request<LocalOsintTriageStatusResponse>("/api/sitroom/local-triage"),
+
+  runLocalTriage: (force = true) =>
+    request<LocalOsintTriageResponse>(`/api/sitroom/local-triage?force=${force}`, {
+      method: "POST",
     }),
 };
 
