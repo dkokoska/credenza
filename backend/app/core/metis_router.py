@@ -1,0 +1,597 @@
+from __future__ import annotations
+
+import html
+from typing import Any, Dict, List, Optional
+
+from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi.responses import HTMLResponse
+from pydantic import BaseModel, Field
+
+from .agent_runtime import delete_core_agent_thread, get_core_agent_thread, list_core_agent_threads
+from .database import get_connection
+from .metis_agent import (
+    check_and_notify_desk_timer_completion,
+    resolve_metis_pending_action,
+    run_metis_arcade_action,
+    run_metis_proactive_pulse,
+    run_metis_turn,
+)
+from .metis_db import (
+    control_desk_timer,
+    create_memory,
+    delete_memory,
+    dismiss_nudges,
+    get_active_game_session,
+    get_desk_timer,
+    get_metis_config,
+    get_ui_commands_since,
+    is_in_quiet_hours,
+    list_memories,
+    list_nudges,
+    list_pending_actions,
+    mark_nudges_read,
+    mask_metis_config,
+    public_game_view,
+    push_ui_command,
+    save_metis_config,
+    update_memory,
+)
+from .metis_gmail import (
+    build_gmail_auth_url,
+    complete_gmail_oauth_callback,
+    test_gmail_connection,
+)
+from .metis_telegram import (
+    pair_latest_telegram_chat,
+    probe_telegram_bot,
+    send_telegram_push,
+)
+from .scheduler import notify_scheduler_wakeup
+
+router = APIRouter(prefix="/api/metis", tags=["metis"])
+
+
+class MetisConfigUpdate(BaseModel):
+    enabled: Optional[bool] = None
+    voice: Optional[str] = None
+    wake_word_default_on: Optional[bool] = None
+    auto_sleep_silence_sec: Optional[int] = None
+    chime_enabled: Optional[bool] = None
+    spoken_desk_alerts: Optional[bool] = None
+    quiet_hours_enabled: Optional[bool] = None
+    quiet_hours_start: Optional[int] = None
+    quiet_hours_end: Optional[int] = None
+    proactive_morning_brief: Optional[bool] = None
+    morning_brief_hour: Optional[int] = None
+    proactive_close_wrap: Optional[bool] = None
+    close_wrap_hour: Optional[int] = None
+    proactive_prebuy_alerts: Optional[bool] = None
+    proactive_holding_alerts: Optional[bool] = None
+    proactive_sports_alerts: Optional[bool] = None
+    proactive_email_morning_digest: Optional[bool] = None
+    telegram_nudge_filter: Optional[str] = None
+    gmail_enabled: Optional[bool] = None
+    gmail_auth_mode: Optional[str] = None
+    gmail_address: Optional[str] = None
+    gmail_app_password: Optional[str] = None
+    clear_gmail_app_password: bool = False
+    gmail_client_id: Optional[str] = None
+    gmail_client_secret: Optional[str] = None
+    clear_gmail_client_secret: bool = False
+    telegram_enabled: Optional[bool] = None
+    telegram_bot_token: Optional[str] = None
+    clear_telegram_bot_token: bool = False
+    telegram_allowed_chat_id: Optional[str] = None
+
+
+class MetisChatRequest(BaseModel):
+    message: str
+    thread_id: Optional[int] = None
+    channel: str = "web"
+    active_context: Optional[Dict[str, Any]] = None
+    screen_image_b64: Optional[str] = None
+
+
+class MetisMemoryRequest(BaseModel):
+    category: str = "preference"
+    title: str
+    content: str
+    importance: int = Field(default=3, ge=1, le=5)
+    pinned: bool = True
+
+
+class MetisMemoryUpdate(BaseModel):
+    category: Optional[str] = None
+    title: Optional[str] = None
+    content: Optional[str] = None
+    importance: Optional[int] = Field(default=None, ge=1, le=5)
+    pinned: Optional[bool] = None
+
+
+class MetisActionResolveRequest(BaseModel):
+    approve: bool
+
+
+class MetisNudgesReadRequest(BaseModel):
+    nudge_ids: Optional[List[int]] = None
+
+
+class MetisNudgesDismissRequest(BaseModel):
+    nudge_ids: Optional[List[int]] = None
+    read_only: bool = False
+
+
+class MetisBriefingRunRequest(BaseModel):
+    brief_type: Optional[str] = None
+
+
+class MetisArcadeRequest(BaseModel):
+    action: str = "status"
+    mode: Optional[str] = None
+    topic: Optional[str] = None
+    user_input: Optional[str] = None
+
+
+class MetisTelegramProbeRequest(BaseModel):
+    bot_token: Optional[str] = None
+
+
+class MetisTelegramTestRequest(BaseModel):
+    message: str = "Metis test ping from Credenza!"
+
+
+class MetisTimerControlRequest(BaseModel):
+    action: str = "status"
+    minutes: Optional[float] = None
+    seconds: Optional[int] = None
+    label: Optional[str] = None
+    muted: Optional[bool] = None
+    emit_ui_command: bool = True
+
+
+def _build_gmail_redirect_uri(request: Request) -> str:
+    return str(request.url_for("metis_gmail_oauth_callback"))
+
+
+def _oauth_callback_html(ok: bool, message: str, email_addr: str = "") -> HTMLResponse:
+    title = "Gmail Connected to Metis" if ok else "Gmail Connection Issue"
+    accent = "#34d399" if ok else "#fb7185"
+    safe_msg = html.escape(message)
+    safe_addr = html.escape(email_addr)
+    body = f"""<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>{html.escape(title)}</title></head>
+<body style="margin:0;background:#090f1d;color:#e2e8f0;font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;">
+  <div style="max-width:440px;padding:28px;border-radius:14px;background:#0d1424;border:1px solid #1e293b;text-align:center;">
+    <h2 style="margin:0 0 10px;color:{accent};font-size:18px;">{html.escape(title)}</h2>
+    <p style="margin:0 0 12px;font-size:14px;color:#cbd5e1;">{safe_msg}</p>
+    {f'<p style="margin:0 0 14px;font-size:12px;color:#94a3b8;">Account: {safe_addr}</p>' if safe_addr else ''}
+    <button onclick="window.close()" style="padding:8px 16px;border-radius:8px;border:0;background:#06b6d4;color:#020617;font-weight:700;cursor:pointer;">Close Window</button>
+  </div>
+  <script>
+    try {{
+      if (window.opener) {{
+        window.opener.postMessage({{ type: "metis-gmail-oauth", ok: {"true" if ok else "false"} }}, window.location.origin);
+      }}
+      if ({"true" if ok else "false"}) {{
+        setTimeout(() => window.close(), 1400);
+      }}
+    }} catch (e) {{}}
+  </script>
+</body>
+</html>"""
+    return HTMLResponse(content=body, status_code=200 if ok else 400)
+
+
+@router.get("/state")
+def get_metis_state(after_cmd_seq: int = Query(default=0, ge=0)):
+    conn = get_connection()
+    try:
+        cfg = get_metis_config(conn)
+        timer, _ = check_and_notify_desk_timer_completion(conn)
+        latest_seq, commands = get_ui_commands_since(after_cmd_seq)
+        pending = list_pending_actions(conn, status="pending", limit=20)
+        nudges = list_nudges(conn, unread_only=False, limit=25)
+        memories = list_memories(conn, limit=30)
+        active_game = public_game_view(get_active_game_session(conn))
+        return {
+            "config": mask_metis_config(cfg),
+            "in_quiet_hours": is_in_quiet_hours(cfg),
+            "timer": timer,
+            "pending_actions": pending,
+            "pending_count": len(pending),
+            "nudges": nudges,
+            "unread_nudge_count": sum(1 for n in nudges if not n["read"]),
+            "memories": memories,
+            "active_game": active_game,
+            "cmd_seq": latest_seq,
+            "commands": commands,
+        }
+    finally:
+        conn.close()
+
+
+@router.get("/config")
+def read_metis_config():
+    conn = get_connection()
+    try:
+        return mask_metis_config(get_metis_config(conn))
+    finally:
+        conn.close()
+
+
+@router.put("/config")
+def update_metis_config(payload: MetisConfigUpdate):
+    conn = get_connection()
+    try:
+        patch: Dict[str, Any] = {}
+        raw = payload.model_dump(exclude_none=True)
+
+        if raw.pop("clear_gmail_app_password", False):
+            patch["gmail_app_password"] = ""
+        elif "gmail_app_password" in raw and not str(raw["gmail_app_password"]).strip():
+            raw.pop("gmail_app_password", None)
+
+        if raw.pop("clear_gmail_client_secret", False):
+            patch["gmail_client_secret"] = ""
+        elif "gmail_client_secret" in raw and not str(raw["gmail_client_secret"]).strip():
+            raw.pop("gmail_client_secret", None)
+
+        if raw.pop("clear_telegram_bot_token", False):
+            patch["telegram_bot_token"] = ""
+            patch["telegram_bot_username"] = ""
+        elif "telegram_bot_token" in raw and not str(raw["telegram_bot_token"]).strip():
+            raw.pop("telegram_bot_token", None)
+
+        if "telegram_allowed_chat_id" in raw and not str(raw["telegram_allowed_chat_id"]).strip():
+            patch["telegram_chat_label"] = ""
+
+        patch.update(raw)
+        saved = save_metis_config(conn, patch)
+        notify_scheduler_wakeup()
+        return mask_metis_config(saved)
+    finally:
+        conn.close()
+
+
+@router.post("/chat")
+def metis_chat(payload: MetisChatRequest):
+    conn = get_connection()
+    try:
+        return run_metis_turn(
+            conn,
+            payload.message,
+            thread_id=payload.thread_id,
+            channel=payload.channel,
+            active_context=payload.active_context,
+            screen_image_b64=payload.screen_image_b64,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.get("/threads")
+def metis_list_threads():
+    conn = get_connection()
+    try:
+        return {"threads": list_core_agent_threads(conn, "metis")}
+    finally:
+        conn.close()
+
+
+@router.get("/threads/{thread_id}")
+def metis_get_thread(thread_id: int):
+    conn = get_connection()
+    try:
+        return get_core_agent_thread(conn, "metis", thread_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.delete("/threads/{thread_id}")
+def metis_delete_thread(thread_id: int):
+    conn = get_connection()
+    try:
+        ok = delete_core_agent_thread(conn, "metis", thread_id)
+        if not ok:
+            raise HTTPException(status_code=404, detail="Thread not found.")
+        return {"ok": True}
+    finally:
+        conn.close()
+
+
+@router.get("/memories")
+def metis_list_memories(category: Optional[str] = Query(default=None), query: Optional[str] = Query(default=None)):
+    conn = get_connection()
+    try:
+        return {"memories": list_memories(conn, category=category, query=query, limit=100)}
+    finally:
+        conn.close()
+
+
+@router.post("/memories")
+def metis_create_memory(payload: MetisMemoryRequest):
+    conn = get_connection()
+    try:
+        return create_memory(
+            conn,
+            category=payload.category,
+            title=payload.title,
+            content=payload.content,
+            importance=payload.importance,
+            pinned=payload.pinned,
+            source="user",
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.put("/memories/{memory_id}")
+def metis_update_memory(memory_id: int, payload: MetisMemoryUpdate):
+    conn = get_connection()
+    try:
+        return update_memory(
+            conn,
+            memory_id,
+            category=payload.category,
+            title=payload.title,
+            content=payload.content,
+            importance=payload.importance,
+            pinned=payload.pinned,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.delete("/memories/{memory_id}")
+def metis_delete_memory(memory_id: int):
+    conn = get_connection()
+    try:
+        ok = delete_memory(conn, memory_id)
+        if not ok:
+            raise HTTPException(status_code=404, detail="Memory not found.")
+        return {"ok": True}
+    finally:
+        conn.close()
+
+
+@router.post("/actions/{action_id}/resolve")
+def metis_resolve_action(action_id: int, payload: MetisActionResolveRequest):
+    conn = get_connection()
+    try:
+        return resolve_metis_pending_action(
+            conn,
+            action_id,
+            approve=payload.approve,
+            via_ui_or_telegram=True,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.post("/nudges/read")
+def metis_mark_nudges_read(payload: Optional[MetisNudgesReadRequest] = None):
+    conn = get_connection()
+    try:
+        cnt = mark_nudges_read(conn, payload.nudge_ids if payload else None)
+        return {"ok": True, "marked": cnt}
+    finally:
+        conn.close()
+
+
+@router.post("/nudges/dismiss")
+def metis_dismiss_nudges(payload: Optional[MetisNudgesDismissRequest] = None):
+    conn = get_connection()
+    try:
+        cnt = dismiss_nudges(
+            conn,
+            nudge_ids=payload.nudge_ids if payload else None,
+            read_only=bool(payload.read_only) if payload else False,
+        )
+        return {"ok": True, "dismissed": cnt}
+    finally:
+        conn.close()
+
+
+@router.delete("/nudges/{nudge_id}")
+def metis_dismiss_single_nudge(nudge_id: int):
+    conn = get_connection()
+    try:
+        cnt = dismiss_nudges(conn, nudge_ids=[nudge_id])
+        return {"ok": True, "dismissed": cnt}
+    finally:
+        conn.close()
+
+
+@router.get("/timer")
+def metis_get_timer():
+    conn = get_connection()
+    try:
+        timer, _ = check_and_notify_desk_timer_completion(conn)
+        return timer
+    finally:
+        conn.close()
+
+
+@router.post("/timer")
+def metis_control_timer(payload: MetisTimerControlRequest):
+    conn = get_connection()
+    try:
+        act = (payload.action or "status").strip().lower()
+        timer = control_desk_timer(
+            conn,
+            action=act,
+            minutes=payload.minutes,
+            seconds=payload.seconds,
+            label=payload.label,
+            muted=payload.muted,
+            emit_ui_command=False,
+        )
+        if act == "complete":
+            timer, _ = check_and_notify_desk_timer_completion(conn)
+        if payload.emit_ui_command and act not in ("status",):
+            push_ui_command({"type": "desk_timer", "timer": timer})
+        return {"ok": True, "timer": timer}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.post("/briefing/run")
+def metis_run_briefing(
+    brief_type: Optional[str] = Query(default=None),
+    payload: Optional[MetisBriefingRunRequest] = None,
+):
+    conn = get_connection()
+    try:
+        chosen_type = brief_type or (payload.brief_type if payload else None)
+        return run_metis_proactive_pulse(conn, force_brief=True, brief_type=chosen_type)
+    finally:
+        conn.close()
+
+
+@router.post("/arcade/action")
+def metis_arcade_action(payload: MetisArcadeRequest):
+    conn = get_connection()
+    try:
+        return run_metis_arcade_action(
+            conn,
+            action=payload.action,
+            mode=payload.mode,
+            topic=payload.topic,
+            user_input=payload.user_input,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.get("/gmail/auth-url")
+def metis_gmail_auth_url(request: Request):
+    conn = get_connection()
+    try:
+        redirect_uri = _build_gmail_redirect_uri(request)
+        return build_gmail_auth_url(conn, redirect_uri)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.get("/gmail/callback", name="metis_gmail_oauth_callback")
+def metis_gmail_oauth_callback(
+    request: Request,
+    code: Optional[str] = Query(default=None),
+    state: Optional[str] = Query(default=None),
+    error: Optional[str] = Query(default=None),
+):
+    if error:
+        return _oauth_callback_html(False, f"Google authorization declined: {error}")
+    if not code or not state:
+        return _oauth_callback_html(False, "Missing authorization code or state parameter.")
+    conn = get_connection()
+    try:
+        res = complete_gmail_oauth_callback(
+            conn,
+            code=code,
+            state=state,
+            redirect_uri=_build_gmail_redirect_uri(request),
+        )
+        return _oauth_callback_html(
+            True,
+            "Your Gmail account is now connected to Metis.",
+            res.get("gmail_address") or "",
+        )
+    except Exception as exc:
+        return _oauth_callback_html(False, str(exc))
+    finally:
+        conn.close()
+
+
+@router.post("/gmail/test")
+def metis_gmail_test():
+    conn = get_connection()
+    try:
+        return test_gmail_connection(conn)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Gmail test failed: {exc}")
+    finally:
+        conn.close()
+
+
+@router.post("/gmail/disconnect")
+def metis_gmail_disconnect():
+    conn = get_connection()
+    try:
+        saved = save_metis_config(
+            conn,
+            {
+                "gmail_enabled": False,
+                "gmail_oauth_tokens": {},
+                "gmail_app_password": "",
+            },
+        )
+        return mask_metis_config(saved)
+    finally:
+        conn.close()
+
+
+@router.post("/telegram/probe")
+def metis_telegram_probe(payload: Optional[MetisTelegramProbeRequest] = None):
+    conn = get_connection()
+    try:
+        cfg = get_metis_config(conn)
+        tok = (payload.bot_token if payload and payload.bot_token else cfg.get("telegram_bot_token") or "").strip()
+        if payload and payload.bot_token and payload.bot_token.strip():
+            save_metis_config(conn, {"telegram_bot_token": payload.bot_token.strip()})
+        return probe_telegram_bot(tok, conn=conn)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.post("/telegram/pair")
+def metis_telegram_pair():
+    conn = get_connection()
+    try:
+        return pair_latest_telegram_chat(conn)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.post("/telegram/test")
+def metis_telegram_test(payload: Optional[MetisTelegramTestRequest] = None):
+    conn = get_connection()
+    try:
+        msg = (payload.message if payload and payload.message else "Metis test ping from Credenza!").strip()
+        res = send_telegram_push(conn, msg, silent=False)
+        if not res.get("ok"):
+            raise HTTPException(status_code=400, detail=str(res.get("skipped") or "Could not send Telegram test"))
+        return res
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()

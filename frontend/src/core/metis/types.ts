@@ -1,0 +1,225 @@
+export interface MetisConfig {
+  enabled: boolean;
+  voice: "Aoede" | "Puck" | "Charon" | "Kore" | "Fenrir" | string;
+  wake_word_default_on: boolean;
+  auto_sleep_silence_sec: number;
+  chime_enabled: boolean;
+  spoken_desk_alerts: boolean;
+  quiet_hours_enabled: boolean;
+  quiet_hours_start: number;
+  quiet_hours_end: number;
+  proactive_morning_brief: boolean;
+  morning_brief_hour: number;
+  proactive_close_wrap: boolean;
+  close_wrap_hour: number;
+  proactive_prebuy_alerts: boolean;
+  proactive_holding_alerts: boolean;
+  proactive_sports_alerts: boolean;
+  proactive_email_morning_digest: boolean;
+  telegram_nudge_filter: "all" | "high_and_briefs" | "off" | string;
+  gmail_enabled: boolean;
+  gmail_auth_mode: "app_password" | "oauth2" | string;
+  gmail_address: string;
+  gmail_app_password_configured: boolean;
+  gmail_app_password_masked: string;
+  gmail_client_id: string;
+  gmail_client_secret_configured: boolean;
+  gmail_client_secret_masked: string;
+  gmail_oauth_connected: boolean;
+  telegram_enabled: boolean;
+  telegram_bot_token_configured: boolean;
+  telegram_bot_token_masked: string;
+  telegram_bot_username: string;
+  telegram_allowed_chat_id: string;
+  telegram_chat_label: string;
+}
+
+export interface MetisConfigUpdate {
+  enabled?: boolean;
+  voice?: string;
+  wake_word_default_on?: boolean;
+  auto_sleep_silence_sec?: number;
+  chime_enabled?: boolean;
+  spoken_desk_alerts?: boolean;
+  quiet_hours_enabled?: boolean;
+  quiet_hours_start?: number;
+  quiet_hours_end?: number;
+  proactive_morning_brief?: boolean;
+  morning_brief_hour?: number;
+  proactive_close_wrap?: boolean;
+  close_wrap_hour?: number;
+  proactive_prebuy_alerts?: boolean;
+  proactive_holding_alerts?: boolean;
+  proactive_sports_alerts?: boolean;
+  proactive_email_morning_digest?: boolean;
+  telegram_nudge_filter?: string;
+  gmail_enabled?: boolean;
+  gmail_auth_mode?: string;
+  gmail_address?: string;
+  gmail_app_password?: string;
+  clear_gmail_app_password?: boolean;
+  gmail_client_id?: string;
+  gmail_client_secret?: string;
+  clear_gmail_client_secret?: boolean;
+  telegram_enabled?: boolean;
+  telegram_bot_token?: string;
+  clear_telegram_bot_token?: boolean;
+  telegram_allowed_chat_id?: string;
+}
+
+export interface MetisMemory {
+  id: number;
+  category: string;
+  title: string;
+  content: string;
+  importance: number;
+  pinned: boolean;
+  source: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface MetisPendingAction {
+  id: number;
+  action_type: "send_external_email" | "portfolio_trade" | "portfolio_cash" | string;
+  title: string;
+  summary: string;
+  payload: Record<string, unknown>;
+  status: "pending" | "approved" | "rejected" | string;
+  source_channel: string;
+  result_text: string;
+  created_at: string;
+  resolved_at?: string | null;
+}
+
+export interface MetisNudge {
+  id: number;
+  dedup_key?: string | null;
+  category: string;
+  severity: string;
+  title: string;
+  body: string;
+  action_hash: string;
+  read: boolean;
+  spoken: boolean;
+  dismissed?: boolean;
+  delivered_channels: string;
+  created_at: string;
+}
+
+export interface MetisArcadeSession {
+  id: number;
+  mode: "trivia_duel" | "twenty_questions" | "tactical_riddle" | "parlor_hint" | string;
+  topic: string;
+  status: string;
+  score_user: number;
+  score_metis: number;
+  round_num: number;
+  prompt_text: string;
+  choices: string[];
+  last_feedback: string;
+  hints_used: number;
+  updated_at: string;
+}
+
+export interface MetisDeskTimerState {
+  status: "idle" | "running" | "paused" | "done" | string;
+  duration_sec: number;
+  remaining_ms: number;
+  remaining_formatted: string;
+  ends_at_epoch_ms?: number | null;
+  label: string;
+  muted: boolean;
+  run_id: number;
+  notified_done: boolean;
+  version: number;
+  updated_at: string;
+}
+
+export interface MetisUiCommand {
+  seq?: number;
+  created_at?: string;
+  type: "navigate_main" | "set_desk_mode" | "sidequest_map" | "desk_timer" | string;
+  hash?: string;
+  target_screen?: string;
+  mode?: "desk" | "video" | "music" | "sidequest" | string;
+  video_preset?: string;
+  action?: string;
+  gameId?: string;
+  pinId?: string;
+  label?: string;
+  categories?: string[];
+  openFinder?: boolean;
+  timer?: MetisDeskTimerState;
+}
+
+export interface MetisActionCard {
+  id: string;
+  title: string;
+  subtitle?: string;
+  badge?: string;
+  meta?: string;
+  url?: string;
+  action_hash?: string;
+}
+
+export interface MetisToolStep {
+  tool: string;
+  status: "ok" | "error" | "running" | string;
+  summary: string;
+  duration_ms?: number;
+}
+
+export interface MetisThreadMessage {
+  id: number;
+  thread_id: number;
+  role: "user" | "assistant";
+  content: string;
+  tool_steps: MetisToolStep[];
+  cards: MetisActionCard[];
+  model: string;
+  created_at: string;
+}
+
+export interface MetisThreadSummary {
+  id: number;
+  app_id: string;
+  title: string;
+  message_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface MetisStateResponse {
+  config: MetisConfig;
+  in_quiet_hours: boolean;
+  timer?: MetisDeskTimerState;
+  pending_actions: MetisPendingAction[];
+  pending_count: number;
+  nudges: MetisNudge[];
+  unread_nudge_count: number;
+  memories: MetisMemory[];
+  active_game: MetisArcadeSession | null;
+  cmd_seq: number;
+  commands: MetisUiCommand[];
+}
+
+export interface MetisChatResponse {
+  reply: string;
+  model: string;
+  thread_id: number;
+  thread: MetisThreadSummary;
+  message: MetisThreadMessage;
+  tool_steps: MetisToolStep[];
+  cards: MetisActionCard[];
+  ui_commands: MetisUiCommand[];
+  pending_actions: MetisPendingAction[];
+  active_game: MetisArcadeSession | null;
+}
+
+export interface MetisArcadeResponse {
+  status: string;
+  correct?: boolean;
+  message: string;
+  game: MetisArcadeSession | null;
+}

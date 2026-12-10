@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
-import { ArrowRightCircle, Check, Loader2, X } from "lucide-react";
+import { ArrowRightCircle, Check, Loader2, ShieldAlert, X } from "lucide-react";
 import { api } from "../api";
-import type { PortfolioHoldingItem, PreBuyItem, PreBuyPromoteResponse } from "../types";
+import type { PortfolioHoldingItem, PreBuyItem, PreBuyPromoteResponse, SymbolEntryGuard } from "../types";
 import { fmtNum, fmtPrice } from "../utils/format";
 
 interface Props {
@@ -20,32 +20,50 @@ export const PromoteToPortfolioModal: React.FC<Props> = ({
   onPromoted,
 }) => {
   const [shares, setShares] = useState("");
+  const [baseShares, setBaseShares] = useState<number>(0);
   const [avgCost, setAvgCost] = useState("");
   const [stopLoss, setStopLoss] = useState("");
   const [priceTarget, setPriceTarget] = useState("");
   const [notes, setNotes] = useState("");
   const [deductCash, setDeductCash] = useState(true);
+  const [entryGuard, setEntryGuard] = useState<SymbolEntryGuard | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!item) return;
     const defaultCost = item.price ?? item.target_entry ?? 0;
-    const defaultShares =
+    const defaultSharesNum =
       item.est_shares && item.est_shares > 0
         ? item.est_shares
         : item.planned_amount && defaultCost > 0
         ? Math.round((item.planned_amount / defaultCost) * 10000) / 10000
-        : "";
+        : 0;
     setAvgCost(defaultCost > 0 ? String(Number(defaultCost.toFixed(2))) : "");
-    setShares(defaultShares ? String(defaultShares) : "");
+    setShares(defaultSharesNum > 0 ? String(defaultSharesNum) : "");
+    setBaseShares(defaultSharesNum > 0 ? defaultSharesNum : 0);
     const sl = item.stop_loss ?? existingHolding?.stop_loss;
     const pt = item.price_target ?? existingHolding?.price_target ?? item.model_base_target;
     setStopLoss(sl != null && sl > 0 ? String(Number(sl.toFixed(2))) : "");
     setPriceTarget(pt != null && pt > 0 ? String(Number(pt.toFixed(2))) : "");
     setNotes(item.notes || "");
     setDeductCash(true);
+    setEntryGuard(null);
     setError(null);
+
+    let active = true;
+    api
+      .getTacticalSignals({ symbol: item.symbol, limit: 1 })
+      .then((res) => {
+        if (!active) return;
+        setEntryGuard(res.symbol_guard ?? null);
+      })
+      .catch(() => {
+        // non-fatal
+      });
+    return () => {
+      active = false;
+    };
   }, [item, existingHolding]);
 
   useEffect(() => {
@@ -148,6 +166,69 @@ export const PromoteToPortfolioModal: React.FC<Props> = ({
               Already own <strong>{fmtNum(existingHolding.shares, 4)}</strong> shares @{" "}
               <strong>{fmtPrice(existingHolding.avg_cost)}</strong>. Promoting will add shares using
               weighted average cost.
+            </div>
+          )}
+
+          {entryGuard && (
+            <div
+              className={`p-3 rounded-xl border space-y-2 ${
+                entryGuard.should_warn_full_size
+                  ? "bg-amber-500/10 border-amber-500/40 text-amber-100"
+                  : "bg-emerald-500/10 border-emerald-500/30 text-emerald-100"
+              }`}
+            >
+              <div className="flex items-start gap-2">
+                <ShieldAlert
+                  className={`w-4 h-4 shrink-0 mt-0.5 ${
+                    entryGuard.should_warn_full_size ? "text-amber-300" : "text-emerald-300"
+                  }`}
+                />
+                <div className="space-y-1 min-w-0">
+                  <div className="font-semibold text-[11px] leading-snug">
+                    {entryGuard.guard_headline}
+                  </div>
+                  {entryGuard.guard_reasons.length > 0 && (
+                    <ul className="space-y-0.5 text-[10px] text-slate-300 list-disc pl-4">
+                      {entryGuard.guard_reasons.map((r, idx) => (
+                        <li key={idx}>{r}</li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              </div>
+
+              {(baseShares > 0 || (Number.isFinite(sharesNum) && sharesNum > 0)) && (
+                <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                  <span className="text-[10px] text-slate-400 mr-1">Tranche sizing:</span>
+                  {(
+                    [
+                      [1 / 3, "1/3 Starter"],
+                      [0.5, "1/2 Tranche"],
+                      [1.0, "Full Plan"],
+                    ] as [number, string][]
+                  ).map(([frac, lbl]) => {
+                    const refBase = baseShares > 0 ? baseShares : sharesNum;
+                    const sized = Math.max(0.0001, Math.round(refBase * frac * 100) / 100);
+                    return (
+                      <button
+                        key={lbl}
+                        type="button"
+                        onClick={() => {
+                          if (baseShares <= 0 && sharesNum > 0) setBaseShares(sharesNum);
+                          setShares(String(frac >= 1 ? refBase : sized));
+                        }}
+                        className={`px-2 py-0.5 rounded border text-[10px] font-semibold transition ${
+                          Math.abs(entryGuard.recommended_tranche_fraction - frac) < 0.08
+                            ? "bg-amber-400/20 border-amber-400/60 text-amber-200"
+                            : "bg-slate-900/80 border-slate-700 text-slate-300 hover:text-white"
+                        }`}
+                      >
+                        {lbl} ({frac >= 1 ? fmtNum(refBase, 2) : fmtNum(sized, 2)} sh)
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           )}
 

@@ -1,0 +1,1698 @@
+import React, { useEffect, useRef, useState } from "react";
+import {
+  Bell,
+  BookmarkPlus,
+  Check,
+  CheckCircle2,
+  Compass,
+  Eye,
+  EyeOff,
+  Gamepad2,
+  HelpCircle,
+  Loader2,
+  Mail,
+  MessageSquare,
+  Mic,
+  MicOff,
+  Monitor,
+  Moon,
+  Pencil,
+  PhoneCall,
+  PhoneOff,
+  Plus,
+  Radio,
+  Send,
+  ShieldAlert,
+  Sparkles,
+  Sun,
+  Trash2,
+  Trophy,
+  Volume2,
+  X,
+} from "lucide-react";
+import { metisApi } from "../metis/api";
+import type { MetisController } from "../metis/useMetisController";
+import type { MetisActionCard, MetisMemory, MetisNudge } from "../metis/types";
+
+function fmtNudgeAgo(iso?: string): string {
+  if (!iso) return "";
+  const ms = Date.parse(iso);
+  if (Number.isNaN(ms)) return "";
+  const mins = Math.max(0, Math.floor((Date.now() - ms) / 60000));
+  if (mins < 1) return "Just now";
+  if (mins < 60) return `${mins}m ago`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `${hrs}h ago`;
+  return `${Math.floor(hrs / 24)}d ago`;
+}
+
+const NUDGE_CAT_LABELS: Record<string, string> = {
+  morning_brief: "Morning Brief",
+  day_wrap: "Day Wrap",
+  holding_guard: "Holding Guard",
+  prebuy: "Pre-Buy Zone",
+  tactical_market: "2-5D Outlook",
+  bargain_radar: "Bargain Radar",
+  sports_live: "Live Sports",
+  timer: "Desk Timer",
+};
+
+export interface MetisStageTheme {
+  cardBg?: string;
+  subCardBg?: string;
+  inputBg?: string;
+  borderCls?: string;
+  dividerCls?: string;
+  textPrimary?: string;
+  textSecondary?: string;
+  textMuted?: string;
+  accentText?: string;
+  accentBtn?: string;
+  accentSoft?: string;
+  userBubble?: string;
+  aiBubble?: string;
+  badgeCls?: string;
+}
+
+interface Props {
+  controller: MetisController;
+  variant?: "drawer" | "stage";
+  theme?: MetisStageTheme;
+  onNavigateMain?: (hash: string) => void;
+}
+
+type MetisTab = "chat" | "arcade" | "memory" | "comms";
+
+const MEMORY_CATEGORIES = [
+  { value: "investing_rule", label: "Investing Rule" },
+  { value: "retirement", label: "Retirement" },
+  { value: "goal", label: "Goal" },
+  { value: "gaming", label: "Gaming" },
+  { value: "preference", label: "Preference" },
+  { value: "contact", label: "Contact" },
+];
+
+export const MetisWorkspacePanel: React.FC<Props> = ({
+  controller,
+  variant = "drawer",
+  theme,
+  onNavigateMain,
+}) => {
+  const isStage = variant === "stage";
+  const [activeTab, setActiveTab] = useState<MetisTab>("chat");
+  const [chatInput, setChatInput] = useState("");
+  const [resolvingId, setResolvingId] = useState<number | null>(null);
+  const [statusNotice, setStatusNotice] = useState<{ ok: boolean; text: string } | null>(null);
+
+  // Arcade local state
+  const [arcadeInput, setArcadeInput] = useState("");
+  const [arcadeTopic, setArcadeTopic] = useState("General");
+  const [arcadeBusy, setArcadeBusy] = useState(false);
+  const [arcadeMsg, setArcadeMsg] = useState<string | null>(null);
+  const [sidequestQuery, setSidequestQuery] = useState("");
+
+  // Memory local state
+  const [editingMemId, setEditingMemId] = useState<number | null>(null);
+  const [memCat, setMemCat] = useState("investing_rule");
+  const [memTitle, setMemTitle] = useState("");
+  const [memContent, setMemContent] = useState("");
+  const [memBusy, setMemBusy] = useState(false);
+  const [briefingBusy, setBriefingBusy] = useState<"morning" | "day_wrap" | null>(null);
+
+  // Comms / Config form state
+  const cfg = controller.config;
+  const [voiceVal, setVoiceVal] = useState(cfg?.voice || "Aoede");
+  const [wakeDefault, setWakeDefault] = useState(Boolean(cfg?.wake_word_default_on));
+  const [autoSleepSec, setAutoSleepSec] = useState(cfg?.auto_sleep_silence_sec ?? 45);
+  const [chimeEnabled, setChimeEnabled] = useState(cfg?.chime_enabled ?? true);
+  const [spokenAlerts, setSpokenAlerts] = useState(Boolean(cfg?.spoken_desk_alerts));
+  const [quietEnabled, setQuietEnabled] = useState(cfg?.quiet_hours_enabled ?? true);
+  const [quietStart, setQuietStart] = useState(cfg?.quiet_hours_start ?? 22);
+  const [quietEnd, setQuietEnd] = useState(cfg?.quiet_hours_end ?? 7);
+  const [proMorning, setProMorning] = useState(cfg?.proactive_morning_brief ?? true);
+  const [morningHour, setMorningHour] = useState(cfg?.morning_brief_hour ?? 8);
+  const [proCloseWrap, setProCloseWrap] = useState(cfg?.proactive_close_wrap ?? true);
+  const [closeWrapHour, setCloseWrapHour] = useState(cfg?.close_wrap_hour ?? 16);
+  const [proPrebuy, setProPrebuy] = useState(cfg?.proactive_prebuy_alerts ?? true);
+  const [proHoldings, setProHoldings] = useState(cfg?.proactive_holding_alerts ?? true);
+  const [proSports, setProSports] = useState(cfg?.proactive_sports_alerts ?? true);
+  const [proEmailDigest, setProEmailDigest] = useState(Boolean(cfg?.proactive_email_morning_digest));
+  const [tgFilter, setTgFilter] = useState(cfg?.telegram_nudge_filter || "all");
+
+  const [gmailEnabled, setGmailEnabled] = useState(Boolean(cfg?.gmail_enabled));
+  const [gmailMode, setGmailMode] = useState(cfg?.gmail_auth_mode || "app_password");
+  const [gmailAddr, setGmailAddr] = useState(cfg?.gmail_address || "");
+  const [gmailAppPw, setGmailAppPw] = useState("");
+  const [gmailClientId, setGmailClientId] = useState(cfg?.gmail_client_id || "");
+  const [gmailClientSec, setGmailClientSec] = useState("");
+
+  const [tgEnabled, setTgEnabled] = useState(Boolean(cfg?.telegram_enabled));
+  const [tgToken, setTgToken] = useState("");
+  const [savingCfg, setSavingCfg] = useState(false);
+  const [commsBusy, setCommsBusy] = useState(false);
+
+  const endRef = useRef<HTMLDivElement | null>(null);
+  const cfgSyncedIdRef = useRef(false);
+
+  useEffect(() => {
+    if (!cfg || cfgSyncedIdRef.current) return;
+    setVoiceVal(cfg.voice || "Aoede");
+    setWakeDefault(Boolean(cfg.wake_word_default_on));
+    setAutoSleepSec(cfg.auto_sleep_silence_sec ?? 45);
+    setChimeEnabled(cfg.chime_enabled ?? true);
+    setSpokenAlerts(Boolean(cfg.spoken_desk_alerts));
+    setQuietEnabled(cfg.quiet_hours_enabled ?? true);
+    setQuietStart(cfg.quiet_hours_start ?? 22);
+    setQuietEnd(cfg.quiet_hours_end ?? 7);
+    setProMorning(cfg.proactive_morning_brief ?? true);
+    setMorningHour(cfg.morning_brief_hour ?? 8);
+    setProCloseWrap(cfg.proactive_close_wrap ?? true);
+    setCloseWrapHour(cfg.close_wrap_hour ?? 16);
+    setProPrebuy(cfg.proactive_prebuy_alerts ?? true);
+    setProHoldings(cfg.proactive_holding_alerts ?? true);
+    setProSports(cfg.proactive_sports_alerts ?? true);
+    setProEmailDigest(Boolean(cfg.proactive_email_morning_digest));
+    setTgFilter(cfg.telegram_nudge_filter || "all");
+    setGmailEnabled(Boolean(cfg.gmail_enabled));
+    setGmailMode(cfg.gmail_auth_mode || "app_password");
+    setGmailAddr(cfg.gmail_address || "");
+    setGmailClientId(cfg.gmail_client_id || "");
+    setTgEnabled(Boolean(cfg.telegram_enabled));
+    cfgSyncedIdRef.current = true;
+  }, [cfg]);
+
+  useEffect(() => {
+    const onOAuthMsg = (ev: MessageEvent) => {
+      if (ev.origin !== window.location.origin) return;
+      const d = ev.data as { type?: string; ok?: boolean } | null;
+      if (d?.type === "metis-gmail-oauth") {
+        cfgSyncedIdRef.current = false;
+        void controller.refreshState();
+        setStatusNotice({
+          ok: Boolean(d.ok),
+          text: d.ok ? "Gmail OAuth2 connected!" : "Gmail OAuth2 authorization did not complete.",
+        });
+      }
+    };
+    window.addEventListener("message", onOAuthMsg);
+    return () => window.removeEventListener("message", onOAuthMsg);
+  }, [controller]);
+
+  useEffect(() => {
+    endRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [controller.messages.length, controller.liveTurns.length, controller.chatLoading]);
+
+  const cls = {
+    card: theme?.cardBg || "bg-[#0d1424]",
+    sub: theme?.subCardBg || "bg-slate-900/75",
+    input: theme?.inputBg || "bg-slate-950/90 text-slate-100 placeholder:text-slate-500 border-slate-700",
+    border: theme?.borderCls || "border-slate-800",
+    divider: theme?.dividerCls || "border-slate-800",
+    textPrimary: theme?.textPrimary || "text-slate-100",
+    textSecondary: theme?.textSecondary || "text-slate-200",
+    textMuted: theme?.textMuted || "text-slate-400",
+    accentText: theme?.accentText || "text-violet-300",
+    accentBtn: theme?.accentBtn || "bg-violet-500 hover:bg-violet-400 text-slate-950",
+    accentSoft: theme?.accentSoft || "bg-violet-500/20 text-violet-200 border-violet-500/45",
+    userBubble: theme?.userBubble || "bg-slate-900/90 border-slate-700 text-slate-100",
+    aiBubble: theme?.aiBubble || "bg-violet-950/35 border-violet-500/35 text-slate-100",
+    badge: theme?.badgeCls || "bg-slate-900 border-slate-700 text-slate-200",
+  };
+
+  const handleResolveAction = async (id: number, approve: boolean) => {
+    setResolvingId(id);
+    setStatusNotice(null);
+    try {
+      await controller.resolvePendingAction(id, approve);
+      setStatusNotice({
+        ok: true,
+        text: approve ? `Action #${id} executed.` : `Action #${id} rejected.`,
+      });
+    } catch (err) {
+      setStatusNotice({
+        ok: false,
+        text: err instanceof Error ? err.message : "Failed to resolve action",
+      });
+    } finally {
+      setResolvingId(null);
+    }
+  };
+
+  const handleSendChat = async (overrideText?: string) => {
+    const txt = (overrideText ?? chatInput).trim();
+    if (!txt) return;
+    if (overrideText === undefined) setChatInput("");
+    await controller.sendChat(txt);
+  };
+
+  const handleArcadeCall = async (
+    action: "start" | "respond" | "hint" | "status" | "end",
+    mode?: string
+  ) => {
+    setArcadeBusy(true);
+    setArcadeMsg(null);
+    try {
+      const res = await metisApi.arcadeAction({
+        action,
+        mode,
+        topic: arcadeTopic,
+        user_input: action === "respond" ? arcadeInput : undefined,
+      });
+      if (action === "respond") setArcadeInput("");
+      controller.setActiveGame(res.game);
+      setArcadeMsg(res.message);
+    } catch (err) {
+      setArcadeMsg(err instanceof Error ? err.message : "Arcade request failed");
+    } finally {
+      setArcadeBusy(false);
+    }
+  };
+
+  const handleSaveMemory = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!memTitle.trim() || !memContent.trim()) return;
+    setMemBusy(true);
+    try {
+      if (editingMemId !== null) {
+        await metisApi.updateMemory(editingMemId, {
+          category: memCat,
+          title: memTitle.trim(),
+          content: memContent.trim(),
+        });
+        setEditingMemId(null);
+      } else {
+        await metisApi.createMemory({
+          category: memCat,
+          title: memTitle.trim(),
+          content: memContent.trim(),
+          importance: 4,
+          pinned: true,
+        });
+      }
+      setMemTitle("");
+      setMemContent("");
+      await controller.refreshState();
+    } finally {
+      setMemBusy(false);
+    }
+  };
+
+  const handleStartEditMemory = (m: MetisMemory) => {
+    setEditingMemId(m.id);
+    setMemCat(m.category);
+    setMemTitle(m.title);
+    setMemContent(m.content);
+  };
+
+  const handleAskAboutNudge = async (n: MetisNudge) => {
+    setActiveTab("chat");
+    void controller.markNudgeRead(n.id);
+    await handleSendChat(`Walk me through this Metis nudge and recommend any action: "${n.title}" — ${n.body}`);
+  };
+
+  const handleTogglePinMemory = async (m: MetisMemory) => {
+    await metisApi.updateMemory(m.id, { pinned: !m.pinned });
+    await controller.refreshState();
+  };
+
+  const handleDeleteMemory = async (id: number) => {
+    await metisApi.deleteMemory(id);
+    await controller.refreshState();
+  };
+
+  const handleSaveConfig = async () => {
+    setSavingCfg(true);
+    setStatusNotice(null);
+    try {
+      await metisApi.saveConfig({
+        voice: voiceVal,
+        wake_word_default_on: wakeDefault,
+        auto_sleep_silence_sec: autoSleepSec,
+        chime_enabled: chimeEnabled,
+        spoken_desk_alerts: spokenAlerts,
+        quiet_hours_enabled: quietEnabled,
+        quiet_hours_start: quietStart,
+        quiet_hours_end: quietEnd,
+        proactive_morning_brief: proMorning,
+        morning_brief_hour: morningHour,
+        proactive_close_wrap: proCloseWrap,
+        close_wrap_hour: closeWrapHour,
+        proactive_prebuy_alerts: proPrebuy,
+        proactive_holding_alerts: proHoldings,
+        proactive_sports_alerts: proSports,
+        proactive_email_morning_digest: proEmailDigest,
+        telegram_nudge_filter: tgFilter,
+        gmail_enabled: gmailEnabled,
+        gmail_auth_mode: gmailMode,
+        gmail_address: gmailAddr.trim(),
+        ...(gmailAppPw.trim() ? { gmail_app_password: gmailAppPw.trim() } : {}),
+        gmail_client_id: gmailClientId.trim(),
+        ...(gmailClientSec.trim() ? { gmail_client_secret: gmailClientSec.trim() } : {}),
+        telegram_enabled: tgEnabled,
+        ...(tgToken.trim() ? { telegram_bot_token: tgToken.trim() } : {}),
+      });
+      setGmailAppPw("");
+      setGmailClientSec("");
+      setTgToken("");
+      cfgSyncedIdRef.current = false;
+      await controller.refreshState();
+      setStatusNotice({ ok: true, text: "Metis settings saved." });
+    } catch (err) {
+      setStatusNotice({
+        ok: false,
+        text: err instanceof Error ? err.message : "Failed to save Metis config",
+      });
+    } finally {
+      setSavingCfg(false);
+    }
+  };
+
+  const renderCard = (c: MetisActionCard) => (
+    <button
+      key={c.id}
+      type="button"
+      onClick={() => {
+        if (c.action_hash && onNavigateMain) onNavigateMain(c.action_hash);
+      }}
+      className={`text-left rounded-xl border ${cls.border} ${cls.sub} p-2.5 hover:brightness-110 transition`}
+    >
+      <div className="flex items-center justify-between gap-2">
+        <span className={`font-semibold truncate ${isStage ? "text-base" : "text-xs"} ${cls.textPrimary}`}>
+          {c.title}
+        </span>
+        {c.badge && (
+          <span className={`px-1.5 py-0.5 rounded border text-[10px] font-bold shrink-0 ${cls.accentSoft}`}>
+            {c.badge}
+          </span>
+        )}
+      </div>
+      {c.subtitle && (
+        <div className={`mt-0.5 truncate ${isStage ? "text-sm" : "text-[11px]"} ${cls.textMuted}`}>
+          {c.subtitle}
+        </div>
+      )}
+    </button>
+  );
+
+  const liveActive = controller.liveStatus !== "idle";
+
+  return (
+    <div className="flex flex-col h-full min-h-0 gap-2.5">
+      {/* Header Bar: Identity + Wake Word + Live Talk + Screen Peek */}
+      <div className={`flex flex-wrap items-center justify-between gap-2 pb-2 border-b ${cls.divider} shrink-0`}>
+        <div className="flex items-center gap-2 min-w-0">
+          <div className={`inline-flex items-center gap-1.5 font-bold uppercase tracking-wider ${isStage ? "text-lg" : "text-sm"} ${cls.accentText}`}>
+            <Sparkles className={isStage ? "w-5 h-5" : "w-4 h-4"} />
+            Metis
+          </div>
+          <span className={`px-2 py-0.5 rounded-full border text-[10.5px] font-semibold ${
+            liveActive
+              ? "bg-emerald-500/20 border-emerald-500/45 text-emerald-300 animate-pulse"
+              : controller.wakeListening
+              ? "bg-cyan-500/15 border-cyan-500/40 text-cyan-300"
+              : `${cls.badge} ${cls.textMuted}`
+          }`}>
+            {controller.liveStatus === "speaking"
+              ? "Speaking"
+              : controller.liveStatus === "listening"
+              ? "Live Mic"
+              : controller.liveStatus === "connecting"
+              ? "Connecting..."
+              : controller.wakeListening
+              ? 'Listening "Metis"'
+              : "Standby"}
+          </span>
+          {controller.inQuietHours && (
+            <span className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-[10px] text-slate-400">
+              Quiet Hours
+            </span>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          {controller.wakeSupported && (
+            <button
+              type="button"
+              onClick={() => controller.setOnDuty(!controller.onDuty)}
+              title='Listen locally for "Metis" wake phrase (0 cloud tokens until triggered)'
+              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-xs font-semibold transition ${
+                controller.onDuty
+                  ? "bg-cyan-500/20 border-cyan-500/45 text-cyan-200"
+                  : `${cls.badge} ${cls.textMuted}`
+              }`}
+            >
+              <Radio className="w-3.5 h-3.5" />
+              On Duty
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={controller.toggleLiveVoice}
+            title="Start or end Gemini Live voice call (Ctrl+Space)"
+            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-bold transition ${
+              liveActive
+                ? "bg-rose-500 hover:bg-rose-400 text-slate-950"
+                : cls.accentBtn
+            }`}
+          >
+            {liveActive ? <PhoneOff className="w-3.5 h-3.5" /> : <PhoneCall className="w-3.5 h-3.5" />}
+            {liveActive ? "Sleep" : "Talk"}
+          </button>
+
+          {liveActive && (
+            <button
+              type="button"
+              onClick={() => controller.setLiveMuted(!controller.liveMuted)}
+              title={controller.liveMuted ? "Unmute mic" : "Mute mic"}
+              className={`p-1.5 rounded-lg border ${
+                controller.liveMuted
+                  ? "bg-amber-500/20 border-amber-500/45 text-amber-200"
+                  : `${cls.badge} ${cls.textSecondary}`
+              }`}
+            >
+              {controller.liveMuted ? <MicOff className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5" />}
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() => {
+              if (controller.screenPeekActive) controller.stopScreenPeek();
+              else void controller.startScreenPeek();
+            }}
+            title="Share screen snapshot / live frames so Metis can see your game or workspace"
+            className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-xs font-semibold transition ${
+              controller.screenPeekActive
+                ? "bg-emerald-500/20 border-emerald-500/45 text-emerald-200"
+                : `${cls.badge} ${cls.textMuted}`
+            }`}
+          >
+            {controller.screenPeekActive ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+            Peek
+          </button>
+        </div>
+      </div>
+
+      {/* Sub-Tabs */}
+      <div className="flex flex-wrap items-center justify-between gap-2 shrink-0">
+        <div className={`inline-flex rounded-lg border p-0.5 ${cls.sub} ${cls.border} text-xs font-semibold`}>
+          {(
+            [
+              { id: "chat", label: "Live & Chat", icon: MessageSquare },
+              { id: "arcade", label: "Gaming & Arcade", icon: Gamepad2 },
+              {
+                id: "memory",
+                label: `Memory & Nudges${controller.unreadNudgeCount > 0 ? ` (${controller.unreadNudgeCount})` : ""}`,
+                icon: Bell,
+              },
+              { id: "comms", label: "Comms & Rules", icon: Mail },
+            ] as const
+          ).map((t) => {
+            const Icon = t.icon;
+            const active = activeTab === t.id;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => setActiveTab(t.id)}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md transition ${
+                  active ? `border ${cls.accentSoft}` : `${cls.textMuted} hover:opacity-100`
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5" />
+                {t.label}
+              </button>
+            );
+          })}
+        </div>
+
+        {activeTab === "chat" && (
+          <div className="flex items-center gap-1.5 min-w-0">
+            <select
+              value={controller.threadId ? String(controller.threadId) : ""}
+              onFocus={() => void controller.refreshThreads()}
+              onChange={(e) => {
+                const v = e.target.value;
+                if (v) void controller.selectThread(Number(v));
+                else controller.resetChat();
+              }}
+              title="Switch Metis conversation thread"
+              className={`max-w-[165px] truncate px-2 py-1 rounded-md border text-[11px] ${cls.input}`}
+            >
+              <option value="">New Thread</option>
+              {controller.threads.map((th) => (
+                <option key={th.id} value={String(th.id)}>
+                  {th.title} ({th.message_count})
+                </option>
+              ))}
+            </select>
+            {(controller.messages.length > 0 || controller.liveTurns.length > 0 || controller.threadId !== null) && (
+              <button
+                type="button"
+                onClick={controller.resetChat}
+                className={`text-xs px-1.5 py-0.5 rounded border ${cls.badge} ${cls.textMuted} hover:text-cyan-300`}
+              >
+                New
+              </button>
+            )}
+            {controller.threadId !== null && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (controller.threadId !== null) void controller.deleteThread(controller.threadId);
+                }}
+                title="Delete current thread"
+                className={`p-1 rounded ${cls.textMuted} hover:text-rose-400`}
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+
+      {statusNotice && (
+        <div
+          className={`px-3 py-1.5 rounded-lg border text-xs shrink-0 flex items-center justify-between ${
+            statusNotice.ok
+              ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-200"
+              : "bg-rose-500/15 border-rose-500/40 text-rose-200"
+          }`}
+        >
+          <span>{statusNotice.text}</span>
+          <button type="button" onClick={() => setStatusNotice(null)}>
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Pending Approvals Banner (visible across tabs whenever pending items exist) */}
+      {controller.pendingActions.length > 0 && (
+        <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-2.5 space-y-2 shrink-0">
+          <div className="flex items-center gap-1.5 text-xs font-bold text-amber-300">
+            <ShieldAlert className="w-4 h-4 shrink-0" />
+            Pending Confirmation ({controller.pendingActions.length})
+          </div>
+          {controller.pendingActions.slice(0, 3).map((pa) => (
+            <div
+              key={pa.id}
+              className="flex items-center justify-between gap-2 rounded-lg bg-slate-950/75 border border-amber-500/30 px-2.5 py-1.5 text-xs"
+            >
+              <div className="min-w-0">
+                <div className="font-semibold text-slate-100 truncate">
+                  #{pa.id} · {pa.title}
+                </div>
+                <div className="text-[11px] text-slate-400 truncate">{pa.summary}</div>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  disabled={resolvingId === pa.id}
+                  onClick={() => void handleResolveAction(pa.id, true)}
+                  className="px-2 py-1 rounded bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold disabled:opacity-50"
+                >
+                  Approve
+                </button>
+                <button
+                  type="button"
+                  disabled={resolvingId === pa.id}
+                  onClick={() => void handleResolveAction(pa.id, false)}
+                  className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 disabled:opacity-50"
+                >
+                  Reject
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* TAB 1: LIVE & CHAT */}
+      {activeTab === "chat" && (
+        <div className="flex-1 min-h-0 flex flex-col gap-2">
+          {controller.screenPeekActive && controller.screenPreviewUrl && (
+            <div className={`flex items-center justify-between gap-2 rounded-lg border ${cls.border} ${cls.sub} px-2.5 py-1.5 shrink-0`}>
+              <div className="flex items-center gap-2 min-w-0">
+                <img
+                  src={controller.screenPreviewUrl}
+                  alt="Screen Peek"
+                  className="h-9 w-16 object-cover rounded border border-slate-700"
+                />
+                <span className="text-xs text-emerald-300 font-medium truncate">
+                  Screen Peek active — Metis can see your screen
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={controller.stopScreenPeek}
+                className="text-xs text-slate-400 hover:text-rose-300"
+              >
+                Stop
+              </button>
+            </div>
+          )}
+
+          {controller.liveError && (
+            <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-1.5 text-xs text-rose-300 shrink-0">
+              {controller.liveError}
+            </div>
+          )}
+
+          {(() => {
+            const unread = controller.nudges.filter((n) => !n.read);
+            if (unread.length === 0) return null;
+            return (
+              <div className="rounded-xl border border-cyan-500/35 bg-cyan-950/20 px-2.5 py-2 space-y-1.5 shrink-0">
+                <div className="flex items-center justify-between gap-2 text-[11px]">
+                  <span className="font-bold text-cyan-300 inline-flex items-center gap-1.5">
+                    <Bell className="w-3 h-3" />
+                    Unread Nudges ({unread.length})
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab("memory")}
+                      className="text-cyan-300 hover:underline font-semibold"
+                    >
+                      All ({controller.nudges.length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void controller.clearAllNudges()}
+                      className="text-slate-400 hover:text-rose-300 font-semibold"
+                    >
+                      Clear
+                    </button>
+                  </div>
+                </div>
+                {unread.slice(0, 2).map((n) => (
+                  <div
+                    key={n.id}
+                    className="flex items-start justify-between gap-2 rounded-lg bg-slate-950/65 border border-cyan-500/25 px-2 py-1.5 text-[11px]"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <span className="font-semibold text-slate-100 truncate">{n.title}</span>
+                        <span className="text-[10px] text-slate-500 shrink-0">{fmtNudgeAgo(n.created_at)}</span>
+                      </div>
+                      <div className="text-[10.5px] text-slate-400 line-clamp-1">{n.body}</div>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => void handleAskAboutNudge(n)}
+                        className="px-1.5 py-0.5 rounded bg-violet-500/20 border border-violet-500/40 text-violet-200 text-[10px] font-semibold"
+                      >
+                        Ask
+                      </button>
+                      {n.action_hash && onNavigateMain && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void controller.markNudgeRead(n.id);
+                            onNavigateMain(n.action_hash);
+                          }}
+                          className="text-[10px] text-cyan-300 underline"
+                        >
+                          Open
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => void controller.dismissNudge(n.id)}
+                        title="Dismiss nudge"
+                        className="p-0.5 text-slate-500 hover:text-rose-300"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            );
+          })()}
+
+          <div className="flex-1 min-h-0 overflow-y-auto space-y-2 pr-1">
+            {controller.messages.length === 0 && controller.liveTurns.length === 0 ? (
+              <div className={`h-full flex flex-col items-center justify-center text-center gap-3 px-4`}>
+                <p className={`${isStage ? "text-xl" : "text-sm"} ${cls.textSecondary}`}>
+                  Ask Metis to brief your morning, wrap up the day, stress-test a trade, triage Gmail, control Monitor 2, guide Sidequest, or start a game.
+                </p>
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  {[
+                    "Good morning, Metis",
+                    "How was our day, Metis?",
+                    "Stress-test buying 10 shares of NVDA against my investing rules.",
+                    "Show Bloomberg live on Monitor 2.",
+                  ].map((prompt) => (
+                    <button
+                      key={prompt}
+                      type="button"
+                      onClick={() => void handleSendChat(prompt)}
+                      className={`px-3 py-1.5 rounded-lg border ${cls.border} ${cls.sub} ${isStage ? "text-sm" : "text-xs"} ${cls.textSecondary} hover:brightness-125 transition`}
+                    >
+                      {prompt}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ) : (
+              <>
+                {controller.messages.map((m) => (
+                  <div
+                    key={m.id}
+                    className={`rounded-xl border p-3 space-y-2 ${
+                      m.role === "user" ? `${cls.userBubble} ml-8` : `${cls.aiBubble} mr-6`
+                    }`}
+                  >
+                    <div className={`whitespace-pre-wrap leading-relaxed select-text ${isStage ? "text-lg" : "text-xs"}`}>
+                      {m.content}
+                    </div>
+                    {m.tool_steps && m.tool_steps.length > 0 && (
+                      <div className="flex flex-wrap gap-1">
+                        {m.tool_steps.map((st, idx) => (
+                          <span
+                            key={`${st.tool}-${idx}`}
+                            className={`px-1.5 py-0.5 rounded border text-[10px] ${
+                              st.status === "error"
+                                ? "bg-rose-500/15 border-rose-500/35 text-rose-300"
+                                : `${cls.badge} ${cls.textMuted}`
+                            }`}
+                            title={st.summary}
+                          >
+                            {st.tool}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                    {m.cards && m.cards.length > 0 && (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 pt-1">
+                        {m.cards.map(renderCard)}
+                      </div>
+                    )}
+                  </div>
+                ))}
+
+                {controller.liveTurns.length > 0 && (
+                  <div className="space-y-1.5 pt-1 border-t border-slate-800/80">
+                    <div className="text-[10.5px] uppercase tracking-wider text-emerald-400 font-bold">
+                      Live Voice Transcript
+                    </div>
+                    {controller.liveTurns.map((t) => (
+                      <div
+                        key={t.id}
+                        className={`rounded-lg border px-2.5 py-1.5 ${
+                          t.role === "user" ? `${cls.userBubble} ml-8` : `${cls.aiBubble} mr-6`
+                        } ${isStage ? "text-base" : "text-xs"}`}
+                      >
+                        <span className="font-bold mr-1.5">{t.role === "user" ? "You:" : "Metis:"}</span>
+                        {t.text}
+                      </div>
+                    ))}
+                    {controller.liveCards.length > 0 && (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                        {controller.liveCards.map(renderCard)}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </>
+            )}
+
+            {controller.chatLoading && (
+              <div className={`rounded-xl border ${cls.border} ${cls.sub} p-3 text-xs ${cls.accentText} flex items-center gap-2`}>
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                Metis is thinking...
+              </div>
+            )}
+            {controller.chatError && (
+              <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-2.5 text-xs text-rose-300">
+                {controller.chatError}
+              </div>
+            )}
+            <div ref={endRef} />
+          </div>
+
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void handleSendChat();
+            }}
+            className={`shrink-0 flex items-end gap-2 pt-2 border-t ${cls.divider}`}
+          >
+            <textarea
+              rows={2}
+              value={chatInput}
+              onChange={(e) => setChatInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.shiftKey) {
+                  e.preventDefault();
+                  void handleSendChat();
+                }
+              }}
+              placeholder={
+                liveActive
+                  ? "Type a note into Live Voice... (Enter to send)"
+                  : "Ask Metis anything... (Enter to send, Ctrl+Space for Voice)"
+              }
+              className={`flex-1 min-w-0 resize-none rounded-xl border p-2.5 focus:outline-none select-text ${
+                isStage ? "text-lg" : "text-xs"
+              } ${cls.input}`}
+            />
+            <button
+              type="submit"
+              disabled={controller.chatLoading || !chatInput.trim()}
+              className={`p-3 rounded-xl disabled:opacity-45 font-bold shrink-0 transition ${cls.accentBtn}`}
+              title="Send message"
+            >
+              <Send className={isStage ? "w-5 h-5" : "w-4 h-4"} />
+            </button>
+          </form>
+        </div>
+      )}
+
+      {/* TAB 2: GAMING & ARCADE */}
+      {activeTab === "arcade" && (
+        <div className="flex-1 min-h-0 overflow-y-auto space-y-3 pr-1">
+          {/* Interactive Arcade */}
+          <div className={`rounded-xl border ${cls.border} ${cls.sub} p-3.5 space-y-3`}>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Trophy className="w-4 h-4 text-amber-400" />
+                <span className={`font-bold ${cls.textPrimary} ${isStage ? "text-base" : "text-xs"}`}>
+                  Metis Interactive Arcade
+                </span>
+              </div>
+              <select
+                value={arcadeTopic}
+                onChange={(e) => setArcadeTopic(e.target.value)}
+                className={`px-2 py-1 rounded-lg border text-xs ${cls.input}`}
+              >
+                {["General", "Markets", "Sports", "Gaming", "Science", "History"].map((t) => (
+                  <option key={t} value={t}>
+                    Topic: {t}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              {(
+                [
+                  { mode: "trivia_duel", label: "Trivia Duel" },
+                  { mode: "twenty_questions", label: "20 Questions" },
+                  { mode: "tactical_riddle", label: "Riddles" },
+                  { mode: "parlor_hint", label: "Parlor Coach" },
+                ] as const
+              ).map((m) => (
+                <button
+                  key={m.mode}
+                  type="button"
+                  disabled={arcadeBusy}
+                  onClick={() => void handleArcadeCall("start", m.mode)}
+                  className={`px-2.5 py-2 rounded-lg border text-xs font-semibold transition ${
+                    controller.activeGame?.mode === m.mode
+                      ? cls.accentSoft
+                      : `${cls.badge} ${cls.textSecondary} hover:brightness-125`
+                  }`}
+                >
+                  {m.label}
+                </button>
+              ))}
+            </div>
+
+            {controller.activeGame ? (
+              <div className={`rounded-lg border ${cls.border} bg-slate-950/60 p-3 space-y-2.5`}>
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-bold text-amber-300 uppercase">
+                    {controller.activeGame.mode.replace("_", " ")} · Round {controller.activeGame.round_num}
+                  </span>
+                  <span className="font-mono font-bold text-slate-200">
+                    You {controller.activeGame.score_user} – {controller.activeGame.score_metis} Metis
+                  </span>
+                </div>
+                {controller.activeGame.last_feedback && (
+                  <div className="text-xs text-emerald-300">{controller.activeGame.last_feedback}</div>
+                )}
+                <div className={`${isStage ? "text-base" : "text-sm"} font-medium ${cls.textPrimary}`}>
+                  {controller.activeGame.prompt_text}
+                </div>
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (arcadeInput.trim()) void handleArcadeCall("respond");
+                  }}
+                  className="flex flex-wrap items-center gap-2"
+                >
+                  <input
+                    type="text"
+                    value={arcadeInput}
+                    onChange={(e) => setArcadeInput(e.target.value)}
+                    placeholder="Your answer or guess..."
+                    className={`flex-1 min-w-[160px] px-3 py-1.5 rounded-lg border text-xs select-text ${cls.input}`}
+                  />
+                  <button
+                    type="submit"
+                    disabled={arcadeBusy || !arcadeInput.trim()}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold disabled:opacity-50 ${cls.accentBtn}`}
+                  >
+                    Submit
+                  </button>
+                  <button
+                    type="button"
+                    disabled={arcadeBusy}
+                    onClick={() => void handleArcadeCall("hint")}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs ${cls.badge}`}
+                  >
+                    <HelpCircle className="w-3.5 h-3.5" /> Hint
+                  </button>
+                  <button
+                    type="button"
+                    disabled={arcadeBusy}
+                    onClick={() => void handleArcadeCall("end")}
+                    className="px-2.5 py-1.5 rounded-lg border border-rose-500/40 bg-rose-500/15 text-rose-200 text-xs"
+                  >
+                    End
+                  </button>
+                </form>
+              </div>
+            ) : (
+              <div className="text-xs text-slate-400">
+                Pick a game above or say &ldquo;Metis, let&apos;s play Trivia Duel&rdquo;.
+              </div>
+            )}
+
+            {arcadeMsg && <div className="text-xs text-cyan-300">{arcadeMsg}</div>}
+          </div>
+
+          {/* Hands-Free Sidequest Co-Pilot */}
+          <div className={`rounded-xl border ${cls.border} ${cls.sub} p-3.5 space-y-2.5`}>
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Compass className="w-4 h-4 text-amber-400" />
+                <span className={`font-bold ${cls.textPrimary} ${isStage ? "text-base" : "text-xs"}`}>
+                  Sidequest Hands-Free Co-Pilot
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  if (controller.screenPeekActive) controller.stopScreenPeek();
+                  else void controller.startScreenPeek();
+                }}
+                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-xs font-semibold ${
+                  controller.screenPeekActive
+                    ? "bg-emerald-500/20 border-emerald-500/40 text-emerald-200"
+                    : cls.badge
+                }`}
+              >
+                <Monitor className="w-3.5 h-3.5" />
+                {controller.screenPeekActive ? "Screen Peek ON" : "Share Game Screen"}
+              </button>
+            </div>
+            <p className="text-xs text-slate-400">
+              While gaming on Monitor 1, say &ldquo;Metis, find nearest copper ore on Sidequest&rdquo; or ask right here to focus pins on Monitor 2.
+            </p>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                const q = sidequestQuery.trim();
+                if (!q) return;
+                setSidequestQuery("");
+                setActiveTab("chat");
+                void controller.sendChat(
+                  `In my active Sidequest game, help me with "${q}" spoiler-free and highlight matching pins on Monitor 2.`
+                );
+              }}
+              className="flex gap-2"
+            >
+              <input
+                type="text"
+                value={sidequestQuery}
+                onChange={(e) => setSidequestQuery(e.target.value)}
+                placeholder="Search Sidequest resource, quest, or crafting recipe..."
+                className={`flex-1 px-3 py-1.5 rounded-lg border text-xs select-text ${cls.input}`}
+              />
+              <button type="submit" className={`px-3 py-1.5 rounded-lg text-xs font-bold ${cls.accentBtn}`}>
+                Ask &amp; Focus
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 3: MEMORY & NUDGES */}
+      {activeTab === "memory" && (
+        <div className="flex-1 min-h-0 overflow-y-auto space-y-3 pr-1">
+          {/* Proactive Nudges */}
+          <div className={`rounded-xl border ${cls.border} ${cls.sub} p-3 space-y-2`}>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-bold text-slate-100 flex items-center gap-1.5">
+                <Bell className="w-3.5 h-3.5 text-cyan-400" />
+                Proactive Briefings &amp; Nudges ({controller.nudges.length})
+              </span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={briefingBusy !== null}
+                  onClick={async () => {
+                    setBriefingBusy("morning");
+                    try {
+                      await metisApi.runBriefing("morning");
+                      await controller.refreshState();
+                    } finally {
+                      setBriefingBusy(null);
+                    }
+                  }}
+                  className={`inline-flex items-center gap-1 px-2 py-1 rounded border text-[11px] font-semibold ${cls.badge}`}
+                >
+                  <Sun className={`w-3 h-3 text-amber-300 ${briefingBusy === "morning" ? "animate-spin" : ""}`} />
+                  Morning Brief
+                </button>
+                <button
+                  type="button"
+                  disabled={briefingBusy !== null}
+                  onClick={async () => {
+                    setBriefingBusy("day_wrap");
+                    try {
+                      await metisApi.runBriefing("day_wrap");
+                      await controller.refreshState();
+                    } finally {
+                      setBriefingBusy(null);
+                    }
+                  }}
+                  className={`inline-flex items-center gap-1 px-2 py-1 rounded border text-[11px] font-semibold ${cls.badge}`}
+                >
+                  <Moon className={`w-3 h-3 text-cyan-300 ${briefingBusy === "day_wrap" ? "animate-spin" : ""}`} />
+                  Day Wrap
+                </button>
+                {controller.unreadNudgeCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => void controller.markAllNudgesRead()}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded border border-emerald-500/40 bg-emerald-500/15 text-emerald-200 text-[11px]"
+                  >
+                    <Check className="w-3 h-3" /> Read All
+                  </button>
+                )}
+                {controller.nudges.some((n) => n.read) && (
+                  <button
+                    type="button"
+                    onClick={() => void controller.clearReadNudges()}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-700 bg-slate-900/70 text-slate-300 hover:text-white text-[11px]"
+                  >
+                    Clear Read
+                  </button>
+                )}
+                {controller.nudges.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => void controller.clearAllNudges()}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded border border-rose-500/35 bg-rose-500/10 text-rose-200 hover:bg-rose-500/20 text-[11px]"
+                  >
+                    <Trash2 className="w-3 h-3" /> Clear All
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {controller.nudges.length === 0 ? (
+              <div className="text-xs text-slate-400">
+                No active nudges. Trigger Morning Brief or Day Wrap above, or say &ldquo;Good morning, Metis&rdquo; / &ldquo;How was our day, Metis?&rdquo;.
+              </div>
+            ) : (
+              <div className="space-y-1.5 max-h-56 overflow-y-auto pr-1">
+                {controller.nudges.map((n) => (
+                  <div
+                    key={n.id}
+                    className={`rounded-lg border px-2.5 py-2 text-xs ${
+                      n.read
+                        ? "border-slate-800 bg-slate-950/40 text-slate-300"
+                        : n.severity === "high"
+                        ? "border-amber-500/45 bg-amber-950/20 text-slate-100"
+                        : "border-cyan-500/40 bg-cyan-950/25 text-slate-100"
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-[10px] font-semibold text-slate-300">
+                            {NUDGE_CAT_LABELS[n.category] || n.category}
+                          </span>
+                          <span className="font-semibold">{n.title}</span>
+                          <span className="text-[10px] text-slate-500">{fmtNudgeAgo(n.created_at)}</span>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => void handleAskAboutNudge(n)}
+                          className="px-1.5 py-0.5 rounded bg-violet-500/20 border border-violet-500/40 text-violet-200 text-[10.5px] font-semibold"
+                        >
+                          Ask Metis
+                        </button>
+                        {n.action_hash && onNavigateMain && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void controller.markNudgeRead(n.id);
+                              onNavigateMain(n.action_hash);
+                            }}
+                            className="text-[10.5px] text-cyan-300 underline"
+                          >
+                            Open
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => void controller.dismissNudge(n.id)}
+                          title="Dismiss nudge"
+                          className="p-0.5 text-slate-500 hover:text-rose-400"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                    <div className="text-[11px] text-slate-400 mt-1">{n.body}</div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Long-Term Mentor Memory */}
+          <div className={`rounded-xl border ${cls.border} ${cls.sub} p-3 space-y-2.5`}>
+            <div className="flex items-center justify-between gap-2">
+              <div className="text-xs font-bold text-slate-100 flex items-center gap-1.5">
+                <BookmarkPlus className="w-3.5 h-3.5 text-violet-400" />
+                Mentor Long-Term Memory ({controller.memories.length})
+              </div>
+              {editingMemId !== null && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingMemId(null);
+                    setMemTitle("");
+                    setMemContent("");
+                  }}
+                  className="text-[11px] text-slate-400 hover:text-slate-200"
+                >
+                  Cancel Edit
+                </button>
+              )}
+            </div>
+            <form onSubmit={handleSaveMemory} className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
+              <select
+                value={memCat}
+                onChange={(e) => setMemCat(e.target.value)}
+                className={`px-2 py-1.5 rounded-lg border ${cls.input}`}
+              >
+                {MEMORY_CATEGORIES.map((c) => (
+                  <option key={c.value} value={c.value}>
+                    {c.label}
+                  </option>
+                ))}
+              </select>
+              <input
+                type="text"
+                value={memTitle}
+                onChange={(e) => setMemTitle(e.target.value)}
+                placeholder="Rule / Fact Title"
+                className={`sm:col-span-2 px-2.5 py-1.5 rounded-lg border select-text ${cls.input}`}
+              />
+              <input
+                type="text"
+                value={memContent}
+                onChange={(e) => setMemContent(e.target.value)}
+                placeholder="What should Metis always remember & enforce?"
+                className={`sm:col-span-2 px-2.5 py-1.5 rounded-lg border select-text ${cls.input}`}
+              />
+              <button
+                type="submit"
+                disabled={memBusy || !memTitle.trim() || !memContent.trim()}
+                className={`inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg font-bold disabled:opacity-45 ${cls.accentBtn}`}
+              >
+                {editingMemId !== null ? <Check className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
+                {editingMemId !== null ? "Update Memory" : "Save Memory"}
+              </button>
+            </form>
+
+            <div className="space-y-1.5">
+              {controller.memories.map((m) => (
+                <div
+                  key={m.id}
+                  className="flex items-start justify-between gap-2 rounded-lg border border-slate-800 bg-slate-950/55 px-2.5 py-2 text-xs"
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[10px] font-mono text-slate-500">#{m.id}</span>
+                      <span className="px-1.5 py-0.5 rounded bg-violet-500/15 border border-violet-500/35 text-violet-200 text-[10px] font-semibold">
+                        {m.category}
+                      </span>
+                      <span className="font-semibold text-slate-100 truncate">{m.title}</span>
+                    </div>
+                    <div className="text-[11px] text-slate-400 mt-0.5">{m.content}</div>
+                  </div>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => handleStartEditMemory(m)}
+                      className="p-1 text-slate-500 hover:text-cyan-300"
+                      title="Edit memory"
+                    >
+                      <Pencil className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleTogglePinMemory(m)}
+                      className={`px-1.5 py-0.5 rounded border text-[10px] ${
+                        m.pinned ? "border-cyan-500/40 text-cyan-300" : "border-slate-700 text-slate-500"
+                      }`}
+                    >
+                      {m.pinned ? "Pinned" : "Pin"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleDeleteMemory(m.id)}
+                      className="p-1 text-slate-500 hover:text-rose-400"
+                      title="Delete memory"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 4: COMMS & RULES */}
+      {activeTab === "comms" && (
+        <div className="flex-1 min-h-0 overflow-y-auto space-y-3 pr-1 text-xs">
+          {/* Voice & Alerts */}
+          <div className={`rounded-xl border ${cls.border} ${cls.sub} p-3 space-y-2.5`}>
+            <div className="font-bold text-slate-100 flex items-center gap-1.5">
+              <Volume2 className="w-3.5 h-3.5 text-cyan-400" />
+              Voice, Auto-Sleep &amp; Quiet Hours
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              <label className="space-y-1">
+                <span className="text-[11px] text-slate-400 block">Voice</span>
+                <select
+                  value={voiceVal}
+                  onChange={(e) => setVoiceVal(e.target.value)}
+                  className={`w-full px-2 py-1.5 rounded-lg border ${cls.input}`}
+                >
+                  {["Aoede", "Puck", "Charon", "Kore", "Fenrir"].map((v) => (
+                    <option key={v} value={v}>
+                      {v}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="space-y-1">
+                <span className="text-[11px] text-slate-400 block">Silence Auto-Sleep (sec)</span>
+                <input
+                  type="number"
+                  min={15}
+                  max={300}
+                  value={autoSleepSec}
+                  onChange={(e) => setAutoSleepSec(Math.max(15, Math.min(300, Number(e.target.value))))}
+                  className={`w-full px-2 py-1.5 rounded-lg border ${cls.input}`}
+                />
+              </label>
+              <div className="grid grid-cols-2 gap-1.5">
+                <label className="space-y-1">
+                  <span className="text-[11px] text-slate-400 block">Quiet Start (ET)</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={23}
+                    value={quietStart}
+                    onChange={(e) => setQuietStart(Number(e.target.value))}
+                    className={`w-full px-2 py-1.5 rounded-lg border ${cls.input}`}
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="text-[11px] text-slate-400 block">Quiet End (ET)</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={23}
+                    value={quietEnd}
+                    onChange={(e) => setQuietEnd(Number(e.target.value))}
+                    className={`w-full px-2 py-1.5 rounded-lg border ${cls.input}`}
+                  />
+                </label>
+              </div>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1">
+              <label className="space-y-1">
+                <span className="text-[11px] text-slate-400 block">Morning Brief Hour (ET)</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={23}
+                  value={morningHour}
+                  onChange={(e) => setMorningHour(Math.max(0, Math.min(23, Number(e.target.value))))}
+                  className={`w-full px-2 py-1.5 rounded-lg border ${cls.input}`}
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="text-[11px] text-slate-400 block">Close Wrap Hour (ET)</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={23}
+                  value={closeWrapHour}
+                  onChange={(e) => setCloseWrapHour(Math.max(0, Math.min(23, Number(e.target.value))))}
+                  className={`w-full px-2 py-1.5 rounded-lg border ${cls.input}`}
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="text-[11px] text-slate-400 block">Telegram Nudge Filter</span>
+                <select
+                  value={tgFilter}
+                  onChange={(e) => setTgFilter(e.target.value)}
+                  className={`w-full px-2 py-1.5 rounded-lg border ${cls.input}`}
+                >
+                  <option value="all">All Nudges (Bundled)</option>
+                  <option value="high_and_briefs">Briefings &amp; High Priority</option>
+                  <option value="off">Muted on Telegram</option>
+                </select>
+              </label>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 pt-1">
+              {[
+                { label: "Start On Duty by default", val: wakeDefault, set: setWakeDefault },
+                { label: "Wake & nudge chime", val: chimeEnabled, set: setChimeEnabled },
+                { label: "Spoken Desk alerts", val: spokenAlerts, set: setSpokenAlerts },
+                { label: "Enforce Quiet Hours", val: quietEnabled, set: setQuietEnabled },
+                { label: "Morning brief nudge", val: proMorning, set: setProMorning },
+                { label: "After-close Day Wrap", val: proCloseWrap, set: setProCloseWrap },
+                { label: "Holding guardrail alerts", val: proHoldings, set: setProHoldings },
+                { label: "Pre-Buy zone alerts", val: proPrebuy, set: setProPrebuy },
+                { label: "Live team game alerts", val: proSports, set: setProSports },
+                { label: "Email morning digest", val: proEmailDigest, set: setProEmailDigest },
+              ].map((item) => (
+                <label key={item.label} className="inline-flex items-center gap-1.5 text-[11px] text-slate-200 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={item.val}
+                    onChange={(e) => item.set(e.target.checked)}
+                    className="rounded border-slate-700 bg-slate-950"
+                  />
+                  {item.label}
+                </label>
+              ))}
+            </div>
+          </div>
+
+          {/* Gmail Connector */}
+          <div className={`rounded-xl border ${cls.border} ${cls.sub} p-3 space-y-2.5`}>
+            <div className="flex items-center justify-between">
+              <span className="font-bold text-slate-100 flex items-center gap-1.5">
+                <Mail className="w-3.5 h-3.5 text-rose-400" />
+                Gmail Connector (Self-emails auto-send; external emails require button tap)
+              </span>
+              <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                <input type="checkbox" checked={gmailEnabled} onChange={(e) => setGmailEnabled(e.target.checked)} />
+                Enabled
+              </label>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <select
+                value={gmailMode}
+                onChange={(e) => setGmailMode(e.target.value)}
+                className={`px-2 py-1.5 rounded-lg border ${cls.input}`}
+              >
+                <option value="app_password">App Password (IMAP / SMTP — 1-min setup)</option>
+                <option value="oauth2">Google OAuth2 (Client ID &amp; Secret)</option>
+              </select>
+              <input
+                type="email"
+                value={gmailAddr}
+                onChange={(e) => setGmailAddr(e.target.value)}
+                placeholder="your.email@gmail.com"
+                className={`px-2.5 py-1.5 rounded-lg border select-text ${cls.input}`}
+              />
+            </div>
+
+            {gmailMode === "app_password" ? (
+              <input
+                type="password"
+                value={gmailAppPw}
+                onChange={(e) => setGmailAppPw(e.target.value)}
+                placeholder={
+                  cfg?.gmail_app_password_configured
+                    ? `Saved (${cfg.gmail_app_password_masked}) — enter new App Password to replace`
+                    : "16-character Google App Password"
+                }
+                className={`w-full px-2.5 py-1.5 rounded-lg border select-text ${cls.input}`}
+              />
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <input
+                  type="text"
+                  value={gmailClientId}
+                  onChange={(e) => setGmailClientId(e.target.value)}
+                  placeholder="Google OAuth Client ID"
+                  className={`px-2.5 py-1.5 rounded-lg border select-text ${cls.input}`}
+                />
+                <input
+                  type="password"
+                  value={gmailClientSec}
+                  onChange={(e) => setGmailClientSec(e.target.value)}
+                  placeholder={
+                    cfg?.gmail_client_secret_configured
+                      ? `Secret saved (${cfg.gmail_client_secret_masked})`
+                      : "Google OAuth Client Secret"
+                  }
+                  className={`px-2.5 py-1.5 rounded-lg border select-text ${cls.input}`}
+                />
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center gap-2">
+              {gmailMode === "oauth2" && (
+                <button
+                  type="button"
+                  disabled={commsBusy}
+                  onClick={async () => {
+                    setCommsBusy(true);
+                    setStatusNotice(null);
+                    const popup = window.open("about:blank", "metis-gmail-oauth", "width=540,height=680");
+                    try {
+                      if (gmailClientId.trim() || gmailClientSec.trim() || gmailAddr.trim()) {
+                        await metisApi.saveConfig({
+                          gmail_enabled: true,
+                          gmail_auth_mode: "oauth2",
+                          gmail_address: gmailAddr.trim(),
+                          gmail_client_id: gmailClientId.trim(),
+                          ...(gmailClientSec.trim() ? { gmail_client_secret: gmailClientSec.trim() } : {}),
+                        });
+                        setGmailEnabled(true);
+                        setGmailClientSec("");
+                        cfgSyncedIdRef.current = false;
+                        await controller.refreshState();
+                      }
+                      const res = await metisApi.getGmailAuthUrl();
+                      if (popup && !popup.closed) {
+                        popup.location.href = res.auth_url;
+                      } else {
+                        window.open(res.auth_url, "metis-gmail-oauth", "width=540,height=680");
+                      }
+                    } catch (err) {
+                      if (popup && !popup.closed) popup.close();
+                      setStatusNotice({ ok: false, text: err instanceof Error ? err.message : "OAuth error" });
+                    } finally {
+                      setCommsBusy(false);
+                    }
+                  }}
+                  className="px-2.5 py-1 rounded-lg bg-cyan-500/20 border border-cyan-500/40 text-cyan-200 font-semibold"
+                >
+                  {cfg?.gmail_oauth_connected ? "Reconnect Gmail OAuth2" : "Connect Gmail OAuth2"}
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={commsBusy}
+                onClick={async () => {
+                  setCommsBusy(true);
+                  try {
+                    const res = await metisApi.testGmail();
+                    setStatusNotice({ ok: true, text: `Gmail connected (${res.mode}): read ${res.sample_count} header(s).` });
+                  } catch (err) {
+                    setStatusNotice({ ok: false, text: err instanceof Error ? err.message : "Gmail test failed" });
+                  } finally {
+                    setCommsBusy(false);
+                  }
+                }}
+                className={`px-2.5 py-1 rounded-lg border font-semibold ${cls.badge}`}
+              >
+                Test Gmail
+              </button>
+              {(cfg?.gmail_oauth_connected || cfg?.gmail_app_password_configured || cfg?.gmail_enabled) && (
+                <button
+                  type="button"
+                  disabled={commsBusy}
+                  onClick={async () => {
+                    setCommsBusy(true);
+                    try {
+                      await metisApi.disconnectGmail();
+                      setGmailEnabled(false);
+                      setGmailAppPw("");
+                      setGmailClientSec("");
+                      cfgSyncedIdRef.current = false;
+                      await controller.refreshState();
+                      setStatusNotice({ ok: true, text: "Gmail disconnected." });
+                    } catch (err) {
+                      setStatusNotice({ ok: false, text: err instanceof Error ? err.message : "Disconnect failed" });
+                    } finally {
+                      setCommsBusy(false);
+                    }
+                  }}
+                  className="px-2.5 py-1 rounded-lg border border-rose-500/40 bg-rose-500/15 text-rose-200 font-semibold"
+                >
+                  Disconnect Gmail
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Telegram 2-Way Bot */}
+          <div className={`rounded-xl border ${cls.border} ${cls.sub} p-3 space-y-2.5`}>
+            <div className="flex items-center justify-between">
+              <span className="font-bold text-slate-100">
+                Telegram 2-Way Bot {cfg?.telegram_bot_username ? `(@${cfg.telegram_bot_username})` : ""}
+              </span>
+              <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                <input type="checkbox" checked={tgEnabled} onChange={(e) => setTgEnabled(e.target.checked)} />
+                Enabled
+              </label>
+            </div>
+            <input
+              type="password"
+              value={tgToken}
+              onChange={(e) => setTgToken(e.target.value)}
+              placeholder={
+                cfg?.telegram_bot_token_configured
+                  ? `Token saved (${cfg.telegram_bot_token_masked}) — enter new BotFather token to replace`
+                  : "Paste Telegram BotFather Token"
+              }
+              className={`w-full px-2.5 py-1.5 rounded-lg border select-text ${cls.input}`}
+            />
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[11px] text-slate-400">
+                Paired chat:{" "}
+                <strong className="text-slate-200">
+                  {cfg?.telegram_allowed_chat_id
+                    ? `${cfg.telegram_chat_label || "Linked"} (${cfg.telegram_allowed_chat_id})`
+                    : "Not paired yet (DM your bot 'hi', then click Pair)"}
+                </strong>
+              </span>
+              <div className="flex flex-wrap gap-1.5">
+                <button
+                  type="button"
+                  disabled={commsBusy}
+                  onClick={async () => {
+                    setCommsBusy(true);
+                    try {
+                      const res = await metisApi.probeTelegram(tgToken.trim() || undefined);
+                      await controller.refreshState();
+                      setStatusNotice({ ok: true, text: `Bot verified: @${res.username}` });
+                    } catch (err) {
+                      setStatusNotice({ ok: false, text: err instanceof Error ? err.message : "Probe failed" });
+                    } finally {
+                      setCommsBusy(false);
+                    }
+                  }}
+                  className={`px-2 py-1 rounded border font-semibold ${cls.badge}`}
+                >
+                  Verify Bot
+                </button>
+                <button
+                  type="button"
+                  disabled={commsBusy}
+                  onClick={async () => {
+                    setCommsBusy(true);
+                    try {
+                      const res = await metisApi.pairTelegram();
+                      await controller.refreshState();
+                      setStatusNotice({ ok: true, text: `Paired ${res.chat_label} (${res.chat_id})!` });
+                    } catch (err) {
+                      setStatusNotice({ ok: false, text: err instanceof Error ? err.message : "Pair failed" });
+                    } finally {
+                      setCommsBusy(false);
+                    }
+                  }}
+                  className="px-2 py-1 rounded bg-cyan-500/20 border border-cyan-500/40 text-cyan-200 font-semibold"
+                >
+                  Pair Latest Chat
+                </button>
+                <button
+                  type="button"
+                  disabled={commsBusy}
+                  onClick={async () => {
+                    setCommsBusy(true);
+                    try {
+                      await metisApi.testTelegram();
+                      setStatusNotice({ ok: true, text: "Sent test Telegram ping!" });
+                    } catch (err) {
+                      setStatusNotice({ ok: false, text: err instanceof Error ? err.message : "Ping failed" });
+                    } finally {
+                      setCommsBusy(false);
+                    }
+                  }}
+                  className={`px-2 py-1 rounded border font-semibold ${cls.badge}`}
+                >
+                  Test Ping
+                </button>
+                {(cfg?.telegram_bot_token_configured || cfg?.telegram_allowed_chat_id) && (
+                  <button
+                    type="button"
+                    disabled={commsBusy}
+                    onClick={async () => {
+                      setCommsBusy(true);
+                      try {
+                        await metisApi.saveConfig({
+                          telegram_enabled: false,
+                          clear_telegram_bot_token: true,
+                          telegram_allowed_chat_id: "",
+                        });
+                        setTgEnabled(false);
+                        setTgToken("");
+                        cfgSyncedIdRef.current = false;
+                        await controller.refreshState();
+                        setStatusNotice({ ok: true, text: "Telegram bot unlinked." });
+                      } catch (err) {
+                        setStatusNotice({ ok: false, text: err instanceof Error ? err.message : "Unlink failed" });
+                      } finally {
+                        setCommsBusy(false);
+                      }
+                    }}
+                    className="px-2 py-1 rounded border border-rose-500/40 bg-rose-500/15 text-rose-200 font-semibold"
+                  >
+                    Unlink
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            disabled={savingCfg}
+            onClick={() => void handleSaveConfig()}
+            className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-lg font-bold disabled:opacity-50 ${cls.accentBtn}`}
+          >
+            <CheckCircle2 className="w-4 h-4" />
+            {savingCfg ? "Saving..." : "Save Metis Settings"}
+          </button>
+        </div>
+      )}
+    </div>
+  );
+};

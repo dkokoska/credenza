@@ -21,6 +21,7 @@ logger = logging.getLogger(__name__)
 _STARTUP_DELAYS_SEC: Dict[str, float] = {
     "stocks_ticker_pulse": 10.0,
     "sitroom_intel_refresh": 20.0,
+    "metis_proactive_pulse": 30.0,
     "stocks_watchlist_refresh": 35.0,
     "sitroom_local_triage": 45.0,
     "stocks_local_digest": 75.0,
@@ -227,6 +228,9 @@ def compute_job_plan(
     win = evaluate_market_window(sched, now_utc=now_utc)
 
     parent_enabled = bool(enabled_apps.get(job_def.app_id, True))
+    if job_def.app_id == "metis":
+        metis_cfg = core_cfg.get("metis_config")
+        parent_enabled = bool(metis_cfg.get("enabled", True)) if isinstance(metis_cfg, dict) else True
     job_enabled = bool(background_jobs.get(job_def.id, job_def.default_enabled))
     local_llm_enabled = bool(core_cfg.get("local_llm_enabled", False))
 
@@ -391,6 +395,13 @@ def _execute_job_handler(
         with background_local_llm_scope():
             run_local_player_badge_tagger(conn, force_refresh=True)
         return "Player news & role badges updated"
+
+    if job_id == "metis_proactive_pulse":
+        from .metis_agent import run_metis_proactive_pulse
+
+        res = run_metis_proactive_pulse(conn, force_brief=False)
+        cnt = int(res.get("created") or 0)
+        return f"{cnt} new mentor nudge(s)" if cnt > 0 else "Suite checked (no new nudges)"
 
     raise ValueError(f"Unknown background job '{job_id}'.")
 

@@ -1,0 +1,365 @@
+from __future__ import annotations
+
+import asyncio
+import logging
+import sqlite3
+from typing import Any, Dict, List, Optional
+
+import requests
+
+from .database import get_connection
+from .metis_db import get_metis_config, save_metis_config
+
+logger = logging.getLogger(__name__)
+
+TELEGRAM_API_BASE = "https://api.telegram.org/bot"
+
+
+def _tg_call(
+    token: str,
+    method: str,
+    *,
+    http_method: str = "GET",
+    params: Optional[Dict[str, Any]] = None,
+    json_body: Optional[Dict[str, Any]] = None,
+    timeout: int = 12,
+) -> Dict[str, Any]:
+    clean_tok = (token or "").strip()
+    if not clean_tok:
+        raise ValueError("Telegram Bot Token is not configured.")
+    url = f"{TELEGRAM_API_BASE}{clean_tok}/{method}"
+    try:
+        if http_method.upper() == "POST":
+            resp = requests.post(url, json=json_body or {}, timeout=timeout)
+        else:
+            resp = requests.get(url, params=params or {}, timeout=timeout)
+    except requests.RequestException as exc:
+        raise ValueError(f"Telegram network error: {exc}") from exc
+
+    if resp.status_code != 200:
+        raise ValueError(f"Telegram API HTTP {resp.status_code}: {resp.text[:220]}")
+    try:
+        data = resp.json()
+    except Exception as exc:
+        raise ValueError(f"Telegram returned invalid JSON: {exc}") from exc
+    if not isinstance(data, dict) or not data.get("ok"):
+        raise ValueError(f"Telegram API error: {(data or {}).get('description') or 'Unknown error'}")
+    return data
+
+
+def probe_telegram_bot(token: str, conn: Optional[sqlite3.Connection] = None) -> Dict[str, Any]:
+    """Verify a Telegram Bot token via getMe and store bot username if conn is provided."""
+    data = _tg_call(token, "getMe", http_method="GET", timeout=10)
+    res = data.get("result") or {}
+    username = str(res.get("username") or "").strip()
+    first_name = str(res.get("first_name") or "").strip()
+    if conn is not None and username:
+        save_metis_config(conn, {"telegram_bot_username": username})
+    return {
+        "ok": True,
+        "id": res.get("id"),
+        "username": username,
+        "first_name": first_name,
+    }
+
+
+def pair_latest_telegram_chat(conn: sqlite3.Connection) -> Dict[str, Any]:
+    """Poll recent Telegram getUpdates to pair the user's DM chat ID."""
+    cfg = get_metis_config(conn)
+    token = str(cfg.get("telegram_bot_token") or "").strip()
+    if not token:
+        raise ValueError("Enter and save your Telegram Bot Token first.")
+
+    data = _tg_call(token, "getUpdates", http_method="GET", params={"limit": 15, "timeout": 1}, timeout=10)
+    updates = data.get("result") or []
+    if not updates:
+        raise ValueError(
+            "No recent messages found. Open Telegram, send 'hi' to your bot, then click Pair Latest Chat again."
+        )
+
+    chosen_chat: Optional[Dict[str, Any]] = None
+    max_uid = int(cfg.get("telegram_last_update_id") or 0)
+    for upd in updates:
+        if not isinstance(upd, dict):
+            continue
+        uid = int(upd.get("update_id") or 0)
+        if uid > max_uid:
+            max_uid = uid
+        msg = upd.get("message") or (upd.get("callback_query") or {}).get("message") or {}
+        if isinstance(msg, dict) and isinstance(msg.get("chat"), dict):
+            chosen_chat = msg["chat"]
+
+    if not chosen_chat or chosen_chat.get("id") is None:
+        raise ValueError("Found updates, but no valid chat metadata to pair.")
+
+    chat_id = str(chosen_chat["id"])
+    uname = str(chosen_chat.get("username") or "").strip()
+    name_label = " ".join(
+        p for p in [str(chosen_chat.get("first_name") or "").strip(), str(chosen_chat.get("last_name") or "").strip()] if p
+    ).strip()
+    chat_label = f"@{uname}" if uname else (name_label or f"Chat {chat_id}")
+
+    save_metis_config(
+        conn,
+        {
+            "telegram_enabled": True,
+            "telegram_allowed_chat_id": chat_id,
+            "telegram_chat_label": chat_label,
+            "telegram_last_update_id": max_uid,
+        },
+    )
+
+    try:
+        send_telegram_push(
+            conn,
+            "Metis linked! You can text me anytime for market updates, Sidequest help, or pending approvals.",
+            silent=False,
+        )
+    except Exception:
+        pass
+
+    return {"ok": True, "chat_id": chat_id, "chat_label": chat_label}
+
+
+def send_telegram_push(
+    conn: sqlite3.Connection,
+    text: str,
+    *,
+    silent: bool = False,
+    pending_action_id: Optional[int] = None,
+) -> Dict[str, Any]:
+    """Push a text message (with optional inline Approve/Reject buttons) to the paired Telegram chat."""
+    cfg = get_metis_config(conn)
+    if not cfg.get("telegram_enabled"):
+        return {"ok": False, "skipped": "Telegram disabled"}
+    token = str(cfg.get("telegram_bot_token") or "").strip()
+    chat_id = str(cfg.get("telegram_allowed_chat_id") or "").strip()
+    if not token or not chat_id:
+        return {"ok": False, "skipped": "Telegram bot token or paired chat ID missing"}
+
+    clean_text = (text or "").strip()
+    if not clean_text:
+        return {"ok": False, "skipped": "Empty message"}
+
+    chunks: List[str] = [clean_text[i : i + 3900] for i in range(0, len(clean_text), 3900)]
+    sent_count = 0
+    for idx, chunk in enumerate(chunks):
+        body: Dict[str, Any] = {
+            "chat_id": chat_id,
+            "text": chunk,
+            "disable_notification": bool(silent),
+        }
+        if pending_action_id is not None and idx == len(chunks) - 1:
+            body["reply_markup"] = {
+                "inline_keyboard": [
+                    [
+                        {"text": "✅ Approve", "callback_data": f"approve:{int(pending_action_id)}"},
+                        {"text": "❌ Reject", "callback_data": f"reject:{int(pending_action_id)}"},
+                    ]
+                ]
+            }
+        _tg_call(token, "sendMessage", http_method="POST", json_body=body, timeout=12)
+        sent_count += 1
+    return {"ok": True, "sent_chunks": sent_count}
+
+
+def process_telegram_update(conn: sqlite3.Connection, upd: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Process one Telegram update strictly gated by telegram_allowed_chat_id."""
+    if not isinstance(upd, dict):
+        return None
+    cfg = get_metis_config(conn)
+    token = str(cfg.get("telegram_bot_token") or "").strip()
+    allowed_chat = str(cfg.get("telegram_allowed_chat_id") or "").strip()
+
+    uid = int(upd.get("update_id") or 0)
+    if uid > int(cfg.get("telegram_last_update_id") or 0):
+        save_metis_config(conn, {"telegram_last_update_id": uid})
+
+    if not allowed_chat:
+        return {"status": "ignored", "reason": "No paired chat_id configured"}
+
+    cb = upd.get("callback_query")
+    if isinstance(cb, dict):
+        cb_msg = cb.get("message") or {}
+        cb_chat = str((cb_msg.get("chat") or {}).get("id") or "")
+        if cb_chat != allowed_chat:
+            return {"status": "ignored", "reason": "Unauthorized chat callback"}
+
+        data_str = str(cb.get("data") or "").strip()
+        cb_id = str(cb.get("id") or "")
+        if ":" in data_str:
+            verb, raw_aid = data_str.split(":", 1)
+            if verb in ("approve", "reject") and raw_aid.isdigit():
+                from .metis_agent import resolve_metis_pending_action
+
+                approve = verb == "approve"
+                try:
+                    resolved = resolve_metis_pending_action(
+                        conn,
+                        int(raw_aid),
+                        approve=approve,
+                        via_ui_or_telegram=True,
+                    )
+                    reply_msg = (
+                        f"✅ Approved #{raw_aid}: {resolved.get('result_text') or resolved.get('title')}"
+                        if approve
+                        else f"❌ Rejected #{raw_aid}: {resolved.get('title')}"
+                    )
+                except Exception as exc:
+                    reply_msg = f"Could not resolve #{raw_aid}: {exc}"
+
+                if token and cb_id:
+                    try:
+                        _tg_call(
+                            token,
+                            "answerCallbackQuery",
+                            http_method="POST",
+                            json_body={"callback_query_id": cb_id, "text": reply_msg[:180]},
+                            timeout=8,
+                        )
+                    except Exception:
+                        pass
+                send_telegram_push(conn, reply_msg, silent=False)
+                return {"status": "callback_resolved", "message": reply_msg}
+        return {"status": "ignored", "reason": "Unrecognized callback_data"}
+
+    msg = upd.get("message")
+    if not isinstance(msg, dict):
+        return None
+    msg_chat = str((msg.get("chat") or {}).get("id") or "")
+    if msg_chat != allowed_chat:
+        return {"status": "ignored", "reason": "Unauthorized sender chat_id"}
+
+    text = str(msg.get("text") or "").strip()
+    if not text:
+        return {"status": "ignored", "reason": "No text content"}
+
+    if text.lower() in ("/start", "/help"):
+        help_txt = (
+            "Hi, I'm Metis. Ask me about your portfolio, Opening Tape futures, Endgame retirement, "
+            "Desk Timer (e.g. 'set a 15 minute timer for tea'), Gmail inbox, Sidequest maps/crafting, "
+            "or say 'let's play trivia'. Send /new to start a fresh thread."
+        )
+        send_telegram_push(conn, help_txt, silent=False)
+        return {"status": "replied", "reply": help_txt}
+
+    if text.lower() in ("/new", "/reset"):
+        save_metis_config(conn, {"telegram_active_thread_id": 0, "telegram_last_message_at": ""})
+        reset_msg = "Started a fresh Metis conversation thread!"
+        send_telegram_push(conn, reset_msg, silent=False)
+        return {"status": "reset", "reply": reset_msg}
+
+    active_tid: Optional[int] = None
+    saved_tid = int(cfg.get("telegram_active_thread_id") or 0)
+    last_iso = str(cfg.get("telegram_last_message_at") or "").strip()
+    if saved_tid > 0:
+        row = conn.execute(
+            "SELECT id FROM core_agent_threads WHERE id = ? AND app_id = 'metis'",
+            (saved_tid,),
+        ).fetchone()
+        if row:
+            within_window = True
+            if last_iso:
+                try:
+                    from datetime import datetime, timezone
+
+                    last_dt = datetime.fromisoformat(last_iso.replace("Z", "+00:00"))
+                    if last_dt.tzinfo is None:
+                        last_dt = last_dt.replace(tzinfo=timezone.utc)
+                    within_window = (datetime.now(timezone.utc) - last_dt).total_seconds() <= 21600
+                except Exception:
+                    within_window = True
+            if within_window:
+                active_tid = saved_tid
+
+    from .metis_agent import run_metis_turn
+
+    turn_res = run_metis_turn(conn, text, thread_id=active_tid, channel="telegram")
+    if turn_res.get("thread_id"):
+        from datetime import datetime, timezone
+
+        save_metis_config(
+            conn,
+            {
+                "telegram_active_thread_id": int(turn_res["thread_id"]),
+                "telegram_last_message_at": datetime.now(timezone.utc).isoformat(),
+            },
+        )
+    reply_txt = str(turn_res.get("reply") or "(No response)").strip()
+    pending_list = turn_res.get("pending_actions") or []
+    first_pending_id = int(pending_list[0]["id"]) if pending_list else None
+    send_telegram_push(conn, reply_txt, silent=False, pending_action_id=first_pending_id)
+    return {"status": "replied", "reply": reply_txt, "pending_action_id": first_pending_id}
+
+
+def _poll_telegram_once_sync() -> Tuple[bool, str]:
+    conn = get_connection()
+    try:
+        cfg = get_metis_config(conn)
+        if not cfg.get("enabled", True) or not cfg.get("telegram_enabled"):
+            return False, "disabled"
+        try:
+            from .metis_agent import check_and_notify_desk_timer_completion
+
+            check_and_notify_desk_timer_completion(conn)
+        except Exception:
+            pass
+        token = str(cfg.get("telegram_bot_token") or "").strip()
+        allowed_chat = str(cfg.get("telegram_allowed_chat_id") or "").strip()
+        if not token or not allowed_chat:
+            return False, "unpaired"
+        offset = int(cfg.get("telegram_last_update_id") or 0) + 1
+    finally:
+        conn.close()
+
+    data = _tg_call(
+        token,
+        "getUpdates",
+        http_method="GET",
+        params={"offset": offset, "timeout": 18, "allowed_updates": '["message","callback_query"]'},
+        timeout=25,
+    )
+    updates = data.get("result") or []
+    if not updates:
+        return True, "empty"
+
+    conn2 = get_connection()
+    try:
+        for upd in updates:
+            try:
+                process_telegram_update(conn2, upd)
+            except Exception:
+                logger.exception("Error processing Telegram update")
+    finally:
+        conn2.close()
+    return True, f"processed:{len(updates)}"
+
+
+async def _telegram_polling_loop() -> None:
+    try:
+        await asyncio.sleep(12.0)
+        while True:
+            try:
+                active, _ = await asyncio.to_thread(_poll_telegram_once_sync)
+                await asyncio.sleep(0.5 if active else 5.0)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.warning("Telegram poll cycle warning: %s", exc)
+                await asyncio.sleep(10.0)
+    except asyncio.CancelledError:
+        return
+
+
+def start_telegram_poller() -> asyncio.Task:
+    return asyncio.create_task(_telegram_polling_loop())
+
+
+async def stop_telegram_poller(task: Optional[asyncio.Task]) -> None:
+    if task is None:
+        return
+    task.cancel()
+    try:
+        await task
+    except asyncio.CancelledError:
+        pass

@@ -26,11 +26,12 @@ from .apps.stocks.routers import ai, endgame, insider, markets, news, portfolio,
 from .apps.stocks.schema import get_settings
 from .apps.stocks.scoring import rescore_all_stocks
 from .apps.stocks.sp500_seeder import seed_sp500_into_db
-from .core import agent_router, spotify_router, system_router
+from .core import agent_router, metis_router, spotify_router, system_router
 from .core.agent_toolkits import register_builtin_app_agents
 from .core.database import get_connection, get_core_settings, init_db
 from .core.llm import reset_active_llm_app, set_active_llm_app
 from .core.live_router import router as live_router
+from .core.metis_telegram import start_telegram_poller, stop_telegram_poller
 from .core.scheduler import start_background_scheduler, stop_background_scheduler
 
 logger = logging.getLogger(__name__)
@@ -106,9 +107,11 @@ async def lifespan(app: FastAPI):
         conn.close()
 
     scheduler_tasks = start_background_scheduler()
+    telegram_task = start_telegram_poller()
     try:
         yield
     finally:
+        await stop_telegram_poller(telegram_task)
         await stop_background_scheduler(scheduler_tasks)
         clear_firetv_sessions()
         clear_googletv_sessions()
@@ -117,6 +120,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="Credenza API", version="1.0.0", lifespan=lifespan)
 
 _PATH_APP_PREFIXES = (
+    ("/api/metis/", "metis"),
     ("/api/essays/", "essays"),
     ("/api/baseball/", "baseball"),
     ("/api/sitroom/", "sitroom"),
@@ -174,6 +178,7 @@ app.add_middleware(
 register_builtin_app_agents()
 
 app.include_router(system_router.router)
+app.include_router(metis_router.router)
 app.include_router(spotify_router.router)
 app.include_router(agent_router.router)
 app.include_router(live_router)

@@ -49,6 +49,7 @@ def test_system_settings_defaults_and_updates(system_client):
         "sitroom_intel_refresh",
         "sitroom_local_triage",
         "baseball_local_scout",
+        "metis_proactive_pulse",
     }
     assert body["background_jobs"]["stocks_local_digest"] is False
     assert body["background_jobs"]["sitroom_local_triage"] is False

@@ -117,6 +117,7 @@ def register_schema_initializer(fn: Callable[[sqlite3.Connection], None]) -> Cal
 
 def _ensure_builtin_app_schemas_registered() -> None:
     for mod_name in (
+        "app.core.metis_db",
         "app.apps.stocks.schema",
         "app.apps.essays.schema",
         "app.apps.baseball.schema",

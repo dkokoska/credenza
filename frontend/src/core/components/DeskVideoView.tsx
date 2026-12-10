@@ -44,6 +44,7 @@ interface DeskVideoViewProps {
   stopSignal?: number;
   onPlaybackStart?: (info: { title: string; subtitle?: string }) => void;
   onPlaybackStop?: () => void;
+  requestedPreset?: { presetId: string; nonce: number } | null;
 }
 
 type FeedSourceFilter = "Live247" | "All" | "Alpha" | "WatchRoom" | "SitRoom" | "Baseball" | "Pins";
@@ -323,6 +324,7 @@ export const DeskVideoView: React.FC<DeskVideoViewProps> = ({
   stopSignal = 0,
   onPlaybackStart,
   onPlaybackStop,
+  requestedPreset = null,
 }) => {
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [leftTab, setLeftTab] = useState<"live247" | "pins">("live247");
@@ -627,6 +629,17 @@ export const DeskVideoView: React.FC<DeskVideoViewProps> = ({
       setResolvingId(null);
     }
   };
+
+  const prevRequestedPresetNonceRef = useRef<number>(-1);
+  useEffect(() => {
+    if (!requestedPreset || !requestedPreset.presetId) return;
+    if (requestedPreset.nonce === prevRequestedPresetNonceRef.current) return;
+    prevRequestedPresetNonceRef.current = requestedPreset.nonce;
+    const found = livePresets.find((p) => p.id === requestedPreset.presetId);
+    if (found) {
+      void playLivePreset(found, false);
+    }
+  }, [requestedPreset, livePresets]);
 
   const playPinnedItem = async (pin: PinnedVideoItem) => {
     setStreamError(null);

@@ -1,0 +1,2848 @@
+from __future__ import annotations
+
+import contextvars
+from datetime import datetime, timedelta, timezone
+import json
+import random
+import re
+import sqlite3
+import time
+from typing import Any, Dict, List, Optional, Tuple
+from zoneinfo import ZoneInfo
+
+from .agent_runtime import (
+    MAX_ACTION_CARDS,
+    MAX_AGENT_STEPS,
+    AppAgentSpec,
+    SamplePromptSpec,
+    add_action_card,
+    get_core_agent_thread,
+    register_app_agent,
+)
+from .llm import (
+    call_gemini_tool_turn,
+    get_active_gemini_model,
+    get_last_llm_model_used,
+    require_gemini_key,
+    reset_active_llm_app,
+    set_active_llm_app,
+)
+from .metis_db import (
+    add_nudge_if_new,
+    control_desk_timer,
+    create_memory,
+    create_pending_action,
+    dismiss_nudges,
+    format_timer_ms,
+    get_active_game_session,
+    get_desk_timer,
+    get_metis_config,
+    get_pending_action,
+    is_in_quiet_hours,
+    list_memories,
+    list_nudges,
+    list_pending_actions,
+    mark_desk_timer_notified,
+    mark_nudges_read,
+    mark_pending_action,
+    public_game_view,
+    push_ui_command,
+    resolve_and_manage_memory,
+    upsert_nudge,
+)
+from .metis_gmail import list_gmail_messages, read_gmail_message, send_or_stage_gmail, transmit_gmail_now
+from .metis_telegram import send_telegram_push
+
+_ACTIVE_SOURCE_CHANNEL: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "metis_source_channel", default="web"
+)
+
+_SCREEN_HASH_MAP: Dict[str, str] = {
+    "stocks": "#/home",
+    "alpha": "#/home",
+    "screening": "#/screening",
+    "themes": "#/themes",
+    "portfolio": "#/portfolio",
+    "endgame": "#/endgame",
+    "prebuy": "#/prebuy",
+    "markets": "#/markets",
+    "sentiment": "#/sentiment",
+    "news": "#/news",
+    "youtube": "#/youtube",
+    "compare": "#/compare",
+    "scoring_settings": "#/settings",
+    "stocks_agent": "#/stocks/agent",
+    "quant_agent": "#/stocks/agent",
+    "sitroom": "#/sitroom/map",
+    "briefcase": "#/sitroom/map",
+    "sitroom_map": "#/sitroom/map",
+    "sitroom_theaters": "#/sitroom/theaters",
+    "theaters": "#/sitroom/theaters",
+    "sitroom_flashpoints": "#/sitroom/flashpoints",
+    "flashpoints": "#/sitroom/flashpoints",
+    "sitroom_news": "#/sitroom/news",
+    "osint": "#/sitroom/news",
+    "sitroom_video": "#/sitroom/video",
+    "sitroom_agent": "#/sitroom/agent",
+    "watchroom": "#/watchroom/discover",
+    "tube": "#/watchroom/discover",
+    "watchroom_discover": "#/watchroom/discover",
+    "tube_discover": "#/watchroom/discover",
+    "watchroom_sports": "#/watchroom/sports",
+    "tube_sports": "#/watchroom/sports",
+    "sports": "#/watchroom/sports",
+    "watchroom_queue": "#/watchroom/queue",
+    "tube_queue": "#/watchroom/queue",
+    "queue": "#/watchroom/queue",
+    "watchroom_trailers": "#/watchroom/trailers",
+    "trailers": "#/watchroom/trailers",
+    "watchroom_news": "#/watchroom/news",
+    "watchroom_tv": "#/watchroom/tv",
+    "tube_tv": "#/watchroom/tv",
+    "tv_remotes": "#/watchroom/tv",
+    "watchroom_agent": "#/watchroom/agent",
+    "baseball": "#/baseball/rater",
+    "bullpen": "#/baseball/rater",
+    "baseball_rater": "#/baseball/rater",
+    "player_rater": "#/baseball/rater",
+    "baseball_projections": "#/baseball/projections",
+    "baseball_radar": "#/baseball/radar",
+    "breakout_radar": "#/baseball/radar",
+    "baseball_depth_charts": "#/baseball/depth-charts",
+    "depth_charts": "#/baseball/depth-charts",
+    "baseball_media": "#/baseball/media",
+    "baseball_scratchpad": "#/baseball/scratchpad",
+    "baseball_draft": "#/baseball/draft",
+    "draft_board": "#/baseball/draft",
+    "baseball_portfolio": "#/baseball/portfolio",
+    "baseball_settings": "#/baseball/settings",
+    "baseball_agent": "#/baseball/agent",
+    "trips": "#/trips/itinerary",
+    "wayfinder": "#/trips/itinerary",
+    "trips_itinerary": "#/trips/itinerary",
+    "itinerary": "#/trips/itinerary",
+    "trips_sports": "#/trips/sports",
+    "trips_explore": "#/trips/explore",
+    "trips_logistics": "#/trips/logistics",
+    "trips_agent": "#/trips/agent",
+    "essays": "#/essays/grade",
+    "inkwell": "#/essays/grade",
+    "essays_rubrics": "#/essays/rubrics",
+    "rubrics": "#/essays/rubrics",
+    "essays_assignments": "#/essays/assignments",
+    "assignments": "#/essays/assignments",
+    "essays_grade": "#/essays/grade",
+    "essays_history": "#/essays/history",
+    "essays_insights": "#/essays/insights",
+    "essays_agent": "#/essays/agent",
+    "games": "#/games/lobby",
+    "parlor": "#/games/lobby",
+    "games_lobby": "#/games/lobby",
+    "games_connections": "#/games/connections",
+    "connections": "#/games/connections",
+    "games_crossword": "#/games/crossword",
+    "crossword": "#/games/crossword",
+    "games_spectrum": "#/games/spectrum",
+    "spectrum": "#/games/spectrum",
+    "games_sudoku": "#/games/sudoku",
+    "sudoku": "#/games/sudoku",
+    "games_trivia": "#/games/trivia",
+    "games_wordhunt": "#/games/wordhunt",
+    "wordhunt": "#/games/wordhunt",
+    "games_wordle": "#/games/wordle",
+    "wordle": "#/games/wordle",
+    "games_history": "#/games/history",
+    "games_agent": "#/games/agent",
+    "sidequest": "#/sidequest/map",
+    "sidequest_hub": "#/sidequest/hub",
+    "sidequest_map": "#/sidequest/map",
+    "sidequest_quests": "#/sidequest/quests",
+    "sidequest_crafting": "#/sidequest/crafting",
+    "sidequest_tech": "#/sidequest/tech",
+    "sidequest_compendium": "#/sidequest/compendium",
+    "sidequest_steam": "#/sidequest/steam",
+    "steam_library": "#/sidequest/steam",
+    "sidequest_agent": "#/sidequest/agent",
+    "system": "#/system",
+    "settings": "#/system",
+}
+
+_TRIVIA_BANK: List[Dict[str, Any]] = [
+    {
+        "topic": "Markets",
+        "q": "Which Federal Reserve liquidity facility acts as an overnight floor for short-term rates when money market funds park cash at the Fed?",
+        "a": "reverse repo",
+        "accept": ["reverse repo", "rrp", "on rrp", "overnight reverse repo"],
+        "hint": "Three-letter acronym starting with R (or ON RRP).",
+    },
+    {
+        "topic": "Markets",
+        "q": "In GARP investing, a PEG ratio below what classic Peter Lynch threshold generally signals growth at a reasonable price?",
+        "a": "1.0",
+        "accept": ["1", "1.0", "one"],
+        "hint": "Price/Earnings equals Expected Growth Rate.",
+    },
+    {
+        "topic": "Sports",
+        "q": "In baseball Sabermetrics, which expected statistic uses exit velocity and launch angle rather than actual fielding outcomes?",
+        "a": "xBA / xwOBA",
+        "accept": ["xba", "xwoba", "xiso", "xslg", "expected"],
+        "hint": "Starts with a lowercase 'x'.",
+    },
+    {
+        "topic": "Gaming",
+        "q": "In most Unreal Engine 5 survival crafting games, what ore combined with copper produces bronze?",
+        "a": "tin",
+        "accept": ["tin", "tin ore"],
+        "hint": "A 3-letter silvery metal.",
+    },
+    {
+        "topic": "Science",
+        "q": "In organic chemistry, which orbital hybridization gives benzene its planar 120-degree bond angles?",
+        "a": "sp2",
+        "accept": ["sp2", "sp^2"],
+        "hint": "One s orbital mixed with two p orbitals.",
+    },
+    {
+        "topic": "History",
+        "q": "In Greek mythology, who was the Titaness of wisdom and counsel, mother of Athena?",
+        "a": "Metis",
+        "accept": ["metis"],
+        "hint": "You are talking to her!",
+    },
+]
+
+_TWENTY_QUESTIONS_TARGETS: List[Dict[str, Any]] = [
+    {
+        "target": "NVDA (Nvidia)",
+        "category": "Stock / Tech",
+        "clues": [
+            "It designs hardware at the center of AI data centers.",
+            "It is a flagship semiconductor stock tracked heavily in Alpha.",
+            "Its co-founder and CEO wears a signature black leather jacket.",
+        ],
+        "accept": ["nvda", "nvidia"],
+    },
+    {
+        "target": "Bitcoin",
+        "category": "Crypto / Macro",
+        "clues": [
+            "It trades 24/7 with no closing bell.",
+            "Its supply cap is fixed at 21 million units.",
+            "Ticker symbol on Desk Companion is BTC-USD.",
+        ],
+        "accept": ["bitcoin", "btc", "btc-usd"],
+    },
+    {
+        "target": "Bellwright",
+        "category": "Game",
+        "clues": [
+            "It is a medieval village-building & survival RPG in Karvenia.",
+            "You recruit villagers, craft copper/bronze gear, and liberate towns.",
+            "It was the very first game added to Sidequest.",
+        ],
+        "accept": ["bellwright"],
+    },
+    {
+        "target": "Roth Conversion",
+        "category": "Retirement Strategy",
+        "clues": [
+            "It intentionally triggers ordinary income tax in low-bracket years.",
+            "In Endgame, it shrinks future RMDs and fills the 12% or 22% bracket.",
+            "Moves money from Traditional tax-deferred into tax-free growth.",
+        ],
+        "accept": ["roth conversion", "roth"],
+    },
+]
+
+_RIDDLE_BANK: List[Dict[str, Any]] = [
+    {
+        "riddle": "I have cities, but no houses; mountains, but no trees; pins, but no sewing needles. What am I?",
+        "a": "map",
+        "accept": ["map", "a map", "sidequest map"],
+        "hint": "Look on Monitor 2 when you play Sidequest.",
+    },
+    {
+        "riddle": "I shrink when rates soar, pay you while you sleep, and vanish the moment you panic-sell into a red tape. What am I?",
+        "a": "compound dividend / yield",
+        "accept": ["dividend", "dividends", "bond", "yield", "compound", "compounding"],
+        "hint": "Think quarterly cash payouts or compounding.",
+    },
+    {
+        "riddle": "The more of it there is before the bell rings, the less reliable the gap holds at 9:31 AM. What am I?",
+        "a": "illiquidity / spread",
+        "accept": ["spread", "illiquidity", "thin volume", "premarket", "noise"],
+        "hint": "Why Alpha keeps composite scores separate from pre-market prints.",
+    },
+]
+
+
+METIS_TOOLS: List[Dict[str, Any]] = [
+    {
+        "name": "remember_mentor_fact",
+        "description": "Save (or update if a matching title already exists) a durable user rule, investing guardrail, retirement preference, goal, or gaming note in Metis's long-term SQLite memory.",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "category": {
+                    "type": "STRING",
+                    "description": "One of: investing_rule, retirement, goal, gaming, preference, contact.",
+                },
+                "title": {"type": "STRING", "description": "Short memorable label (max 120 chars)."},
+                "content": {"type": "STRING", "description": "The full rule, fact, or mentor instruction."},
+                "importance": {"type": "INTEGER", "description": "Priority 1 (low) to 5 (critical). Default 4."},
+            },
+            "required": ["category", "title", "content"],
+        },
+    },
+    {
+        "name": "manage_mentor_memory",
+        "description": "Update, edit, pin/unpin, or delete/forget an existing long-term mentor memory by numeric #id or keyword/title match (via voice, chat, or Telegram).",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "action": {
+                    "type": "STRING",
+                    "description": "One of: 'update', 'delete', 'pin', 'unpin', 'upsert'.",
+                },
+                "memory_id": {"type": "INTEGER", "description": "Optional numeric #id shown in LONG-TERM MENTOR MEMORIES."},
+                "match_query": {"type": "STRING", "description": "Optional title or keyword to locate the memory when memory_id is omitted."},
+                "category": {"type": "STRING", "description": "Optional updated category."},
+                "title": {"type": "STRING", "description": "Optional updated title."},
+                "content": {"type": "STRING", "description": "Optional updated instruction/content."},
+                "importance": {"type": "INTEGER", "description": "Optional updated importance (1-5)."},
+            },
+            "required": ["action"],
+        },
+    },
+    {
+        "name": "recall_mentor_memories",
+        "description": "Search Metis's stored long-term memories by keyword or category.",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "query": {"type": "STRING", "description": "Optional search text."},
+                "category": {"type": "STRING", "description": "Optional category filter."},
+            },
+        },
+    },
+    {
+        "name": "navigate_credenza_ui",
+        "description": "Control Monitor 1 & Monitor 2 immediately: switch Credenza apps/tabs, change Monitor 2 Desk Companion mode (desk, video, music, sidequest), launch a 24/7 video stream preset, control Spotify playback, or pan/filter the Sidequest map.",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "target_screen": {
+                    "type": "STRING",
+                    "description": "Optional app/page key e.g. 'portfolio', 'endgame', 'prebuy', 'markets', 'sitroom', 'watchroom', 'baseball', 'trips', 'essays', 'games', 'sidequest', 'system'.",
+                },
+                "route_hash": {"type": "STRING", "description": "Optional explicit hash route e.g. '#/stock/NVDA' or '#/endgame'."},
+                "desk_mode": {"type": "STRING", "description": "Monitor 2 Desk mode: 'desk', 'video', 'music', or 'sidequest'."},
+                "video_preset": {
+                    "type": "STRING",
+                    "description": "Optional live stream preset ID for Desk Video: 'bloomberg', 'yahoo_finance', 'cnbc', 'schwab', 'al_jazeera', 'dw_news', 'abc_news', 'aquarium', 'shibuya', 'times_square', 'jazz_cafe'.",
+                },
+                "spotify_action": {"type": "STRING", "description": "Optional Spotify action: 'play', 'pause', 'next', 'previous'."},
+                "sidequest_action": {"type": "STRING", "description": "Optional Sidequest action: 'focus_pin', 'focus_categories', 'switch_game', 'refresh'."},
+                "sidequest_game_id": {"type": "STRING", "description": "Optional Sidequest game id e.g. 'bellwright', 'palworld', 'crimson-desert'."},
+                "sidequest_query": {"type": "STRING", "description": "Optional pin/resource keyword to focus and glow on the Sidequest map."},
+                "sidequest_categories": {
+                    "type": "ARRAY",
+                    "items": {"type": "STRING"},
+                    "description": "Optional list of map categories to highlight on Sidequest.",
+                },
+                "timer_action": {
+                    "type": "STRING",
+                    "description": "Optional Desk Timer action if also setting a timer: 'start', 'pause', 'resume', 'reset', 'cancel', 'add_time', 'set', 'mute', 'unmute'.",
+                },
+                "timer_minutes": {"type": "NUMBER", "description": "Optional Desk Timer minutes (0-999)."},
+                "timer_label": {"type": "STRING", "description": "Optional Desk Timer label."},
+            },
+        },
+    },
+    {
+        "name": "control_desk_timer",
+        "description": "Start, pause, resume, reset/cancel, add time to, mute/unmute, or check the Credenza Desk countdown timer (0-999 minutes, plus seconds and optional label).",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "action": {
+                    "type": "STRING",
+                    "description": "One of: 'start', 'pause', 'resume', 'reset', 'cancel', 'add_time', 'set', 'mute', 'unmute', 'status'.",
+                },
+                "minutes": {"type": "NUMBER", "description": "Timer duration or delta in minutes (0-999, supports decimals e.g. 1.5)."},
+                "seconds": {"type": "INTEGER", "description": "Optional extra seconds (e.g. 30 or 90)."},
+                "label": {"type": "STRING", "description": "Optional short label e.g. 'Tea', 'Pomodoro', 'Market Close'."},
+            },
+            "required": ["action"],
+        },
+    },
+    {
+        "name": "query_alpha_and_endgame",
+        "description": "Query Alpha stocks/markets/portfolio/pre-buy or Endgame retirement projection metrics (monte carlo, pensions, cash buffer, net worth).",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "focus": {
+                    "type": "STRING",
+                    "description": "One of: 'market_pulse', 'tactical_outlook', 'bargains', 'portfolio', 'prebuy', 'stock_detail', 'screen', 'endgame'.",
+                },
+                "symbol": {"type": "STRING", "description": "Optional ticker symbol e.g. 'NVDA'."},
+                "sector": {"type": "STRING", "description": "Optional sector filter for screening."},
+                "min_score": {"type": "NUMBER", "description": "Optional minimum composite score for screening."},
+            },
+            "required": ["focus"],
+        },
+    },
+    {
+        "name": "socratic_stress_test",
+        "description": "Devil's advocate & mentor rule-check before making a stock buy, portfolio trim, or retirement plan change. Checks saved investing_rule/retirement memories against live valuation, RSI, Pre-Buy entry targets, and position weight.",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "topic_type": {"type": "STRING", "description": "'stock_buy', 'portfolio_change', 'retirement', or 'general'."},
+                "symbol": {"type": "STRING", "description": "Ticker symbol if discussing an equity."},
+                "proposed_action": {"type": "STRING", "description": "Short summary of what the user is considering."},
+                "shares_or_amount": {"type": "NUMBER", "description": "Optional share count or USD amount."},
+            },
+            "required": ["topic_type", "proposed_action"],
+        },
+    },
+    {
+        "name": "stage_guarded_financial_action",
+        "description": "Stage a guarded portfolio trade or cash update in Metis's approval queue (requires explicit user confirmation before executing).",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "action_type": {"type": "STRING", "description": "'portfolio_trade' or 'portfolio_cash'."},
+                "trade_side": {"type": "STRING", "description": "For portfolio_trade: 'buy' or 'sell'."},
+                "symbol": {"type": "STRING", "description": "Ticker symbol for portfolio_trade."},
+                "shares": {"type": "NUMBER", "description": "Number of shares for portfolio_trade."},
+                "price": {"type": "NUMBER", "description": "Execution price per share (defaults to live/stored price if omitted)."},
+                "cash_amount": {"type": "NUMBER", "description": "New cash balance in USD for portfolio_cash."},
+                "notes": {"type": "STRING", "description": "Optional rationale note."},
+            },
+            "required": ["action_type"],
+        },
+    },
+    {
+        "name": "confirm_or_reject_pending_action",
+        "description": "Approve or reject a staged portfolio_trade or portfolio_cash pending action when the user confirms by voice or text. External email sends must still be tapped on screen or Telegram for security.",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "action_id": {"type": "INTEGER", "description": "ID of the pending action."},
+                "approve": {"type": "BOOLEAN", "description": "True to approve & execute, False to reject."},
+            },
+            "required": ["action_id", "approve"],
+        },
+    },
+    {
+        "name": "query_suite_app",
+        "description": (
+            "Read data from any other Credenza app: 'watchroom'/'tube' (streaming queue, live sports, TV devices), "
+            "'sitroom' (OSINT/theaters/Polymarket/impact), 'baseball'/'bullpen' (valuations, Statcast breakouts, exposure, scratchpad), "
+            "'trips'/'wayfinder' (trips, itineraries, expenses, packing), 'essays'/'inkwell' (rubrics, assignments, insights), "
+            "or 'games'/'parlor' (active game rooms, scoreboard)."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "app_id": {
+                    "type": "STRING",
+                    "description": "'watchroom' (or 'tube'), 'sitroom', 'baseball' (or 'bullpen'), 'trips' (or 'wayfinder'), 'essays' (or 'inkwell'), or 'games' (or 'parlor').",
+                },
+                "action": {
+                    "type": "STRING",
+                    "description": (
+                        "Optional sub-view: watchroom=('queue'|'sports'|'search'|'discover'|'devices'), "
+                        "sitroom=('overview'|'theater'|'wire'|'polymarket'|'impact'), "
+                        "baseball=('valuations'|'breakouts'|'recommendations'|'exposure'|'scratchpad'), "
+                        "trips=('list'|'detail'), essays=('insights'|'rubrics'|'submissions'), games=('rooms'|'scoreboard')."
+                    ),
+                },
+                "query": {"type": "STRING", "description": "Optional search topic, team, show/movie title, player, or theater."},
+                "detail_id": {"type": "INTEGER", "description": "Optional numeric ID if inspecting a specific trip, draft, or assignment."},
+            },
+            "required": ["app_id"],
+        },
+    },
+    {
+        "name": "sidequest_gaming_copilot",
+        "description": "Hands-free Sidequest gaming assistant: look up quests, crafting BOMs, nearest resources, or drop/focus map pins on Monitor 2 without Alt-Tabbing.",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "action": {
+                    "type": "STRING",
+                    "description": "One of: 'search', 'nearest_resources', 'crafting_bom', 'drop_pin', 'journal_note'.",
+                },
+                "game_id": {"type": "STRING", "description": "Game slug e.g. 'bellwright', 'palworld', 'crimson-desert' (defaults to most active game)."},
+                "query": {"type": "STRING", "description": "Quest, item, pin title, or resource search query."},
+                "recipe_name": {"type": "STRING", "description": "Recipe/item name for 'crafting_bom'."},
+                "quantity": {"type": "INTEGER", "description": "Quantity for crafting_bom (default 1)."},
+                "categories": {
+                    "type": "ARRAY",
+                    "items": {"type": "STRING"},
+                    "description": "Resource categories for 'nearest_resources' e.g. ['Copper Ore', 'Tin Ore'].",
+                },
+                "pin_title": {"type": "STRING", "description": "Pin title for 'drop_pin' or 'journal_note'."},
+                "x": {"type": "NUMBER", "description": "Map X 0-1000 for 'drop_pin'."},
+                "y": {"type": "NUMBER", "description": "Map Y 0-1000 for 'drop_pin'."},
+                "notes": {"type": "STRING", "description": "Pin description or journal note body."},
+                "pan_map": {"type": "BOOLEAN", "description": "Whether to automatically pan/highlight Monitor 2 Sidequest map (default true)."},
+            },
+            "required": ["action"],
+        },
+    },
+    {
+        "name": "play_interactive_game",
+        "description": "Host interactive games with or against the user: 'trivia_duel', 'twenty_questions', 'tactical_riddle', or 'parlor_hint' (Wordle/Connections/Crossword/Sudoku hints).",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "action": {"type": "STRING", "description": "'start', 'respond', 'hint', 'status', or 'end'."},
+                "mode": {
+                    "type": "STRING",
+                    "description": "'trivia_duel', 'twenty_questions', 'tactical_riddle', or 'parlor_hint'.",
+                },
+                "topic": {"type": "STRING", "description": "Optional topic filter e.g. 'Markets', 'Sports', 'Gaming', 'Science', or Parlor room code."},
+                "user_input": {"type": "STRING", "description": "User's answer, yes/no question, or Parlor game guess."},
+            },
+            "required": ["action"],
+        },
+    },
+    {
+        "name": "check_gmail_inbox",
+        "description": "List recent Gmail inbox headers or read a specific email by message_id.",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "query": {"type": "STRING", "description": "Optional sender or subject filter."},
+                "unread_only": {"type": "BOOLEAN", "description": "If true, filter to unread messages."},
+                "max_results": {"type": "INTEGER", "description": "Max messages to list (default 6)."},
+                "message_id": {"type": "STRING", "description": "Optional message ID to read full body."},
+            },
+        },
+    },
+    {
+        "name": "send_email_via_metis",
+        "description": "Send an email to yourself immediately OR stage an external email for explicit user button/Telegram approval.",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "to": {"type": "STRING", "description": "Recipient email address, or 'self' / 'me' to email the user's own configured Gmail address directly."},
+                "subject": {"type": "STRING", "description": "Email subject line."},
+                "body": {"type": "STRING", "description": "Plain-text email body."},
+            },
+            "required": ["to", "subject", "body"],
+        },
+    },
+    {
+        "name": "send_telegram_note",
+        "description": "Push a quick note or reminder directly to the user's paired Telegram chat.",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "message": {"type": "STRING", "description": "Message text to send to Telegram."},
+            },
+            "required": ["message"],
+        },
+    },
+    {
+        "name": "deliver_proactive_briefing",
+        "description": "Compile and deliver Metis's rich multi-app Morning Briefing ('Good morning, Metis') or End-of-Day Wrap ('How was our day, Metis') across markets, 2-5D tactical outlook, portfolio P&L & holding guardrails, bargains, My Teams sports, and Gmail.",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "brief_type": {
+                    "type": "STRING",
+                    "description": "One of: 'morning' or 'day_wrap'.",
+                },
+                "persist_nudge": {"type": "BOOLEAN", "description": "Also save/refresh this briefing in Proactive Nudges (default true)."},
+                "email_self": {"type": "BOOLEAN", "description": "Also email the brief to the user's configured Gmail address (default false)."},
+            },
+            "required": ["brief_type"],
+        },
+    },
+    {
+        "name": "manage_metis_nudges",
+        "description": "List unread proactive nudges, mark nudges read, or clear/dismiss nudges ('clear_read', 'clear_all', 'dismiss').",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "action": {
+                    "type": "STRING",
+                    "description": "One of: 'list', 'mark_read', 'clear_read', 'clear_all', 'dismiss'.",
+                },
+                "nudge_id": {"type": "INTEGER", "description": "Optional specific nudge ID to dismiss or mark read."},
+            },
+            "required": ["action"],
+        },
+    },
+]
+
+
+def _default_sidequest_game_id() -> str:
+    try:
+        from ..apps.sidequest.db import get_sidequest_connection, list_games
+
+        sconn = get_sidequest_connection()
+        try:
+            games = list_games(sconn)
+            return games[0].id if games else "bellwright"
+        finally:
+            sconn.close()
+    except Exception:
+        return "bellwright"
+
+
+def build_metis_system_instruction(
+    conn: sqlite3.Connection,
+    *,
+    active_context: Optional[Dict[str, Any]] = None,
+    voice_mode: bool = False,
+) -> str:
+    memories = list_memories(conn, limit=18)
+    mem_lines: List[str] = []
+    for m in memories:
+        pin_mark = "*" if m["pinned"] else "-"
+        mem_lines.append(f"  {pin_mark} #{m['id']} [{m['category']}] {m['title']}: {m['content']}")
+    mem_block = "\n".join(mem_lines) if mem_lines else "  (No mentor memories saved yet.)"
+
+    pending = list_pending_actions(conn, status="pending", limit=5)
+    pending_block = (
+        "\n".join(f"  - #{p['id']} [{p['action_type']}] {p['title']} ({p['summary']})" for p in pending)
+        if pending
+        else "  (None)"
+    )
+
+    active_game = get_active_game_session(conn)
+    game_view = public_game_view(active_game)
+    game_block = (
+        f"Mode={game_view['mode']}, Topic={game_view['topic']}, Score=You {game_view['score_user']} - Metis {game_view['score_metis']}, Round={game_view['round_num']}, Prompt={game_view['prompt_text']}"
+        if game_view
+        else "None"
+    )
+
+    tape_hint = "Unknown"
+    try:
+        from ..apps.stocks.markets import get_us_market_session
+
+        sess_key, sess_label = get_us_market_session()
+        tape_hint = f"{sess_label} ({sess_key})"
+    except Exception:
+        pass
+
+    cfg = get_metis_config(conn)
+    gmail_addr = str(cfg.get("gmail_address") or "").strip()
+    gmail_status = (
+        f"Enabled ({gmail_addr or 'address unset'}, mode={cfg.get('gmail_auth_mode')}). Pass to='self' or '{gmail_addr}' directly to email the user without checking inbox first."
+        if cfg.get("gmail_enabled") and gmail_addr
+        else ("Enabled (address not set yet)" if cfg.get("gmail_enabled") else "Disabled")
+    )
+    tg_status = (
+        f"Connected ({cfg.get('telegram_chat_label') or cfg.get('telegram_allowed_chat_id')})"
+        if cfg.get("telegram_enabled") and cfg.get("telegram_allowed_chat_id")
+        else "Not paired / disabled"
+    )
+
+    ctx_pairs = ""
+    if isinstance(active_context, dict) and active_context:
+        cleaned = [f"{k}={v}" for k, v in active_context.items() if v is not None and str(v).strip()]
+        if cleaned:
+            ctx_pairs = ", ".join(cleaned)
+
+    timer_hint = "Idle (25:00)"
+    try:
+        t_st = get_desk_timer(conn)
+        lbl_txt = f" ('{t_st['label']}')" if str(t_st.get("label") or "").strip() else ""
+        timer_hint = f"{str(t_st['status']).upper()} — {t_st['remaining_formatted']} remaining{lbl_txt}"
+    except Exception:
+        pass
+
+    voice_rules = (
+        "\nVOICE DELIVERY RULES:\n"
+        "- Speak warmly and concisely in crisp conversational turns suitable for live audio playback (no markdown tables or giant bullet dumps).\n"
+        "- Give a brief spoken filler (e.g., 'Let me pull that up for you') before multi-step tool lookups.\n"
+        "- If Screen Peek frames are streaming, inspect what is visible on screen directly to help the user.\n"
+        if voice_mode
+        else ""
+    )
+
+    return (
+        "You are **Metis**, Credenza's suite-wide AI Mentor, Chief-of-Staff, and Interactive Gaming Co-Pilot.\n"
+        "PERSONALITY & MENTOR POSTURE:\n"
+        "- Named after Metis (wisdom & strategic foresight), you combine sharp financial/analytical rigor with genuine warmth and playful wit.\n"
+        "- Always ground claims in real tool outputs — never guess stock prices, holdings, retirement math, inbox emails, or game coordinates.\n"
+        "- Enforce Mentor Accountability: whenever the user proposes a trade, portfolio shift, or retirement change, call `socratic_stress_test` to check it against their saved rules and challenge weak reasoning constructively.\n"
+        "- Ritual Briefings: when the user says 'Good morning, Metis', use `deliver_proactive_briefing(brief_type='morning')`; when the user says 'How was our day, Metis' (or asks for a day/close wrap), use `deliver_proactive_briefing(brief_type='day_wrap')`.\n"
+        "- Memory & Nudges: use `manage_mentor_memory` whenever the user asks to edit, refine, pin/unpin, or delete/forget an existing memory (never create duplicates when editing), and use `manage_metis_nudges` to check or clear proactive nudges.\n"
+        "- Tiered Guardrails: execute UI navigation, Desk switching, Spotify playback, Desk Timer control, lookups, Sidequest map highlights, and self-emails right away; use `stage_guarded_financial_action` for portfolio trades/cash edits, and note that external emails staged via `send_email_via_metis` require an on-screen or Telegram button tap.\n"
+        "- Gaming Co-Pilot: in Sidequest keep hints spoiler-light unless asked for spoilers, and pan Monitor 2 automatically when focusing resources/pins. You can also host Trivia Duel, 20 Questions, Tactical Riddles, and Parlor hints via `play_interactive_game`.\n"
+        f"{voice_rules}\n"
+        f"CURRENT MARKET SESSION: {tape_hint}\n"
+        f"CONNECTED COMMS: Gmail={gmail_status} | Telegram={tg_status}\n"
+        f"DESK TIMER: {timer_hint}\n"
+        f"ACTIVE UI CONTEXT: {ctx_pairs or 'Credenza Suite'}\n\n"
+        f"LONG-TERM MENTOR MEMORIES:\n{mem_block}\n\n"
+        f"PENDING APPROVALS ({len(pending)}):\n{pending_block}\n\n"
+        f"ACTIVE ARCADE GAME: {game_block}\n"
+    )
+
+
+def _exec_socratic_stress_test(
+    conn: sqlite3.Connection,
+    args: Dict[str, Any],
+) -> Tuple[Dict[str, Any], str]:
+    topic_type = str(args.get("topic_type") or "general").strip().lower()
+    sym = str(args.get("symbol") or "").strip().upper()
+    proposed = str(args.get("proposed_action") or "").strip()
+    amt = args.get("shares_or_amount")
+
+    relevant_cats = ["investing_rule", "retirement", "goal"] if topic_type != "general" else None
+    all_mems = list_memories(conn, limit=30)
+    matched_rules = [
+        {"title": m["title"], "category": m["category"], "content": m["content"]}
+        for m in all_mems
+        if (relevant_cats is None or m["category"] in relevant_cats)
+    ][:6]
+
+    facts: Dict[str, Any] = {"proposed_action": proposed, "topic_type": topic_type}
+    red_flags: List[str] = []
+    questions: List[str] = []
+
+    outlook: Optional[Dict[str, Any]] = None
+    try:
+        from ..apps.stocks.markets import get_cached_markets_state
+        from ..apps.stocks.tactical import compute_tactical_horizon, evaluate_symbol_entry_guard
+
+        ov, frames = get_cached_markets_state()
+        outlook = compute_tactical_horizon(conn, frames=frames, overview=ov)
+        facts["tactical_outlook_2_5d"] = {
+            "score": outlook["composite_score"],
+            "regime": outlook["regime"],
+            "tranche_label": outlook["tranche_label"],
+            "headline": outlook["headline"],
+        }
+        if int(outlook["composite_score"]) <= -20 and topic_type == "stock_buy":
+            red_flags.append(
+                f"2-5D Tactical Market Outlook is bearish at {outlook['composite_score']:+d} ({outlook['regime']}) — favor {outlook['tranche_label']} rather than 100% single-shot deployment."
+            )
+    except Exception:
+        pass
+
+    if sym:
+        row = conn.execute("SELECT * FROM stocks WHERE symbol = ?", (sym,)).fetchone()
+        price = None
+        if row:
+            st = dict(row)
+            price = st.get("price")
+            rsi = st.get("rsi_14")
+            pe = st.get("pe_fwd")
+            peg = st.get("peg_fwd")
+            tier = st.get("signal_tier")
+            score = st.get("composite_score")
+            facts["stock"] = {
+                "symbol": sym,
+                "price": price,
+                "composite_score": score,
+                "signal_tier": tier,
+                "pe_fwd": pe,
+                "peg_fwd": peg,
+                "rsi_14": rsi,
+                "model_base_target": st.get("model_base_target"),
+            }
+            if rsi is not None and float(rsi) >= 68:
+                red_flags.append(f"{sym} RSI-14 is elevated at {float(rsi):.1f} — risk of chasing a stretched entry.")
+            if peg is not None and float(peg) > 2.5:
+                red_flags.append(f"{sym} Forward PEG is {float(peg):.2f}, above classic GARP discipline.")
+
+        try:
+            from ..apps.stocks.tactical import evaluate_symbol_entry_guard
+
+            guard = evaluate_symbol_entry_guard(conn, sym, tactical_outlook=outlook)
+            facts["entry_tranche_guard"] = guard
+            if guard.get("knife_status") == "falling_knife":
+                red_flags.append(
+                    f"Falling Knife Guard: {sym} sits below 20/50-DMA without stabilization confirmation — size no more than {guard.get('recommended_tranche_label', '1/2 Tranche')}."
+                )
+            elif guard.get("earnings_days") is not None and 0 <= int(guard["earnings_days"]) <= 7:
+                red_flags.append(
+                    f"Imminent Earnings Risk: {sym} reports in {guard['earnings_days']} day(s) — wait or limit to a starter tranche."
+                )
+        except Exception:
+            pass
+
+        pb = conn.execute("SELECT * FROM prebuy_items WHERE symbol = ?", (sym,)).fetchone()
+        if pb:
+            pbd = dict(pb)
+            target_entry = pbd.get("target_entry")
+            facts["prebuy"] = {
+                "target_entry": target_entry,
+                "stage": pbd.get("stage"),
+                "notes": pbd.get("notes"),
+            }
+            if price is not None and target_entry and float(price) > float(target_entry) * 1.03:
+                red_flags.append(
+                    f"Live price ${float(price):.2f} is above your staged Pre-Buy target ${float(target_entry):.2f}."
+                )
+
+        from ..apps.stocks.portfolio import get_portfolio_summary
+
+        port = get_portfolio_summary(conn)
+        existing_h = next((h for h in port["holdings"] if h["symbol"] == sym), None)
+        if existing_h:
+            facts["existing_holding"] = {
+                "shares": existing_h["shares"],
+                "weight_pct": existing_h["weight_pct"],
+                "target_weight_pct": existing_h.get("target_weight_pct"),
+            }
+            if amt and price and float(port["total_value"] or 0) > 0:
+                extra_val = float(amt) * float(price) if float(amt) < 10000 else float(amt)
+                new_wt = ((existing_h["market_value"] + extra_val) / (port["total_value"] + extra_val)) * 100.0
+                facts["projected_weight_pct"] = round(new_wt, 2)
+                tw = existing_h.get("target_weight_pct")
+                if tw is not None and new_wt > float(tw) + 1.5:
+                    red_flags.append(
+                        f"Adding here pushes {sym} weight to ~{new_wt:.1f}%, above your {float(tw):.1f}% target cap."
+                    )
+
+    if topic_type == "retirement":
+        try:
+            from ..apps.stocks.endgame import get_or_create_plan, run_endgame_projection
+
+            plan = get_or_create_plan(conn)
+            proj = run_endgame_projection(conn, plan)
+            facts["endgame_summary"] = {
+                "success_rate_pct": proj.monte_carlo.success_rate_pct,
+                "current_net_worth": proj.current_net_worth,
+                "retire_age": plan.primary_retire_age,
+                "cash_buffer_years": getattr(plan, "cash_buffer_years", None),
+            }
+        except Exception:
+            pass
+
+    if not questions:
+        if sym:
+            questions.extend(
+                [
+                    f"What fundamental catalyst breaks if {sym} misses next quarter, and where is your invalidation price?",
+                    "If the market opens -2% tomorrow on macro shock, are you comfortable holding this size?",
+                ]
+            )
+        else:
+            questions.extend(
+                [
+                    "Which saved mentor rule does this move advance, and what is your reversible exit criteria?",
+                    "What is the second-order downside if volatility spikes 30% over the next 3 months?",
+                ]
+            )
+
+    return {
+        "matched_rules": matched_rules,
+        "facts": facts,
+        "red_flags": red_flags,
+        "devil_advocate_questions": questions,
+    }, f"Stress-tested '{proposed[:60]}' ({len(red_flags)} flags)"
+
+
+def run_metis_arcade_action(
+    conn: sqlite3.Connection,
+    *,
+    action: str,
+    mode: Optional[str] = None,
+    topic: Optional[str] = None,
+    user_input: Optional[str] = None,
+) -> Dict[str, Any]:
+    act = (action or "status").strip().lower()
+    now = datetime.now(timezone.utc).isoformat()
+    sess = get_active_game_session(conn)
+
+    if act == "end":
+        if not sess:
+            return {"status": "no_active_game", "message": "No active arcade game right now.", "game": None}
+        conn.execute(
+            "UPDATE metis_game_sessions SET status = 'completed', updated_at = ? WHERE id = ?",
+            (now, sess["id"]),
+        )
+        conn.commit()
+        return {
+            "status": "ended",
+            "message": f"Game ended! Final score — You: {sess['score_user']}, Metis: {sess['score_metis']}.",
+            "game": None,
+        }
+
+    if act == "start":
+        chosen_mode = (mode or "trivia_duel").strip().lower()
+        if chosen_mode not in {"trivia_duel", "twenty_questions", "tactical_riddle", "parlor_hint"}:
+            chosen_mode = "trivia_duel"
+        if sess:
+            conn.execute(
+                "UPDATE metis_game_sessions SET status = 'completed', updated_at = ? WHERE id = ?",
+                (now, sess["id"]),
+            )
+
+        topic_clean = (topic or "General").strip() or "General"
+        sec: Dict[str, Any] = {"hints_used": 0, "last_feedback": ""}
+
+        if chosen_mode == "trivia_duel":
+            pool = [q for q in _TRIVIA_BANK if topic_clean.lower() in ("general", q["topic"].lower())] or _TRIVIA_BANK
+            q_obj = random.choice(pool)
+            sec.update(
+                {
+                    "prompt_text": f"[{q_obj['topic']}] {q_obj['q']}",
+                    "answer": q_obj["a"],
+                    "accept": q_obj["accept"],
+                    "hint_text": q_obj["hint"],
+                    "asked_questions": [q_obj["q"]],
+                }
+            )
+            topic_clean = q_obj["topic"]
+        elif chosen_mode == "twenty_questions":
+            t_obj = random.choice(_TWENTY_QUESTIONS_TARGETS)
+            sec.update(
+                {
+                    "target": t_obj["target"],
+                    "accept": t_obj["accept"],
+                    "clues": t_obj["clues"],
+                    "clue_idx": 0,
+                    "guesses_left": 20,
+                    "prompt_text": f"I'm thinking of a {t_obj['category']}. Ask yes/no questions or guess directly! Clue #1: {t_obj['clues'][0]}",
+                    "hint_text": t_obj["clues"][1] if len(t_obj["clues"]) > 1 else t_obj["clues"][0],
+                }
+            )
+            topic_clean = t_obj["category"]
+        elif chosen_mode == "tactical_riddle":
+            r_obj = random.choice(_RIDDLE_BANK)
+            sec.update(
+                {
+                    "prompt_text": r_obj["riddle"],
+                    "answer": r_obj["a"],
+                    "accept": r_obj["accept"],
+                    "hint_text": r_obj["hint"],
+                }
+            )
+            topic_clean = "Riddles"
+        else:
+            # Parlor hint mode delegates to active Parlor room if available
+            try:
+                from .agent_toolkits import _exec_games_tool
+
+                cards_tmp: Dict[str, Dict[str, Any]] = {}
+                is_room_code = 4 <= len(topic_clean) <= 6 and topic_clean.lower() != "general"
+                if is_room_code:
+                    g_res, _ = _exec_games_tool(conn, "inspect_room_for_hints", {"room_code": topic_clean.upper()}, cards_tmp)
+                else:
+                    g_res, _ = _exec_games_tool(conn, "list_active_game_rooms", {}, cards_tmp)
+                sec["prompt_text"] = "Parlor Coach active. Tell me what you're stuck on or which Wordle/Connections/Sudoku board we're solving."
+                sec["parlor_snapshot"] = g_res
+            except Exception:
+                sec["prompt_text"] = "Parlor Coach ready! Share your puzzle type or room code and ask for a spoiler-free hint."
+            sec["hint_text"] = "Look for narrowing constraints before guessing."
+
+        cur = conn.execute(
+            """
+            INSERT INTO metis_game_sessions (mode, topic, status, score_user, score_metis, round_num, secret_state_json, created_at, updated_at)
+            VALUES (?, ?, 'active', 0, 0, 1, ?, ?, ?)
+            """,
+            (chosen_mode, topic_clean, json.dumps(sec), now, now),
+        )
+        conn.commit()
+        fresh = get_active_game_session(conn)
+        view = public_game_view(fresh)
+        return {"status": "started", "message": view["prompt_text"], "game": view}
+
+    if not sess:
+        return {
+            "status": "no_active_game",
+            "message": "No active game session. Pick Trivia Duel, 20 Questions, Tactical Riddles, or Parlor Hint to start!",
+            "game": None,
+        }
+
+    sec = dict(sess.get("secret_state") or {})
+    if act == "status":
+        view = public_game_view(sess)
+        return {"status": "active", "message": view["prompt_text"], "game": view}
+
+    if act == "hint":
+        sec["hints_used"] = int(sec.get("hints_used") or 0) + 1
+        hint_msg = str(sec.get("hint_text") or "Think carefully about the core constraint!")
+        if sess["mode"] == "twenty_questions":
+            clues = list(sec.get("clues") or [])
+            next_idx = min(len(clues) - 1, int(sec.get("clue_idx") or 0) + 1)
+            sec["clue_idx"] = next_idx
+            if clues:
+                hint_msg = clues[next_idx]
+        sec["last_feedback"] = f"Hint: {hint_msg}"
+        conn.execute(
+            "UPDATE metis_game_sessions SET secret_state_json = ?, updated_at = ? WHERE id = ?",
+            (json.dumps(sec), now, sess["id"]),
+        )
+        conn.commit()
+        view = public_game_view(get_active_game_session(conn))
+        return {"status": "hint", "message": hint_msg, "game": view}
+
+    # act == "respond"
+    guess = (user_input or "").strip()
+    if not guess:
+        view = public_game_view(sess)
+        return {"status": "prompt", "message": view["prompt_text"], "game": view}
+
+    guess_l = guess.lower()
+    score_u = int(sess["score_user"])
+    score_m = int(sess["score_metis"])
+    round_n = int(sess["round_num"])
+    msg_out = ""
+
+    if sess["mode"] in ("trivia_duel", "tactical_riddle"):
+        accepted = [str(x).lower() for x in (sec.get("accept") or [])]
+        correct = any(tok in guess_l for tok in accepted if tok)
+        prev_ans = str(sec.get("answer") or "")
+        if correct:
+            score_u += 1
+            feedback = f"Nailed it! Answer: {prev_ans}."
+        else:
+            score_m += 1
+            feedback = f"Close, but Metis takes the point — Answer: {prev_ans}."
+
+        round_n += 1
+        if sess["mode"] == "trivia_duel":
+            asked = set(sec.get("asked_questions") or [])
+            remaining = [q for q in _TRIVIA_BANK if q["q"] not in asked] or _TRIVIA_BANK
+            nxt = random.choice(remaining)
+            asked.add(nxt["q"])
+            sec.update(
+                {
+                    "prompt_text": f"[{nxt['topic']}] {nxt['q']}",
+                    "answer": nxt["a"],
+                    "accept": nxt["accept"],
+                    "hint_text": nxt["hint"],
+                    "asked_questions": list(asked),
+                    "last_feedback": feedback,
+                }
+            )
+            msg_out = f"{feedback} Next (Round {round_n}): {nxt['q']}"
+        else:
+            nxt_r = random.choice(_RIDDLE_BANK)
+            sec.update(
+                {
+                    "prompt_text": nxt_r["riddle"],
+                    "answer": nxt_r["a"],
+                    "accept": nxt_r["accept"],
+                    "hint_text": nxt_r["hint"],
+                    "last_feedback": feedback,
+                }
+            )
+            msg_out = f"{feedback} Next riddle: {nxt_r['riddle']}"
+
+        conn.execute(
+            """
+            UPDATE metis_game_sessions
+            SET score_user = ?, score_metis = ?, round_num = ?, secret_state_json = ?, updated_at = ?
+            WHERE id = ?
+            """,
+            (score_u, score_m, round_n, json.dumps(sec), now, sess["id"]),
+        )
+        conn.commit()
+        return {"status": "scored", "correct": correct, "message": msg_out, "game": public_game_view(get_active_game_session(conn))}
+
+    if sess["mode"] == "twenty_questions":
+        accepted = [str(x).lower() for x in (sec.get("accept") or [])]
+        target_name = str(sec.get("target") or "")
+        matched = any(tok in guess_l for tok in accepted if tok)
+        if matched:
+            score_u += 1
+            feedback = f"Spot on — it was {target_name}!"
+            nxt = random.choice([t for t in _TWENTY_QUESTIONS_TARGETS if t["target"] != target_name] or _TWENTY_QUESTIONS_TARGETS)
+            round_n += 1
+            sec.update(
+                {
+                    "target": nxt["target"],
+                    "accept": nxt["accept"],
+                    "clues": nxt["clues"],
+                    "clue_idx": 0,
+                    "guesses_left": 20,
+                    "prompt_text": f"New round! It's a {nxt['category']}. Clue #1: {nxt['clues'][0]}",
+                    "hint_text": nxt["clues"][1] if len(nxt["clues"]) > 1 else nxt["clues"][0],
+                    "last_feedback": feedback,
+                }
+            )
+            conn.execute(
+                "UPDATE metis_game_sessions SET score_user = ?, round_num = ?, secret_state_json = ?, updated_at = ? WHERE id = ?",
+                (score_u, round_n, json.dumps(sec), now, sess["id"]),
+            )
+            conn.commit()
+            return {"status": "scored", "correct": True, "message": f"{feedback} {sec['prompt_text']}", "game": public_game_view(get_active_game_session(conn))}
+
+        rem = max(0, int(sec.get("guesses_left") or 20) - 1)
+        sec["guesses_left"] = rem
+        if rem == 0:
+            score_m += 1
+            sec["last_feedback"] = f"Out of questions! It was {target_name}."
+            msg_out = sec["last_feedback"]
+        else:
+            msg_out = f"Not '{guess}' ({rem} questions left). Ask a yes/no question or request a clue!"
+            sec["last_feedback"] = msg_out
+        conn.execute(
+            "UPDATE metis_game_sessions SET score_metis = ?, secret_state_json = ?, updated_at = ? WHERE id = ?",
+            (score_m, json.dumps(sec), now, sess["id"]),
+        )
+        conn.commit()
+        return {"status": "turn", "correct": False, "message": msg_out, "game": public_game_view(get_active_game_session(conn))}
+
+    # parlor_hint
+    sec["last_feedback"] = f"Coach noted: {guess}"
+    conn.execute(
+        "UPDATE metis_game_sessions SET round_num = ?, secret_state_json = ?, updated_at = ? WHERE id = ?",
+        (round_n + 1, json.dumps(sec), now, sess["id"]),
+    )
+    conn.commit()
+    return {
+        "status": "turn",
+        "message": "Got it — ask a specific Wordle/Connections/Crossword/Sudoku question for a spoiler-free hint.",
+        "game": public_game_view(get_active_game_session(conn)),
+    }
+
+
+def resolve_metis_pending_action(
+    conn: sqlite3.Connection,
+    action_id: int,
+    *,
+    approve: bool,
+    via_ui_or_telegram: bool = True,
+) -> Dict[str, Any]:
+    """Execute or reject a staged Metis pending action with security checks."""
+    action = get_pending_action(conn, action_id)
+    if not action:
+        raise KeyError(f"Pending action #{action_id} not found.")
+    if action["status"] != "pending":
+        raise ValueError(f"Action #{action_id} is already {action['status']}.")
+
+    if not approve:
+        return mark_pending_action(conn, action_id, status="rejected", result_text="Rejected by user.")
+
+    atype = action["action_type"]
+    payload = dict(action.get("payload") or {})
+
+    if atype == "send_external_email":
+        if not via_ui_or_telegram:
+            raise PermissionError(
+                "External emails require explicit on-screen UI or Telegram button approval."
+            )
+        sent = transmit_gmail_now(
+            conn,
+            to_address=str(payload.get("to") or ""),
+            subject=str(payload.get("subject") or ""),
+            body=str(payload.get("body") or ""),
+        )
+        return mark_pending_action(
+            conn,
+            action_id,
+            status="approved",
+            result_text=f"Sent email to {sent['to']} ({sent['subject']}).",
+        )
+
+    if atype == "portfolio_trade":
+        from ..apps.stocks.portfolio import execute_trade
+
+        sym = str(payload.get("symbol") or "").strip().upper()
+        side = str(payload.get("trade_side") or "buy").strip().lower()
+        shares = float(payload.get("shares") or 0.0)
+        price = float(payload.get("price") or 0.0)
+        notes = str(payload.get("notes") or "Metis guarded trade")
+        summary = execute_trade(conn, sym, side, shares, price, adjust_cash=True, notes=notes)
+        return mark_pending_action(
+            conn,
+            action_id,
+            status="approved",
+            result_text=f"Executed {side.upper()} {shares} {sym} @ ${price:.2f} (Cash ${summary['cash']:,.2f}).",
+        )
+
+    if atype == "portfolio_cash":
+        from ..apps.stocks.portfolio import update_portfolio_cash
+
+        new_cash = float(payload.get("cash_amount") or 0.0)
+        summary = update_portfolio_cash(conn, cash=new_cash)
+        return mark_pending_action(
+            conn,
+            action_id,
+            status="approved",
+            result_text=f"Updated Portfolio Cash to ${summary['cash']:,.2f}.",
+        )
+
+    raise ValueError(f"Unsupported pending action type '{atype}'.")
+
+
+def _stage_and_maybe_notify_telegram(
+    conn: sqlite3.Connection,
+    *,
+    action_type: str,
+    title: str,
+    summary: str,
+    payload: Dict[str, Any],
+    source_channel: str,
+) -> Dict[str, Any]:
+    pending = create_pending_action(
+        conn,
+        action_type=action_type,
+        title=title,
+        summary=summary,
+        payload=payload,
+        source_channel=source_channel,
+    )
+    cfg = get_metis_config(conn)
+    if cfg.get("telegram_enabled") and source_channel != "telegram":
+        try:
+            send_telegram_push(
+                conn,
+                f"Metis Approval Needed (#{pending['id']}):\n{title}\n{summary}",
+                silent=is_in_quiet_hours(cfg),
+                pending_action_id=int(pending["id"]),
+            )
+        except Exception:
+            pass
+    return pending
+
+
+def execute_metis_tool(
+    conn: sqlite3.Connection,
+    fn: str,
+    args: Dict[str, Any],
+    cards: Dict[str, Dict[str, Any]],
+    *,
+    source_channel: Optional[str] = None,
+    pending_out: Optional[List[Dict[str, Any]]] = None,
+    ui_cmds_out: Optional[List[Dict[str, Any]]] = None,
+) -> Tuple[Dict[str, Any], str]:
+    ch = source_channel or _ACTIVE_SOURCE_CHANNEL.get() or "web"
+
+    if fn == "remember_mentor_fact":
+        res = resolve_and_manage_memory(
+            conn,
+            action="upsert",
+            category=str(args.get("category") or "preference"),
+            title=str(args.get("title") or "Mentor Note"),
+            content=str(args.get("content") or ""),
+            importance=int(args.get("importance") or 4),
+            pinned=True,
+            source="metis",
+        )
+        mem = res["memory"]
+        verb = "Updated" if res["status"] == "updated" else "Saved"
+        add_action_card(
+            cards,
+            {
+                "id": f"metis-mem-{mem['id']}",
+                "title": f"{verb} Memory #{mem['id']}: {mem['title']}",
+                "subtitle": mem["content"][:120],
+                "badge": mem["category"],
+            },
+        )
+        return {"saved": True, "status": res["status"], "memory": mem}, f"{verb} memory '{mem['title']}'"
+
+    if fn == "manage_mentor_memory":
+        res = resolve_and_manage_memory(
+            conn,
+            action=str(args.get("action") or "update"),
+            memory_id=int(args["memory_id"]) if args.get("memory_id") is not None else None,
+            match_query=args.get("match_query"),
+            category=args.get("category"),
+            title=args.get("title"),
+            content=args.get("content"),
+            importance=int(args["importance"]) if args.get("importance") is not None else None,
+            source="metis",
+        )
+        if res["status"] == "deleted":
+            return res, f"Deleted memory #{res['deleted_id']} ('{res['title']}')"
+        mem = res["memory"]
+        add_action_card(
+            cards,
+            {
+                "id": f"metis-mem-{mem['id']}",
+                "title": f"Memory #{mem['id']} ({res['status']}): {mem['title']}",
+                "subtitle": mem["content"][:120],
+                "badge": mem["category"],
+            },
+        )
+        return res, f"{res['status'].title()} memory '{mem['title']}'"
+
+    if fn == "recall_mentor_memories":
+        mems = list_memories(
+            conn,
+            category=args.get("category"),
+            query=args.get("query"),
+            limit=20,
+        )
+        return {"count": len(mems), "memories": mems}, f"Recalled {len(mems)} mentor memories"
+
+    if fn == "navigate_credenza_ui":
+        emitted: List[Dict[str, Any]] = []
+        target = re.sub(r"[\s/-]+", "_", str(args.get("target_screen") or "").strip().lower())
+        r_hash = str(args.get("route_hash") or "").strip() or _SCREEN_HASH_MAP.get(target, "")
+        if r_hash:
+            cmd = push_ui_command({"type": "navigate_main", "hash": r_hash, "target_screen": target or r_hash})
+            emitted.append(cmd)
+
+        desk_mode = str(args.get("desk_mode") or "").strip().lower()
+        video_preset = str(args.get("video_preset") or "").strip().lower()
+        if desk_mode in {"desk", "video", "music", "sidequest"} or video_preset:
+            if not desk_mode and video_preset:
+                desk_mode = "video"
+            cmd = push_ui_command(
+                {
+                    "type": "set_desk_mode",
+                    "mode": desk_mode or "desk",
+                    "video_preset": video_preset,
+                }
+            )
+            emitted.append(cmd)
+
+        sp_act = str(args.get("spotify_action") or "").strip().lower()
+        spotify_note = ""
+        if sp_act in {"play", "pause", "next", "previous"}:
+            try:
+                from .spotify_router import SpotifyControlRequest, spotify_player_control
+
+                spotify_player_control(SpotifyControlRequest(action=sp_act))  # type: ignore[arg-type]
+                spotify_note = f"Spotify {sp_act} sent"
+            except Exception as exc:
+                spotify_note = f"Spotify unavailable ({exc})"
+
+        sq_act = str(args.get("sidequest_action") or "").strip().lower()
+        sq_gid = str(args.get("sidequest_game_id") or "").strip() or _default_sidequest_game_id()
+        sq_query = str(args.get("sidequest_query") or "").strip()
+        sq_cats = [str(c) for c in (args.get("sidequest_categories") or []) if str(c).strip()]
+        if sq_act or sq_query or sq_cats:
+            pin_id = None
+            resolved_title = ""
+            if sq_query and (not sq_act or sq_act == "focus_pin"):
+                try:
+                    from ..apps.sidequest.db import get_sidequest_connection, get_workspace
+
+                    sconn = get_sidequest_connection()
+                    try:
+                        ws = get_workspace(sconn, game_id=sq_gid)
+                        ql = sq_query.lower()
+                        match_pin = next(
+                            (p for p in ws.pins if ql in p.title.lower() or ql in p.category.lower()),
+                            None,
+                        )
+                        if match_pin:
+                            pin_id = match_pin.id
+                            resolved_title = match_pin.title
+                    finally:
+                        sconn.close()
+                except Exception:
+                    pass
+            if pin_id:
+                emitted.append(
+                    push_ui_command(
+                        {
+                            "type": "sidequest_map",
+                            "action": "focus_pin",
+                            "gameId": sq_gid,
+                            "pinId": pin_id,
+                            "label": resolved_title,
+                        }
+                    )
+                )
+            elif sq_cats:
+                emitted.append(
+                    push_ui_command(
+                        {
+                            "type": "sidequest_map",
+                            "action": "focus_categories",
+                            "gameId": sq_gid,
+                            "categories": sq_cats,
+                            "openFinder": True,
+                        }
+                    )
+                )
+            elif sq_act in {"switch_game", "refresh"}:
+                emitted.append(
+                    push_ui_command(
+                        {
+                            "type": "sidequest_map",
+                            "action": sq_act,
+                            "gameId": sq_gid,
+                        }
+                    )
+                )
+
+        t_act = str(args.get("timer_action") or "").strip().lower()
+        timer_note = ""
+        if t_act:
+            t_state = control_desk_timer(
+                conn,
+                action=t_act,
+                minutes=args.get("timer_minutes"),
+                label=args.get("timer_label"),
+                emit_ui_command=False,
+            )
+            if t_act != "status":
+                emitted.append(push_ui_command({"type": "desk_timer", "timer": t_state}))
+            timer_note = f"Timer {t_state['status']} ({t_state['remaining_formatted']})"
+
+        if ui_cmds_out is not None:
+            ui_cmds_out.extend(emitted)
+
+        parts_note = [p for p in (spotify_note, timer_note) if p]
+        return {
+            "ok": True,
+            "commands": emitted,
+            "spotify": spotify_note,
+            "timer": timer_note,
+        }, f"Dispatched {len(emitted)} UI command(s)" + (f" · {' · '.join(parts_note)}" if parts_note else "")
+
+    if fn == "query_alpha_and_endgame":
+        focus = str(args.get("focus") or "market_pulse").strip().lower()
+        if focus == "endgame":
+            from ..apps.stocks.endgame import get_or_create_plan, run_endgame_projection
+
+            plan = get_or_create_plan(conn)
+            proj = run_endgame_projection(conn, plan)
+            add_action_card(
+                cards,
+                {
+                    "id": "metis-endgame",
+                    "title": f"Endgame: {proj.monte_carlo.success_rate_pct:.1f}% Success",
+                    "subtitle": f"Net worth ${proj.current_net_worth:,.0f} · Retire age {plan.primary_retire_age}",
+                    "badge": "Endgame",
+                    "action_hash": "#/endgame",
+                },
+            )
+            return {
+                "current_net_worth": proj.current_net_worth,
+                "success_rate_pct": proj.monte_carlo.success_rate_pct,
+                "median_ending_real": proj.monte_carlo.median_ending_real,
+                "primary_retire_age": plan.primary_retire_age,
+                "pension_annual": getattr(plan, "primary_pension_annual", 0.0) + getattr(plan, "spouse_pension_annual", 0.0),
+                "first_years": [r.model_dump() for r in proj.years[:5]],
+            }, f"Checked Endgame ({proj.monte_carlo.success_rate_pct:.1f}% Monte Carlo success)"
+
+        from .agent_toolkits import _exec_stocks_tool
+
+        tool_map = {
+            "market_pulse": ("get_insider_and_market_pulse", {"include_markets": True, "include_insiders": True}),
+            "tactical_outlook": ("get_tactical_outlook_and_bargains", {"symbol": args.get("symbol"), "limit": 10}),
+            "bargains": ("get_tactical_outlook_and_bargains", {"symbol": args.get("symbol"), "limit": 12}),
+            "portfolio": ("get_portfolio_and_prebuy", {"include_extended": True}),
+            "prebuy": ("get_portfolio_and_prebuy", {"include_extended": True}),
+            "stock_detail": (
+                "inspect_stock_detail",
+                {"symbol": str(args.get("symbol") or "MSFT"), "include_live_catalysts": True},
+            ),
+            "screen": (
+                "screen_watchlist_stocks",
+                {
+                    "sector": args.get("sector"),
+                    "min_score": args.get("min_score"),
+                    "query": args.get("symbol"),
+                    "limit": 10,
+                },
+            ),
+        }
+        mapped_fn, mapped_args = tool_map.get(focus, tool_map["market_pulse"])
+        return _exec_stocks_tool(conn, mapped_fn, mapped_args, cards)
+
+    if fn == "socratic_stress_test":
+        return _exec_socratic_stress_test(conn, args)
+
+    if fn == "stage_guarded_financial_action":
+        atype = str(args.get("action_type") or "portfolio_trade").strip().lower()
+        if atype == "portfolio_cash":
+            cash_amt = float(args.get("cash_amount") or 0.0)
+            if cash_amt < 0:
+                raise ValueError("Cash amount cannot be negative.")
+            pending = _stage_and_maybe_notify_telegram(
+                conn,
+                action_type="portfolio_cash",
+                title=f"Set Portfolio Cash to ${cash_amt:,.2f}",
+                summary=str(args.get("notes") or "Requested via Metis mentor"),
+                payload={"cash_amount": cash_amt, "notes": str(args.get("notes") or "")},
+                source_channel=ch,
+            )
+        else:
+            sym = str(args.get("symbol") or "").strip().upper()
+            side = str(args.get("trade_side") or "buy").strip().lower()
+            shares = float(args.get("shares") or 0.0)
+            if not sym or shares <= 0 or side not in {"buy", "sell"}:
+                raise ValueError("portfolio_trade requires symbol, trade_side ('buy'|'sell'), and shares > 0.")
+            px_raw = args.get("price")
+            if px_raw is None:
+                row = conn.execute("SELECT price FROM stocks WHERE symbol = ?", (sym,)).fetchone()
+                px_val = float(row["price"]) if (row and row["price"] is not None) else 0.0
+            else:
+                px_val = float(px_raw)
+            if px_val <= 0:
+                raise ValueError(f"Could not determine a valid price for {sym}; pass price explicitly.")
+            pending = _stage_and_maybe_notify_telegram(
+                conn,
+                action_type="portfolio_trade",
+                title=f"{side.upper()} {shares:g} {sym} @ ${px_val:.2f}",
+                summary=str(args.get("notes") or f"Total ${shares * px_val:,.2f}"),
+                payload={
+                    "symbol": sym,
+                    "trade_side": side,
+                    "shares": shares,
+                    "price": px_val,
+                    "notes": str(args.get("notes") or ""),
+                },
+                source_channel=ch,
+            )
+
+        if pending_out is not None:
+            pending_out.append(pending)
+        add_action_card(
+            cards,
+            {
+                "id": f"metis-pending-{pending['id']}",
+                "title": f"Approval #{pending['id']}: {pending['title']}",
+                "subtitle": pending["summary"],
+                "badge": "Pending",
+                "action_hash": "#/portfolio",
+            },
+        )
+        return {
+            "status": "pending_approval",
+            "pending_action": pending,
+            "instruction": "Ask the user to confirm this action (by Approve click, Telegram button, or voice confirmation).",
+        }, f"Staged approval #{pending['id']}: {pending['title']}"
+
+    if fn == "confirm_or_reject_pending_action":
+        aid = int(args.get("action_id") or 0)
+        approve = bool(args.get("approve"))
+        target = get_pending_action(conn, aid)
+        if not target:
+            raise ValueError(f"Pending action #{aid} not found.")
+        if approve and target["action_type"] == "send_external_email":
+            return {
+                "status": "blocked_needs_button",
+                "message": "For security against email prompt-injection, please click Approve on screen or tap Approve in Telegram to send external emails.",
+                "pending_action": target,
+            }, "Blocked external email self-approval; waiting for UI/Telegram tap"
+        resolved = resolve_metis_pending_action(conn, aid, approve=approve, via_ui_or_telegram=True)
+        return {"status": resolved["status"], "action": resolved}, resolved["result_text"] or f"Action #{aid} {resolved['status']}"
+
+    if fn == "query_suite_app":
+        raw_app = str(args.get("app_id") or "").strip().lower()
+        alias_map = {
+            "tube": "watchroom",
+            "bullpen": "baseball",
+            "wayfinder": "trips",
+            "inkwell": "essays",
+            "parlor": "games",
+        }
+        app_id = alias_map.get(raw_app, raw_app)
+        act = str(args.get("action") or "").strip().lower()
+        q = str(args.get("query") or "").strip()
+        ql = q.lower()
+
+        from .agent_toolkits import (
+            _exec_baseball_tool,
+            _exec_essays_tool,
+            _exec_games_tool,
+            _exec_sitroom_tool,
+            _exec_watchroom_tool,
+            compute_roto_valuations,
+        )
+
+        if app_id == "watchroom":
+            if act == "queue" or "queue" in ql or ql in {"watchlist", "saved", "my shows", "my movies"}:
+                return _exec_watchroom_tool(conn, "get_watch_queue", {}, cards)
+            if act == "sports" or ql in {"sports", "my teams", "teams", "scores", "scoreboard", "slate"}:
+                return _exec_watchroom_tool(conn, "get_live_sports_and_favorites", {"league": "my_teams"}, cards)
+            if act == "devices" or any(k in ql for k in ("tv", "device", "remote", "subscription")):
+                return _exec_watchroom_tool(conn, "list_living_room_tv_devices", {}, cards)
+            if act == "discover":
+                return _exec_watchroom_tool(conn, "discover_on_my_services", {}, cards)
+            if q:
+                return _exec_watchroom_tool(conn, "search_streaming_titles", {"query": q}, cards)
+            q_out, _ = _exec_watchroom_tool(conn, "get_watch_queue", {}, cards)
+            sp_out, _ = _exec_watchroom_tool(conn, "get_live_sports_and_favorites", {"league": "my_teams"}, cards)
+            return {
+                "queue_count": q_out.get("count", 0),
+                "queue": q_out.get("queue", []),
+                "favorites": sp_out.get("favorites", []),
+                "slate": sp_out.get("slate", {}),
+            }, f"Loaded {q_out.get('count', 0)} queued title(s) & live sports"
+
+        if app_id == "sitroom":
+            if act == "polymarket" or "polymarket" in ql or "odds" in ql:
+                return _exec_sitroom_tool(
+                    conn,
+                    "get_polymarket_odds",
+                    {"query": q} if q and "polymarket" not in ql else {},
+                    cards,
+                )
+            if act == "impact" or "impact" in ql:
+                return _exec_sitroom_tool(conn, "get_geopolitical_market_and_portfolio_impact", {}, cards)
+            if act == "wire" or "wire" in ql or "osint" in ql:
+                return _exec_sitroom_tool(
+                    conn,
+                    "get_osint_wire",
+                    {"query": q} if q and ql not in {"wire", "osint"} else {},
+                    cards,
+                )
+            ov, sum_txt = _exec_sitroom_tool(conn, "get_active_theaters_and_flashpoints", {}, cards)
+            if q:
+                theaters = ov.get("theaters") or []
+                matched = next(
+                    (
+                        t
+                        for t in theaters
+                        if str(t.get("id") or "").lower() == ql or ql in str(t.get("name") or "").lower()
+                    ),
+                    None,
+                )
+                if matched:
+                    return _exec_sitroom_tool(conn, "inspect_theater_detail", {"theater_id": matched["id"]}, cards)
+                wire_out, _ = _exec_sitroom_tool(conn, "get_osint_wire", {"query": q}, cards)
+                return {**ov, "osint_wire": wire_out}, f"Loaded SitRoom overview & OSINT for '{q}'"
+            return ov, sum_txt
+
+        if app_id == "baseball":
+            did = int(args["detail_id"]) if args.get("detail_id") is not None else None
+            base_args: Dict[str, Any] = {"draft_id": did} if did is not None else {}
+            if act == "breakouts" or "breakout" in ql or "statcast" in ql:
+                return _exec_baseball_tool(conn, "get_statcast_breakouts", {**base_args, "limit": 12}, cards)
+            if act == "recommendations" or "recommend" in ql:
+                return _exec_baseball_tool(conn, "get_draft_board_recommendations", base_args, cards)
+            if act == "exposure" or "exposure" in ql:
+                return _exec_baseball_tool(conn, "get_dc_portfolio_exposure", {}, cards)
+            if act == "scratchpad" or "scratchpad" in ql or "target" in ql:
+                return _exec_baseball_tool(conn, "get_scratchpad_targets", {}, cards)
+            if q and ql not in {"valuations", "players", "board"}:
+                res = compute_roto_valuations(conn, source="consensus", draft_id=did)
+                players = res.get("players") or []
+                hits = [
+                    {
+                        "name": p.get("name"),
+                        "team": p.get("team"),
+                        "positions": p.get("positions"),
+                        "adp": p.get("adp"),
+                        "dollar_value": p.get("dollar_value"),
+                        "z_total": p.get("z_total"),
+                        "drafted_by": p.get("drafted_by"),
+                    }
+                    for p in players
+                    if ql in str(p.get("name") or "").lower() or ql in str(p.get("team") or "").lower()
+                ][:15]
+                return {"count": len(hits), "players": hits}, f"Matched {len(hits)} Bullpen player(s) for '{q}'"
+            return _exec_baseball_tool(conn, "get_player_valuations", {**base_args, "limit": 20}, cards)
+
+        if app_id == "essays":
+            did = int(args["detail_id"]) if args.get("detail_id") is not None else None
+            if act == "submissions" or "submission" in ql:
+                return _exec_essays_tool(conn, "list_graded_submissions", {"assignment_id": did, "limit": 15}, cards)
+            if act == "rubrics":
+                return _exec_essays_tool(conn, "list_rubrics_and_assignments", {}, cards)
+            rb_out, _ = _exec_essays_tool(conn, "list_rubrics_and_assignments", {}, cards)
+            ins_out, _ = _exec_essays_tool(
+                conn,
+                "get_class_performance_insights",
+                {"assignment_id": did} if did is not None else {},
+                cards,
+            )
+            return {
+                "rubrics": rb_out.get("rubrics", []),
+                "assignments": rb_out.get("assignments", []),
+                "insights": ins_out,
+            }, f"Loaded {len(rb_out.get('rubrics', []))} rubric(s), {len(rb_out.get('assignments', []))} assignment(s) & insights"
+
+        if app_id == "trips":
+            from ..apps.trips.db import get_trips_connection, init_trips_db
+
+            init_trips_db()
+            tconn = get_trips_connection()
+            try:
+                trip_rows = [dict(r) for r in tconn.execute("SELECT * FROM trips ORDER BY updated_at DESC LIMIT 20").fetchall()]
+                did = int(args["detail_id"]) if args.get("detail_id") is not None else None
+                chosen = None
+                if did is not None:
+                    chosen = next((t for t in trip_rows if int(t["id"]) == did), None)
+                elif q:
+                    chosen = next(
+                        (
+                            t
+                            for t in trip_rows
+                            if ql in str(t.get("name") or "").lower()
+                            or ql in str(t.get("destination_city") or "").lower()
+                        ),
+                        None,
+                    )
+                if chosen is None and trip_rows:
+                    chosen = trip_rows[0]
+                active_detail: Optional[Dict[str, Any]] = None
+                if chosen is not None:
+                    tid = int(chosen["id"])
+                    active_detail = {
+                        "trip": chosen,
+                        "items": [
+                            dict(r)
+                            for r in tconn.execute(
+                                "SELECT * FROM trip_items WHERE trip_id = ? ORDER BY day_number, sort_order, id",
+                                (tid,),
+                            ).fetchall()
+                        ],
+                        "expenses": [
+                            dict(r)
+                            for r in tconn.execute(
+                                "SELECT * FROM trip_expenses WHERE trip_id = ? ORDER BY id",
+                                (tid,),
+                            ).fetchall()
+                        ],
+                        "packing": [
+                            dict(r)
+                            for r in tconn.execute(
+                                "SELECT * FROM trip_packing WHERE trip_id = ? ORDER BY id",
+                                (tid,),
+                            ).fetchall()
+                        ],
+                    }
+                    add_action_card(
+                        cards,
+                        {
+                            "id": f"trip-{tid}",
+                            "title": str(chosen.get("name") or f"Trip #{tid}"),
+                            "subtitle": f"{chosen.get('destination_city', '')} · {chosen.get('start_date', '')} to {chosen.get('end_date', '')}".strip(" ·"),
+                            "badge": "Wayfinder",
+                            "action_hash": "#/trips/itinerary",
+                        },
+                    )
+                return {
+                    "count": len(trip_rows),
+                    "trips": trip_rows,
+                    "active_detail": active_detail,
+                }, f"Loaded {len(trip_rows)} Wayfinder trip(s)"
+            finally:
+                tconn.close()
+
+        if app_id == "games":
+            if act == "scoreboard" or "score" in ql:
+                return _exec_games_tool(conn, "get_scoreboard_and_history", {}, cards)
+            return _exec_games_tool(conn, "list_active_game_rooms", {}, cards)
+
+        raise ValueError(f"Unknown suite app '{raw_app}'.")
+
+    if fn == "sidequest_gaming_copilot":
+        act = str(args.get("action") or "search").strip().lower()
+        gid = str(args.get("game_id") or "").strip() or _default_sidequest_game_id()
+        pan_map = True if args.get("pan_map") is None else bool(args.get("pan_map"))
+        from ..apps.sidequest.db import (
+            add_journal_entry,
+            compute_crafting_plan,
+            create_pin,
+            find_nearest_resources,
+            get_sidequest_connection,
+            get_workspace,
+        )
+
+        sconn = get_sidequest_connection()
+        try:
+            emitted: List[Dict[str, Any]] = []
+            if act == "nearest_resources":
+                ws = get_workspace(sconn, game_id=gid)
+                cats = [str(c) for c in (args.get("categories") or []) if str(c).strip()]
+                if not cats and args.get("query"):
+                    cats = [str(args["query"]).strip()]
+                res = find_nearest_resources(sconn, gid, ws.game.base_x, ws.game.base_y, cats, radius=300.0)
+                first_pin = None
+                for grp in res.groups:
+                    if grp.nearest:
+                        first_pin = grp.nearest[0]
+                        break
+                if pan_map:
+                    emitted.append(push_ui_command({"type": "set_desk_mode", "mode": "sidequest"}))
+                    if first_pin:
+                        emitted.append(
+                            push_ui_command(
+                                {
+                                    "type": "sidequest_map",
+                                    "action": "focus_pin",
+                                    "gameId": gid,
+                                    "pinId": first_pin.pin_id,
+                                    "label": first_pin.title,
+                                }
+                            )
+                        )
+                    elif cats:
+                        emitted.append(
+                            push_ui_command(
+                                {
+                                    "type": "sidequest_map",
+                                    "action": "focus_categories",
+                                    "gameId": gid,
+                                    "categories": cats,
+                                    "openFinder": True,
+                                }
+                            )
+                        )
+                if ui_cmds_out is not None:
+                    ui_cmds_out.extend(emitted)
+                return {**res.model_dump(), "ui_commands": emitted}, f"Found nearest {cats or 'resources'} in {ws.game.name}"
+
+            if act == "crafting_bom":
+                target = str(args.get("recipe_name") or args.get("query") or "").strip()
+                qty = max(1, min(999, int(args.get("quantity") or 1)))
+                plan = compute_crafting_plan(sconn, gid, target, quantity=qty)
+                return plan.model_dump(), f"Crafting plan for {plan.recipe.name} x{qty}"
+
+            if act == "drop_pin":
+                title = str(args.get("pin_title") or args.get("query") or "Metis Pin").strip()
+                x = float(args.get("x") or 500.0)
+                y = float(args.get("y") or 500.0)
+                pin = create_pin(
+                    sconn,
+                    gid,
+                    {
+                        "title": title,
+                        "category": str((args.get("categories") or ["Point of Interest"])[0]),
+                        "group_name": "Settlements & POIs",
+                        "x": x,
+                        "y": y,
+                        "description": str(args.get("notes") or "Pinned by Metis"),
+                    },
+                )
+                if pan_map:
+                    emitted.append(push_ui_command({"type": "set_desk_mode", "mode": "sidequest"}))
+                    emitted.append(
+                        push_ui_command(
+                            {
+                                "type": "sidequest_map",
+                                "action": "focus_pin",
+                                "gameId": gid,
+                                "pinId": pin.id,
+                                "label": pin.title,
+                            }
+                        )
+                    )
+                    if ui_cmds_out is not None:
+                        ui_cmds_out.extend(emitted)
+                return {"pin": pin.model_dump(), "ui_commands": emitted}, f"Dropped pin '{pin.title}'"
+
+            if act == "journal_note":
+                entry = add_journal_entry(
+                    sconn,
+                    gid,
+                    title=str(args.get("pin_title") or args.get("query") or "Metis Session Note"),
+                    body=str(args.get("notes") or ""),
+                    tags=["metis"],
+                )
+                return entry.model_dump(), f"Saved Sidequest journal note '{entry.title}'"
+
+            # Default: 'search' workspace quests/pins/recipes
+            ws = get_workspace(sconn, game_id=gid)
+            ql = str(args.get("query") or "").strip().lower()
+            matching_pins = [p for p in ws.pins if not ql or ql in p.title.lower() or ql in p.category.lower()][:8]
+            matching_quests = [q for q in ws.quests if not ql or ql in q.title.lower() or ql in q.summary.lower()][:6]
+            matching_recipes = [r for r in ws.recipes if not ql or ql in r.name.lower()][:6]
+            if pan_map and matching_pins and ql:
+                emitted.append(push_ui_command({"type": "set_desk_mode", "mode": "sidequest"}))
+                emitted.append(
+                    push_ui_command(
+                        {
+                            "type": "sidequest_map",
+                            "action": "focus_pin",
+                            "gameId": gid,
+                            "pinId": matching_pins[0].id,
+                            "label": matching_pins[0].title,
+                        }
+                    )
+                )
+                if ui_cmds_out is not None:
+                    ui_cmds_out.extend(emitted)
+            return {
+                "game": ws.game.name,
+                "pins": [{"id": p.id, "title": p.title, "category": p.category, "x": p.x, "y": p.y} for p in matching_pins],
+                "quests": [{"id": q.id, "title": q.title, "status": q.status, "summary": q.summary[:220]} for q in matching_quests],
+                "recipes": [{"id": r.id, "name": r.name, "station": r.station} for r in matching_recipes],
+                "ui_commands": emitted,
+            }, f"Searched {ws.game.name} ({len(matching_pins)} pins, {len(matching_quests)} quests)"
+        finally:
+            sconn.close()
+
+    if fn == "play_interactive_game":
+        res = run_metis_arcade_action(
+            conn,
+            action=str(args.get("action") or "status"),
+            mode=args.get("mode"),
+            topic=args.get("topic"),
+            user_input=args.get("user_input"),
+        )
+        return res, str(res.get("message") or "Arcade updated")[:120]
+
+    if fn == "check_gmail_inbox":
+        mid = str(args.get("message_id") or "").strip()
+        if mid:
+            msg = read_gmail_message(conn, mid)
+            return msg, f"Read email '{msg['subject']}'"
+        msgs = list_gmail_messages(
+            conn,
+            query=str(args.get("query") or ""),
+            unread_only=bool(args.get("unread_only", False)),
+            max_results=int(args.get("max_results") or 6),
+        )
+        return {"count": len(msgs), "messages": msgs}, f"Listed {len(msgs)} Gmail messages"
+
+    if fn == "send_email_via_metis":
+        res = send_or_stage_gmail(
+            conn,
+            to_address=str(args.get("to") or ""),
+            subject=str(args.get("subject") or ""),
+            body=str(args.get("body") or ""),
+            source_channel=ch,
+        )
+        if res.get("status") == "pending_approval" and res.get("pending_action"):
+            p = res["pending_action"]
+            if pending_out is not None:
+                pending_out.append(p)
+            cfg = get_metis_config(conn)
+            if cfg.get("telegram_enabled") and ch != "telegram":
+                try:
+                    send_telegram_push(
+                        conn,
+                        f"Metis External Email Approval (#{p['id']}):\n{p['title']}\n{p['summary']}",
+                        silent=is_in_quiet_hours(cfg),
+                        pending_action_id=int(p["id"]),
+                    )
+                except Exception:
+                    pass
+            add_action_card(
+                cards,
+                {
+                    "id": f"metis-email-{p['id']}",
+                    "title": p["title"],
+                    "subtitle": p["summary"],
+                    "badge": "Approve to Send",
+                },
+            )
+            return res, f"Staged external email #{p['id']} for button approval"
+        return res, f"Sent self-email to {res.get('to')}"
+
+    if fn == "send_telegram_note":
+        res = send_telegram_push(conn, str(args.get("message") or ""), silent=False)
+        return res, "Sent Telegram message" if res.get("ok") else str(res.get("skipped") or "Skipped")
+
+    if fn == "control_desk_timer":
+        act = str(args.get("action") or "status").strip().lower()
+        t_state = control_desk_timer(
+            conn,
+            action=act,
+            minutes=args.get("minutes"),
+            seconds=args.get("seconds"),
+            label=args.get("label"),
+            emit_ui_command=False,
+        )
+        emitted: List[Dict[str, Any]] = []
+        if act != "status":
+            cmd = push_ui_command({"type": "desk_timer", "timer": t_state})
+            emitted.append(cmd)
+            if ui_cmds_out is not None:
+                ui_cmds_out.append(cmd)
+
+        lbl = str(t_state.get("label") or "").strip()
+        lbl_badge = f" · {lbl}" if lbl else ""
+        add_action_card(
+            cards,
+            {
+                "id": "metis-desk-timer",
+                "title": f"Desk Timer: {str(t_state['status']).title()} ({t_state['remaining_formatted']})",
+                "subtitle": lbl or "Credenza Desk Companion",
+                "badge": "Timer" + lbl_badge,
+                "action_hash": "#/companion",
+            },
+        )
+        return {
+            "ok": True,
+            "timer": t_state,
+            "ui_commands": emitted,
+        }, f"Timer {t_state['status']}: {t_state['remaining_formatted']}{lbl_badge}"
+
+    if fn == "deliver_proactive_briefing":
+        btype = str(args.get("brief_type") or "morning").strip().lower()
+        brief = compose_executive_briefing(conn, brief_type=btype)
+        now_et = _eastern_now(datetime.now(timezone.utc))
+        today_et = now_et.strftime("%Y-%m-%d")
+        cat = "day_wrap" if brief["brief_type"] == "day_wrap" else "morning_brief"
+        act_hash = "#/portfolio" if cat == "day_wrap" else "#/markets"
+        nudge_rec = None
+        if args.get("persist_nudge", True):
+            nudge_rec = upsert_nudge(
+                conn,
+                dedup_key=f"{cat}:{today_et}",
+                category=cat,
+                severity="info",
+                title=brief["title"],
+                body=brief["body"],
+                action_hash=act_hash,
+            )
+        if args.get("email_self"):
+            cfg = get_metis_config(conn)
+            if cfg.get("gmail_enabled") and cfg.get("gmail_address"):
+                try:
+                    send_or_stage_gmail(
+                        conn,
+                        to_address=str(cfg["gmail_address"]),
+                        subject=f"{brief['title']} ({today_et})",
+                        body=brief["body"],
+                        source_channel="proactive",
+                    )
+                except Exception:
+                    pass
+        add_action_card(
+            cards,
+            {
+                "id": f"metis-brief-{cat}",
+                "title": brief["title"],
+                "subtitle": brief["body"][:140],
+                "badge": "Day Wrap" if cat == "day_wrap" else "Morning Brief",
+                "action_hash": act_hash,
+            },
+        )
+        return {**brief, "nudge": nudge_rec}, f"Compiled {brief['title']}"
+
+    if fn == "manage_metis_nudges":
+        act = str(args.get("action") or "list").strip().lower()
+        nid = int(args["nudge_id"]) if args.get("nudge_id") is not None else None
+        if act == "list":
+            items = list_nudges(conn, unread_only=False, limit=20)
+            return {"count": len(items), "unread_count": sum(1 for n in items if not n["read"]), "nudges": items}, f"Listed {len(items)} active nudges"
+        if act == "mark_read":
+            cnt = mark_nudges_read(conn, [nid] if nid is not None else None)
+            return {"ok": True, "marked": cnt}, f"Marked {cnt} nudge(s) read"
+        if act == "clear_read":
+            cnt = dismiss_nudges(conn, read_only=True)
+            return {"ok": True, "dismissed": cnt}, f"Cleared {cnt} read nudge(s)"
+        if act in ("clear_all", "clear"):
+            cnt = dismiss_nudges(conn)
+            return {"ok": True, "dismissed": cnt}, f"Cleared {cnt} nudge(s)"
+        if act == "dismiss":
+            if nid is None:
+                raise ValueError("nudge_id is required to dismiss a single nudge.")
+            cnt = dismiss_nudges(conn, nudge_ids=[nid])
+            return {"ok": True, "dismissed": cnt}, f"Dismissed nudge #{nid}"
+        raise ValueError(f"Unsupported nudge action '{act}'.")
+
+    raise ValueError(f"Unknown Metis tool '{fn}'.")
+
+
+def _eastern_now(now_utc: Optional[datetime] = None) -> datetime:
+    base = now_utc or datetime.now(timezone.utc)
+    if base.tzinfo is None:
+        base = base.replace(tzinfo=timezone.utc)
+    try:
+        return base.astimezone(ZoneInfo("America/New_York"))
+    except Exception:
+        return base.astimezone(timezone(timedelta(hours=-5)))
+
+
+def detect_briefing_phrase_trigger(text: str) -> Optional[str]:
+    """Recognize conversational ritual triggers for morning brief and end-of-day wrap."""
+    clean = re.sub(r"\s+", " ", (text or "").strip().lower())
+    if not clean:
+        return None
+    if re.search(r"\bgood\s+morning\b", clean):
+        return "morning"
+    if re.search(r"\bhow\s+(?:was|did|is)\s+(?:our|my|the)\s+day\b", clean):
+        return "day_wrap"
+    if re.search(r"\bhow(?:'d|\s+did)\s+we\s+do\s+today\b", clean):
+        return "day_wrap"
+    if re.search(r"\b(?:day|closing|after[- ]close|eod)\s+wrap\b", clean):
+        return "day_wrap"
+    return None
+
+
+def _collect_holding_guardrails(conn: sqlite3.Connection) -> List[Dict[str, Any]]:
+    """Inspect owned holdings against stop_loss, price_target, 200-DMA floor, earnings window, and sharp 1D drops."""
+    flags: List[Dict[str, Any]] = []
+    try:
+        rows = conn.execute(
+            """
+            SELECT p.symbol, p.shares, p.avg_cost, p.stop_loss, p.price_target,
+                   s.price, s.change_pct, s.sma_200, s.next_earnings_date
+            FROM portfolio_holdings p
+            LEFT JOIN stocks s ON UPPER(s.symbol) = UPPER(p.symbol)
+            WHERE COALESCE(p.shares, 0) > 0
+            """
+        ).fetchall()
+    except Exception:
+        return flags
+
+    today_utc = datetime.now(timezone.utc).date()
+    for r in rows:
+        sym = str(r["symbol"]).upper()
+        px = r["price"]
+        if px is None or float(px) <= 0:
+            continue
+        p_val = float(px)
+        sl = r["stop_loss"]
+        pt = r["price_target"]
+        chg = float(r["change_pct"]) if r["change_pct"] is not None else None
+        sma200 = float(r["sma_200"]) if r["sma_200"] is not None else None
+
+        if sl is not None and float(sl) > 0 and p_val <= float(sl) * 1.01:
+            sl_f = float(sl)
+            breached = p_val <= sl_f
+            flags.append({
+                "symbol": sym,
+                "kind": "stop_loss",
+                "severity": "high",
+                "title": f"Stop-Loss {'Hit' if breached else 'Test'}: {sym}",
+                "body": f"{sym} @ ${p_val:.2f} vs your stop-loss ${sl_f:.2f}.",
+            })
+        elif pt is not None and float(pt) > 0 and p_val >= float(pt) * 0.995:
+            pt_f = float(pt)
+            flags.append({
+                "symbol": sym,
+                "kind": "take_profit",
+                "severity": "high",
+                "title": f"Target Reached: {sym}",
+                "body": f"{sym} @ ${p_val:.2f} reached take-profit target ${pt_f:.2f}.",
+            })
+
+        if chg is not None and chg <= -0.04:
+            flags.append({
+                "symbol": sym,
+                "kind": "sharp_drop",
+                "severity": "high",
+                "title": f"Holding Drop Alert: {sym} ({chg * 100:+.1f}%)",
+                "body": f"{sym} slid {chg * 100:+.1f}% today to ${p_val:.2f}.",
+            })
+        elif sma200 and sma200 > 0 and -0.015 <= ((p_val - sma200) / sma200) <= 0.012 and (chg is None or chg < 0):
+            pct200 = ((p_val - sma200) / sma200) * 100.0
+            flags.append({
+                "symbol": sym,
+                "kind": "sma200_test",
+                "severity": "info",
+                "title": f"200-DMA Floor Test: {sym}",
+                "body": f"{sym} @ ${p_val:.2f} ({pct200:+.1f}% vs 200-DMA ${sma200:.2f}).",
+            })
+
+        raw_earn = str(r["next_earnings_date"] or "").strip()[:10]
+        if len(raw_earn) == 10:
+            try:
+                days = (datetime.strptime(raw_earn, "%Y-%m-%d").date() - today_utc).days
+                if 0 <= days <= 3:
+                    flags.append({
+                        "symbol": sym,
+                        "kind": "earnings_soon",
+                        "severity": "high",
+                        "title": f"Earnings in {days}d: {sym}",
+                        "body": f"Owned holding {sym} reports on {raw_earn} ({days} day(s)).",
+                    })
+            except ValueError:
+                pass
+    return flags
+
+
+def compose_executive_briefing(
+    conn: sqlite3.Connection,
+    *,
+    brief_type: str = "morning",
+    now_utc: Optional[datetime] = None,
+) -> Dict[str, Any]:
+    """Synthesize a suite-wide Morning Brief or End-of-Day Wrap across Alpha, Bargains, Sports, and Gmail."""
+    btype = "day_wrap" if str(brief_type or "").strip().lower() in {"day_wrap", "close", "eod", "evening"} else "morning"
+    cfg = get_metis_config(conn)
+
+    tape: Dict[str, Any] = {}
+    try:
+        from ..apps.stocks.markets import summarize_opening_tape_for_ai
+
+        tape = summarize_opening_tape_for_ai() or {}
+    except Exception:
+        tape = {}
+
+    tactical: Dict[str, Any] = {}
+    stabilized_bargains: List[Dict[str, Any]] = []
+    try:
+        from ..apps.stocks.markets import get_cached_markets_state
+        from ..apps.stocks.tactical import compute_tactical_horizon, scan_bargain_radar
+
+        ov, frames = get_cached_markets_state()
+        tactical = compute_tactical_horizon(conn, frames=frames, overview=ov)
+        radar = scan_bargain_radar(conn, tactical_outlook=tactical, limit=8)
+        stabilized_bargains = [
+            b for b in radar.get("bargains", []) if b.get("knife_status") == "stabilized"
+        ][:3]
+    except Exception:
+        tactical = {}
+
+    port: Dict[str, Any] = {"total_value": 0.0, "cash": 0.0, "day_pnl": 0.0, "day_pnl_pct": None, "holdings": []}
+    try:
+        from ..apps.stocks.portfolio import get_portfolio_summary
+
+        port = get_portfolio_summary(conn, include_extended=False)
+    except Exception:
+        pass
+
+    holding_flags = _collect_holding_guardrails(conn)
+
+    prebuy_zone: List[Dict[str, Any]] = []
+    try:
+        from ..apps.stocks.prebuy import get_prebuy_summary
+
+        pb = get_prebuy_summary(conn, include_extended=False)
+        prebuy_zone = [it for it in (pb.get("items") or []) if it.get("in_buy_zone")][:4]
+    except Exception:
+        prebuy_zone = []
+
+    sports_summary: Dict[str, Any] = {"live": [], "recent_or_upcoming": []}
+    try:
+        from ..apps.watchroom.sports import get_my_teams_slate
+
+        slate = get_my_teams_slate(conn, days_ahead=1, force=False)
+        sports_summary["live"] = [
+            f"{ev.get('short_name') or ev.get('name')} ({ev.get('status_detail') or 'Live'})"
+            for ev in (slate.get("live_games") or [])[:3]
+        ]
+        other = [
+            ev for ev in (slate.get("events") or [])
+            if str(ev.get("state") or "").lower() != "in"
+        ]
+        sports_summary["recent_or_upcoming"] = [
+            f"{ev.get('short_name') or ev.get('name')} ({ev.get('status_detail') or ev.get('state') or 'Scheduled'})"
+            for ev in other[:3]
+        ]
+    except Exception:
+        pass
+
+    unread_emails: List[Dict[str, Any]] = []
+    if cfg.get("gmail_enabled"):
+        try:
+            unread_emails = list_gmail_messages(conn, unread_only=True, max_results=4)
+        except Exception:
+            unread_emails = []
+
+    regime = str(tape.get("regime") or "Flat / Mixed")
+    fut_avg = tape.get("avg_futures_chg_pct_pts")
+    fut_txt = f"{float(fut_avg):+.2f}%" if fut_avg is not None else "n/a"
+    t_score = tactical.get("composite_score")
+    t_regime = tactical.get("regime") or ""
+    t_clause = f" | 2-5D Outlook: {int(t_score):+d} ({t_regime})" if t_score is not None else ""
+
+    holdings = list(port.get("holdings") or [])
+    day_pnl = float(port.get("day_pnl") or 0.0)
+    day_pct = port.get("day_pnl_pct")
+    day_pct_txt = f" ({float(day_pct) * 100:+.2f}%)" if day_pct is not None else ""
+
+    sorted_movers = sorted(
+        [h for h in holdings if h.get("change_pct") is not None],
+        key=lambda x: float(x["change_pct"]),
+        reverse=True,
+    )
+    winners_txt = ", ".join(f"{h['symbol']} {float(h['change_pct']) * 100:+.1f}%" for h in sorted_movers[:2] if float(h["change_pct"]) > 0)
+    laggards_txt = ", ".join(f"{h['symbol']} {float(h['change_pct']) * 100:+.1f}%" for h in reversed(sorted_movers[-2:]) if float(h["change_pct"]) < 0)
+
+    parts: List[str] = []
+    if btype == "day_wrap":
+        title = f"Day Wrap · Portfolio ${day_pnl:+,.0f}{day_pct_txt}"
+        parts.append(
+            f"Portfolio closed at ${float(port.get('total_value') or 0):,.0f} "
+            f"(Day ${day_pnl:+,.0f}{day_pct_txt}, Cash ${float(port.get('cash') or 0):,.0f})."
+        )
+        mover_bits = []
+        if winners_txt:
+            mover_bits.append(f"Leaders: {winners_txt}")
+        if laggards_txt:
+            mover_bits.append(f"Laggards: {laggards_txt}")
+        if mover_bits:
+            parts.append(" · ".join(mover_bits) + ".")
+        parts.append(f"Tape: {regime} (Futures {fut_txt}){t_clause}.")
+    else:
+        title = f"Morning Brief · {regime}" + (f" · 2-5D {int(t_score):+d}" if t_score is not None else "")
+        parts.append(f"Tape: {regime} (Futures {fut_txt}){t_clause}.")
+        parts.append(
+            f"Portfolio: ${float(port.get('total_value') or 0):,.0f} "
+            f"(Cash ${float(port.get('cash') or 0):,.0f}, {len(holdings)} holdings)."
+        )
+
+    if holding_flags:
+        parts.append("Holding Alerts: " + "; ".join(f["title"] for f in holding_flags[:3]) + ".")
+
+    opp_bits: List[str] = []
+    if prebuy_zone:
+        opp_bits.append("Pre-Buy in zone: " + ", ".join(str(x["symbol"]) for x in prebuy_zone))
+    if stabilized_bargains:
+        opp_bits.append("Stabilized bargains: " + ", ".join(f"{b['symbol']} ({b['bargain_score']})" for b in stabilized_bargains))
+    if opp_bits:
+        parts.append(" | ".join(opp_bits) + ".")
+
+    sp_bits = sports_summary["live"] + sports_summary["recent_or_upcoming"]
+    if sp_bits:
+        parts.append("My Teams: " + "; ".join(sp_bits[:3]) + ".")
+
+    if unread_emails:
+        parts.append(
+            f"Unread Gmail ({len(unread_emails)}): "
+            + "; ".join(str(m.get("subject") or "") for m in unread_emails[:2])
+            + "."
+        )
+
+    return {
+        "brief_type": btype,
+        "title": title[:160],
+        "body": " ".join(parts)[:1000],
+        "market_tape": tape,
+        "tactical_2_5d": tactical,
+        "portfolio": {
+            "total_value": port.get("total_value"),
+            "cash": port.get("cash"),
+            "day_pnl": day_pnl,
+            "day_pnl_pct": day_pct,
+            "winners": winners_txt,
+            "laggards": laggards_txt,
+        },
+        "holding_flags": holding_flags,
+        "opportunities": {
+            "prebuy_in_zone": [x.get("symbol") for x in prebuy_zone],
+            "stabilized_bargains": [
+                {"symbol": b["symbol"], "bargain_score": b["bargain_score"], "price": b["price"]}
+                for b in stabilized_bargains
+            ],
+        },
+        "sports": sports_summary,
+        "unread_emails": [{"subject": m.get("subject"), "from": m.get("from")} for m in unread_emails],
+    }
+
+
+def check_and_notify_desk_timer_completion(
+    conn: sqlite3.Connection,
+    *,
+    now_ms: Optional[int] = None,
+) -> Tuple[Dict[str, Any], Optional[Dict[str, Any]]]:
+    """Detect completed Desk Timer runs, persist a deduplicated Metis nudge, and push Telegram if enabled."""
+    timer = get_desk_timer(conn, now_ms=now_ms)
+    if (
+        timer.get("status") == "done"
+        and not timer.get("notified_done")
+        and int(timer.get("run_id") or 0) > 0
+    ):
+        run_id = int(timer["run_id"])
+        if mark_desk_timer_notified(conn, run_id):
+            timer["notified_done"] = True
+            lbl = str(timer.get("label") or "").strip()
+            dur_fmt = format_timer_ms(int(timer.get("duration_sec") or 0) * 1000)
+            title = f"Timer Complete: {lbl}" if lbl else "Desk Timer Complete"
+            body = f"Your {dur_fmt} timer{f' ({lbl})' if lbl else ''} is up."
+            nudge = add_nudge_if_new(
+                conn,
+                dedup_key=f"desk_timer_done:{run_id}",
+                category="timer",
+                severity="high",
+                title=title,
+                body=body,
+                action_hash="#/companion",
+            )
+            if nudge:
+                cfg = get_metis_config(conn)
+                if cfg.get("telegram_enabled"):
+                    try:
+                        send_telegram_push(
+                            conn,
+                            f"⏰ {title}\n{body}",
+                            silent=is_in_quiet_hours(cfg),
+                        )
+                    except Exception:
+                        pass
+            return timer, nudge
+    return timer, None
+
+
+def run_metis_turn(
+    conn: sqlite3.Connection,
+    message: str,
+    *,
+    thread_id: Optional[int] = None,
+    channel: str = "web",
+    active_context: Optional[Dict[str, Any]] = None,
+    screen_image_b64: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Execute one full multi-tool conversational turn for Metis and persist thread history."""
+    clean_msg = (message or "").strip()
+    if not clean_msg:
+        raise ValueError("Message cannot be empty.")
+
+    app_tok = set_active_llm_app("metis")
+    ch_tok = _ACTIVE_SOURCE_CHANNEL.set((channel or "web").strip().lower())
+    try:
+        api_key = require_gemini_key(conn, app_id="metis")
+        now = datetime.now(timezone.utc).isoformat()
+        ctx_clean = active_context if isinstance(active_context, dict) else {}
+
+        if thread_id is None:
+            title = clean_msg[:64] + ("..." if len(clean_msg) > 64 else "")
+            cur = conn.execute(
+                "INSERT INTO core_agent_threads (app_id, title, context_json, created_at, updated_at) VALUES ('metis', ?, ?, ?, ?)",
+                (title, json.dumps(ctx_clean), now, now),
+            )
+            conn.commit()
+            tid = int(cur.lastrowid)
+            history_rows: List[sqlite3.Row] = []
+        else:
+            row = conn.execute(
+                "SELECT id FROM core_agent_threads WHERE id = ? AND app_id = 'metis'",
+                (thread_id,),
+            ).fetchone()
+            if not row:
+                raise ValueError("Metis conversation thread not found.")
+            tid = int(thread_id)
+            history_rows = conn.execute(
+                "SELECT * FROM core_agent_messages WHERE thread_id = ? ORDER BY id DESC LIMIT 12",
+                (tid,),
+            ).fetchall()
+            history_rows.reverse()
+
+        sys_inst = build_metis_system_instruction(conn, active_context=ctx_clean, voice_mode=False)
+
+        contents: List[Dict[str, Any]] = []
+        for hr in history_rows:
+            contents.append(
+                {
+                    "role": "user" if hr["role"] == "user" else "model",
+                    "parts": [{"text": str(hr["content"] or "")}],
+                }
+            )
+
+        user_msg_for_model = clean_msg
+        ritual_type = detect_briefing_phrase_trigger(clean_msg)
+        tool_steps: List[Dict[str, Any]] = []
+        cards: Dict[str, Dict[str, Any]] = {}
+        ui_commands: List[Dict[str, Any]] = []
+        pending_created: List[Dict[str, Any]] = []
+
+        if ritual_type is not None:
+            t0 = time.perf_counter()
+            try:
+                rit_out, rit_sum = execute_metis_tool(
+                    conn,
+                    "deliver_proactive_briefing",
+                    {"brief_type": ritual_type, "persist_nudge": True},
+                    cards,
+                    source_channel=channel,
+                    pending_out=pending_created,
+                    ui_cmds_out=ui_commands,
+                )
+                elapsed = round((time.perf_counter() - t0) * 1000.0, 1)
+                tool_steps.append(
+                    {"tool": "deliver_proactive_briefing", "status": "ok", "summary": rit_sum, "duration_ms": elapsed}
+                )
+                user_msg_for_model = (
+                    f"{clean_msg}\n\n"
+                    f"[SYSTEM BRIEFING DATA ALREADY LOADED FOR '{ritual_type.upper()}':\n"
+                    f"{json.dumps({'title': rit_out.get('title'), 'body': rit_out.get('body'), 'portfolio': rit_out.get('portfolio'), 'tactical_2_5d': {'score': (rit_out.get('tactical_2_5d') or {}).get('composite_score'), 'regime': (rit_out.get('tactical_2_5d') or {}).get('regime')}, 'holding_flags': rit_out.get('holding_flags'), 'opportunities': rit_out.get('opportunities'), 'sports': rit_out.get('sports'), 'unread_emails': rit_out.get('unread_emails')})}\n"
+                    f"Deliver a sharp, warm Chief-of-Staff briefing directly from these live numbers without calling deliver_proactive_briefing again.]"
+                )
+            except Exception:
+                pass
+
+        user_parts: List[Dict[str, Any]] = [{"text": user_msg_for_model}]
+        if screen_image_b64 and str(screen_image_b64).strip():
+            raw_b64 = str(screen_image_b64).strip()
+            if "," in raw_b64 and raw_b64.startswith("data:"):
+                raw_b64 = raw_b64.split(",", 1)[1]
+            user_parts.append({"inlineData": {"mimeType": "image/jpeg", "data": raw_b64}})
+        contents.append({"role": "user", "parts": user_parts})
+
+        final_text = ""
+        used_model = ""
+
+        for _ in range(MAX_AGENT_STEPS):
+            turn = call_gemini_tool_turn(
+                api_key,
+                contents=contents,
+                function_declarations=METIS_TOOLS,
+                system_instruction=sys_inst,
+                temperature=0.3,
+                timeout=65,
+            )
+            if turn.get("model"):
+                used_model = str(turn["model"])
+            fcalls = turn["function_calls"]
+            if not fcalls:
+                final_text = turn["text"] or "Done."
+                break
+
+            contents.append(turn["content"])
+            resp_parts: List[Dict[str, Any]] = []
+            for fc in fcalls:
+                fn = fc["name"]
+                fargs = fc.get("args") or {}
+                t0 = time.perf_counter()
+                try:
+                    out_obj, sum_txt = execute_metis_tool(
+                        conn,
+                        fn,
+                        fargs,
+                        cards,
+                        source_channel=channel,
+                        pending_out=pending_created,
+                        ui_cmds_out=ui_commands,
+                    )
+                    elapsed = round((time.perf_counter() - t0) * 1000.0, 1)
+                    tool_steps.append({"tool": fn, "status": "ok", "summary": sum_txt, "duration_ms": elapsed})
+                    resp_parts.append({"functionResponse": {"name": fn, "response": out_obj}})
+                except Exception as exc:
+                    elapsed = round((time.perf_counter() - t0) * 1000.0, 1)
+                    tool_steps.append({"tool": fn, "status": "error", "summary": f"Error: {exc}", "duration_ms": elapsed})
+                    resp_parts.append({"functionResponse": {"name": fn, "response": {"error": str(exc)}}})
+            contents.append({"role": "user", "parts": resp_parts})
+
+        if not final_text:
+            synth = call_gemini_tool_turn(
+                api_key,
+                contents=contents
+                + [{"role": "user", "parts": [{"text": "Summarize your mentor response clearly and concisely using the tool outputs above."}]}],
+                function_declarations=[],
+                system_instruction=sys_inst,
+                temperature=0.25,
+                timeout=45,
+            )
+            if synth.get("model"):
+                used_model = str(synth["model"])
+            final_text = synth["text"] or "Completed workflow."
+
+        if not used_model:
+            used_model = get_last_llm_model_used() or get_active_gemini_model()
+        card_list = list(cards.values())[:MAX_ACTION_CARDS]
+        ts = datetime.now(timezone.utc).isoformat()
+        conn.execute(
+            "INSERT INTO core_agent_messages (thread_id, role, content, tool_steps_json, cards_json, model, created_at) "
+            "VALUES (?, 'user', ?, '[]', '[]', '', ?)",
+            (tid, clean_msg, ts),
+        )
+        cur_asst = conn.execute(
+            "INSERT INTO core_agent_messages (thread_id, role, content, tool_steps_json, cards_json, model, created_at) "
+            "VALUES (?, 'assistant', ?, ?, ?, ?, ?)",
+            (tid, final_text, json.dumps(tool_steps), json.dumps(card_list), used_model, ts),
+        )
+        asst_id = int(cur_asst.lastrowid)
+        conn.execute("UPDATE core_agent_threads SET updated_at = ? WHERE id = ?", (ts, tid))
+        conn.commit()
+
+        detail = get_core_agent_thread(conn, "metis", tid)
+        asst_msg = next((m for m in detail["messages"] if m["id"] == asst_id), detail["messages"][-1])
+        return {
+            "reply": final_text,
+            "model": used_model,
+            "thread_id": tid,
+            "thread": detail["thread"],
+            "message": asst_msg,
+            "tool_steps": tool_steps,
+            "cards": card_list,
+            "ui_commands": ui_commands,
+            "pending_actions": pending_created,
+            "active_game": public_game_view(get_active_game_session(conn)),
+        }
+    finally:
+        _ACTIVE_SOURCE_CHANNEL.reset(ch_tok)
+        reset_active_llm_app(app_tok)
+
+
+def run_metis_proactive_pulse(
+    conn: sqlite3.Connection,
+    *,
+    force_brief: bool = False,
+    brief_type: Optional[str] = None,
+    now_utc: Optional[datetime] = None,
+) -> Dict[str, Any]:
+    """Generate deduplicated ET morning/close briefings, holding guardrails, Pre-Buy, tactical, and sports alerts."""
+    cfg = get_metis_config(conn)
+    if not cfg.get("enabled", True) and not force_brief:
+        return {"created": 0, "skipped": "Metis disabled", "nudges": []}
+
+    now_eff = now_utc or datetime.now(timezone.utc)
+    if now_eff.tzinfo is None:
+        now_eff = now_eff.replace(tzinfo=timezone.utc)
+    et_now = _eastern_now(now_eff)
+
+    quiet = is_in_quiet_hours(cfg, now_utc=now_eff)
+    today_et = et_now.strftime("%Y-%m-%d")
+    created_nudges: List[Dict[str, Any]] = []
+
+    # 0. Completed Desk Timer check
+    try:
+        check_and_notify_desk_timer_completion(conn)
+    except Exception:
+        pass
+
+    morning_hour = int(cfg.get("morning_brief_hour", 8))
+    close_hour = int(cfg.get("close_wrap_hour", 16))
+    req_btype = str(brief_type or "").strip().lower() if brief_type else ""
+
+    # 1a. ET Morning Briefing (scheduled at morning_brief_hour ET, or on demand)
+    run_morning = (force_brief and req_btype in ("", "morning")) or (
+        not force_brief
+        and cfg.get("proactive_morning_brief", True)
+        and not quiet
+        and et_now.hour >= morning_hour
+    )
+    if run_morning:
+        dedup = f"morning_brief:{today_et}:{int(time.time())}" if force_brief else f"morning_brief:{today_et}"
+        try:
+            brief = compose_executive_briefing(conn, brief_type="morning", now_utc=now_eff)
+            nudge = add_nudge_if_new(
+                conn,
+                dedup_key=dedup,
+                category="morning_brief",
+                severity="info",
+                title=brief["title"],
+                body=brief["body"],
+                action_hash="#/markets",
+            )
+            if nudge:
+                created_nudges.append(nudge)
+                if cfg.get("proactive_email_morning_digest") and cfg.get("gmail_enabled") and cfg.get("gmail_address"):
+                    try:
+                        send_or_stage_gmail(
+                            conn,
+                            to_address=str(cfg["gmail_address"]),
+                            subject=f"Metis Morning Brief ({today_et})",
+                            body=brief["body"],
+                            source_channel="proactive",
+                        )
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+
+    # 1b. Weekday After-Close Day Wrap (fires after close_wrap_hour:10 ET, or on demand)
+    past_close_time = (et_now.hour > close_hour) or (et_now.hour == close_hour and et_now.minute >= 10)
+    run_day_wrap = (force_brief and req_btype in ("day_wrap", "close", "eod")) or (
+        not force_brief
+        and cfg.get("proactive_close_wrap", True)
+        and not quiet
+        and et_now.weekday() <= 4
+        and past_close_time
+    )
+    if run_day_wrap:
+        dedup_w = f"day_wrap:{today_et}:{int(time.time())}" if force_brief else f"day_wrap:{today_et}"
+        try:
+            wrap = compose_executive_briefing(conn, brief_type="day_wrap", now_utc=now_eff)
+            nudge = add_nudge_if_new(
+                conn,
+                dedup_key=dedup_w,
+                category="day_wrap",
+                severity="info",
+                title=wrap["title"],
+                body=wrap["body"],
+                action_hash="#/portfolio",
+            )
+            if nudge:
+                created_nudges.append(nudge)
+        except Exception:
+            pass
+
+    # 1c. Portfolio Holding Guardrail Nudges
+    if cfg.get("proactive_holding_alerts", True) and not quiet and not (force_brief and req_btype):
+        try:
+            for fl in _collect_holding_guardrails(conn)[:5]:
+                sym = str(fl["symbol"]).upper()
+                nudge = add_nudge_if_new(
+                    conn,
+                    dedup_key=f"hold_{fl['kind']}:{sym}:{today_et}",
+                    category="holding_guard",
+                    severity=str(fl.get("severity") or "high"),
+                    title=fl["title"],
+                    body=fl["body"],
+                    action_hash=f"#/stock/{sym}",
+                )
+                if nudge:
+                    created_nudges.append(nudge)
+        except Exception:
+            pass
+
+    # 2. Pre-Buy Zone Nudges
+    if cfg.get("proactive_prebuy_alerts", True):
+        try:
+            from ..apps.stocks.prebuy import get_prebuy_summary
+
+            pb = get_prebuy_summary(conn, include_extended=False)
+            in_zone = [it for it in (pb.get("items") or []) if it.get("in_buy_zone")]
+            for it in in_zone[:5]:
+                sym = str(it["symbol"]).upper()
+                nudge = add_nudge_if_new(
+                    conn,
+                    dedup_key=f"prebuy:{sym}:{today_et}",
+                    category="prebuy",
+                    severity="high",
+                    title=f"Pre-Buy Zone Trigger: {sym}",
+                    body=f"{sym} is at ${float(it.get('price') or 0):.2f} vs entry target ${float(it.get('target_entry') or 0):.2f}.",
+                    action_hash="#/prebuy",
+                )
+                if nudge:
+                    created_nudges.append(nudge)
+        except Exception:
+            pass
+
+    # 2b. 2-5D Tactical Market Extreme & Stabilized Bargain Radar Nudges
+    if cfg.get("proactive_prebuy_alerts", True) and not quiet:
+        try:
+            from ..apps.stocks.markets import get_cached_markets_state
+            from ..apps.stocks.tactical import compute_tactical_horizon, scan_bargain_radar
+
+            ov, frames = get_cached_markets_state()
+            outlook = compute_tactical_horizon(conn, frames=frames, overview=ov)
+            t_score = int(outlook.get("composite_score") or 0)
+            if abs(t_score) >= 45:
+                regime_name = str(outlook.get("regime") or "Tactical Shift")
+                nudge = add_nudge_if_new(
+                    conn,
+                    dedup_key=f"tactical_2_5d:{regime_name}:{today_et}",
+                    category="tactical_market",
+                    severity="high" if t_score <= -45 else "info",
+                    title=f"2-5D Tactical Outlook: {regime_name} ({t_score:+d})",
+                    body=f"{outlook.get('headline', '')} Posture: {outlook.get('tranche_label', '')}".strip(),
+                    action_hash="#/markets",
+                )
+                if nudge:
+                    created_nudges.append(nudge)
+
+            radar = scan_bargain_radar(conn, tactical_outlook=outlook, limit=8)
+            stabilized_top = [
+                b for b in radar.get("bargains", [])
+                if b.get("knife_status") == "stabilized" and int(b.get("bargain_score") or 0) >= 68
+            ]
+            for b in stabilized_top[:2]:
+                sym = str(b["symbol"]).upper()
+                nudge = add_nudge_if_new(
+                    conn,
+                    dedup_key=f"bargain_radar:{sym}:{today_et}",
+                    category="bargain_radar",
+                    severity="info",
+                    title=f"Bargain Radar (Stabilized): {sym} · {b['bargain_score']}/100",
+                    body=f"{sym} @ ${b['price']:.2f} ({b.get('recommended_tranche_label', 'Deploy')}): {b.get('summary', '')}",
+                    action_hash=f"#/stock/{sym}",
+                )
+                if nudge:
+                    created_nudges.append(nudge)
+        except Exception:
+            pass
+
+    # 3. My Teams Live Game Nudges
+    if cfg.get("proactive_sports_alerts", True):
+        try:
+            from ..apps.watchroom.sports import get_my_teams_slate
+
+            slate = get_my_teams_slate(conn, days_ahead=2, force=False)
+            for ev in (slate.get("live_games") or [])[:4]:
+                eid = str(ev.get("id") or "")
+                if not eid:
+                    continue
+                nudge = add_nudge_if_new(
+                    conn,
+                    dedup_key=f"sports_live:{eid}",
+                    category="sports_live",
+                    severity="info",
+                    title=f"Live Game: {ev.get('short_name') or ev.get('name') or eid}",
+                    body=f"{ev.get('league', '').upper()} — {ev.get('status_detail') or 'Live now'}",
+                    action_hash="#/watchroom/sports",
+                )
+                if nudge:
+                    created_nudges.append(nudge)
+        except Exception:
+            pass
+
+    if created_nudges and cfg.get("telegram_enabled"):
+        tg_filter = str(cfg.get("telegram_nudge_filter") or "all").strip().lower()
+        if tg_filter == "off":
+            tg_nudges: List[Dict[str, Any]] = []
+        elif tg_filter == "high_and_briefs":
+            tg_nudges = [
+                n for n in created_nudges
+                if n.get("severity") == "high" or n.get("category") in {"morning_brief", "day_wrap", "timer", "holding_guard"}
+            ]
+        else:
+            tg_nudges = list(created_nudges)
+
+        if len(tg_nudges) == 1:
+            n = tg_nudges[0]
+            try:
+                send_telegram_push(
+                    conn,
+                    f"[{n['category']}] {n['title']}\n{n['body']}",
+                    silent=quiet,
+                )
+            except Exception:
+                pass
+        elif len(tg_nudges) >= 2:
+            bundle_lines = [f"⚡ Metis Pulse ({len(tg_nudges)} updates)", ""]
+            for idx, n in enumerate(tg_nudges, 1):
+                bundle_lines.append(f"{idx}. [{n['category']}] {n['title']}\n{n['body']}")
+            try:
+                send_telegram_push(
+                    conn,
+                    "\n".join(bundle_lines),
+                    silent=quiet,
+                )
+            except Exception:
+                pass
+
+    return {
+        "created": len(created_nudges),
+        "quiet_hours": quiet,
+        "nudges": created_nudges,
+    }
+
+
+def register_metis_agent() -> None:
+    register_app_agent(
+        AppAgentSpec(
+            app_id="metis",
+            title="Metis Mentor & Chief-of-Staff",
+            subtitle="Suite-Wide Mentor across Alpha, Endgame, Sidequest, Gmail, Telegram, Live Voice & Arcade",
+            accent="violet",
+            system_instruction="Suite-wide Mentor Metis (dynamic context injected per turn).",
+            tools=METIS_TOOLS,
+            mutating_tools={
+                "remember_mentor_fact",
+                "manage_mentor_memory",
+                "navigate_credenza_ui",
+                "control_desk_timer",
+                "deliver_proactive_briefing",
+                "manage_metis_nudges",
+                "stage_guarded_financial_action",
+                "confirm_or_reject_pending_action",
+                "sidequest_gaming_copilot",
+                "play_interactive_game",
+                "send_email_via_metis",
+            },
+            sample_prompts=[
+                SamplePromptSpec(
+                    id="metis_morning",
+                    tag="Briefing",
+                    level="Suite",
+                    title="Morning Briefing & Unread Inbox",
+                    what_you_learn="Synthesizes Opening Tape futures, Portfolio cash/P&L, and unread Gmail.",
+                    prompt="Give me a quick morning briefing across Opening Tape futures, my portfolio, and unread emails.",
+                ),
+                SamplePromptSpec(
+                    id="metis_socratic",
+                    tag="Devil's Advocate",
+                    level="Mentor",
+                    title="Stress-Test a Stock Buy",
+                    what_you_learn="Checks your saved investing rules, RSI, valuation, and portfolio weight.",
+                    prompt="Stress-test buying 20 more shares of MSFT against my investing rules and portfolio weights.",
+                ),
+                SamplePromptSpec(
+                    id="metis_sidequest",
+                    tag="Gaming Co-Pilot",
+                    level="Hands-Free",
+                    title="Find Nearest Resources & Focus Monitor 2",
+                    what_you_learn="Finds nearest ore nodes and pans the Monitor 2 Sidequest map automatically.",
+                    prompt="Find the nearest copper and tin ore near my Bellwright base and highlight it on the map.",
+                ),
+                SamplePromptSpec(
+                    id="metis_trivia",
+                    tag="Arcade",
+                    level="Fun",
+                    title="Start a Trivia Duel",
+                    what_you_learn="Launches an interactive score-tracked game with Metis.",
+                    prompt="Start a Trivia Duel game on Markets.",
+                ),
+            ],
+            execute_tool=lambda conn, fn, args, cards: execute_metis_tool(conn, fn, args, cards),
+        )
+    )

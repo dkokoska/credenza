@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta, timezone
+import threading
 from typing import Any, Dict, List, Optional, Tuple
 from zoneinfo import ZoneInfo
 
@@ -90,10 +91,19 @@ SECTOR_NAMES: Dict[str, str] = {
     "XLC": "Communication Services",
 }
 
-MACRO_PROXIES: List[str] = ["^IRX", "HYG", "IEF", "DX-Y.NYB"]
+MACRO_PROXIES: List[str] = ["^IRX", "HYG", "IEF", "DX-Y.NYB", "^VIX3M", "RSP"]
 
 CACHE_TTL_SECONDS = 300
-_CACHE: Dict[str, Any] = {"ts": None, "data": None}
+_MARKETS_LOCK = threading.Lock()
+_CACHE: Dict[str, Any] = {"ts": None, "data": None, "frames": None}
+
+
+def get_cached_markets_state() -> Tuple[Optional[Dict[str, Any]], Dict[str, pd.DataFrame]]:
+    """Return cached markets overview dict and downloaded OHLCV frames without triggering network calls."""
+    with _MARKETS_LOCK:
+        data = _CACHE.get("data")
+        frames = _CACHE.get("frames") or {}
+        return data, frames
 
 
 def _clamp_int(val: float, lo: int = 0, hi: int = 100) -> int:
@@ -631,7 +641,9 @@ def refresh_23x5_futures_tape(force_refresh: bool = True) -> int:
     if not live_fut:
         return 0
     updated_count = 0
-    cached = _CACHE.get("data")
+    with _MARKETS_LOCK:
+        cached = _CACHE.get("data")
+        frames = _CACHE.get("frames") or {}
     now = datetime.now(timezone.utc)
     if isinstance(cached, dict):
         futures = cached.get("futures") or []
@@ -660,8 +672,15 @@ def refresh_23x5_futures_tape(force_refresh: bool = True) -> int:
             commodities=cached.get("commodities") or [],
             now_utc=now,
         )
+        try:
+            from .tactical import compute_tactical_horizon
+
+            cached["tactical_outlook"] = compute_tactical_horizon(frames=frames, overview=cached)
+        except Exception:
+            pass
         cached["updated_at"] = now.isoformat()
-        _CACHE["ts"] = now
+        with _MARKETS_LOCK:
+            _CACHE["ts"] = now
     else:
         for sym, _, _ in US_FUTURES:
             live = live_fut.get(sym)
@@ -733,7 +752,7 @@ def get_markets_overview(force_refresh: bool = False) -> Dict[str, Any]:
         now_utc=now,
     )
 
-    payload = {
+    payload: Dict[str, Any] = {
         "futures": futures,
         "indices": indices,
         "europe": europe,
@@ -747,12 +766,21 @@ def get_markets_overview(force_refresh: bool = False) -> Dict[str, Any]:
         "opening_tape": opening_tape,
         "updated_at": now.isoformat(),
     }
+    try:
+        from .tactical import compute_tactical_horizon
+
+        payload["tactical_outlook"] = compute_tactical_horizon(frames=frames, overview=payload)
+    except Exception:
+        payload["tactical_outlook"] = None
+
     has_live_price = any(
         item.get("price") is not None for item in (futures + indices + sectors + crypto)
     )
     if has_live_price:
-        _CACHE["ts"] = now
-        _CACHE["data"] = payload
+        with _MARKETS_LOCK:
+            _CACHE["ts"] = now
+            _CACHE["data"] = payload
+            _CACHE["frames"] = frames
     return payload
 
 

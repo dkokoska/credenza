@@ -55,9 +55,14 @@ from ..apps.sitroom.polymarket import get_polymarket_payload
 from ..apps.sitroom.watches import get_local_daily_timeline, list_watch_rules
 from ..apps.stocks.catalysts import fetch_stock_catalysts
 from ..apps.stocks.insider import get_insider_feed, get_insider_for_stock
-from ..apps.stocks.markets import get_markets_overview
+from ..apps.stocks.markets import get_cached_markets_state, get_markets_overview
 from ..apps.stocks.portfolio import get_portfolio_summary
 from ..apps.stocks.prebuy import get_prebuy_summary, upsert_prebuy_item
+from ..apps.stocks.tactical import (
+    compute_tactical_horizon,
+    evaluate_symbol_entry_guard,
+    scan_bargain_radar,
+)
 from ..apps.watchroom.catalog import discover_catalog, search_catalog
 from ..apps.watchroom.sports import get_league_scoreboard, get_my_teams_slate, list_favorite_teams
 from .agent_runtime import AppAgentSpec, SamplePromptSpec, add_action_card, register_app_agent
@@ -115,6 +120,24 @@ STOCKS_TOOLS: List[Dict[str, Any]] = [
             "properties": {
                 "include_markets": {"type": "BOOLEAN", "description": "Include 23x5 futures, opening_tape regime, global market indices & macro sentiment (default true)."},
                 "include_insiders": {"type": "BOOLEAN", "description": "Include recent Form 4 insider activity (default true)."},
+            },
+        },
+    },
+    {
+        "name": "get_tactical_outlook_and_bargains",
+        "description": (
+            "Compute the 2-5 business day Tactical Market Outlook (-100 to +100 across VIX/VIX3M, internal breadth, SPY RSI-2, HYG/IEF & RSP credit/equal-weight, CLV flow, carry/rates) "
+            "and scan Alpha's Bargain & Capitulation Radar for quality dislocations vs falling knives with recommended tranche sizing."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "symbol": {"type": "STRING", "description": "Optional ticker symbol to include a specific Entry & Tranche Sizing Guard."},
+                "filter_mode": {
+                    "type": "STRING",
+                    "description": "Optional bargain filter: 'all', 'stabilized', 'quality_washout', or 'tracked'.",
+                },
+                "limit": {"type": "INTEGER", "description": "Max bargain candidates to return (default 12)."},
             },
         },
     },
@@ -326,6 +349,48 @@ def _exec_stocks_tool(
             except Exception as exc:
                 out["insiders_error"] = str(exc)
         return out, "Fetched market sentiment & Form 4 insider activity"
+
+    if fn == "get_tactical_outlook_and_bargains":
+        ov, frames = get_cached_markets_state()
+        if ov is None:
+            try:
+                ov = get_markets_overview(force_refresh=False)
+                _, frames = get_cached_markets_state()
+            except Exception:
+                pass
+        outlook = compute_tactical_horizon(conn, frames=frames, overview=ov)
+        limit = max(1, min(25, int(args.get("limit") or 12)))
+        radar = scan_bargain_radar(conn, tactical_outlook=outlook, limit=25)
+        fmode = str(args.get("filter_mode") or "all").strip().lower()
+        bargains = list(radar["bargains"])
+        if fmode == "stabilized":
+            bargains = [b for b in bargains if b["knife_status"] == "stabilized"]
+        elif fmode == "quality_washout":
+            bargains = [b for b in bargains if any(t["key"] == "quality_washout" for t in b["triggers"])]
+        elif fmode == "tracked":
+            bargains = [b for b in bargains if b["is_owned"] or b["in_prebuy"]]
+        bargains = bargains[:limit]
+
+        sym = str(args.get("symbol") or "").strip().upper()
+        guard = evaluate_symbol_entry_guard(conn, sym, tactical_outlook=outlook) if sym else None
+        for b in bargains[:4]:
+            add_action_card(
+                cards,
+                {
+                    "id": f"barg-{b['symbol']}",
+                    "title": f"{b['symbol']} — {b['knife_label']}",
+                    "subtitle": f"Bargain {b['bargain_score']}/100 · {b['recommended_tranche_label']}",
+                    "badge": f"{b['knife_label']} · {b['bargain_score']}",
+                    "meta": b.get("summary") or f"${b['price']:.2f}",
+                    "action_hash": f"#/stock/{b['symbol']}",
+                },
+            )
+        return {
+            "tactical_outlook": outlook,
+            "bargains": bargains,
+            "summary": radar["summary"],
+            "symbol_guard": guard,
+        }, f"2-5D Outlook {outlook['composite_score']:+d} ({outlook['regime']}) · {len(bargains)} bargain(s)"
 
     if fn == "stage_stock_in_prebuy":
         sym = str(args.get("symbol") or "").strip().upper()
@@ -2207,3 +2272,7 @@ def register_builtin_app_agents() -> None:
             execute_tool=_exec_sidequest_tool,
         )
     )
+
+    from .metis_agent import register_metis_agent
+
+    register_metis_agent()

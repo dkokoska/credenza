@@ -1,7 +1,6 @@
 import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
-  ArrowRight,
   Bell,
   BellOff,
   Check,
@@ -29,7 +28,6 @@ import {
   Play,
   RefreshCw,
   RotateCcw,
-  Send,
   Sparkles,
   Square,
   Star,
@@ -50,9 +48,12 @@ import type { SportsEventItem } from "../../apps/watchroom/types";
 import { coreApi } from "../api";
 import { DeskMusicView } from "../components/DeskMusicView";
 import { DeskVideoView } from "../components/DeskVideoView";
+import { MetisWorkspacePanel } from "../components/MetisWorkspacePanel";
+import { metisApi } from "../metis/api";
+import { useMetisController } from "../metis/useMetisController";
+import type { MetisDeskTimerState, MetisUiCommand } from "../metis/types";
 import { APP_REGISTRY } from "../registry";
 import type {
-  DeskAskMessage,
   DeskWeatherResponse,
   LocalLlmProbeResponse,
   SystemSettingsResponse,
@@ -567,6 +568,7 @@ export const CredenzaCompanionDeck: React.FC<Props> = ({ hash, onNavigateHash })
   }, [viewMode]);
 
   const [videoRefreshToken, setVideoRefreshToken] = useState(0);
+  const [requestedVideoPreset, setRequestedVideoPreset] = useState<{ presetId: string; nonce: number } | null>(null);
   const [musicRefreshToken, setMusicRefreshToken] = useState(0);
   const [stopVideoSignal, setStopVideoSignal] = useState(0);
   const [pauseMusicSignal, setPauseMusicSignal] = useState(0);
@@ -723,7 +725,25 @@ export const CredenzaCompanionDeck: React.FC<Props> = ({ hash, onNavigateHash })
     const ch = new BroadcastChannel("credenza-companion");
     ch.onmessage = (ev: MessageEvent) => {
       const msg = ev.data as Record<string, unknown> | null;
-      if (!msg || msg.type !== "active_app" || typeof msg.appId !== "string") return;
+      if (!msg) return;
+      if (msg.type === "desk_timer" && msg.timer && typeof msg.timer === "object") {
+        applyRemoteTimer(msg.timer as MetisDeskTimerState);
+        return;
+      }
+      if (msg.type === "set_desk_mode") {
+        const mode = typeof msg.mode === "string" ? msg.mode.trim() : "";
+        if (mode === "desk" || mode === "video" || mode === "music" || mode === "sidequest") {
+          setViewMode(mode);
+        }
+        const presetId = typeof msg.video_preset === "string" ? msg.video_preset.trim() : "";
+        if (presetId) {
+          setViewMode("video");
+          setVideoMounted(true);
+          setRequestedVideoPreset((prev) => ({ presetId, nonce: (prev?.nonce ?? 0) + 1 }));
+        }
+        return;
+      }
+      if (msg.type !== "active_app" || typeof msg.appId !== "string") return;
       const appId = msg.appId;
       setMainAppId(appId);
       setAutoFollow((curFollow) => {
@@ -934,8 +954,84 @@ export const CredenzaCompanionDeck: React.FC<Props> = ({ hash, onNavigateHash })
   const [timerRunning, setTimerRunning] = useState(false);
   const [timerDone, setTimerDone] = useState(false);
   const [timerMuted, setTimerMuted] = useState(false);
+  const [timerLabel, setTimerLabel] = useState("");
   const [customMinInput, setCustomMinInput] = useState("25");
   const endTimeRef = useRef<number | null>(null);
+  const timerVersionRef = useRef<number>(0);
+  const timerHydratedRef = useRef<boolean>(false);
+
+  const broadcastTimerSnapshot = useCallback((t: MetisDeskTimerState) => {
+    if (typeof BroadcastChannel === "undefined") return;
+    try {
+      const ch = new BroadcastChannel("credenza-companion");
+      ch.postMessage({ type: "desk_timer", timer: t });
+      ch.close();
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const syncTimerBackend = useCallback(
+    (payload: {
+      action: string;
+      minutes?: number;
+      seconds?: number;
+      label?: string;
+      muted?: boolean;
+      emit_ui_command?: boolean;
+    }) => {
+      void metisApi
+        .controlTimer({ emit_ui_command: true, ...payload })
+        .then((res) => {
+          if (res?.timer) {
+            if (res.timer.version > timerVersionRef.current) {
+              timerVersionRef.current = res.timer.version;
+            }
+            timerHydratedRef.current = true;
+            broadcastTimerSnapshot(res.timer);
+          }
+        })
+        .catch(() => {
+          // keep local responsiveness if offline
+        });
+    },
+    [broadcastTimerSnapshot]
+  );
+
+  const applyRemoteTimer = useCallback((t: MetisDeskTimerState) => {
+    if (timerHydratedRef.current && t.version <= timerVersionRef.current) {
+      return;
+    }
+    timerHydratedRef.current = true;
+    timerVersionRef.current = t.version;
+    const durSec = Math.max(0, Number(t.duration_sec || 0));
+    setTimerDurationSec(durSec);
+    setCustomMinInput(String(Math.max(0, Math.round(durSec / 60))));
+    setTimerLabel(t.label || "");
+    setTimerMuted(Boolean(t.muted));
+
+    if (t.status === "running") {
+      const endMs =
+        typeof t.ends_at_epoch_ms === "number" && t.ends_at_epoch_ms > 0
+          ? t.ends_at_epoch_ms
+          : Date.now() + Math.max(0, Number(t.remaining_ms || 0));
+      const left = Math.max(0, endMs - Date.now());
+      endTimeRef.current = endMs;
+      setRemainingMs(left);
+      setTimerDone(left === 0);
+      setTimerRunning(left > 0);
+    } else if (t.status === "done") {
+      endTimeRef.current = null;
+      setRemainingMs(0);
+      setTimerRunning(false);
+      setTimerDone(true);
+    } else {
+      endTimeRef.current = null;
+      setRemainingMs(Math.max(0, Number(t.remaining_ms || 0)));
+      setTimerRunning(false);
+      setTimerDone(false);
+    }
+  }, []);
 
   useEffect(() => {
     if (!timerRunning || endTimeRef.current === null) return;
@@ -948,10 +1044,11 @@ export const CredenzaCompanionDeck: React.FC<Props> = ({ hash, onNavigateHash })
         setTimerRunning(false);
         setTimerDone(true);
         if (!timerMuted) playTimerChime();
+        syncTimerBackend({ action: "complete", emit_ui_command: true });
       }
     }, 250);
     return () => window.clearInterval(id);
-  }, [timerRunning, timerMuted]);
+  }, [timerRunning, timerMuted, syncTimerBackend]);
 
   const applyMinutes = (minutesRaw: number, autoStart = false) => {
     const clamped = Math.max(0, Math.min(999, Math.round(minutesRaw)));
@@ -964,9 +1061,11 @@ export const CredenzaCompanionDeck: React.FC<Props> = ({ hash, onNavigateHash })
     if (autoStart && ms > 0) {
       endTimeRef.current = Date.now() + ms;
       setTimerRunning(true);
+      syncTimerBackend({ action: "start", minutes: clamped });
     } else {
       endTimeRef.current = null;
       setTimerRunning(false);
+      syncTimerBackend({ action: "set", minutes: clamped });
     }
   };
 
@@ -989,6 +1088,7 @@ export const CredenzaCompanionDeck: React.FC<Props> = ({ hash, onNavigateHash })
       endTimeRef.current = null;
       setRemainingMs(left);
       setTimerRunning(false);
+      syncTimerBackend({ action: "pause" });
     } else {
       const parsedInput = Number(customMinInput);
       const startMs =
@@ -998,10 +1098,16 @@ export const CredenzaCompanionDeck: React.FC<Props> = ({ hash, onNavigateHash })
           ? Math.min(999, parsedInput) * 60_000
           : timerDurationSec * 1000;
       if (startMs <= 0) return;
+      const startingFresh = timerDone || remainingMs <= 0;
       setTimerDone(false);
       setRemainingMs(startMs);
       endTimeRef.current = Date.now() + startMs;
       setTimerRunning(true);
+      syncTimerBackend(
+        startingFresh
+          ? { action: "start", minutes: Math.round(startMs / 60_000) }
+          : { action: "resume" }
+      );
     }
   };
 
@@ -1010,6 +1116,7 @@ export const CredenzaCompanionDeck: React.FC<Props> = ({ hash, onNavigateHash })
     setTimerRunning(false);
     setTimerDone(false);
     setRemainingMs(timerDurationSec * 1000);
+    syncTimerBackend({ action: "reset" });
   };
 
   // ==================== TICKERS & AI/SPORTS ====================
@@ -1351,48 +1458,52 @@ export const CredenzaCompanionDeck: React.FC<Props> = ({ hash, onNavigateHash })
   const tickerDurationSec = Math.max(24, tickers.length * 4);
   const sportsDurationSec = Math.max(28, sportsEvents.length * 4.5);
 
-  // Interactive Ask AI state
-  const DESK_AI_QUICK_PROMPTS = [
-    "Quick market summary",
-    "Explain P/E vs EV/EBITDA",
-    "15-min desk stretch routine",
-  ];
-  const [askProvider, setAskProvider] = useState<"auto" | "local" | "cloud">("auto");
-  const [askInput, setAskInput] = useState("");
-  const [askLoading, setAskLoading] = useState(false);
-  const [askError, setAskError] = useState<string | null>(null);
-  const [askMessages, setAskMessages] = useState<DeskAskMessage[]>([]);
-  const [copiedAiIdx, setCopiedAiIdx] = useState<number | null>(null);
-  const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  // Metis Suite-Wide Mentor Stage Controller (Monitor 2)
+  const handleMetisDeskCommand = useCallback(
+    (cmd: MetisUiCommand) => {
+      if (cmd.type === "desk_timer" && cmd.timer) {
+        applyRemoteTimer(cmd.timer);
+        return;
+      }
+      if (cmd.type === "set_desk_mode") {
+        const mode = String(cmd.mode || "").trim();
+        if (mode === "desk" || mode === "video" || mode === "music" || mode === "sidequest") {
+          setViewMode(mode);
+        }
+        const presetId = typeof cmd.video_preset === "string" ? cmd.video_preset.trim() : "";
+        if (presetId) {
+          setViewMode("video");
+          setVideoMounted(true);
+          setRequestedVideoPreset((prev) => ({ presetId, nonce: (prev?.nonce ?? 0) + 1 }));
+        }
+      }
+    },
+    [applyRemoteTimer]
+  );
+
+  const handleNavigateMainFromCompanion = useCallback((targetHash: string) => {
+    if (typeof BroadcastChannel === "undefined") return;
+    try {
+      const ch = new BroadcastChannel("credenza-companion");
+      ch.postMessage({ type: "navigate_main", hash: targetHash });
+      ch.close();
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const metisController = useMetisController({
+    surface: "companion",
+    activeContext: { active_app: mainAppId, view_mode: viewMode, monitor: "companion" },
+    onNavigateMain: handleNavigateMainFromCompanion,
+    onDeskCommand: handleMetisDeskCommand,
+  });
 
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [askMessages, askLoading]);
-
-  const sendDeskQuestion = async (overrideText?: string) => {
-    const q = (overrideText ?? askInput).trim();
-    if (!q || askLoading) return;
-    const prevHistory = askMessages.slice(-6).map((m) => ({ role: m.role, text: m.text }));
-    setAskMessages((prev) => [...prev, { role: "user", text: q }]);
-    if (overrideText === undefined) setAskInput("");
-    setAskError(null);
-    setAskLoading(true);
-    try {
-      const res = await coreApi.askDeskAi({
-        question: q,
-        history: prevHistory,
-        provider: askProvider,
-      });
-      setAskMessages((prev) => [
-        ...prev,
-        { role: "assistant", text: res.answer, model_used: res.model_used },
-      ]);
-    } catch (err) {
-      setAskError(err instanceof Error ? err.message : "Failed to reach Desk AI");
-    } finally {
-      setAskLoading(false);
+    if (metisController.deskTimer) {
+      applyRemoteTimer(metisController.deskTimer);
     }
-  };
+  }, [metisController.deskTimer, applyRemoteTimer]);
 
   return (
     <div
@@ -1678,15 +1789,68 @@ export const CredenzaCompanionDeck: React.FC<Props> = ({ hash, onNavigateHash })
 
         <div className="flex items-center gap-2">
           {viewMode !== "desk" && (
-            <button
-              type="button"
-              onClick={() => setUse24h((v) => !v)}
-              title="Current time (click to toggle 12h / 24h)"
-              className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-lg border text-lg font-black tabular-nums tracking-tight hover:brightness-125 transition ${theme.badgeCls}`}
-            >
-              <Clock className={`w-4 h-4 ${theme.accentText}`} />
-              <span>{timeShortFormatted}</span>
-            </button>
+            <>
+              {(timerRunning || timerDone || (remainingMs > 0 && remainingMs < timerDurationSec * 1000)) && (
+                <div
+                  className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-lg border text-lg font-black tabular-nums tracking-tight transition ${
+                    timerDone
+                      ? isLight
+                        ? "bg-amber-100 border-amber-400 text-amber-900 animate-pulse"
+                        : "bg-amber-500/20 border-amber-400/50 text-amber-200 animate-pulse"
+                      : timerRunning
+                      ? isLight
+                        ? "bg-emerald-100 border-emerald-300 text-emerald-900"
+                        : "bg-emerald-500/15 border-emerald-500/40 text-emerald-200"
+                      : theme.badgeCls
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => (timerDone ? resetTimer() : toggleTimerRun())}
+                    title={
+                      timerDone
+                        ? "Timer finished — click to dismiss & reset"
+                        : timerRunning
+                        ? "Timer running — click to pause"
+                        : "Timer paused — click to resume"
+                    }
+                    className="inline-flex items-center gap-1.5 hover:brightness-125"
+                  >
+                    {timerRunning || timerDone ? (
+                      <TimerIcon className="w-4 h-4 shrink-0" />
+                    ) : (
+                      <Pause className="w-4 h-4 shrink-0 opacity-80" />
+                    )}
+                    <span>
+                      {timerDone
+                        ? timerLabel
+                          ? `${timerLabel}: Time's Up!`
+                          : "Time's Up!"
+                        : `${timerLabel ? `${timerLabel} · ` : ""}${formatTimerMs(remainingMs)}`}
+                    </span>
+                  </button>
+                  {(!timerRunning || timerDone) && (
+                    <button
+                      type="button"
+                      onClick={resetTimer}
+                      title="Reset timer"
+                      className="ml-0.5 p-0.5 rounded hover:bg-black/20 opacity-80 hover:opacity-100"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              )}
+              <button
+                type="button"
+                onClick={() => setUse24h((v) => !v)}
+                title="Current time (click to toggle 12h / 24h)"
+                className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-lg border text-lg font-black tabular-nums tracking-tight hover:brightness-125 transition ${theme.badgeCls}`}
+              >
+                <Clock className={`w-4 h-4 ${theme.accentText}`} />
+                <span>{timeShortFormatted}</span>
+              </button>
+            </>
           )}
 
           {fullscreenNotice && (
@@ -1812,6 +1976,7 @@ export const CredenzaCompanionDeck: React.FC<Props> = ({ hash, onNavigateHash })
               stopSignal={stopVideoSignal}
               onPlaybackStart={handleVideoPlaybackStart}
               onPlaybackStop={handleVideoPlaybackStop}
+              requestedPreset={requestedVideoPreset}
             />
           </div>
         )}
@@ -1894,8 +2059,15 @@ export const CredenzaCompanionDeck: React.FC<Props> = ({ hash, onNavigateHash })
               {/* MIDDLE: COMPACT EDITABLE QUICK TIMER (0-999m) */}
               <div className={`pt-2 border-t ${theme.dividerCls} space-y-1.5`}>
                 <div className="flex items-center justify-between gap-2">
-                  <div className={`inline-flex items-center gap-1.5 text-sm font-bold uppercase tracking-wider ${isLight ? "text-amber-700" : "text-amber-300"}`}>
-                    <TimerIcon className="w-4 h-4" /> Timer
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <div className={`inline-flex items-center gap-1.5 text-sm font-bold uppercase tracking-wider shrink-0 ${isLight ? "text-amber-700" : "text-amber-300"}`}>
+                      <TimerIcon className="w-4 h-4" /> Timer
+                    </div>
+                    {timerLabel && (
+                      <span className={`px-2 py-0.5 rounded-md border text-xs font-semibold truncate max-w-[140px] ${theme.badgeCls}`}>
+                        {timerLabel}
+                      </span>
+                    )}
                   </div>
                   <div className="flex items-center gap-1.5">
                     {timerDone && (
@@ -1911,7 +2083,11 @@ export const CredenzaCompanionDeck: React.FC<Props> = ({ hash, onNavigateHash })
                     )}
                     <button
                       type="button"
-                      onClick={() => setTimerMuted((v) => !v)}
+                      onClick={() => {
+                        const nextMuted = !timerMuted;
+                        setTimerMuted(nextMuted);
+                        syncTimerBackend({ action: nextMuted ? "mute" : "unmute" });
+                      }}
                       className={`p-1 rounded border ${
                         timerMuted ? `${theme.badgeCls} ${theme.textMuted}` : `${theme.badgeCls} text-amber-400`
                       }`}
@@ -2089,165 +2265,16 @@ export const CredenzaCompanionDeck: React.FC<Props> = ({ hash, onNavigateHash })
               </div>
             </section>
 
-            {/* CENTER PANEL (FULL MIDDLE col-span-6): SWAPPABLE STAGE — ASK AI (+25% BIGGER FONTS) */}
+            {/* CENTER PANEL (FULL MIDDLE col-span-6): METIS MENTOR & GAMING STAGE */}
             <section
-              className={`lg:col-span-6 ${theme.cardBg} border ${theme.borderCls} rounded-2xl p-4 flex flex-col gap-3 min-h-0`}
+              className={`lg:col-span-6 ${theme.cardBg} border ${theme.borderCls} rounded-2xl p-4 flex flex-col min-h-0 overflow-hidden`}
             >
-              <div className="flex items-center justify-between gap-2 shrink-0">
-                <div className={`inline-flex items-center gap-2 text-lg font-bold uppercase tracking-wider ${theme.accentText}`}>
-                  <Sparkles className="w-5 h-5" /> Ask AI
-                </div>
-                <div className="flex items-center gap-2">
-                  <div className={`inline-flex rounded-lg border p-0.5 text-sm font-bold ${theme.subCardBg} ${theme.borderCls}`}>
-                    {(["auto", "local", "cloud"] as const).map((mode) => (
-                      <button
-                        key={mode}
-                        type="button"
-                        onClick={() => setAskProvider(mode)}
-                        className={`px-3 py-1 rounded-md capitalize transition ${
-                          askProvider === mode
-                            ? `border ${theme.accentSoft}`
-                            : `${theme.textMuted} hover:opacity-100`
-                        }`}
-                      >
-                        {mode}
-                      </button>
-                    ))}
-                  </div>
-                  {askMessages.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setAskMessages([]);
-                        setAskError(null);
-                      }}
-                      title="Clear conversation"
-                      className={`p-1.5 rounded-lg border ${theme.badgeCls} hover:text-rose-400`}
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              <div className="flex-1 min-h-0 overflow-y-auto space-y-3 pr-1 select-text">
-                {askMessages.length === 0 ? (
-                  <div className="h-full flex flex-col justify-center items-center text-center gap-4 px-6">
-                    <div className={`text-xl max-w-2xl ${theme.textMuted}`}>
-                      Ask your local LLM or Gemini Cloud anything while keeping your main display untouched.
-                    </div>
-                    <div className="flex flex-wrap justify-center gap-2">
-                      {DESK_AI_QUICK_PROMPTS.map((qp) => (
-                        <button
-                          key={qp}
-                          type="button"
-                          onClick={() => void sendDeskQuestion(qp)}
-                          className={`px-3.5 py-2 rounded-xl border text-base font-semibold transition ${theme.accentSoft} hover:opacity-90`}
-                        >
-                          {qp}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                ) : (
-                  askMessages.map((msg, idx) => (
-                    <div
-                      key={idx}
-                      className={`rounded-2xl p-3.5 border ${
-                        msg.role === "user"
-                          ? `${theme.userBubble} ml-10`
-                          : `${theme.aiBubble} mr-6`
-                      }`}
-                    >
-                      <div className="text-2xl whitespace-pre-wrap leading-snug">{msg.text}</div>
-                      {msg.role === "assistant" && (
-                        <div
-                          className={`flex items-center justify-between gap-3 mt-2.5 pt-2 border-t ${theme.dividerCls} text-sm`}
-                        >
-                          <span className={`${theme.accentText} font-semibold truncate`}>
-                            {(msg.model_used || "").replace(/^local:/, "Local: ")}
-                          </span>
-                          <div className="flex items-center gap-3 shrink-0">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                navigator.clipboard?.writeText(msg.text);
-                                setCopiedAiIdx(idx);
-                                window.setTimeout(
-                                  () => setCopiedAiIdx((cur) => (cur === idx ? null : cur)),
-                                  1500
-                                );
-                              }}
-                              className={`${theme.accentText} hover:underline inline-flex items-center gap-1 font-semibold`}
-                            >
-                              {copiedAiIdx === idx ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
-                              {copiedAiIdx === idx ? "Copied" : "Copy"}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setScratchpad((prev) =>
-                                  prev.trim() ? `${prev.trimEnd()}\n\n${msg.text}` : msg.text
-                                )
-                              }
-                              className={`${isLight ? "text-amber-700" : "text-amber-300"} hover:underline inline-flex items-center gap-1 font-semibold`}
-                              title="Append answer to Desk Scratchpad"
-                            >
-                              <ArrowRight className="w-4 h-4" /> Pad
-                            </button>
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  ))
-                )}
-                {askLoading && (
-                  <div className={`rounded-2xl p-3.5 border ${theme.subCardBg} ${theme.borderCls} text-xl ${theme.accentText} animate-pulse`}>
-                    Thinking...
-                  </div>
-                )}
-                {askError && (
-                  <div className="rounded-2xl p-3.5 bg-rose-500/10 border border-rose-500/40 text-lg text-rose-400">
-                    {askError}
-                  </div>
-                )}
-                <div ref={messagesEndRef} />
-              </div>
-
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  void sendDeskQuestion();
-                }}
-                className={`shrink-0 flex items-end gap-2.5 pt-2.5 border-t ${theme.dividerCls}`}
-              >
-                <textarea
-                  rows={2}
-                  value={askInput}
-                  onFocus={() => {
-                    if (sysSettings?.local_llm_enabled && !localProbe?.reachable) {
-                      void loadAiStatus(true);
-                    }
-                  }}
-                  onChange={(e) => setAskInput(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" && !e.shiftKey) {
-                      e.preventDefault();
-                      void sendDeskQuestion();
-                    }
-                  }}
-                  placeholder="Ask anything... (Enter to send)"
-                  className={`flex-1 min-w-0 resize-none rounded-xl border p-3 text-2xl focus:outline-none select-text ${theme.inputBg}`}
-                />
-                <button
-                  type="submit"
-                  disabled={askLoading || !askInput.trim()}
-                  className={`px-5 py-4 rounded-xl disabled:opacity-45 font-bold inline-flex items-center justify-center shrink-0 transition ${theme.accentBtn}`}
-                  title="Send question"
-                >
-                  <Send className="w-6 h-6" />
-                </button>
-              </form>
+              <MetisWorkspacePanel
+                controller={metisController}
+                variant="stage"
+                theme={theme}
+                onNavigateMain={handleNavigateMainFromCompanion}
+              />
             </section>
 
             {/* RIGHT PANEL (col-span-3): AI STACK + DESK PAD (+25% TEXT AREA) */}

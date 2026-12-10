@@ -21,6 +21,7 @@ import { BuySignalsTicker } from "../components/BuySignalsTicker";
 import { daysUntil } from "../components/CatalystsPanel";
 import { MorningBriefCard } from "../components/MorningBriefCard";
 import { sentimentTextColor } from "../components/SentimentGauge";
+import { TacticalSignalsPanel } from "../components/TacticalSignalsPanel";
 import type { StockTab } from "../StocksApp";
 import type {
   LocalWatchlistDigestResponse,
@@ -28,8 +29,11 @@ import type {
   NewsDigestResponse,
   NewsFeedResponse,
   PortfolioSummaryResponse,
+  PreBuyItem,
+  PreBuyStage,
   StockAlertsResponse,
   StockSummary,
+  TacticalSignalsResponse,
   YouTubeAnalysis,
 } from "../types";
 import { fmtNum, fmtPct, fmtPrice, scoreTextColor, tierStyle } from "../utils/format";
@@ -38,10 +42,12 @@ import { computeStockBubbles } from "../utils/signals";
 interface Props {
   stocks: StockSummary[];
   ownedSymbols: Set<string>;
+  prebuyMap?: Record<string, PreBuyItem>;
   alerts?: StockAlertsResponse | null;
   refreshVersion?: number;
   portfolioVersion?: number;
   onSelectStock: (symbol: string) => void;
+  onStagePreBuy?: (symbol: string, stage: PreBuyStage) => void;
   onNavigate: (tab: StockTab) => void;
   onDismissAlert?: (alertId: string) => void;
 }
@@ -111,15 +117,18 @@ function stanceBadge(stance: string): string {
 export const HomePage: React.FC<Props> = ({
   stocks,
   ownedSymbols,
+  prebuyMap = {},
   alerts = null,
   refreshVersion = 0,
   portfolioVersion = 0,
   onSelectStock,
+  onStagePreBuy,
   onNavigate,
   onDismissAlert,
 }) => {
   const [portfolio, setPortfolio] = useState<PortfolioSummaryResponse | null>(null);
   const [markets, setMarkets] = useState<MarketsOverviewResponse | null>(null);
+  const [tacticalSignals, setTacticalSignals] = useState<TacticalSignalsResponse | null>(null);
   const [news, setNews] = useState<NewsFeedResponse | null>(null);
   const [newsDigest, setNewsDigest] = useState<NewsDigestResponse | null>(null);
   const [localDigest, setLocalDigest] = useState<LocalWatchlistDigestResponse | null>(null);
@@ -134,15 +143,17 @@ export const HomePage: React.FC<Props> = ({
     Promise.all([
       api.getPortfolio().catch(() => null),
       api.getMarketsOverview(false).catch(() => null),
+      api.getTacticalSignals({ limit: 16 }).catch(() => null),
       api.getNews(false).catch(() => null),
       api.getCachedNewsDigest().catch(() => null),
       api.getCachedLocalWatchlistDigest().catch(() => null),
       api.getYouTubeAnalyses().catch(() => [] as YouTubeAnalysis[]),
     ])
-      .then(([p, m, n, d, ld, yt]) => {
+      .then(([p, m, ts, n, d, ld, yt]) => {
         if (!active) return;
         setPortfolio(p);
         setMarkets(m);
+        setTacticalSignals(ts);
         setNews(n);
         setNewsDigest(d);
         setLocalDigest(ld);
@@ -532,6 +543,13 @@ export const HomePage: React.FC<Props> = ({
           </div>
         </button>
       </div>
+
+      <TacticalSignalsPanel
+        data={tacticalSignals}
+        prebuyMap={prebuyMap}
+        onSelectStock={onSelectStock}
+        onStagePreBuy={onStagePreBuy}
+      />
 
       <MorningBriefCard onSelectStock={onSelectStock} />
 

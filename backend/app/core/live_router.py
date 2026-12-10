@@ -105,6 +105,45 @@ def _build_live_session_spec(
         return sys_inst, decls, run_trip_tool
 
     register_builtin_app_agents()
+
+    if clean_app == "metis":
+        from .metis_agent import METIS_TOOLS, build_metis_system_instruction, execute_metis_tool
+
+        mconn = get_connection()
+        try:
+            sys_inst = build_metis_system_instruction(mconn, voice_mode=True)
+        finally:
+            mconn.close()
+        decls = _as_non_blocking_declarations(METIS_TOOLS)
+
+        def run_metis_live_tool(fn: str, args: Dict[str, Any]) -> Tuple[Dict[str, Any], str, bool, Dict[str, Any]]:
+            cards: Dict[str, Dict[str, Any]] = {}
+            ui_cmds: List[Dict[str, Any]] = []
+            pending_items: List[Dict[str, Any]] = []
+            cconn = get_connection()
+            try:
+                out_obj, sum_txt = execute_metis_tool(
+                    cconn,
+                    fn,
+                    dict(args or {}),
+                    cards,
+                    source_channel="voice",
+                    pending_out=pending_items,
+                    ui_cmds_out=ui_cmds,
+                )
+                spec_m = get_app_agent_spec("metis")
+                mutated = bool(spec_m and fn in spec_m.mutating_tools)
+                extras: Dict[str, Any] = {
+                    "cards": list(cards.values())[:MAX_ACTION_CARDS],
+                    "ui_commands": ui_cmds,
+                    "pending_actions": pending_items,
+                }
+                return out_obj, sum_txt, mutated, extras
+            finally:
+                cconn.close()
+
+        return sys_inst, decls, run_metis_live_tool
+
     spec = get_app_agent_spec(clean_app)
     if spec is not None:
         sys_inst = (
@@ -283,6 +322,17 @@ async def gemini_live_websocket(
                         elif mtype == "audio_end":
                             async with upstream_lock:
                                 await upstream.send(json.dumps({"realtimeInput": {"audioStreamEnd": True}}))
+                        elif mtype == "video" and msg.get("data"):
+                            frame = {
+                                "realtimeInput": {
+                                    "video": {
+                                        "data": str(msg["data"]),
+                                        "mimeType": str(msg.get("mimeType") or "image/jpeg"),
+                                    }
+                                }
+                            }
+                            async with upstream_lock:
+                                await upstream.send(json.dumps(frame))
                         elif mtype == "text" and str(msg.get("text") or "").strip():
                             frame = {"realtimeInput": {"text": str(msg["text"]).strip()}}
                             async with upstream_lock:
@@ -468,6 +518,7 @@ def save_live_transcript(payload: SaveLiveTranscriptRequest):
             conn.close()
 
     register_builtin_app_agents()
+
     spec = get_app_agent_spec(clean_app)
     if spec is not None:
         conn = get_connection()

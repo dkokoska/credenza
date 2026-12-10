@@ -1,5 +1,69 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { Check, ChevronsUpDown, Menu, Monitor, PanelLeftClose, PanelLeftOpen, Plus, Tv, Wrench, X } from "lucide-react";
+import { Check, ChevronsUpDown, Menu, Monitor, PanelLeftClose, PanelLeftOpen, Plus, Sparkles, Tv, Wrench, X } from "lucide-react";
+
+interface MetisSidebarStatus {
+  liveStatus: string;
+  wakeListening: boolean;
+  unreadCount: number;
+}
+
+const SidebarMetisButton: React.FC<{ onClick?: () => void }> = ({ onClick }) => {
+  const [status, setStatus] = useState<MetisSidebarStatus>({
+    liveStatus: "idle",
+    wakeListening: false,
+    unreadCount: 0,
+  });
+
+  useEffect(() => {
+    const onStatus = (ev: Event) => {
+      const detail = (ev as CustomEvent<Partial<MetisSidebarStatus>>).detail;
+      if (!detail) return;
+      setStatus({
+        liveStatus: detail.liveStatus ?? "idle",
+        wakeListening: Boolean(detail.wakeListening),
+        unreadCount: Number(detail.unreadCount ?? 0),
+      });
+    };
+    window.addEventListener("metis:status-update", onStatus);
+    return () => window.removeEventListener("metis:status-update", onStatus);
+  }, []);
+
+  const liveActive = status.liveStatus !== "idle";
+  return (
+    <button
+      type="button"
+      onClick={() => {
+        window.dispatchEvent(new CustomEvent("metis:toggle-drawer"));
+        onClick?.();
+      }}
+      title='Open Metis Mentor ("Metis" wake-word / Ctrl+Space voice)'
+      className="w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-[13px] font-medium text-left transition text-slate-300 hover:text-violet-200 hover:bg-violet-500/10 border border-transparent hover:border-violet-500/25"
+    >
+      <span className="flex items-center gap-2.5 min-w-0">
+        <span className={`shrink-0 ${liveActive ? "text-emerald-400" : status.wakeListening ? "text-cyan-400" : "text-violet-400"}`}>
+          <Sparkles className="w-4 h-4" />
+        </span>
+        <span className="leading-snug text-left">Metis Mentor</span>
+      </span>
+      <span className="flex items-center gap-1.5 shrink-0">
+        <span
+          className={`w-2 h-2 rounded-full ${
+            liveActive
+              ? "bg-emerald-400 animate-ping"
+              : status.wakeListening
+              ? "bg-cyan-400 animate-pulse"
+              : "bg-slate-600"
+          }`}
+        />
+        {status.unreadCount > 0 && (
+          <span className="px-1.5 py-0.5 rounded-full bg-amber-500 text-slate-950 text-[10px] font-black leading-none">
+            {status.unreadCount}
+          </span>
+        )}
+      </span>
+    </button>
+  );
+};
 
 const SIDEBAR_COLLAPSED_KEY = "app_suite_sidebar_collapsed";
 import { useWatchRoomTvDevices } from "../../apps/watchroom/tvStore";
@@ -470,7 +534,8 @@ export const Sidebar: React.FC<Props> = ({
               </nav>
             </div>
 
-            <div className="p-3 border-t border-slate-800">
+            <div className="p-3 border-t border-slate-800 space-y-1">
+              <SidebarMetisButton onClick={() => setMobileOpen(false)} />
               <button
                 type="button"
                 onClick={() => {
@@ -646,6 +711,7 @@ export const Sidebar: React.FC<Props> = ({
 
       <div className="mt-auto">
         <div className="px-3 pb-3 space-y-1">
+          <SidebarMetisButton />
           <button
             type="button"
             onClick={() => {

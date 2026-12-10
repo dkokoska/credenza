@@ -471,10 +471,12 @@ export const StocksApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
               <HomePage
                 stocks={stocks}
                 ownedSymbols={ownedSymbols}
+                prebuyMap={prebuyMap}
                 alerts={alerts}
                 refreshVersion={refreshVersion}
                 portfolioVersion={portfolioVersion}
                 onSelectStock={openStockDetail}
+                onStagePreBuy={handleStagePreBuy}
                 onNavigate={navigateStockTab}
                 onDismissAlert={handleDismissAlert}
               />

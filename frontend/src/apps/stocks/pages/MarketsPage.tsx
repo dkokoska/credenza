@@ -22,6 +22,7 @@ import {
 import { api } from "../api";
 import { CandlestickChart } from "../components/CandlestickChart";
 import { PerformanceStrip } from "../components/PerformanceStrip";
+import { TacticalHorizonCard } from "../components/TacticalSignalsPanel";
 import type {
   MarketAssetItem,
   MarketChartResponse,
@@ -626,6 +627,10 @@ export const MarketsPage: React.FC<MarketsProps> = ({ refreshVersion = 0 }) => {
             </div>
           )}
         </section>
+      )}
+
+      {data.tactical_outlook && (
+        <TacticalHorizonCard outlook={data.tactical_outlook} compact />
       )}
 
       {/* Regional Breadth Pulse Strip */}

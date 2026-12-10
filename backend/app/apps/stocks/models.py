@@ -393,6 +393,99 @@ class OpeningTapeSignal(BaseModel):
     updated_at: str = ""
 
 
+class TacticalSubSignal(BaseModel):
+    key: str
+    name: str
+    weight: int
+    score: int
+    tone: str = "neutral"
+    display_value: str
+    status: str
+    detail: str
+
+
+class TacticalHorizonSignal(BaseModel):
+    composite_score: int
+    regime: str
+    tone: str = "neutral"
+    horizon_bias: str
+    probability_up_pct: int = 50
+    tranche_guidance: str = "half_tranche"
+    tranche_label: str = "1/2 Tranche"
+    headline: str = ""
+    action_posture: str = ""
+    sub_signals: List[TacticalSubSignal] = Field(default_factory=list)
+    updated_at: str = ""
+
+
+class BargainTriggerBadge(BaseModel):
+    key: str
+    label: str
+    tone: str = "bullish"
+    detail: str = ""
+
+
+class BargainCandidateItem(BaseModel):
+    symbol: str
+    name: str
+    sector: Optional[str] = None
+    price: float
+    change_pct: Optional[float] = None
+    bargain_score: int
+    knife_status: str = "pullback_watch"
+    knife_label: str = "Pullback Watch"
+    recommended_tranche_fraction: float = 0.5
+    recommended_tranche_label: str = "1/2 Tranche"
+    composite_score: Optional[float] = None
+    valuation_score: Optional[float] = None
+    health_score: Optional[float] = None
+    durability_score: Optional[int] = None
+    rsi_14: Optional[float] = None
+    pct_vs_sma20: Optional[float] = None
+    pct_vs_sma50: Optional[float] = None
+    pct_vs_sma200: Optional[float] = None
+    drawdown_52w: Optional[float] = None
+    clv: Optional[float] = None
+    rel_volume: Optional[float] = None
+    model_upside_pct: Optional[float] = None
+    model_asymmetry_rr: Optional[float] = None
+    earnings_days: Optional[int] = None
+    is_owned: bool = False
+    in_prebuy: bool = False
+    in_watchlist: bool = True
+    prebuy_target_entry: Optional[float] = None
+    triggers: List[BargainTriggerBadge] = Field(default_factory=list)
+    summary: str = ""
+
+
+class SymbolEntryGuard(BaseModel):
+    symbol: str
+    price: Optional[float] = None
+    knife_status: str = "constructive_trend"
+    knife_label: str = "Constructive Trend"
+    should_warn_full_size: bool = False
+    recommended_tranche_fraction: float = 1.0
+    recommended_tranche_label: str = "Full Planned Size"
+    tactical_regime: str = "Neutral / Two-Way Chop"
+    tactical_score: int = 0
+    rsi_14: Optional[float] = None
+    pct_vs_sma20: Optional[float] = None
+    pct_vs_sma50: Optional[float] = None
+    pct_vs_sma200: Optional[float] = None
+    clv: Optional[float] = None
+    earnings_days: Optional[int] = None
+    guard_headline: str = ""
+    guard_reasons: List[str] = Field(default_factory=list)
+
+
+class TacticalSignalsResponse(BaseModel):
+    tactical_outlook: TacticalHorizonSignal
+    bargains: List[BargainCandidateItem] = Field(default_factory=list)
+    summary: Dict[str, int] = Field(default_factory=dict)
+    symbol_guard: Optional[SymbolEntryGuard] = None
+    updated_at: str
+
+
 class ExtendedQuoteItem(BaseModel):
     symbol: str
     market_state: Optional[str] = None
@@ -424,6 +517,7 @@ class MarketsOverviewResponse(BaseModel):
     macro_signals: List[MacroSignalItem] = Field(default_factory=list)
     sentiment: MarketSentiment
     opening_tape: Optional[OpeningTapeSignal] = None
+    tactical_outlook: Optional[TacticalHorizonSignal] = None
     updated_at: str
 
 

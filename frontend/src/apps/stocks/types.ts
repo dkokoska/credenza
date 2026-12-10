@@ -378,6 +378,99 @@ export interface OpeningTapeSignal {
   updated_at: string;
 }
 
+export interface TacticalSubSignal {
+  key: string;
+  name: string;
+  weight: number;
+  score: number;
+  tone: "bullish" | "bearish" | "neutral" | string;
+  display_value: string;
+  status: string;
+  detail: string;
+}
+
+export interface TacticalHorizonSignal {
+  composite_score: number;
+  regime: string;
+  tone: "bullish" | "bearish" | "neutral" | string;
+  horizon_bias: string;
+  probability_up_pct: number;
+  tranche_guidance: "full_or_add" | "half_tranche" | "starter_third" | string;
+  tranche_label: string;
+  headline: string;
+  action_posture: string;
+  sub_signals: TacticalSubSignal[];
+  updated_at: string;
+}
+
+export interface BargainTriggerBadge {
+  key: string;
+  label: string;
+  tone: "bullish" | "bearish" | "warning" | "neutral" | string;
+  detail: string;
+}
+
+export interface BargainCandidateItem {
+  symbol: string;
+  name: string;
+  sector?: string | null;
+  price: number;
+  change_pct?: number | null;
+  bargain_score: number;
+  knife_status: "stabilized" | "falling_knife" | "pullback_watch" | string;
+  knife_label: string;
+  recommended_tranche_fraction: number;
+  recommended_tranche_label: string;
+  composite_score?: number | null;
+  valuation_score?: number | null;
+  health_score?: number | null;
+  durability_score?: number | null;
+  rsi_14?: number | null;
+  pct_vs_sma20?: number | null;
+  pct_vs_sma50?: number | null;
+  pct_vs_sma200?: number | null;
+  drawdown_52w?: number | null;
+  clv?: number | null;
+  rel_volume?: number | null;
+  model_upside_pct?: number | null;
+  model_asymmetry_rr?: number | null;
+  earnings_days?: number | null;
+  is_owned: boolean;
+  in_prebuy: boolean;
+  in_watchlist: boolean;
+  prebuy_target_entry?: number | null;
+  triggers: BargainTriggerBadge[];
+  summary: string;
+}
+
+export interface SymbolEntryGuard {
+  symbol: string;
+  price?: number | null;
+  knife_status: string;
+  knife_label: string;
+  should_warn_full_size: boolean;
+  recommended_tranche_fraction: number;
+  recommended_tranche_label: string;
+  tactical_regime: string;
+  tactical_score: number;
+  rsi_14?: number | null;
+  pct_vs_sma20?: number | null;
+  pct_vs_sma50?: number | null;
+  pct_vs_sma200?: number | null;
+  clv?: number | null;
+  earnings_days?: number | null;
+  guard_headline: string;
+  guard_reasons: string[];
+}
+
+export interface TacticalSignalsResponse {
+  tactical_outlook: TacticalHorizonSignal;
+  bargains: BargainCandidateItem[];
+  summary: Record<string, number>;
+  symbol_guard?: SymbolEntryGuard | null;
+  updated_at: string;
+}
+
 export interface MarketsOverviewResponse {
   futures?: MarketAssetItem[];
   indices: MarketAssetItem[];
@@ -390,6 +483,7 @@ export interface MarketsOverviewResponse {
   macro_signals?: MacroSignalItem[];
   sentiment: MarketSentiment;
   opening_tape?: OpeningTapeSignal | null;
+  tactical_outlook?: TacticalHorizonSignal | null;
   updated_at: string;
 }
 

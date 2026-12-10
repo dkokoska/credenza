@@ -38,6 +38,7 @@ import type {
   StockDurabilityResponse,
   StockMemoResponse,
   StockSummary,
+  TacticalSignalsResponse,
   UniversePackInfo,
   ValuationUpgradeStatus,
   YouTubeAnalysis,
@@ -463,4 +464,18 @@ export const api = {
       body: JSON.stringify({ force_refresh, local_only }),
       timeoutMs: 180_000,
     }),
+  getTacticalSignals: (opts?: {
+    symbol?: string;
+    limit?: number;
+    liveMarkets?: boolean;
+    forceRefresh?: boolean;
+  }) => {
+    const params = new URLSearchParams();
+    if (opts?.symbol) params.set("symbol", opts.symbol);
+    if (opts?.limit != null) params.set("limit", String(opts.limit));
+    if (opts?.liveMarkets === false) params.set("live_markets", "false");
+    if (opts?.forceRefresh) params.set("force_refresh", "true");
+    const qs = params.toString();
+    return request<TacticalSignalsResponse>(`/api/stocks/tactical-signals${qs ? `?${qs}` : ""}`);
+  },
 };

@@ -43,6 +43,7 @@ from ..market_data import (
     refresh_watchlist_stocks,
     start_fundamentals_hydration,
 )
+from ..markets import get_cached_markets_state, get_markets_overview
 from ..models import (
     CatalystsResponse,
     CompareRequest,
@@ -59,6 +60,7 @@ from ..models import (
     StockDetailResponse,
     StockDurabilityResponse,
     StockSummary,
+    TacticalSignalsResponse,
     UniversePackInfo,
     ValuationBatchRequest,
     ValuationUpgradeStatusResponse,
@@ -66,6 +68,7 @@ from ..models import (
 from ..scoring import rescore_all_stocks, score_stock
 from ..screener import lookup_ticker
 from ..sp500_seeder import seed_sp500_into_db
+from ..tactical import compute_tactical_horizon, evaluate_symbol_entry_guard, scan_bargain_radar
 from ..universe_packs import list_universe_packs, seed_universe_pack
 from ..news import get_recent_form4_symbols, get_wsj_news_for_stock
 
@@ -308,6 +311,41 @@ def dismiss_alert_endpoint(alert_id: str):
     conn = get_connection()
     try:
         return dismiss_stock_alert(conn, alert_id)
+    finally:
+        conn.close()
+
+
+@router.get("/stocks/tactical-signals", response_model=TacticalSignalsResponse)
+def read_tactical_signals(
+    symbol: Optional[str] = Query(default=None),
+    limit: int = Query(default=16, ge=1, le=50),
+    live_markets: bool = Query(default=True),
+    force_refresh: bool = Query(default=False),
+):
+    ov, frames = get_cached_markets_state()
+    if force_refresh or (ov is None and live_markets):
+        try:
+            ov = get_markets_overview(force_refresh=force_refresh)
+            _, frames = get_cached_markets_state()
+        except Exception:
+            pass
+
+    conn = get_connection()
+    try:
+        outlook = compute_tactical_horizon(conn, frames=frames, overview=ov)
+        radar = scan_bargain_radar(conn, tactical_outlook=outlook, limit=limit)
+        guard = (
+            evaluate_symbol_entry_guard(conn, symbol, tactical_outlook=outlook)
+            if symbol and symbol.strip()
+            else None
+        )
+        return TacticalSignalsResponse(
+            tactical_outlook=outlook,
+            bargains=radar["bargains"],
+            summary=radar["summary"],
+            symbol_guard=guard,
+            updated_at=datetime.now(timezone.utc).isoformat(),
+        )
     finally:
         conn.close()
 

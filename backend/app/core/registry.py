@@ -30,7 +30,7 @@ APP_DEFINITIONS: List[AppDefinition] = [
         id="stocks",
         name="Alpha",
         subtitle="GARP & Technical Terminal",
-        description="Quantitative equity screener, technical charting, insider filings, portfolio tracker, and AI research.",
+        description="Quantitative equity screener, 23×5 opening tape, 2–5D tactical & bargain radar, technical charting, portfolio tracker, and AI research.",
         default_enabled=True,
         background_jobs=[
             BackgroundJobDefinition(
@@ -139,7 +139,7 @@ APP_DEFINITIONS: List[AppDefinition] = [
         id="sidequest",
         name="Sidequest",
         subtitle="Game Maps, Crafting & Quest Atlas",
-        description="Interactive game companion hub featuring Bellwright (Karvenia), custom map markers, resource proximity finder, multi-tier crafting calculator, tech tree, quest log, and spoiler-free AI guide.",
+        description="Interactive multi-game atlas & Steam library hub with high-zoom maps, custom pins, live player telemetry, crafting trees, quests, compendium, and spoiler-free AI guide.",
         default_enabled=True,
         background_jobs=[],
     ),
@@ -166,11 +166,25 @@ def get_default_enabled_apps() -> Dict[str, bool]:
     return {app_def.id: app_def.default_enabled for app_def in APP_DEFINITIONS}
 
 
+SUITE_BACKGROUND_JOBS: List[BackgroundJobDefinition] = [
+    BackgroundJobDefinition(
+        id="metis_proactive_pulse",
+        app_id="metis",
+        name="Metis Proactive Mentor & Comms Pulse",
+        description="Runs scheduled Morning Brief & Day Wrap syntheses, Pre-Buy & portfolio holding guardrails, Bargain Radar alerts, live team kickoffs, synced Desk timers, and Telegram/Gmail mentor digests (respects Quiet Hours).",
+        default_enabled=True,
+        requires_local_llm=False,
+        default_interval_sec=300,
+        min_interval_sec=60,
+        max_interval_sec=7200,
+    ),
+]
+
+
 def get_default_background_jobs() -> Dict[str, bool]:
     jobs: Dict[str, bool] = {}
-    for app_def in APP_DEFINITIONS:
-        for job in app_def.background_jobs:
-            jobs[job.id] = job.default_enabled
+    for job in list_registered_jobs():
+        jobs[job.id] = job.default_enabled
     return jobs
 
 
@@ -178,6 +192,7 @@ def list_registered_jobs() -> List[BackgroundJobDefinition]:
     jobs: List[BackgroundJobDefinition] = []
     for app_def in APP_DEFINITIONS:
         jobs.extend(app_def.background_jobs)
+    jobs.extend(SUITE_BACKGROUND_JOBS)
     return jobs
 
 

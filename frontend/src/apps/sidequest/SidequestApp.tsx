@@ -94,6 +94,46 @@ export const SidequestApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavig
     return () => window.removeEventListener("sidequest:open-add-game", onOpenAddGame);
   }, []);
 
+  const applyMetisMapCommand = (cmd: Record<string, unknown>) => {
+    const targetGameId = typeof cmd.gameId === "string" ? cmd.gameId : "";
+    const curGameId = activeGameIdRef.current;
+    const act = typeof cmd.action === "string" ? cmd.action : "";
+
+    const applyMapFocus = () => {
+      if (act === "focus_pin" && typeof cmd.pinId === "string") {
+        setFocusPinId(cmd.pinId);
+        setFocusCategories(null);
+        setOpenFinderOnMap(false);
+      } else if (act === "focus_categories" && Array.isArray(cmd.categories)) {
+        setFocusPinId(null);
+        setFocusCategories(cmd.categories.map(String));
+        setOpenFinderOnMap(Boolean(cmd.openFinder ?? true));
+      }
+    };
+
+    if (act === "refresh_workspace" || act === "refresh") {
+      void loadWorkspace(targetGameId || curGameId || undefined);
+      return;
+    }
+
+    if (targetGameId && targetGameId !== curGameId) {
+      void loadWorkspace(targetGameId).then(applyMapFocus);
+      return;
+    }
+    applyMapFocus();
+  };
+
+  useEffect(() => {
+    const onMetisCmd = (ev: Event) => {
+      const detail = (ev as CustomEvent<Record<string, unknown>>).detail;
+      if (detail && typeof detail === "object") {
+        applyMetisMapCommand(detail);
+      }
+    };
+    window.addEventListener("sidequest:metis-command", onMetisCmd);
+    return () => window.removeEventListener("sidequest:metis-command", onMetisCmd);
+  }, []);
+
   const broadcastCompanion = React.useCallback((msg: Record<string, unknown>) => {
     try {
       channelRef.current?.postMessage(msg);
@@ -167,7 +207,12 @@ export const SidequestApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavig
         return;
       }
 
-      if (!isPopout) return;
+      if (msg.type === "sidequest_map") {
+        applyMetisMapCommand(msg);
+        return;
+      }
+
+      if (!isPopout && msg.source !== "metis") return;
 
       const ensureGame = () => {
         if (targetGameId && targetGameId !== activeGameIdRef.current) {

@@ -937,7 +937,7 @@ export const SystemSettingsPage: React.FC<Props> = ({ onSettingsSaved, onExit })
               </span>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              {settings.registered_apps.map((app) => {
+              {[{ id: "metis", name: "Metis (Suite Mentor)" }, ...settings.registered_apps].map((app) => {
                 const routeVal = localLlmAppRoutes[app.id] || "inherit";
                 return (
                   <div

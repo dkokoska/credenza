@@ -350,10 +350,11 @@ def update_system_settings(payload: SystemSettingsUpdate):
             update_dict["local_llm_routing"] = rt_clean
 
         valid_app_ids = {a.id for a in APP_DEFINITIONS}
+        valid_llm_app_ids = valid_app_ids | {"metis"}
         if payload.local_llm_app_routes is not None:
             cleaned_routes: Dict[str, str] = {}
             for app_id, route_val in payload.local_llm_app_routes.items():
-                if app_id not in valid_app_ids:
+                if app_id not in valid_llm_app_ids:
                     continue
                 rv_clean = str(route_val or "inherit").strip().lower()
                 if rv_clean not in VALID_LOCAL_APP_ROUTES:

@@ -1,0 +1,1143 @@
+import asyncio
+from datetime import datetime, timezone
+import json
+import smtplib
+from typing import Any, Dict, List
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app import main
+from app.apps.sidequest import db as sidequest_db
+from app.apps.stocks import portfolio as stocks_portfolio
+from app.core import database, live_router, metis_agent, metis_db, metis_gmail, metis_telegram
+
+
+@pytest.fixture
+def metis_client(tmp_path, monkeypatch):
+    core_db = tmp_path / "test_metis_core.db"
+    sq_db = tmp_path / "test_metis_sidequest.db"
+    monkeypatch.setattr(database, "DB_PATH", core_db)
+    monkeypatch.setattr(sidequest_db, "SIDEQUEST_DB_PATH", sq_db)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    metis_db.reset_ui_commands()
+    database.init_db(core_db)
+    conn = database.get_connection(core_db)
+    database.save_core_settings(conn, {"gemini_api_key": "fake-metis-key"})
+    conn.close()
+    return core_db, sq_db, TestClient(main.app)
+
+
+def test_metis_schema_seed_once_and_secret_masking(metis_client):
+    core_db, _, client = metis_client
+
+    st = client.get("/api/metis/state")
+    assert st.status_code == 200
+    body = st.json()
+    assert len(body["memories"]) == 3
+    first_id = body["memories"][0]["id"]
+
+    # Deleting a starter memory and re-running init_metis_schema must NOT re-seed it
+    del_res = client.delete(f"/api/metis/memories/{first_id}")
+    assert del_res.status_code == 200
+    conn = database.get_connection(core_db)
+    try:
+        metis_db.init_metis_schema(conn)
+        remaining = metis_db.list_memories(conn, limit=20)
+        assert len(remaining) == 2
+    finally:
+        conn.close()
+
+    # Secret masking in PUT /api/metis/config and GET /api/metis/config
+    cfg_res = client.put(
+        "/api/metis/config",
+        json={
+            "gmail_enabled": True,
+            "gmail_address": "investor@example.com",
+            "gmail_app_password": "abcd efgh ijkl mnop",
+            "gmail_client_id": "client-123.apps.googleusercontent.com",
+            "gmail_client_secret": "gsec-super-secret-value",
+            "telegram_enabled": True,
+            "telegram_bot_token": "987654:XYZ_SECRET_TOKEN_99",
+            "telegram_allowed_chat_id": "123456",
+        },
+    )
+    assert cfg_res.status_code == 200
+    masked = cfg_res.json()
+    assert masked["gmail_app_password_configured"] is True
+    assert masked["gmail_client_secret_configured"] is True
+    assert masked["telegram_bot_token_configured"] is True
+    raw_dump = json.dumps(masked)
+    assert "abcd efgh ijkl mnop" not in raw_dump
+    assert "gsec-super-secret-value" not in raw_dump
+    assert "XYZ_SECRET_TOKEN_99" not in raw_dump
+
+
+def test_metis_tools_memory_socratic_ui_and_sidequest(metis_client):
+    core_db, sq_db, client = metis_client
+
+    # Memory tool create + recall + HTTP CRUD
+    conn = database.get_connection(core_db)
+    try:
+        cards: Dict[str, Dict[str, Any]] = {}
+        out_save, _ = metis_agent.execute_metis_tool(
+            conn,
+            "remember_mentor_fact",
+            {
+                "category": "investing_rule",
+                "title": "RSI Exhaustion Cap",
+                "content": "Never chase breakouts when RSI-14 exceeds 68.",
+                "importance": 5,
+            },
+            cards,
+        )
+        assert out_save["saved"] is True
+        assert out_save["memory"]["title"] == "RSI Exhaustion Cap"
+
+        out_recall, _ = metis_agent.execute_metis_tool(
+            conn,
+            "recall_mentor_memories",
+            {"category": "investing_rule", "query": "RSI"},
+            cards,
+        )
+        assert out_recall["count"] >= 1
+        assert any("RSI" in m["title"] for m in out_recall["memories"])
+
+        # Seed stock + prebuy row for Socratic stress test
+        now = datetime.now(timezone.utc).isoformat()
+        conn.execute(
+            """
+            INSERT INTO stocks (symbol, name, price, composite_score, signal_tier, pe_fwd, peg_fwd, rsi_14)
+            VALUES ('NVDA', 'NVIDIA Corp', 140.0, 78.0, 'BUY', 32.0, 2.9, 74.0)
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO prebuy_items (symbol, stage, target_entry, notes, added_at, updated_at)
+            VALUES ('NVDA', 'ready', 120.0, 'Accumulate on pullback', ?, ?)
+            """,
+            (now, now),
+        )
+        conn.commit()
+
+        soc_out, _ = metis_agent.execute_metis_tool(
+            conn,
+            "socratic_stress_test",
+            {"topic_type": "trade", "symbol": "NVDA", "proposed_action": "Buy 50 shares now", "shares_or_amount": 50},
+            cards,
+        )
+        assert len(soc_out["red_flags"]) >= 3
+        assert any("RSI-14" in f for f in soc_out["red_flags"])
+        assert any("PEG" in f for f in soc_out["red_flags"])
+        assert any("Pre-Buy target" in f for f in soc_out["red_flags"])
+        assert len(soc_out["devil_advocate_questions"]) >= 1
+
+        # UI navigation command bus
+        nav_out, _ = metis_agent.execute_metis_tool(
+            conn,
+            "navigate_credenza_ui",
+            {"target_screen": "endgame", "desk_mode": "video", "video_preset": "bloomberg"},
+            cards,
+        )
+        assert nav_out["ok"] is True
+    finally:
+        conn.close()
+
+    # Poll UI commands via HTTP state endpoint
+    s1 = client.get("/api/metis/state?after_cmd_seq=0").json()
+    cmds = s1["commands"]
+    assert any(c["type"] == "navigate_main" and c["hash"] == "#/endgame" for c in cmds)
+    assert any(c["type"] == "set_desk_mode" and c["mode"] == "video" and c["video_preset"] == "bloomberg" for c in cmds)
+    s2 = client.get(f"/api/metis/state?after_cmd_seq={s1['cmd_seq']}").json()
+    assert s2["commands"] == []
+
+    # Sidequest Gaming Co-Pilot pin drop + nearest resources
+    sconn = sidequest_db.get_sidequest_connection(sq_db)
+    sconn.close()
+    conn = database.get_connection(core_db)
+    try:
+        cards2: Dict[str, Dict[str, Any]] = {}
+        drop_out, _ = metis_agent.execute_metis_tool(
+            conn,
+            "sidequest_gaming_copilot",
+            {
+                "action": "drop_pin",
+                "pin_title": "Metis Tin Camp",
+                "categories": ["Copper Ore"],
+                "x": 420.0,
+                "y": 510.0,
+                "pan_map": True,
+            },
+            cards2,
+        )
+        assert drop_out["pin"]["title"] == "Metis Tin Camp"
+        assert any(c["type"] == "sidequest_map" and c["action"] == "focus_pin" for c in drop_out["ui_commands"])
+
+        near_out, _ = metis_agent.execute_metis_tool(
+            conn,
+            "sidequest_gaming_copilot",
+            {"action": "nearest_resources", "categories": ["Copper Ore"], "pan_map": True},
+            cards2,
+        )
+        assert "groups" in near_out
+    finally:
+        conn.close()
+
+
+def test_metis_interactive_arcade_modes(metis_client):
+    _, _, client = metis_client
+
+    # Trivia Duel
+    t_start = client.post("/api/metis/arcade/action", json={"action": "start", "mode": "trivia_duel", "topic": "History"}).json()
+    assert t_start["status"] == "started"
+    assert t_start["game"]["mode"] == "trivia_duel"
+    assert "answer" not in t_start["game"]
+    assert "target" not in t_start["game"]
+
+    t_hint = client.post("/api/metis/arcade/action", json={"action": "hint"}).json()
+    assert t_hint["status"] == "hint"
+    assert t_hint["game"]["hints_used"] == 1
+
+    t_resp = client.post("/api/metis/arcade/action", json={"action": "respond", "user_input": "Metis"}).json()
+    assert t_resp["status"] == "scored"
+    assert t_resp["correct"] is True
+    assert t_resp["game"]["score_user"] == 1
+
+    # 20 Questions
+    q_start = client.post("/api/metis/arcade/action", json={"action": "start", "mode": "twenty_questions"}).json()
+    assert q_start["status"] == "started"
+    assert q_start["game"]["mode"] == "twenty_questions"
+    assert "target" not in q_start["game"]
+    q_miss = client.post("/api/metis/arcade/action", json={"action": "respond", "user_input": "completely_unrelated_guess_xyz"}).json()
+    assert q_miss["status"] == "turn"
+    assert q_miss["correct"] is False
+
+    # Tactical Riddle
+    r_start = client.post("/api/metis/arcade/action", json={"action": "start", "mode": "tactical_riddle"}).json()
+    assert r_start["status"] == "started"
+    assert r_start["game"]["mode"] == "tactical_riddle"
+    r_end = client.post("/api/metis/arcade/action", json={"action": "end"}).json()
+    assert r_end["status"] == "ended"
+    assert r_end["game"] is None
+
+
+def test_metis_guarded_financial_actions(metis_client):
+    core_db, _, client = metis_client
+    conn = database.get_connection(core_db)
+    try:
+        initial_cash = stocks_portfolio.get_portfolio_summary(conn)["cash"]
+        cards: Dict[str, Dict[str, Any]] = {}
+        staged_cash, _ = metis_agent.execute_metis_tool(
+            conn,
+            "stage_guarded_financial_action",
+            {"action_type": "portfolio_cash", "cash_amount": 50000.0, "notes": "Set reserve"},
+            cards,
+        )
+        aid_reject = staged_cash["pending_action"]["id"]
+    finally:
+        conn.close()
+
+    # Reject first -> cash unchanged
+    rej = client.post(f"/api/metis/actions/{aid_reject}/resolve", json={"approve": False})
+    assert rej.status_code == 200
+    assert rej.json()["status"] == "rejected"
+
+    conn = database.get_connection(core_db)
+    try:
+        assert stocks_portfolio.get_portfolio_summary(conn)["cash"] == initial_cash
+        staged_cash2, _ = metis_agent.execute_metis_tool(
+            conn,
+            "stage_guarded_financial_action",
+            {"action_type": "portfolio_cash", "cash_amount": 50000.0, "notes": "Approved cash"},
+            {},
+        )
+        aid_approve_cash = staged_cash2["pending_action"]["id"]
+    finally:
+        conn.close()
+
+    app_cash = client.post(f"/api/metis/actions/{aid_approve_cash}/resolve", json={"approve": True})
+    assert app_cash.status_code == 200
+    assert app_cash.json()["status"] == "approved"
+
+    # Now seed MSFT and stage a BUY trade
+    conn = database.get_connection(core_db)
+    try:
+        conn.execute(
+            "INSERT INTO stocks (symbol, name, price) VALUES ('MSFT', 'Microsoft', 400.0)"
+        )
+        conn.commit()
+        staged_trade, _ = metis_agent.execute_metis_tool(
+            conn,
+            "stage_guarded_financial_action",
+            {"action_type": "portfolio_trade", "symbol": "MSFT", "trade_side": "buy", "shares": 10, "price": 400.0},
+            {},
+        )
+        aid_trade = staged_trade["pending_action"]["id"]
+    finally:
+        conn.close()
+
+    app_trade = client.post(f"/api/metis/actions/{aid_trade}/resolve", json={"approve": True})
+    assert app_trade.status_code == 200
+    assert app_trade.json()["status"] == "approved"
+
+    conn = database.get_connection(core_db)
+    try:
+        summary = stocks_portfolio.get_portfolio_summary(conn)
+        assert summary["cash"] == pytest.approx(46000.0)
+        msft = next((h for h in summary["holdings"] if h["symbol"] == "MSFT"), None)
+        assert msft is not None
+        assert msft["shares"] == pytest.approx(10.0)
+    finally:
+        conn.close()
+
+
+def test_metis_gmail_dual_auth_and_external_email_lock(metis_client, monkeypatch):
+    core_db, _, client = metis_client
+    sent_messages: List[Any] = []
+
+    class _FakeSMTP:
+        def __init__(self, host, port, timeout=15):
+            self.host = host
+            self.port = port
+
+        def login(self, user, pw):
+            self.user = user
+
+        def send_message(self, msg):
+            sent_messages.append(msg)
+
+        def quit(self):
+            return None
+
+    monkeypatch.setattr(smtplib, "SMTP_SSL", _FakeSMTP)
+
+    client.put(
+        "/api/metis/config",
+        json={
+            "gmail_enabled": True,
+            "gmail_auth_mode": "app_password",
+            "gmail_address": "me@example.com",
+            "gmail_app_password": "app-pw-value",
+            "gmail_client_id": "cid-123.apps.googleusercontent.com",
+            "gmail_client_secret": "csec-123",
+        },
+    )
+
+    conn = database.get_connection(core_db)
+    try:
+        # 1. Self-email sends immediately
+        self_res, _ = metis_agent.execute_metis_tool(
+            conn,
+            "send_email_via_metis",
+            {"to": "me@example.com", "subject": "Daily Note", "body": "Note to self"},
+            {},
+        )
+        assert self_res["status"] == "sent"
+        assert len(sent_messages) == 1
+
+        # 2. External email MUST be staged and CANNOT be self-approved by LLM tool or without UI/Telegram flag
+        ext_res, _ = metis_agent.execute_metis_tool(
+            conn,
+            "send_email_via_metis",
+            {"to": "friend@external.com", "subject": "Hello", "body": "External text"},
+            {},
+        )
+        assert ext_res["status"] == "pending_approval"
+        aid = ext_res["pending_action"]["id"]
+        assert len(sent_messages) == 1
+
+        blocked_res, _ = metis_agent.execute_metis_tool(
+            conn,
+            "confirm_or_reject_pending_action",
+            {"action_id": aid, "approve": True},
+            {},
+        )
+        assert blocked_res["status"] == "blocked_needs_button"
+        assert len(sent_messages) == 1
+
+        with pytest.raises(PermissionError):
+            metis_agent.resolve_metis_pending_action(conn, aid, approve=True, via_ui_or_telegram=False)
+        assert len(sent_messages) == 1
+    finally:
+        conn.close()
+
+    # Explicit UI button approval transmits external email
+    ok_res = client.post(f"/api/metis/actions/{aid}/resolve", json={"approve": True})
+    assert ok_res.status_code == 200
+    assert ok_res.json()["status"] == "approved"
+    assert len(sent_messages) == 2
+
+    # OAuth2 PKCE flow + callback token storage
+    auth_res = client.get("/api/metis/gmail/auth-url")
+    assert auth_res.status_code == 200
+    auth_body = auth_res.json()
+    assert "code_challenge_method=S256" in auth_body["auth_url"]
+    state = auth_body["state"]
+
+    class _FakeHttpResp:
+        def __init__(self, status_code: int, payload: Dict[str, Any]):
+            self.status_code = status_code
+            self._payload = payload
+            self.text = json.dumps(payload)
+
+        def json(self):
+            return self._payload
+
+    monkeypatch.setattr(
+        metis_gmail.requests,
+        "post",
+        lambda url, data=None, timeout=15, **kw: _FakeHttpResp(
+            200,
+            {"access_token": "ya29.fake_access", "refresh_token": "1//fake_refresh", "expires_in": 3600},
+        ),
+    )
+    monkeypatch.setattr(
+        metis_gmail.requests,
+        "get",
+        lambda url, headers=None, timeout=10, **kw: _FakeHttpResp(200, {"emailAddress": "oauth_user@gmail.com"}),
+    )
+
+    cb_res = client.get(f"/api/metis/gmail/callback?code=authcode123&state={state}")
+    assert cb_res.status_code == 200
+    assert "oauth_user@gmail.com" in cb_res.text
+
+    cfg_after = client.get("/api/metis/config").json()
+    assert cfg_after["gmail_oauth_connected"] is True
+    assert cfg_after["gmail_address"] == "oauth_user@gmail.com"
+
+
+def test_metis_telegram_gating_and_callbacks(metis_client, monkeypatch):
+    core_db, _, client = metis_client
+    tg_calls: List[Dict[str, Any]] = []
+
+    def fake_tg_call(token, method, *, http_method="GET", params=None, json_body=None, timeout=12):
+        tg_calls.append({"method": method, "params": params, "json": json_body})
+        if method == "getMe":
+            return {"ok": True, "result": {"username": "credenza_metis_bot"}}
+        if method == "getUpdates":
+            return {
+                "ok": True,
+                "result": [
+                    {
+                        "update_id": 501,
+                        "message": {"chat": {"id": 999111, "username": "david"}, "text": "hi metis"},
+                    }
+                ],
+            }
+        return {"ok": True, "result": {"message_id": 1}}
+
+    monkeypatch.setattr(metis_telegram, "_tg_call", fake_tg_call)
+
+    # Save token + probe + pair
+    client.put("/api/metis/config", json={"telegram_bot_token": "111222:fake_tg_token"})
+    probe = client.post("/api/metis/telegram/probe", json={})
+    assert probe.status_code == 200
+    assert probe.json()["username"] == "credenza_metis_bot"
+
+    pair = client.post("/api/metis/telegram/pair")
+    assert pair.status_code == 200
+    assert pair.json()["chat_id"] == "999111"
+
+    turn_calls: List[str] = []
+
+    def fake_run_metis_turn(conn, message, **kw):
+        turn_calls.append(message)
+        return {"reply": f"Echo: {message}", "pending_actions": []}
+
+    monkeypatch.setattr(metis_agent, "run_metis_turn", fake_run_metis_turn)
+
+    conn = database.get_connection(core_db)
+    try:
+        # Unauthorized chat is strictly dropped
+        unauth = metis_telegram.process_telegram_update(
+            conn,
+            {"update_id": 502, "message": {"chat": {"id": 777000}, "text": "steal portfolio"}},
+        )
+        assert unauth["status"] == "ignored"
+        assert turn_calls == []
+
+        # Authorized chat routes to run_metis_turn and replies
+        auth = metis_telegram.process_telegram_update(
+            conn,
+            {"update_id": 503, "message": {"chat": {"id": 999111}, "text": "Market check?"}},
+        )
+        assert auth["status"] == "replied"
+        assert turn_calls == ["Market check?"]
+
+        # Stage cash update & resolve via Telegram inline button callback
+        staged, _ = metis_agent.execute_metis_tool(
+            conn,
+            "stage_guarded_financial_action",
+            {"action_type": "portfolio_cash", "cash_amount": 32500.0},
+            {},
+            source_channel="telegram",
+        )
+        aid = staged["pending_action"]["id"]
+
+        cb_out = metis_telegram.process_telegram_update(
+            conn,
+            {
+                "update_id": 504,
+                "callback_query": {
+                    "id": "cbq-1",
+                    "data": f"approve:{aid}",
+                    "message": {"chat": {"id": 999111}},
+                },
+            },
+        )
+        assert cb_out["status"] == "callback_resolved"
+        assert stocks_portfolio.get_portfolio_summary(conn)["cash"] == pytest.approx(32500.0)
+        assert any(c["method"] == "answerCallbackQuery" for c in tg_calls)
+    finally:
+        conn.close()
+
+
+def test_metis_proactive_pulse_and_quiet_hours(metis_client, monkeypatch):
+    core_db, _, _ = metis_client
+
+    # Quiet hours 22:00-07:00 ET check (UTC 08:00 = 03:00/04:00 ET; UTC 19:00 = 14:00/15:00 ET)
+    cfg = metis_db.normalize_metis_config({"quiet_hours_enabled": True, "quiet_hours_start": 22, "quiet_hours_end": 7})
+    assert metis_db.is_in_quiet_hours(cfg, now_utc=datetime(2026, 6, 15, 8, 0, tzinfo=timezone.utc)) is True
+    assert metis_db.is_in_quiet_hours(cfg, now_utc=datetime(2026, 6, 15, 19, 0, tzinfo=timezone.utc)) is False
+
+    from app.apps.stocks import markets as stocks_markets
+    from app.apps.watchroom import sports as watchroom_sports
+
+    monkeypatch.setattr(
+        stocks_markets,
+        "summarize_opening_tape_for_ai",
+        lambda: {"regime": "Risk-On Rally", "avg_futures_chg_pct_pts": 0.65},
+    )
+    monkeypatch.setattr(
+        watchroom_sports,
+        "get_my_teams_slate",
+        lambda conn, days_ahead=2, force=False: {"events": []},
+    )
+
+    conn = database.get_connection(core_db)
+    try:
+        now = datetime.now(timezone.utc).isoformat()
+        conn.execute(
+            "INSERT INTO stocks (symbol, name, price) VALUES ('AAPL', 'Apple', 180.0)"
+        )
+        conn.execute(
+            "INSERT INTO prebuy_items (symbol, stage, target_entry, added_at, updated_at) VALUES ('AAPL', 'ready', 190.0, ?, ?)",
+            (now, now),
+        )
+        conn.commit()
+
+        # Quiet Hours (02:00 ET / 06:00 UTC) creates prebuy silently and defers morning_brief until morning
+        quiet_pulse = metis_agent.run_metis_proactive_pulse(
+            conn,
+            now_utc=datetime(2026, 6, 15, 6, 0, tzinfo=timezone.utc),
+        )
+        assert {n["category"] for n in quiet_pulse["nudges"]} == {"prebuy"}
+
+        # Morning ET (09:30 ET / 13:30 UTC) creates morning_brief while prebuy stays deduplicated
+        pulse1 = metis_agent.run_metis_proactive_pulse(
+            conn,
+            now_utc=datetime(2026, 6, 15, 13, 30, tzinfo=timezone.utc),
+        )
+        assert pulse1["created"] == 1
+        assert {n["category"] for n in pulse1["nudges"]} == {"morning_brief"}
+
+        # Second run same ET day (09:35 ET / 13:35 UTC) deduplicates identical brief & prebuy alert
+        pulse2 = metis_agent.run_metis_proactive_pulse(
+            conn,
+            now_utc=datetime(2026, 6, 15, 13, 35, tzinfo=timezone.utc),
+        )
+        assert pulse2["created"] == 0
+    finally:
+        conn.close()
+
+
+class _FakeMetisUpstreamWS:
+    def __init__(self) -> None:
+        self.sent: List[Dict[str, Any]] = []
+        self._incoming: asyncio.Queue = asyncio.Queue()
+
+    async def send(self, raw: str) -> None:
+        msg = json.loads(raw)
+        self.sent.append(msg)
+        if "setup" in msg:
+            await self._incoming.put(json.dumps({"setupComplete": {}}))
+        elif "realtimeInput" in msg and "text" in msg["realtimeInput"]:
+            await self._incoming.put(
+                json.dumps(
+                    {
+                        "toolCall": {
+                            "functionCalls": [
+                                {
+                                    "id": "metis-tc-1",
+                                    "name": "navigate_credenza_ui",
+                                    "args": {"target_screen": "markets"},
+                                }
+                            ]
+                        }
+                    }
+                )
+            )
+        elif "toolResponse" in msg:
+            await self._incoming.put(
+                json.dumps(
+                    {
+                        "serverContent": {
+                            "outputTranscription": {"text": "Opening Markets now."},
+                            "turnComplete": True,
+                        }
+                    }
+                )
+            )
+
+    async def recv(self) -> str:
+        return await self._incoming.get()
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self) -> str:
+        item = await self._incoming.get()
+        if item is None:
+            raise StopAsyncIteration
+        return item
+
+
+class _FakeMetisUpstreamCtx:
+    def __init__(self, ws: _FakeMetisUpstreamWS) -> None:
+        self._ws = ws
+
+    async def __aenter__(self) -> _FakeMetisUpstreamWS:
+        return self._ws
+
+    async def __aexit__(self, exc_type, exc, tb) -> bool:
+        self._ws._incoming.put_nowait(None)
+        return False
+
+
+def test_metis_live_ws_video_and_ui_commands(metis_client, monkeypatch):
+    _, _, client = metis_client
+    fake_ws = _FakeMetisUpstreamWS()
+    monkeypatch.setattr(live_router, "_open_upstream_live_ws", lambda api_key: _FakeMetisUpstreamCtx(fake_ws))
+
+    with client.websocket_connect("/api/live/ws?app=metis&voice=Aoede") as ws:
+        ready = ws.receive_json()
+        assert ready["type"] == "ready"
+        assert ready["app"] == "metis"
+
+        # Send Screen Peek JPEG frame and voice text prompt
+        ws.send_json({"type": "video", "data": "SkPEGBASE64==", "mimeType": "image/jpeg"})
+        ws.send_json({"type": "text", "text": "Open markets"})
+
+        events: List[Dict[str, Any]] = []
+        tool_done = None
+        for _ in range(10):
+            ev = ws.receive_json()
+            events.append(ev)
+            if ev.get("type") == "tool_done":
+                tool_done = ev
+            if any(e.get("type") == "turn_complete" for e in events) and tool_done is not None:
+                break
+
+        assert tool_done is not None
+        assert tool_done["tool"] == "navigate_credenza_ui"
+        assert any(c.get("hash") == "#/markets" for c in (tool_done.get("ui_commands") or []))
+
+    # Confirm upstream received realtimeInput.video frame cleanly
+    assert any(
+        frame.get("realtimeInput", {}).get("video", {}).get("data") == "SkPEGBASE64=="
+        and frame.get("realtimeInput", {}).get("video", {}).get("mimeType") == "image/jpeg"
+        for frame in fake_ws.sent
+    )
+
+
+def test_metis_query_suite_app_all_bridges(metis_client, tmp_path, monkeypatch):
+    core_db, _, client = metis_client
+    from app.apps.games import db as games_db
+    from app.apps.trips import db as trips_db
+    from app.apps.watchroom import sports as watchroom_sports
+    from app.core import agent_toolkits
+
+    tdb_file = tmp_path / "test_metis_trips.db"
+    gdb_file = tmp_path / "test_metis_games.db"
+    monkeypatch.setattr(trips_db, "TRIPS_DB_PATH", tdb_file)
+    monkeypatch.setattr(games_db, "GAMES_DB_PATH", gdb_file)
+    trips_db.init_trips_db(tdb_file)
+    games_db.init_games_db(gdb_file)
+
+    monkeypatch.setattr(
+        watchroom_sports,
+        "get_my_teams_slate",
+        lambda conn, days_ahead=2, force=False: {"events": []},
+    )
+    monkeypatch.setattr(
+        agent_toolkits,
+        "get_flashpoints_radar",
+        lambda conn, force=False: {"flashpoints": []},
+    )
+
+    conn = database.get_connection(core_db)
+    try:
+        now = datetime.now(timezone.utc).isoformat()
+        conn.execute(
+            """
+            INSERT INTO watchroom_queue (source, media_type, external_id, title, status, notes, updated_at)
+            VALUES ('agent', 'tv', '95396', 'Severance', 'want', 'Season 2 queued', ?)
+            """,
+            (now,),
+        )
+        conn.commit()
+
+        cards: Dict[str, Dict[str, Any]] = {}
+        # 1. Watchroom / Tube (default overview, query='queue', action='queue')
+        wr_ov, _ = metis_agent.execute_metis_tool(conn, "query_suite_app", {"app_id": "watchroom"}, cards)
+        assert any(it["title"] == "Severance" for it in wr_ov["queue"])
+
+        wr_alias, _ = metis_agent.execute_metis_tool(
+            conn, "query_suite_app", {"app_id": "tube", "query": "queue"}, cards
+        )
+        assert any(it["title"] == "Severance" for it in wr_alias["queue"])
+
+        wr_act, _ = metis_agent.execute_metis_tool(
+            conn, "query_suite_app", {"app_id": "watchroom", "action": "queue"}, cards
+        )
+        assert any(it["title"] == "Severance" for it in wr_act["queue"])
+
+        # 2. SitRoom
+        sr_out, _ = metis_agent.execute_metis_tool(conn, "query_suite_app", {"app_id": "sitroom"}, cards)
+        assert "theaters" in sr_out
+
+        # 3. Baseball / Bullpen
+        bb_out, _ = metis_agent.execute_metis_tool(conn, "query_suite_app", {"app_id": "baseball"}, cards)
+        assert "players" in bb_out or "valuation" in str(bb_out).lower()
+
+        # 4. Essays / Inkwell
+        es_out, _ = metis_agent.execute_metis_tool(conn, "query_suite_app", {"app_id": "essays"}, cards)
+        assert "rubrics" in es_out and "insights" in es_out
+
+        # 5. Trips / Wayfinder
+        tr_out, _ = metis_agent.execute_metis_tool(conn, "query_suite_app", {"app_id": "trips"}, cards)
+        assert tr_out["count"] >= 1
+        assert tr_out["active_detail"] is not None
+
+        # 6. Games / Parlor
+        gm_out, _ = metis_agent.execute_metis_tool(conn, "query_suite_app", {"app_id": "games"}, cards)
+        assert "rooms" in gm_out
+    finally:
+        conn.close()
+
+    # 7. Parlor Hint Arcade mode start uses valid Parlor tool names without falling back on NameError/ValueError
+    p_res = client.post("/api/metis/arcade/action", json={"action": "start", "mode": "parlor_hint"})
+    assert p_res.status_code == 200
+    assert p_res.json()["status"] == "started"
+    assert "Parlor Coach active" in p_res.json()["message"]
+
+
+def test_metis_live_save_transcript_self_email_subroutes_and_telegram_threads(metis_client, monkeypatch):
+    core_db, _, client = metis_client
+
+    # 1. Live Voice transcript save for app="metis" creates & appends to core_agent_threads
+    save1 = client.post(
+        "/api/live/save-transcript",
+        json={
+            "app": "metis",
+            "turns": [
+                {"role": "user", "text": "Hey Metis check my portfolio"},
+                {"role": "assistant", "text": "Your cash reserve is solid."},
+            ],
+            "tool_steps": [{"tool": "query_alpha_and_endgame", "status": "ok", "summary": "Portfolio loaded"}],
+        },
+    )
+    assert save1.status_code == 200
+    tid = save1.json()["thread_id"]
+
+    th_detail = client.get(f"/api/metis/threads/{tid}").json()
+    assert th_detail["thread"]["id"] == tid
+    assert len(th_detail["messages"]) == 2
+    assert th_detail["messages"][1]["tool_steps"][0]["tool"] == "query_alpha_and_endgame"
+
+    # 2. Connected Comms in system prompt + to="self" resolution + Gmail disconnect
+    sent_msgs: List[Any] = []
+
+    class _FakeSMTP2:
+        def __init__(self, host, port, timeout=15):
+            pass
+
+        def login(self, user, pw):
+            pass
+
+        def send_message(self, msg):
+            sent_msgs.append(msg)
+
+        def quit(self):
+            return None
+
+    monkeypatch.setattr(smtplib, "SMTP_SSL", _FakeSMTP2)
+    client.put(
+        "/api/metis/config",
+        json={
+            "gmail_enabled": True,
+            "gmail_auth_mode": "app_password",
+            "gmail_address": "selfuser@example.com",
+            "gmail_app_password": "secret-app-password",
+        },
+    )
+
+    conn = database.get_connection(core_db)
+    try:
+        sys_prompt = metis_agent.build_metis_system_instruction(conn)
+        assert "selfuser@example.com" in sys_prompt
+
+        self_out, _ = metis_agent.execute_metis_tool(
+            conn,
+            "send_email_via_metis",
+            {"to": "self", "subject": "Tube Queue", "body": "Severance"},
+            {},
+        )
+        assert self_out["status"] == "sent"
+        assert self_out["to"] == "selfuser@example.com"
+        assert len(sent_msgs) == 1
+
+        # 3. Sub-tab UI navigation resolution
+        cards: Dict[str, Dict[str, Any]] = {}
+        for screen, expected_hash in (
+            ("tube queue", "#/watchroom/queue"),
+            ("sitroom_theaters", "#/sitroom/theaters"),
+            ("draft_board", "#/baseball/draft"),
+        ):
+            nav_res, _ = metis_agent.execute_metis_tool(
+                conn,
+                "navigate_credenza_ui",
+                {"target_screen": screen},
+                cards,
+            )
+            assert any(c.get("hash") == expected_hash for c in nav_res["commands"])
+    finally:
+        conn.close()
+
+    disc = client.post("/api/metis/gmail/disconnect")
+    assert disc.status_code == 200
+    assert disc.json()["gmail_enabled"] is False
+    assert disc.json()["gmail_app_password_configured"] is False
+    assert disc.json()["gmail_oauth_connected"] is False
+
+    # 4. System Settings accepts "metis" in local_llm_app_routes
+    cur_sys = client.get("/api/system/settings").json()
+    put_sys = client.put(
+        "/api/system/settings",
+        json={
+            "local_llm_app_routes": {"metis": "cloud"},
+            "enabled_apps": cur_sys["enabled_apps"],
+        },
+    )
+    assert put_sys.status_code == 200
+    assert put_sys.json()["local_llm_app_routes"].get("metis") == "cloud"
+
+    # 5. Multi-turn Telegram thread continuity + /new reset
+    monkeypatch.setattr(metis_telegram, "_tg_call", lambda *a, **kw: {"ok": True, "result": {}})
+    client.put(
+        "/api/metis/config",
+        json={
+            "telegram_enabled": True,
+            "telegram_bot_token": "111222:tg_thread_tok",
+            "telegram_allowed_chat_id": "555888",
+        },
+    )
+
+    seen_tids: List[Any] = []
+
+    def fake_tg_turn(conn_arg, msg, *, thread_id=None, **kw):
+        seen_tids.append(thread_id)
+        if thread_id is None:
+            now = datetime.now(timezone.utc).isoformat()
+            cur = conn_arg.execute(
+                "INSERT INTO core_agent_threads (app_id, title, context_json, created_at, updated_at) VALUES ('metis', ?, '{}', ?, ?)",
+                (msg[:40], now, now),
+            )
+            conn_arg.commit()
+            used_tid = int(cur.lastrowid)
+        else:
+            used_tid = int(thread_id)
+        return {"reply": f"Re: {msg}", "thread_id": used_tid, "pending_actions": []}
+
+    monkeypatch.setattr(metis_agent, "run_metis_turn", fake_tg_turn)
+
+    conn = database.get_connection(core_db)
+    try:
+        metis_telegram.process_telegram_update(
+            conn,
+            {"update_id": 801, "message": {"chat": {"id": 555888}, "text": "Check my watchlist"}},
+        )
+        metis_telegram.process_telegram_update(
+            conn,
+            {"update_id": 802, "message": {"chat": {"id": 555888}, "text": "Now email that to me"}},
+        )
+        assert seen_tids[0] is None
+        assert seen_tids[1] is not None and seen_tids[1] > 0
+
+        rst = metis_telegram.process_telegram_update(
+            conn,
+            {"update_id": 803, "message": {"chat": {"id": 555888}, "text": "/new"}},
+        )
+        assert rst["status"] == "reset"
+        assert metis_db.get_metis_config(conn)["telegram_active_thread_id"] == 0
+    finally:
+        conn.close()
+
+
+
+def test_metis_desk_timer_lifecycle_tool_and_completion_alert(metis_client, monkeypatch):
+    core_db, _, client = metis_client
+    tg_sent: List[str] = []
+    monkeypatch.setattr(
+        metis_telegram,
+        "_tg_call",
+        lambda token, method, **kw: tg_sent.append(str((kw.get("json_body") or {}).get("text") or ""))
+        or {"ok": True, "result": {}},
+    )
+    client.put(
+        "/api/metis/config",
+        json={
+            "telegram_enabled": True,
+            "telegram_bot_token": "111222:timer_tok",
+            "telegram_allowed_chat_id": "555888",
+        },
+    )
+
+    # 1. Start via POST /api/metis/timer with minutes + seconds + label
+    res_start = client.post(
+        "/api/metis/timer",
+        json={"action": "start", "minutes": 10, "seconds": 30, "label": "Deep Focus"},
+    )
+    assert res_start.status_code == 200
+    t0 = res_start.json()["timer"]
+    assert t0["status"] == "running"
+    assert t0["duration_sec"] == 630
+    assert t0["label"] == "Deep Focus"
+    assert t0["run_id"] >= 1
+
+    # State endpoint exposes timer + desk_timer UI command
+    st_res = client.get("/api/metis/state")
+    assert st_res.status_code == 200
+    st_json = st_res.json()
+    assert st_json["timer"]["status"] == "running"
+    assert any(c.get("type") == "desk_timer" for c in st_json["commands"])
+
+    # Pause -> add_time -> resume -> mute
+    res_pause = client.post("/api/metis/timer", json={"action": "pause"})
+    assert res_pause.status_code == 200
+    assert res_pause.json()["timer"]["status"] == "paused"
+
+    res_add = client.post("/api/metis/timer", json={"action": "add_time", "minutes": 5})
+    assert res_add.status_code == 200
+    assert res_add.json()["timer"]["duration_sec"] >= 900
+
+    res_mute = client.post("/api/metis/timer", json={"action": "mute"})
+    assert res_mute.status_code == 200
+    assert res_mute.json()["timer"]["muted"] is True
+
+    # 2. Metis tool execution + system prompt injection
+    conn = database.get_connection(core_db)
+    try:
+        cards: Dict[str, Any] = {}
+        ui_cmds: List[Dict[str, Any]] = []
+        tool_out, tool_sum = metis_agent.execute_metis_tool(
+            conn,
+            "control_desk_timer",
+            {"action": "start", "minutes": 15, "label": "Tea"},
+            cards,
+            ui_cmds_out=ui_cmds,
+        )
+        assert tool_out["ok"] is True
+        assert tool_out["timer"]["status"] == "running"
+        assert tool_out["timer"]["label"] == "Tea"
+        assert "15:00" in tool_sum
+        assert any(c.get("type") == "desk_timer" for c in ui_cmds)
+
+        sys_inst = metis_agent.build_metis_system_instruction(conn)
+        assert "DESK TIMER: RUNNING" in sys_inst
+        assert "Tea" in sys_inst
+
+        # 3. Expiration transitions running -> done and emits exactly 1 deduplicated nudge + Telegram alert
+        future_ms = int(tool_out["timer"]["ends_at_epoch_ms"]) + 5000
+        done_timer, nudge1 = metis_agent.check_and_notify_desk_timer_completion(conn, now_ms=future_ms)
+        assert done_timer["status"] == "done"
+        assert done_timer["notified_done"] is True
+        assert nudge1 is not None
+        assert nudge1["category"] == "timer"
+        assert "Tea" in nudge1["title"]
+        assert any("Tea" in m for m in tg_sent)
+
+        # Calling again must NOT duplicate nudge or Telegram send
+        _, nudge2 = metis_agent.check_and_notify_desk_timer_completion(conn, now_ms=future_ms + 1000)
+        assert nudge2 is None
+    finally:
+        conn.close()
+
+
+
+def test_metis_briefings_rituals_nudge_dismiss_holding_guards_and_memory_edit(metis_client, monkeypatch):
+    core_db, _, client = metis_client
+    from app.apps.stocks import markets as stocks_markets
+    from app.apps.watchroom import sports as watchroom_sports
+
+    tg_pushes: List[str] = []
+    monkeypatch.setattr(
+        metis_telegram,
+        "_tg_call",
+        lambda token, method, **kw: tg_pushes.append(str((kw.get("json_body") or {}).get("text") or ""))
+        or {"ok": True, "result": {}},
+    )
+    monkeypatch.setattr(
+        stocks_markets,
+        "summarize_opening_tape_for_ai",
+        lambda: {"regime": "Soft Open", "avg_futures_chg_pct_pts": -0.55},
+    )
+    monkeypatch.setattr(
+        watchroom_sports,
+        "get_my_teams_slate",
+        lambda conn, days_ahead=2, force=False: {"events": [], "live_games": []},
+    )
+
+    client.put(
+        "/api/metis/config",
+        json={
+            "telegram_enabled": True,
+            "telegram_bot_token": "111222:brief_tok",
+            "telegram_allowed_chat_id": "555888",
+            "telegram_nudge_filter": "all",
+            "proactive_morning_brief": True,
+            "morning_brief_hour": 8,
+            "proactive_close_wrap": True,
+            "close_wrap_hour": 16,
+            "proactive_holding_alerts": True,
+        },
+    )
+
+    conn = database.get_connection(core_db)
+    try:
+        # 1. Voice/Prompt Memory Upsert, Edit, Unpin, Delete + #id in prompt
+        cards: Dict[str, Any] = {}
+        r1, _ = metis_agent.execute_metis_tool(
+            conn,
+            "remember_mentor_fact",
+            {"category": "investing_rule", "title": "Position Cap", "content": "Never exceed 12% weight."},
+            cards,
+        )
+        assert r1["status"] == "created"
+        mid = r1["memory"]["id"]
+
+        # Re-saving same title via remember_mentor_fact updates in place (no duplicate row)
+        r2, _ = metis_agent.execute_metis_tool(
+            conn,
+            "remember_mentor_fact",
+            {"category": "investing_rule", "title": "Position Cap", "content": "Cap single positions at 10%."},
+            cards,
+        )
+        assert r2["status"] == "updated"
+        assert r2["memory"]["id"] == mid
+
+        r3, _ = metis_agent.execute_metis_tool(
+            conn,
+            "manage_mentor_memory",
+            {"action": "update", "match_query": "position cap", "content": "Cap single positions at 8% + 1/3 knife starter."},
+            cards,
+        )
+        assert r3["status"] == "updated"
+        assert "8%" in r3["memory"]["content"]
+
+        r4, _ = metis_agent.execute_metis_tool(
+            conn,
+            "manage_mentor_memory",
+            {"action": "unpin", "memory_id": mid},
+            cards,
+        )
+        assert r4["memory"]["pinned"] is False
+
+        sys_prompt = metis_agent.build_metis_system_instruction(conn)
+        assert f"#{mid} [investing_rule] Position Cap:" in sys_prompt
+
+        r5, _ = metis_agent.execute_metis_tool(
+            conn,
+            "manage_mentor_memory",
+            {"action": "delete", "match_query": "Position Cap"},
+            cards,
+        )
+        assert r5["status"] == "deleted"
+        assert r5["deleted_id"] == mid
+
+        # 2. Ritual phrase triggers + 1-turn pre-execution in run_metis_turn
+        assert metis_agent.detect_briefing_phrase_trigger("Good morning, Metis") == "morning"
+        assert metis_agent.detect_briefing_phrase_trigger("How was our day, Metis?") == "day_wrap"
+        assert metis_agent.detect_briefing_phrase_trigger("What is NVDA price?") is None
+
+        seen_prompts: List[str] = []
+
+        def fake_gemini_turn(api_key, *, contents, **kw):
+            seen_prompts.append(str(contents[-1]["parts"][0]["text"]))
+            return {"text": "Here is your concise briefing.", "function_calls": [], "model": "gemini-test"}
+
+        monkeypatch.setattr(metis_agent, "call_gemini_tool_turn", fake_gemini_turn)
+
+        # Seed a portfolio holding hitting stop loss + sharp drop
+        now_iso = datetime.now(timezone.utc).isoformat()
+        conn.execute(
+            "INSERT INTO stocks (symbol, name, price, change_pct, sma_200, last_updated) VALUES ('CRM', 'Salesforce', 165.0, -0.052, 210.0, ?)",
+            (now_iso,),
+        )
+        conn.execute(
+            "INSERT INTO portfolio_holdings (symbol, shares, avg_cost, stop_loss, updated_at) VALUES ('CRM', 50, 175.0, 168.0, ?)",
+            (now_iso,),
+        )
+        conn.commit()
+
+        turn_m = metis_agent.run_metis_turn(conn, "Good morning, Metis")
+        assert any(s["tool"] == "deliver_proactive_briefing" for s in turn_m["tool_steps"])
+        assert "SYSTEM BRIEFING DATA ALREADY LOADED FOR 'MORNING'" in seen_prompts[0]
+
+        turn_w = metis_agent.run_metis_turn(conn, "How was our day, Metis?")
+        assert any(s["tool"] == "deliver_proactive_briefing" for s in turn_w["tool_steps"])
+        assert "SYSTEM BRIEFING DATA ALREADY LOADED FOR 'DAY_WRAP'" in seen_prompts[1]
+
+        # 3. Clear nudges before pulse, then test Holding Guardrails + Day Wrap + Telegram Digest Bundling
+        clr_res, _ = metis_agent.execute_metis_tool(conn, "manage_metis_nudges", {"action": "clear_all"}, cards)
+        assert clr_res["ok"] is True
+
+        # Trigger pulse at 16:20 ET (20:20 UTC in EDT on Mon 2026-06-15) -> Morning + Day Wrap + Holding Guardrails bundled into ONE Telegram push
+        tg_pushes.clear()
+        pulse = metis_agent.run_metis_proactive_pulse(
+            conn,
+            now_utc=datetime(2026, 6, 15, 20, 20, tzinfo=timezone.utc),
+        )
+        cats = {n["category"] for n in pulse["nudges"]}
+        assert "day_wrap" in cats
+        assert "holding_guard" in cats
+        assert len(tg_pushes) == 1
+        assert "Metis Pulse (" in tg_pushes[0]
+    finally:
+        conn.close()
+
+    # 4. Soft-dismiss via HTTP preserves dedup_key (same-day pulse won't recreate dismissed nudges)
+    st1 = client.get("/api/metis/state").json()
+    assert len(st1["nudges"]) >= 2
+    first_id = st1["nudges"][0]["id"]
+
+    d_single = client.delete(f"/api/metis/nudges/{first_id}")
+    assert d_single.status_code == 200
+    assert d_single.json()["dismissed"] == 1
+
+    d_all = client.post("/api/metis/nudges/dismiss", json={"read_only": False})
+    assert d_all.status_code == 200
+
+    st2 = client.get("/api/metis/state").json()
+    assert st2["nudges"] == []
+    assert st2["unread_nudge_count"] == 0
+
+    conn = database.get_connection(core_db)
+    try:
+        re_pulse = metis_agent.run_metis_proactive_pulse(
+            conn,
+            now_utc=datetime(2026, 6, 15, 20, 25, tzinfo=timezone.utc),
+        )
+        assert re_pulse["created"] == 0
+    finally:
+        conn.close()

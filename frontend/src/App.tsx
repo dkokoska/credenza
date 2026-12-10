@@ -1,6 +1,7 @@
 import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { coreApi } from "./core/api";
 import { Sidebar } from "./core/components/Sidebar";
+import { MetisGlobalWidget } from "./core/components/MetisGlobalWidget";
 import { SystemSettingsPage } from "./core/pages/SystemSettingsPage";
 import { APP_REGISTRY, resolveRoute } from "./core/registry";
 import type { AppId, AppManifest, SystemSettingsResponse } from "./core/types";
@@ -88,6 +89,14 @@ export function App() {
   useEffect(() => {
     if (isPopout || route.isCompanion || typeof BroadcastChannel === "undefined") return;
     const ch = new BroadcastChannel("credenza-companion");
+    ch.onmessage = (ev: MessageEvent) => {
+      const msg = ev.data as Record<string, unknown> | null;
+      if (!msg || typeof msg !== "object") return;
+      if (msg.type === "navigate_main" && typeof msg.hash === "string" && msg.hash.trim()) {
+        const target = msg.hash.trim();
+        window.location.hash = target.startsWith("#") ? target : `#/${target.replace(/^\/+/, "")}`;
+      }
+    };
     companionChannelRef.current = ch;
     return () => {
       if (companionChannelRef.current === ch) companionChannelRef.current = null;
@@ -232,6 +241,12 @@ export function App() {
           </Suspense>
         )}
       </div>
+      <MetisGlobalWidget
+        activeAppId={routeManifest.id}
+        activeTab={route.tab}
+        hash={hash}
+        onNavigateHash={navigateHash}
+      />
     </div>
   );
 }
