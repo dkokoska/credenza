@@ -10,7 +10,14 @@ import requests
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 
-from .database import get_connection, get_core_settings, save_core_settings
+from .database import (
+    DEFAULT_MARKET_REFRESH_SCHEDULE,
+    get_connection,
+    get_core_settings,
+    normalize_job_intervals_sec,
+    normalize_market_refresh_schedule,
+    save_core_settings,
+)
 from .llm import (
     AVAILABLE_GEMINI_LIVE_MODELS,
     AVAILABLE_GEMINI_MODELS,
@@ -26,6 +33,7 @@ from .llm import (
     probe_local_llm,
 )
 from .registry import APP_DEFINITIONS, list_registered_jobs
+from .scheduler import execute_job_sync, get_jobs_status_snapshot, notify_scheduler_wakeup
 from .url_safety import validate_local_llm_url, validate_outbound_url
 
 
@@ -43,6 +51,80 @@ class RegisteredJobMeta(BaseModel):
     name: str
     description: str
     default_enabled: bool = True
+    requires_local_llm: bool = False
+    default_interval_sec: int = 900
+    min_interval_sec: int = 30
+    max_interval_sec: int = 14400
+
+
+class MarketRefreshScheduleConfig(BaseModel):
+    mode: str = "work_hours"
+    timezone: str = "America/New_York"
+    work_start_hour: int = 7
+    work_end_hour: int = 18
+    weekdays_only: bool = True
+    active_interval_sec: int = 60
+    offhours_mode: str = "23x5_crypto"
+    offhours_interval_sec: int = 900
+    offhours_full_refresh: str = "throttled"
+    desk_extended_tickers: bool = True
+
+
+class MarketRefreshScheduleUpdate(BaseModel):
+    mode: Optional[str] = None
+    timezone: Optional[str] = None
+    work_start_hour: Optional[int] = None
+    work_end_hour: Optional[int] = None
+    weekdays_only: Optional[bool] = None
+    active_interval_sec: Optional[int] = None
+    offhours_mode: Optional[str] = None
+    offhours_interval_sec: Optional[int] = None
+    offhours_full_refresh: Optional[str] = None
+    desk_extended_tickers: Optional[bool] = None
+
+
+class BackgroundJobRuntimeStatus(BaseModel):
+    id: str
+    app_id: str
+    name: str
+    description: str
+    requires_local_llm: bool = False
+    enabled: bool = True
+    parent_app_enabled: bool = True
+    can_run: bool = True
+    effective_state: str = "active"
+    state_label: str = "Active"
+    execution_mode: str = "standard"
+    configured_interval_sec: int = 900
+    effective_interval_sec: int = 900
+    running: bool = False
+    last_run_at: Optional[str] = None
+    last_duration_ms: Optional[int] = None
+    last_status: str = "idle"
+    last_summary: str = ""
+    last_error: str = ""
+    next_run_at: Optional[str] = None
+    run_count: int = 0
+
+
+class BackgroundJobsStatusResponse(BaseModel):
+    in_active_market_window: bool
+    market_window_label: str
+    market_session: str
+    market_session_label: str
+    recommended_ticker_poll_sec: int
+    market_refresh_schedule: MarketRefreshScheduleConfig
+    local_llm_enabled: bool = False
+    local_llm_interactive_busy: bool = False
+    jobs: List[BackgroundJobRuntimeStatus] = []
+    generated_at: str
+
+
+class BackgroundJobRunResponse(BaseModel):
+    ok: bool
+    status: str
+    message: str
+    job: BackgroundJobRuntimeStatus
 
 
 class GeminiModelMeta(BaseModel):
@@ -105,8 +187,11 @@ class SystemSettingsResponse(BaseModel):
     home_airport: str = ""
     enabled_apps: Dict[str, bool]
     background_jobs: Dict[str, bool]
+    job_intervals_sec: Dict[str, int] = {}
+    market_refresh_schedule: MarketRefreshScheduleConfig = MarketRefreshScheduleConfig()
     registered_apps: List[RegisteredAppMeta]
     registered_jobs: List[RegisteredJobMeta]
+    job_statuses: List[BackgroundJobRuntimeStatus] = []
 
 
 class SystemSettingsUpdate(BaseModel):
@@ -129,6 +214,8 @@ class SystemSettingsUpdate(BaseModel):
     home_airport: Optional[str] = None
     enabled_apps: Optional[Dict[str, bool]] = None
     background_jobs: Optional[Dict[str, bool]] = None
+    job_intervals_sec: Optional[Dict[str, int]] = None
+    market_refresh_schedule: Optional[MarketRefreshScheduleUpdate] = None
 
 
 router = APIRouter(prefix="/api/system", tags=["system"])
@@ -143,7 +230,7 @@ def _mask_api_key(key: str) -> str:
     return "••••"
 
 
-def _build_response(cfg: Dict) -> SystemSettingsResponse:
+def _build_response(cfg: Dict, conn=None) -> SystemSettingsResponse:
     raw_key = str(cfg.get("gemini_api_key") or "").strip()
     raw_tmdb = str(cfg.get("tmdb_api_key") or "").strip()
     raw_gplaces = str(cfg.get("google_places_api_key") or "").strip()
@@ -152,6 +239,9 @@ def _build_response(cfg: Dict) -> SystemSettingsResponse:
     raw_live = str(cfg.get("gemini_live_model") or "").strip()
     raw_local_routing = str(cfg.get("local_llm_routing") or "hybrid").strip().lower()
     raw_app_routes = cfg.get("local_llm_app_routes") if isinstance(cfg.get("local_llm_app_routes"), dict) else {}
+    sched = normalize_market_refresh_schedule(cfg.get("market_refresh_schedule") or DEFAULT_MARKET_REFRESH_SCHEDULE)
+    intervals = normalize_job_intervals_sec(cfg.get("job_intervals_sec"))
+    snapshot = get_jobs_status_snapshot(conn)
     return SystemSettingsResponse(
         gemini_api_key="",
         gemini_api_key_configured=bool(raw_key),
@@ -178,6 +268,8 @@ def _build_response(cfg: Dict) -> SystemSettingsResponse:
         home_airport=str(cfg.get("home_airport") or "").strip(),
         enabled_apps=dict(cfg.get("enabled_apps") or {}),
         background_jobs=dict(cfg.get("background_jobs") or {}),
+        job_intervals_sec=intervals,
+        market_refresh_schedule=MarketRefreshScheduleConfig(**sched),
         registered_apps=[
             RegisteredAppMeta(
                 id=a.id,
@@ -195,9 +287,14 @@ def _build_response(cfg: Dict) -> SystemSettingsResponse:
                 name=j.name,
                 description=j.description,
                 default_enabled=j.default_enabled,
+                requires_local_llm=j.requires_local_llm,
+                default_interval_sec=j.default_interval_sec,
+                min_interval_sec=j.min_interval_sec,
+                max_interval_sec=j.max_interval_sec,
             )
             for j in list_registered_jobs()
         ],
+        job_statuses=[BackgroundJobRuntimeStatus(**j) for j in snapshot["jobs"]],
     )
 
 
@@ -205,7 +302,7 @@ def _build_response(cfg: Dict) -> SystemSettingsResponse:
 def read_system_settings():
     conn = get_connection()
     try:
-        return _build_response(get_core_settings(conn))
+        return _build_response(get_core_settings(conn), conn=conn)
     finally:
         conn.close()
 
@@ -306,10 +403,90 @@ def update_system_settings(payload: SystemSettingsUpdate):
                     merged_jobs[job_id] = bool(enabled)
             update_dict["background_jobs"] = merged_jobs
 
+        if payload.job_intervals_sec is not None:
+            merged_intervals = dict(current.get("job_intervals_sec") or {})
+            for job_id, val in payload.job_intervals_sec.items():
+                if job_id in valid_job_ids:
+                    merged_intervals[job_id] = val
+            update_dict["job_intervals_sec"] = normalize_job_intervals_sec(merged_intervals)
+
+        if payload.market_refresh_schedule is not None:
+            sched_patch = payload.market_refresh_schedule.model_dump(exclude_none=True)
+            if "mode" in sched_patch and str(sched_patch["mode"]).strip().lower() not in {
+                "work_hours",
+                "rth_only",
+                "always_fast",
+            }:
+                raise HTTPException(status_code=400, detail=f"Unsupported schedule mode '{sched_patch['mode']}'.")
+            if "timezone" in sched_patch and str(sched_patch["timezone"]).strip() not in {
+                "America/New_York",
+                "local",
+            }:
+                raise HTTPException(status_code=400, detail=f"Unsupported schedule timezone '{sched_patch['timezone']}'.")
+            if "offhours_mode" in sched_patch and str(sched_patch["offhours_mode"]).strip().lower() not in {
+                "23x5_crypto",
+                "throttled",
+                "paused",
+            }:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Unsupported off-hours mode '{sched_patch['offhours_mode']}'.",
+                )
+            if "offhours_full_refresh" in sched_patch and str(sched_patch["offhours_full_refresh"]).strip().lower() not in {
+                "throttled",
+                "paused",
+            }:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Unsupported off-hours full refresh mode '{sched_patch['offhours_full_refresh']}'.",
+                )
+            merged_sched = {**(current.get("market_refresh_schedule") or {}), **sched_patch}
+            update_dict["market_refresh_schedule"] = normalize_market_refresh_schedule(merged_sched)
+
         saved = save_core_settings(conn, update_dict)
-        return _build_response(saved)
+        notify_scheduler_wakeup()
+        return _build_response(saved, conn=conn)
     finally:
         conn.close()
+
+
+@router.get("/jobs", response_model=BackgroundJobsStatusResponse)
+def read_system_jobs():
+    conn = get_connection()
+    try:
+        return BackgroundJobsStatusResponse(**get_jobs_status_snapshot(conn))
+    finally:
+        conn.close()
+
+
+@router.post("/jobs/{job_id}/run", response_model=BackgroundJobRunResponse)
+def run_system_job_now(job_id: str):
+    try:
+        res = execute_job_sync(job_id, manual=True)
+    except KeyError:
+        raise HTTPException(status_code=404, detail=f"Unknown background job '{job_id}'.")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    snapshot = get_jobs_status_snapshot()
+    job_entry = next((j for j in snapshot["jobs"] if j["id"] == job_id), None)
+    if job_entry is None:
+        raise HTTPException(status_code=404, detail=f"Unknown background job '{job_id}'.")
+
+    status_val = str(res.get("status") or "ok")
+    if status_val == "ok":
+        msg = job_entry["last_summary"] or "Job completed."
+    elif status_val == "error":
+        msg = job_entry["last_error"] or str(res.get("error") or "Job failed.")
+    else:
+        msg = f"Job status: {status_val}"
+
+    return BackgroundJobRunResponse(
+        ok=(status_val == "ok"),
+        status=status_val,
+        message=msg,
+        job=BackgroundJobRuntimeStatus(**job_entry),
+    )
 
 
 @router.post("/local-llm/probe", response_model=LocalLlmProbeResponse)

@@ -2,18 +2,123 @@ import React, { useEffect, useMemo, useState } from "react";
 import {
   Activity,
   CheckCircle2,
+  Clock,
   Cpu,
   Eye,
   EyeOff,
   KeyRound,
   LayoutGrid,
   Loader2,
+  Play,
+  RefreshCw,
   Save,
   Wrench,
   X,
 } from "lucide-react";
 import { coreApi } from "../api";
-import type { LocalLlmProbeResponse, SystemSettingsResponse } from "../types";
+import type {
+  BackgroundJobRuntimeStatus,
+  BackgroundJobsStatusResponse,
+  LocalLlmProbeResponse,
+  MarketRefreshScheduleConfig,
+  SystemSettingsResponse,
+} from "../types";
+
+const DEFAULT_MARKET_SCHEDULE: MarketRefreshScheduleConfig = {
+  mode: "work_hours",
+  timezone: "America/New_York",
+  work_start_hour: 7,
+  work_end_hour: 18,
+  weekdays_only: true,
+  active_interval_sec: 60,
+  offhours_mode: "23x5_crypto",
+  offhours_interval_sec: 900,
+  offhours_full_refresh: "throttled",
+  desk_extended_tickers: true,
+};
+
+const HOUR_OPTIONS = Array.from({ length: 24 }, (_, h) => {
+  const disp = h === 0 ? "12:00 AM" : h < 12 ? `${h}:00 AM` : h === 12 ? "12:00 PM" : `${h - 12}:00 PM`;
+  return { value: h, label: disp };
+});
+
+const END_HOUR_OPTIONS = [
+  ...HOUR_OPTIONS.slice(1),
+  { value: 24, label: "12:00 AM (Midnight)" },
+];
+
+const PULSE_INTERVAL_OPTIONS = [
+  { value: 30, label: "30 sec" },
+  { value: 60, label: "1 min" },
+  { value: 120, label: "2 min" },
+  { value: 300, label: "5 min" },
+  { value: 600, label: "10 min" },
+  { value: 900, label: "15 min" },
+];
+
+const STANDARD_INTERVAL_OPTIONS = [
+  { value: 300, label: "5 min" },
+  { value: 600, label: "10 min" },
+  { value: 900, label: "15 min" },
+  { value: 1800, label: "30 min" },
+  { value: 3600, label: "60 min" },
+  { value: 7200, label: "2 hr" },
+];
+
+function formatDurationMs(ms?: number | null): string {
+  if (ms === null || ms === undefined || Number.isNaN(ms)) return "";
+  if (ms < 1000) return `${Math.round(ms)}ms`;
+  return `${(ms / 1000).toFixed(1)}s`;
+}
+
+function formatRelativeAgo(iso?: string | null): string {
+  if (!iso) return "Never";
+  const ts = Date.parse(iso);
+  if (!Number.isFinite(ts)) return "Never";
+  const sec = Math.max(0, Math.round((Date.now() - ts) / 1000));
+  if (sec < 5) return "just now";
+  if (sec < 60) return `${sec}s ago`;
+  const min = Math.round(sec / 60);
+  if (min < 60) return `${min}m ago`;
+  const hr = Math.round(min / 60);
+  return `${hr}h ago`;
+}
+
+function formatCountdown(iso?: string | null): string {
+  if (!iso) return "";
+  const ts = Date.parse(iso);
+  if (!Number.isFinite(ts)) return "";
+  const sec = Math.max(0, Math.round((ts - Date.now()) / 1000));
+  if (sec <= 2) return "due now";
+  if (sec < 60) return `in ${sec}s`;
+  const min = Math.floor(sec / 60);
+  const rem = sec % 60;
+  if (min < 60) return rem > 0 ? `in ${min}m ${rem}s` : `in ${min}m`;
+  return `in ${Math.round(min / 60)}h`;
+}
+
+function jobStateBadgeClass(state: string, lastStatus: string): string {
+  if (state === "running") {
+    return "bg-cyan-500/20 border-cyan-400/50 text-cyan-200";
+  }
+  if (lastStatus === "error") {
+    return "bg-rose-500/15 border-rose-500/40 text-rose-300";
+  }
+  switch (state) {
+    case "active_fast":
+      return "bg-emerald-500/15 border-emerald-500/40 text-emerald-300";
+    case "active":
+      return "bg-cyan-500/15 border-cyan-500/35 text-cyan-300";
+    case "off_hours":
+      return "bg-sky-500/15 border-sky-500/35 text-sky-300";
+    case "deferred":
+    case "paused_local_llm":
+    case "paused_app":
+      return "bg-amber-500/15 border-amber-500/35 text-amber-300";
+    default:
+      return "bg-slate-800 border-slate-700 text-slate-400";
+  }
+}
 
 interface Props {
   onSettingsSaved?: (updated: SystemSettingsResponse) => void;
@@ -46,8 +151,22 @@ export const SystemSettingsPage: React.FC<Props> = ({ onSettingsSaved, onExit })
   const [localLlmModel, setLocalLlmModel] = useState("");
   const [localLlmRouting, setLocalLlmRouting] = useState("hybrid");
   const [localLlmAppRoutes, setLocalLlmAppRoutes] = useState<Record<string, string>>({});
+  const [jobIntervalsSec, setJobIntervalsSec] = useState<Record<string, number>>({});
+  const [marketSchedule, setMarketSchedule] = useState<MarketRefreshScheduleConfig>(DEFAULT_MARKET_SCHEDULE);
+  const [jobsSnapshot, setJobsSnapshot] = useState<BackgroundJobsStatusResponse | null>(null);
+  const [runningJobs, setRunningJobs] = useState<Record<string, boolean>>({});
+  const [jobRunNotes, setJobRunNotes] = useState<Record<string, { ok: boolean; text: string }>>({});
   const [probingLocal, setProbingLocal] = useState(false);
   const [localProbe, setLocalProbe] = useState<LocalLlmProbeResponse | null>(null);
+
+  const refreshJobsTelemetry = () => {
+    coreApi
+      .getSystemJobs()
+      .then((snap) => setJobsSnapshot(snap))
+      .catch(() => {
+        // Non-fatal
+      });
+  };
 
   const loadSettings = () => {
     setErrorMsg(null);
@@ -68,12 +187,20 @@ export const SystemSettingsPage: React.FC<Props> = ({ onSettingsSaved, onExit })
         setLocalLlmModel(res.local_llm_model || "");
         setLocalLlmRouting(res.local_llm_routing || "hybrid");
         setLocalLlmAppRoutes(res.local_llm_app_routes || {});
+        setJobIntervalsSec(res.job_intervals_sec || {});
+        setMarketSchedule(res.market_refresh_schedule || DEFAULT_MARKET_SCHEDULE);
+        refreshJobsTelemetry();
       })
       .catch((err) => setErrorMsg(err instanceof Error ? err.message : "Failed to load system settings"));
   };
 
   useEffect(() => {
     loadSettings();
+    const timer = window.setInterval(() => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      refreshJobsTelemetry();
+    }, 5000);
+    return () => window.clearInterval(timer);
   }, []);
 
   useEffect(() => {
@@ -181,6 +308,8 @@ export const SystemSettingsPage: React.FC<Props> = ({ onSettingsSaved, onExit })
         local_llm_app_routes: localLlmAppRoutes,
         enabled_apps: settings.enabled_apps,
         background_jobs: settings.background_jobs,
+        job_intervals_sec: jobIntervalsSec,
+        market_refresh_schedule: marketSchedule,
       });
       setSettings(updated);
       setLocalLlmEnabled(Boolean(updated.local_llm_enabled));
@@ -188,6 +317,9 @@ export const SystemSettingsPage: React.FC<Props> = ({ onSettingsSaved, onExit })
       setLocalLlmModel(updated.local_llm_model || "");
       setLocalLlmRouting(updated.local_llm_routing || "hybrid");
       setLocalLlmAppRoutes(updated.local_llm_app_routes || {});
+      setJobIntervalsSec(updated.job_intervals_sec || jobIntervalsSec);
+      setMarketSchedule(updated.market_refresh_schedule || marketSchedule);
+      refreshJobsTelemetry();
       setNewGeminiKey("");
       setClearGeminiKey(false);
       setNewTmdbKey("");
@@ -205,6 +337,34 @@ export const SystemSettingsPage: React.FC<Props> = ({ onSettingsSaved, onExit })
       setErrorMsg(err instanceof Error ? err.message : "Failed to save system settings");
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleRunJobNow = async (jobId: string) => {
+    setRunningJobs((prev) => ({ ...prev, [jobId]: true }));
+    setJobRunNotes((prev) => {
+      const next = { ...prev };
+      delete next[jobId];
+      return next;
+    });
+    try {
+      const res = await coreApi.runSystemJob(jobId);
+      setJobRunNotes((prev) => ({
+        ...prev,
+        [jobId]: { ok: res.ok, text: res.message },
+      }));
+      refreshJobsTelemetry();
+    } catch (err) {
+      setJobRunNotes((prev) => ({
+        ...prev,
+        [jobId]: {
+          ok: false,
+          text: err instanceof Error ? err.message : "Job run failed",
+        },
+      }));
+      refreshJobsTelemetry();
+    } finally {
+      setRunningJobs((prev) => ({ ...prev, [jobId]: false }));
     }
   };
 
@@ -873,55 +1033,363 @@ export const SystemSettingsPage: React.FC<Props> = ({ onSettingsSaved, onExit })
         </div>
       </div>
 
-      {/* 3. Background Jobs */}
+      {/* 3. Background Jobs & Work-Hours Market Turbo */}
       <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-5 space-y-4">
-        <div className="flex items-center gap-2">
-          <Activity className="w-4 h-4 text-emerald-400" />
-          <div>
-            <h2 className="text-base font-semibold text-slate-100">Background Jobs</h2>
-            <p className="text-xs text-slate-400">
-              Control scheduled backend workers (automatically paused whenever their parent app is disabled)
-            </p>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Activity className="w-4 h-4 text-emerald-400" />
+            <div>
+              <h2 className="text-base font-semibold text-slate-100">
+                Background Jobs &amp; Market Refresh Schedule
+              </h2>
+              <p className="text-xs text-slate-400">
+                Configure faster work-hours ticker updates, per-job intervals, live telemetry, and manual triggers (changes apply immediately on Save)
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={refreshJobsTelemetry}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-950 hover:bg-slate-800 border border-slate-700 text-[11px] text-slate-300 transition"
+            title="Refresh live job status"
+          >
+            <RefreshCw className="w-3 h-3" /> Refresh Status
+          </button>
+        </div>
+
+        {/* Work-Hours Market Ticker Turbo Panel */}
+        <div className="rounded-lg border border-slate-800 bg-slate-950/55 p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Clock className="w-4 h-4 text-cyan-400" />
+              <span className="text-xs font-semibold text-slate-100">
+                Work-Hours Market Ticker Turbo (Alpha &amp; Desk Companion)
+              </span>
+            </div>
+            {jobsSnapshot && (
+              <span
+                className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded border text-[11px] font-medium ${
+                  jobsSnapshot.in_active_market_window
+                    ? "bg-emerald-500/15 border-emerald-500/35 text-emerald-300"
+                    : "bg-sky-500/15 border-sky-500/35 text-sky-300"
+                }`}
+              >
+                <span
+                  className={`w-1.5 h-1.5 rounded-full ${
+                    jobsSnapshot.in_active_market_window ? "bg-emerald-400 animate-pulse" : "bg-sky-400"
+                  }`}
+                />
+                {jobsSnapshot.market_window_label} · UI poll {jobsSnapshot.recommended_ticker_poll_sec}s
+              </span>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+            <label className="space-y-1">
+              <span className="text-[11px] font-medium text-slate-300 block">Schedule Mode</span>
+              <select
+                value={marketSchedule.mode}
+                onChange={(e) =>
+                  setMarketSchedule((prev) => ({ ...prev, mode: e.target.value }))
+                }
+                className="w-full px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-slate-100 focus:outline-none focus:border-cyan-500"
+              >
+                <option value="work_hours">Work Hours (Custom Window)</option>
+                <option value="rth_only">Regular Market Hours (9:30–16:00 ET)</option>
+                <option value="always_fast">Always Fast (24/7)</option>
+              </select>
+            </label>
+
+            <label className="space-y-1">
+              <span className="text-[11px] font-medium text-slate-300 block">Active Ticker Cadence</span>
+              <select
+                value={marketSchedule.active_interval_sec}
+                onChange={(e) => {
+                  const sec = Number(e.target.value);
+                  setMarketSchedule((prev) => ({ ...prev, active_interval_sec: sec }));
+                  setJobIntervalsSec((prev) => ({ ...prev, stocks_ticker_pulse: sec }));
+                }}
+                className="w-full px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-slate-100 focus:outline-none focus:border-cyan-500"
+              >
+                {!PULSE_INTERVAL_OPTIONS.some((o) => o.value === marketSchedule.active_interval_sec) && (
+                  <option value={marketSchedule.active_interval_sec}>
+                    {marketSchedule.active_interval_sec}s (custom)
+                  </option>
+                )}
+                {PULSE_INTERVAL_OPTIONS.filter((o) => o.value <= 300).map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label className="space-y-1">
+              <span className="text-[11px] font-medium text-slate-300 block">Off-Hours &amp; Weekend Behavior</span>
+              <select
+                value={marketSchedule.offhours_mode}
+                onChange={(e) =>
+                  setMarketSchedule((prev) => ({ ...prev, offhours_mode: e.target.value }))
+                }
+                className="w-full px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-slate-100 focus:outline-none focus:border-cyan-500"
+              >
+                <option value="23x5_crypto">23×5 Futures &amp; Crypto Only</option>
+                <option value="throttled">Throttled Full Ticker List</option>
+                <option value="paused">Paused Off-Hours</option>
+              </select>
+            </label>
+          </div>
+
+          {marketSchedule.mode === "work_hours" && (
+            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 text-xs items-end pt-1">
+              <label className="space-y-1">
+                <span className="text-[11px] font-medium text-slate-300 block">Work Start</span>
+                <select
+                  value={marketSchedule.work_start_hour}
+                  onChange={(e) =>
+                    setMarketSchedule((prev) => ({ ...prev, work_start_hour: Number(e.target.value) }))
+                  }
+                  className="w-full px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-slate-100 focus:outline-none focus:border-cyan-500"
+                >
+                  {HOUR_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="space-y-1">
+                <span className="text-[11px] font-medium text-slate-300 block">Work End</span>
+                <select
+                  value={marketSchedule.work_end_hour}
+                  onChange={(e) =>
+                    setMarketSchedule((prev) => ({ ...prev, work_end_hour: Number(e.target.value) }))
+                  }
+                  className="w-full px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-slate-100 focus:outline-none focus:border-cyan-500"
+                >
+                  {END_HOUR_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="space-y-1">
+                <span className="text-[11px] font-medium text-slate-300 block">Window Timezone</span>
+                <select
+                  value={marketSchedule.timezone}
+                  onChange={(e) =>
+                    setMarketSchedule((prev) => ({ ...prev, timezone: e.target.value }))
+                  }
+                  className="w-full px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-slate-100 focus:outline-none focus:border-cyan-500"
+                >
+                  <option value="America/New_York">Eastern Time (ET)</option>
+                  <option value="local">Computer Local Time</option>
+                </select>
+              </label>
+
+              <label className="inline-flex items-center gap-2 py-2 text-xs text-slate-200 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={marketSchedule.weekdays_only}
+                  onChange={(e) =>
+                    setMarketSchedule((prev) => ({ ...prev, weekdays_only: e.target.checked }))
+                  }
+                  className="rounded border-slate-700 bg-slate-950 text-cyan-500 focus:ring-cyan-500"
+                />
+                Weekdays Only (Mon–Fri)
+              </label>
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs items-center pt-1">
+            {marketSchedule.offhours_mode !== "paused" && (
+              <label className="space-y-1">
+                <span className="text-[11px] font-medium text-slate-300 block">Off-Hours Pulse Cadence</span>
+                <select
+                  value={marketSchedule.offhours_interval_sec}
+                  onChange={(e) =>
+                    setMarketSchedule((prev) => ({ ...prev, offhours_interval_sec: Number(e.target.value) }))
+                  }
+                  className="w-full px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-slate-100 focus:outline-none focus:border-cyan-500"
+                >
+                  {STANDARD_INTERVAL_OPTIONS.filter((o) => o.value <= 3600).map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+
+            <label className="space-y-1">
+              <span className="text-[11px] font-medium text-slate-300 block">Off-Hours Full 1Y Technicals</span>
+              <select
+                value={marketSchedule.offhours_full_refresh}
+                onChange={(e) =>
+                  setMarketSchedule((prev) => ({ ...prev, offhours_full_refresh: e.target.value }))
+                }
+                className="w-full px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-slate-100 focus:outline-none focus:border-cyan-500"
+              >
+                <option value="throttled">Throttled (60m+)</option>
+                <option value="paused">Paused Off-Hours</option>
+              </select>
+            </label>
+
+            <label className="inline-flex items-center gap-2 pt-4 text-xs text-slate-200 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={marketSchedule.desk_extended_tickers}
+                onChange={(e) =>
+                  setMarketSchedule((prev) => ({ ...prev, desk_extended_tickers: e.target.checked }))
+                }
+                className="rounded border-slate-700 bg-slate-950 text-cyan-500 focus:ring-cyan-500"
+              />
+              Desk Companion: 23×5 futures &amp; PRE/POST prices
+            </label>
           </div>
         </div>
 
+        {/* Registered Jobs Table with Live Telemetry, Intervals & Run Now */}
         <div className="divide-y divide-slate-800/80 border border-slate-800 rounded-lg overflow-hidden">
           {settings.registered_jobs.map((job) => {
             const jobEnabled = settings.background_jobs[job.id] ?? job.default_enabled;
             const parentEnabled = settings.enabled_apps[job.app_id] ?? true;
+            const runtime: BackgroundJobRuntimeStatus | undefined =
+              jobsSnapshot?.jobs?.find((j) => j.id === job.id) ??
+              settings.job_statuses?.find((j) => j.id === job.id);
+            const isRunning = Boolean(runningJobs[job.id] || runtime?.running);
+            const configuredSec =
+              jobIntervalsSec[job.id] ??
+              runtime?.configured_interval_sec ??
+              job.default_interval_sec ??
+              900;
+            const intervalOpts =
+              job.id === "stocks_ticker_pulse" ? PULSE_INTERVAL_OPTIONS : STANDARD_INTERVAL_OPTIONS;
+            const blockedReason = !parentEnabled
+              ? "Parent app is disabled"
+              : job.requires_local_llm && !localLlmEnabled
+              ? "Enable Local LLM to run this job"
+              : null;
+            const note = jobRunNotes[job.id];
+            const stateKey = runtime?.effective_state || (jobEnabled ? "active" : "paused_job");
+            const stateLabel =
+              runtime?.state_label ||
+              (!parentEnabled
+                ? "Paused (App disabled)"
+                : !jobEnabled
+                ? "Paused"
+                : job.requires_local_llm && !localLlmEnabled
+                ? "Paused (Local LLM disabled)"
+                : "Active");
+
             return (
               <div
                 key={job.id}
-                className="flex items-center justify-between gap-4 px-4 py-3 bg-slate-950/40"
+                className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3 bg-slate-950/40"
               >
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2">
+                <div className="min-w-0 space-y-1 flex-1">
+                  <div className="flex flex-wrap items-center gap-2">
                     <span className="text-sm font-semibold text-slate-100">{job.name}</span>
-                    {!parentEnabled && (
-                      <span className="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-[10px] text-amber-300">
-                        Paused (parent app disabled)
+                    <span
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[10.5px] font-medium ${jobStateBadgeClass(
+                        isRunning ? "running" : stateKey,
+                        runtime?.last_status || "idle"
+                      )}`}
+                    >
+                      {isRunning && <Loader2 className="w-2.5 h-2.5 animate-spin" />}
+                      {isRunning ? "Running..." : stateLabel}
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-400">{job.description}</p>
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-400 tabular-nums">
+                    <span>
+                      Last:{" "}
+                      <span className="text-slate-200">
+                        {formatRelativeAgo(runtime?.last_run_at)}
+                      </span>
+                      {runtime?.last_duration_ms != null && (
+                        <span className="text-slate-500"> · {formatDurationMs(runtime.last_duration_ms)}</span>
+                      )}
+                    </span>
+                    {runtime?.next_run_at && jobEnabled && parentEnabled && (
+                      <span>
+                        Next: <span className="text-cyan-300">{formatCountdown(runtime.next_run_at)}</span>
+                      </span>
+                    )}
+                    {runtime?.last_summary && runtime.last_status !== "error" && (
+                      <span className="text-slate-300 truncate max-w-md">{runtime.last_summary}</span>
+                    )}
+                    {runtime?.last_status === "error" && runtime.last_error && (
+                      <span className="text-rose-300 truncate max-w-md">{runtime.last_error}</span>
+                    )}
+                    {note && (
+                      <span className={note.ok ? "text-emerald-300" : "text-rose-300"}>
+                        {note.text}
                       </span>
                     )}
                   </div>
-                  <p className="text-xs text-slate-400 mt-0.5">{job.description}</p>
                 </div>
 
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={jobEnabled}
-                  onClick={() => toggleJob(job.id)}
-                  title={jobEnabled ? "Pause background job" : "Enable background job"}
-                  className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors ${
-                    jobEnabled ? "bg-cyan-500" : "bg-slate-700"
-                  }`}
-                >
-                  <span
-                    className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow transition ${
-                      jobEnabled ? "translate-x-4" : "translate-x-0"
+                <div className="flex items-center gap-2.5 shrink-0">
+                  <select
+                    aria-label={`${job.name} interval`}
+                    value={configuredSec}
+                    onChange={(e) => {
+                      const sec = Number(e.target.value);
+                      setJobIntervalsSec((prev) => ({ ...prev, [job.id]: sec }));
+                      if (job.id === "stocks_ticker_pulse") {
+                        setMarketSchedule((prev) => ({ ...prev, active_interval_sec: sec }));
+                      }
+                    }}
+                    title="Scheduled cadence"
+                    className="px-2 py-1 rounded-lg bg-slate-950 border border-slate-700 text-[11px] text-slate-200 focus:outline-none focus:border-cyan-500"
+                  >
+                    {!intervalOpts.some((o) => o.value === configuredSec) && (
+                      <option value={configuredSec}>{configuredSec}s</option>
+                    )}
+                    {intervalOpts.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        Every {opt.label}
+                      </option>
+                    ))}
+                  </select>
+
+                  <button
+                    type="button"
+                    disabled={isRunning || Boolean(blockedReason)}
+                    onClick={() => void handleRunJobNow(job.id)}
+                    title={blockedReason || `Run ${job.name} now`}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[11px] font-semibold text-slate-200 disabled:opacity-45 disabled:cursor-not-allowed transition"
+                  >
+                    {isRunning ? (
+                      <Loader2 className="w-3 h-3 animate-spin text-cyan-400" />
+                    ) : (
+                      <Play className="w-3 h-3 text-emerald-400" />
+                    )}
+                    Run Now
+                  </button>
+
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={jobEnabled}
+                    onClick={() => toggleJob(job.id)}
+                    title={jobEnabled ? "Pause background job" : "Enable background job"}
+                    className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors ${
+                      jobEnabled ? "bg-cyan-500" : "bg-slate-700"
                     }`}
-                  />
-                </button>
+                  >
+                    <span
+                      className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow transition ${
+                        jobEnabled ? "translate-x-4" : "translate-x-0"
+                      }`}
+                    />
+                  </button>
+                </div>
               </div>
             );
           })}

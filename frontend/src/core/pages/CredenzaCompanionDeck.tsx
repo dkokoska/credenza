@@ -73,8 +73,9 @@ interface TickerItem {
   label: string;
   price: number;
   changePct: number | null;
-  group: "Portfolio" | "Index" | "Rate" | "Crypto";
+  group: "Portfolio" | "Futures" | "Index" | "Rate" | "Crypto";
   format: "currency" | "points" | "percent";
+  extBadge?: "PRE" | "POST";
 }
 
 type DeskThemeId =
@@ -379,6 +380,7 @@ const CLOCK_24H_STORAGE_KEY = "credenza_desk_clock_24h";
 const PINNED_MODE_STORAGE_KEY = "credenza_desk_pinned_mode";
 const HIDE_MARKETS_TICKER_KEY = "credenza_desk_hide_markets_ticker";
 const HIDE_SPORTS_TICKER_KEY = "credenza_desk_hide_sports_ticker";
+const DESK_EXT_TICKER_KEY = "credenza_desk_ext_tickers";
 
 function WeatherIcon({
   code,
@@ -1016,11 +1018,41 @@ export const CredenzaCompanionDeck: React.FC<Props> = ({ hash, onNavigateHash })
     dayPnl: number;
     dayPnlPct: number | null;
     totalValue: number;
+    extPnl?: number | null;
+    extPnlPct?: number | null;
+    extSession?: string | null;
   } | null>(null);
   const [sportsEvents, setSportsEvents] = useState<SportsEventItem[]>([]);
+  const [hasLiveSports, setHasLiveSports] = useState(false);
+  const [tickerPollMs, setTickerPollMs] = useState(60_000);
+  const [deskExtOverride, setDeskExtOverride] = useState<boolean | null>(() => {
+    try {
+      const saved = localStorage.getItem(DESK_EXT_TICKER_KEY);
+      if (saved === "1") return true;
+      if (saved === "0") return false;
+      return null;
+    } catch {
+      return null;
+    }
+  });
   const [sysSettings, setSysSettings] = useState<SystemSettingsResponse | null>(null);
   const [localProbe, setLocalProbe] = useState<LocalLlmProbeResponse | null>(null);
   const [refreshingFeeds, setRefreshingFeeds] = useState(false);
+  const localProbedOnceRef = useRef(false);
+
+  const effectiveExtTickers =
+    deskExtOverride ?? (sysSettings?.market_refresh_schedule?.desk_extended_tickers ?? true);
+
+  const toggleDeskExtTickers = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    const next = !effectiveExtTickers;
+    setDeskExtOverride(next);
+    try {
+      localStorage.setItem(DESK_EXT_TICKER_KEY, next ? "1" : "0");
+    } catch {
+      // Ignore storage errors
+    }
+  };
 
   // Scratchpad
   const [scratchpad, setScratchpad] = useState<string>(() => {
@@ -1041,28 +1073,71 @@ export const CredenzaCompanionDeck: React.FC<Props> = ({ hash, onNavigateHash })
   }, [scratchpad]);
 
   const loadTickers = useCallback(async () => {
-    const [mktRes, portRes] = await Promise.allSettled([
-      stocksApi.getMarketsOverview(false),
-      stocksApi.getPortfolio(),
-    ]);
+    const mktRes = await stocksApi.getMarketsOverview(false).then(
+      (value) => ({ status: "fulfilled" as const, value }),
+      (reason) => ({ status: "rejected" as const, reason })
+    );
+
+    const sessionKey =
+      mktRes.status === "fulfilled"
+        ? (mktRes.value.opening_tape?.session || "").toLowerCase()
+        : "";
+    const useExtQuotes = Boolean(effectiveExtTickers && sessionKey !== "regular");
+
+    const portRes = await stocksApi.getPortfolio(useExtQuotes).then(
+      (value) => ({ status: "fulfilled" as const, value }),
+      (reason) => ({ status: "rejected" as const, reason })
+    );
 
     const items: TickerItem[] = [];
     const seen = new Set<string>();
+
+    if (useExtQuotes && mktRes.status === "fulfilled") {
+      const futures = mktRes.value.futures || [];
+      for (const futTarget of [
+        { raw: "ES=F", disp: "ES" },
+        { raw: "NQ=F", disp: "NQ" },
+      ]) {
+        const fut = futures.find(
+          (f) => f.symbol?.toUpperCase() === futTarget.raw || f.display_symbol?.toUpperCase() === futTarget.disp
+        );
+        if (fut && typeof fut.price === "number" && !seen.has(futTarget.disp)) {
+          seen.add(futTarget.raw);
+          seen.add(futTarget.disp);
+          items.push({
+            key: `fut-${futTarget.disp}`,
+            symbol: futTarget.disp,
+            label: fut.name || futTarget.disp,
+            price: fut.price,
+            changePct: typeof fut.change_pct === "number" ? fut.change_pct * 100 : null,
+            group: "Futures",
+            format: "points",
+          });
+        }
+      }
+    }
 
     if (portRes.status === "fulfilled") {
       const p = portRes.value;
       if (p.holdings.length > 0 || p.total_value > 0) {
         setPortfolioDayPnl({
           dayPnl: p.day_pnl,
-          dayPnlPct: p.day_pnl_pct ?? null,
+          dayPnlPct: typeof p.day_pnl_pct === "number" ? p.day_pnl_pct * 100 : null,
           totalValue: p.total_value,
+          extPnl: useExtQuotes && typeof p.extended_pnl === "number" ? p.extended_pnl : null,
+          extPnlPct:
+            useExtQuotes && typeof p.extended_pnl_pct === "number" ? p.extended_pnl_pct * 100 : null,
+          extSession: useExtQuotes ? p.extended_session ?? null : null,
         });
       } else {
         setPortfolioDayPnl(null);
       }
       for (const h of p.holdings) {
         const sym = h.symbol.toUpperCase();
-        if (typeof h.price === "number" && !seen.has(sym)) {
+        const showExt = useExtQuotes && typeof h.ext_price === "number" && h.ext_price > 0;
+        const displayPx = showExt ? h.ext_price : h.price;
+        const rawChgPct = showExt ? (h.ext_change_pct ?? h.change_pct) : h.change_pct;
+        if (typeof displayPx === "number" && !seen.has(sym)) {
           seen.add(sym);
           if (sym === "BTC-USD") seen.add("BTC");
           if (sym === "BTC") seen.add("BTC-USD");
@@ -1070,10 +1145,17 @@ export const CredenzaCompanionDeck: React.FC<Props> = ({ hash, onNavigateHash })
             key: `port-${sym}`,
             symbol: sym,
             label: h.name || sym,
-            price: h.price,
-            changePct: h.change_pct ?? null,
+            price: displayPx,
+            changePct: typeof rawChgPct === "number" ? rawChgPct * 100 : null,
             group: "Portfolio",
             format: "currency",
+            extBadge: showExt
+              ? h.ext_session === "pre"
+                ? "PRE"
+                : h.ext_session === "post"
+                ? "POST"
+                : undefined
+              : undefined,
           });
         }
       }
@@ -1110,7 +1192,7 @@ export const CredenzaCompanionDeck: React.FC<Props> = ({ hash, onNavigateHash })
             symbol: target.displaySymbol,
             label: match.name || target.displaySymbol,
             price: match.price,
-            changePct: match.change_pct ?? null,
+            changePct: typeof match.change_pct === "number" ? match.change_pct * 100 : null,
             group: target.group,
             format: target.format,
           });
@@ -1119,15 +1201,17 @@ export const CredenzaCompanionDeck: React.FC<Props> = ({ hash, onNavigateHash })
     }
 
     setTickers(items);
-  }, []);
+  }, [effectiveExtTickers]);
 
   const loadSports = useCallback(async () => {
     try {
       const res = await watchroomApi.getMyTeamsSports(14, false);
+      const liveGames = res.live_games || [];
+      setHasLiveSports(liveGames.length > 0);
       const seenIds = new Set<string>();
       const merged: SportsEventItem[] = [];
       for (const ev of [
-        ...(res.live_games || []),
+        ...liveGames,
         ...(res.upcoming_games || []),
         ...(res.recent_results || []),
       ]) {
@@ -1141,18 +1225,34 @@ export const CredenzaCompanionDeck: React.FC<Props> = ({ hash, onNavigateHash })
     }
   }, []);
 
-  const loadAiStatus = useCallback(async () => {
+  const syncPollSchedule = useCallback(async () => {
+    try {
+      const jobsSnap = await coreApi.getSystemJobs();
+      const sec = jobsSnap.recommended_ticker_poll_sec;
+      if (typeof sec === "number" && Number.isFinite(sec)) {
+        setTickerPollMs(Math.max(30_000, Math.min(300_000, Math.round(sec * 1000))));
+      }
+    } catch {
+      // Non-fatal
+    }
+  }, []);
+
+  const loadAiStatus = useCallback(async (probeLocal = false) => {
     try {
       const settings = await coreApi.getSystemSettings();
       setSysSettings(settings);
       if (settings.local_llm_enabled) {
-        try {
-          const probe = await coreApi.probeLocalLlm({});
-          setLocalProbe(probe);
-        } catch {
-          setLocalProbe(null);
+        if (probeLocal || !localProbedOnceRef.current) {
+          localProbedOnceRef.current = true;
+          try {
+            const probe = await coreApi.probeLocalLlm({});
+            setLocalProbe(probe);
+          } catch {
+            setLocalProbe(null);
+          }
         }
       } else {
+        localProbedOnceRef.current = false;
         setLocalProbe(null);
       }
     } catch {
@@ -1162,17 +1262,33 @@ export const CredenzaCompanionDeck: React.FC<Props> = ({ hash, onNavigateHash })
 
   useEffect(() => {
     void loadTickers();
+    const idStocks = window.setInterval(() => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      void loadTickers();
+    }, tickerPollMs);
+    return () => window.clearInterval(idStocks);
+  }, [loadTickers, tickerPollMs]);
+
+  useEffect(() => {
     void loadSports();
-    void loadAiStatus();
-    const idStocks = window.setInterval(() => void loadTickers(), 60_000);
-    const idSports = window.setInterval(() => void loadSports(), 45_000);
-    const idAi = window.setInterval(() => void loadAiStatus(), 60_000);
-    return () => {
-      window.clearInterval(idStocks);
-      window.clearInterval(idSports);
-      window.clearInterval(idAi);
-    };
-  }, [loadTickers, loadSports, loadAiStatus]);
+    const sportsMs = hasLiveSports ? 30_000 : 300_000;
+    const idSports = window.setInterval(() => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      void loadSports();
+    }, sportsMs);
+    return () => window.clearInterval(idSports);
+  }, [loadSports, hasLiveSports]);
+
+  useEffect(() => {
+    void loadAiStatus(true);
+    void syncPollSchedule();
+    const idAi = window.setInterval(() => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      void loadAiStatus(false);
+      void syncPollSchedule();
+    }, 300_000);
+    return () => window.clearInterval(idAi);
+  }, [loadAiStatus, syncPollSchedule]);
 
   const handleManualRefreshAll = async () => {
     setRefreshingFeeds(true);
@@ -1186,7 +1302,8 @@ export const CredenzaCompanionDeck: React.FC<Props> = ({ hash, onNavigateHash })
       loadTickers(),
       loadSports(),
       loadCurrentLocationWeather(true),
-      loadAiStatus(),
+      loadAiStatus(true),
+      syncPollSchedule(),
     ]);
     setRefreshingFeeds(false);
   };
@@ -1293,6 +1410,27 @@ export const CredenzaCompanionDeck: React.FC<Props> = ({ hash, onNavigateHash })
           >
             <Activity className={`w-6 h-6 ${isLight ? "text-emerald-600" : "text-emerald-400"}`} />
             <span className={`${theme.textSecondary} uppercase tracking-wider text-base`}>Markets</span>
+            <span
+              role="button"
+              tabIndex={0}
+              onClick={toggleDeskExtTickers}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  toggleDeskExtTickers(e as unknown as React.MouseEvent);
+                }
+              }}
+              title={
+                effectiveExtTickers
+                  ? "23×5 Extended & Futures overlay ON outside RTH (click to toggle)"
+                  : "23×5 Extended & Futures overlay OFF (click to enable)"
+              }
+              className={`px-2 py-0.5 rounded text-xs font-bold border transition ${
+                effectiveExtTickers ? theme.accentSoft : `${theme.badgeCls} ${theme.textMuted} opacity-75`
+              }`}
+            >
+              23×5
+            </span>
             {portfolioDayPnl && (
               <span
                 className={`px-2.5 py-0.5 rounded text-base tabular-nums border ${
@@ -1306,10 +1444,16 @@ export const CredenzaCompanionDeck: React.FC<Props> = ({ hash, onNavigateHash })
                 }`}
                 title={`Total Portfolio Value: $${portfolioDayPnl.totalValue.toLocaleString(undefined, { maximumFractionDigits: 0 })}`}
               >
-                Day {portfolioDayPnl.dayPnl >= 0 ? "+" : "-"}$
-                {Math.abs(portfolioDayPnl.dayPnl).toLocaleString(undefined, { maximumFractionDigits: 0 })}
-                {typeof portfolioDayPnl.dayPnlPct === "number"
-                  ? ` (${portfolioDayPnl.dayPnlPct >= 0 ? "+" : ""}${portfolioDayPnl.dayPnlPct.toFixed(2)}%)`
+                {typeof portfolioDayPnl.extPnl === "number" ? "Ext " : "Day "}
+                {(typeof portfolioDayPnl.extPnl === "number" ? portfolioDayPnl.extPnl : portfolioDayPnl.dayPnl) >= 0
+                  ? "+"
+                  : "-"}
+                $
+                {Math.abs(
+                  typeof portfolioDayPnl.extPnl === "number" ? portfolioDayPnl.extPnl : portfolioDayPnl.dayPnl
+                ).toLocaleString(undefined, { maximumFractionDigits: 0 })}
+                {typeof (portfolioDayPnl.extPnlPct ?? portfolioDayPnl.dayPnlPct) === "number"
+                  ? ` (${(portfolioDayPnl.extPnlPct ?? portfolioDayPnl.dayPnlPct)! >= 0 ? "+" : ""}${(portfolioDayPnl.extPnlPct ?? portfolioDayPnl.dayPnlPct)!.toFixed(2)}%)`
                   : ""}
               </span>
             )}
@@ -1334,6 +1478,8 @@ export const CredenzaCompanionDeck: React.FC<Props> = ({ hash, onNavigateHash })
                         className={`text-sm px-1.5 py-0.5 rounded font-bold uppercase ${
                           item.group === "Portfolio"
                             ? theme.portTagCls
+                            : item.group === "Futures"
+                            ? theme.accentSoft
                             : item.group === "Crypto"
                             ? theme.cryptoTagCls
                             : theme.tagCls
@@ -1341,6 +1487,8 @@ export const CredenzaCompanionDeck: React.FC<Props> = ({ hash, onNavigateHash })
                       >
                         {item.group === "Portfolio"
                           ? "HOLD"
+                          : item.group === "Futures"
+                          ? "FUT"
                           : item.group === "Index"
                           ? "IDX"
                           : item.group === "Rate"
@@ -1348,6 +1496,11 @@ export const CredenzaCompanionDeck: React.FC<Props> = ({ hash, onNavigateHash })
                           : "CRY"}
                       </span>
                       <span className={`font-bold ${theme.textPrimary}`}>{item.symbol}</span>
+                      {item.extBadge && (
+                        <span className="text-[11px] px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 text-amber-300 font-bold">
+                          {item.extBadge}
+                        </span>
+                      )}
                       <span className={theme.textSecondary}>
                         {item.format === "currency"
                           ? `$${item.price.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
@@ -2071,6 +2224,11 @@ export const CredenzaCompanionDeck: React.FC<Props> = ({ hash, onNavigateHash })
                 <textarea
                   rows={2}
                   value={askInput}
+                  onFocus={() => {
+                    if (sysSettings?.local_llm_enabled && !localProbe?.reachable) {
+                      void loadAiStatus(true);
+                    }
+                  }}
                   onChange={(e) => setAskInput(e.target.value)}
                   onKeyDown={(e) => {
                     if (e.key === "Enter" && !e.shiftKey) {
@@ -2102,7 +2260,7 @@ export const CredenzaCompanionDeck: React.FC<Props> = ({ hash, onNavigateHash })
                 </div>
                 <button
                   type="button"
-                  onClick={() => void loadAiStatus()}
+                  onClick={() => void loadAiStatus(true)}
                   className={`text-sm ${theme.textMuted} hover:opacity-100 inline-flex items-center gap-1`}
                   title="Re-check local & cloud models"
                 >
@@ -2205,6 +2363,15 @@ export const CredenzaCompanionDeck: React.FC<Props> = ({ hash, onNavigateHash })
           >
             <Trophy className="w-6 h-6 text-amber-400" />
             My Teams
+            {hasLiveSports && (
+              <span
+                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 text-xs font-bold"
+                title="Live game active — polling every 30s"
+              >
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                LIVE
+              </span>
+            )}
           </button>
 
           <div className="flex-1 min-w-0 overflow-hidden ticker-container">

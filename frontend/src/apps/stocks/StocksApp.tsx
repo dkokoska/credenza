@@ -1,5 +1,6 @@
 import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { X } from "lucide-react";
+import { coreApi } from "../../core/api";
 import type { AppShellProps } from "../../core/types";
 import { StandardAgentWorkspace } from "../../core/components/StandardAgentWorkspace";
 import { api } from "./api";
@@ -121,6 +122,7 @@ export const StocksApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
   const [refreshVersion, setRefreshVersion] = useState(0);
   const [priceRefreshVersion, setPriceRefreshVersion] = useState(0);
   const [portfolioVersion, setPortfolioVersion] = useState(0);
+  const [pollIntervalMs, setPollIntervalMs] = useState(60_000);
   const btcHydratedRef = useRef(false);
   const mutationSeqRef = useRef(0);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -229,13 +231,35 @@ export const StocksApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
   }, [loadPortfolioMap, loadPreBuy, loadAlerts, loadOpeningTape]);
 
   useEffect(() => {
+    const syncPollCadence = () => {
+      coreApi
+        .getSystemJobs()
+        .then((res) => {
+          const sec = res.recommended_ticker_poll_sec;
+          if (typeof sec === "number" && Number.isFinite(sec)) {
+            setPollIntervalMs(Math.max(30_000, Math.min(300_000, Math.round(sec * 1000))));
+          }
+        })
+        .catch(() => {
+          // non-fatal
+        });
+    };
+    syncPollCadence();
+    const id = setInterval(() => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      syncPollCadence();
+    }, 5 * 60_000);
+    return () => clearInterval(id);
+  }, []);
+
+  useEffect(() => {
     loadWatchlistAndBenchmarks();
     const timer = setInterval(() => {
       if (typeof document !== "undefined" && document.hidden) return;
       loadWatchlistAndBenchmarks();
-    }, 60_000);
+    }, pollIntervalMs);
     return () => clearInterval(timer);
-  }, [loadWatchlistAndBenchmarks]);
+  }, [loadWatchlistAndBenchmarks, pollIntervalMs]);
 
   const navigateStockTab = useCallback(
     (tab: StockTab) => {

@@ -1,4 +1,5 @@
 import base64
+from contextlib import contextmanager
 import contextvars
 import inspect
 import json
@@ -6,6 +7,7 @@ import logging
 import os
 import re
 import sqlite3
+import threading
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -34,6 +36,58 @@ _ACTIVE_LLM_APP_ID: contextvars.ContextVar[str] = contextvars.ContextVar("active
 _LAST_LLM_MODEL_USED: contextvars.ContextVar[str] = contextvars.ContextVar("last_llm_model_used", default="")
 _LOCAL_MODELS_CACHE: Dict[str, Tuple[float, List[Dict[str, Any]]]] = {}
 _LOCAL_MODELS_CACHE_TTL = 30.0
+
+_LOCAL_CONTENTION_LOCK = threading.Lock()
+_INTERACTIVE_LOCAL_INFLIGHT = 0
+_LAST_INTERACTIVE_LOCAL_MONO = 0.0
+_BACKGROUND_LOCAL_SCOPE: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "background_local_scope", default=False
+)
+
+
+@contextmanager
+def background_local_llm_scope():
+    """Mark execution as a background scheduled job so it won't trigger interactive contention."""
+    token = _BACKGROUND_LOCAL_SCOPE.set(True)
+    try:
+        yield
+    finally:
+        _BACKGROUND_LOCAL_SCOPE.reset(token)
+
+
+@contextmanager
+def _track_local_llm_call():
+    """Track interactive calls against llama-server so background jobs can defer cleanly."""
+    global _INTERACTIVE_LOCAL_INFLIGHT, _LAST_INTERACTIVE_LOCAL_MONO
+    if _BACKGROUND_LOCAL_SCOPE.get():
+        yield
+        return
+    with _LOCAL_CONTENTION_LOCK:
+        _INTERACTIVE_LOCAL_INFLIGHT += 1
+    try:
+        yield
+    finally:
+        with _LOCAL_CONTENTION_LOCK:
+            _INTERACTIVE_LOCAL_INFLIGHT = max(0, _INTERACTIVE_LOCAL_INFLIGHT - 1)
+            _LAST_INTERACTIVE_LOCAL_MONO = time.monotonic()
+
+
+def is_interactive_local_llm_busy(cooldown_sec: float = 3.0) -> bool:
+    """Return True if an interactive local LLM request is active or finished within cooldown_sec."""
+    with _LOCAL_CONTENTION_LOCK:
+        if _INTERACTIVE_LOCAL_INFLIGHT > 0:
+            return True
+        if _LAST_INTERACTIVE_LOCAL_MONO > 0.0 and (time.monotonic() - _LAST_INTERACTIVE_LOCAL_MONO) < cooldown_sec:
+            return True
+        return False
+
+
+def reset_local_llm_contention_state() -> None:
+    """Reset interactive local LLM contention counters (for tests)."""
+    global _INTERACTIVE_LOCAL_INFLIGHT, _LAST_INTERACTIVE_LOCAL_MONO
+    with _LOCAL_CONTENTION_LOCK:
+        _INTERACTIVE_LOCAL_INFLIGHT = 0
+        _LAST_INTERACTIVE_LOCAL_MONO = 0.0
 
 AVAILABLE_GEMINI_MODELS: List[Dict[str, str]] = [
     {
@@ -326,11 +380,12 @@ def probe_local_llm(url: str, model: str = "", run_test: bool = False) -> Dict[s
                     }
                 ],
             }
-            resp = requests.post(
-                f"{clean_url}/v1/chat/completions",
-                json=payload,
-                timeout=(10, 60),
-            )
+            with _track_local_llm_call():
+                resp = requests.post(
+                    f"{clean_url}/v1/chat/completions",
+                    json=payload,
+                    timeout=(10, 60),
+                )
             elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 1)
             res["test_latency_ms"] = elapsed_ms
             if resp.status_code != 200:
@@ -628,11 +683,12 @@ def _call_local_llm_json(
         "messages": [{"role": "user", "content": msg_content}],
     }
     try:
-        resp = requests.post(
-            f"{clean_url}/v1/chat/completions",
-            json=req_body,
-            timeout=(10, max(timeout, 90)),
-        )
+        with _track_local_llm_call():
+            resp = requests.post(
+                f"{clean_url}/v1/chat/completions",
+                json=req_body,
+                timeout=(10, max(timeout, 90)),
+            )
     except requests.exceptions.Timeout as exc:
         raise ValueError(f"Local LLM network error: timed out (model={model_id}).") from exc
     except requests.RequestException as exc:
@@ -783,11 +839,12 @@ def _call_local_llm_tool_turn(
         ]
 
     try:
-        resp = requests.post(
-            f"{clean_url}/v1/chat/completions",
-            json=req_body,
-            timeout=(10, max(timeout, 90)),
-        )
+        with _track_local_llm_call():
+            resp = requests.post(
+                f"{clean_url}/v1/chat/completions",
+                json=req_body,
+                timeout=(10, max(timeout, 90)),
+            )
     except requests.exceptions.Timeout as exc:
         raise ValueError(f"Local LLM network error: timed out (model={model_id}).") from exc
     except requests.RequestException as exc:

@@ -205,7 +205,7 @@ export const SettingsPage: React.FC<Props> = ({ onSaved }) => {
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs pt-2">
           <label className="space-y-1">
-            <span className="text-slate-300 block">Background Refresh Interval (minutes)</span>
+            <span className="text-slate-300 block">Full Technicals &amp; Rescore Interval (minutes)</span>
             <input
               type="number"
               min={1}
@@ -215,6 +215,9 @@ export const SettingsPage: React.FC<Props> = ({ onSaved }) => {
               }
               className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-slate-100"
             />
+            <span className="text-[11px] text-slate-400 block pt-0.5">
+              Synced with System Settings (1Y technicals &amp; scores). Fast Work-Hours ticker refresh is configured in System Settings.
+            </span>
           </label>
         </div>
         <div className="flex items-center gap-3 pt-2">

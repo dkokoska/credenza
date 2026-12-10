@@ -615,13 +615,69 @@ def compute_macro_signals(frames: Dict[str, pd.DataFrame]) -> List[Dict[str, Any
     return signals
 
 
+def get_effective_markets_cache_ttl_sec() -> int:
+    """Return dynamic market overview cache TTL (faster during active work-hours window)."""
+    try:
+        from ...core.scheduler import get_active_market_cache_ttl_sec
+
+        return get_active_market_cache_ttl_sec(default_ttl=CACHE_TTL_SECONDS)
+    except Exception:
+        return CACHE_TTL_SECONDS
+
+
+def refresh_23x5_futures_tape(force_refresh: bool = True) -> int:
+    """Refresh live 23x5 US equity futures quotes and update the cached Opening Tape if present."""
+    live_fut = fetch_extended_quotes([s[0] for s in US_FUTURES], force_refresh=force_refresh)
+    if not live_fut:
+        return 0
+    updated_count = 0
+    cached = _CACHE.get("data")
+    now = datetime.now(timezone.utc)
+    if isinstance(cached, dict):
+        futures = cached.get("futures") or []
+        for item in futures:
+            live = live_fut.get(item.get("symbol"))
+            if not live:
+                continue
+            reg_p = live.get("regular_price")
+            if reg_p is not None and reg_p > 0:
+                item["price"] = round(float(reg_p), 4)
+                if live.get("regular_change") is not None:
+                    item["change"] = round(float(live["regular_change"]), 4)
+                if live.get("regular_change_pct") is not None:
+                    item["change_pct"] = round(float(live["regular_change_pct"]), 6)
+                spark = list(item.get("sparkline") or [])
+                if not spark or abs(float(spark[-1]) - float(reg_p)) > 1e-6:
+                    spark.append(round(float(reg_p), 4))
+                    item["sparkline"] = spark[-30:]
+                updated_count += 1
+        cached["opening_tape"] = compute_opening_tape(
+            futures=futures,
+            europe=cached.get("europe") or [],
+            asia=cached.get("asia") or [],
+            indices=cached.get("indices") or [],
+            fx_rates=cached.get("fx_rates") or [],
+            commodities=cached.get("commodities") or [],
+            now_utc=now,
+        )
+        cached["updated_at"] = now.isoformat()
+        _CACHE["ts"] = now
+    else:
+        for sym, _, _ in US_FUTURES:
+            live = live_fut.get(sym)
+            if live and live.get("regular_price"):
+                updated_count += 1
+    return updated_count
+
+
 def get_markets_overview(force_refresh: bool = False) -> Dict[str, Any]:
     now = datetime.now(timezone.utc)
+    effective_ttl = get_effective_markets_cache_ttl_sec()
     if (
         not force_refresh
         and _CACHE["data"] is not None
         and _CACHE["ts"] is not None
-        and (now - _CACHE["ts"]).total_seconds() < CACHE_TTL_SECONDS
+        and (now - _CACHE["ts"]).total_seconds() < effective_ttl
     ):
         return _CACHE["data"]
 

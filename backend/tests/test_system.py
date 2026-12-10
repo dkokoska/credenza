@@ -43,6 +43,7 @@ def test_system_settings_defaults_and_updates(system_client):
     assert body["background_jobs"]["stocks_watchlist_refresh"] is True
     assert {a["id"] for a in body["registered_apps"]} == {"stocks", "essays", "baseball", "sitroom", "watchroom", "trips", "games", "sidequest"}
     assert {j["id"] for j in body["registered_jobs"]} == {
+        "stocks_ticker_pulse",
         "stocks_watchlist_refresh",
         "stocks_local_digest",
         "sitroom_intel_refresh",
@@ -936,6 +937,203 @@ def test_system_desk_live_streams_presets_and_resolver_mocked(system_client, mon
 
     assert client.post("/api/system/desk-streams/resolve", json={"url": "https://evil.example.com/live"}).status_code == 400
     assert client.post("/api/system/desk-streams/resolve", json={}).status_code == 400
+
+
+def test_work_hours_window_job_plans_and_dynamic_markets_ttl(system_client, monkeypatch):
+    from datetime import datetime, timezone
+    from app.apps.stocks import markets
+    from app.core import scheduler
+    from app.core.registry import get_registered_job
+
+    db_file, client = system_client
+    scheduler.reset_scheduler_state()
+
+    default_sched = {
+        "mode": "work_hours",
+        "timezone": "America/New_York",
+        "work_start_hour": 7,
+        "work_end_hour": 18,
+        "weekdays_only": True,
+        "active_interval_sec": 60,
+        "offhours_mode": "23x5_crypto",
+        "offhours_interval_sec": 900,
+        "offhours_full_refresh": "throttled",
+        "desk_extended_tickers": True,
+    }
+
+    # Tuesday 10:00 AM EST (15:00 UTC in December) -> inside Mon-Fri 07:00-18:00 ET
+    tue_10am_et = datetime(2026, 12, 8, 15, 0, tzinfo=timezone.utc)
+    win_work = scheduler.evaluate_market_window(default_sched, now_utc=tue_10am_et)
+    assert win_work["in_active_window"] is True
+    assert win_work["recommended_ticker_poll_sec"] == 60
+
+    # Tuesday 08:00 PM EST (01:00 UTC next day in December) -> outside 07:00-18:00 ET
+    tue_8pm_et = datetime(2026, 12, 9, 1, 0, tzinfo=timezone.utc)
+    win_off = scheduler.evaluate_market_window(default_sched, now_utc=tue_8pm_et)
+    assert win_off["in_active_window"] is False
+    assert win_off["recommended_ticker_poll_sec"] == 180
+
+    # Saturday 10:00 AM EST -> weekend off-hours
+    sat_10am_et = datetime(2026, 12, 12, 15, 0, tzinfo=timezone.utc)
+    win_wknd = scheduler.evaluate_market_window(default_sched, now_utc=sat_10am_et)
+    assert win_wknd["in_active_window"] is False
+
+    # rth_only mode: Tuesday 08:00 AM EST (premarket) is outside RTH; 10:00 AM EST is inside
+    tue_8am_et = datetime(2026, 12, 8, 13, 0, tzinfo=timezone.utc)
+    rth_sched = {**default_sched, "mode": "rth_only", "active_interval_sec": 30}
+    assert scheduler.evaluate_market_window(rth_sched, now_utc=tue_8am_et)["in_active_window"] is False
+    assert scheduler.evaluate_market_window(rth_sched, now_utc=tue_10am_et)["in_active_window"] is True
+
+    # always_fast mode stays active even on Saturday
+    fast_sched = {**default_sched, "mode": "always_fast", "active_interval_sec": 30}
+    win_always = scheduler.evaluate_market_window(fast_sched, now_utc=sat_10am_et)
+    assert win_always["in_active_window"] is True
+    assert win_always["recommended_ticker_poll_sec"] == 30
+
+    # Dynamic markets.py cache TTL tracks active window
+    assert client.put(
+        "/api/system/settings",
+        json={"market_refresh_schedule": {"mode": "always_fast", "active_interval_sec": 60}},
+    ).status_code == 200
+    assert markets.get_effective_markets_cache_ttl_sec() == 55
+
+    # Job plans: active work-hours pulse vs off-hours 23x5_crypto vs paused local LLM
+    conn = database.get_connection(db_file)
+    try:
+        cfg = database.get_core_settings(conn)
+    finally:
+        conn.close()
+
+    pulse_def = get_registered_job("stocks_ticker_pulse")
+    full_def = get_registered_job("stocks_watchlist_refresh")
+    local_def = get_registered_job("stocks_local_digest")
+    assert pulse_def and full_def and local_def
+
+    plan_work = scheduler.compute_job_plan(pulse_def, {**cfg, "market_refresh_schedule": default_sched}, now_utc=tue_10am_et)
+    assert plan_work["can_run"] is True
+    assert plan_work["execution_mode"] == "full_prices"
+    assert plan_work["effective_interval_sec"] == 60
+    assert plan_work["effective_state"] == "active_fast"
+
+    plan_off = scheduler.compute_job_plan(pulse_def, {**cfg, "market_refresh_schedule": default_sched}, now_utc=sat_10am_et)
+    assert plan_off["can_run"] is True
+    assert plan_off["execution_mode"] == "23x5_crypto"
+    assert plan_off["effective_state"] == "off_hours"
+
+    plan_paused = scheduler.compute_job_plan(
+        pulse_def,
+        {**cfg, "market_refresh_schedule": {**default_sched, "offhours_mode": "paused"}},
+        now_utc=sat_10am_et,
+    )
+    assert plan_paused["can_run"] is False
+    assert plan_paused["effective_state"] == "off_hours"
+
+    plan_full_off = scheduler.compute_job_plan(full_def, {**cfg, "market_refresh_schedule": default_sched}, now_utc=sat_10am_et)
+    assert plan_full_off["can_run"] is True
+    assert plan_full_off["effective_interval_sec"] >= 3600
+
+    plan_local = scheduler.compute_job_plan(local_def, {**cfg, "local_llm_enabled": False, "background_jobs": {**cfg["background_jobs"], "stocks_local_digest": True}})
+    assert plan_local["can_run"] is False
+    assert plan_local["effective_state"] == "paused_local_llm"
+    assert "Local LLM disabled" in plan_local["state_label"]
+
+
+def test_system_jobs_endpoints_telemetry_interval_sync_and_contention_guard(system_client, monkeypatch):
+    from app.apps.stocks import markets
+    from app.core import scheduler
+
+    db_file, client = system_client
+    scheduler.reset_scheduler_state()
+    llm.reset_local_llm_contention_state()
+
+    # 1. Bidirectional sync between System Settings job_intervals_sec and Alpha /api/settings
+    r_sys = client.put(
+        "/api/system/settings",
+        json={
+            "job_intervals_sec": {"stocks_watchlist_refresh": 600},
+            "market_refresh_schedule": {"mode": "always_fast", "active_interval_sec": 30},
+        },
+    )
+    assert r_sys.status_code == 200, r_sys.text
+    sys_body = r_sys.json()
+    assert sys_body["job_intervals_sec"]["stocks_ticker_pulse"] == 30
+    assert sys_body["market_refresh_schedule"]["active_interval_sec"] == 30
+    assert sys_body["job_intervals_sec"]["stocks_watchlist_refresh"] == 600
+    assert client.get("/api/settings").json()["refresh_interval_minutes"] == 10
+
+    r_alpha = client.put("/api/settings", json={"refresh_interval_minutes": 20})
+    assert r_alpha.status_code == 200, r_alpha.text
+    assert client.get("/api/system/settings").json()["job_intervals_sec"]["stocks_watchlist_refresh"] == 1200
+
+    # 2. Manual job run updates telemetry & status snapshot
+    called = []
+    monkeypatch.setattr(
+        "app.apps.stocks.market_data.refresh_watchlist_prices",
+        lambda conn: called.append("prices") or {"refreshed": 12, "failed": 0, "symbols": [], "mode": "prices_only"},
+    )
+    monkeypatch.setattr(
+        markets,
+        "get_markets_overview",
+        lambda force_refresh=False: called.append(f"overview:{force_refresh}") or {"updated_at": "now"},
+    )
+
+    r_run = client.post("/api/system/jobs/stocks_ticker_pulse/run")
+    assert r_run.status_code == 200, r_run.text
+    run_body = r_run.json()
+    assert run_body["ok"] is True
+    assert run_body["status"] == "ok"
+    assert "12 tickers" in run_body["message"]
+    assert run_body["job"]["last_status"] == "ok"
+    assert run_body["job"]["run_count"] >= 1
+    assert run_body["job"]["last_duration_ms"] is not None
+    assert "prices" in called and "overview:True" in called
+
+    r_jobs = client.get("/api/system/jobs")
+    assert r_jobs.status_code == 200
+    jobs_body = r_jobs.json()
+    assert jobs_body["recommended_ticker_poll_sec"] == 30
+    pulse_item = next(j for j in jobs_body["jobs"] if j["id"] == "stocks_ticker_pulse")
+    assert pulse_item["last_status"] == "ok"
+    assert pulse_item["run_count"] >= 1
+
+    # Unknown job -> 404; local job when Local LLM disabled -> 400
+    assert client.post("/api/system/jobs/does_not_exist/run").status_code == 404
+    r_local_blocked = client.post("/api/system/jobs/stocks_local_digest/run")
+    assert r_local_blocked.status_code == 400
+    assert "Local LLM" in r_local_blocked.json()["detail"]
+
+    # 3. Local LLM Contention Guard defers scheduled local jobs when interactive call is active
+    assert client.put(
+        "/api/system/settings",
+        json={
+            "local_llm_enabled": True,
+            "background_jobs": {"stocks_local_digest": True},
+        },
+    ).status_code == 200
+
+    digest_calls = []
+    monkeypatch.setattr(
+        "app.apps.stocks.ai.generate_local_watchlist_digest",
+        lambda conn, force_refresh=True: digest_calls.append("ran"),
+    )
+
+    with llm._track_local_llm_call():
+        assert llm.is_interactive_local_llm_busy() is True
+        res_deferred = scheduler.execute_job_sync("stocks_local_digest", manual=False)
+        assert res_deferred["status"] == "deferred"
+        assert res_deferred["retry_in_sec"] == 30
+        assert digest_calls == []
+
+    snap_after = client.get("/api/system/jobs").json()
+    digest_status = next(j for j in snap_after["jobs"] if j["id"] == "stocks_local_digest")
+    assert digest_status["effective_state"] == "deferred"
+    assert "Deferred" in digest_status["state_label"]
+
+    llm.reset_local_llm_contention_state()
+    res_ok = scheduler.execute_job_sync("stocks_local_digest", manual=False)
+    assert res_ok["status"] == "ok"
+    assert digest_calls == ["ran"]
+
 
 
 

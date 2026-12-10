@@ -1,5 +1,7 @@
 import { request } from "./http";
 import type {
+  BackgroundJobRunResponse,
+  BackgroundJobsStatusResponse,
   DeskAskRequest,
   DeskAskResponse,
   DeskLiveStreamPreset,
@@ -38,6 +40,12 @@ export const coreApi = {
     request<LocalLlmProbeResponse>("/api/system/local-llm/probe", {
       method: "POST",
       body: JSON.stringify(payload),
+    }),
+  getSystemJobs: () => request<BackgroundJobsStatusResponse>("/api/system/jobs"),
+  runSystemJob: (jobId: string) =>
+    request<BackgroundJobRunResponse>(`/api/system/jobs/${encodeURIComponent(jobId)}/run`, {
+      method: "POST",
+      timeoutMs: 120_000,
     }),
   getDeskWeather: (opts?: {
     city?: string;

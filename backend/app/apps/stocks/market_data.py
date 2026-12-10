@@ -485,25 +485,13 @@ def _refresh_watchlist_batched(
     return {"refreshed": len(refreshed), "failed": len(failed), "symbols": refreshed}
 
 
-def refresh_watchlist_prices(conn: sqlite3.Connection) -> Dict[str, Any]:
-    """Lightweight price-only refresh using 5d daily bars without full technicals or scoring."""
-    with _REFRESH_LOCK:
-        return _refresh_watchlist_prices_impl(conn)
-
-
-def _refresh_watchlist_prices_impl(conn: sqlite3.Connection) -> Dict[str, Any]:
-    rows = conn.execute(
-        """
-        SELECT symbol, yahoo_symbol FROM stocks
-        WHERE in_watchlist = 1 OR is_benchmark = 1
-           OR symbol IN (SELECT symbol FROM portfolio_holdings)
-           OR symbol IN (SELECT symbol FROM prebuy_items)
-        """
-    ).fetchall()
-    targets = [(r["symbol"], r["yahoo_symbol"] or r["symbol"]) for r in rows]
+def _apply_5d_price_frames(
+    conn: sqlite3.Connection,
+    targets: List[Tuple[str, str]],
+) -> Tuple[List[str], List[str]]:
+    """Fetch 5d daily frames for targets and update lightweight OHLCV/price columns."""
     if not targets:
-        return {"refreshed": 0, "failed": 0, "symbols": [], "mode": "prices_only"}
-
+        return [], []
     frames_by_sym = _download_chunk_frames(targets, period="5d", chunk_size=100)
     now = datetime.now(timezone.utc).isoformat()
     refreshed: List[str] = []
@@ -594,6 +582,29 @@ def _refresh_watchlist_prices_impl(conn: sqlite3.Connection) -> Dict[str, Any]:
         refreshed.append(sym)
 
     conn.commit()
+    return refreshed, failed
+
+
+def refresh_watchlist_prices(conn: sqlite3.Connection) -> Dict[str, Any]:
+    """Lightweight price-only refresh using 5d daily bars without full technicals or scoring."""
+    with _REFRESH_LOCK:
+        return _refresh_watchlist_prices_impl(conn)
+
+
+def _refresh_watchlist_prices_impl(conn: sqlite3.Connection) -> Dict[str, Any]:
+    rows = conn.execute(
+        """
+        SELECT symbol, yahoo_symbol FROM stocks
+        WHERE in_watchlist = 1 OR is_benchmark = 1
+           OR symbol IN (SELECT symbol FROM portfolio_holdings)
+           OR symbol IN (SELECT symbol FROM prebuy_items)
+        """
+    ).fetchall()
+    targets = [(r["symbol"], r["yahoo_symbol"] or r["symbol"]) for r in rows]
+    if not targets:
+        return {"refreshed": 0, "failed": 0, "symbols": [], "mode": "prices_only"}
+
+    refreshed, failed = _apply_5d_price_frames(conn, targets)
     try:
         from .portfolio import record_portfolio_snapshot
 
@@ -601,6 +612,40 @@ def _refresh_watchlist_prices_impl(conn: sqlite3.Connection) -> Dict[str, Any]:
     except Exception:
         pass
     return {"refreshed": len(refreshed), "failed": len(failed), "symbols": refreshed, "mode": "prices_only"}
+
+
+def refresh_23x5_and_crypto_prices(conn: sqlite3.Connection) -> Dict[str, Any]:
+    """Off-hours pulse: refresh 24/7 crypto pairs in stocks DB and 23x5 US equity futures tape."""
+    with _REFRESH_LOCK:
+        rows = conn.execute(
+            """
+            SELECT symbol, yahoo_symbol FROM stocks
+            WHERE (symbol LIKE '%-USD' OR yahoo_symbol LIKE '%-USD')
+              AND (
+                  in_watchlist = 1 OR is_benchmark = 1
+                  OR symbol IN (SELECT symbol FROM portfolio_holdings)
+                  OR symbol IN (SELECT symbol FROM prebuy_items)
+              )
+            """
+        ).fetchall()
+        targets = [(r["symbol"], r["yahoo_symbol"] or r["symbol"]) for r in rows]
+        refreshed, failed = _apply_5d_price_frames(conn, targets)
+
+    fut_refreshed = 0
+    try:
+        from .markets import refresh_23x5_futures_tape
+
+        fut_refreshed = refresh_23x5_futures_tape(force_refresh=True)
+    except Exception:
+        fut_refreshed = 0
+
+    return {
+        "refreshed": len(refreshed),
+        "failed": len(failed),
+        "futures_refreshed": fut_refreshed,
+        "symbols": refreshed,
+        "mode": "23x5_crypto",
+    }
 
 
 def refresh_watchlist_stocks(conn: sqlite3.Connection) -> Dict[str, Any]:

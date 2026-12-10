@@ -5,9 +5,104 @@ import threading
 from pathlib import Path
 from typing import Any, Callable, Dict, List
 
-from .registry import get_default_background_jobs, get_default_enabled_apps
+from .registry import (
+    get_default_background_jobs,
+    get_default_enabled_apps,
+    get_default_job_intervals_sec,
+    list_registered_jobs,
+)
 
 DB_PATH = Path(__file__).resolve().parent.parent.parent / "stockpicker.db"
+
+DEFAULT_MARKET_REFRESH_SCHEDULE: Dict[str, Any] = {
+    "mode": "work_hours",                 # "work_hours" | "rth_only" | "always_fast"
+    "timezone": "America/New_York",       # "America/New_York" | "local"
+    "work_start_hour": 7,                 # 0..23
+    "work_end_hour": 18,                  # 1..24
+    "weekdays_only": True,                # Mon-Fri
+    "active_interval_sec": 60,            # 30..3600 (default 1 min)
+    "offhours_mode": "23x5_crypto",       # "23x5_crypto" | "throttled" | "paused"
+    "offhours_interval_sec": 900,         # 60..14400 (default 15 min)
+    "offhours_full_refresh": "throttled", # "throttled" | "paused"
+    "desk_extended_tickers": True,        # Show pre/post & ES/NQ futures on Desk ticker outside RTH
+}
+
+_VALID_SCHEDULE_MODES = {"work_hours", "rth_only", "always_fast"}
+_VALID_SCHEDULE_TIMEZONES = {"America/New_York", "local"}
+_VALID_OFFHOURS_MODES = {"23x5_crypto", "throttled", "paused"}
+_VALID_OFFHOURS_FULL = {"throttled", "paused"}
+
+
+def normalize_market_refresh_schedule(raw: Any) -> Dict[str, Any]:
+    merged = dict(DEFAULT_MARKET_REFRESH_SCHEDULE)
+    if not isinstance(raw, dict):
+        return merged
+
+    mode = str(raw.get("mode") or merged["mode"]).strip().lower()
+    if mode in _VALID_SCHEDULE_MODES:
+        merged["mode"] = mode
+
+    tz = str(raw.get("timezone") or merged["timezone"]).strip()
+    if tz in _VALID_SCHEDULE_TIMEZONES:
+        merged["timezone"] = tz
+
+    try:
+        if raw.get("work_start_hour") is not None:
+            merged["work_start_hour"] = max(0, min(23, int(raw["work_start_hour"])))
+    except (TypeError, ValueError):
+        pass
+
+    try:
+        if raw.get("work_end_hour") is not None:
+            merged["work_end_hour"] = max(1, min(24, int(raw["work_end_hour"])))
+    except (TypeError, ValueError):
+        pass
+
+    if raw.get("weekdays_only") is not None:
+        merged["weekdays_only"] = bool(raw["weekdays_only"])
+
+    try:
+        if raw.get("active_interval_sec") is not None:
+            merged["active_interval_sec"] = max(30, min(3600, int(raw["active_interval_sec"])))
+    except (TypeError, ValueError):
+        pass
+
+    off_mode = str(raw.get("offhours_mode") or merged["offhours_mode"]).strip().lower()
+    if off_mode in _VALID_OFFHOURS_MODES:
+        merged["offhours_mode"] = off_mode
+
+    try:
+        if raw.get("offhours_interval_sec") is not None:
+            merged["offhours_interval_sec"] = max(60, min(14400, int(raw["offhours_interval_sec"])))
+    except (TypeError, ValueError):
+        pass
+
+    off_full = str(raw.get("offhours_full_refresh") or merged["offhours_full_refresh"]).strip().lower()
+    if off_full in _VALID_OFFHOURS_FULL:
+        merged["offhours_full_refresh"] = off_full
+
+    if raw.get("desk_extended_tickers") is not None:
+        merged["desk_extended_tickers"] = bool(raw["desk_extended_tickers"])
+
+    return merged
+
+
+def normalize_job_intervals_sec(raw: Any) -> Dict[str, int]:
+    defaults = get_default_job_intervals_sec()
+    if not isinstance(raw, dict):
+        return defaults
+    defs_by_id = {j.id: j for j in list_registered_jobs()}
+    out = dict(defaults)
+    for k, v in raw.items():
+        job_def = defs_by_id.get(str(k))
+        if not job_def:
+            continue
+        try:
+            sec = int(v)
+            out[job_def.id] = max(job_def.min_interval_sec, min(job_def.max_interval_sec, sec))
+        except (TypeError, ValueError):
+            continue
+    return out
 
 _SCHEMA_INITIALIZERS: List[Callable[[sqlite3.Connection], None]] = []
 _WAL_LOCK = threading.Lock()
@@ -71,6 +166,8 @@ def _default_core_settings() -> Dict[str, Any]:
         "home_airport": "",
         "enabled_apps": get_default_enabled_apps(),
         "background_jobs": get_default_background_jobs(),
+        "job_intervals_sec": get_default_job_intervals_sec(),
+        "market_refresh_schedule": dict(DEFAULT_MARKET_REFRESH_SCHEDULE),
     }
 
 
@@ -181,6 +278,8 @@ def get_core_settings(conn: sqlite3.Connection) -> Dict[str, Any]:
         "home_airport": defaults["home_airport"],
         "enabled_apps": dict(defaults["enabled_apps"]),
         "background_jobs": dict(defaults["background_jobs"]),
+        "job_intervals_sec": dict(defaults["job_intervals_sec"]),
+        "market_refresh_schedule": dict(defaults["market_refresh_schedule"]),
     }
     for row in rows:
         key = row["key"]
@@ -193,6 +292,10 @@ def get_core_settings(conn: sqlite3.Connection) -> Dict[str, Any]:
             for k, v in parsed.items():
                 merged[str(k)] = bool(v)
             result[key] = merged
+        elif key == "job_intervals_sec":
+            result[key] = normalize_job_intervals_sec(parsed)
+        elif key == "market_refresh_schedule":
+            result[key] = normalize_market_refresh_schedule(parsed)
         elif key == "local_llm_app_routes" and isinstance(parsed, dict):
             result[key] = {str(k): str(v) for k, v in parsed.items()}
         elif key == "local_llm_enabled":
@@ -203,6 +306,29 @@ def get_core_settings(conn: sqlite3.Connection) -> Dict[str, Any]:
 
 
 def save_core_settings(conn: sqlite3.Connection, payload: Dict[str, Any]) -> Dict[str, Any]:
+    to_save = dict(payload)
+
+    # Keep stocks_ticker_pulse interval <-> market_refresh_schedule.active_interval_sec aligned
+    has_intervals = "job_intervals_sec" in to_save and isinstance(to_save["job_intervals_sec"], dict)
+    has_schedule = "market_refresh_schedule" in to_save and isinstance(to_save["market_refresh_schedule"], dict)
+    if has_intervals or has_schedule:
+        existing = get_core_settings(conn)
+        merged_intervals = normalize_job_intervals_sec(
+            {**(existing.get("job_intervals_sec") or {}), **(to_save.get("job_intervals_sec") or {})}
+        )
+        merged_schedule = normalize_market_refresh_schedule(
+            {**(existing.get("market_refresh_schedule") or {}), **(to_save.get("market_refresh_schedule") or {})}
+        )
+        if has_schedule and to_save["market_refresh_schedule"].get("active_interval_sec") is not None:
+            merged_intervals["stocks_ticker_pulse"] = max(30, min(3600, int(merged_schedule["active_interval_sec"])))
+        elif has_intervals and to_save["job_intervals_sec"].get("stocks_ticker_pulse") is not None:
+            merged_schedule["active_interval_sec"] = max(30, min(3600, int(merged_intervals["stocks_ticker_pulse"])))
+        if has_intervals:
+            to_save["job_intervals_sec"] = merged_intervals
+        elif has_schedule:
+            to_save["job_intervals_sec"] = merged_intervals
+        to_save["market_refresh_schedule"] = merged_schedule
+
     for key in (
         "gemini_api_key",
         "gemini_model",
@@ -219,19 +345,33 @@ def save_core_settings(conn: sqlite3.Connection, payload: Dict[str, Any]) -> Dic
         "home_airport",
         "enabled_apps",
         "background_jobs",
+        "job_intervals_sec",
+        "market_refresh_schedule",
     ):
-        if key in payload and payload[key] is not None:
+        if key in to_save and to_save[key] is not None:
             conn.execute(
                 "INSERT INTO core_settings (key, value) VALUES (?, ?) "
                 "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                (key, json.dumps(payload[key])),
+                (key, json.dumps(to_save[key])),
             )
 
-    if "gemini_api_key" in payload and payload["gemini_api_key"] is not None and _table_exists(conn, "settings"):
+    if "gemini_api_key" in to_save and to_save["gemini_api_key"] is not None and _table_exists(conn, "settings"):
         conn.execute(
             "INSERT INTO settings (key, value) VALUES ('gemini_api_key', ?) "
             "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            (json.dumps(str(payload["gemini_api_key"])),),
+            (json.dumps(str(to_save["gemini_api_key"])),),
+        )
+
+    if (
+        isinstance(to_save.get("job_intervals_sec"), dict)
+        and to_save["job_intervals_sec"].get("stocks_watchlist_refresh") is not None
+        and _table_exists(conn, "settings")
+    ):
+        mins = max(1, int(round(int(to_save["job_intervals_sec"]["stocks_watchlist_refresh"]) / 60)))
+        conn.execute(
+            "INSERT INTO settings (key, value) VALUES ('refresh_interval_minutes', ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (json.dumps(mins),),
         )
 
     conn.commit()

@@ -9,11 +9,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from .apps.baseball.media import run_local_player_badge_tagger
 from .apps.baseball.router import router as baseball_router
 from .apps.essays.router import router as essays_router
-from .apps.sitroom.ai_brief import run_local_osint_triage
-from .apps.sitroom.intel import warm_sitroom_caches
 from .apps.sitroom.router import router as sitroom_router
 from .apps.watchroom.firetv import clear_firetv_sessions
 from .apps.watchroom.googletv import clear_googletv_sessions
@@ -24,9 +21,7 @@ from .apps.games.db import init_games_db
 from .apps.games.router import router as games_router
 from .apps.sidequest.db import init_sidequest_db
 from .apps.sidequest.router import router as sidequest_router
-from .apps.stocks.ai import generate_local_watchlist_digest
 from .apps.stocks.durability import backfill_baseline_price_targets
-from .apps.stocks.market_data import refresh_watchlist_stocks
 from .apps.stocks.routers import ai, endgame, insider, markets, news, portfolio, prebuy, settings, stocks, youtube
 from .apps.stocks.schema import get_settings
 from .apps.stocks.scoring import rescore_all_stocks
@@ -36,6 +31,7 @@ from .core.agent_toolkits import register_builtin_app_agents
 from .core.database import get_connection, get_core_settings, init_db
 from .core.llm import reset_active_llm_app, set_active_llm_app
 from .core.live_router import router as live_router
+from .core.scheduler import start_background_scheduler, stop_background_scheduler
 
 logger = logging.getLogger(__name__)
 
@@ -71,120 +67,9 @@ def _should_run_local_job(conn, app_id: str, job_id: str) -> bool:
     )
 
 
-def _get_refresh_interval_minutes() -> int:
-    conn = get_connection()
-    try:
-        cfg = get_settings(conn)
-        return max(1, int(cfg.get("refresh_interval_minutes", 15)))
-    finally:
-        conn.close()
-
-
-def _run_scheduled_stocks_refresh() -> None:
-    conn = get_connection()
-    try:
-        if _should_run_stocks_refresh(conn):
-            refresh_watchlist_stocks(conn)
-    finally:
-        conn.close()
-
-
-def _run_scheduled_sitroom_refresh() -> None:
-    conn = get_connection()
-    try:
-        if _should_run_sitroom_refresh(conn):
-            warm_sitroom_caches(conn)
-    finally:
-        conn.close()
-
-
-async def _sitroom_background_refresh_loop():
-    try:
-        await asyncio.sleep(20)
-        while True:
-            try:
-                await asyncio.to_thread(_run_scheduled_sitroom_refresh)
-            except asyncio.CancelledError:
-                raise
-            except Exception:
-                logger.exception("Background sitroom intel refresh failed")
-            await asyncio.sleep(600)
-    except asyncio.CancelledError:
-        return
-
-
-def _run_scheduled_sitroom_local_triage() -> None:
-    conn = get_connection()
-    try:
-        if _should_run_local_job(conn, "sitroom", "sitroom_local_triage"):
-            run_local_osint_triage(conn, force=True)
-    finally:
-        conn.close()
-
-
-async def _sitroom_local_triage_loop():
-    try:
-        await asyncio.sleep(45)
-        while True:
-            try:
-                await asyncio.to_thread(_run_scheduled_sitroom_local_triage)
-            except asyncio.CancelledError:
-                raise
-            except Exception:
-                logger.warning("Background sitroom local triage skipped or failed", exc_info=True)
-            await asyncio.sleep(900)
-    except asyncio.CancelledError:
-        return
-
-
-def _run_scheduled_stocks_local_digest() -> None:
-    conn = get_connection()
-    try:
-        if _should_run_local_job(conn, "stocks", "stocks_local_digest"):
-            generate_local_watchlist_digest(conn, force_refresh=True)
-    finally:
-        conn.close()
-
-
-def _run_scheduled_baseball_local_scout() -> None:
-    conn = get_connection()
-    try:
-        if _should_run_local_job(conn, "baseball", "baseball_local_scout"):
-            run_local_player_badge_tagger(conn, force_refresh=True)
-    finally:
-        conn.close()
-
-
-async def _local_digest_and_scout_loop():
-    try:
-        await asyncio.sleep(90)
-        while True:
-            for fn, label in (
-                (_run_scheduled_stocks_local_digest, "Alpha local watchlist digest"),
-                (_run_scheduled_baseball_local_scout, "Bullpen local role tagger"),
-            ):
-                try:
-                    await asyncio.to_thread(fn)
-                except asyncio.CancelledError:
-                    raise
-                except Exception:
-                    logger.warning("%s skipped or failed", label, exc_info=True)
-            await asyncio.sleep(1800)
-    except asyncio.CancelledError:
-        return
-
-
 async def _background_refresh_loop():
-    while True:
-        try:
-            interval_min = await asyncio.to_thread(_get_refresh_interval_minutes)
-            await asyncio.sleep(interval_min * 60)
-            await asyncio.to_thread(_run_scheduled_stocks_refresh)
-        except asyncio.CancelledError:
-            break
-        except Exception:
-            logger.exception("Background stocks refresh failed")
-            await asyncio.sleep(60)
+    """Backward-compatible placeholder retained for existing test monkeypatches."""
+    return
 
 
 @asynccontextmanager
@@ -220,22 +105,11 @@ async def lifespan(app: FastAPI):
     finally:
         conn.close()
 
-    task = asyncio.create_task(_background_refresh_loop())
-    sitroom_task = asyncio.create_task(_sitroom_background_refresh_loop())
-    sitroom_triage_task = asyncio.create_task(_sitroom_local_triage_loop())
-    local_digest_task = asyncio.create_task(_local_digest_and_scout_loop())
+    scheduler_tasks = start_background_scheduler()
     try:
         yield
     finally:
-        task.cancel()
-        sitroom_task.cancel()
-        sitroom_triage_task.cancel()
-        local_digest_task.cancel()
-        for t in (task, sitroom_task, sitroom_triage_task, local_digest_task):
-            try:
-                await t
-            except asyncio.CancelledError:
-                pass
+        await stop_background_scheduler(scheduler_tasks)
         clear_firetv_sessions()
         clear_googletv_sessions()
 

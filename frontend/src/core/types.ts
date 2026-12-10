@@ -44,6 +44,67 @@ export interface RegisteredJobMeta {
   name: string;
   description: string;
   default_enabled: boolean;
+  requires_local_llm?: boolean;
+  default_interval_sec?: number;
+  min_interval_sec?: number;
+  max_interval_sec?: number;
+}
+
+export interface MarketRefreshScheduleConfig {
+  mode: "work_hours" | "rth_only" | "always_fast" | string;
+  timezone: "America/New_York" | "local" | string;
+  work_start_hour: number;
+  work_end_hour: number;
+  weekdays_only: boolean;
+  active_interval_sec: number;
+  offhours_mode: "23x5_crypto" | "throttled" | "paused" | string;
+  offhours_interval_sec: number;
+  offhours_full_refresh: "throttled" | "paused" | string;
+  desk_extended_tickers: boolean;
+}
+
+export interface BackgroundJobRuntimeStatus {
+  id: string;
+  app_id: string;
+  name: string;
+  description: string;
+  requires_local_llm: boolean;
+  enabled: boolean;
+  parent_app_enabled: boolean;
+  can_run: boolean;
+  effective_state: string;
+  state_label: string;
+  execution_mode: string;
+  configured_interval_sec: number;
+  effective_interval_sec: number;
+  running: boolean;
+  last_run_at?: string | null;
+  last_duration_ms?: number | null;
+  last_status: string;
+  last_summary: string;
+  last_error: string;
+  next_run_at?: string | null;
+  run_count: number;
+}
+
+export interface BackgroundJobsStatusResponse {
+  in_active_market_window: boolean;
+  market_window_label: string;
+  market_session: string;
+  market_session_label: string;
+  recommended_ticker_poll_sec: number;
+  market_refresh_schedule: MarketRefreshScheduleConfig;
+  local_llm_enabled: boolean;
+  local_llm_interactive_busy: boolean;
+  jobs: BackgroundJobRuntimeStatus[];
+  generated_at: string;
+}
+
+export interface BackgroundJobRunResponse {
+  ok: boolean;
+  status: string;
+  message: string;
+  job: BackgroundJobRuntimeStatus;
 }
 
 export interface GeminiModelMeta {
@@ -100,8 +161,11 @@ export interface SystemSettingsResponse {
   home_airport?: string;
   enabled_apps: Record<string, boolean>;
   background_jobs: Record<string, boolean>;
+  job_intervals_sec?: Record<string, number>;
+  market_refresh_schedule?: MarketRefreshScheduleConfig;
   registered_apps: RegisteredAppMeta[];
   registered_jobs: RegisteredJobMeta[];
+  job_statuses?: BackgroundJobRuntimeStatus[];
 }
 
 export interface SystemSettingsUpdate {
@@ -124,6 +188,8 @@ export interface SystemSettingsUpdate {
   home_airport?: string;
   enabled_apps?: Record<string, boolean>;
   background_jobs?: Record<string, boolean>;
+  job_intervals_sec?: Record<string, number>;
+  market_refresh_schedule?: Partial<MarketRefreshScheduleConfig>;
 }
 
 export interface DeskWeatherDay {

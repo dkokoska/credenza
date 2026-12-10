@@ -1,0 +1,642 @@
+import asyncio
+from datetime import datetime, timedelta, timezone
+import logging
+import sqlite3
+import threading
+import time
+from typing import Any, Dict, List, Optional, Tuple
+from zoneinfo import ZoneInfo
+
+from .database import (
+    DEFAULT_MARKET_REFRESH_SCHEDULE,
+    get_connection,
+    get_core_settings,
+    normalize_market_refresh_schedule,
+)
+from .llm import background_local_llm_scope, is_interactive_local_llm_busy
+from .registry import BackgroundJobDefinition, get_registered_job, list_registered_jobs
+
+logger = logging.getLogger(__name__)
+
+_STARTUP_DELAYS_SEC: Dict[str, float] = {
+    "stocks_ticker_pulse": 10.0,
+    "sitroom_intel_refresh": 20.0,
+    "stocks_watchlist_refresh": 35.0,
+    "sitroom_local_triage": 45.0,
+    "stocks_local_digest": 75.0,
+    "baseball_local_scout": 90.0,
+}
+
+_TELEMETRY_LOCK = threading.Lock()
+_JOB_TELEMETRY: Dict[str, Dict[str, Any]] = {}
+_JOB_EXEC_LOCKS: Dict[str, threading.Lock] = {}
+
+_WAKEUP_LOCK = threading.Lock()
+_WAKEUP_SUBSCRIBERS: List[Tuple[asyncio.AbstractEventLoop, asyncio.Event]] = []
+
+
+def reset_scheduler_state() -> None:
+    """Clear in-memory telemetry and locks (used in tests)."""
+    with _TELEMETRY_LOCK:
+        _JOB_TELEMETRY.clear()
+        _JOB_EXEC_LOCKS.clear()
+
+
+def notify_scheduler_wakeup() -> None:
+    """Wake all active scheduler loops immediately so settings/interval changes take effect."""
+    with _WAKEUP_LOCK:
+        subs = list(_WAKEUP_SUBSCRIBERS)
+    for loop, ev in subs:
+        try:
+            if not loop.is_closed():
+                loop.call_soon_threadsafe(ev.set)
+        except Exception:
+            continue
+
+
+def _get_job_lock(job_id: str) -> threading.Lock:
+    with _TELEMETRY_LOCK:
+        lock = _JOB_EXEC_LOCKS.get(job_id)
+        if lock is None:
+            lock = threading.Lock()
+            _JOB_EXEC_LOCKS[job_id] = lock
+        return lock
+
+
+def _default_telemetry_entry() -> Dict[str, Any]:
+    return {
+        "running": False,
+        "last_run_at": None,
+        "last_duration_ms": None,
+        "last_status": "idle",
+        "last_summary": "",
+        "last_error": "",
+        "next_run_at": None,
+        "run_count": 0,
+    }
+
+
+def _get_telemetry_copy(job_id: str) -> Dict[str, Any]:
+    with _TELEMETRY_LOCK:
+        entry = _JOB_TELEMETRY.get(job_id)
+        if entry is None:
+            return _default_telemetry_entry()
+        return dict(entry)
+
+
+def _update_telemetry(job_id: str, **updates: Any) -> Dict[str, Any]:
+    with _TELEMETRY_LOCK:
+        entry = _JOB_TELEMETRY.setdefault(job_id, _default_telemetry_entry())
+        entry.update(updates)
+        return dict(entry)
+
+
+def _fmt_interval(sec: int) -> str:
+    s = max(1, int(sec))
+    if s < 60:
+        return f"{s}s"
+    if s % 60 == 0:
+        mins = s // 60
+        if mins >= 60 and mins % 60 == 0:
+            return f"{mins // 60}h"
+        return f"{mins}m"
+    return f"{s // 60}m {s % 60}s"
+
+
+def _in_timezone(now_utc: datetime, tz_name: str) -> datetime:
+    base = now_utc if now_utc.tzinfo is not None else now_utc.replace(tzinfo=timezone.utc)
+    if tz_name == "local":
+        try:
+            return base.astimezone()
+        except Exception:
+            pass
+    try:
+        return base.astimezone(ZoneInfo("America/New_York"))
+    except Exception:
+        return base.astimezone(timezone(timedelta(hours=-5)))
+
+
+def _us_market_session_safe(now_utc: datetime) -> Tuple[str, str]:
+    try:
+        from ..apps.stocks.markets import get_us_market_session
+
+        return get_us_market_session(now_utc)
+    except Exception:
+        et = _in_timezone(now_utc, "America/New_York")
+        wd = et.weekday()
+        mins = et.hour * 60 + et.minute
+        if wd == 5 or (wd == 6 and mins < 18 * 60) or (wd == 4 and mins >= 20 * 60):
+            return ("weekend", "Weekend (Closed)")
+        if wd <= 4 and (4 * 60) <= mins < (9 * 60 + 30):
+            return ("premarket", "Pre-Market (23×5)")
+        if wd <= 4 and (9 * 60 + 30) <= mins < (16 * 60):
+            return ("regular", "Regular Session")
+        if wd <= 4 and (16 * 60) <= mins < (20 * 60):
+            return ("afterhours", "After-Hours (23×5)")
+        return ("overnight", "Overnight Futures (23×5)")
+
+
+def evaluate_market_window(
+    schedule_raw: Any,
+    now_utc: Optional[datetime] = None,
+) -> Dict[str, Any]:
+    """Evaluate whether the current timestamp falls inside the active work/market fast window."""
+    sched = normalize_market_refresh_schedule(schedule_raw)
+    now = now_utc or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+
+    session_key, session_label = _us_market_session_safe(now)
+    mode = sched["mode"]
+
+    if mode == "always_fast":
+        in_active = True
+        window_label = "Always Fast (24/7)"
+    elif mode == "rth_only":
+        in_active = session_key == "regular"
+        window_label = "Regular Market Hours (9:30–16:00 ET)" if in_active else f"Off-Hours ({session_label})"
+    else:
+        tz_dt = _in_timezone(now, sched["timezone"])
+        wd = tz_dt.weekday()
+        hour = tz_dt.hour
+        start_h = int(sched["work_start_hour"])
+        end_h = int(sched["work_end_hour"])
+        weekdays_ok = (wd <= 4) if sched["weekdays_only"] else True
+
+        if start_h == end_h:
+            hours_ok = True
+        elif start_h < end_h:
+            hours_ok = start_h <= hour < end_h
+        else:
+            hours_ok = hour >= start_h or hour < end_h
+
+        in_active = bool(weekdays_ok and hours_ok)
+        tz_short = "Local" if sched["timezone"] == "local" else "ET"
+        span = f"{start_h:02d}:00–{end_h:02d}:00 {tz_short}"
+        if in_active:
+            window_label = f"Work Hours Active ({span})"
+        else:
+            window_label = f"Off-Hours ({session_label})"
+
+    active_sec = int(sched["active_interval_sec"])
+    if in_active:
+        rec_poll = max(30, min(300, active_sec))
+    else:
+        rec_poll = 180 if sched["offhours_mode"] != "paused" else 300
+
+    return {
+        "in_active_window": in_active,
+        "window_label": window_label,
+        "session_key": session_key,
+        "session_label": session_label,
+        "recommended_ticker_poll_sec": rec_poll,
+    }
+
+
+def get_active_market_cache_ttl_sec(default_ttl: int = 300) -> int:
+    """Return dynamic market overview cache TTL based on active ticker turbo settings."""
+    try:
+        conn = get_connection()
+        try:
+            core_cfg = get_core_settings(conn)
+        finally:
+            conn.close()
+        enabled_apps = core_cfg.get("enabled_apps") or {}
+        background_jobs = core_cfg.get("background_jobs") or {}
+        if not (enabled_apps.get("stocks", True) and background_jobs.get("stocks_ticker_pulse", True)):
+            return default_ttl
+        sched = normalize_market_refresh_schedule(core_cfg.get("market_refresh_schedule"))
+        win = evaluate_market_window(sched)
+        if win["in_active_window"]:
+            return max(25, min(default_ttl, int(sched["active_interval_sec"]) - 5))
+        return default_ttl
+    except Exception:
+        return default_ttl
+
+
+def compute_job_plan(
+    job_def: BackgroundJobDefinition,
+    core_cfg: Dict[str, Any],
+    now_utc: Optional[datetime] = None,
+) -> Dict[str, Any]:
+    """Resolve effective state, execution mode, and effective cadence for a background job."""
+    enabled_apps = core_cfg.get("enabled_apps") or {}
+    background_jobs = core_cfg.get("background_jobs") or {}
+    intervals = core_cfg.get("job_intervals_sec") or {}
+    sched = normalize_market_refresh_schedule(core_cfg.get("market_refresh_schedule"))
+    win = evaluate_market_window(sched, now_utc=now_utc)
+
+    parent_enabled = bool(enabled_apps.get(job_def.app_id, True))
+    job_enabled = bool(background_jobs.get(job_def.id, job_def.default_enabled))
+    local_llm_enabled = bool(core_cfg.get("local_llm_enabled", False))
+
+    raw_cfg_sec = intervals.get(job_def.id, job_def.default_interval_sec)
+    try:
+        cfg_sec = max(job_def.min_interval_sec, min(job_def.max_interval_sec, int(raw_cfg_sec)))
+    except (TypeError, ValueError):
+        cfg_sec = job_def.default_interval_sec
+
+    if job_def.id == "stocks_ticker_pulse":
+        cfg_sec = max(job_def.min_interval_sec, min(job_def.max_interval_sec, int(sched["active_interval_sec"])))
+
+    plan: Dict[str, Any] = {
+        "job_id": job_def.id,
+        "app_id": job_def.app_id,
+        "name": job_def.name,
+        "requires_local_llm": bool(job_def.requires_local_llm),
+        "enabled": job_enabled,
+        "parent_app_enabled": parent_enabled,
+        "local_llm_enabled": local_llm_enabled,
+        "configured_interval_sec": cfg_sec,
+        "effective_interval_sec": cfg_sec,
+        "can_run": True,
+        "effective_state": "active",
+        "state_label": f"Active ({_fmt_interval(cfg_sec)})",
+        "execution_mode": "standard",
+    }
+
+    if not parent_enabled:
+        plan["can_run"] = False
+        plan["effective_state"] = "paused_app"
+        plan["state_label"] = "Paused (App disabled)"
+        return plan
+
+    if not job_enabled:
+        plan["can_run"] = False
+        plan["effective_state"] = "paused_job"
+        plan["state_label"] = "Paused"
+        return plan
+
+    if job_def.requires_local_llm and not local_llm_enabled:
+        plan["can_run"] = False
+        plan["effective_state"] = "paused_local_llm"
+        plan["state_label"] = "Paused (Local LLM disabled)"
+        return plan
+
+    if job_def.id == "stocks_ticker_pulse":
+        if win["in_active_window"]:
+            plan["effective_interval_sec"] = int(sched["active_interval_sec"])
+            plan["execution_mode"] = "full_prices"
+            plan["effective_state"] = "active_fast"
+            prefix = (
+                "Work Hours"
+                if sched["mode"] == "work_hours"
+                else ("Market RTH" if sched["mode"] == "rth_only" else "24/7")
+            )
+            plan["state_label"] = f"Active · {prefix} ({_fmt_interval(plan['effective_interval_sec'])})"
+        else:
+            off_mode = sched["offhours_mode"]
+            if off_mode == "paused":
+                plan["can_run"] = False
+                plan["effective_state"] = "off_hours"
+                plan["state_label"] = "Off-Hours Standby"
+            elif off_mode == "23x5_crypto":
+                plan["effective_interval_sec"] = int(sched["offhours_interval_sec"])
+                plan["execution_mode"] = "23x5_crypto"
+                plan["effective_state"] = "off_hours"
+                plan["state_label"] = f"Off-Hours · 23×5 & Crypto ({_fmt_interval(plan['effective_interval_sec'])})"
+            else:
+                plan["effective_interval_sec"] = int(sched["offhours_interval_sec"])
+                plan["execution_mode"] = "full_prices"
+                plan["effective_state"] = "off_hours"
+                plan["state_label"] = f"Off-Hours · Throttled ({_fmt_interval(plan['effective_interval_sec'])})"
+        return plan
+
+    if job_def.id == "stocks_watchlist_refresh":
+        if win["in_active_window"]:
+            plan["effective_interval_sec"] = cfg_sec
+            plan["execution_mode"] = "full"
+            plan["effective_state"] = "active"
+            plan["state_label"] = f"Active ({_fmt_interval(cfg_sec)})"
+        else:
+            if sched["offhours_full_refresh"] == "paused":
+                plan["can_run"] = False
+                plan["effective_state"] = "off_hours"
+                plan["state_label"] = "Off-Hours Standby"
+            else:
+                eff = max(3600, cfg_sec)
+                plan["effective_interval_sec"] = eff
+                plan["execution_mode"] = "full"
+                plan["effective_state"] = "off_hours"
+                plan["state_label"] = f"Off-Hours · Throttled ({_fmt_interval(eff)})"
+        return plan
+
+    return plan
+
+
+def _execute_job_handler(
+    job_id: str,
+    conn: sqlite3.Connection,
+    plan: Dict[str, Any],
+    *,
+    manual: bool,
+) -> str:
+    if job_id == "stocks_ticker_pulse":
+        from ..apps.stocks import markets as stocks_markets
+        from ..apps.stocks.market_data import refresh_23x5_and_crypto_prices, refresh_watchlist_prices
+
+        if manual or plan.get("execution_mode") == "full_prices":
+            res = refresh_watchlist_prices(conn)
+            ts = stocks_markets._CACHE.get("ts")
+            fresh_cutoff = max(25, int(plan.get("effective_interval_sec") or 60) - 5)
+            need_overview = (
+                manual
+                or ts is None
+                or (datetime.now(timezone.utc) - ts).total_seconds() >= fresh_cutoff
+            )
+            if need_overview:
+                stocks_markets.get_markets_overview(force_refresh=True)
+            msg = f"{res.get('refreshed', 0)} tickers + market tape refreshed"
+            if res.get("failed"):
+                msg += f" ({res['failed']} failed)"
+            return msg
+
+        res = refresh_23x5_and_crypto_prices(conn)
+        return (
+            f"{res.get('futures_refreshed', 0)} futures & {res.get('refreshed', 0)} crypto refreshed (off-hours)"
+        )
+
+    if job_id == "stocks_watchlist_refresh":
+        from ..apps.stocks.market_data import refresh_watchlist_stocks
+
+        res = refresh_watchlist_stocks(conn)
+        msg = f"{res.get('refreshed', 0)} stocks rescored"
+        if res.get("failed"):
+            msg += f" ({res['failed']} failed)"
+        return msg
+
+    if job_id == "sitroom_intel_refresh":
+        from ..apps.sitroom.intel import warm_sitroom_caches
+
+        warm_sitroom_caches(conn)
+        return "Briefcase OSINT & conflict caches warmed"
+
+    if job_id == "stocks_local_digest":
+        from ..apps.stocks.ai import generate_local_watchlist_digest
+
+        with background_local_llm_scope():
+            generate_local_watchlist_digest(conn, force_refresh=True)
+        return "Local watchlist digest updated"
+
+    if job_id == "sitroom_local_triage":
+        from ..apps.sitroom.ai_brief import run_local_osint_triage
+
+        with background_local_llm_scope():
+            run_local_osint_triage(conn, force=True)
+        return "Local OSINT triage completed"
+
+    if job_id == "baseball_local_scout":
+        from ..apps.baseball.media import run_local_player_badge_tagger
+
+        with background_local_llm_scope():
+            run_local_player_badge_tagger(conn, force_refresh=True)
+        return "Player news & role badges updated"
+
+    raise ValueError(f"Unknown background job '{job_id}'.")
+
+
+def execute_job_sync(
+    job_id: str,
+    *,
+    manual: bool = False,
+    conn_override: Optional[sqlite3.Connection] = None,
+) -> Dict[str, Any]:
+    """Run a single background job synchronously with telemetry and contention checks."""
+    job_def = get_registered_job(job_id)
+    if job_def is None:
+        raise KeyError(f"Unknown background job '{job_id}'.")
+
+    own_conn = conn_override is None
+    conn = conn_override if conn_override is not None else get_connection()
+    try:
+        core_cfg = get_core_settings(conn)
+        plan = compute_job_plan(job_def, core_cfg)
+
+        if manual:
+            if not plan["parent_app_enabled"]:
+                raise ValueError(f"Enable the parent app '{job_def.app_id}' before running this job.")
+            if job_def.requires_local_llm and not plan["local_llm_enabled"]:
+                raise ValueError("Enable Local LLM in System Settings before running this local job.")
+        elif not plan["can_run"]:
+            return {"status": "skipped", "plan": plan, "telemetry": _get_telemetry_copy(job_id)}
+
+        if not manual and job_def.requires_local_llm and is_interactive_local_llm_busy():
+            telem = _update_telemetry(
+                job_id,
+                running=False,
+                last_status="deferred",
+                last_summary="Deferred — interactive Local LLM request active",
+                last_error="",
+            )
+            return {
+                "status": "deferred",
+                "retry_in_sec": 30,
+                "plan": plan,
+                "telemetry": telem,
+            }
+
+        lock = _get_job_lock(job_id)
+        if not lock.acquire(blocking=manual):
+            telem = _get_telemetry_copy(job_id)
+            return {"status": "already_running", "plan": plan, "telemetry": telem}
+
+        t0 = time.perf_counter()
+        _update_telemetry(job_id, running=True, last_error="")
+        try:
+            summary = _execute_job_handler(job_id, conn, plan, manual=manual)
+            dur_ms = int(round((time.perf_counter() - t0) * 1000.0))
+            prev = _get_telemetry_copy(job_id)
+            telem = _update_telemetry(
+                job_id,
+                running=False,
+                last_run_at=datetime.now(timezone.utc).isoformat(),
+                last_duration_ms=dur_ms,
+                last_status="ok",
+                last_summary=summary,
+                last_error="",
+                run_count=int(prev.get("run_count") or 0) + 1,
+            )
+            return {"status": "ok", "plan": plan, "telemetry": telem}
+        except Exception as exc:
+            dur_ms = int(round((time.perf_counter() - t0) * 1000.0))
+            err_text = str(exc) or exc.__class__.__name__
+            if job_def.requires_local_llm:
+                logger.warning("%s skipped or failed: %s", job_def.name, err_text)
+            else:
+                logger.exception("%s failed", job_def.name)
+            telem = _update_telemetry(
+                job_id,
+                running=False,
+                last_run_at=datetime.now(timezone.utc).isoformat(),
+                last_duration_ms=dur_ms,
+                last_status="error",
+                last_summary="",
+                last_error=err_text[:400],
+            )
+            return {"status": "error", "error": err_text, "plan": plan, "telemetry": telem}
+        finally:
+            lock.release()
+    finally:
+        if own_conn:
+            conn.close()
+
+
+def get_jobs_status_snapshot(conn: Optional[sqlite3.Connection] = None) -> Dict[str, Any]:
+    """Return runtime telemetry, effective states, and active market window summary for all jobs."""
+    own_conn = conn is None
+    db_conn = conn if conn is not None else get_connection()
+    try:
+        core_cfg = get_core_settings(db_conn)
+    finally:
+        if own_conn:
+            db_conn.close()
+
+    now = datetime.now(timezone.utc)
+    sched = normalize_market_refresh_schedule(core_cfg.get("market_refresh_schedule"))
+    win = evaluate_market_window(sched, now_utc=now)
+
+    jobs_out: List[Dict[str, Any]] = []
+    for job_def in list_registered_jobs():
+        plan = compute_job_plan(job_def, core_cfg, now_utc=now)
+        telem = _get_telemetry_copy(job_def.id)
+        last_status = telem.get("last_status") or "idle"
+        effective_state = plan["effective_state"]
+        state_label = plan["state_label"]
+        if telem.get("running"):
+            effective_state = "running"
+            state_label = "Running..."
+        elif last_status == "deferred" and plan["can_run"]:
+            effective_state = "deferred"
+            state_label = "Deferred (Local LLM busy)"
+
+        jobs_out.append(
+            {
+                "id": job_def.id,
+                "app_id": job_def.app_id,
+                "name": job_def.name,
+                "description": job_def.description,
+                "requires_local_llm": job_def.requires_local_llm,
+                "enabled": plan["enabled"],
+                "parent_app_enabled": plan["parent_app_enabled"],
+                "can_run": plan["can_run"],
+                "effective_state": effective_state,
+                "state_label": state_label,
+                "execution_mode": plan["execution_mode"],
+                "configured_interval_sec": plan["configured_interval_sec"],
+                "effective_interval_sec": plan["effective_interval_sec"],
+                "running": bool(telem.get("running", False)),
+                "last_run_at": telem.get("last_run_at"),
+                "last_duration_ms": telem.get("last_duration_ms"),
+                "last_status": last_status,
+                "last_summary": telem.get("last_summary") or "",
+                "last_error": telem.get("last_error") or "",
+                "next_run_at": telem.get("next_run_at") if plan["can_run"] else None,
+                "run_count": int(telem.get("run_count") or 0),
+            }
+        )
+
+    return {
+        "in_active_market_window": win["in_active_window"],
+        "market_window_label": win["window_label"],
+        "market_session": win["session_key"],
+        "market_session_label": win["session_label"],
+        "recommended_ticker_poll_sec": win["recommended_ticker_poll_sec"],
+        "market_refresh_schedule": sched,
+        "local_llm_enabled": bool(core_cfg.get("local_llm_enabled", False)),
+        "local_llm_interactive_busy": is_interactive_local_llm_busy(),
+        "jobs": jobs_out,
+        "generated_at": now.isoformat(),
+    }
+
+
+def _read_job_plan_sync(job_id: str) -> Dict[str, Any]:
+    job_def = get_registered_job(job_id)
+    if job_def is None:
+        raise KeyError(f"Unknown background job '{job_id}'.")
+    conn = get_connection()
+    try:
+        core_cfg = get_core_settings(conn)
+        return compute_job_plan(job_def, core_cfg)
+    finally:
+        conn.close()
+
+
+async def _job_loop(job_id: str) -> None:
+    loop = asyncio.get_running_loop()
+    ev = asyncio.Event()
+    sub = (loop, ev)
+    with _WAKEUP_LOCK:
+        _WAKEUP_SUBSCRIBERS.append(sub)
+
+    initial_delay = _STARTUP_DELAYS_SEC.get(job_id, 30.0)
+    last_attempt_mono: Optional[float] = None
+    override_delay_sec: Optional[float] = initial_delay
+
+    try:
+        while True:
+            try:
+                plan = await asyncio.to_thread(_read_job_plan_sync, job_id)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception("Failed to read plan for background job %s", job_id)
+                await asyncio.sleep(30.0)
+                continue
+
+            if not plan["can_run"]:
+                _update_telemetry(job_id, next_run_at=None)
+                ev.clear()
+                await ev.wait()
+                ev.clear()
+                override_delay_sec = 0.0
+                continue
+
+            if override_delay_sec is not None:
+                delay_sec = max(0.0, float(override_delay_sec))
+                override_delay_sec = None
+            elif last_attempt_mono is None:
+                delay_sec = float(plan["effective_interval_sec"])
+            else:
+                elapsed = time.monotonic() - last_attempt_mono
+                delay_sec = max(0.0, float(plan["effective_interval_sec"]) - elapsed)
+
+            if delay_sec > 0.0:
+                next_ts = (datetime.now(timezone.utc) + timedelta(seconds=delay_sec)).isoformat()
+                _update_telemetry(job_id, next_run_at=next_ts)
+                ev.clear()
+                try:
+                    await asyncio.wait_for(ev.wait(), timeout=delay_sec)
+                    ev.clear()
+                    # Settings changed while waiting -> recompute remaining delay immediately
+                    continue
+                except asyncio.TimeoutError:
+                    pass
+
+            _update_telemetry(job_id, next_run_at=None)
+            last_attempt_mono = time.monotonic()
+            result = await asyncio.to_thread(execute_job_sync, job_id, manual=False)
+            if result.get("status") == "deferred":
+                override_delay_sec = float(result.get("retry_in_sec") or 30.0)
+    except asyncio.CancelledError:
+        return
+    finally:
+        with _WAKEUP_LOCK:
+            if sub in _WAKEUP_SUBSCRIBERS:
+                _WAKEUP_SUBSCRIBERS.remove(sub)
+        _update_telemetry(job_id, next_run_at=None)
+
+
+def start_background_scheduler() -> List[asyncio.Task]:
+    """Spawn one adaptive async scheduler task per registered background job."""
+    return [asyncio.create_task(_job_loop(job.id)) for job in list_registered_jobs()]
+
+
+async def stop_background_scheduler(tasks: List[asyncio.Task]) -> None:
+    """Cancel and cleanly await all running background scheduler tasks."""
+    for task in tasks:
+        task.cancel()
+    for task in tasks:
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass

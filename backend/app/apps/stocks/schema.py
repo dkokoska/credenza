@@ -370,6 +370,25 @@ def save_settings(conn: sqlite3.Connection, payload: Dict[str, Any], commit: boo
                 (json.dumps(str(payload["gemini_api_key"])),),
             )
 
+    if "refresh_interval_minutes" in payload and payload["refresh_interval_minutes"] is not None:
+        has_core = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'core_settings'"
+        ).fetchone()
+        if has_core is not None:
+            try:
+                mins = max(1, int(payload["refresh_interval_minutes"]))
+                sec = max(60, min(14400, mins * 60))
+                core_cfg = get_core_settings(conn)
+                intervals = dict(core_cfg.get("job_intervals_sec") or {})
+                intervals["stocks_watchlist_refresh"] = sec
+                conn.execute(
+                    "INSERT INTO core_settings (key, value) VALUES ('job_intervals_sec', ?) "
+                    "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    (json.dumps(intervals),),
+                )
+            except Exception:
+                pass
+
     if commit:
         conn.commit()
     return get_settings(conn)

@@ -11,7 +11,7 @@ ESPN_SITE_BASE = "https://site.api.espn.com/apis/site/v2/sports"
 ESPN_WEB_BASE = "https://site.web.api.espn.com/apis/site/v2/sports"
 ESPN_HEADERS = {"User-Agent": "WatchRoom/1.0"}
 
-SCOREBOARD_TTL_SEC = 90
+SCOREBOARD_TTL_SEC = 28
 SCHEDULE_TTL_SEC = 900
 TEAMS_TTL_SEC = 43200
 GAMECENTER_TTL_SEC = 45

@@ -1,6 +1,7 @@
 from fastapi import APIRouter
 
 from ....core.database import get_connection
+from ....core.scheduler import notify_scheduler_wakeup
 from ..schema import get_settings, save_settings
 from ..models import SettingsModel
 from ..scoring import rescore_all_stocks
@@ -33,6 +34,7 @@ def update_settings(payload: SettingsModel):
             "OR cache_key LIKE 'memo:%' OR cache_key LIKE 'compare:%' OR cache_key LIKE 'brief:%'"
         )
         conn.commit()
+        notify_scheduler_wakeup()
         saved_safe = dict(saved)
         saved_safe["gemini_api_key"] = ""
         return SettingsModel(**saved_safe)

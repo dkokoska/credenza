@@ -9,6 +9,10 @@ class BackgroundJobDefinition:
     name: str
     description: str
     default_enabled: bool = True
+    requires_local_llm: bool = False
+    default_interval_sec: int = 900
+    min_interval_sec: int = 30
+    max_interval_sec: int = 14400
 
 
 @dataclass(frozen=True)
@@ -30,11 +34,26 @@ APP_DEFINITIONS: List[AppDefinition] = [
         default_enabled=True,
         background_jobs=[
             BackgroundJobDefinition(
+                id="stocks_ticker_pulse",
+                app_id="stocks",
+                name="Alpha Market Ticker & Price Pulse",
+                description="Lightweight quote & 23×5 ticker pulse with Work-Hours turbo and automatic off-hours throttling.",
+                default_enabled=True,
+                requires_local_llm=False,
+                default_interval_sec=60,
+                min_interval_sec=30,
+                max_interval_sec=3600,
+            ),
+            BackgroundJobDefinition(
                 id="stocks_watchlist_refresh",
                 app_id="stocks",
-                name="Alpha Watchlist Auto-Refresh",
-                description="Periodically refreshes watchlist quotes and technical indicators in the background.",
+                name="Alpha Full Technicals & Score Refresh",
+                description="Refreshes 1Y OHLCV technical indicators, fundamentals, composite scores, and score history snapshots.",
                 default_enabled=True,
+                requires_local_llm=False,
+                default_interval_sec=900,
+                min_interval_sec=60,
+                max_interval_sec=14400,
             ),
             BackgroundJobDefinition(
                 id="stocks_local_digest",
@@ -42,6 +61,10 @@ APP_DEFINITIONS: List[AppDefinition] = [
                 name="Alpha Local Watchlist Digest",
                 description="Periodically runs a local LLM sweep of watchlist movers, news, and cached SEC catalysts (uses loaded model only).",
                 default_enabled=False,
+                requires_local_llm=True,
+                default_interval_sec=1800,
+                min_interval_sec=120,
+                max_interval_sec=14400,
             ),
         ],
     ),
@@ -58,6 +81,10 @@ APP_DEFINITIONS: List[AppDefinition] = [
                 name="Briefcase Intel Auto-Refresh",
                 description="Periodically warms Briefcase OSINT RSS, GDELT conflict pins/timelines, and market proxies in the background.",
                 default_enabled=True,
+                requires_local_llm=False,
+                default_interval_sec=600,
+                min_interval_sec=120,
+                max_interval_sec=14400,
             ),
             BackgroundJobDefinition(
                 id="sitroom_local_triage",
@@ -65,6 +92,10 @@ APP_DEFINITIONS: List[AppDefinition] = [
                 name="Briefcase Local OSINT Triage",
                 description="Periodically deduplicates OSINT dispatches and scores Watch Alert urgency using your loaded local model.",
                 default_enabled=False,
+                requires_local_llm=True,
+                default_interval_sec=900,
+                min_interval_sec=120,
+                max_interval_sec=14400,
             ),
         ],
     ),
@@ -81,6 +112,10 @@ APP_DEFINITIONS: List[AppDefinition] = [
                 name="Bullpen Local News & Role Tagger",
                 description="Periodically tags player-pool news for injuries, closer committees, and role changes using your loaded local model.",
                 default_enabled=False,
+                requires_local_llm=True,
+                default_interval_sec=1800,
+                min_interval_sec=120,
+                max_interval_sec=14400,
             ),
         ],
     ),
@@ -144,3 +179,14 @@ def list_registered_jobs() -> List[BackgroundJobDefinition]:
     for app_def in APP_DEFINITIONS:
         jobs.extend(app_def.background_jobs)
     return jobs
+
+
+def get_default_job_intervals_sec() -> Dict[str, int]:
+    return {job.id: int(job.default_interval_sec) for job in list_registered_jobs()}
+
+
+def get_registered_job(job_id: str) -> BackgroundJobDefinition | None:
+    for job in list_registered_jobs():
+        if job.id == job_id:
+            return job
+    return None
