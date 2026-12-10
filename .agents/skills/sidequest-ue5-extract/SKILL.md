@@ -15,7 +15,7 @@ games into Sidequest (`c:\stockpicker`).
 
 ## Toolchain & Paths
 
-- **.NET 10 Runtime:** `C:\Users\David\.dotnet\dotnet.exe` *(system `dotnet` only has .NET 6/9; always invoke the `.NET 10` binary explicitly).*
+- **.NET 10 Runtime:** `"$env:USERPROFILE\.dotnet\dotnet.exe"` *(system `dotnet` only has .NET 6/9; always invoke the `.NET 10` binary explicitly).*
 - **Extractor Assembly:** `c:\stockpicker\tools\sidequest-ue-extract\bin\Release\net10.0\SidequestUeExtract.dll` (source: `c:\stockpicker\tools\sidequest-ue-extract\Program.cs`).
 - **Python Environment:** `c:\stockpicker\backend\.venv\Scripts\python.exe`.
 - **Exports Scratch Folder:** `c:\stockpicker\tools\sidequest-ue-extract\exports\` *(gitignored / scratch; never commit)*.
@@ -43,7 +43,7 @@ Before extracting game files, inspect `https://mapgenie.io/<game-slug>` (or sear
 Run outside the sandbox to extract reflection mappings from the Shipping `.exe`:
 
 ```powershell
-& 'C:\Users\David\.dotnet\dotnet.exe' 'c:\stockpicker\tools\sidequest-ue-extract\bin\Release\net10.0\SidequestUeExtract.dll' gen-usmap --exe '<InstallDir>\<Project>\Binaries\Win64\<Exe>.exe' --out 'c:\stockpicker\tools\sidequest-ue-extract\exports\<slug>.usmap'
+& "$env:USERPROFILE\.dotnet\dotnet.exe" 'c:\stockpicker\tools\sidequest-ue-extract\bin\Release\net10.0\SidequestUeExtract.dll' gen-usmap --exe '<InstallDir>\<Project>\Binaries\Win64\<Exe>.exe' --out 'c:\stockpicker\tools\sidequest-ue-extract\exports\<slug>.usmap'
 ```
 
 ## Step 3: Scan & Export Core Assets + `.locres`
@@ -55,7 +55,7 @@ Run outside the sandbox to extract reflection mappings from the Shipping `.exe`:
 2. Export JSONs using `export-json --include-path --skip-errors`.
 3. **Cooked Localization Rule:** In many UE5 titles, `StringTable` assets (`ST_Content_*`) have `"StringTable": null` because strings are stripped into `.locres`. Always dump the English localization file with `export-raw`:
    ```powershell
-   & 'C:\Users\David\.dotnet\dotnet.exe' 'c:\stockpicker\tools\sidequest-ue-extract\bin\Release\net10.0\SidequestUeExtract.dll' export-raw --paks '<PaksDir>' --ue GAME_UE5_5 --aes '<AES>' --asset '<Game>/Content/Localization/<Table>/en/<Table>.locres' --out 'c:\stockpicker\tools\sidequest-ue-extract\exports\<slug>_en.locres'
+   & "$env:USERPROFILE\.dotnet\dotnet.exe" 'c:\stockpicker\tools\sidequest-ue-extract\bin\Release\net10.0\SidequestUeExtract.dll' export-raw --paks '<PaksDir>' --ue GAME_UE5_5 --aes '<AES>' --asset '<Game>/Content/Localization/<Table>/en/<Table>.locres' --out 'c:\stockpicker\tools\sidequest-ue-extract\exports\<slug>_en.locres'
    ```
    Parse the v2/v3 `.locres` binary in Python into `<slug>_locres_en.json` keyed by `[Namespace][Key]`.
 
