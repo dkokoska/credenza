@@ -31,7 +31,7 @@
 ## Screenshots Showcase
 
 ### 1. Alpha — Quantitative Equity Analysis Terminal
-![Alpha dashboard showing portfolio summary, macro sentiment, global markets, Top Strong Buy Setups, and market headlines](docs/screenshots/01-alpha.png)
+![Alpha dashboard showing 23×5 Opening Tape, portfolio summary, macro sentiment, 2–5D Tactical Outlook, Bargain & Capitulation Radar, and synced Metis mentor](docs/screenshots/01-alpha.png)
 
 ### 2. Briefcase — Global Conflict & OSINT Tracker
 ![Briefcase Tactical Dark Leaflet map with geocoded OSINT pins, strategic sites, Watch Alerts ticker, and Live Dispatches](docs/screenshots/02-briefcase.png)
@@ -45,11 +45,17 @@
 ### 5. Parlor — Couch Puzzles & 2-Device Wi-Fi Play
 ![Parlor Couch Lobby showing all 7 alphabetical games in the sidebar and active Wi-Fi rooms](docs/screenshots/05-parlor.png)
 
-### 6. Tube — Streaming Hub & Living Room TV Remotes
-![Tube Discover catalog grid with poster artwork, upcoming sports ticker, and streaming service badges](docs/screenshots/06-tube.png)
+### 6. Sidequest — Interactive Game Maps, Crafting & Steam Atlas
+![Sidequest multi-game atlas showing Palworld Palpagos map clusters, discovery progress, level band filters, and synced Metis co-pilot](docs/screenshots/06-sidequest.png)
 
-### 7. Wayfinder — U.S. Vacation, Sports & Attractions Planner
-![Wayfinder Chicago itinerary and Day 1 interactive OpenStreetMap + OSRM route map](docs/screenshots/07-wayfinder.png)
+### 7. Tube — Streaming Hub & Living Room TV Remotes
+![Tube Discover catalog grid with poster artwork, upcoming sports ticker, and streaming service badges](docs/screenshots/07-tube.png)
+
+### 8. Wayfinder — U.S. Vacation, Sports & Attractions Planner
+![Wayfinder Chicago itinerary and Day 1 interactive OpenStreetMap + OSRM route map](docs/screenshots/08-wayfinder.png)
+
+### 9. Credenza Companion Deck & Metis Suite Mentor (2560×720 Dual-Monitor)
+![Credenza 2560×720 Dual-Monitor Companion Deck with synced timer, weather, Metis executive brief, Desk Pad, 23×5 markets ticker, and live My Teams scoreboard](docs/screenshots/09-companion-metis.png)
 
 ---
 
