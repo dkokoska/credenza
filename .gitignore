@@ -7,6 +7,7 @@
 *.sqlite3
 *.xlsx
 .run/
+photos_vault/
 sidequest_maps/
 sidequest_icons/
 tools/sidequest-ue-extract/bin/

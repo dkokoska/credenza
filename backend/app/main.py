@@ -19,6 +19,8 @@ from .apps.trips.db import init_trips_db
 from .apps.trips.router import router as trips_router
 from .apps.games.db import init_games_db
 from .apps.games.router import router as games_router
+from .apps.photos.db import init_photos_db
+from .apps.photos.router import router as photos_router
 from .apps.sidequest.db import init_sidequest_db
 from .apps.sidequest.router import router as sidequest_router
 from .apps.stocks.durability import backfill_baseline_price_targets
@@ -79,6 +81,10 @@ async def lifespan(app: FastAPI):
     init_trips_db()
     init_games_db()
     init_sidequest_db()
+    try:
+        init_photos_db()
+    except Exception as exc:
+        logger.warning("Darkroom photos vault deferred initialization: %s", exc)
     conn = get_connection()
     try:
         now = datetime.now(timezone.utc).isoformat()
@@ -127,6 +133,7 @@ _PATH_APP_PREFIXES = (
     ("/api/watchroom/", "watchroom"),
     ("/api/trips/", "trips"),
     ("/api/games/", "games"),
+    ("/api/photos/", "photos"),
     ("/api/sidequest/", "sidequest"),
     ("/api/stocks/", "stocks"),
     ("/api/portfolio/", "stocks"),
@@ -190,6 +197,7 @@ app.include_router(sitroom_router)
 app.include_router(watchroom_router)
 app.include_router(trips_router)
 app.include_router(games_router)
+app.include_router(photos_router)
 app.include_router(sidequest_router)
 app.include_router(markets.router)
 app.include_router(news.router)

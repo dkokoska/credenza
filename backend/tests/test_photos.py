@@ -1,0 +1,582 @@
+import base64
+from datetime import datetime, timezone
+import io
+import json
+from pathlib import Path
+import struct
+import sys
+from typing import Any, Dict
+import zipfile
+
+from fastapi.testclient import TestClient
+from PIL import Image, ImageDraw
+from PIL.TiffImagePlugin import IFDRational
+import pytest
+
+BACKEND_DIR = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(BACKEND_DIR))
+
+from app import main
+from app.apps.games import db as games_db
+from app.apps.photos import db as photos_db
+from app.apps.trips import db as trips_db
+from app.core import agent_toolkits, database, metis_agent
+
+
+class _FakeHttpResp:
+    def __init__(self, status_code: int = 200, payload: Any = None, text: str = ""):
+        self.status_code = status_code
+        self._payload = payload
+        self.text = text or (json.dumps(payload) if payload is not None else "")
+
+    def json(self):
+        return self._payload
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise RuntimeError(f"HTTP {self.status_code}")
+
+
+def _make_jpeg_bytes(
+    color=(40, 120, 210),
+    size=(240, 180),
+    *,
+    dt_str: str | None = None,
+    gps_lat: float | None = None,
+    gps_lon: float | None = None,
+    stripe: bool = True,
+) -> bytes:
+    im = Image.new("RGB", size, color)
+    if stripe:
+        draw = ImageDraw.Draw(im)
+        draw.rectangle([20, 20, size[0] - 20, size[1] // 2], fill=(245, 205, 80))
+        draw.line([0, 0, size[0], size[1]], fill=(255, 255, 255), width=6)
+
+    exif = im.getexif()
+    if dt_str:
+        # 36867 = DateTimeOriginal, 306 = DateTime, 271 = Make, 272 = Model
+        exif[306] = dt_str
+        exif[36867] = dt_str
+        exif[271] = "CredenzaCam"
+        exif[272] = "LensOne"
+
+    if gps_lat is not None and gps_lon is not None:
+        def _to_dms(val: float):
+            aval = abs(val)
+            deg = int(aval)
+            rem = (aval - deg) * 60.0
+            mins = int(rem)
+            secs = round((rem - mins) * 60.0, 4)
+            return (IFDRational(deg, 1), IFDRational(mins, 1), IFDRational(int(secs * 10000), 10000))
+
+        # IFD 0x8825 = GPSInfo
+        exif[0x8825] = {
+            1: "N" if gps_lat >= 0 else "S",
+            2: _to_dms(gps_lat),
+            3: "E" if gps_lon >= 0 else "W",
+            4: _to_dms(gps_lon),
+        }
+
+    buf = io.BytesIO()
+    im.save(buf, format="JPEG", quality=92, exif=exif.tobytes())
+    return buf.getvalue()
+
+
+def _make_synthetic_dng_bytes(embedded_jpg: bytes) -> bytes:
+    """Minimal little-endian TIFF containing a standard JPEG preview stream."""
+    # Header: 'II', 42, IFD offset 8; IFD with 1 dummy entry (NewSubfileType) + 4-byte next=0 + trailing JPEG bytes
+    header = struct.pack("<2sHI", b"II", 42, 8)
+    ifd = struct.pack("<HHIII", 1, 254, 4, 1, 0) + struct.pack("<I", 0)
+    return header + ifd + b"\x00\x00" + embedded_jpg
+
+
+def _make_minimal_mp4_bytes(duration_sec: int = 8) -> bytes:
+    """Minimal ISO BMFF bytes with ftyp + mvhd box (timescale=1000)."""
+    ftyp = b"\x00\x00\x00\x14ftypisom\x00\x00\x02\x00isom"
+    timescale = 1000
+    duration = duration_sec * timescale
+    mvhd_body = struct.pack(">BBBBIIII", 0, 0, 0, 0, 0, 0, timescale, duration) + (b"\x00" * 80)
+    mvhd_size = 8 + len(mvhd_body)
+    mvhd = struct.pack(">I4s", mvhd_size, b"mvhd") + mvhd_body
+    # Pad so range slicing works cleanly across > 128 bytes
+    mdat_payload = b"CREDENZA_VIDEO_PAYLOAD_" * 8
+    mdat = struct.pack(">I4s", 8 + len(mdat_payload), b"mdat") + mdat_payload
+    return ftyp + mvhd + mdat
+
+
+@pytest.fixture
+def photos_env(tmp_path, monkeypatch):
+    core_db = tmp_path / "core.db"
+    trips_file = tmp_path / "trips.db"
+    games_file = tmp_path / "games.db"
+    vault_root = tmp_path / "credpic_vault"
+    vault_root.mkdir(parents=True, exist_ok=True)
+
+    monkeypatch.setattr(database, "DB_PATH", core_db)
+    monkeypatch.setattr(trips_db, "TRIPS_DB_PATH", trips_file)
+    monkeypatch.setattr(games_db, "GAMES_DB_PATH", games_file)
+    monkeypatch.setattr(photos_db, "PHOTOS_ROOT_OVERRIDE", vault_root)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+
+    database.init_db(core_db)
+    trips_db.init_trips_db(trips_file)
+    games_db.init_games_db(games_file)
+    games_db._GAMES_INITIALIZED_PATHS.add(str(games_file.resolve()))
+    photos_db.init_photos_db(vault_root)
+
+    with TestClient(main.app) as client:
+        yield {
+            "core_db": core_db,
+            "trips_db": trips_file,
+            "games_db": games_file,
+            "vault_root": vault_root,
+            "tmp_path": tmp_path,
+            "client": client,
+        }
+
+
+def test_folder_scan_exif_geocoder_and_search(photos_env):
+    vault: Path = photos_env["vault_root"]
+    client: TestClient = photos_env["client"]
+
+    # Create in-place existing subfolders inside vault
+    sub = vault / "Family" / "Chicago_2025"
+    sub.mkdir(parents=True, exist_ok=True)
+    jpg_path = sub / "lakefront_sunset.jpg"
+    jpg_path.write_bytes(
+        _make_jpeg_bytes(
+            color=(30, 90, 190),
+            dt_str="2025:07:14 18:45:00",
+            gps_lat=41.881832,
+            gps_lon=-87.623177,
+        )
+    )
+
+    r_scan = client.post("/api/photos/scan")
+    assert r_scan.status_code == 200
+    assert r_scan.json()["added"] == 1
+
+    r_status = client.get("/api/photos/status")
+    assert r_status.status_code == 200
+    st = r_status.json()
+    assert st["total_items"] == 1
+    assert st["photo_count"] == 1
+
+    # Folder tree preserves in-place hierarchy
+    r_folders = client.get("/api/photos/folders")
+    assert r_folders.status_code == 200
+    folders = {f["folder_rel"]: f["count"] for f in r_folders.json()}
+    assert folders["Family/Chicago_2025"] == 1
+
+    # Timeline bucket YYYY-MM
+    r_buckets = client.get("/api/photos/timeline-buckets")
+    assert r_buckets.status_code == 200
+    assert any(b["year_month"] == "2025-07" and b["count"] == 1 for b in r_buckets.json())
+
+    # Search FTS by offline reverse-geocoded city or camera model
+    r_items = client.get("/api/photos/items", params={"q": "Chicago"})
+    assert r_items.status_code == 200
+    items = r_items.json()["items"]
+    assert len(items) == 1
+    item = items[0]
+    assert item["location_label"] == "Chicago, IL"
+    assert item["year_month"] == "2025-07"
+    assert len(item["palette"]) >= 1
+    assert item["sharpness"] > 0
+
+    # Thumbnails exist & load cleanly
+    r_thumb = client.get(f"/api/photos/items/{item['id']}/thumb?size=sm")
+    assert r_thumb.status_code == 200
+    assert len(r_thumb.content) > 50
+
+
+def test_upload_dedup_raw_video_range_and_trash_lifecycle(photos_env):
+    vault: Path = photos_env["vault_root"]
+    client: TestClient = photos_env["client"]
+
+    # 1. Browser upload + SHA-256 dedup
+    photo_bytes = _make_jpeg_bytes(dt_str="2026:03:09 11:15:00", color=(180, 70, 50))
+    r_up1 = client.post(
+        "/api/photos/upload",
+        files=[("files", ("spring_hike.jpg", photo_bytes, "image/jpeg"))],
+    )
+    assert r_up1.status_code == 200
+    d1 = r_up1.json()
+    assert d1["imported_count"] == 1
+    assert d1["duplicate_count"] == 0
+    pid = d1["items"][0]["id"]
+    assert d1["items"][0]["rel_path"].startswith("2026/2026-03/")
+
+    r_up2 = client.post(
+        "/api/photos/upload",
+        files=[("files", ("spring_hike_copy.jpg", photo_bytes, "image/jpeg"))],
+    )
+    assert r_up2.status_code == 200
+    d2 = r_up2.json()
+    assert d2["imported_count"] == 0
+    assert d2["duplicate_count"] == 1
+
+    # 2. RAW .dng embedded JPEG extraction & MP4 206 Range streaming
+    raw_dir = vault / "RAW_Drop"
+    raw_dir.mkdir(parents=True, exist_ok=True)
+    dng_path = raw_dir / "studio_shot.dng"
+    dng_path.write_bytes(_make_synthetic_dng_bytes(_make_jpeg_bytes(color=(120, 40, 140))))
+
+    mp4_bytes = _make_minimal_mp4_bytes(duration_sec=12)
+    mp4_path = raw_dir / "home_clip.mp4"
+    mp4_path.write_bytes(mp4_bytes)
+
+    r_scan = client.post("/api/photos/scan")
+    assert r_scan.status_code == 200
+    assert r_scan.json()["added"] == 2
+
+    raw_list = client.get("/api/photos/items", params={"media_type": "raw"}).json()["items"]
+    assert len(raw_list) == 1
+    raw_thumb = client.get(f"/api/photos/items/{raw_list[0]['id']}/thumb?size=lg")
+    assert raw_thumb.status_code == 200
+
+    vid_list = client.get("/api/photos/items", params={"media_type": "video"}).json()["items"]
+    assert len(vid_list) == 1
+    assert vid_list[0]["duration_sec"] == pytest.approx(12.0, abs=0.5)
+
+    r_range = client.get(
+        f"/api/photos/items/{vid_list[0]['id']}/media",
+        headers={"Range": "bytes=0-63"},
+    )
+    assert r_range.status_code == 206
+    assert r_range.headers["content-range"].startswith(f"bytes 0-63/{len(mp4_bytes)}")
+    assert r_range.content == mp4_bytes[:64]
+
+    # 3. Soft trash -> restore -> re-trash -> empty
+    r_trash = client.post("/api/photos/items/batch", json={"photo_ids": [pid], "action": "trash"})
+    assert r_trash.status_code == 200
+    assert (vault / ".credenza" / ".trash").exists()
+    assert len(client.get("/api/photos/items", params={"trashed": True}).json()["items"]) == 1
+
+    r_restore = client.post("/api/photos/items/batch", json={"photo_ids": [pid], "action": "restore"})
+    assert r_restore.status_code == 200
+    assert len(client.get("/api/photos/items", params={"trashed": True}).json()["items"]) == 0
+
+    client.post("/api/photos/items/batch", json={"photo_ids": [pid], "action": "trash"})
+    r_empty = client.post("/api/photos/trash/empty")
+    assert r_empty.status_code == 200
+    assert r_empty.json()["deleted"] == 1
+    assert client.get(f"/api/photos/items/{pid}").status_code == 404
+
+
+def test_burst_culling_and_nondestructive_recipe_export(photos_env):
+    vault: Path = photos_env["vault_root"]
+    client: TestClient = photos_env["client"]
+
+    # Two visually identical bursts (different bytes so not sha256 identical)
+    b1 = _make_jpeg_bytes(color=(60, 140, 200), dt_str="2026:01:10 10:00:00")
+    b2 = _make_jpeg_bytes(color=(63, 142, 201), dt_str="2026:01:10 10:00:02")
+
+    p1 = vault / "burst_a.jpg"
+    p2 = vault / "burst_b.jpg"
+    p1.write_bytes(b1)
+    p2.write_bytes(b2)
+    orig_bytes = p1.read_bytes()
+
+    client.post("/api/photos/scan")
+
+    dups = client.get("/api/photos/duplicates").json()
+    assert len(dups["burst_groups"]) >= 1
+    grp = dups["burst_groups"][0]
+    keep_id = grp["recommended_keep_id"]
+    remove_ids = [it["id"] for it in grp["items"] if it["id"] != keep_id]
+
+    r_res = client.post(
+        "/api/photos/duplicates/resolve",
+        json={"keep_id": keep_id, "remove_ids": remove_ids, "mode": "reject"},
+    )
+    assert r_res.status_code == 200
+    assert client.get(f"/api/photos/items/{remove_ids[0]}").json()["flag"] == "reject"
+
+    # Non-destructive Darkroom recipe + export to Creations/
+    recipe = {
+        "exposure": 0.45,
+        "contrast": 1.15,
+        "saturation": 1.1,
+        "temperature": 12.0,
+        "tint": -4.0,
+        "highlights": 0.1,
+        "shadows": 0.2,
+        "vignette": 0.15,
+        "sharpen": 0.3,
+        "grayscale": False,
+        "rotate_deg": 90,
+        "flip_h": True,
+        "crop": {"x": 0.0, "y": 0.0, "w": 1.0, "h": 1.0},
+        "preset_name": "Crisp Gold",
+    }
+    r_rec = client.put(f"/api/photos/items/{keep_id}/recipe", json=recipe)
+    assert r_rec.status_code == 200
+    assert r_rec.json()["has_edits"] is True
+    assert r_rec.json()["thumb_version"] >= 2
+
+    # Original file must remain byte-for-byte identical
+    kept_item = client.get(f"/api/photos/items/{keep_id}").json()
+    assert (vault / kept_item["rel_path"]).read_bytes() == orig_bytes
+
+    r_exp = client.post(
+        f"/api/photos/items/{keep_id}/export",
+        json={"format": "jpeg", "quality": 90, "save_to_creations": True},
+    )
+    assert r_exp.status_code == 200
+    created = r_exp.json()["item"]
+    assert created["parent_id"] == keep_id
+    assert created["rel_path"].startswith("Creations/")
+    assert (vault / created["rel_path"]).exists()
+
+
+def test_takeout_zip_import_and_phone_drop_qr(photos_env):
+    tmp: Path = photos_env["tmp_path"]
+    client: TestClient = photos_env["client"]
+
+    # Build a synthetic Google Takeout zip with sidecar .json metadata
+    zip_path = tmp / "takeout_sample.zip"
+    img_bytes = _make_jpeg_bytes(color=(25, 160, 95), stripe=False)
+    sidecar = {
+        "title": "golden_gate_view.jpg",
+        "description": "Fog rolling over the Marin headlands",
+        "favorited": True,
+        "photoTakenTime": {"timestamp": "1721066400"},  # 2024-07-15 UTC
+        "geoData": {"latitude": 37.8199, "longitude": -122.4783, "altitude": 60.0},
+    }
+    with zipfile.ZipFile(zip_path, "w") as zf:
+        zf.writestr("Takeout/Google Photos/Summer 2024/golden_gate_view.jpg", img_bytes)
+        zf.writestr(
+            "Takeout/Google Photos/Summer 2024/golden_gate_view.jpg.supplemental-metadata.json",
+            json.dumps(sidecar),
+        )
+
+    r_imp = client.post(
+        "/api/photos/import-takeout",
+        files={"file": ("takeout_sample.zip", zip_path.read_bytes(), "application/zip")},
+    )
+    assert r_imp.status_code == 200
+    res = r_imp.json()
+    assert res["imported"] == 1
+
+    items = client.get("/api/photos/items", params={"q": "Marin"}).json()["items"]
+    assert len(items) == 1
+    assert items[0]["year_month"] == "2024-07"
+    assert items[0]["location_label"] == "San Francisco, CA"
+    assert "Marin" in items[0]["notes"]
+    assert items[0]["favorite"] is True
+
+    # Phone Wi-Fi Drop QR + TV ambient SVG
+    r_qr = client.get("/api/photos/phone-drop-info?port=8080")
+    assert r_qr.status_code == 200
+    qr = r_qr.json()
+    assert "/#/photos/upload" in qr["upload_url"]
+    assert "/#/photos/tv" in qr["tv_url"]
+    assert "<svg" in qr["upload_qr_svg"]
+    assert "<svg" in qr["tv_qr_svg"]
+
+
+def test_local_vision_and_gemini_nano_banana_lab(photos_env, monkeypatch):
+    client: TestClient = photos_env["client"]
+    core_db: Path = photos_env["core_db"]
+
+    up = client.post(
+        "/api/photos/upload",
+        files=[("files", ("receipt_coffee.jpg", _make_jpeg_bytes(dt_str="2026:04:01 09:00:00"), "image/jpeg"))],
+    ).json()
+    pid = up["items"][0]["id"]
+
+    # Enable Local LLM in settings & mock vision endpoint
+    conn = database.get_connection(core_db)
+    database.save_core_settings(
+        conn,
+        {
+            "local_llm_enabled": True,
+            "local_llm_url": "http://127.0.0.1:1234",
+            "gemini_api_key": "fake-gemini-key",
+        },
+    )
+    conn.close()
+
+    from app.apps.photos import ai_studio
+
+    monkeypatch.setattr(ai_studio, "get_loaded_local_model", lambda _url: ("qwen2.5-vl-7b", ["vision"]))
+
+    out_img_b64 = base64.b64encode(_make_jpeg_bytes(color=(15, 220, 175))).decode("ascii")
+    captured_requests: list[dict[str, Any]] = []
+
+    def _fake_post(url: str, json: Any = None, headers: Any = None, timeout: Any = None):
+        captured_requests.append({"url": url, "json": json, "headers": headers})
+        if "/v1/chat/completions" in url:
+            return _FakeHttpResp(
+                200,
+                {
+                    "choices": [
+                        {
+                            "message": {
+                                "content": (
+                                    '{"caption": "Espresso cup next to sourdough croissant", '
+                                    '"scene": "Food", '
+                                    '"tags": ["espresso", "cafe", "breakfast"], '
+                                    '"ocr_text": "SAWADA COFFEE CHICAGO $6.50"}'
+                                )
+                            }
+                        }
+                    ]
+                },
+            )
+        if "/v1beta/interactions" in url:
+            return _FakeHttpResp(
+                200,
+                {
+                    "id": "int_nano_12345",
+                    "outputs": [{"type": "image", "mime_type": "image/jpeg", "data": out_img_b64}],
+                },
+            )
+        raise AssertionError(f"Unexpected URL: {url}")
+
+    monkeypatch.setattr(ai_studio.requests, "post", _fake_post)
+
+    # 1. Local Vision & OCR (auto resolves to local first)
+    r_vis = client.post("/api/photos/ai/vision", json={"photo_ids": [pid], "provider": "local"})
+    assert r_vis.status_code == 200
+    vis_item = r_vis.json()["items"][0]
+    assert "Espresso" in vis_item["ai_caption"]
+    assert "SAWADA COFFEE" in vis_item["ocr_text"]
+    assert len(client.get("/api/photos/items", params={"q": "SAWADA"}).json()["items"]) == 1
+
+    # 2. Gemini Nano Banana 2.1 AI Lab generation -> saved to Creations/
+    r_gen = client.post(
+        "/api/photos/ai/generate",
+        json={
+            "photo_id": pid,
+            "prompt": "Make this look like 35mm Kodak Portra film",
+            "preset": "film_35mm",
+            "model": "gemini-nano-banana-2.1",
+            "aspect_ratio": "16:9",
+        },
+    )
+    assert r_gen.status_code == 200
+    gen_res = r_gen.json()
+    assert gen_res["interaction_id"] == "int_nano_12345"
+    assert gen_res["item"]["parent_id"] == pid
+    assert gen_res["item"]["rel_path"].startswith("Creations/")
+
+    inter_reqs = [c for c in captured_requests if "/v1beta/interactions" in c["url"]]
+    assert len(inter_reqs) == 1
+    assert inter_reqs[0]["headers"]["Api-Revision"] == "2026-05-20"
+    assert inter_reqs[0]["json"]["model"] == "gemini-nano-banana-2.1"
+
+
+def test_cross_suite_integrations_wayfinder_parlor_tube_agent_and_metis(photos_env, monkeypatch):
+    client: TestClient = photos_env["client"]
+    core_db: Path = photos_env["core_db"]
+    trips_file: Path = photos_env["trips_db"]
+    vault: Path = photos_env["vault_root"]
+
+    # Seed photo matching Chicago trip AND matching a deterministic MM-DD for On This Day
+    ref_now = datetime(2026, 7, 14, 15, 0, tzinfo=timezone.utc)
+    past_dt = "2024:07:14 14:20:00"
+    past_iso_date = "2024-07-14"
+
+    f_trip = vault / "Chicago_Visit" / "bean_reflection.jpg"
+    f_trip.parent.mkdir(parents=True, exist_ok=True)
+    f_trip.write_bytes(
+        _make_jpeg_bytes(color=(90, 150, 220), dt_str=past_dt, gps_lat=41.8827, gps_lon=-87.6233)
+    )
+    client.post("/api/photos/scan")
+    pid = client.get("/api/photos/items").json()["items"][0]["id"]
+    client.patch(
+        f"/api/photos/items/{pid}",
+        json={"favorite": True, "user_tags": ["Millennium Park", "Architecture"], "location_label": "Chicago, IL"},
+    )
+
+    # 1. Wayfinder trip matching & scrapbook album creation
+    now_iso = ref_now.isoformat()
+    tconn = trips_db.get_trips_connection(trips_file)
+    cur = tconn.execute(
+        """
+        INSERT INTO trips (name, destination_city, dest_lat, dest_lon, start_date, end_date, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        ("Windy City Weekend", "Chicago, IL", 41.88, -87.63, past_iso_date, past_iso_date, now_iso, now_iso),
+    )
+    trip_id = int(cur.lastrowid)
+    tconn.commit()
+    tconn.close()
+
+    r_match = client.get(f"/api/photos/trip-matches/{trip_id}")
+    assert r_match.status_code == 200
+    assert r_match.json()["total_matches"] == 1
+
+    r_album = client.post(f"/api/photos/trip-matches/{trip_id}/create-album")
+    assert r_album.status_code == 200
+    assert r_album.json()["matched"] == 1
+
+    # 2. Parlor playable Trivia + Picture Crossword packs
+    r_triv = client.post(
+        "/api/photos/parlor-pack",
+        json={"game_type": "trivia", "title": "Chicago Quiz", "photo_ids": [pid]},
+    )
+    assert r_triv.status_code == 200
+    assert r_triv.json()["launch_hash"].startswith("#/games/trivia")
+
+    r_xw = client.post(
+        "/api/photos/parlor-pack",
+        json={"game_type": "crossword", "title": "Chicago Clues", "photo_ids": [pid]},
+    )
+    assert r_xw.status_code == 200
+    assert r_xw.json()["launch_hash"].startswith("#/games/crossword")
+
+    # 3. Tube Fire TV cast (mocked ADB shell)
+    cconn = database.get_connection(core_db)
+    cur_tv = cconn.execute(
+        """
+        INSERT INTO watchroom_tv_devices (name, device_type, host, port, is_default, created_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+        """,
+        ("Living Room Fire TV", "firetv", "192.168.1.77", 5555, 1, now_iso),
+    )
+    tv_id = int(cur_tv.lastrowid)
+    cconn.commit()
+    cconn.close()
+
+    from app.apps.photos import integrations
+
+    adb_cmds: list[str] = []
+    monkeypatch.setattr(integrations, "get_device_or_raise", lambda conn, did: {"id": did, "name": "Living Room Fire TV", "device_type": "firetv"})
+    monkeypatch.setattr(integrations, "_run_adb_shell", lambda conn, did, cmds: adb_cmds.extend(cmds) or "Starting: Intent")
+
+    r_cast = client.post("/api/photos/cast-tv", json={"device_id": tv_id, "source": "favorites", "port": 8080})
+    assert r_cast.status_code == 200
+    assert "#/photos/tv" in r_cast.json()["tv_url"]
+    assert any("android.intent.action.VIEW" in c for c in adb_cmds)
+
+    # 4. Darkroom Agent toolkit
+    cconn = database.get_connection(core_db)
+    ag_res, _ = agent_toolkits._exec_photos_tool(cconn, "search_photos_archive", {"query": "Chicago"}, {})
+    assert ag_res["count"] == 1
+
+    # 5. Metis Desk Frame Mode + Suite Query + Morning Brief On This Day
+    nav_res, _ = metis_agent.execute_metis_tool(
+        cconn,
+        "navigate_credenza_ui",
+        {"target_screen": "photos_studio", "desk_mode": "frame", "frame_source": "favorites"},
+        {},
+    )
+    assert nav_res["commands"][0]["hash"] == "#/photos/studio"
+    assert nav_res["commands"][1]["mode"] == "frame"
+    assert nav_res["commands"][1]["frame_source"] == "favorites"
+
+    sq_res, _ = metis_agent.execute_metis_tool(
+        cconn,
+        "query_suite_app",
+        {"app_id": "photos", "query": "Chicago"},
+        {},
+    )
+    assert sq_res["count"] == 1
+    assert len(sq_res["items"]) == 1
+
+    brief = metis_agent.compose_executive_briefing(cconn, brief_type="morning", now_utc=ref_now)
+    assert "On This Day" in brief["body"]
+    cconn.close()

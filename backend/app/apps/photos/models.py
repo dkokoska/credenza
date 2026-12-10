@@ -1,0 +1,260 @@
+from __future__ import annotations
+
+from typing import Any, Dict, List, Optional
+from pydantic import BaseModel, Field
+
+
+class PhotoCropRect(BaseModel):
+    x: float = Field(default=0.0, ge=0.0, le=1.0)
+    y: float = Field(default=0.0, ge=0.0, le=1.0)
+    w: float = Field(default=1.0, gt=0.01, le=1.0)
+    h: float = Field(default=1.0, gt=0.01, le=1.0)
+
+
+class PhotoEditRecipe(BaseModel):
+    preset: str = "original"
+    exposure: float = Field(default=0.0, ge=-2.0, le=2.0)
+    contrast: float = Field(default=0.0, ge=-100.0, le=100.0)
+    highlights: float = Field(default=0.0, ge=-100.0, le=100.0)
+    shadows: float = Field(default=0.0, ge=-100.0, le=100.0)
+    warmth: float = Field(default=0.0, ge=-100.0, le=100.0)
+    tint: float = Field(default=0.0, ge=-100.0, le=100.0)
+    vibrance: float = Field(default=0.0, ge=-100.0, le=100.0)
+    saturation: float = Field(default=0.0, ge=-100.0, le=100.0)
+    sharpness: float = Field(default=0.0, ge=0.0, le=100.0)
+    vignette: float = Field(default=0.0, ge=0.0, le=100.0)
+    rotate_deg: int = 0
+    straighten_deg: float = Field(default=0.0, ge=-45.0, le=45.0)
+    flip_h: bool = False
+    crop: Optional[PhotoCropRect] = None
+
+
+class PhotoItem(BaseModel):
+    id: int
+    rel_path: str
+    filename: str
+    ext: str
+    media_type: str  # "photo" | "raw" | "video"
+    folder_rel: str
+    sha256: str
+    dhash: str = ""
+    sharpness: float = 0.0
+    file_size: int
+    width: int
+    height: int
+    duration_sec: Optional[float] = None
+    captured_at: str
+    captured_date: str
+    year_month: str
+    month_day: str
+    camera_make: str = ""
+    camera_model: str = ""
+    lens_model: str = ""
+    focal_length_mm: Optional[float] = None
+    aperture: Optional[float] = None
+    shutter_speed: str = ""
+    iso: Optional[int] = None
+    gps_lat: Optional[float] = None
+    gps_lon: Optional[float] = None
+    location_label: str = ""
+    palette: List[str] = Field(default_factory=list)
+    rating: int = 0
+    flag: str = "unflagged"  # "unflagged" | "pick" | "reject"
+    favorite: bool = False
+    user_tags: List[str] = Field(default_factory=list)
+    notes: str = ""
+    ai_caption: str = ""
+    ai_tags: List[str] = Field(default_factory=list)
+    ocr_text: str = ""
+    ai_scene: str = ""
+    ai_model: str = ""
+    ai_analyzed_at: Optional[str] = None
+    has_edits: bool = False
+    edit_recipe: Dict[str, Any] = Field(default_factory=dict)
+    parent_id: Optional[int] = None
+    ai_interaction_id: str = ""
+    trashed: bool = False
+    thumb_version: int = 1
+    created_at: str
+    updated_at: str
+
+
+class PhotoListResponse(BaseModel):
+    items: List[PhotoItem]
+    total: int
+    offset: int
+    limit: int
+    has_more: bool
+
+
+class TimelineBucket(BaseModel):
+    year_month: str
+    year: str
+    month: str
+    count: int
+
+
+class PhotoFolderNode(BaseModel):
+    folder_rel: str
+    label: str
+    count: int
+
+
+class PhotoLibraryStats(BaseModel):
+    configured_root: str
+    active_root: str
+    using_fallback_root: bool
+    total_items: int
+    photo_count: int
+    raw_count: int
+    video_count: int
+    favorite_count: int
+    edited_count: int
+    creations_count: int
+    geotagged_count: int
+    analyzed_count: int
+    trashed_count: int
+    on_this_day_count: int
+    album_count: int
+    total_bytes: int
+
+
+class PhotoAlbum(BaseModel):
+    id: int
+    name: str
+    description: str = ""
+    cover_photo_id: Optional[int] = None
+    item_count: int = 0
+    created_at: str
+    updated_at: str
+
+
+class PhotoAlbumCreate(BaseModel):
+    name: str
+    description: str = ""
+    photo_ids: List[int] = Field(default_factory=list)
+
+
+class PhotoAlbumUpdate(BaseModel):
+    name: Optional[str] = None
+    description: Optional[str] = None
+    cover_photo_id: Optional[int] = None
+
+
+class PhotoAlbumItemsModify(BaseModel):
+    photo_ids: List[int] = Field(default_factory=list)
+    action: str = "add"  # "add" | "remove"
+
+
+class PhotoItemPatch(BaseModel):
+    rating: Optional[int] = Field(default=None, ge=0, le=5)
+    flag: Optional[str] = None  # "unflagged" | "pick" | "reject"
+    favorite: Optional[bool] = None
+    user_tags: Optional[List[str]] = None
+    notes: Optional[str] = None
+    location_label: Optional[str] = None
+
+
+class PhotoBatchUpdateRequest(BaseModel):
+    photo_ids: List[int] = Field(default_factory=list)
+    rating: Optional[int] = Field(default=None, ge=0, le=5)
+    flag: Optional[str] = None
+    favorite: Optional[bool] = None
+    add_tag: Optional[str] = None
+    album_id: Optional[int] = None
+    action: str = "update"  # "update" | "trash" | "restore" | "permanent_delete"
+
+
+class PhotoDuplicateGroup(BaseModel):
+    group_id: str
+    match_type: str  # "exact_sha256" | "perceptual_burst"
+    recommended_keep_id: int
+    items: List[PhotoItem]
+
+
+class PhotoDuplicatesResponse(BaseModel):
+    exact_groups: List[PhotoDuplicateGroup]
+    burst_groups: List[PhotoDuplicateGroup]
+    total_reclaimable_items: int
+
+
+class PhotoDuplicateResolveRequest(BaseModel):
+    keep_id: int
+    remove_ids: List[int] = Field(default_factory=list)
+    mode: str = "trash"  # "trash" | "reject"
+
+
+class PhotoVisionAnalyzeRequest(BaseModel):
+    photo_ids: List[int] = Field(default_factory=list)
+    provider: str = "auto"  # "auto" | "local" | "gemini"
+
+
+class PhotoAiGenerateRequest(BaseModel):
+    photo_id: int
+    prompt: str
+    preset: str = "custom"
+    model: str = "gemini-nano-banana-2.1"
+    aspect_ratio: Optional[str] = None
+    use_previous_interaction: bool = False
+
+
+class PhotoExportRequest(BaseModel):
+    format: str = "jpeg"  # "jpeg" | "png" | "webp"
+    quality: int = Field(default=92, ge=50, le=100)
+    save_to_creations: bool = True
+
+
+class TakeoutImportRequest(BaseModel):
+    source_dir: str
+
+
+class PhoneDropInfoResponse(BaseModel):
+    lan_ip: str
+    port: int
+    upload_url: str
+    tv_url: str
+    upload_qr_svg: str
+    tv_qr_svg: str
+
+
+class TripPhotoMatchesResponse(BaseModel):
+    trip_id: int
+    trip_name: str
+    destination_city: str
+    start_date: str
+    end_date: str
+    total_matches: int
+    items: List[PhotoItem]
+    by_day: Dict[str, List[PhotoItem]]
+
+
+class ParlorPhotoPackRequest(BaseModel):
+    game_type: str = "trivia"  # "trivia" | "crossword"
+    title: str = "Family Photo Pack"
+    album_id: Optional[int] = None
+    photo_ids: List[int] = Field(default_factory=list)
+    use_gemini: bool = False
+
+
+class ParlorPhotoPackResponse(BaseModel):
+    puzzle_id: int
+    game_type: str
+    title: str
+    item_count: int
+    launch_hash: str
+
+
+class TvCastPhotosRequest(BaseModel):
+    device_id: int
+    source: str = "favorites"  # "favorites" | "on_this_day" | "all" | "album:<id>"
+    port: int = 8080
+
+
+class TvCastPhotosResponse(BaseModel):
+    ok: bool
+    message: str
+    tv_url: str
+
+
+class PhotosSettingsUpdate(BaseModel):
+    photos_library_root: str

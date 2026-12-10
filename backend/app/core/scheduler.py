@@ -21,11 +21,13 @@ logger = logging.getLogger(__name__)
 _STARTUP_DELAYS_SEC: Dict[str, float] = {
     "stocks_ticker_pulse": 10.0,
     "sitroom_intel_refresh": 20.0,
+    "photos_library_scan": 25.0,
     "metis_proactive_pulse": 30.0,
     "stocks_watchlist_refresh": 35.0,
     "sitroom_local_triage": 45.0,
     "stocks_local_digest": 75.0,
     "baseball_local_scout": 90.0,
+    "photos_local_vision": 105.0,
 }
 
 _TELEMETRY_LOCK = threading.Lock()
@@ -402,6 +404,18 @@ def _execute_job_handler(
         res = run_metis_proactive_pulse(conn, force_brief=False)
         cnt = int(res.get("created") or 0)
         return f"{cnt} new mentor nudge(s)" if cnt > 0 else "Suite checked (no new nudges)"
+
+    if job_id == "photos_library_scan":
+        from ..apps.photos.indexer import scan_photos_library
+
+        res = scan_photos_library()
+        return f"Scanned {res['scanned']} file(s): +{res['added']} new, {res['total']} total"
+
+    if job_id == "photos_local_vision":
+        from ..apps.photos.ai_studio import run_background_local_vision_sweep
+
+        with background_local_llm_scope():
+            return run_background_local_vision_sweep(conn, limit=8)
 
     raise ValueError(f"Unknown background job '{job_id}'.")
 

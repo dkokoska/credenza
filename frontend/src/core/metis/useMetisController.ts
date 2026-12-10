@@ -235,6 +235,7 @@ export function useMetisController({
                 type: "set_desk_mode",
                 mode: cmd.mode || "desk",
                 video_preset: cmd.video_preset || "",
+                frame_source: cmd.frame_source || "",
               });
               ch.close();
             } catch {

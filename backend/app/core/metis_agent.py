@@ -163,6 +163,17 @@ _SCREEN_HASH_MAP: Dict[str, str] = {
     "sidequest_steam": "#/sidequest/steam",
     "steam_library": "#/sidequest/steam",
     "sidequest_agent": "#/sidequest/agent",
+    "photos": "#/photos/timeline",
+    "darkroom": "#/photos/timeline",
+    "photos_timeline": "#/photos/timeline",
+    "photos_albums": "#/photos/albums",
+    "photos_studio": "#/photos/studio",
+    "photos_ai_lab": "#/photos/ai-lab",
+    "photos_cull": "#/photos/cull",
+    "photos_map": "#/photos/map",
+    "photos_import": "#/photos/import",
+    "photos_tv": "#/photos/tv",
+    "photos_agent": "#/photos/agent",
     "system": "#/system",
     "settings": "#/system",
 }
@@ -328,16 +339,17 @@ METIS_TOOLS: List[Dict[str, Any]] = [
     },
     {
         "name": "navigate_credenza_ui",
-        "description": "Control Monitor 1 & Monitor 2 immediately: switch Credenza apps/tabs, change Monitor 2 Desk Companion mode (desk, video, music, sidequest), launch a 24/7 video stream preset, control Spotify playback, or pan/filter the Sidequest map.",
+        "description": "Control Monitor 1 & Monitor 2 immediately: switch Credenza apps/tabs, change Monitor 2 Desk Companion mode (desk, video, music, frame, sidequest), launch a 24/7 video stream preset, control Spotify playback, or pan/filter the Sidequest map.",
         "parameters": {
             "type": "OBJECT",
             "properties": {
                 "target_screen": {
                     "type": "STRING",
-                    "description": "Optional app/page key e.g. 'portfolio', 'endgame', 'prebuy', 'markets', 'sitroom', 'watchroom', 'baseball', 'trips', 'essays', 'games', 'sidequest', 'system'.",
+                    "description": "Optional app/page key e.g. 'portfolio', 'endgame', 'prebuy', 'markets', 'sitroom', 'watchroom', 'baseball', 'photos', 'darkroom', 'trips', 'essays', 'games', 'sidequest', 'system'.",
                 },
-                "route_hash": {"type": "STRING", "description": "Optional explicit hash route e.g. '#/stock/NVDA' or '#/endgame'."},
-                "desk_mode": {"type": "STRING", "description": "Monitor 2 Desk mode: 'desk', 'video', 'music', or 'sidequest'."},
+                "route_hash": {"type": "STRING", "description": "Optional explicit hash route e.g. '#/stock/NVDA' or '#/photos/timeline'."},
+                "desk_mode": {"type": "STRING", "description": "Monitor 2 Desk mode: 'desk', 'video', 'music', 'frame', or 'sidequest'."},
+                "frame_source": {"type": "STRING", "description": "Optional source when desk_mode is 'frame': 'favorites', 'on_this_day', 'all', or 'album:<id>'."},
                 "video_preset": {
                     "type": "STRING",
                     "description": "Optional live stream preset ID for Desk Video: 'bloomberg', 'yahoo_finance', 'cnbc', 'schwab', 'al_jazeera', 'dw_news', 'abc_news', 'aquarium', 'shibuya', 'times_square', 'jazz_cafe'.",
@@ -442,6 +454,7 @@ METIS_TOOLS: List[Dict[str, Any]] = [
         "description": (
             "Read data from any other Credenza app: 'watchroom'/'tube' (streaming queue, live sports, TV devices), "
             "'sitroom' (OSINT/theaters/Polymarket/impact), 'baseball'/'bullpen' (valuations, Statcast breakouts, exposure, scratchpad), "
+            "'photos'/'darkroom' (photo library overview, FTS search, On This Day, burst stacks), "
             "'trips'/'wayfinder' (trips, itineraries, expenses, packing), 'essays'/'inkwell' (rubrics, assignments, insights), "
             "or 'games'/'parlor' (active game rooms, scoreboard)."
         ),
@@ -1286,14 +1299,18 @@ def execute_metis_tool(
 
         desk_mode = str(args.get("desk_mode") or "").strip().lower()
         video_preset = str(args.get("video_preset") or "").strip().lower()
-        if desk_mode in {"desk", "video", "music", "sidequest"} or video_preset:
+        frame_source = str(args.get("frame_source") or "").strip()
+        if desk_mode in {"desk", "video", "music", "frame", "sidequest"} or video_preset or frame_source:
             if not desk_mode and video_preset:
                 desk_mode = "video"
+            elif not desk_mode and frame_source:
+                desk_mode = "frame"
             cmd = push_ui_command(
                 {
                     "type": "set_desk_mode",
                     "mode": desk_mode or "desk",
                     "video_preset": video_preset,
+                    "frame_source": frame_source,
                 }
             )
             emitted.append(cmd)
@@ -1533,6 +1550,7 @@ def execute_metis_tool(
             "wayfinder": "trips",
             "inkwell": "essays",
             "parlor": "games",
+            "darkroom": "photos",
         }
         app_id = alias_map.get(raw_app, raw_app)
         act = str(args.get("action") or "").strip().lower()
@@ -1543,6 +1561,7 @@ def execute_metis_tool(
             _exec_baseball_tool,
             _exec_essays_tool,
             _exec_games_tool,
+            _exec_photos_tool,
             _exec_sitroom_tool,
             _exec_watchroom_tool,
             compute_roto_valuations,
@@ -1723,6 +1742,15 @@ def execute_metis_tool(
             if act == "scoreboard" or "score" in ql:
                 return _exec_games_tool(conn, "get_scoreboard_and_history", {}, cards)
             return _exec_games_tool(conn, "list_active_game_rooms", {}, cards)
+
+        if app_id == "photos":
+            if act == "on_this_day" or "on this day" in ql or "memory" in ql:
+                return _exec_photos_tool(conn, "get_on_this_day_memories", {}, cards)
+            if act == "duplicates" or "duplicate" in ql or "burst" in ql:
+                return _exec_photos_tool(conn, "list_duplicate_and_burst_stacks", {}, cards)
+            if q:
+                return _exec_photos_tool(conn, "search_photos_archive", {"query": q}, cards)
+            return _exec_photos_tool(conn, "get_darkroom_library_overview", {}, cards)
 
         raise ValueError(f"Unknown suite app '{raw_app}'.")
 
@@ -2280,6 +2308,28 @@ def compose_executive_briefing(
             + "; ".join(str(m.get("subject") or "") for m in unread_emails[:2])
             + "."
         )
+
+    on_this_day_count = 0
+    if btype == "morning":
+        try:
+            from ..apps.photos.db import get_photos_connection, resolve_photos_root
+
+            p_root, _ = resolve_photos_root(conn)
+            p_conn = get_photos_connection(p_root)
+            try:
+                md_today = _eastern_now(now_utc).strftime("%m-%d")
+                on_this_day_count = int(
+                    p_conn.execute(
+                        "SELECT COUNT(*) FROM photos WHERE trashed = 0 AND month_day = ?",
+                        (md_today,),
+                    ).fetchone()[0]
+                )
+            finally:
+                p_conn.close()
+        except Exception:
+            on_this_day_count = 0
+        if on_this_day_count > 0:
+            parts.append(f"Memory Lane: {on_this_day_count} photo(s) from On This Day in Darkroom.")
 
     return {
         "brief_type": btype,

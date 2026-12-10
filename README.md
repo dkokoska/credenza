@@ -5,7 +5,7 @@
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB.svg)](backend/requirements.txt)
 [![React 18 + Vite](https://img.shields.io/badge/React-18-61DAFB.svg)](frontend/package.json)
 
-**Credenza** is a local-first personal app suite built on **FastAPI**, **SQLite**, and **React + TypeScript + Tailwind CSS**. Eight focused everyday workspaces live behind one collapsible sidebar, alongside **Metis** (suite-wide AI mentor, Live Voice, proactive briefings, and optional Gmail/Telegram comms) and a **Dual-Monitor Companion Deck** (`#/companion`) — zero cloud accounts, zero telemetry, and everything stored locally on your machine.
+**Credenza** is a local-first personal app suite built on **FastAPI**, **SQLite**, and **React + TypeScript + Tailwind CSS**. Nine focused everyday workspaces live behind one collapsible sidebar, alongside **Metis** (suite-wide AI mentor, Live Voice, proactive briefings, and optional Gmail/Telegram comms) and a **Dual-Monitor Companion Deck** (`#/companion`) — zero cloud accounts, zero telemetry, and everything stored locally on your machine.
 
 ---
 
@@ -16,6 +16,7 @@
 | **Alpha** | Quantitative Equity Terminal | S&P 500 screening, multi-factor composite scoring, 23×5 Opening Tape, Endgame scenarios, 2–5D Tactical Outlook & Bargain Radar, candlestick charts, technical S/R levels, SEC EDGAR Form 4 & filings, Pre-Buy staging & Portfolio P&L | Gemini AI memos, copilot & YouTube thesis synthesis |
 | **Briefcase** | Global Conflict & OSINT Tracker | Interactive Leaflet tactical map, geocoded OSINT pins, theater drills, watch-rule escalation tracking & market proxy impact | Gemini 2-Minute President's Daily Brief & theater SitReps |
 | **Bullpen** | Roto Draft & Statcast Lab | Blended preseason projections, 5x5 Roto auction dollars, live Snake / NFBC Draft Champions board, Statcast Breakout Radar & Scratch Pad | Gemini draft-room advisor & YouTube transcript breakdowns |
+| **Darkroom** | Photo Archive, Studio & AI Lab | In-place & date-bucketed vault (`D:\credpic`), RAW/HEIC/MP4 support, 60fps non-destructive canvas recipes, offline GPS reverse geocoding, perceptual `dHash` burst culling, Wi-Fi QR phone drop & Takeout importer | Local Vision LLM / Gemini OCR & captions, Nano Banana 2.1 AI Lab, Wayfinder scrapbooks, Parlor photo packs & Tube TV cast |
 | **Inkwell** | AI Rubric & Writing Coach | Custom/`.docx` rubric & assignment management, local stylometric analysis (burstiness, readability) & grading history | Gemini rubric-aligned grading, annotated feedback & scan OCR |
 | **Parlor** | Couch Puzzles & 2-Device Wi-Fi Play | 7 real-time 2-device Wi-Fi games (**Connections**, **Crosswords** w/ picture packs, **Spectrum**, **Sudoku**, **Trivia Duel**, **Word Hunt**, **Wordle**) | Gemini Custom Theme Studio & spoiler-free Game Master coach |
 | **Sidequest** | Game Maps, Crafting & Steam Atlas | Multi-game interactive world maps, custom glowing pins, live player telemetry, crafting dependency trees, tech tree, quest log, compendium & Steam library scanner | Gemini spoiler-free Guide Agent & AI game bootstrapper |
@@ -24,7 +25,7 @@
 
 ### Suite Platform Layer
 - **Metis Mentor (Global Orb & `#/companion`):** Suite-wide AI Chief-of-Staff with `"Metis"` wake-word activation, Gemini Live Voice, synced Desk timers, persistent memory, scheduled Morning Brief / Day Wrap & holding guardrails, and optional Gmail (IMAP/SMTP or OAuth2) + Telegram Bot comms.
-- **Credenza Companion Deck (`#/companion`):** Secondary-display experience (tuned for `2560×720`) featuring Desk Fallback (clock, weather, synced timer, portfolio/sports tickers, Ask AI), 24/7 Live Video Hub, lossless Spotify Music cockpit, and live Sidequest companion map.
+- **Credenza Companion Deck (`#/companion`):** Secondary-display experience (tuned for `2560×720`) featuring Desk Fallback (clock, weather, synced timer, portfolio/sports tickers, Ask AI), 24/7 Live Video Hub, lossless Spotify Music cockpit, panoramic Darkroom Frame (triptych/filmstrip), and live Sidequest companion map.
 
 ---
 
@@ -117,7 +118,7 @@ Every app runs keyless out of the box. You can optionally add personal API keys 
 
 | Setting | Used For |
 |---|---|
-| `GEMINI_API_KEY` | All 8 app AI Agents, Metis suite mentor & Live Voice, Alpha briefs/copilots, Briefcase PDBs, Inkwell grading & OCR, Parlor custom themed puzzles, and Sidequest AI guide |
+| `GEMINI_API_KEY` | All 9 app AI Agents, Metis suite mentor & Live Voice, Alpha briefs/copilots, Briefcase PDBs, Darkroom AI Lab & Vision, Inkwell grading & OCR, Parlor custom themed puzzles, and Sidequest AI guide |
 | `TMDB_API_KEY` | Tube streaming provider filters, US *In Theaters*, Coming Soon movies, and cast/trailer enrichment |
 | `GOOGLE_PLACES_API_KEY` | Wayfinder museum, restaurant, and landmark discovery |
 | `TICKETMASTER_API_KEY` | Wayfinder live concerts, comedy, and sports ticket listings |
@@ -132,13 +133,13 @@ credenza/
 │   ├── app/
 │   │   ├── main.py          # FastAPI entrypoint, lifespan SQLite init, SPA serving
 │   │   ├── core/            # Shared settings, SQLite helpers, Metis mentor, Gemini toolkits & Live Voice
-│   │   └── apps/            # stocks, sitroom, baseball, essays, games, sidequest, watchroom, trips
-│   ├── tests/               # 192 pytest unit & FastAPI integration tests
+│   │   └── apps/            # stocks, sitroom, baseball, photos, essays, games, sidequest, watchroom, trips
+│   ├── tests/               # 198 pytest unit & FastAPI integration tests
 │   └── requirements.txt
 ├── frontend/
 │   ├── src/
 │   │   ├── core/            # Collapsible sidebar, registry, Metis UI, Companion Deck, System Settings
-│   │   └── apps/            # 8 React + Tailwind app modules (lazy-loaded chunks)
+│   │   └── apps/            # 9 React + Tailwind app modules (lazy-loaded chunks)
 │   └── package.json
 ├── docs/screenshots/        # README UI screenshots
 ├── .github/workflows/ci.yml # GitHub Actions CI (pytest + TypeScript/Vite build)
@@ -148,7 +149,7 @@ credenza/
 
 Run the backend test suite and frontend build locally:
 ```bash
-# Backend tests (192 tests)
+# Backend tests (198 tests)
 cd backend
 pytest -v
 

@@ -9,6 +9,12 @@ import type { AppId, AppManifest, SystemSettingsResponse } from "./core/types";
 const CredenzaCompanionDeck = React.lazy(() =>
   import("./core/pages/CredenzaCompanionDeck").then((m) => ({ default: m.CredenzaCompanionDeck }))
 );
+const PhoneWifiDropPage = React.lazy(() =>
+  import("./apps/photos/pages/PhoneWifiDropPage").then((m) => ({ default: m.PhoneWifiDropPage }))
+);
+const PhotoTvAmbientPage = React.lazy(() =>
+  import("./apps/photos/pages/PhotoTvAmbientPage").then((m) => ({ default: m.PhotoTvAmbientPage }))
+);
 
 export function App() {
   const [hash, setHash] = useState<string>(() => window.location.hash || "");
@@ -153,6 +159,23 @@ export function App() {
   );
 
   const ActiveAppComponent = routeManifest.Component;
+  const cleanStandaloneHash = hash.trim().toLowerCase().split("?")[0];
+
+  if (cleanStandaloneHash === "#/photos/upload") {
+    return (
+      <Suspense fallback={<div className="py-16 text-center text-sm text-slate-400">Loading Darkroom Drop...</div>}>
+        <PhoneWifiDropPage onNavigateHash={navigateHash} />
+      </Suspense>
+    );
+  }
+
+  if (cleanStandaloneHash === "#/photos/tv") {
+    return (
+      <Suspense fallback={<div className="py-16 text-center text-sm text-slate-400">Loading TV Slideshow...</div>}>
+        <PhotoTvAmbientPage hash={hash} onNavigateHash={navigateHash} />
+      </Suspense>
+    );
+  }
 
   if (route.isCompanion) {
     return (

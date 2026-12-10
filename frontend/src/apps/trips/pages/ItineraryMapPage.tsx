@@ -1,6 +1,9 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
+  Camera,
   CloudRain,
+  ExternalLink,
+  FolderPlus,
   MapPin,
   Plus,
   Route,
@@ -10,6 +13,8 @@ import {
   Trash2,
 } from "lucide-react";
 import { tripsApi } from "../api";
+import { photoThumbUrl, photosApi } from "../../photos/api";
+import type { TripPhotoMatchesResponse } from "../../photos/types";
 import { TripMap } from "../components/TripMap";
 import type { TripDetailResponse, TripOverviewResponse } from "../types";
 
@@ -60,7 +65,31 @@ export const ItineraryMapPage: React.FC<Props> = ({
   const [notes, setNotes] = useState("");
   const [adding, setAdding] = useState(false);
 
+  const [tripPhotos, setTripPhotos] = useState<TripPhotoMatchesResponse | null>(null);
+  const [savingAlbum, setSavingAlbum] = useState(false);
+  const [albumMsg, setAlbumMsg] = useState<string | null>(null);
+
   const trip = detail?.trip ?? null;
+
+  useEffect(() => {
+    setAlbumMsg(null);
+    if (!trip?.id) {
+      setTripPhotos(null);
+      return;
+    }
+    let cancelled = false;
+    photosApi
+      .getTripMatches(trip.id)
+      .then((res) => {
+        if (!cancelled) setTripPhotos(res);
+      })
+      .catch(() => {
+        if (!cancelled) setTripPhotos(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [trip?.id]);
   const numDays = useMemo(() => {
     if (!trip) return 3;
     const byDates = calcDayCount(trip.start_date, trip.end_date);
@@ -494,6 +523,89 @@ export const ItineraryMapPage: React.FC<Props> = ({
               )}
             </div>
           )}
+
+          {/* Darkroom Trip Photo Scrapbook */}
+          <div className="bg-[#0d1424] border border-slate-800 rounded-xl p-4 space-y-2.5 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 font-semibold text-slate-200">
+                <Camera className="w-4 h-4 text-indigo-400" />
+                <span>Darkroom Trip Scrapbook</span>
+                {tripPhotos && (
+                  <span className="text-[11px] font-normal text-slate-400">
+                    ({tripPhotos.total_matches} matched photo{tripPhotos.total_matches === 1 ? "" : "s"})
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center gap-2">
+                {tripPhotos && tripPhotos.total_matches > 0 && (
+                  <button
+                    type="button"
+                    disabled={savingAlbum}
+                    onClick={async () => {
+                      if (!trip) return;
+                      setSavingAlbum(true);
+                      setAlbumMsg(null);
+                      try {
+                        const res = await photosApi.createTripAlbum(trip.id);
+                        setAlbumMsg(`Saved album "${res.name}" (${res.matched} photos)`);
+                      } catch (e: unknown) {
+                        setAlbumMsg(e instanceof Error ? e.message : "Failed to save album");
+                      } finally {
+                        setSavingAlbum(false);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-indigo-500/20 border border-indigo-500/40 text-indigo-200 hover:bg-indigo-500/30 disabled:opacity-50"
+                  >
+                    <FolderPlus className="w-3.5 h-3.5" />
+                    {savingAlbum ? "Saving..." : "Save Trip Album"}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    window.location.hash = "#/photos/timeline";
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-slate-800 border border-slate-700 text-slate-200 hover:bg-slate-700"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" /> Open Darkroom
+                </button>
+              </div>
+            </div>
+
+            {albumMsg && (
+              <div className="text-[11px] text-emerald-300 bg-emerald-500/10 border border-emerald-500/30 rounded-md px-2.5 py-1.5">
+                {albumMsg}
+              </div>
+            )}
+
+            {tripPhotos && tripPhotos.items.length > 0 ? (
+              <div className="grid grid-cols-6 gap-1.5">
+                {tripPhotos.items.slice(0, 12).map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => {
+                      window.location.hash = "#/photos/timeline";
+                    }}
+                    title={`${item.filename}${item.location_label ? ` — ${item.location_label}` : ""}`}
+                    className="aspect-square rounded-md overflow-hidden border border-slate-800 hover:border-indigo-400 bg-slate-900"
+                  >
+                    <img
+                      src={photoThumbUrl(item.id, "sm", item.thumb_version || 1)}
+                      alt={item.filename}
+                      className="w-full h-full object-cover"
+                      loading="lazy"
+                    />
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <div className="text-[11px] text-slate-400">
+                No photos matched {trip.destination_city || trip.name} ({trip.start_date || "dates unset"} to{" "}
+                {trip.end_date || "unset"}) yet. Upload or import trip photos in Darkroom to populate this scrapbook.
+              </div>
+            )}
+          </div>
         </div>
       </div>
     </div>

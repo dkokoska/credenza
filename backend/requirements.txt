@@ -12,4 +12,6 @@ adb-shell>=0.4.4
 rsa>=4.9
 androidtvremote2>=0.2.0
 pillow>=10.4.0
+pillow-heif>=0.18.0
+segno>=1.6.1
 python-multipart>=0.0.12

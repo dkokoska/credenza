@@ -1,0 +1,1003 @@
+from __future__ import annotations
+
+from datetime import datetime, timezone
+import io
+import json
+import mimetypes
+from pathlib import Path
+import re
+from typing import Any, Dict, List, Optional
+
+from fastapi import APIRouter, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi.responses import FileResponse, Response, StreamingResponse
+from PIL import Image
+
+from ...core.database import get_connection as get_core_connection, save_core_settings
+from .ai_studio import analyze_photos_vision, run_generative_photo_edit
+from .db import (
+    get_configured_photos_root,
+    get_photos_connection,
+    init_photos_db,
+    list_albums,
+    permanent_delete_photo_by_id,
+    photos_thumbs_dir,
+    resolve_photos_root,
+    restore_photo_by_id,
+    row_to_photo_item,
+    sync_photo_fts,
+    trash_photo_by_id,
+)
+from .imaging import _open_display_image, apply_edit_recipe_pil, generate_thumbnails
+from .indexer import (
+    find_duplicate_and_burst_groups,
+    import_takeout_archive_or_dir,
+    ingest_uploaded_file,
+    scan_photos_library,
+)
+from .integrations import (
+    build_parlor_pack_from_photos,
+    build_phone_drop_qr,
+    cast_slideshow_to_tv,
+    create_album_from_trip,
+    match_photos_for_trip,
+)
+from .models import (
+    ParlorPhotoPackRequest,
+    ParlorPhotoPackResponse,
+    PhoneDropInfoResponse,
+    PhotoAiGenerateRequest,
+    PhotoAlbum,
+    PhotoAlbumCreate,
+    PhotoAlbumItemsModify,
+    PhotoAlbumUpdate,
+    PhotoBatchUpdateRequest,
+    PhotoDuplicateResolveRequest,
+    PhotoDuplicatesResponse,
+    PhotoEditRecipe,
+    PhotoExportRequest,
+    PhotoFolderNode,
+    PhotoItem,
+    PhotoItemPatch,
+    PhotoLibraryStats,
+    PhotoListResponse,
+    PhotosSettingsUpdate,
+    PhotoVisionAnalyzeRequest,
+    TakeoutImportRequest,
+    TimelineBucket,
+    TripPhotoMatchesResponse,
+    TvCastPhotosRequest,
+    TvCastPhotosResponse,
+)
+
+router = APIRouter(prefix="/api/photos", tags=["photos"])
+
+_FTS_TOKEN_RE = re.compile(r"[A-Za-z0-9_]+")
+_RANGE_RE = re.compile(r"bytes=(\d*)-(\d*)")
+
+
+def _vault_ctx():
+    core_conn = get_core_connection()
+    try:
+        configured = get_configured_photos_root(core_conn)
+        active_root, is_fallback = resolve_photos_root(core_conn)
+        return configured, active_root, is_fallback
+    finally:
+        core_conn.close()
+
+
+@router.get("/status", response_model=PhotoLibraryStats)
+def read_photos_status():
+    configured, active_root, is_fallback = _vault_ctx()
+    conn = get_photos_connection(active_root)
+    try:
+        today_md = datetime.now(timezone.utc).strftime("%m-%d")
+        row = conn.execute(
+            """
+            SELECT
+                COUNT(CASE WHEN trashed = 0 THEN 1 END) AS total_items,
+                COUNT(CASE WHEN trashed = 0 AND media_type = 'photo' THEN 1 END) AS photo_count,
+                COUNT(CASE WHEN trashed = 0 AND media_type = 'raw' THEN 1 END) AS raw_count,
+                COUNT(CASE WHEN trashed = 0 AND media_type = 'video' THEN 1 END) AS video_count,
+                COUNT(CASE WHEN trashed = 0 AND favorite = 1 THEN 1 END) AS favorite_count,
+                COUNT(CASE WHEN trashed = 0 AND has_edits = 1 THEN 1 END) AS edited_count,
+                COUNT(CASE WHEN trashed = 0 AND parent_id IS NOT NULL THEN 1 END) AS creations_count,
+                COUNT(CASE WHEN trashed = 0 AND gps_lat IS NOT NULL THEN 1 END) AS geotagged_count,
+                COUNT(CASE WHEN trashed = 0 AND ai_analyzed_at IS NOT NULL AND ai_analyzed_at != '' THEN 1 END) AS analyzed_count,
+                COUNT(CASE WHEN trashed = 1 THEN 1 END) AS trashed_count,
+                COUNT(CASE WHEN trashed = 0 AND month_day = ? THEN 1 END) AS on_this_day_count,
+                COALESCE(SUM(CASE WHEN trashed = 0 THEN file_size ELSE 0 END), 0) AS total_bytes
+            FROM photos
+            """,
+            (today_md,),
+        ).fetchone()
+        album_cnt = int(conn.execute("SELECT COUNT(*) FROM photo_albums").fetchone()[0])
+        return PhotoLibraryStats(
+            configured_root=configured,
+            active_root=str(active_root),
+            using_fallback_root=is_fallback,
+            total_items=int(row["total_items"] or 0),
+            photo_count=int(row["photo_count"] or 0),
+            raw_count=int(row["raw_count"] or 0),
+            video_count=int(row["video_count"] or 0),
+            favorite_count=int(row["favorite_count"] or 0),
+            edited_count=int(row["edited_count"] or 0),
+            creations_count=int(row["creations_count"] or 0),
+            geotagged_count=int(row["geotagged_count"] or 0),
+            analyzed_count=int(row["analyzed_count"] or 0),
+            trashed_count=int(row["trashed_count"] or 0),
+            on_this_day_count=int(row["on_this_day_count"] or 0),
+            album_count=album_cnt,
+            total_bytes=int(row["total_bytes"] or 0),
+        )
+    finally:
+        conn.close()
+
+
+@router.put("/settings", response_model=PhotoLibraryStats)
+def update_photos_settings(payload: PhotosSettingsUpdate):
+    target_str = (payload.photos_library_root or "").strip()
+    if not target_str:
+        raise HTTPException(status_code=400, detail="photos_library_root is required.")
+    target_path = Path(target_str).expanduser()
+    try:
+        init_photos_db(target_path)
+    except OSError as exc:
+        raise HTTPException(status_code=400, detail=f"Cannot initialize vault at '{target_str}': {exc}") from exc
+
+    core_conn = get_core_connection()
+    try:
+        save_core_settings(core_conn, {"photos_library_root": str(target_path)})
+    finally:
+        core_conn.close()
+
+    scan_photos_library(target_path)
+    return read_photos_status()
+
+
+@router.post("/scan")
+def trigger_photos_scan(force_rehash: bool = Query(default=False)):
+    _, active_root, _ = _vault_ctx()
+    res = scan_photos_library(active_root, force_rehash=force_rehash)
+    return {"ok": True, **res}
+
+
+@router.get("/timeline-buckets", response_model=List[TimelineBucket])
+def read_timeline_buckets(
+    media_type: Optional[str] = Query(default=None),
+    favorites_only: bool = Query(default=False),
+):
+    _, active_root, _ = _vault_ctx()
+    conn = get_photos_connection(active_root)
+    try:
+        where = ["trashed = 0"]
+        params: List[Any] = []
+        if media_type and media_type in ("photo", "raw", "video"):
+            where.append("media_type = ?")
+            params.append(media_type)
+        if favorites_only:
+            where.append("favorite = 1")
+        rows = conn.execute(
+            f"""
+            SELECT year_month, COUNT(*) AS cnt
+            FROM photos
+            WHERE {' AND '.join(where)}
+            GROUP BY year_month
+            ORDER BY year_month DESC
+            """,
+            params,
+        ).fetchall()
+        return [
+            TimelineBucket(
+                year_month=str(r["year_month"]),
+                year=str(r["year_month"])[:4],
+                month=str(r["year_month"])[5:7],
+                count=int(r["cnt"]),
+            )
+            for r in rows
+            if r["year_month"]
+        ]
+    finally:
+        conn.close()
+
+
+@router.get("/folders", response_model=List[PhotoFolderNode])
+def read_folder_tree():
+    _, active_root, _ = _vault_ctx()
+    conn = get_photos_connection(active_root)
+    try:
+        rows = conn.execute(
+            """
+            SELECT folder_rel, COUNT(*) AS cnt
+            FROM photos
+            WHERE trashed = 0
+            GROUP BY folder_rel
+            ORDER BY folder_rel ASC
+            """
+        ).fetchall()
+        return [
+            PhotoFolderNode(
+                folder_rel=str(r["folder_rel"] or ""),
+                label=str(r["folder_rel"] or "") or "(Vault Root)",
+                count=int(r["cnt"]),
+            )
+            for r in rows
+        ]
+    finally:
+        conn.close()
+
+
+def _build_fts_match_expr(raw_q: str) -> str:
+    tokens = _FTS_TOKEN_RE.findall(raw_q or "")
+    if not tokens:
+        return ""
+    return " ".join(f"{t}*" for t in tokens[:8])
+
+
+@router.get("/items", response_model=PhotoListResponse)
+def list_photos_items(
+    q: Optional[str] = Query(default=None),
+    album_id: Optional[int] = Query(default=None),
+    folder: Optional[str] = Query(default=None),
+    year_month: Optional[str] = Query(default=None),
+    on_this_day: bool = Query(default=False),
+    favorites_only: bool = Query(default=False),
+    min_rating: int = Query(default=0, ge=0, le=5),
+    flag: Optional[str] = Query(default=None),
+    media_type: Optional[str] = Query(default=None),
+    has_gps: Optional[bool] = Query(default=None),
+    has_edits: Optional[bool] = Query(default=None),
+    creations_only: bool = Query(default=False),
+    parent_id: Optional[int] = Query(default=None),
+    trashed: bool = Query(default=False),
+    limit: int = Query(default=120, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+):
+    _, active_root, _ = _vault_ctx()
+    conn = get_photos_connection(active_root)
+    try:
+        joins: List[str] = []
+        where: List[str] = ["p.trashed = ?"]
+        params: List[Any] = [1 if trashed else 0]
+
+        if q and q.strip():
+            match_expr = _build_fts_match_expr(q.strip())
+            if match_expr:
+                joins.append("JOIN photos_fts fts ON fts.rowid = p.id")
+                where.append("photos_fts MATCH ?")
+                params.append(match_expr)
+
+        if album_id is not None:
+            joins.append("JOIN photo_album_items ai ON ai.photo_id = p.id")
+            where.append("ai.album_id = ?")
+            params.append(int(album_id))
+
+        if folder is not None:
+            clean_folder = folder.strip()
+            if clean_folder == "__root__":
+                where.append("p.folder_rel = ''")
+            else:
+                where.append("(p.folder_rel = ? OR p.folder_rel LIKE ?)")
+                params.extend([clean_folder, f"{clean_folder}/%"])
+
+        if year_month and year_month.strip():
+            where.append("p.year_month = ?")
+            params.append(year_month.strip())
+
+        if on_this_day:
+            today_md = datetime.now(timezone.utc).strftime("%m-%d")
+            where.append("p.month_day = ?")
+            params.append(today_md)
+
+        if favorites_only:
+            where.append("p.favorite = 1")
+
+        if min_rating > 0:
+            where.append("p.rating >= ?")
+            params.append(int(min_rating))
+
+        if flag and flag in ("unflagged", "pick", "reject"):
+            where.append("p.flag = ?")
+            params.append(flag)
+
+        if media_type and media_type in ("photo", "raw", "video"):
+            where.append("p.media_type = ?")
+            params.append(media_type)
+
+        if has_gps is True:
+            where.append("p.gps_lat IS NOT NULL AND p.gps_lon IS NOT NULL")
+        elif has_gps is False:
+            where.append("p.gps_lat IS NULL")
+
+        if has_edits is True:
+            where.append("p.has_edits = 1")
+
+        if creations_only:
+            where.append("p.parent_id IS NOT NULL")
+
+        if parent_id is not None:
+            where.append("p.parent_id = ?")
+            params.append(int(parent_id))
+
+        join_sql = " ".join(joins)
+        where_sql = " AND ".join(where)
+        total = int(
+            conn.execute(f"SELECT COUNT(DISTINCT p.id) FROM photos p {join_sql} WHERE {where_sql}", params).fetchone()[0]
+        )
+        rows = conn.execute(
+            f"""
+            SELECT DISTINCT p.*
+            FROM photos p {join_sql}
+            WHERE {where_sql}
+            ORDER BY p.captured_at DESC, p.id DESC
+            LIMIT ? OFFSET ?
+            """,
+            [*params, limit, offset],
+        ).fetchall()
+        items = [row_to_photo_item(r) for r in rows]
+        return PhotoListResponse(
+            items=items,
+            total=total,
+            offset=offset,
+            limit=limit,
+            has_more=(offset + len(items)) < total,
+        )
+    finally:
+        conn.close()
+
+
+@router.get("/items/{photo_id}", response_model=PhotoItem)
+def read_photo_item(photo_id: int):
+    _, active_root, _ = _vault_ctx()
+    conn = get_photos_connection(active_root)
+    try:
+        row = conn.execute("SELECT * FROM photos WHERE id = ?", (int(photo_id),)).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="Photo not found.")
+        return row_to_photo_item(row)
+    finally:
+        conn.close()
+
+
+@router.patch("/items/{photo_id}", response_model=PhotoItem)
+def patch_photo_item(photo_id: int, payload: PhotoItemPatch):
+    _, active_root, _ = _vault_ctx()
+    conn = get_photos_connection(active_root)
+    try:
+        row = conn.execute("SELECT * FROM photos WHERE id = ?", (int(photo_id),)).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="Photo not found.")
+
+        updates: List[str] = []
+        params: List[Any] = []
+        if payload.rating is not None:
+            updates.append("rating = ?")
+            params.append(int(payload.rating))
+        if payload.flag is not None:
+            if payload.flag not in ("unflagged", "pick", "reject"):
+                raise HTTPException(status_code=400, detail="flag must be unflagged, pick, or reject.")
+            updates.append("flag = ?")
+            params.append(payload.flag)
+        if payload.favorite is not None:
+            updates.append("favorite = ?")
+            params.append(1 if payload.favorite else 0)
+        if payload.user_tags is not None:
+            cleaned = [str(t).strip()[:40] for t in payload.user_tags if str(t).strip()]
+            updates.append("user_tags_json = ?")
+            params.append(json.dumps(list(dict.fromkeys(cleaned))))
+        if payload.notes is not None:
+            updates.append("notes = ?")
+            params.append(payload.notes.strip())
+        if payload.location_label is not None:
+            updates.append("location_label = ?")
+            params.append(payload.location_label.strip())
+
+        if updates:
+            now_iso = datetime.now(timezone.utc).isoformat()
+            updates.append("updated_at = ?")
+            params.append(now_iso)
+            params.append(int(photo_id))
+            conn.execute(f"UPDATE photos SET {', '.join(updates)} WHERE id = ?", params)
+            sync_photo_fts(conn, int(photo_id))
+            conn.commit()
+
+        fresh = conn.execute("SELECT * FROM photos WHERE id = ?", (int(photo_id),)).fetchone()
+        return row_to_photo_item(fresh)
+    finally:
+        conn.close()
+
+
+@router.post("/items/batch")
+def batch_update_photos(payload: PhotoBatchUpdateRequest):
+    _, active_root, _ = _vault_ctx()
+    conn = get_photos_connection(active_root)
+    try:
+        ids = [int(x) for x in payload.photo_ids if int(x) > 0][:500]
+        if not ids:
+            raise HTTPException(status_code=400, detail="photo_ids cannot be empty.")
+
+        act = (payload.action or "update").strip().lower()
+        affected = 0
+        now_iso = datetime.now(timezone.utc).isoformat()
+
+        if act == "trash":
+            for pid in ids:
+                if trash_photo_by_id(conn, active_root, pid):
+                    affected += 1
+        elif act == "restore":
+            for pid in ids:
+                if restore_photo_by_id(conn, active_root, pid):
+                    affected += 1
+        elif act == "permanent_delete":
+            for pid in ids:
+                if permanent_delete_photo_by_id(conn, active_root, pid):
+                    affected += 1
+        else:
+            for pid in ids:
+                row = conn.execute("SELECT * FROM photos WHERE id = ?", (pid,)).fetchone()
+                if row is None:
+                    continue
+                if payload.rating is not None:
+                    conn.execute("UPDATE photos SET rating = ?, updated_at = ? WHERE id = ?", (int(payload.rating), now_iso, pid))
+                if payload.flag in ("unflagged", "pick", "reject"):
+                    conn.execute("UPDATE photos SET flag = ?, updated_at = ? WHERE id = ?", (payload.flag, now_iso, pid))
+                if payload.favorite is not None:
+                    conn.execute("UPDATE photos SET favorite = ?, updated_at = ? WHERE id = ?", (1 if payload.favorite else 0, now_iso, pid))
+                if payload.add_tag and payload.add_tag.strip():
+                    existing_tags = json.loads(str(row["user_tags_json"] or "[]"))
+                    t_clean = payload.add_tag.strip()[:40]
+                    if t_clean not in existing_tags:
+                        existing_tags.append(t_clean)
+                        conn.execute(
+                            "UPDATE photos SET user_tags_json = ?, updated_at = ? WHERE id = ?",
+                            (json.dumps(existing_tags), now_iso, pid),
+                        )
+                if payload.album_id is not None:
+                    conn.execute(
+                        "INSERT OR IGNORE INTO photo_album_items (album_id, photo_id, sort_order, added_at) VALUES (?, ?, 0, ?)",
+                        (int(payload.album_id), pid, now_iso),
+                    )
+                    conn.execute("UPDATE photo_albums SET updated_at = ? WHERE id = ?", (now_iso, int(payload.album_id)))
+                sync_photo_fts(conn, pid)
+                affected += 1
+            conn.commit()
+        return {"ok": True, "action": act, "affected": affected}
+    finally:
+        conn.close()
+
+
+@router.put("/items/{photo_id}/recipe", response_model=PhotoItem)
+def save_photo_edit_recipe(photo_id: int, payload: PhotoEditRecipe):
+    _, active_root, _ = _vault_ctx()
+    conn = get_photos_connection(active_root)
+    try:
+        row = conn.execute("SELECT * FROM photos WHERE id = ? AND trashed = 0", (int(photo_id),)).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="Photo not found.")
+        recipe_dict = payload.model_dump()
+        is_non_default = bool(
+            recipe_dict.get("preset", "original") != "original"
+            or any(abs(float(recipe_dict.get(k) or 0)) > 1e-3 for k in (
+                "exposure", "contrast", "highlights", "shadows", "warmth", "tint",
+                "vibrance", "saturation", "sharpness", "vignette", "rotate_deg", "straighten_deg"
+            ))
+            or recipe_dict.get("flip_h")
+            or recipe_dict.get("crop") is not None
+        )
+        src = active_root / str(row["rel_path"])
+        if not src.exists():
+            raise HTTPException(status_code=404, detail="Source media file missing on disk.")
+
+        w, h, _, _, _, _ = generate_thumbnails(
+            src,
+            str(row["media_type"] or "photo"),
+            photos_thumbs_dir(active_root),
+            int(photo_id),
+            recipe=recipe_dict if is_non_default else None,
+        )
+        now_iso = datetime.now(timezone.utc).isoformat()
+        next_ver = int(row["thumb_version"] or 1) + 1
+        conn.execute(
+            """
+            UPDATE photos
+            SET has_edits = ?, edit_recipe_json = ?, width = ?, height = ?, thumb_version = ?, updated_at = ?
+            WHERE id = ?
+            """,
+            (1 if is_non_default else 0, json.dumps(recipe_dict if is_non_default else {}), w, h, next_ver, now_iso, int(photo_id)),
+        )
+        conn.commit()
+        fresh = conn.execute("SELECT * FROM photos WHERE id = ?", (int(photo_id),)).fetchone()
+        return row_to_photo_item(fresh)
+    finally:
+        conn.close()
+
+
+@router.post("/items/{photo_id}/export")
+def export_edited_photo(photo_id: int, payload: PhotoExportRequest):
+    _, active_root, _ = _vault_ctx()
+    conn = get_photos_connection(active_root)
+    try:
+        row = conn.execute("SELECT * FROM photos WHERE id = ? AND trashed = 0", (int(photo_id),)).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="Photo not found.")
+        if row["media_type"] == "video":
+            raise HTTPException(status_code=400, detail="Darkroom export applies to images/RAW files only.")
+        src = active_root / str(row["rel_path"])
+        if not src.exists():
+            raise HTTPException(status_code=404, detail="Source image missing on disk.")
+
+        recipe = json.loads(str(row["edit_recipe_json"] or "{}"))
+        base_img = _open_display_image(src, str(row["media_type"] or "photo"))
+        rendered = apply_edit_recipe_pil(base_img, recipe if recipe else None)
+
+        fmt = (payload.format or "jpeg").strip().lower()
+        pil_fmt = {"jpeg": "JPEG", "jpg": "JPEG", "png": "PNG", "webp": "WEBP"}.get(fmt, "JPEG")
+        ext = ".jpg" if pil_fmt == "JPEG" else f".{pil_fmt.lower()}"
+        buf = io.BytesIO()
+        save_kwargs: Dict[str, Any] = {}
+        if pil_fmt in ("JPEG", "WEBP"):
+            save_kwargs["quality"] = int(payload.quality)
+        rendered.save(buf, format=pil_fmt, **save_kwargs)
+        out_bytes = buf.getvalue()
+
+        if payload.save_to_creations:
+            ym = datetime.now(timezone.utc).strftime("%Y-%m")
+            out_name = f"{Path(str(row['filename'])).stem}_edit{ext}"
+            ingested = ingest_uploaded_file(
+                active_root,
+                out_name,
+                out_bytes,
+                captured_override=str(row["captured_at"]),
+                gps_override=(float(row["gps_lat"]), float(row["gps_lon"]))
+                if row["gps_lat"] is not None and row["gps_lon"] is not None
+                else None,
+                notes=f"Darkroom derivative from #{photo_id}",
+                parent_id=int(photo_id),
+                target_subdir=f"Creations/{ym}",
+            )
+            return {"ok": True, "item": ingested["item"]}
+
+        mime = "image/jpeg" if pil_fmt == "JPEG" else f"image/{pil_fmt.lower()}"
+        return Response(
+            content=out_bytes,
+            media_type=mime,
+            headers={"Content-Disposition": f'attachment; filename="{Path(str(row["filename"])).stem}_edit{ext}"'},
+        )
+    finally:
+        conn.close()
+
+
+@router.get("/items/{photo_id}/thumb")
+def read_photo_thumb(photo_id: int, size: str = Query(default="sm")):
+    sz = "lg" if (size or "").strip().lower() == "lg" else "sm"
+    _, active_root, _ = _vault_ctx()
+    thumbs_dir = photos_thumbs_dir(active_root)
+    thumb_path = thumbs_dir / sz / f"{int(photo_id)}.webp"
+
+    if not thumb_path.exists():
+        conn = get_photos_connection(active_root)
+        try:
+            row = conn.execute("SELECT * FROM photos WHERE id = ?", (int(photo_id),)).fetchone()
+            if row is None:
+                raise HTTPException(status_code=404, detail="Photo not found.")
+            src = active_root / str(row["rel_path"])
+            if not src.exists():
+                raise HTTPException(status_code=404, detail="Source media missing.")
+            recipe = json.loads(str(row["edit_recipe_json"] or "{}"))
+            generate_thumbnails(
+                src,
+                str(row["media_type"] or "photo"),
+                thumbs_dir,
+                int(photo_id),
+                recipe=recipe if recipe else None,
+            )
+        finally:
+            conn.close()
+
+    return FileResponse(
+        path=str(thumb_path),
+        media_type="image/webp",
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
+
+
+@router.get("/items/{photo_id}/media")
+def stream_or_read_photo_media(photo_id: int, request: Request):
+    _, active_root, _ = _vault_ctx()
+    conn = get_photos_connection(active_root)
+    try:
+        row = conn.execute("SELECT * FROM photos WHERE id = ?", (int(photo_id),)).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="Photo not found.")
+        src = (active_root / str(row["rel_path"])).resolve()
+        if active_root.resolve() not in src.parents or not src.exists() or not src.is_file():
+            raise HTTPException(status_code=404, detail="Original media file missing on disk.")
+        media_type_row = str(row["media_type"] or "photo")
+    finally:
+        conn.close()
+
+    # For RAW/HEIC preview inside browser lightbox, serve the high-res cached WebP unless video/native image
+    ext = src.suffix.lower()
+    if media_type_row == "raw" or ext in (".heic", ".heif", ".tif", ".tiff"):
+        return read_photo_thumb(photo_id, size="lg")
+
+    mime, _ = mimetypes.guess_type(str(src))
+    mime = mime or "application/octet-stream"
+    file_size = src.stat().st_size
+    range_header = request.headers.get("range") or request.headers.get("Range")
+
+    if range_header:
+        m = _RANGE_RE.match(range_header.strip())
+        if m:
+            start_s, end_s = m.group(1), m.group(2)
+            start = int(start_s) if start_s else 0
+            end = int(end_s) if end_s else file_size - 1
+            if start >= file_size or end < start:
+                raise HTTPException(status_code=416, detail="Requested Range Not Satisfiable")
+            end = min(end, file_size - 1)
+            chunk_len = end - start + 1
+
+            def _iter_range(path: Path, offset: int, length: int):
+                remaining = length
+                with open(path, "rb") as fp:
+                    fp.seek(offset)
+                    while remaining > 0:
+                        data = fp.read(min(262_144, remaining))
+                        if not data:
+                            break
+                        remaining -= len(data)
+                        yield data
+
+            return StreamingResponse(
+                _iter_range(src, start, chunk_len),
+                status_code=206,
+                media_type=mime,
+                headers={
+                    "Content-Range": f"bytes {start}-{end}/{file_size}",
+                    "Accept-Ranges": "bytes",
+                    "Content-Length": str(chunk_len),
+                },
+            )
+
+    return FileResponse(
+        path=str(src),
+        media_type=mime,
+        headers={"Accept-Ranges": "bytes"},
+    )
+
+
+@router.post("/upload")
+async def upload_photos(
+    files: List[UploadFile] = File(...),
+    album_id: Optional[int] = Form(default=None),
+):
+    _, active_root, _ = _vault_ctx()
+    init_photos_db(active_root)
+    imported: List[Dict[str, Any]] = []
+    duplicates: List[Dict[str, Any]] = []
+    errors: List[str] = []
+
+    for uf in files[:100]:
+        try:
+            raw = await uf.read()
+            res = ingest_uploaded_file(active_root, uf.filename or "upload.jpg", raw, album_id=album_id)
+            if res["status"] == "imported":
+                imported.append(res["item"])
+            else:
+                duplicates.append(res["item"])
+        except Exception as exc:
+            errors.append(f"{uf.filename}: {exc}")
+
+    return {
+        "ok": True,
+        "imported_count": len(imported),
+        "duplicate_count": len(duplicates),
+        "items": imported,
+        "duplicates": duplicates,
+        "errors": errors,
+    }
+
+
+@router.post("/import-takeout")
+async def import_takeout_endpoint(
+    request: Request,
+    file: Optional[UploadFile] = File(default=None),
+):
+    _, active_root, _ = _vault_ctx()
+    init_photos_db(active_root)
+    if file is not None:
+        raw = await file.read()
+        try:
+            stats = import_takeout_archive_or_dir(active_root, zip_bytes=raw)
+            return {"ok": True, **stats}
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Takeout ZIP import failed: {exc}") from exc
+
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    parsed = TakeoutImportRequest(**body)
+    src = Path(parsed.source_dir).expanduser()
+    try:
+        stats = import_takeout_archive_or_dir(active_root, source_dir=src)
+        return {"ok": True, **stats}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/phone-drop-info", response_model=PhoneDropInfoResponse)
+def read_phone_drop_info(port: int = Query(default=8080)):
+    return PhoneDropInfoResponse(**build_phone_drop_qr(port=port))
+
+
+@router.get("/duplicates", response_model=PhotoDuplicatesResponse)
+def read_duplicates():
+    _, active_root, _ = _vault_ctx()
+    conn = get_photos_connection(active_root)
+    try:
+        return PhotoDuplicatesResponse(**find_duplicate_and_burst_groups(conn))
+    finally:
+        conn.close()
+
+
+@router.post("/duplicates/resolve")
+def resolve_duplicate_group(payload: PhotoDuplicateResolveRequest):
+    _, active_root, _ = _vault_ctx()
+    conn = get_photos_connection(active_root)
+    try:
+        now_iso = datetime.now(timezone.utc).isoformat()
+        conn.execute(
+            "UPDATE photos SET flag = 'pick', updated_at = ? WHERE id = ?",
+            (now_iso, int(payload.keep_id)),
+        )
+        removed = 0
+        for rid in payload.remove_ids:
+            if int(rid) == int(payload.keep_id):
+                continue
+            if (payload.mode or "trash").strip().lower() == "reject":
+                conn.execute("UPDATE photos SET flag = 'reject', updated_at = ? WHERE id = ?", (now_iso, int(rid)))
+                removed += 1
+            else:
+                if trash_photo_by_id(conn, active_root, int(rid)):
+                    removed += 1
+        conn.commit()
+        return {"ok": True, "keep_id": int(payload.keep_id), "removed": removed}
+    finally:
+        conn.close()
+
+
+@router.post("/trash/empty")
+def empty_photos_trash():
+    _, active_root, _ = _vault_ctx()
+    conn = get_photos_connection(active_root)
+    try:
+        rows = conn.execute("SELECT id FROM photos WHERE trashed = 1").fetchall()
+        deleted = 0
+        for r in rows:
+            if permanent_delete_photo_by_id(conn, active_root, int(r["id"])):
+                deleted += 1
+        return {"ok": True, "deleted": deleted}
+    finally:
+        conn.close()
+
+
+@router.get("/albums", response_model=List[PhotoAlbum])
+def read_albums():
+    _, active_root, _ = _vault_ctx()
+    conn = get_photos_connection(active_root)
+    try:
+        return [PhotoAlbum(**a) for a in list_albums(conn)]
+    finally:
+        conn.close()
+
+
+@router.post("/albums", response_model=PhotoAlbum)
+def create_album(payload: PhotoAlbumCreate):
+    name = (payload.name or "").strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="Album name is required.")
+    _, active_root, _ = _vault_ctx()
+    conn = get_photos_connection(active_root)
+    try:
+        now_iso = datetime.now(timezone.utc).isoformat()
+        cur = conn.execute(
+            "INSERT INTO photo_albums (name, description, created_at, updated_at) VALUES (?, ?, ?, ?)",
+            (name, (payload.description or "").strip(), now_iso, now_iso),
+        )
+        aid = int(cur.lastrowid)
+        for idx, pid in enumerate(payload.photo_ids):
+            conn.execute(
+                "INSERT OR IGNORE INTO photo_album_items (album_id, photo_id, sort_order, added_at) VALUES (?, ?, ?, ?)",
+                (aid, int(pid), idx, now_iso),
+            )
+        conn.commit()
+        alb = next(a for a in list_albums(conn) if a["id"] == aid)
+        return PhotoAlbum(**alb)
+    except Exception as exc:
+        if "UNIQUE" in str(exc).upper():
+            raise HTTPException(status_code=400, detail=f"Album '{name}' already exists.") from exc
+        raise
+    finally:
+        conn.close()
+
+
+@router.patch("/albums/{album_id}", response_model=PhotoAlbum)
+def update_album(album_id: int, payload: PhotoAlbumUpdate):
+    _, active_root, _ = _vault_ctx()
+    conn = get_photos_connection(active_root)
+    try:
+        row = conn.execute("SELECT * FROM photo_albums WHERE id = ?", (int(album_id),)).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="Album not found.")
+        now_iso = datetime.now(timezone.utc).isoformat()
+        conn.execute(
+            """
+            UPDATE photo_albums
+            SET name = COALESCE(?, name),
+                description = COALESCE(?, description),
+                cover_photo_id = COALESCE(?, cover_photo_id),
+                updated_at = ?
+            WHERE id = ?
+            """,
+            (
+                payload.name.strip() if payload.name is not None else None,
+                payload.description.strip() if payload.description is not None else None,
+                payload.cover_photo_id,
+                now_iso,
+                int(album_id),
+            ),
+        )
+        conn.commit()
+        alb = next(a for a in list_albums(conn) if a["id"] == int(album_id))
+        return PhotoAlbum(**alb)
+    finally:
+        conn.close()
+
+
+@router.delete("/albums/{album_id}")
+def delete_album(album_id: int):
+    _, active_root, _ = _vault_ctx()
+    conn = get_photos_connection(active_root)
+    try:
+        cur = conn.execute("DELETE FROM photo_albums WHERE id = ?", (int(album_id),))
+        conn.commit()
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Album not found.")
+        return {"ok": True}
+    finally:
+        conn.close()
+
+
+@router.post("/albums/{album_id}/items")
+def modify_album_items(album_id: int, payload: PhotoAlbumItemsModify):
+    _, active_root, _ = _vault_ctx()
+    conn = get_photos_connection(active_root)
+    try:
+        exists = conn.execute("SELECT id FROM photo_albums WHERE id = ?", (int(album_id),)).fetchone()
+        if exists is None:
+            raise HTTPException(status_code=404, detail="Album not found.")
+        now_iso = datetime.now(timezone.utc).isoformat()
+        act = (payload.action or "add").strip().lower()
+        for idx, pid in enumerate(payload.photo_ids):
+            if act == "remove":
+                conn.execute(
+                    "DELETE FROM photo_album_items WHERE album_id = ? AND photo_id = ?",
+                    (int(album_id), int(pid)),
+                )
+            else:
+                conn.execute(
+                    "INSERT OR IGNORE INTO photo_album_items (album_id, photo_id, sort_order, added_at) VALUES (?, ?, ?, ?)",
+                    (int(album_id), int(pid), idx, now_iso),
+                )
+        conn.execute("UPDATE photo_albums SET updated_at = ? WHERE id = ?", (now_iso, int(album_id)))
+        conn.commit()
+        return {"ok": True, "album_id": int(album_id)}
+    finally:
+        conn.close()
+
+
+@router.post("/ai/vision")
+def run_vision_tagging(payload: PhotoVisionAnalyzeRequest):
+    _, active_root, _ = _vault_ctx()
+    core_conn = get_core_connection()
+    pconn = get_photos_connection(active_root)
+    try:
+        ids = list(payload.photo_ids)
+        if not ids:
+            rows = pconn.execute(
+                "SELECT id FROM photos WHERE trashed = 0 AND (ai_analyzed_at IS NULL OR ai_analyzed_at = '') ORDER BY captured_at DESC LIMIT 6"
+            ).fetchall()
+            ids = [int(r["id"]) for r in rows]
+        if not ids:
+            return {"analyzed": 0, "items": [], "errors": []}
+        try:
+            return analyze_photos_vision(core_conn, pconn, active_root, ids, provider=payload.provider)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+    finally:
+        pconn.close()
+        core_conn.close()
+
+
+@router.post("/ai/generate")
+def run_ai_lab_generate(payload: PhotoAiGenerateRequest):
+    _, active_root, _ = _vault_ctx()
+    core_conn = get_core_connection()
+    pconn = get_photos_connection(active_root)
+    try:
+        try:
+            res = run_generative_photo_edit(
+                core_conn,
+                pconn,
+                active_root,
+                photo_id=payload.photo_id,
+                prompt=payload.prompt,
+                preset=payload.preset,
+                model=payload.model,
+                aspect_ratio=payload.aspect_ratio,
+                use_previous_interaction=payload.use_previous_interaction,
+            )
+            return {"ok": True, **res}
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+    finally:
+        pconn.close()
+        core_conn.close()
+
+
+@router.get("/trip-matches/{trip_id}", response_model=TripPhotoMatchesResponse)
+def read_trip_photo_matches(trip_id: int):
+    _, active_root, _ = _vault_ctx()
+    try:
+        return TripPhotoMatchesResponse(**match_photos_for_trip(trip_id, root=active_root))
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.post("/trip-matches/{trip_id}/create-album")
+def create_trip_album_endpoint(trip_id: int):
+    _, active_root, _ = _vault_ctx()
+    try:
+        return {"ok": True, **create_album_from_trip(trip_id, root=active_root)}
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.post("/parlor-pack", response_model=ParlorPhotoPackResponse)
+def create_parlor_pack_endpoint(payload: ParlorPhotoPackRequest):
+    _, active_root, _ = _vault_ctx()
+    core_conn = get_core_connection()
+    try:
+        res = build_parlor_pack_from_photos(
+            core_conn,
+            active_root,
+            game_type=payload.game_type,
+            title=payload.title,
+            album_id=payload.album_id,
+            photo_ids=payload.photo_ids,
+            use_gemini=payload.use_gemini,
+        )
+        return ParlorPhotoPackResponse(**res)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    finally:
+        core_conn.close()
+
+
+@router.post("/cast-tv", response_model=TvCastPhotosResponse)
+async def cast_photos_tv_endpoint(payload: TvCastPhotosRequest):
+    core_conn = get_core_connection()
+    try:
+        res = await cast_slideshow_to_tv(
+            core_conn,
+            device_id=payload.device_id,
+            source=payload.source,
+            port=payload.port,
+        )
+        return TvCastPhotosResponse(**res)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except (ValueError, ConnectionError, OSError, TimeoutError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    finally:
+        core_conn.close()

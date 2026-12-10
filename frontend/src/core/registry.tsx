@@ -5,11 +5,14 @@ import {
   Bookmark,
   Bot,
   Briefcase,
+  Calendar,
+  Camera,
   ClipboardCheck,
   ClipboardList,
   Compass,
   Crosshair,
   Database,
+  Eye,
   FilePenLine,
   Film,
   Flag,
@@ -24,6 +27,7 @@ import {
   HardDrive,
   History,
   Home,
+  Image as ImageIcon,
   Layers,
   LayoutDashboard,
   LayoutGrid,
@@ -38,10 +42,13 @@ import {
   Search,
   Settings,
   ShieldAlert,
+  Sliders,
+  Sparkles,
   Ticket,
   Trophy,
   Tv,
   Type,
+  Upload,
   Users,
   Youtube,
 } from "lucide-react";
@@ -70,6 +77,9 @@ const GamesApp = React.lazy(() =>
 );
 const SidequestApp = React.lazy(() =>
   import("../apps/sidequest/SidequestApp").then((m) => ({ default: m.SidequestApp }))
+);
+const PhotosApp = React.lazy(() =>
+  import("../apps/photos/PhotosApp").then((m) => ({ default: m.PhotosApp }))
 );
 
 const STOCK_NAV_ITEMS = [
@@ -161,6 +171,17 @@ const SIDEQUEST_NAV_ITEMS = [
   { id: "sidequest_agent", label: "Guide Agent", hash: "#/sidequest/agent", icon: <Bot className="w-4 h-4" /> },
 ];
 
+const PHOTOS_NAV_ITEMS = [
+  { id: "photos_timeline", label: "Timeline", hash: "#/photos/timeline", icon: <Calendar className="w-4 h-4" /> },
+  { id: "photos_albums", label: "Albums & Folders", hash: "#/photos/albums", icon: <ImageIcon className="w-4 h-4" /> },
+  { id: "photos_studio", label: "Darkroom Studio", hash: "#/photos/studio", icon: <Sliders className="w-4 h-4" /> },
+  { id: "photos_ai_lab", label: "AI Lab", hash: "#/photos/ai-lab", icon: <Sparkles className="w-4 h-4" /> },
+  { id: "photos_cull", label: "Cull & Duplicates", hash: "#/photos/cull", icon: <Eye className="w-4 h-4" /> },
+  { id: "photos_map", label: "Photo Map", hash: "#/photos/map", icon: <MapPin className="w-4 h-4" /> },
+  { id: "photos_import", label: "Import & Phone Drop", hash: "#/photos/import", icon: <Upload className="w-4 h-4" /> },
+  { id: "photos_agent", label: "Curator Agent", hash: "#/photos/agent", icon: <Bot className="w-4 h-4" /> },
+];
+
 export const APP_REGISTRY: AppManifest[] = [
   {
     id: "stocks",
@@ -219,6 +240,24 @@ export const APP_REGISTRY: AppManifest[] = [
       return found ? found.id : null;
     },
     Component: BaseballApp,
+  },
+  {
+    id: "photos",
+    name: "Darkroom",
+    subtitle: "Photo Archive & AI Studio",
+    pageTitle: "Darkroom — Local Photo Vault, Studio & Gemini AI Lab",
+    badgeCls: "from-rose-400 to-amber-400 text-slate-950",
+    activeNavCls: "bg-rose-500/15 text-rose-300 border border-rose-500/30",
+    icon: <Camera className="w-4 h-4" />,
+    defaultTab: "photos_timeline",
+    defaultHash: "#/photos/timeline",
+    navItems: PHOTOS_NAV_ITEMS,
+    matchHash: (cleanHash: string) => {
+      if (cleanHash === "#/photos") return "photos_timeline";
+      const found = PHOTOS_NAV_ITEMS.find((n) => n.hash === cleanHash);
+      return found ? found.id : null;
+    },
+    Component: PhotosApp,
   },
   {
     id: "essays",

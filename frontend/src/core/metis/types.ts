@@ -142,8 +142,9 @@ export interface MetisUiCommand {
   type: "navigate_main" | "set_desk_mode" | "sidequest_map" | "desk_timer" | string;
   hash?: string;
   target_screen?: string;
-  mode?: "desk" | "video" | "music" | "sidequest" | string;
+  mode?: "desk" | "video" | "music" | "frame" | "sidequest" | string;
   video_preset?: string;
+  frame_source?: string;
   action?: string;
   gameId?: string;
   pinId?: string;

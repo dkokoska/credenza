@@ -15,6 +15,7 @@ import {
   Copy,
   Cpu,
   Droplets,
+  Image as ImageIcon,
   LayoutGrid,
   Link2,
   MapPin,
@@ -46,6 +47,7 @@ import { api as stocksApi } from "../../apps/stocks/api";
 import { watchroomApi } from "../../apps/watchroom/api";
 import type { SportsEventItem } from "../../apps/watchroom/types";
 import { coreApi } from "../api";
+import { DeskFrameView } from "../components/DeskFrameView";
 import { DeskMusicView } from "../components/DeskMusicView";
 import { DeskVideoView } from "../components/DeskVideoView";
 import { MetisWorkspacePanel } from "../components/MetisWorkspacePanel";
@@ -550,12 +552,13 @@ export const CredenzaCompanionDeck: React.FC<Props> = ({ hash, onNavigateHash })
       return true;
     }
   });
-  const [viewMode, setViewMode] = useState<"desk" | "video" | "music" | "sidequest">(() => {
+  const [viewMode, setViewMode] = useState<"desk" | "video" | "music" | "frame" | "sidequest">(() => {
     if (initialAppParam === "sidequest") return "sidequest";
     if (initialAppParam === "watchroom") return "video";
+    if (initialAppParam === "photos") return "frame";
     return "desk";
   });
-  const viewModeRef = useRef<"desk" | "video" | "music" | "sidequest">(viewMode);
+  const viewModeRef = useRef<"desk" | "video" | "music" | "frame" | "sidequest">(viewMode);
   useEffect(() => {
     viewModeRef.current = viewMode;
   }, [viewMode]);
@@ -569,6 +572,7 @@ export const CredenzaCompanionDeck: React.FC<Props> = ({ hash, onNavigateHash })
 
   const [videoRefreshToken, setVideoRefreshToken] = useState(0);
   const [requestedVideoPreset, setRequestedVideoPreset] = useState<{ presetId: string; nonce: number } | null>(null);
+  const [requestedFrameSource, setRequestedFrameSource] = useState<{ source: string; nonce: number } | null>(null);
   const [musicRefreshToken, setMusicRefreshToken] = useState(0);
   const [stopVideoSignal, setStopVideoSignal] = useState(0);
   const [pauseMusicSignal, setPauseMusicSignal] = useState(0);
@@ -732,7 +736,7 @@ export const CredenzaCompanionDeck: React.FC<Props> = ({ hash, onNavigateHash })
       }
       if (msg.type === "set_desk_mode") {
         const mode = typeof msg.mode === "string" ? msg.mode.trim() : "";
-        if (mode === "desk" || mode === "video" || mode === "music" || mode === "sidequest") {
+        if (mode === "desk" || mode === "video" || mode === "music" || mode === "frame" || mode === "sidequest") {
           setViewMode(mode);
         }
         const presetId = typeof msg.video_preset === "string" ? msg.video_preset.trim() : "";
@@ -741,19 +745,26 @@ export const CredenzaCompanionDeck: React.FC<Props> = ({ hash, onNavigateHash })
           setVideoMounted(true);
           setRequestedVideoPreset((prev) => ({ presetId, nonce: (prev?.nonce ?? 0) + 1 }));
         }
+        const frameSource = typeof msg.frame_source === "string" ? msg.frame_source.trim() : "";
+        if (frameSource) {
+          setViewMode("frame");
+          setRequestedFrameSource((prev) => ({ source: frameSource, nonce: (prev?.nonce ?? 0) + 1 }));
+        }
         return;
       }
       if (msg.type !== "active_app" || typeof msg.appId !== "string") return;
       const appId = msg.appId;
       setMainAppId(appId);
       setAutoFollow((curFollow) => {
-        if (!curFollow || viewModeRef.current === "video" || viewModeRef.current === "music") {
+        if (!curFollow || viewModeRef.current === "video" || viewModeRef.current === "music" || viewModeRef.current === "frame") {
           return curFollow;
         }
         if (appId === "sidequest") {
           setViewMode("sidequest");
         } else if (appId === "watchroom") {
           setViewMode("video");
+        } else if (appId === "photos") {
+          setViewMode("frame");
         } else if (viewModeRef.current === "sidequest") {
           setViewMode("desk");
         }
@@ -1467,7 +1478,7 @@ export const CredenzaCompanionDeck: React.FC<Props> = ({ hash, onNavigateHash })
       }
       if (cmd.type === "set_desk_mode") {
         const mode = String(cmd.mode || "").trim();
-        if (mode === "desk" || mode === "video" || mode === "music" || mode === "sidequest") {
+        if (mode === "desk" || mode === "video" || mode === "music" || mode === "frame" || mode === "sidequest") {
           setViewMode(mode);
         }
         const presetId = typeof cmd.video_preset === "string" ? cmd.video_preset.trim() : "";
@@ -1475,6 +1486,11 @@ export const CredenzaCompanionDeck: React.FC<Props> = ({ hash, onNavigateHash })
           setViewMode("video");
           setVideoMounted(true);
           setRequestedVideoPreset((prev) => ({ presetId, nonce: (prev?.nonce ?? 0) + 1 }));
+        }
+        const frameSource = typeof cmd.frame_source === "string" ? cmd.frame_source.trim() : "";
+        if (frameSource) {
+          setViewMode("frame");
+          setRequestedFrameSource((prev) => ({ source: frameSource, nonce: (prev?.nonce ?? 0) + 1 }));
         }
       }
     },
@@ -1694,6 +1710,19 @@ export const CredenzaCompanionDeck: React.FC<Props> = ({ hash, onNavigateHash })
             </button>
             <button
               type="button"
+              onClick={() => setViewMode("frame")}
+              className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-md font-semibold transition ${
+                viewMode === "frame"
+                  ? isLight
+                    ? "bg-indigo-100 text-indigo-900 border border-indigo-300"
+                    : "bg-indigo-500/20 text-indigo-200 border border-indigo-500/40"
+                  : `${theme.textMuted} hover:opacity-100`
+              }`}
+            >
+              <ImageIcon className="w-4 h-4" /> Frame
+            </button>
+            <button
+              type="button"
               onClick={() => setViewMode("sidequest")}
               className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-md font-semibold transition ${
                 viewMode === "sidequest"
@@ -1885,7 +1914,16 @@ export const CredenzaCompanionDeck: React.FC<Props> = ({ hash, onNavigateHash })
             })}
           </div>
 
-          {viewMode === "sidequest" && (
+          {viewMode === "frame" && (
+          <div className={`relative z-10 flex-1 min-h-0 flex flex-col h-full ${theme.shellBg}`}>
+            <DeskFrameView
+              requestedSource={requestedFrameSource}
+              onNavigateMain={handleNavigateMainFromCompanion}
+            />
+          </div>
+        )}
+
+        {viewMode === "sidequest" && (
             <button
               type="button"
               onClick={() => setAutoFollow((v) => !v)}
@@ -1997,6 +2035,15 @@ export const CredenzaCompanionDeck: React.FC<Props> = ({ hash, onNavigateHash })
             onPlaybackStateChange={handleMusicStateChange}
           />
         </div>
+
+        {viewMode === "frame" && (
+          <div className={`relative z-10 flex-1 min-h-0 flex flex-col h-full ${theme.shellBg}`}>
+            <DeskFrameView
+              requestedSource={requestedFrameSource}
+              onNavigateMain={handleNavigateMainFromCompanion}
+            />
+          </div>
+        )}
 
         {viewMode === "sidequest" && (
           <div className={`relative z-10 flex-1 min-h-0 flex flex-col h-full ${theme.shellBg}`}>

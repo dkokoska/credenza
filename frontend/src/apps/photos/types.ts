@@ -1,0 +1,175 @@
+export type PhotosTab =
+  | "photos_timeline"
+  | "photos_albums"
+  | "photos_studio"
+  | "photos_ai_lab"
+  | "photos_cull"
+  | "photos_map"
+  | "photos_import"
+  | "photos_agent";
+
+export interface PhotoCropRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export interface PhotoEditRecipe {
+  preset: string;
+  exposure: number;
+  contrast: number;
+  highlights: number;
+  shadows: number;
+  warmth: number;
+  tint: number;
+  vibrance: number;
+  saturation: number;
+  sharpness: number;
+  vignette: number;
+  rotate_deg: number;
+  straighten_deg: number;
+  flip_h: boolean;
+  crop?: PhotoCropRect | null;
+}
+
+export interface PhotoItem {
+  id: number;
+  rel_path: string;
+  filename: string;
+  ext: string;
+  media_type: "photo" | "raw" | "video" | string;
+  folder_rel: string;
+  sha256: string;
+  dhash: string;
+  sharpness: number;
+  file_size: number;
+  width: number;
+  height: number;
+  duration_sec?: number | null;
+  captured_at: string;
+  captured_date: string;
+  year_month: string;
+  month_day: string;
+  camera_make: string;
+  camera_model: string;
+  lens_model: string;
+  focal_length_mm?: number | null;
+  aperture?: number | null;
+  shutter_speed: string;
+  iso?: number | null;
+  gps_lat?: number | null;
+  gps_lon?: number | null;
+  location_label: string;
+  palette: string[];
+  rating: number;
+  flag: "unflagged" | "pick" | "reject" | string;
+  favorite: boolean;
+  user_tags: string[];
+  notes: string;
+  ai_caption: string;
+  ai_tags: string[];
+  ocr_text: string;
+  ai_scene: string;
+  ai_model: string;
+  ai_analyzed_at?: string | null;
+  has_edits: boolean;
+  edit_recipe: Partial<PhotoEditRecipe>;
+  parent_id?: number | null;
+  ai_interaction_id: string;
+  trashed: boolean;
+  thumb_version: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PhotoListResponse {
+  items: PhotoItem[];
+  total: number;
+  offset: number;
+  limit: number;
+  has_more: boolean;
+}
+
+export interface TimelineBucket {
+  year_month: string;
+  year: string;
+  month: string;
+  count: number;
+}
+
+export interface PhotoFolderNode {
+  folder_rel: string;
+  label: string;
+  count: number;
+}
+
+export interface PhotoLibraryStats {
+  configured_root: string;
+  active_root: string;
+  using_fallback_root: boolean;
+  total_items: number;
+  photo_count: number;
+  raw_count: number;
+  video_count: number;
+  favorite_count: number;
+  edited_count: number;
+  creations_count: number;
+  geotagged_count: number;
+  analyzed_count: number;
+  trashed_count: number;
+  on_this_day_count: number;
+  album_count: number;
+  total_bytes: number;
+}
+
+export interface PhotoAlbum {
+  id: number;
+  name: string;
+  description: string;
+  cover_photo_id?: number | null;
+  item_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PhotoDuplicateGroup {
+  group_id: string;
+  match_type: "exact_sha256" | "perceptual_burst" | string;
+  recommended_keep_id: number;
+  items: PhotoItem[];
+}
+
+export interface PhotoDuplicatesResponse {
+  exact_groups: PhotoDuplicateGroup[];
+  burst_groups: PhotoDuplicateGroup[];
+  total_reclaimable_items: number;
+}
+
+export interface PhoneDropInfoResponse {
+  lan_ip: string;
+  port: number;
+  upload_url: string;
+  tv_url: string;
+  upload_qr_svg: string;
+  tv_qr_svg: string;
+}
+
+export interface TripPhotoMatchesResponse {
+  trip_id: number;
+  trip_name: string;
+  destination_city: string;
+  start_date: string;
+  end_date: string;
+  total_matches: number;
+  items: PhotoItem[];
+  by_day: Record<string, PhotoItem[]>;
+}
+
+export interface ParlorPhotoPackResponse {
+  puzzle_id: number;
+  game_type: string;
+  title: string;
+  item_count: number;
+  launch_hash: string;
+}

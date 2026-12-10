@@ -41,7 +41,7 @@ def test_system_settings_defaults_and_updates(system_client):
     assert body["enabled_apps"]["essays"] is True
     assert body["enabled_apps"]["watchroom"] is True
     assert body["background_jobs"]["stocks_watchlist_refresh"] is True
-    assert {a["id"] for a in body["registered_apps"]} == {"stocks", "essays", "baseball", "sitroom", "watchroom", "trips", "games", "sidequest"}
+    assert {a["id"] for a in body["registered_apps"]} == {"stocks", "essays", "baseball", "sitroom", "watchroom", "trips", "games", "sidequest", "photos"}
     assert {j["id"] for j in body["registered_jobs"]} == {
         "stocks_ticker_pulse",
         "stocks_watchlist_refresh",
@@ -49,6 +49,8 @@ def test_system_settings_defaults_and_updates(system_client):
         "sitroom_intel_refresh",
         "sitroom_local_triage",
         "baseball_local_scout",
+        "photos_library_scan",
+        "photos_local_vision",
         "metis_proactive_pulse",
     }
     assert body["background_jobs"]["stocks_local_digest"] is False
@@ -119,7 +121,7 @@ def test_system_settings_forbids_disabling_all_apps(system_client):
 
     r_bad = client.put(
         "/api/system/settings",
-        json={"enabled_apps": {"stocks": False, "essays": False, "baseball": False, "sitroom": False, "watchroom": False, "trips": False, "games": False, "sidequest": False}},
+        json={"enabled_apps": {"stocks": False, "essays": False, "baseball": False, "sitroom": False, "watchroom": False, "trips": False, "games": False, "sidequest": False, "photos": False}},
     )
     assert r_bad.status_code == 400
     assert "At least one app" in r_bad.json()["detail"]
