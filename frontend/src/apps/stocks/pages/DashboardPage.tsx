@@ -38,6 +38,7 @@ interface Props {
 type SortKey =
   | "symbol"
   | "composite_score"
+  | "bargain_score"
   | "model_upside_pct"
   | "price"
   | "change_pct"
@@ -87,6 +88,8 @@ type PresetExtra = {
   modelUpsideMax?: number;
   hasForm4Only?: boolean;
   elevatedCycleOnly?: boolean;
+  stabilizedBargainOnly?: boolean;
+  capitulationWashoutOnly?: boolean;
 };
 
 const STRATEGY_PRESETS: ({
@@ -206,6 +209,20 @@ const STRATEGY_PRESETS: ({
     modelUpsideMax: -10,
     elevatedCycleOnly: true,
   },
+  {
+    id: "stabilized_bargains",
+    label: "Stabilized Bargains",
+    description: "Bargain Score ≥ 45 and Reversal Stabilized (anti-knife cleared)",
+    ranges: {},
+    stabilizedBargainOnly: true,
+  },
+  {
+    id: "capitulation_washouts",
+    label: "Capitulation Washouts",
+    description: "Bargain Score ≥ 35 with quality washout, 200-DMA / model bear floor, or volume reversal",
+    ranges: {},
+    capitulationWashoutOnly: true,
+  },
 ];
 
 function parseNum(s: string): number | null {
@@ -232,6 +249,7 @@ export const DashboardPage: React.FC<Props> = ({
   const [rangeFilters, setRangeFilters] = useState<RangeFilters>(EMPTY_RANGE_FILTERS);
   const [earningsWithin14d, setEarningsWithin14d] = useState<boolean>(false);
   const [excludeHighCycleRisk, setExcludeHighCycleRisk] = useState<boolean>(false);
+  const [hideFallingKnives, setHideFallingKnives] = useState<boolean>(false);
   const [prebuyOnly, setPrebuyOnly] = useState<boolean>(false);
   const [alphaFilter, setAlphaFilter] = useState<"rs_leader" | "vol_accum" | "bb_squeeze" | null>(null);
   const [bubbleFilter, setBubbleFilter] = useState<string | null>(null);
@@ -287,6 +305,8 @@ export const DashboardPage: React.FC<Props> = ({
     if (presetExtra.modelUpsideMax !== undefined) c++;
     if (presetExtra.hasForm4Only) c++;
     if (presetExtra.elevatedCycleOnly) c++;
+    if (presetExtra.stabilizedBargainOnly) c++;
+    if (presetExtra.capitulationWashoutOnly) c++;
     return c;
   }, [presetExtra]);
 
@@ -295,12 +315,13 @@ export const DashboardPage: React.FC<Props> = ({
       Object.values(rangeFilters).filter((v) => v.trim() !== "").length +
       (earningsWithin14d ? 1 : 0) +
       (excludeHighCycleRisk ? 1 : 0) +
+      (hideFallingKnives ? 1 : 0) +
       (prebuyOnly ? 1 : 0) +
       activeExtraCount +
       (alphaFilter ? 1 : 0) +
       (bubbleFilter ? 1 : 0) +
       (aiMemoFilter !== "all" ? 1 : 0),
-    [rangeFilters, earningsWithin14d, excludeHighCycleRisk, prebuyOnly, activeExtraCount, alphaFilter, bubbleFilter, aiMemoFilter]
+    [rangeFilters, earningsWithin14d, excludeHighCycleRisk, hideFallingKnives, prebuyOnly, activeExtraCount, alphaFilter, bubbleFilter, aiMemoFilter]
   );
 
   const hasAnyResettableFilter =
@@ -327,7 +348,9 @@ export const DashboardPage: React.FC<Props> = ({
         next.debtToFcfMax !== undefined ||
         next.modelUpsideMax !== undefined ||
         Boolean(next.hasForm4Only) ||
-        Boolean(next.elevatedCycleOnly);
+        Boolean(next.elevatedCycleOnly) ||
+        Boolean(next.stabilizedBargainOnly) ||
+        Boolean(next.capitulationWashoutOnly);
       return hasAny ? next : null;
     });
   };
@@ -341,6 +364,15 @@ export const DashboardPage: React.FC<Props> = ({
         onClear: () => {
           setActivePreset(null);
           setExcludeHighCycleRisk(false);
+        },
+      });
+    }
+    if (hideFallingKnives) {
+      rules.push({
+        id: "hideFallingKnives",
+        label: "Hide Falling Knives",
+        onClear: () => {
+          setHideFallingKnives(false);
         },
       });
     }
@@ -411,8 +443,22 @@ export const DashboardPage: React.FC<Props> = ({
         onClear: () => clearPresetExtraKey("elevatedCycleOnly"),
       });
     }
+    if (presetExtra?.stabilizedBargainOnly) {
+      rules.push({
+        id: "stabilizedBargainOnly",
+        label: "Stabilized Bargain ≥ 45",
+        onClear: () => clearPresetExtraKey("stabilizedBargainOnly"),
+      });
+    }
+    if (presetExtra?.capitulationWashoutOnly) {
+      rules.push({
+        id: "capitulationWashoutOnly",
+        label: "Capitulation / Washout ≥ 35",
+        onClear: () => clearPresetExtraKey("capitulationWashoutOnly"),
+      });
+    }
     return rules;
-  }, [excludeHighCycleRisk, earningsWithin14d, alphaFilter, presetExtra]);
+  }, [excludeHighCycleRisk, hideFallingKnives, earningsWithin14d, alphaFilter, presetExtra]);
 
   const applyStrategyPreset = (id: string) => {
     if (activePreset === id) {
@@ -437,7 +483,9 @@ export const DashboardPage: React.FC<Props> = ({
       preset.debtToFcfMax !== undefined ||
       preset.modelUpsideMax !== undefined ||
       preset.hasForm4Only ||
-      preset.elevatedCycleOnly;
+      preset.elevatedCycleOnly ||
+      preset.stabilizedBargainOnly ||
+      preset.capitulationWashoutOnly;
     setPresetExtra(
       hasExtra
         ? {
@@ -447,6 +495,8 @@ export const DashboardPage: React.FC<Props> = ({
             modelUpsideMax: preset.modelUpsideMax,
             hasForm4Only: preset.hasForm4Only,
             elevatedCycleOnly: preset.elevatedCycleOnly,
+            stabilizedBargainOnly: preset.stabilizedBargainOnly,
+            capitulationWashoutOnly: preset.capitulationWashoutOnly,
           }
         : null
     );
@@ -598,6 +648,24 @@ export const DashboardPage: React.FC<Props> = ({
       if (presetExtra?.modelUpsideMax !== undefined && (s.model_upside_pct == null || s.model_upside_pct * 100 > presetExtra.modelUpsideMax)) return false;
       if (presetExtra?.hasForm4Only && !s.has_recent_form4) return false;
       if (presetExtra?.elevatedCycleOnly && s.cycle_risk_level !== "Elevated" && s.cycle_risk_level !== "High") return false;
+      if (
+        presetExtra?.stabilizedBargainOnly &&
+        ((s.bargain_score ?? 0) < 45 || s.knife_status !== "stabilized")
+      ) {
+        return false;
+      }
+      if (presetExtra?.capitulationWashoutOnly) {
+        const trig = s.tactical_triggers ?? [];
+        const hasWashout = trig.some(
+          (k) =>
+            k === "quality_washout" ||
+            k === "capitulation_reversal" ||
+            k === "sma200_floor" ||
+            k === "model_bear_floor"
+        );
+        if ((s.bargain_score ?? 0) < 35 || !hasWashout) return false;
+      }
+      if (hideFallingKnives && s.knife_status === "falling_knife") return false;
       if (epsGrMin !== null && (s.eps_growth_fwd == null || s.eps_growth_fwd * 100 < epsGrMin)) return false;
       if (rsiMin !== null && (s.rsi_14 == null || s.rsi_14 < rsiMin)) return false;
       if (rsiMax !== null && (s.rsi_14 == null || s.rsi_14 > rsiMax)) return false;
@@ -647,11 +715,11 @@ export const DashboardPage: React.FC<Props> = ({
       return sortAsc ? va - vb : vb - va;
     });
     return list;
-  }, [universeStocks, search, tierFilter, sectorFilter, rangeFilters, earningsWithin14d, excludeHighCycleRisk, presetExtra, prebuyOnly, prebuyMap, alphaFilter, bubbleFilter, aiMemoFilter, bubblesBySymbol, sortKey, sortAsc]);
+  }, [universeStocks, search, tierFilter, sectorFilter, rangeFilters, earningsWithin14d, excludeHighCycleRisk, hideFallingKnives, presetExtra, prebuyOnly, prebuyMap, alphaFilter, bubbleFilter, aiMemoFilter, bubblesBySymbol, sortKey, sortAsc]);
 
   useEffect(() => {
     setPage(1);
-  }, [universeFilter, search, tierFilter, sectorFilter, rangeFilters, earningsWithin14d, excludeHighCycleRisk, presetExtra, prebuyOnly, alphaFilter, bubbleFilter, aiMemoFilter, pageSize]);
+  }, [universeFilter, search, tierFilter, sectorFilter, rangeFilters, earningsWithin14d, excludeHighCycleRisk, hideFallingKnives, presetExtra, prebuyOnly, alphaFilter, bubbleFilter, aiMemoFilter, pageSize]);
 
   const allBaselineCandidates = useMemo(
     () => filtered.filter((s) => !s.cycle_risk_level).map((s) => s.symbol),
@@ -858,6 +926,7 @@ export const DashboardPage: React.FC<Props> = ({
                 setRangeFilters(EMPTY_RANGE_FILTERS);
                 setEarningsWithin14d(false);
                 setExcludeHighCycleRisk(false);
+                setHideFallingKnives(false);
                 setPrebuyOnly(false);
                 setPresetExtra(null);
                 setAlphaFilter(null);
@@ -978,6 +1047,18 @@ export const DashboardPage: React.FC<Props> = ({
               {t}
             </button>
           ))}
+          <button
+            type="button"
+            onClick={() => setHideFallingKnives((v) => !v)}
+            className={`px-2.5 py-1 rounded-md border font-semibold transition ${
+              hideFallingKnives
+                ? "bg-rose-500/15 border-rose-500/45 text-rose-200"
+                : "bg-slate-900 border-slate-800 text-slate-400 hover:text-rose-200"
+            }`}
+            title="Exclude stocks currently classified as Falling Knife (below 20/50-DMA with soft momentum)"
+          >
+            Hide Falling Knives
+          </button>
           {onStagePreBuy && (
             <button
               type="button"
@@ -1372,6 +1453,13 @@ export const DashboardPage: React.FC<Props> = ({
                 <th className="py-3 px-3 cursor-pointer" onClick={() => handleSort("composite_score")}>
                   <span className="inline-flex items-center gap-1">Buy Score <SortIcon col="composite_score" /></span>
                 </th>
+                <th
+                  className="py-3 px-3 cursor-pointer"
+                  onClick={() => handleSort("bargain_score")}
+                  title="Bargain Radar Conviction Score & Anti-Knife Entry Guard"
+                >
+                  <span className="inline-flex items-center gap-1">Bargain / Guard <SortIcon col="bargain_score" /></span>
+                </th>
                 <th className="py-3 px-3 text-right cursor-pointer" onClick={() => handleSort("model_upside_pct")}>
                   <span className="inline-flex items-center justify-end gap-1">Model PT <SortIcon col="model_upside_pct" /></span>
                 </th>
@@ -1558,6 +1646,58 @@ export const DashboardPage: React.FC<Props> = ({
                         </div>
                       </div>
                     </td>
+                    <td className="py-3 px-3">
+                      {s.bargain_score != null && (s.bargain_score > 0 || s.knife_status === "falling_knife" || s.knife_status === "stretched_high") ? (
+                        <div
+                          className="flex flex-col items-start gap-0.5"
+                          title={[s.tactical_top_trigger || s.knife_label, s.recommended_tranche_label].filter(Boolean).join(" · ")}
+                        >
+                          <div className="flex items-center gap-1.5">
+                            {s.bargain_score > 0 && (
+                              <span
+                                className={`px-1.5 py-0.2 rounded border text-[10px] font-bold tabular-nums ${
+                                  s.bargain_score >= 60
+                                    ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-300"
+                                    : s.bargain_score >= 35
+                                    ? "bg-cyan-500/15 border-cyan-500/35 text-cyan-300"
+                                    : "bg-slate-800 border-slate-700 text-slate-300"
+                                }`}
+                              >
+                                {s.bargain_score}
+                              </span>
+                            )}
+                            <span
+                              className={`px-1.5 py-0.2 rounded border text-[9px] font-semibold whitespace-nowrap ${
+                                s.knife_status === "stabilized"
+                                  ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-300"
+                                  : s.knife_status === "falling_knife"
+                                  ? "bg-rose-500/15 border-rose-500/40 text-rose-300"
+                                  : s.knife_status === "stretched_high" || s.knife_status === "pullback_watch"
+                                  ? "bg-amber-500/15 border-amber-500/40 text-amber-300"
+                                  : "bg-slate-800 border-slate-700 text-slate-300"
+                              }`}
+                            >
+                              {s.knife_status === "stabilized"
+                                ? "Stabilized"
+                                : s.knife_status === "falling_knife"
+                                ? "Knife"
+                                : s.knife_status === "stretched_high"
+                                ? "Extended"
+                                : s.knife_status === "pullback_watch"
+                                ? "Pullback"
+                                : "Trend"}
+                            </span>
+                          </div>
+                          {s.tactical_top_trigger && (
+                            <span className="text-[9px] text-slate-400 truncate max-w-[115px]">
+                              {s.tactical_top_trigger}
+                            </span>
+                          )}
+                        </div>
+                      ) : (
+                        <span className="text-slate-600">—</span>
+                      )}
+                    </td>
                     <td className="py-3 px-3 text-right tabular-nums">
                       {s.model_base_target != null ? (
                         <div className="inline-flex flex-col items-end gap-0.5">
@@ -1671,7 +1811,7 @@ export const DashboardPage: React.FC<Props> = ({
               })}
               {filtered.length === 0 && (
                 <tr>
-                  <td colSpan={onCompareSymbols ? 15 : 14} className="py-10 text-center text-slate-500">
+                  <td colSpan={onCompareSymbols ? 16 : 15} className="py-10 text-center text-slate-500">
                     No stocks match the current filter.
                   </td>
                 </tr>

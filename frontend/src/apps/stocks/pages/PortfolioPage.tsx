@@ -1442,6 +1442,34 @@ export const PortfolioPage: React.FC<Props> = ({
                                 Trim Watch
                               </span>
                             )}
+                          {h.knife_status === "stabilized" && (h.bargain_score ?? 0) >= 40 && (
+                            <span
+                              title={`${h.tactical_top_trigger || h.knife_label || "Stabilized"} · ${
+                                h.recommended_tranche_label || "Deploy"
+                              }`}
+                              className="px-1.5 py-0.2 rounded bg-emerald-500/15 border border-emerald-500/40 text-[9px] font-bold text-emerald-300"
+                            >
+                              Dip Add · {h.bargain_score}
+                            </span>
+                          )}
+                          {h.knife_status === "falling_knife" && (
+                            <span
+                              title={`Below 20/50-DMA with weak momentum — ${
+                                h.recommended_tranche_label || "caution"
+                              }`}
+                              className="px-1.5 py-0.2 rounded bg-rose-500/15 border border-rose-500/40 text-[9px] font-bold text-rose-300"
+                            >
+                              Falling Knife
+                            </span>
+                          )}
+                          {h.knife_status === "stretched_high" && (
+                            <span
+                              title="Extended RSI — check trailing stop / trim"
+                              className="px-1.5 py-0.2 rounded bg-amber-500/15 border border-amber-500/40 text-[9px] font-bold text-amber-300"
+                            >
+                              Stretched
+                            </span>
+                          )}
                         </div>
                       ) : (
                         <span className="text-slate-600">—</span>

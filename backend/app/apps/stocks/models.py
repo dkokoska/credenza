@@ -101,6 +101,12 @@ class StockSummary(BaseModel):
     cycle_risk_level: Optional[str] = None
     durability_score: Optional[int] = None
     model_updated_at: Optional[str] = None
+    bargain_score: Optional[int] = None
+    knife_status: Optional[str] = None
+    knife_label: Optional[str] = None
+    recommended_tranche_label: Optional[str] = None
+    tactical_top_trigger: Optional[str] = None
+    tactical_triggers: List[str] = Field(default_factory=list)
 
 
 class CandlePoint(BaseModel):
@@ -461,6 +467,7 @@ class BargainCandidateItem(BaseModel):
 class SymbolEntryGuard(BaseModel):
     symbol: str
     price: Optional[float] = None
+    bargain_score: int = 0
     knife_status: str = "constructive_trend"
     knife_label: str = "Constructive Trend"
     should_warn_full_size: bool = False
@@ -476,6 +483,8 @@ class SymbolEntryGuard(BaseModel):
     earnings_days: Optional[int] = None
     guard_headline: str = ""
     guard_reasons: List[str] = Field(default_factory=list)
+    triggers: List[BargainTriggerBadge] = Field(default_factory=list)
+    summary: str = ""
 
 
 class TacticalSignalsResponse(BaseModel):
@@ -634,6 +643,7 @@ class MorningBriefResponse(BaseModel):
     watchlist_highlights: List[str] = Field(default_factory=list)
     risks_to_watch: List[str] = Field(default_factory=list)
     featured_tickers: List[str] = Field(default_factory=list)
+    bargain_highlights: List[str] = Field(default_factory=list)
     model_used: str
     generated_at: str
 
@@ -758,6 +768,12 @@ class PortfolioHoldingItem(BaseModel):
     change: Optional[float] = None
     change_pct: Optional[float] = None
     market_value: float
+    bargain_score: Optional[int] = None
+    knife_status: Optional[str] = None
+    knife_label: Optional[str] = None
+    recommended_tranche_label: Optional[str] = None
+    tactical_top_trigger: Optional[str] = None
+    tactical_triggers: List[str] = Field(default_factory=list)
     cost_basis: float
     total_pnl: float
     total_pnl_pct: Optional[float] = None
@@ -787,6 +803,12 @@ class PortfolioHoldingItem(BaseModel):
     cycle_risk_level: Optional[str] = None
     durability_score: Optional[int] = None
     model_updated_at: Optional[str] = None
+    bargain_score: Optional[int] = None
+    knife_status: Optional[str] = None
+    knife_label: Optional[str] = None
+    recommended_tranche_label: Optional[str] = None
+    tactical_top_trigger: Optional[str] = None
+    tactical_triggers: List[str] = Field(default_factory=list)
     market_state: Optional[str] = None
     ext_session: Optional[str] = None
     ext_price: Optional[float] = None
@@ -1064,6 +1086,12 @@ class PreBuyItemView(BaseModel):
     cycle_risk_level: Optional[str] = None
     durability_score: Optional[int] = None
     model_updated_at: Optional[str] = None
+    bargain_score: Optional[int] = None
+    knife_status: Optional[str] = None
+    knife_label: Optional[str] = None
+    recommended_tranche_label: Optional[str] = None
+    tactical_top_trigger: Optional[str] = None
+    tactical_triggers: List[str] = Field(default_factory=list)
     market_state: Optional[str] = None
     ext_session: Optional[str] = None
     ext_price: Optional[float] = None

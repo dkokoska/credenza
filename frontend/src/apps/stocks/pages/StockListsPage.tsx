@@ -33,6 +33,7 @@ interface Props {
 }
 
 type ListCategory =
+  | "Bargain & Capitulation"
   | "Market Cap"
   | "Sectors & Themes"
   | "Valuation & GARP"
@@ -42,6 +43,7 @@ type ListCategory =
   | "Daily Movers & Technicals";
 
 const CATEGORIES: ListCategory[] = [
+  "Bargain & Capitulation",
   "Market Cap",
   "Sectors & Themes",
   "Valuation & GARP",
@@ -54,6 +56,7 @@ const CATEGORIES: ListCategory[] = [
 type SortKey =
   | "symbol"
   | "composite_score"
+  | "bargain_score"
   | "price"
   | "change_pct"
   | "pe_fwd"
@@ -164,6 +167,40 @@ const byScoreDesc = (a: StockSummary, b: StockSummary) =>
   (b.composite_score ?? -1) - (a.composite_score ?? -1) || a.symbol.localeCompare(b.symbol);
 
 const STOCK_LISTS: StockListDef[] = [
+  // Bargain & Capitulation
+  {
+    id: "stabilized_bargains",
+    category: "Bargain & Capitulation",
+    title: "Stabilized Bargains (Ready)",
+    description: "Oversold / dislocated quality setups with Bargain Score ≥ 40 that have stabilized.",
+    match: (s) => (s.bargain_score ?? 0) >= 40 && s.knife_status === "stabilized",
+    defaultSort: (a, b) => (b.bargain_score ?? 0) - (a.bargain_score ?? 0),
+  },
+  {
+    id: "capitulation_washouts",
+    category: "Bargain & Capitulation",
+    title: "Quality Washouts & Capitulation Floors",
+    description: "Quality washouts, 200-DMA / model bear floors, or volume reversals with Bargain Score ≥ 35.",
+    match: (s) =>
+      (s.bargain_score ?? 0) >= 35 &&
+      (s.tactical_triggers ?? []).some(
+        (k) =>
+          k === "quality_washout" ||
+          k === "capitulation_reversal" ||
+          k === "sma200_floor" ||
+          k === "model_bear_floor"
+      ),
+    defaultSort: (a, b) => (b.bargain_score ?? 0) - (a.bargain_score ?? 0),
+  },
+  {
+    id: "falling_knives_watch",
+    category: "Bargain & Capitulation",
+    title: "Falling Knives (Wait for Stabilization)",
+    description: "Stocks trading below 20/50-DMA with soft momentum — wait for stabilization before full sizing.",
+    match: (s) => s.knife_status === "falling_knife",
+    defaultSort: (a, b) => (b.bargain_score ?? 0) - (a.bargain_score ?? 0),
+  },
+
   // Market Cap
   {
     id: "mega_cap",
@@ -739,7 +776,19 @@ export const StockListsPage: React.FC<Props> = ({
                       Score <SortIcon col="composite_score" />
                     </button>
                   </th>
-                  <th className="py-3 px-3 text-left">Signals</th>
+                  <th className="py-3 px-3 text-left">
+                    <div className="flex items-center gap-2">
+                      <span>Signals</span>
+                      <button
+                        type="button"
+                        onClick={() => toggleSort("bargain_score")}
+                        className="inline-flex items-center gap-1 text-[10px] text-emerald-300/90 hover:text-emerald-200"
+                        title="Sort by Bargain Radar Score"
+                      >
+                        Bargain <SortIcon col="bargain_score" />
+                      </button>
+                    </div>
+                  </th>
                   <th className="py-3 px-3 text-right">
                     <button onClick={() => toggleSort("price")} className="inline-flex items-center gap-1 hover:text-slate-200">
                       Price <SortIcon col="price" />
@@ -840,6 +889,27 @@ export const StockListsPage: React.FC<Props> = ({
                       </td>
                       <td className="py-2.5 px-3">
                         <div className="flex flex-wrap gap-1">
+                          {s.bargain_score != null && (s.bargain_score > 0 || s.knife_status === "falling_knife" || s.knife_status === "stretched_high") && (
+                            <span
+                              title={[s.tactical_top_trigger || s.knife_label, s.recommended_tranche_label].filter(Boolean).join(" · ")}
+                              className={`px-1.5 py-0.5 rounded border text-[9px] font-bold whitespace-nowrap ${
+                                s.knife_status === "stabilized"
+                                  ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-300"
+                                  : s.knife_status === "falling_knife"
+                                  ? "bg-rose-500/15 border-rose-500/40 text-rose-300"
+                                  : "bg-amber-500/15 border-amber-500/40 text-amber-300"
+                              }`}
+                            >
+                              {s.bargain_score > 0 ? `B:${s.bargain_score} ` : ""}
+                              {s.knife_status === "stabilized"
+                                ? "Stabilized"
+                                : s.knife_status === "falling_knife"
+                                ? "Knife"
+                                : s.knife_status === "stretched_high"
+                                ? "Extended"
+                                : "Pullback"}
+                            </span>
+                          )}
                           {bubbles.map((b) => (
                             <span
                               key={b.id}
@@ -849,7 +919,9 @@ export const StockListsPage: React.FC<Props> = ({
                               {b.label}
                             </span>
                           ))}
-                          {bubbles.length === 0 && <span className="text-slate-600">—</span>}
+                          {bubbles.length === 0 && !(s.bargain_score && s.bargain_score > 0) && (
+                            <span className="text-slate-600">—</span>
+                          )}
                         </div>
                       </td>
                       <td className="py-2.5 px-3 text-right tabular-nums font-semibold text-slate-100">

@@ -171,11 +171,38 @@ def generate_morning_brief(
     deltas = get_score_deltas_7d(conn)
     top_movers = sorted(deltas.items(), key=lambda kv: abs(kv[1]), reverse=True)[:8]
 
+    # 5. Unstaged Bargain & Capitulation Setups
+    unstaged_bargains: List[Dict[str, Any]] = []
+    try:
+        from .markets import get_cached_markets_state
+        from .tactical import compute_tactical_horizon, scan_bargain_radar
+
+        ov_b, frames_b = get_cached_markets_state()
+        outlook_b = compute_tactical_horizon(conn, frames=frames_b, overview=ov_b)
+        radar_b = scan_bargain_radar(conn, tactical_outlook=outlook_b, limit=20)
+        for b in radar_b.get("bargains") or []:
+            if b.get("is_owned") or b.get("in_prebuy") or b.get("knife_status") == "falling_knife":
+                continue
+            unstaged_bargains.append(
+                {
+                    "symbol": b["symbol"],
+                    "bargain_score": b["bargain_score"],
+                    "knife_status": b["knife_status"],
+                    "knife_label": b["knife_label"],
+                    "recommended_tranche": b.get("recommended_tranche_label"),
+                    "summary": b.get("summary"),
+                }
+            )
+            if len(unstaged_bargains) >= 6:
+                break
+    except Exception:
+        unstaged_bargains = []
+
     prompt = (
         "You are a senior macro strategist and equity portfolio manager writing the morning briefing for an institutional terminal.\n"
-        "Synthesize today's global market action, 23x5 US equity futures / opening_tape regime, sentiment internals, financial news, macro YouTube analyses, and top quant-scored watchlist setups.\n"
+        "Synthesize today's global market action, 23x5 US equity futures / opening_tape regime, sentiment internals, financial news, macro YouTube analyses, top quant-scored watchlist setups, and top unstaged Bargain & Capitulation setups.\n"
         "Whenever opening_tape.session is 'premarket', 'overnight', or 'afterhours', lead with live 23x5 US equity futures (ES/NQ/YM/RTY) and overnight Europe/Asia/VIX/10Y drivers to frame the expected opening posture rather than only recapping the prior cash close.\n\n"
-        f"Data Context:\n{json.dumps({'markets': markets_ctx, 'headlines': news_ctx, 'youtube_analyses': yt_ctx, 'top_scored_stocks': top_stocks, 'top_7d_score_movers': top_movers}, default=str)}\n\n"
+        f"Data Context:\n{json.dumps({'markets': markets_ctx, 'headlines': news_ctx, 'youtube_analyses': yt_ctx, 'top_scored_stocks': top_stocks, 'top_7d_score_movers': top_movers, 'unstaged_bargains': unstaged_bargains}, default=str)}\n\n"
         "Return a valid JSON object with these exact keys:\n"
         '- "headline": crisp 1-sentence morning headline\n'
         '- "regime": one of "Risk-On", "Neutral", or "Risk-Off"\n'
@@ -184,6 +211,7 @@ def generate_morning_brief(
         '- "watchlist_highlights": array of 3-4 concise bullet strings calling out standout Strong Buy setups or 7D score movers from the watchlist context\n'
         '- "risks_to_watch": array of 2-3 concise bullet strings covering key near-term macro or market risks\n'
         '- "featured_tickers": array of 3-8 uppercase ticker symbols explicitly referenced\n'
+        '- "bargain_highlights": array of 2-3 concise bullet strings highlighting top unstaged bargain or capitulation setups from unstaged_bargains (or empty array if none)\n'
     )
 
     if local_only:
@@ -204,6 +232,7 @@ def generate_morning_brief(
         "watchlist_highlights": _str_list(parsed.get("watchlist_highlights"), 5),
         "risks_to_watch": _str_list(parsed.get("risks_to_watch"), 4),
         "featured_tickers": _clean_tickers(parsed.get("featured_tickers"), 8),
+        "bargain_highlights": _str_list(parsed.get("bargain_highlights"), 4),
         "model_used": actual_model,
         "generated_at": now_iso,
     }
@@ -1330,10 +1359,40 @@ def generate_local_watchlist_digest(
     except Exception:
         yt_ctx = []
 
+    unstaged_bargains: List[Dict[str, Any]] = []
+    try:
+        from .markets import get_cached_markets_state
+        from .tactical import compute_tactical_horizon, scan_bargain_radar
+
+        ov_d, frames_d = get_cached_markets_state()
+        outlook_d = compute_tactical_horizon(conn, frames=frames_d, overview=ov_d)
+        radar_d = scan_bargain_radar(conn, tactical_outlook=outlook_d, limit=20)
+        for b in radar_d.get("bargains") or []:
+            if b.get("is_owned") or b.get("in_prebuy") or b.get("knife_status") == "falling_knife":
+                continue
+            sym_b = str(b.get("symbol") or "").upper()
+            if sym_b:
+                valid_syms.add(sym_b)
+                unstaged_bargains.append(
+                    {
+                        "symbol": sym_b,
+                        "bargain_score": b.get("bargain_score"),
+                        "knife_status": b.get("knife_status"),
+                        "knife_label": b.get("knife_label"),
+                        "recommended_tranche": b.get("recommended_tranche_label"),
+                        "summary": b.get("summary"),
+                    }
+                )
+            if len(unstaged_bargains) >= 6:
+                break
+    except Exception:
+        unstaged_bargains = []
+
     prompt = (
         "You are a quantitative equity research assistant scanning a user's watchlist locally.\n"
-        "Summarize the top catalysts, technical setups, earnings/SEC notes, AI News Pulse narrative, recent YouTube commentary, and risks across the watchlist below, factoring in the current 23x5 opening tape regime when provided.\n\n"
+        "Summarize the top catalysts, technical setups, earnings/SEC notes, AI News Pulse narrative, recent YouTube commentary, unstaged Bargain & Capitulation setups, and risks across the watchlist below, factoring in the current 23x5 opening tape regime when provided.\n\n"
         f"Watchlist Stocks ({len(ticker_ctx)}):\n{json.dumps(ticker_ctx, default=str)[:9500]}\n\n"
+        + (f"Top Unstaged Bargain & Capitulation Setups:\n{json.dumps(unstaged_bargains, default=str)}\n\n" if unstaged_bargains else "")
         + (f"Opening Tape (23x5 Futures): {json.dumps(opening_tape_ctx, default=str)}\n\n" if opening_tape_ctx else "")
         + (f"AI News Pulse: {json.dumps(pulse_ctx, default=str)}\n\n" if pulse_ctx else "")
         + (f"Recent Analyzed YouTube Videos: {json.dumps(yt_ctx, default=str)[:2500]}\n\n" if yt_ctx else "")

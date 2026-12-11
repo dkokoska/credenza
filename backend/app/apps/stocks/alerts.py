@@ -355,6 +355,43 @@ def get_stock_alerts(conn: sqlite3.Connection) -> Dict[str, Any]:
             )
             yt_pushed += 1
 
+    # 12. High-Conviction Unstaged Stabilized Bargains (cap 3, offline-safe)
+    try:
+        from .markets import get_cached_markets_state
+        from .tactical import compute_tactical_horizon, scan_bargain_radar
+
+        ov, frames = get_cached_markets_state()
+        outlook = compute_tactical_horizon(conn, frames=frames, overview=ov)
+        radar = scan_bargain_radar(conn, tactical_outlook=outlook, limit=25)
+        pushed_bargains = 0
+        for b in radar.get("bargains") or []:
+            if pushed_bargains >= 3:
+                break
+            sym = str(b.get("symbol") or "").upper()
+            bscore = int(b.get("bargain_score") or 0)
+            if (
+                not sym
+                or b.get("is_owned")
+                or b.get("in_prebuy")
+                or b.get("knife_status") != "stabilized"
+                or bscore < 55
+                or sym in alerted_symbols
+            ):
+                continue
+            _push(
+                f"BARGAIN_RADAR:{sym}",
+                sym,
+                "BARGAIN_RADAR",
+                "opportunity",
+                f"{sym} Stabilized Bargain ({bscore}/100)",
+                f"{b.get('summary') or 'Stabilized dislocation'} · {b.get('recommended_tranche_label') or 'Deploy'}.",
+                f"Bargain {bscore}",
+                "detail",
+            )
+            pushed_bargains += 1
+    except Exception:
+        pass
+
     alerts.sort(key=lambda a: (_SEV_ORDER.get(a["severity"], 9), a["symbol"], a["id"]))
     crit = sum(1 for a in alerts if a["severity"] == "critical")
     warn = sum(1 for a in alerts if a["severity"] == "warning")

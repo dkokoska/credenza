@@ -68,7 +68,12 @@ from ..models import (
 from ..scoring import rescore_all_stocks, score_stock
 from ..screener import lookup_ticker
 from ..sp500_seeder import seed_sp500_into_db
-from ..tactical import compute_tactical_horizon, evaluate_symbol_entry_guard, scan_bargain_radar
+from ..tactical import (
+    compute_tactical_horizon,
+    compute_universe_tactical_map,
+    evaluate_symbol_entry_guard,
+    scan_bargain_radar,
+)
 from ..universe_packs import list_universe_packs, seed_universe_pack
 from ..news import get_recent_form4_symbols, get_wsj_news_for_stock
 
@@ -127,6 +132,10 @@ def list_watchlist_stocks():
         deltas = get_score_deltas_7d(conn)
         form4_syms = get_recent_form4_symbols()
         memo_map = get_cached_memo_ratings(conn)
+        try:
+            tactical_map = compute_universe_tactical_map(conn)
+        except Exception:
+            tactical_map = {}
         results = []
         for r in rows:
             summary = row_to_summary(r)
@@ -136,6 +145,13 @@ def list_watchlist_stocks():
                 summary.ai_verdict = memo.get("ai_verdict")
                 summary.ai_conviction = memo.get("ai_conviction")
                 summary.ai_memo_at = memo.get("ai_memo_at")
+            if tac := tactical_map.get(summary.symbol.upper()):
+                summary.bargain_score = tac.get("bargain_score")
+                summary.knife_status = tac.get("knife_status")
+                summary.knife_label = tac.get("knife_label")
+                summary.recommended_tranche_label = tac.get("recommended_tranche_label")
+                summary.tactical_top_trigger = tac.get("tactical_top_trigger")
+                summary.tactical_triggers = list(tac.get("tactical_triggers") or [])
             results.append(summary)
         return results
     finally:
@@ -318,7 +334,7 @@ def dismiss_alert_endpoint(alert_id: str):
 @router.get("/stocks/tactical-signals", response_model=TacticalSignalsResponse)
 def read_tactical_signals(
     symbol: Optional[str] = Query(default=None),
-    limit: int = Query(default=16, ge=1, le=50),
+    limit: int = Query(default=24, ge=1, le=100),
     live_markets: bool = Query(default=True),
     force_refresh: bool = Query(default=False),
 ):

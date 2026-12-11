@@ -97,6 +97,12 @@ export interface StockSummary {
   cycle_risk_level?: string | null;
   durability_score?: number | null;
   model_updated_at?: string | null;
+  bargain_score?: number | null;
+  knife_status?: string | null;
+  knife_label?: string | null;
+  recommended_tranche_label?: string | null;
+  tactical_top_trigger?: string | null;
+  tactical_triggers?: string[];
 }
 
 export interface UniversePackInfo {
@@ -461,6 +467,9 @@ export interface SymbolEntryGuard {
   earnings_days?: number | null;
   guard_headline: string;
   guard_reasons: string[];
+  bargain_score?: number;
+  triggers?: BargainTriggerBadge[];
+  summary?: string;
 }
 
 export interface TacticalSignalsResponse {
@@ -592,6 +601,7 @@ export interface MorningBriefResponse {
   watchlist_highlights: string[];
   risks_to_watch: string[];
   featured_tickers: string[];
+  bargain_highlights?: string[];
   model_used: string;
   generated_at: string;
 }
@@ -767,6 +777,12 @@ export interface PortfolioHoldingItem {
   ext_change?: number | null;
   ext_change_pct?: number | null;
   ext_pnl?: number | null;
+  bargain_score?: number | null;
+  knife_status?: string | null;
+  knife_label?: string | null;
+  recommended_tranche_label?: string | null;
+  tactical_top_trigger?: string | null;
+  tactical_triggers?: string[];
   updated_at: string;
 }
 

@@ -162,6 +162,19 @@ export const MorningBriefCard: React.FC<Props> = ({ onSelectStock }) => {
             </div>
           </div>
 
+          {brief.bargain_highlights && brief.bargain_highlights.length > 0 && (
+            <div className="bg-emerald-500/[0.06] border border-emerald-500/30 rounded-lg p-3 space-y-1.5">
+              <div className="text-[11px] font-bold uppercase tracking-wider text-emerald-300">
+                Unstaged Bargain Radar Highlights
+              </div>
+              <ul className="space-y-1 text-xs text-slate-200 list-disc pl-4">
+                {brief.bargain_highlights.map((item, idx) => (
+                  <li key={idx}>{item}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+
           {brief.featured_tickers.length > 0 && (
             <div className="flex flex-wrap items-center gap-1.5 pt-1">
               <span className="text-[10px] uppercase tracking-wider text-slate-500 mr-1">

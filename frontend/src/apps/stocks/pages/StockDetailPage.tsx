@@ -8,12 +8,16 @@ import {
   Briefcase,
   Calculator,
   Calendar,
+  CheckCircle2,
   ExternalLink,
   Eye,
   EyeOff,
   Pencil,
+  Plus,
+  Radar,
   RefreshCw,
   Save,
+  ShieldAlert,
   Sparkles,
   Target,
   X,
@@ -49,6 +53,7 @@ import type {
   StockDurabilityResponse,
   StockMemoResponse,
   StockSummary,
+  SymbolEntryGuard,
   YouTubeAnalysis,
 } from "../types";
 import {
@@ -75,6 +80,7 @@ interface Props {
   onSelectStock?: (symbol: string) => void;
   onCompareSymbols?: (symbols: string[]) => void;
   onStagePreBuy?: (symbol: string, stage: PreBuyStage) => Promise<void> | void;
+  onStageAndAutoPlan?: (symbol: string, stage: PreBuyStage) => Promise<void> | void;
   onRemovePreBuy?: (symbol: string) => Promise<void> | void;
   onSetPreBuyTargetEntry?: (symbol: string, targetEntry: number) => Promise<void> | void;
   onUpdatePreBuyPlan?: (
@@ -106,6 +112,7 @@ export const StockDetailPage: React.FC<Props> = ({
   onSelectStock,
   onCompareSymbols,
   onStagePreBuy,
+  onStageAndAutoPlan,
   onRemovePreBuy,
   onSetPreBuyTargetEntry,
   onUpdatePreBuyPlan,
@@ -147,6 +154,9 @@ export const StockDetailPage: React.FC<Props> = ({
   const [pbPlanned, setPbPlanned] = useState("");
   const [pbNotes, setPbNotes] = useState("");
   const [savingPreBuy, setSavingPreBuy] = useState(false);
+  const [symbolGuard, setSymbolGuard] = useState<SymbolEntryGuard | null>(null);
+  const [autoStagingGuard, setAutoStagingGuard] = useState(false);
+  const guardReqIdRef = useRef(0);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -181,7 +191,29 @@ export const StockDetailPage: React.FC<Props> = ({
     setEditingPreBuy(false);
     setShowStickyBar(false);
     setOfficialYoutube(null);
+    setSymbolGuard(null);
   }, [symbol]);
+
+  useEffect(() => {
+    const isBench = detail?.stock?.is_benchmark === 1;
+    if (isBench) {
+      setSymbolGuard(null);
+      return;
+    }
+    const reqId = ++guardReqIdRef.current;
+    api
+      .getTacticalSignals({ symbol, limit: 1, liveMarkets: false })
+      .then((res) => {
+        if (mountedRef.current && guardReqIdRef.current === reqId) {
+          setSymbolGuard(res.symbol_guard ?? null);
+        }
+      })
+      .catch(() => {
+        if (mountedRef.current && guardReqIdRef.current === reqId) {
+          setSymbolGuard(null);
+        }
+      });
+  }, [symbol, refreshVersion, detail?.stock?.is_benchmark]);
 
   useEffect(() => {
     if (!catalystsSettled) return;
@@ -1189,6 +1221,104 @@ export const StockDetailPage: React.FC<Props> = ({
           })}
         </div>
       </div>
+
+      {/* Tactical Entry & Capitulation Strip */}
+      {!s.is_benchmark && symbolGuard && (
+        <div
+          className={`rounded-xl border px-4 py-3 space-y-2 ${
+            symbolGuard.knife_status === "stabilized"
+              ? "bg-emerald-500/[0.05] border-emerald-500/35"
+              : symbolGuard.knife_status === "falling_knife"
+              ? "bg-rose-500/[0.06] border-rose-500/35"
+              : "bg-slate-900/75 border-slate-800"
+          }`}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
+              <Radar className="w-4 h-4 text-emerald-400 shrink-0" />
+              <span className="text-[11px] font-bold uppercase tracking-wider text-slate-200">
+                Tactical Entry Guard
+              </span>
+              <span
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[10px] font-bold ${
+                  symbolGuard.knife_status === "stabilized"
+                    ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-300"
+                    : symbolGuard.knife_status === "falling_knife"
+                    ? "bg-rose-500/15 border-rose-500/40 text-rose-300"
+                    : "bg-amber-500/15 border-amber-500/40 text-amber-300"
+                }`}
+              >
+                {symbolGuard.knife_status === "stabilized" ? (
+                  <CheckCircle2 className="w-3 h-3" />
+                ) : symbolGuard.knife_status === "falling_knife" ? (
+                  <ShieldAlert className="w-3 h-3" />
+                ) : (
+                  <AlertTriangle className="w-3 h-3" />
+                )}
+                {symbolGuard.knife_label} · {symbolGuard.recommended_tranche_label}
+              </span>
+              <span className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-[10px] font-extrabold text-emerald-300 tabular-nums">
+                Bargain {symbolGuard.bargain_score ?? 0}/100
+              </span>
+              <span className="text-xs text-slate-300">{symbolGuard.guard_headline}</span>
+            </div>
+
+            {!prebuyItem && (onStageAndAutoPlan || onStagePreBuy) && (
+              <button
+                type="button"
+                disabled={autoStagingGuard}
+                onClick={async () => {
+                  const fn = onStageAndAutoPlan ?? onStagePreBuy;
+                  if (!fn || autoStagingGuard) return;
+                  setAutoStagingGuard(true);
+                  try {
+                    await fn(
+                      s.symbol,
+                      symbolGuard.knife_status === "stabilized" ? "ready" : "pullback"
+                    );
+                  } finally {
+                    if (mountedRef.current) setAutoStagingGuard(false);
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-cyan-200 text-xs font-semibold disabled:opacity-50 transition shrink-0"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                {autoStagingGuard
+                  ? "Staging..."
+                  : onStageAndAutoPlan
+                  ? "Stage & Auto-Plan"
+                  : "Stage in Pre-Buy"}
+              </button>
+            )}
+          </div>
+
+          {((symbolGuard.triggers && symbolGuard.triggers.length > 0) ||
+            symbolGuard.guard_reasons.length > 0) && (
+            <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+              {(symbolGuard.triggers ?? []).map((tr) => (
+                <span
+                  key={tr.key}
+                  title={tr.detail}
+                  className={`px-1.5 py-0.5 rounded border font-medium ${
+                    tr.tone === "bearish"
+                      ? "bg-rose-500/10 border-rose-500/30 text-rose-300"
+                      : tr.tone === "warning"
+                      ? "bg-amber-500/10 border-amber-500/30 text-amber-300"
+                      : "bg-emerald-500/10 border-emerald-500/30 text-emerald-300"
+                  }`}
+                >
+                  {tr.label}
+                </span>
+              ))}
+              {symbolGuard.guard_reasons.map((reason, idx) => (
+                <span key={idx} className="text-slate-400">
+                  · {reason}
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* TAB 1: Overview */}
       {detailTab === "overview" && (

@@ -167,19 +167,24 @@ export const TacticalHorizonCard: React.FC<{
   );
 };
 
-type BargainFilter = "all" | "stabilized" | "quality_washout" | "tracked";
+type BargainFilter = "all" | "unstaged" | "stabilized" | "quality_washout" | "tracked";
 
 export const BargainRadarPanel: React.FC<{
   bargains: BargainCandidateItem[];
   summary?: Record<string, number>;
   prebuyMap?: Record<string, PreBuyItem>;
   onSelectStock: (symbol: string) => void;
-  onStagePreBuy?: (symbol: string, stage: PreBuyStage) => void;
-}> = ({ bargains, summary = {}, prebuyMap = {}, onSelectStock, onStagePreBuy }) => {
+  onStagePreBuy?: (symbol: string, stage: PreBuyStage) => Promise<void> | void;
+  onStageAndAutoPlan?: (symbol: string, stage: PreBuyStage) => Promise<void> | void;
+}> = ({ bargains, summary = {}, prebuyMap = {}, onSelectStock, onStagePreBuy, onStageAndAutoPlan }) => {
   const [filter, setFilter] = useState<BargainFilter>("all");
+  const [expanded, setExpanded] = useState(false);
+  const [stagingSym, setStagingSym] = useState<string | null>(null);
 
   const filtered = useMemo(() => {
     switch (filter) {
+      case "unstaged":
+        return bargains.filter((b) => !b.is_owned && !b.in_prebuy && !prebuyMap[b.symbol]);
       case "stabilized":
         return bargains.filter((b) => b.knife_status === "stabilized");
       case "quality_washout":
@@ -190,6 +195,22 @@ export const BargainRadarPanel: React.FC<{
         return bargains;
     }
   }, [bargains, filter, prebuyMap]);
+
+  const unstagedCount =
+    summary.unstaged_count ??
+    bargains.filter((b) => !b.is_owned && !b.in_prebuy && !prebuyMap[b.symbol]).length;
+  const visibleRows = expanded ? filtered : filtered.slice(0, 10);
+
+  const handleStageRow = async (symbol: string, stage: PreBuyStage) => {
+    const fn = onStageAndAutoPlan ?? onStagePreBuy;
+    if (!fn || stagingSym) return;
+    setStagingSym(symbol);
+    try {
+      await fn(symbol, stage);
+    } finally {
+      setStagingSym(null);
+    }
+  };
 
   return (
     <section className="bg-[#0d1424] border border-slate-800 rounded-xl p-4 space-y-3">
@@ -202,6 +223,9 @@ export const BargainRadarPanel: React.FC<{
             </h2>
             <span className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/35 text-[10px] font-semibold text-emerald-300 tabular-nums">
               {summary.stabilized_count ?? bargains.filter((b) => b.knife_status === "stabilized").length} stabilized
+            </span>
+            <span className="px-2 py-0.5 rounded bg-cyan-500/15 border border-cyan-500/35 text-[10px] font-semibold text-cyan-300 tabular-nums">
+              {unstagedCount} unstaged
             </span>
             <span className="px-2 py-0.5 rounded bg-rose-500/15 border border-rose-500/35 text-[10px] font-semibold text-rose-300 tabular-nums">
               {summary.falling_knife_count ?? bargains.filter((b) => b.knife_status === "falling_knife").length} falling knives
@@ -216,6 +240,7 @@ export const BargainRadarPanel: React.FC<{
           {(
             [
               ["all", "All"],
+              ["unstaged", "Fresh / Unstaged"],
               ["stabilized", "Stabilized"],
               ["quality_washout", "Quality Washout"],
               ["tracked", "Held / Pre-Buy"],
@@ -242,10 +267,11 @@ export const BargainRadarPanel: React.FC<{
           No active candidates match this filter right now. Try switching to All or refreshing watchlist prices.
         </div>
       ) : (
-        <div className="space-y-2 max-h-[380px] overflow-y-auto pr-1">
-          {filtered.slice(0, 8).map((item) => {
+        <div className={`space-y-2 pr-1 ${expanded ? "max-h-[620px]" : "max-h-[420px]"} overflow-y-auto`}>
+          {visibleRows.map((item) => {
             const isStaged = item.in_prebuy || Boolean(prebuyMap[item.symbol]);
             const chgUp = (item.change_pct ?? 0) >= 0;
+            const isBusy = stagingSym === item.symbol;
             return (
               <div
                 key={item.symbol}
@@ -301,25 +327,33 @@ export const BargainRadarPanel: React.FC<{
                     >
                       {item.bargain_score}
                     </span>
-                    {onStagePreBuy && (
+                    {(onStageAndAutoPlan || onStagePreBuy) && (
                       <button
                         type="button"
+                        disabled={isBusy}
                         onClick={() =>
                           isStaged
                             ? onSelectStock(item.symbol)
-                            : onStagePreBuy(
+                            : void handleStageRow(
                                 item.symbol,
                                 item.knife_status === "stabilized" ? "ready" : "pullback"
                               )
                         }
-                        className={`inline-flex items-center gap-1 px-2 py-1 rounded text-[10px] font-semibold border transition ${
+                        title={
+                          isStaged
+                            ? "Already in Pre-Buy Pad — view setup"
+                            : onStageAndAutoPlan
+                            ? "Stage in Pre-Buy and auto-calculate entry, stop, target, and tranche size"
+                            : "Stage in Pre-Buy Pad"
+                        }
+                        className={`inline-flex items-center gap-1 px-2 py-1 rounded text-[10px] font-semibold border transition disabled:opacity-50 ${
                           isStaged
                             ? "bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700"
                             : "bg-cyan-500/15 border-cyan-500/35 text-cyan-300 hover:bg-cyan-500/25"
                         }`}
                       >
                         {!isStaged && <Plus className="w-3 h-3" />}
-                        {isStaged ? "Staged" : "Pre-Buy"}
+                        {isBusy ? "Staging..." : isStaged ? "Staged" : onStageAndAutoPlan ? "Stage + Plan" : "Pre-Buy"}
                       </button>
                     )}
                   </div>
@@ -357,6 +391,17 @@ export const BargainRadarPanel: React.FC<{
               </div>
             );
           })}
+          {filtered.length > 10 && (
+            <div className="pt-1 flex justify-center">
+              <button
+                type="button"
+                onClick={() => setExpanded((e) => !e)}
+                className="px-3 py-1 rounded-md bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[11px] font-semibold text-cyan-300 transition"
+              >
+                {expanded ? "Show Top 10" : `Show All (${filtered.length})`}
+              </button>
+            </div>
+          )}
         </div>
       )}
     </section>
@@ -368,7 +413,8 @@ export const TacticalSignalsPanel: React.FC<{
   prebuyMap?: Record<string, PreBuyItem>;
   onSelectStock: (symbol: string) => void;
   onStagePreBuy?: (symbol: string, stage: PreBuyStage) => void;
-}> = ({ data, prebuyMap, onSelectStock, onStagePreBuy }) => {
+  onStageAndAutoPlan?: (symbol: string, stage: PreBuyStage) => Promise<void> | void;
+}> = ({ data, prebuyMap, onSelectStock, onStagePreBuy, onStageAndAutoPlan }) => {
   return (
     <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
       <div className="xl:col-span-5">
@@ -381,6 +427,7 @@ export const TacticalSignalsPanel: React.FC<{
           prebuyMap={prebuyMap}
           onSelectStock={onSelectStock}
           onStagePreBuy={onStagePreBuy}
+          onStageAndAutoPlan={onStageAndAutoPlan}
         />
       </div>
     </div>

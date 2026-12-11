@@ -360,6 +360,14 @@ export const StocksApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
     void loadAlerts();
   }, [loadAlerts]);
 
+  const handleStageAndAutoPlan = useCallback(async (symbol: string, stage: PreBuyStage) => {
+    mutationSeqRef.current += 1;
+    await api.upsertPreBuy({ symbol, stage });
+    const planned = await api.autoPlanPreBuy({ symbol });
+    setPrebuy(planned);
+    void loadAlerts();
+  }, [loadAlerts]);
+
   const handleRemovePreBuy = useCallback(async (symbol: string) => {
     mutationSeqRef.current += 1;
     const updated = await api.deletePreBuy(symbol);
@@ -484,6 +492,7 @@ export const StocksApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
                 portfolioVersion={portfolioVersion}
                 onSelectStock={openStockDetail}
                 onStagePreBuy={handleStagePreBuy}
+                onStageAndAutoPlan={handleStageAndAutoPlan}
                 onNavigate={navigateStockTab}
                 onDismissAlert={handleDismissAlert}
               />
@@ -633,6 +642,7 @@ export const StocksApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
               onSelectStock={openStockDetail}
               onCompareSymbols={openCompareWith}
               onStagePreBuy={handleStagePreBuy}
+              onStageAndAutoPlan={handleStageAndAutoPlan}
               onRemovePreBuy={handleRemovePreBuy}
               onSetPreBuyTargetEntry={handleSetPreBuyTargetEntry}
               onUpdatePreBuyPlan={handleUpdatePreBuyPlan}

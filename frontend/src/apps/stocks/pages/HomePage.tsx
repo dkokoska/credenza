@@ -48,6 +48,7 @@ interface Props {
   portfolioVersion?: number;
   onSelectStock: (symbol: string) => void;
   onStagePreBuy?: (symbol: string, stage: PreBuyStage) => void;
+  onStageAndAutoPlan?: (symbol: string, stage: PreBuyStage) => Promise<void> | void;
   onNavigate: (tab: StockTab) => void;
   onDismissAlert?: (alertId: string) => void;
 }
@@ -123,6 +124,7 @@ export const HomePage: React.FC<Props> = ({
   portfolioVersion = 0,
   onSelectStock,
   onStagePreBuy,
+  onStageAndAutoPlan,
   onNavigate,
   onDismissAlert,
 }) => {
@@ -143,7 +145,7 @@ export const HomePage: React.FC<Props> = ({
     Promise.all([
       api.getPortfolio().catch(() => null),
       api.getMarketsOverview(false).catch(() => null),
-      api.getTacticalSignals({ limit: 16 }).catch(() => null),
+      api.getTacticalSignals({ limit: 40 }).catch(() => null),
       api.getNews(false).catch(() => null),
       api.getCachedNewsDigest().catch(() => null),
       api.getCachedLocalWatchlistDigest().catch(() => null),
@@ -554,6 +556,7 @@ export const HomePage: React.FC<Props> = ({
         prebuyMap={prebuyMap}
         onSelectStock={onSelectStock}
         onStagePreBuy={onStagePreBuy}
+        onStageAndAutoPlan={onStageAndAutoPlan}
       />
 
       <MorningBriefCard onSelectStock={onSelectStock} />

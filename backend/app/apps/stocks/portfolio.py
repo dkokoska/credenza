@@ -369,6 +369,15 @@ def get_portfolio_summary(
 
     deltas = get_score_deltas_7d(conn)
     memo_map = get_cached_memo_ratings(conn)
+    try:
+        from .tactical import compute_universe_tactical_map
+
+        tactical_map = compute_universe_tactical_map(
+            conn,
+            symbols=[str(r["symbol"]).upper() for r in rows],
+        )
+    except Exception:
+        tactical_map = {}
 
     raw_items: List[Dict[str, Any]] = []
     equities_value = 0.0
@@ -523,6 +532,7 @@ def get_portfolio_summary(
             beta_num += beta * market_value
             beta_den += market_value
 
+        tac = tactical_map.get(str(r["symbol"]).upper()) or {}
         raw_items.append({
             "symbol": r["symbol"],
             "name": r["name"],
@@ -539,6 +549,12 @@ def get_portfolio_summary(
             "risk_flags": risk_flags,
             "notes": r["notes"] or "",
             "price": round(float(r["price"]), 4) if r["price"] is not None else None,
+            "bargain_score": tac.get("bargain_score"),
+            "knife_status": tac.get("knife_status"),
+            "knife_label": tac.get("knife_label"),
+            "recommended_tranche_label": tac.get("recommended_tranche_label"),
+            "tactical_top_trigger": tac.get("tactical_top_trigger"),
+            "tactical_triggers": list(tac.get("tactical_triggers") or []),
             "change": round(chg, 4) if chg is not None else None,
             "change_pct": round(chg_pct, 6) if chg_pct is not None else None,
             "market_value": round(market_value, 2),

@@ -319,3 +319,110 @@ def test_metis_tactical_tools_and_socratic_knife_guard(tactical_db):
         assert any("Falling Knife Guard" in f for f in stress_out["red_flags"])
     finally:
         conn.close()
+
+
+def test_bargain_radar_dissemination_ranking_endpoints_portfolio_and_alerts(tactical_db):
+    db_path, client = tactical_db
+    conn = database.get_connection(db_path)
+    try:
+        now_iso = datetime.now(timezone.utc).isoformat()
+        far_date = (datetime.now(timezone.utc) + timedelta(days=45)).strftime("%Y-%m-%d")
+
+        # Held/staged low-trigger stock (should NOT crowd out higher-scoring unstaged bargain)
+        conn.execute(
+            """
+            INSERT INTO stocks (
+                symbol, name, sector, is_benchmark, in_watchlist, price, change_pct,
+                volume, avg_vol, day_low, day_high, week52_high,
+                peg_fwd, beta_24m, rsi_14, sma_20, sma_50, sma_200, macd_hist,
+                composite_score, valuation_score, growth_score, health_score, technical_score,
+                model_bear_target, model_base_target, model_bull_target, durability_score,
+                next_earnings_date, last_updated
+            ) VALUES (
+                'LOWS', 'Held Low Trigger Co', 'Industrials', 0, 1, 100.0, -0.02,
+                1200000, 1000000, 99.0, 101.0, 108.0,
+                1.9, 1.0, 48.0, 101.0, 101.0, 95.0, 0.1,
+                58.0, 52.0, 55.0, 60.0, 52.0,
+                99.5, 112.0, 120.0, 65,
+                ?, ?
+            )
+            """,
+            (far_date, now_iso),
+        )
+        conn.execute(
+            """
+            INSERT INTO portfolio_holdings (symbol, shares, avg_cost, notes, created_at, updated_at)
+            VALUES ('LOWS', 10.0, 98.0, 'Held position', ?, ?)
+            """,
+            (now_iso, now_iso),
+        )
+        conn.execute(
+            """
+            INSERT INTO prebuy_items (symbol, stage, target_entry, planned_amount, notes, added_at, updated_at)
+            VALUES ('LOWS', 'ready', 101.0, 1000.0, 'Staged low score', ?, ?)
+            """,
+            (now_iso, now_iso),
+        )
+
+        # High-conviction unstaged stabilized bargain (score >= 55)
+        conn.execute(
+            """
+            INSERT INTO stocks (
+                symbol, name, sector, is_benchmark, in_watchlist, price, change_pct,
+                volume, avg_vol, day_low, day_high, week52_high,
+                peg_fwd, beta_24m, rsi_14, sma_20, sma_50, sma_200, macd_hist,
+                composite_score, valuation_score, growth_score, health_score, technical_score,
+                model_bear_target, model_base_target, model_bull_target, durability_score,
+                next_earnings_date, last_updated
+            ) VALUES (
+                'UNST', 'Unstaged Stabilized Bargain', 'Technology', 0, 1, 198.0, 0.015,
+                9000000, 5000000, 190.0, 200.0, 270.0,
+                0.85, 1.1, 31.0, 196.0, 197.0, 197.0, 0.4,
+                84.0, 82.0, 80.0, 84.0, 64.0,
+                197.0, 275.0, 320.0, 88,
+                ?, ?
+            )
+            """,
+            (far_date, now_iso),
+        )
+        conn.commit()
+
+        radar = tactical.scan_bargain_radar(conn, limit=25)
+        ranks = [b["symbol"] for b in radar["bargains"]]
+        assert "UNST" in ranks and "LOWS" in ranks
+        assert ranks.index("UNST") < ranks.index("LOWS")
+        assert radar["summary"]["unstaged_count"] >= 1
+    finally:
+        conn.close()
+
+    # 1. GET /api/stocks enriches full universe with Bargain/Guard fields
+    stocks_resp = client.get("/api/stocks")
+    assert stocks_resp.status_code == 200
+    by_sym = {s["symbol"]: s for s in stocks_resp.json()}
+    assert by_sym["UNST"]["knife_status"] == "stabilized"
+    assert by_sym["UNST"]["bargain_score"] >= 55
+    assert isinstance(by_sym["UNST"]["tactical_triggers"], list)
+    assert by_sym["CRMT"]["knife_status"] == "falling_knife"
+
+    # 2. GET /api/stocks/tactical-signals returns bargain_score & triggers on symbol_guard
+    sig_resp = client.get("/api/stocks/tactical-signals?symbol=CRMT&live_markets=false")
+    assert sig_resp.status_code == 200
+    guard = sig_resp.json()["symbol_guard"]
+    assert guard["bargain_score"] > 0
+    assert len(guard["triggers"]) >= 1
+
+    # 3. GET /api/portfolio attaches knife_status & bargain_score to holdings
+    port_resp = client.get("/api/portfolio")
+    assert port_resp.status_code == 200
+    held = {h["symbol"]: h for h in port_resp.json()["holdings"]}
+    assert "LOWS" in held
+    assert held["LOWS"]["knife_status"] is not None
+    assert held["LOWS"]["bargain_score"] is not None
+
+    # 4. GET /api/stocks/alerts emits BARGAIN_RADAR for unstaged stabilized bargain (>= 55) and NOT held/staged
+    alerts_resp = client.get("/api/stocks/alerts")
+    assert alerts_resp.status_code == 200
+    alerts = alerts_resp.json()["alerts"]
+    assert any(a["id"] == "BARGAIN_RADAR:UNST" and a["category"] == "BARGAIN_RADAR" for a in alerts)
+    assert not any(a["id"].startswith("BARGAIN_RADAR:CRMT") for a in alerts)
+    assert not any(a["id"].startswith("BARGAIN_RADAR:LOWS") for a in alerts)

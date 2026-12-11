@@ -1084,9 +1084,16 @@ def scan_bargain_radar(
 
     evaluated.sort(
         key=lambda x: (
-            1 if (x["is_owned"] or x["in_prebuy"]) else 0,
             x["bargain_score"],
+            {
+                "stabilized": 3,
+                "pullback_watch": 2,
+                "constructive_trend": 1,
+                "stretched_high": 0,
+                "falling_knife": 0,
+            }.get(x["knife_status"], 0),
             x["composite_score"] or 0.0,
+            1 if (x["is_owned"] or x["in_prebuy"]) else 0,
         ),
         reverse=True,
     )
@@ -1097,9 +1104,10 @@ def scan_bargain_radar(
         1 for x in evaluated if any(t["key"] == "quality_washout" for t in x["triggers"])
     )
     tracked_cnt = sum(1 for x in evaluated if x["is_owned"] or x["in_prebuy"])
+    unstaged_cnt = sum(1 for x in evaluated if not x["is_owned"] and not x["in_prebuy"])
 
     trimmed: List[Dict[str, Any]] = []
-    for x in evaluated[: max(1, min(50, limit))]:
+    for x in evaluated[: max(1, min(100, limit))]:
         copy = dict(x)
         copy.pop("bull_trigger_count", None)
         trimmed.append(copy)
@@ -1112,8 +1120,84 @@ def scan_bargain_radar(
             "falling_knife_count": knife_cnt,
             "quality_washout_count": quality_cnt,
             "tracked_count": tracked_cnt,
+            "unstaged_count": unstaged_cnt,
         },
     }
+
+
+def compute_universe_tactical_map(
+    conn: sqlite3.Connection,
+    *,
+    tactical_outlook: Optional[Dict[str, Any]] = None,
+    symbols: Optional[List[str]] = None,
+) -> Dict[str, Dict[str, Any]]:
+    """Evaluate local Bargain & Guard metrics across the stock universe without network calls."""
+    if tactical_outlook is None:
+        ov, frames = None, None
+        try:
+            from .markets import get_cached_markets_state
+
+            ov, frames = get_cached_markets_state()
+        except Exception:
+            pass
+        tactical_outlook = compute_tactical_horizon(conn, frames=frames, overview=ov)
+
+    tactical_score = int(tactical_outlook.get("composite_score") or 0)
+    bench_chg = _get_benchmark_change_pct(conn)
+    owned_set = {
+        str(r["symbol"]).upper()
+        for r in conn.execute("SELECT symbol FROM portfolio_holdings").fetchall()
+    }
+    prebuy_map: Dict[str, Dict[str, Any]] = {
+        str(r["symbol"]).upper(): dict(r)
+        for r in conn.execute("SELECT * FROM prebuy_items").fetchall()
+    }
+    insider_buys = _load_cached_insider_buy_symbols(conn)
+    escalating_filings = _load_escalating_filing_symbols(conn)
+
+    if symbols is not None:
+        clean_syms = [str(s).strip().upper() for s in symbols if str(s or "").strip()]
+        if not clean_syms:
+            return {}
+        placeholders = ",".join("?" for _ in clean_syms)
+        rows = conn.execute(
+            f"""
+            SELECT * FROM stocks
+            WHERE is_benchmark = 0 AND price IS NOT NULL AND price > 0
+              AND UPPER(symbol) IN ({placeholders})
+            """,
+            clean_syms,
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            """
+            SELECT * FROM stocks
+            WHERE is_benchmark = 0 AND price IS NOT NULL AND price > 0
+            """
+        ).fetchall()
+
+    out: Dict[str, Dict[str, Any]] = {}
+    for row in rows:
+        ev = _evaluate_row(
+            dict(row),
+            bench_chg=bench_chg,
+            tactical_score=tactical_score,
+            owned_set=owned_set,
+            prebuy_map=prebuy_map,
+            insider_buys=insider_buys,
+            escalating_filings=escalating_filings,
+        )
+        sym = ev["symbol"]
+        triggers = ev.get("triggers") or []
+        out[sym] = {
+            "bargain_score": int(ev.get("bargain_score") or 0),
+            "knife_status": ev.get("knife_status"),
+            "knife_label": ev.get("knife_label"),
+            "recommended_tranche_label": ev.get("recommended_tranche_label"),
+            "tactical_top_trigger": triggers[0]["label"] if triggers else None,
+            "tactical_triggers": [str(t.get("key") or "") for t in triggers if t.get("key")],
+        }
+    return out
 
 
 def evaluate_symbol_entry_guard(
@@ -1133,6 +1217,7 @@ def evaluate_symbol_entry_guard(
         return {
             "symbol": sym,
             "price": None,
+            "bargain_score": 0,
             "knife_status": "pullback_watch",
             "knife_label": "No Local History",
             "should_warn_full_size": tactical_score <= -20,
@@ -1150,12 +1235,15 @@ def evaluate_symbol_entry_guard(
                 if tactical_score <= -20
                 else []
             ),
+            "triggers": [],
+            "summary": "",
         }
 
     if row["price"] is None or float(row["price"]) <= 0:
         return {
             "symbol": sym,
             "price": None,
+            "bargain_score": 0,
             "knife_status": "pullback_watch",
             "knife_label": "Price Unavailable",
             "should_warn_full_size": tactical_score <= -20,
@@ -1165,6 +1253,8 @@ def evaluate_symbol_entry_guard(
             "tactical_score": tactical_score,
             "guard_headline": f"Live price missing; 2-5D regime is {tactical_regime} ({tactical_score:+d}).",
             "guard_reasons": [],
+            "triggers": [],
+            "summary": "",
         }
 
     bench_chg = _get_benchmark_change_pct(conn)
@@ -1225,6 +1315,7 @@ def evaluate_symbol_entry_guard(
     return {
         "symbol": sym,
         "price": ev["price"],
+        "bargain_score": ev["bargain_score"],
         "knife_status": ev["knife_status"],
         "knife_label": ev["knife_label"],
         "should_warn_full_size": warn,
@@ -1240,4 +1331,6 @@ def evaluate_symbol_entry_guard(
         "earnings_days": ev["earnings_days"],
         "guard_headline": headline,
         "guard_reasons": reasons,
+        "triggers": ev["triggers"],
+        "summary": ev["summary"],
     }
