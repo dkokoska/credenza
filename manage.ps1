@@ -67,16 +67,78 @@ function Get-PortListeners {
     return $pids.ToArray()
 }
 
+function Get-ProtectedAncestorPids {
+    $protected = New-Object 'System.Collections.Generic.HashSet[int]'
+    [void]$protected.Add([int]$PID)
+    try {
+        $all = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue
+        $parentMap = @{}
+        foreach ($item in $all) {
+            $parentMap[[int]$item.ProcessId] = [int]$item.ParentProcessId
+        }
+        $cur = [int]$PID
+        for ($i = 0; $i -lt 16; $i++) {
+            if (!$parentMap.ContainsKey($cur)) { break }
+            $ppid = [int]$parentMap[$cur]
+            if ($ppid -le 0 -or $protected.Contains($ppid)) { break }
+            [void]$protected.Add($ppid)
+            $cur = $ppid
+        }
+    } catch {
+        # keep at least current PID protected
+    }
+    return $protected
+}
+
 function Kill-ProcessTree {
     param([int]$TargetPid)
     if ($TargetPid -le 0) { return }
+    $protected = Get-ProtectedAncestorPids
     try {
-        $p = Get-Process -Id $TargetPid -ErrorAction SilentlyContinue
-        if ($null -ne $p) {
-            & taskkill /F /T /PID $TargetPid 2>$null | Out-Null
+        $all = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue
+        if ($null -ne $all) {
+            $childrenByParent = @{}
+            foreach ($item in $all) {
+                $ppid = [int]$item.ParentProcessId
+                if (!$childrenByParent.ContainsKey($ppid)) {
+                    $childrenByParent[$ppid] = New-Object System.Collections.Generic.List[int]
+                }
+                [void]$childrenByParent[$ppid].Add([int]$item.ProcessId)
+            }
+            $toKill = New-Object System.Collections.Generic.List[int]
+            $queue = New-Object System.Collections.Generic.Queue[int]
+            $queue.Enqueue($TargetPid)
+            while ($queue.Count -gt 0) {
+                $curr = $queue.Dequeue()
+                if ($protected.Contains($curr)) { continue }
+                if (!$toKill.Contains($curr)) { $toKill.Add($curr) }
+                if ($childrenByParent.ContainsKey($curr)) {
+                    foreach ($ch in $childrenByParent[$curr]) {
+                        if (!$protected.Contains($ch) -and !$toKill.Contains($ch)) {
+                            $queue.Enqueue($ch)
+                        }
+                    }
+                }
+            }
+            # Stop children before parent
+            for ($i = $toKill.Count - 1; $i -ge 0; $i--) {
+                $killId = [int]$toKill[$i]
+                try {
+                    Stop-Process -Id $killId -Force -ErrorAction SilentlyContinue
+                } catch {}
+            }
+            return
         }
     } catch {
-        # already exited
+        # fallback below
+    }
+    if (!$protected.Contains($TargetPid)) {
+        try {
+            $p = Get-Process -Id $TargetPid -ErrorAction SilentlyContinue
+            if ($null -ne $p) {
+                Stop-Process -Id $TargetPid -Force -ErrorAction SilentlyContinue
+            }
+        } catch {}
     }
 }
 

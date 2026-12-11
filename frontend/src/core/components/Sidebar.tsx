@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { Check, ChevronsUpDown, Menu, Monitor, PanelLeftClose, PanelLeftOpen, Plus, Sparkles, Tv, Wrench, X } from "lucide-react";
+import { Check, ChevronsUpDown, Loader2, Menu, Monitor, PanelLeftClose, PanelLeftOpen, PauseCircle, PlayCircle, Plus, Power, RotateCw, Server, Sparkles, Tv, Wrench, X } from "lucide-react";
 
 interface MetisSidebarStatus {
   liveStatus: string;
@@ -67,8 +67,8 @@ const SidebarMetisButton: React.FC<{ onClick?: () => void }> = ({ onClick }) => 
 
 const SIDEBAR_COLLAPSED_KEY = "app_suite_sidebar_collapsed";
 import { useWatchRoomTvDevices } from "../../apps/watchroom/tvStore";
-import { coreApi } from "../api";
-import type { AppManifest, LocalLlmProbeResponse, SystemSettingsResponse } from "../types";
+import { coreApi, waitForServerReboot } from "../api";
+import type { AppManifest, LocalLlmProbeResponse, ServerStatusResponse, SystemSettingsResponse } from "../types";
 
 interface Props {
   apps: AppManifest[];
@@ -425,6 +425,90 @@ export const Sidebar: React.FC<Props> = ({
     [apps]
   );
 
+  const [serverPopoverOpen, setServerPopoverOpen] = useState(false);
+  const [serverStatus, setServerStatus] = useState<ServerStatusResponse | null>(null);
+  const [serverBusy, setServerBusy] = useState<"" | "restarting" | "stopped" | "scheduler">("");
+  const [serverNote, setServerNote] = useState("");
+  const [confirmSidebarStop, setConfirmSidebarStop] = useState(false);
+  const serverPopoverRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!serverPopoverOpen) return;
+    coreApi.getServerStatus().then(setServerStatus).catch(() => {});
+    const onDocDown = (e: MouseEvent) => {
+      if (serverPopoverRef.current && !serverPopoverRef.current.contains(e.target as Node)) {
+        setServerPopoverOpen(false);
+        setConfirmSidebarStop(false);
+      }
+    };
+    document.addEventListener("mousedown", onDocDown);
+    return () => document.removeEventListener("mousedown", onDocDown);
+  }, [serverPopoverOpen]);
+
+  const handleQuickRestart = async () => {
+    setServerBusy("restarting");
+    setServerNote("Restarting server...");
+    try {
+      const res = await coreApi.triggerServerAction({ action: "restart" });
+      const booted = await waitForServerReboot(res.previous_boot_id, 45_000, (s) =>
+        setServerNote(`Reconnecting (${s}s)...`)
+      );
+      if (booted) {
+        setServerNote("Back online! Reloading...");
+        window.setTimeout(() => window.location.reload(), 600);
+      } else {
+        setServerBusy("");
+        setServerNote("Timed out waiting for restart.");
+      }
+    } catch (err) {
+      setServerBusy("");
+      setServerNote(err instanceof Error ? err.message : "Restart failed");
+    }
+  };
+
+  const handleQuickStop = async () => {
+    setConfirmSidebarStop(false);
+    setServerBusy("stopped");
+    setServerNote("Server stopping...");
+    try {
+      await coreApi.triggerServerAction({ action: "stop" });
+      setServerNote("Stopped. Run .\\start.ps1 on host.");
+    } catch (err) {
+      setServerBusy("");
+      setServerNote(err instanceof Error ? err.message : "Stop failed");
+    }
+  };
+
+  const handleQuickToggleScheduler = async () => {
+    setServerBusy("scheduler");
+    try {
+      const nextAct = serverStatus?.scheduler_running ? "stop" : "start";
+      const res = await coreApi.controlScheduler(nextAct);
+      setServerNote(res.message);
+      const st = await coreApi.getServerStatus();
+      setServerStatus(st);
+    } catch (err) {
+      setServerNote(err instanceof Error ? err.message : "Toggle failed");
+    } finally {
+      setServerBusy("");
+    }
+  };
+
+  const openServerSettingsTab = () => {
+    setServerPopoverOpen(false);
+    try {
+      sessionStorage.setItem("credenza_system_tab", "server");
+    } catch {
+      // ignore storage error
+    }
+    if (!isSystemActive) {
+      onNavigateHash("#/system");
+    }
+    window.setTimeout(() => {
+      window.dispatchEvent(new CustomEvent("credenza:open-system-tab", { detail: "server" }));
+    }, 30);
+  };
+
   return (
     <>
       {/* Mobile top bar */}
@@ -768,9 +852,120 @@ export const Sidebar: React.FC<Props> = ({
             systemSettings={systemSettings}
             onOpenSettings={handleSystemClick}
           />
-          <div className="px-1 text-[11px] text-slate-500 flex items-center justify-between gap-2">
+          <div ref={serverPopoverRef} className="relative px-1 text-[11px] text-slate-500 flex items-center justify-between gap-2">
             <span>Credenza</span>
-            <span className="text-slate-600">Local SQLite</span>
+            <div className="flex items-center gap-1.5">
+              <span className="text-slate-600">Local SQLite</span>
+              <button
+                type="button"
+                onClick={() => setServerPopoverOpen((v) => !v)}
+                title="Server Control (Restart / Stop / Engine)"
+                className={`p-1 rounded-md border transition ${
+                  serverBusy === "restarting"
+                    ? "border-cyan-500/50 bg-cyan-500/15 text-cyan-300"
+                    : serverBusy === "stopped"
+                    ? "border-rose-500/50 bg-rose-500/15 text-rose-300"
+                    : serverPopoverOpen
+                    ? "border-cyan-500/40 bg-slate-800 text-cyan-300"
+                    : "border-transparent text-slate-400 hover:text-slate-200 hover:bg-slate-800"
+                }`}
+              >
+                {serverBusy === "restarting" ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Power className="w-3.5 h-3.5" />
+                )}
+              </button>
+            </div>
+
+            {serverPopoverOpen && (
+              <div className="absolute bottom-full right-0 mb-2 w-60 rounded-xl border border-slate-700 bg-[#0d1424] shadow-2xl p-2.5 space-y-1.5 z-50 text-xs">
+                <div className="px-1.5 py-1 flex items-center justify-between border-b border-slate-800">
+                  <span className="font-bold text-slate-200 flex items-center gap-1.5">
+                    <Server className="w-3.5 h-3.5 text-cyan-400" />
+                    Server Control
+                  </span>
+                  {serverStatus && (
+                    <span className="font-mono text-[10px] text-slate-400">
+                      PID {serverStatus.pid}
+                    </span>
+                  )}
+                </div>
+
+                {serverNote && (
+                  <div className="px-2 py-1 rounded bg-slate-900 border border-slate-800 text-[10.5px] text-cyan-200">
+                    {serverNote}
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  disabled={serverBusy !== ""}
+                  onClick={() => void handleQuickRestart()}
+                  className="w-full flex items-center gap-2 px-2 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/35 text-cyan-200 font-semibold disabled:opacity-50"
+                >
+                  <RotateCw className="w-3.5 h-3.5" />
+                  Restart Server
+                </button>
+
+                <button
+                  type="button"
+                  disabled={serverBusy !== "" && serverBusy !== "scheduler"}
+                  onClick={() => void handleQuickToggleScheduler()}
+                  className="w-full flex items-center gap-2 px-2 py-1.5 rounded-lg hover:bg-slate-800 text-slate-200"
+                >
+                  {serverStatus?.scheduler_running ? (
+                    <>
+                      <PauseCircle className="w-3.5 h-3.5 text-amber-400" />
+                      Stop Background Engine
+                    </>
+                  ) : (
+                    <>
+                      <PlayCircle className="w-3.5 h-3.5 text-emerald-400" />
+                      Start Background Engine
+                    </>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={openServerSettingsTab}
+                  className="w-full flex items-center gap-2 px-2 py-1.5 rounded-lg hover:bg-slate-800 text-slate-300"
+                >
+                  <Server className="w-3.5 h-3.5 text-slate-400" />
+                  Server Console &amp; Logs...
+                </button>
+
+                {!confirmSidebarStop ? (
+                  <button
+                    type="button"
+                    disabled={serverBusy !== ""}
+                    onClick={() => setConfirmSidebarStop(true)}
+                    className="w-full flex items-center gap-2 px-2 py-1.5 rounded-lg hover:bg-rose-500/15 text-rose-300 disabled:opacity-50"
+                  >
+                    <Power className="w-3.5 h-3.5" />
+                    Stop Server...
+                  </button>
+                ) : (
+                  <div className="flex gap-1 pt-0.5">
+                    <button
+                      type="button"
+                      onClick={() => void handleQuickStop()}
+                      className="flex-1 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-bold text-[11px]"
+                    >
+                      Confirm Stop
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmSidebarStop(false)}
+                      className="px-2 py-1 rounded-lg bg-slate-800 text-slate-300 text-[11px]"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         </div>
       </div>

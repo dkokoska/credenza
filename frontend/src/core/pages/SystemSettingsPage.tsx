@@ -6,6 +6,7 @@ import {
   KeyRound,
   LayoutGrid,
   Save,
+  Server,
   Wrench,
   X,
 } from "lucide-react";
@@ -20,6 +21,7 @@ import { AiModelsTab } from "./system/AiModelsTab";
 import { AppsTab } from "./system/AppsTab";
 import { JobsScheduleTab } from "./system/JobsScheduleTab";
 import { KeysHomeTab } from "./system/KeysHomeTab";
+import { ServerTab } from "./system/ServerTab";
 import { DEFAULT_MARKET_SCHEDULE, type SystemTabId } from "./system/shared";
 
 export interface SystemSettingsPageHandle {
@@ -47,7 +49,18 @@ function stableMapEqual(
 
 export const SystemSettingsPage = React.forwardRef<SystemSettingsPageHandle, Props>(
   ({ onSettingsSaved, onExit }, ref) => {
-    const [activeTab, setActiveTab] = useState<SystemTabId>("ai");
+    const [activeTab, setActiveTab] = useState<SystemTabId>(() => {
+      try {
+        const queued = sessionStorage.getItem("credenza_system_tab") as SystemTabId | null;
+        if (queued && ["ai", "jobs", "apps", "keys", "server"].includes(queued)) {
+          sessionStorage.removeItem("credenza_system_tab");
+          return queued;
+        }
+      } catch {
+        // ignore storage errors
+      }
+      return "ai";
+    });
     const [settings, setSettings] = useState<SystemSettingsResponse | null>(null);
     const [saving, setSaving] = useState(false);
     const [savedMsg, setSavedMsg] = useState(false);
@@ -162,6 +175,17 @@ export const SystemSettingsPage = React.forwardRef<SystemSettingsPageHandle, Pro
       }, 5000);
       return () => window.clearInterval(timer);
     }, [loadSettings, refreshJobsTelemetry]);
+
+    useEffect(() => {
+      const onOpenTab = (ev: Event) => {
+        const tabId = (ev as CustomEvent<SystemTabId>).detail;
+        if (tabId && ["ai", "jobs", "apps", "keys", "server"].includes(tabId)) {
+          setActiveTab(tabId);
+        }
+      };
+      window.addEventListener("credenza:open-system-tab", onOpenTab);
+      return () => window.removeEventListener("credenza:open-system-tab", onOpenTab);
+    }, []);
 
     useEffect(() => {
       const onKeyDown = (e: KeyboardEvent) => {
@@ -459,6 +483,11 @@ export const SystemSettingsPage = React.forwardRef<SystemSettingsPageHandle, Pro
         label: "Keys & Home",
         icon: <KeyRound className="w-3.5 h-3.5" />,
       },
+      {
+        id: "server",
+        label: "Server",
+        icon: <Server className="w-3.5 h-3.5" />,
+      },
     ];
 
     return (
@@ -668,6 +697,8 @@ export const SystemSettingsPage = React.forwardRef<SystemSettingsPageHandle, Pro
             onChangeHomeAirport={setHomeAirport}
           />
         )}
+
+        {activeTab === "server" && <ServerTab />}
       </div>
     );
   }

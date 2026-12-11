@@ -1465,6 +1465,99 @@ def test_scheduler_persists_last_run_across_restart_and_respects_remaining_inter
     assert delay_never == pytest.approx(120.0)
 
 
+def test_server_control_status_logs_scheduler_and_actions(system_client, tmp_path, monkeypatch):
+    from app.core import server_control
+
+    _, client = system_client
+
+    # 1. /api/health returns boot_id, pid, started_at, uptime_sec
+    r_health = client.get("/api/health")
+    assert r_health.status_code == 200
+    h = r_health.json()
+    assert h["status"] == "ok"
+    assert h["boot_id"] == server_control.BOOT_ID
+    assert h["pid"] > 0
+    assert h["uptime_sec"] >= 0.0
+
+    # 2. Server status & log reader over a temporary .run folder
+    run_dir = tmp_path / ".run"
+    run_dir.mkdir(parents=True, exist_ok=True)
+    (run_dir / "server.log").write_text("line1\nline2\nline3\n", encoding="utf-8")
+    (run_dir / "server.err.log").write_text("errA\nerrB\n", encoding="utf-8")
+    manage_stub = tmp_path / "manage.ps1"
+    manage_stub.write_text("# stub", encoding="utf-8")
+
+    monkeypatch.setattr(server_control, "RUN_DIR", run_dir)
+    monkeypatch.setattr(server_control, "MANAGE_PS1", manage_stub)
+
+    r_status = client.get("/api/system/server/status")
+    assert r_status.status_code == 200
+    st = r_status.json()
+    assert st["boot_id"] == server_control.BOOT_ID
+    assert st["manage_script_available"] is True
+
+    r_logs = client.get("/api/system/server/logs?lines=10")
+    assert r_logs.status_code == 200
+    lg = r_logs.json()
+    assert lg["stdout"] == ["line1", "line2", "line3"]
+    assert lg["stderr"] == ["errA", "errB"]
+
+    # 3. Invalid server action returns 400; valid actions delegate to _spawn_manage_action
+    assert client.post("/api/system/server/action", json={"action": "rm_rf"}).status_code == 400
+
+    spawned: list[tuple[str, int, bool]] = []
+    monkeypatch.setattr(
+        server_control,
+        "_spawn_manage_action",
+        lambda action, port, force=False: spawned.append((action, port, force)),
+    )
+
+    for act, force_flag in (("restart", False), ("rebuild", True), ("stop", False)):
+        r_act = client.post(
+            "/api/system/server/action",
+            json={"action": act, "force": force_flag},
+        )
+        assert r_act.status_code == 200, r_act.text
+        body = r_act.json()
+        assert body["ok"] is True
+        assert body["action"] == act
+        assert body["previous_boot_id"] == server_control.BOOT_ID
+
+    assert [s[0] for s in spawned] == ["restart", "rebuild", "stop"]
+    assert spawned[1][2] is True
+    assert (run_dir / "last_control_action.json").exists()
+
+    # 4. In-process background engine start/stop toggles cleanly (mocked poller/scheduler)
+    stopped_called = []
+    started_called = []
+
+    async def _fake_stop_tg(_t):
+        stopped_called.append("tg")
+
+    async def _fake_stop_sched(_ts):
+        stopped_called.append("sched")
+
+    monkeypatch.setattr(server_control, "stop_telegram_poller", _fake_stop_tg)
+    monkeypatch.setattr(server_control, "stop_background_scheduler", _fake_stop_sched)
+    monkeypatch.setattr(server_control, "start_background_scheduler", lambda: started_called.append("sched") or ["dummy-task"])
+    monkeypatch.setattr(server_control, "start_telegram_poller", lambda: started_called.append("tg") or "dummy-tg")
+
+    server_control.register_runtime_handles(["t1"], "tg1", running=True)
+    assert client.post("/api/system/server/scheduler", json={"action": "bad"}).status_code == 400
+
+    r_pause = client.post("/api/system/server/scheduler", json={"action": "stop"})
+    assert r_pause.status_code == 200
+    assert r_pause.json()["scheduler_running"] is False
+    assert set(stopped_called) == {"tg", "sched"}
+
+    r_resume = client.post("/api/system/server/scheduler", json={"action": "start"})
+    assert r_resume.status_code == 200
+    assert r_resume.json()["scheduler_running"] is True
+    assert set(started_called) == {"sched", "tg"}
+    server_control.clear_runtime_handles()
+
+
+
 
 
 

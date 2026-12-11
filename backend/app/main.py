@@ -38,6 +38,11 @@ from .core.llm import reset_active_llm_app, set_active_llm_app
 from .core.live_router import router as live_router
 from .core.metis_telegram import start_telegram_poller, stop_telegram_poller
 from .core.scheduler import start_background_scheduler, stop_background_scheduler
+from .core.server_control import (
+    clear_runtime_handles,
+    get_health_payload,
+    register_runtime_handles,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -119,9 +124,11 @@ async def lifespan(app: FastAPI):
     testing_mode = os.environ.get("CREDENZA_TESTING", "").strip().lower() in ("1", "true", "yes")
     scheduler_tasks = [] if testing_mode else start_background_scheduler()
     telegram_task = None if testing_mode else start_telegram_poller()
+    register_runtime_handles(scheduler_tasks, telegram_task, running=not testing_mode)
     try:
         yield
     finally:
+        clear_runtime_handles()
         await stop_telegram_poller(telegram_task)
         await stop_background_scheduler(scheduler_tasks)
         clear_firetv_sessions()
@@ -218,7 +225,7 @@ app.include_router(settings.router)
 
 @app.get("/api/health")
 def health():
-    return {"status": "ok"}
+    return get_health_payload()
 
 
 FRONTEND_DIST = Path(__file__).resolve().parent.parent.parent / "frontend" / "dist"

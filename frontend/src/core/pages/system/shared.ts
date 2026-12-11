@@ -1,6 +1,6 @@
 import type { MarketRefreshScheduleConfig } from "../../types";
 
-export type SystemTabId = "ai" | "jobs" | "apps" | "keys";
+export type SystemTabId = "ai" | "jobs" | "apps" | "keys" | "server";
 
 export const DEFAULT_MARKET_SCHEDULE: MarketRefreshScheduleConfig = {
   mode: "work_hours",

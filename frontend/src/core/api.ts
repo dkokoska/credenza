@@ -11,6 +11,11 @@ import type {
   DeskWindowDockRequest,
   DeskWindowDockResponse,
   LocalLlmProbeResponse,
+  SchedulerControlResponse,
+  ServerActionResponse,
+  ServerHealthResponse,
+  ServerLogsResponse,
+  ServerStatusResponse,
   SpotifyAlbumItem,
   SpotifyAlbumTracksResponse,
   SpotifyAuthUrlResponse,
@@ -179,4 +184,42 @@ export const coreApi = {
     });
     return request<SpotifyMusicVideoResponse>(`/api/system/spotify/music-video?${qs.toString()}`);
   },
+  getHealth: () =>
+    request<ServerHealthResponse>("/api/health", { timeoutMs: 2500 }),
+  getServerStatus: () =>
+    request<ServerStatusResponse>("/api/system/server/status"),
+  getServerLogs: (lines = 80) =>
+    request<ServerLogsResponse>(`/api/system/server/logs?lines=${lines}`),
+  triggerServerAction: (payload: { action: "restart" | "rebuild" | "stop"; force?: boolean }) =>
+    request<ServerActionResponse>("/api/system/server/action", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  controlScheduler: (action: "start" | "stop") =>
+    request<SchedulerControlResponse>("/api/system/server/scheduler", {
+      method: "POST",
+      body: JSON.stringify({ action }),
+    }),
 };
+
+/** Poll /api/health until a new server process (distinct boot_id) comes online. */
+export async function waitForServerReboot(
+  previousBootId: string,
+  maxWaitMs = 45_000,
+  onTick?: (elapsedSec: number) => void
+): Promise<ServerHealthResponse | null> {
+  const startedAt = Date.now();
+  while (Date.now() - startedAt < maxWaitMs) {
+    await new Promise((r) => window.setTimeout(r, 900));
+    onTick?.(Math.round((Date.now() - startedAt) / 1000));
+    try {
+      const health = await coreApi.getHealth();
+      if (health.status === "ok" && health.boot_id && health.boot_id !== previousBootId) {
+        return health;
+      }
+    } catch {
+      // expected while uvicorn restarts
+    }
+  }
+  return null;
+}

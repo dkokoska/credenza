@@ -7,7 +7,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
 import requests
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel
 
 from .database import (
@@ -40,6 +40,12 @@ from .llm import (
 )
 from .registry import APP_DEFINITIONS, list_registered_jobs
 from .scheduler import execute_job_sync, get_jobs_status_snapshot, notify_scheduler_wakeup
+from .server_control import (
+    control_background_engine,
+    get_server_status,
+    read_server_logs,
+    trigger_server_action,
+)
 from .url_safety import validate_local_llm_url, validate_outbound_url
 
 
@@ -1695,6 +1701,45 @@ def desk_streams_resolve_endpoint(payload: DeskLiveStreamResolveRequest):
             source_tag="Live URL",
             force=payload.force,
         )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+class ServerActionRequest(BaseModel):
+    action: str  # "restart" | "rebuild" | "stop"
+    force: bool = False
+
+
+class SchedulerControlRequest(BaseModel):
+    action: str  # "start" | "stop"
+
+
+@router.get("/server/status")
+def server_status_endpoint(request: Request):
+    port = request.url.port or 8080
+    return get_server_status(port=int(port))
+
+
+@router.get("/server/logs")
+def server_logs_endpoint(lines: int = Query(default=80, ge=10, le=300)):
+    return read_server_logs(tail_lines=lines)
+
+
+@router.post("/server/action")
+def server_action_endpoint(payload: ServerActionRequest, request: Request):
+    port = request.url.port or 8080
+    try:
+        return trigger_server_action(payload.action, port=int(port), force=bool(payload.force))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/server/scheduler")
+async def server_scheduler_control_endpoint(payload: SchedulerControlRequest):
+    try:
+        return await control_background_engine(payload.action)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

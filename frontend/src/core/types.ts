@@ -448,3 +448,60 @@ export interface SpotifyMusicVideoResponse {
   embeddable?: boolean;
   candidates?: SpotifyMusicVideoCandidate[];
 }
+
+export interface ServerHealthResponse {
+  status: string;
+  pid: number;
+  boot_id: string;
+  started_at: string;
+  uptime_sec: number;
+}
+
+export interface ServerLastActionMeta {
+  action: "restart" | "rebuild" | "stop" | string;
+  port: number;
+  force: boolean;
+  requested_at: string;
+  previous_pid: number;
+  previous_boot_id: string;
+}
+
+export interface ServerStatusResponse {
+  status: string;
+  pid: number;
+  boot_id: string;
+  started_at: string;
+  uptime_sec: number;
+  port: number;
+  lan_url: string;
+  python_version: string;
+  platform: string;
+  scheduler_running: boolean;
+  active_jobs: string[];
+  manage_script_available: boolean;
+  supports_restart: boolean;
+  last_control_action?: ServerLastActionMeta | null;
+}
+
+export interface ServerLogsResponse {
+  stdout: string[];
+  stderr: string[];
+  stdout_path: string;
+  stderr_path: string;
+}
+
+export interface ServerActionResponse {
+  ok: boolean;
+  action: "restart" | "rebuild" | "stop" | string;
+  port: number;
+  previous_boot_id: string;
+  previous_pid: number;
+  message: string;
+}
+
+export interface SchedulerControlResponse {
+  ok: boolean;
+  action: "start" | "stop" | string;
+  scheduler_running: boolean;
+  message: string;
+}
