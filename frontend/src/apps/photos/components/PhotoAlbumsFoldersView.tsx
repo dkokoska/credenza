@@ -18,6 +18,7 @@ interface Props {
     has_edits?: boolean;
     creations_only?: boolean;
     media_type?: string;
+    trashed?: boolean;
   }) => void;
   onNavigateHash: (hash: string) => void;
 }
@@ -147,7 +148,7 @@ export const PhotoAlbumsFoldersView: React.FC<Props> = ({
         <div className="font-bold uppercase tracking-wider text-[11px] text-slate-400">
           Smart Collections
         </div>
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2.5">
           {[
             { label: "Favorites", count: stats?.favorite_count ?? 0, icon: <Heart className="w-4 h-4 text-rose-400" />, filter: { favorites_only: true } },
             { label: "On This Day", count: stats?.on_this_day_count ?? 0, icon: <Calendar className="w-4 h-4 text-amber-400" />, filter: { on_this_day: true } },
@@ -155,6 +156,7 @@ export const PhotoAlbumsFoldersView: React.FC<Props> = ({
             { label: "Edited", count: stats?.edited_count ?? 0, icon: <Sliders className="w-4 h-4 text-emerald-400" />, filter: { has_edits: true } },
             { label: "Camera RAW", count: stats?.raw_count ?? 0, icon: <ImageIcon className="w-4 h-4 text-amber-300" />, filter: { media_type: "raw" } },
             { label: "Home Videos", count: stats?.video_count ?? 0, icon: <Tv className="w-4 h-4 text-sky-400" />, filter: { media_type: "video" } },
+            { label: "Trash Bin", count: stats?.trashed_count ?? 0, icon: <Trash2 className="w-4 h-4 text-rose-400" />, filter: { trashed: true } },
           ].map((c) => (
             <button
               key={c.label}

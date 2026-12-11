@@ -160,6 +160,16 @@ def init_photos_db(root: Optional[Path] = None) -> Path:
                     ON photos(trashed, folder_rel);
                 CREATE INDEX IF NOT EXISTS idx_photos_gps
                     ON photos(trashed, gps_lat, gps_lon);
+                CREATE INDEX IF NOT EXISTS idx_photos_sharpness
+                    ON photos(trashed, sharpness DESC);
+                CREATE INDEX IF NOT EXISTS idx_photos_size
+                    ON photos(trashed, file_size DESC);
+                CREATE INDEX IF NOT EXISTS idx_photos_mtime
+                    ON photos(trashed, file_mtime DESC);
+                CREATE INDEX IF NOT EXISTS idx_photos_camera
+                    ON photos(trashed, camera_model);
+                CREATE INDEX IF NOT EXISTS idx_photos_loc
+                    ON photos(trashed, location_label);
 
                 CREATE VIRTUAL TABLE IF NOT EXISTS photos_fts USING fts5(
                     filename,

@@ -476,14 +476,12 @@ def apply_edit_recipe_pil(img: Image.Image, recipe: Optional[Dict[str, Any]]) ->
     return out
 
 
-def generate_thumbnails(
+def render_thumbnails_to_bytes(
     source_path: Path,
     media_type: str,
-    thumbs_dir: Path,
-    photo_id: int,
     recipe: Optional[Dict[str, Any]] = None,
-) -> Tuple[int, int, Optional[float], str, float, List[str]]:
-    """Build sm (320px) & lg (1600px) WebP thumbnails and return metadata metrics."""
+) -> Tuple[int, int, Optional[float], str, float, List[str], bytes, bytes]:
+    """Thread-safe media decode & WebP encode into in-memory buffers (no DB writes)."""
     duration_sec: Optional[float] = None
     if media_type == "video":
         w, h, duration_sec, base_img = extract_video_meta_and_poster(source_path)
@@ -494,17 +492,36 @@ def generate_thumbnails(
     dhash, sharpness, palette = compute_dhash_sharpness_palette(base_img)
     rendered = apply_edit_recipe_pil(base_img, recipe) if recipe and media_type != "video" else base_img
 
+    lg_img = rendered.copy()
+    lg_img.thumbnail((1600, 1600), Image.Resampling.LANCZOS)
+    lg_buf = io.BytesIO()
+    lg_img.save(lg_buf, format="WEBP", quality=88)
+
+    sm_img = lg_img.copy()
+    sm_img.thumbnail((320, 320), Image.Resampling.LANCZOS)
+    sm_buf = io.BytesIO()
+    sm_img.save(sm_buf, format="WEBP", quality=82)
+
+    return w, h, duration_sec, dhash, sharpness, palette, sm_buf.getvalue(), lg_buf.getvalue()
+
+
+def generate_thumbnails(
+    source_path: Path,
+    media_type: str,
+    thumbs_dir: Path,
+    photo_id: int,
+    recipe: Optional[Dict[str, Any]] = None,
+) -> Tuple[int, int, Optional[float], str, float, List[str]]:
+    """Build sm (320px) & lg (1600px) WebP thumbnails and return metadata metrics."""
+    w, h, duration_sec, dhash, sharpness, palette, sm_bytes, lg_bytes = render_thumbnails_to_bytes(
+        source_path,
+        media_type,
+        recipe=recipe,
+    )
     sm_dir = thumbs_dir / "sm"
     lg_dir = thumbs_dir / "lg"
     sm_dir.mkdir(parents=True, exist_ok=True)
     lg_dir.mkdir(parents=True, exist_ok=True)
-
-    lg_img = rendered.copy()
-    lg_img.thumbnail((1600, 1600), Image.Resampling.LANCZOS)
-    lg_img.save(lg_dir / f"{photo_id}.webp", format="WEBP", quality=88)
-
-    sm_img = lg_img.copy()
-    sm_img.thumbnail((320, 320), Image.Resampling.LANCZOS)
-    sm_img.save(sm_dir / f"{photo_id}.webp", format="WEBP", quality=82)
-
+    (lg_dir / f"{photo_id}.webp").write_bytes(lg_bytes)
+    (sm_dir / f"{photo_id}.webp").write_bytes(sm_bytes)
     return w, h, duration_sec, dhash, sharpness, palette

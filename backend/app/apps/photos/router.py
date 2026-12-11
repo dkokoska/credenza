@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import io
 import json
 import mimetypes
@@ -29,10 +29,14 @@ from .db import (
 )
 from .imaging import _open_display_image, apply_edit_recipe_pil, generate_thumbnails
 from .indexer import (
+    _parse_iso_dt_fields,
     find_duplicate_and_burst_groups,
+    get_scan_progress,
     import_takeout_archive_or_dir,
+    infer_datetime_from_path,
     ingest_uploaded_file,
     scan_photos_library,
+    start_background_scan,
 )
 from .integrations import (
     build_parlor_pack_from_photos,
@@ -51,10 +55,13 @@ from .models import (
     PhotoAlbumItemsModify,
     PhotoAlbumUpdate,
     PhotoBatchUpdateRequest,
+    PhotoDateRepairRequest,
     PhotoDuplicateResolveRequest,
     PhotoDuplicatesResponse,
     PhotoEditRecipe,
     PhotoExportRequest,
+    PhotoFacetBucket,
+    PhotoFacetsResponse,
     PhotoFolderNode,
     PhotoItem,
     PhotoItemPatch,
@@ -156,10 +163,98 @@ def update_photos_settings(payload: PhotosSettingsUpdate):
 
 @router.post("/scan")
 @router.post("/update-vault")
-def trigger_photos_scan(force_rehash: bool = Query(default=False)):
+def trigger_photos_scan(
+    force_rehash: bool = Query(default=False),
+    background: bool = Query(default=False),
+):
     _, active_root, _ = _vault_ctx()
+    if background:
+        return start_background_scan(active_root, force_rehash=force_rehash)
     res = scan_photos_library(active_root, force_rehash=force_rehash)
     return {"ok": True, **res}
+
+
+@router.get("/scan/status")
+def read_scan_status():
+    return get_scan_progress()
+
+
+@router.get("/facets", response_model=PhotoFacetsResponse)
+def read_photos_facets():
+    _, active_root, _ = _vault_ctx()
+    conn = get_photos_connection(active_root)
+    try:
+        cam_rows = conn.execute(
+            """
+            SELECT camera_model, COUNT(*) AS cnt
+            FROM photos
+            WHERE trashed = 0
+            GROUP BY camera_model
+            ORDER BY cnt DESC, camera_model ASC
+            LIMIT 25
+            """
+        ).fetchall()
+        cameras = [
+            PhotoFacetBucket(
+                value=str(r["camera_model"]) if str(r["camera_model"] or "").strip() else "__unknown__",
+                label=str(r["camera_model"]).strip() or "No Camera EXIF",
+                count=int(r["cnt"]),
+            )
+            for r in cam_rows
+        ]
+
+        loc_rows = conn.execute(
+            """
+            SELECT location_label, COUNT(*) AS cnt
+            FROM photos
+            WHERE trashed = 0
+            GROUP BY location_label
+            ORDER BY cnt DESC, location_label ASC
+            LIMIT 25
+            """
+        ).fetchall()
+        locations = [
+            PhotoFacetBucket(
+                value=str(r["location_label"]) if str(r["location_label"] or "").strip() else "__unknown__",
+                label=str(r["location_label"]).strip() or "No Location",
+                count=int(r["cnt"]),
+            )
+            for r in loc_rows
+        ]
+
+        flag_rows = conn.execute(
+            "SELECT flag, COUNT(*) AS cnt FROM photos WHERE trashed = 0 GROUP BY flag"
+        ).fetchall()
+        flags = {"pick": 0, "reject": 0, "unflagged": 0}
+        for r in flag_rows:
+            k = str(r["flag"] or "unflagged")
+            flags[k] = int(r["cnt"])
+
+        mt_rows = conn.execute(
+            "SELECT media_type, COUNT(*) AS cnt FROM photos WHERE trashed = 0 GROUP BY media_type"
+        ).fetchall()
+        media_types = {str(r["media_type"] or "photo"): int(r["cnt"]) for r in mt_rows}
+
+        counts_row = conn.execute(
+            """
+            SELECT
+                COUNT(CASE WHEN trashed = 0 AND (gps_lat IS NULL OR gps_lon IS NULL) THEN 1 END) AS no_gps,
+                COUNT(CASE WHEN trashed = 0 AND camera_make = '' AND camera_model = '' THEN 1 END) AS no_cam,
+                COUNT(CASE WHEN trashed = 1 THEN 1 END) AS trashed_cnt
+            FROM photos
+            """
+        ).fetchone()
+        return PhotoFacetsResponse(
+            cameras=cameras,
+            locations=locations,
+            flags=flags,
+            media_types=media_types,
+            no_gps_count=int(counts_row["no_gps"] or 0),
+            no_exif_camera_count=int(counts_row["no_cam"] or 0),
+            trashed_count=int(counts_row["trashed_cnt"] or 0),
+        )
+    finally:
+        conn.close()
 
 
 @router.get("/timeline-buckets", response_model=List[TimelineBucket])
@@ -250,6 +345,13 @@ def list_photos_items(
     creations_only: bool = Query(default=False),
     parent_id: Optional[int] = Query(default=None),
     trashed: bool = Query(default=False),
+    camera_model: Optional[str] = Query(default=None),
+    location_label: Optional[str] = Query(default=None),
+    no_camera_exif: bool = Query(default=False),
+    hide_rejects: bool = Query(default=False),
+    sort_by: str = Query(default="captured_at"),
+    sort_dir: str = Query(default="desc"),
+    random_seed: int = Query(default=1),
     limit: int = Query(default=120, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
 ):
@@ -299,6 +401,8 @@ def list_photos_items(
         if flag and flag in ("unflagged", "pick", "reject"):
             where.append("p.flag = ?")
             params.append(flag)
+        elif hide_rejects:
+            where.append("p.flag != 'reject'")
 
         if media_type and media_type in ("photo", "raw", "video"):
             where.append("p.media_type = ?")
@@ -319,6 +423,49 @@ def list_photos_items(
             where.append("p.parent_id = ?")
             params.append(int(parent_id))
 
+        if camera_model is not None and camera_model.strip():
+            if camera_model.strip() == "__unknown__":
+                where.append("p.camera_model = ''")
+            else:
+                where.append("p.camera_model = ?")
+                params.append(camera_model.strip())
+
+        if location_label is not None and location_label.strip():
+            if location_label.strip() == "__unknown__":
+                where.append("p.location_label = ''")
+            else:
+                where.append("p.location_label = ?")
+                params.append(location_label.strip())
+
+        if no_camera_exif:
+            where.append("p.camera_make = '' AND p.camera_model = ''")
+
+        direction = "ASC" if (sort_dir or "").strip().lower() == "asc" else "DESC"
+        sb = (sort_by or "captured_at").strip().lower()
+        order_params: List[Any] = []
+        if sb == "imported_at":
+            order_sql = f"p.created_at {direction}, p.id {direction}"
+        elif sb == "file_mtime":
+            order_sql = f"p.file_mtime {direction}, p.id {direction}"
+        elif sb == "filename":
+            order_sql = f"p.filename COLLATE NOCASE {direction}, p.id {direction}"
+        elif sb == "folder":
+            order_sql = f"p.folder_rel COLLATE NOCASE {direction}, p.filename COLLATE NOCASE {direction}, p.id {direction}"
+        elif sb == "rating":
+            order_sql = f"p.rating {direction}, p.favorite {direction}, p.captured_at DESC, p.id DESC"
+        elif sb == "sharpness":
+            order_sql = f"p.sharpness {direction}, p.id {direction}"
+        elif sb == "file_size":
+            order_sql = f"p.file_size {direction}, p.id {direction}"
+        elif sb == "resolution":
+            order_sql = f"(p.width * p.height) {direction}, p.file_size {direction}, p.id {direction}"
+        elif sb == "random":
+            seed_val = (abs(int(random_seed)) + 1) & 0x7FFFFFFF
+            order_sql = "((p.id * 1103515245 + ?) & 2147483647) ASC, p.id ASC"
+            order_params.append(seed_val)
+        else:
+            order_sql = f"p.captured_at {direction}, p.id {direction}"
+
         join_sql = " ".join(joins)
         where_sql = " AND ".join(where)
         total = int(
@@ -329,10 +476,10 @@ def list_photos_items(
             SELECT DISTINCT p.*
             FROM photos p {join_sql}
             WHERE {where_sql}
-            ORDER BY p.captured_at DESC, p.id DESC
+            ORDER BY {order_sql}
             LIMIT ? OFFSET ?
             """,
-            [*params, limit, offset],
+            [*params, *order_params, limit, offset],
         ).fetchall()
         items = [row_to_photo_item(r) for r in rows]
         return PhotoListResponse(
@@ -391,6 +538,13 @@ def patch_photo_item(photo_id: int, payload: PhotoItemPatch):
         if payload.location_label is not None:
             updates.append("location_label = ?")
             params.append(payload.location_label.strip())
+        if payload.captured_at is not None and payload.captured_at.strip():
+            raw_cap = payload.captured_at.strip()
+            if len(raw_cap) == 10:
+                raw_cap = f"{raw_cap}T12:00:00+00:00"
+            cap_iso, cap_date, cap_ym, cap_md = _parse_iso_dt_fields(raw_cap)
+            updates.extend(["captured_at = ?", "captured_date = ?", "year_month = ?", "month_day = ?"])
+            params.extend([cap_iso, cap_date, cap_ym, cap_md])
 
         if updates:
             now_iso = datetime.now(timezone.utc).isoformat()
@@ -403,6 +557,96 @@ def patch_photo_item(photo_id: int, payload: PhotoItemPatch):
 
         fresh = conn.execute("SELECT * FROM photos WHERE id = ?", (int(photo_id),)).fetchone()
         return row_to_photo_item(fresh)
+    finally:
+        conn.close()
+
+
+@router.post("/items/repair-dates")
+def repair_photo_dates(payload: PhotoDateRepairRequest):
+    _, active_root, _ = _vault_ctx()
+    conn = get_photos_connection(active_root)
+    try:
+        ids = [int(x) for x in payload.photo_ids if int(x) > 0][:2000]
+        if not ids:
+            raise HTTPException(status_code=400, detail="photo_ids cannot be empty.")
+
+        mode = (payload.mode or "infer_from_path").strip().lower()
+        if mode not in ("infer_from_path", "set_date", "shift_hours"):
+            raise HTTPException(status_code=400, detail="Unsupported repair mode.")
+
+        base_dt: Optional[datetime] = None
+        if mode == "set_date":
+            raw_c = (payload.captured_at or "").strip()
+            if not raw_c:
+                raise HTTPException(status_code=400, detail="captured_at is required for set_date mode.")
+            if len(raw_c) == 10:
+                raw_c = f"{raw_c}T12:00:00+00:00"
+            try:
+                base_dt = datetime.fromisoformat(raw_c.replace("Z", "+00:00"))
+                if base_dt.tzinfo is None:
+                    base_dt = base_dt.replace(tzinfo=timezone.utc)
+            except Exception as exc:
+                raise HTTPException(status_code=400, detail=f"Invalid captured_at: {raw_c}") from exc
+        elif mode == "shift_hours":
+            if payload.shift_hours is None:
+                raise HTTPException(status_code=400, detail="shift_hours is required for shift_hours mode.")
+
+        loc_override = payload.location_label.strip() if payload.location_label is not None else None
+        now_iso = datetime.now(timezone.utc).isoformat()
+        updated = 0
+        skipped = 0
+
+        for idx, pid in enumerate(ids):
+            row = conn.execute(
+                "SELECT id, rel_path, filename, captured_at FROM photos WHERE id = ?",
+                (pid,),
+            ).fetchone()
+            if row is None:
+                skipped += 1
+                continue
+
+            new_iso: Optional[str] = None
+            if mode == "infer_from_path":
+                new_iso = infer_datetime_from_path(str(row["rel_path"] or ""), str(row["filename"] or ""))
+            elif mode == "set_date" and base_dt is not None:
+                new_iso = (base_dt + timedelta(seconds=idx)).isoformat()
+            elif mode == "shift_hours" and payload.shift_hours is not None:
+                try:
+                    cur_dt = datetime.fromisoformat(str(row["captured_at"]).replace("Z", "+00:00"))
+                    if cur_dt.tzinfo is None:
+                        cur_dt = cur_dt.replace(tzinfo=timezone.utc)
+                    new_iso = (cur_dt + timedelta(hours=float(payload.shift_hours))).isoformat()
+                except Exception:
+                    new_iso = None
+
+            did_change = False
+            if new_iso is not None:
+                cap_iso, cap_date, cap_ym, cap_md = _parse_iso_dt_fields(new_iso)
+                conn.execute(
+                    """
+                    UPDATE photos
+                    SET captured_at = ?, captured_date = ?, year_month = ?, month_day = ?, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (cap_iso, cap_date, cap_ym, cap_md, now_iso, pid),
+                )
+                did_change = True
+
+            if loc_override:
+                conn.execute(
+                    "UPDATE photos SET location_label = ?, updated_at = ? WHERE id = ?",
+                    (loc_override, now_iso, pid),
+                )
+                did_change = True
+
+            if did_change:
+                sync_photo_fts(conn, pid)
+                updated += 1
+            else:
+                skipped += 1
+
+        conn.commit()
+        return {"ok": True, "mode": mode, "updated": updated, "skipped": skipped}
     finally:
         conn.close()
 

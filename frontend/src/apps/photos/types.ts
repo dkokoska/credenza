@@ -173,3 +173,58 @@ export interface ParlorPhotoPackResponse {
   item_count: number;
   launch_hash: string;
 }
+
+export type PhotoSortBy =
+  | "captured_at"
+  | "imported_at"
+  | "file_mtime"
+  | "filename"
+  | "folder"
+  | "rating"
+  | "sharpness"
+  | "file_size"
+  | "resolution"
+  | "random";
+
+export type PhotoSortDir = "asc" | "desc";
+export type PhotoViewLayout = "grid" | "loupe" | "table";
+export type PhotoGroupBy = "none" | "month" | "day" | "folder";
+export type PhotoAspectMode = "cover" | "contain";
+
+export interface PhotoFacetBucket {
+  value: string;
+  label: string;
+  count: number;
+}
+
+export interface PhotoFacetsResponse {
+  cameras: PhotoFacetBucket[];
+  locations: PhotoFacetBucket[];
+  flags: Record<string, number>;
+  media_types: Record<string, number>;
+  no_gps_count: number;
+  no_exif_camera_count: number;
+  trashed_count: number;
+}
+
+export interface ScanProgressStatus {
+  ok?: boolean;
+  started?: boolean;
+  already_running?: boolean;
+  running: boolean;
+  phase: string;
+  total_candidates: number;
+  processed: number;
+  scanned: number;
+  added: number;
+  updated: number;
+  moved: number;
+  unchanged: number;
+  removed: number;
+  orphan_thumbs_removed: number;
+  total: number;
+  eta_sec: number | null;
+  started_at?: string | null;
+  finished_at?: string | null;
+  last_error?: string;
+}

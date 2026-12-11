@@ -8,10 +8,14 @@ import type {
   PhotoAlbum,
   PhotoDuplicatesResponse,
   PhotoEditRecipe,
+  PhotoFacetsResponse,
   PhotoFolderNode,
   PhotoItem,
   PhotoLibraryStats,
   PhotoListResponse,
+  PhotoSortBy,
+  PhotoSortDir,
+  ScanProgressStatus,
   TimelineBucket,
   TripPhotoMatchesResponse,
 } from "./types";
@@ -57,6 +61,13 @@ export interface PhotoQueryParams {
   creations_only?: boolean;
   parent_id?: number;
   trashed?: boolean;
+  camera_model?: string;
+  location_label?: string;
+  no_camera_exif?: boolean;
+  hide_rejects?: boolean;
+  sort_by?: PhotoSortBy;
+  sort_dir?: PhotoSortDir;
+  random_seed?: number;
   limit?: number;
   offset?: number;
 }
@@ -72,17 +83,19 @@ export const photosApi = {
     }),
 
   scanLibrary: (
-    forceRehash = false
-  ): Promise<{
-    ok: boolean;
-    scanned: number;
-    added: number;
-    updated: number;
-    unchanged?: number;
-    removed: number;
-    orphan_thumbs_removed?: number;
-    total: number;
-  }> => apiFetch(`/api/photos/scan?force_rehash=${forceRehash ? "true" : "false"}`, { method: "POST" }),
+    forceRehash = false,
+    background = false
+  ): Promise<ScanProgressStatus> =>
+    apiFetch(
+      `/api/photos/update-vault?force_rehash=${forceRehash ? "true" : "false"}&background=${
+        background ? "true" : "false"
+      }`,
+      { method: "POST" }
+    ),
+
+  getScanStatus: (): Promise<ScanProgressStatus> => apiFetch("/api/photos/scan/status"),
+
+  getFacets: (): Promise<PhotoFacetsResponse> => apiFetch("/api/photos/facets"),
 
   getTimelineBuckets: (params?: { media_type?: string; favorites_only?: boolean }): Promise<TimelineBucket[]> => {
     const sp = new URLSearchParams();
@@ -110,6 +123,13 @@ export const photosApi = {
     if (params.creations_only) sp.set("creations_only", "true");
     if (params.parent_id != null) sp.set("parent_id", String(params.parent_id));
     if (params.trashed) sp.set("trashed", "true");
+    if (params.camera_model) sp.set("camera_model", params.camera_model);
+    if (params.location_label) sp.set("location_label", params.location_label);
+    if (params.no_camera_exif) sp.set("no_camera_exif", "true");
+    if (params.hide_rejects) sp.set("hide_rejects", "true");
+    if (params.sort_by) sp.set("sort_by", params.sort_by);
+    if (params.sort_dir) sp.set("sort_dir", params.sort_dir);
+    if (params.random_seed != null) sp.set("random_seed", String(params.random_seed));
     if (params.limit != null) sp.set("limit", String(params.limit));
     if (params.offset != null) sp.set("offset", String(params.offset));
     const qs = sp.toString();
@@ -127,12 +147,26 @@ export const photosApi = {
       user_tags: string[];
       notes: string;
       location_label: string;
+      captured_at: string;
     }>
   ): Promise<PhotoItem> =>
     apiFetch(`/api/photos/items/${id}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(patch),
+    }),
+
+  repairDates: (payload: {
+    photo_ids: number[];
+    mode: "infer_from_path" | "set_date" | "shift_hours";
+    captured_at?: string;
+    shift_hours?: number;
+    location_label?: string;
+  }): Promise<{ ok: boolean; mode: string; updated: number; skipped: number }> =>
+    apiFetch("/api/photos/items/repair-dates", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
     }),
 
   batchUpdate: (payload: {

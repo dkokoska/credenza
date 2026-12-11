@@ -43,11 +43,15 @@ export const PhotoLightboxModal: React.FC<Props> = ({
 }) => {
   const [notes, setNotes] = useState(item.notes || "");
   const [tagInput, setTagInput] = useState("");
+  const [dateInput, setDateInput] = useState((item.captured_at || item.captured_date || "").slice(0, 16));
+  const [editingDate, setEditingDate] = useState(false);
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     setNotes(item.notes || "");
-  }, [item.id, item.notes]);
+    setDateInput((item.captured_at || item.captured_date || "").slice(0, 16));
+    setEditingDate(false);
+  }, [item.id, item.notes, item.captured_at, item.captured_date]);
 
   const patch = async (fields: Parameters<typeof photosApi.patchItem>[1]) => {
     setSaving(true);
@@ -284,6 +288,38 @@ export const PhotoLightboxModal: React.FC<Props> = ({
             Capture &amp; EXIF
           </div>
           <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3 space-y-1 text-[11.5px]">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-slate-400">Captured</span>
+              {editingDate ? (
+                <div className="flex items-center gap-1">
+                  <input
+                    type="datetime-local"
+                    value={dateInput}
+                    onChange={(e) => setDateInput(e.target.value)}
+                    className="px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-slate-100 text-[10.5px]"
+                  />
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => {
+                      void patch({ captured_at: dateInput }).then(() => setEditingDate(false));
+                    }}
+                    className="px-1.5 py-0.5 rounded bg-amber-400 text-slate-950 font-bold text-[10px]"
+                  >
+                    Save
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setEditingDate(true)}
+                  title="Click to edit capture date/time"
+                  className="text-amber-300 hover:underline font-medium tabular-nums"
+                >
+                  {item.captured_date}
+                </button>
+              )}
+            </div>
             <div className="flex justify-between">
               <span className="text-slate-400">Dimensions</span>
               <span className="text-slate-200 font-medium tabular-nums">

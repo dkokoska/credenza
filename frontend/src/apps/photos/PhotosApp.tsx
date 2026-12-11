@@ -1,13 +1,25 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  ArrowDown,
+  ArrowUp,
   Calendar,
+  CalendarClock,
   Camera,
   CheckSquare,
+  Film,
   FolderPlus,
   Heart,
+  LayoutGrid,
+  Maximize2,
+  Minimize2,
+  PanelLeftClose,
+  PanelLeftOpen,
   RefreshCw,
+  RotateCcw,
   Search,
+  Shuffle,
   Sparkles,
+  Table2,
   Trash2,
   X,
 } from "lucide-react";
@@ -18,24 +30,53 @@ import { DarkroomStudioView } from "./components/DarkroomStudioView";
 import { PhotoAiLabView } from "./components/PhotoAiLabView";
 import { PhotoAlbumsFoldersView } from "./components/PhotoAlbumsFoldersView";
 import { PhotoCullDuplicatesView } from "./components/PhotoCullDuplicatesView";
+import { PhotoDateRepairModal } from "./components/PhotoDateRepairModal";
+import { PhotoFilmstripLoupeView } from "./components/PhotoFilmstripLoupeView";
+import { PhotoFolderSidebar } from "./components/PhotoFolderSidebar";
 import { PhotoImportDropView } from "./components/PhotoImportDropView";
 import { PhotoLightboxModal } from "./components/PhotoLightboxModal";
+import { PhotoMetadataTableView } from "./components/PhotoMetadataTableView";
 import { PhotoWorldMapView } from "./components/PhotoWorldMapView";
 import { VirtualizedPhotoGrid } from "./components/VirtualizedPhotoGrid";
 import type {
   PhotoAlbum,
+  PhotoAspectMode,
+  PhotoFacetsResponse,
   PhotoFolderNode,
+  PhotoGroupBy,
   PhotoItem,
   PhotoLibraryStats,
+  PhotoSortBy,
+  PhotoSortDir,
   PhotosTab,
+  PhotoViewLayout,
+  ScanProgressStatus,
   TimelineBucket,
 } from "./types";
+
+function readPref<T extends string>(key: string, fallback: T): T {
+  try {
+    const v = localStorage.getItem(key);
+    return (v as T) || fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function writePref(key: string, val: string): void {
+  try {
+    localStorage.setItem(key, val);
+  } catch {
+    // ignore storage errors
+  }
+}
 
 export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigateHash }) => {
   const [stats, setStats] = useState<PhotoLibraryStats | null>(null);
   const [albums, setAlbums] = useState<PhotoAlbum[]>([]);
   const [folders, setFolders] = useState<PhotoFolderNode[]>([]);
   const [buckets, setBuckets] = useState<TimelineBucket[]>([]);
+  const [facets, setFacets] = useState<PhotoFacetsResponse | null>(null);
 
   const [items, setItems] = useState<PhotoItem[]>([]);
   const [total, setTotal] = useState(0);
@@ -43,6 +84,7 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [scanning, setScanning] = useState(false);
+  const [scanProgress, setScanProgress] = useState<ScanProgressStatus | null>(null);
   const [scanNotice, setScanNotice] = useState<string | null>(null);
 
   // Active filters
@@ -56,13 +98,56 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
   const [hasEditsOnly, setHasEditsOnly] = useState(false);
   const [creationsOnly, setCreationsOnly] = useState(false);
   const [minRating, setMinRating] = useState(0);
+  const [flagFilter, setFlagFilter] = useState("");
+  const [hideRejects, setHideRejects] = useState(false);
+  const [cameraFilter, setCameraFilter] = useState("");
+  const [locationFilter, setLocationFilter] = useState("");
+  const [noGpsOnly, setNoGpsOnly] = useState(false);
+  const [noCameraExif, setNoCameraExif] = useState(false);
+  const [viewingTrash, setViewingTrash] = useState(false);
+  const [confirmEmptyTrash, setConfirmEmptyTrash] = useState(false);
 
-  // Interactive Selection, Lightbox, Studio & AI Lab focus
+  // Sorting & Viewing Controls (persisted)
+  const [sortBy, setSortBy] = useState<PhotoSortBy>(() =>
+    readPref<PhotoSortBy>("darkroom_sort_by", "captured_at")
+  );
+  const [sortDir, setSortDir] = useState<PhotoSortDir>(() =>
+    readPref<PhotoSortDir>("darkroom_sort_dir", "desc")
+  );
+  const [randomSeed, setRandomSeed] = useState<number>(() => Math.floor(Math.random() * 99991) + 1);
+  const [viewLayout, setViewLayout] = useState<PhotoViewLayout>(() =>
+    readPref<PhotoViewLayout>("darkroom_view_layout", "grid")
+  );
+  const [densityCols, setDensityCols] = useState<number>(() => {
+    const n = Number(readPref("darkroom_density_cols", "5"));
+    return Number.isFinite(n) && n >= 2 && n <= 10 ? n : 5;
+  });
+  const [aspectMode, setAspectMode] = useState<PhotoAspectMode>(() =>
+    readPref<PhotoAspectMode>("darkroom_aspect_mode", "cover")
+  );
+  const [groupBy, setGroupBy] = useState<PhotoGroupBy>(() =>
+    readPref<PhotoGroupBy>("darkroom_group_by", "none")
+  );
+  const [sidebarOpen, setSidebarOpen] = useState<boolean>(
+    () => readPref("darkroom_sidebar_open", "1") === "1"
+  );
+
+  // Interactive Selection, Lightbox, Date Repair, Studio & AI Lab focus
   const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
+  const lastSelectedIdxRef = useRef<number | null>(null);
   const [lightboxId, setLightboxId] = useState<number | null>(null);
+  const [repairModalOpen, setRepairModalOpen] = useState(false);
   const [studioItem, setStudioItem] = useState<PhotoItem | null>(null);
   const [aiLabItem, setAiLabItem] = useState<PhotoItem | null>(null);
   const [batchAlbumId, setBatchAlbumId] = useState<string>("");
+
+  useEffect(() => writePref("darkroom_sort_by", sortBy), [sortBy]);
+  useEffect(() => writePref("darkroom_sort_dir", sortDir), [sortDir]);
+  useEffect(() => writePref("darkroom_view_layout", viewLayout), [viewLayout]);
+  useEffect(() => writePref("darkroom_density_cols", String(densityCols)), [densityCols]);
+  useEffect(() => writePref("darkroom_aspect_mode", aspectMode), [aspectMode]);
+  useEffect(() => writePref("darkroom_group_by", groupBy), [groupBy]);
+  useEffect(() => writePref("darkroom_sidebar_open", sidebarOpen ? "1" : "0"), [sidebarOpen]);
 
   // Sync URL query params like ?on_this_day=1&id=12
   useEffect(() => {
@@ -76,16 +161,18 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
 
   const loadMetadata = useCallback(async () => {
     try {
-      const [st, albs, flds, bkts] = await Promise.all([
+      const [st, albs, flds, bkts, fct] = await Promise.all([
         photosApi.getStatus(),
         photosApi.listAlbums(),
         photosApi.getFolders(),
         photosApi.getTimelineBuckets(),
+        photosApi.getFacets(),
       ]);
       setStats(st);
       setAlbums(albs);
       setFolders(flds);
       setBuckets(bkts);
+      setFacets(fct);
     } catch {
       // non-fatal
     }
@@ -107,6 +194,16 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
           has_edits: hasEditsOnly || undefined,
           creations_only: creationsOnly || undefined,
           min_rating: minRating,
+          flag: flagFilter || undefined,
+          hide_rejects: hideRejects || undefined,
+          camera_model: cameraFilter || undefined,
+          location_label: locationFilter || undefined,
+          has_gps: noGpsOnly ? false : undefined,
+          no_camera_exif: noCameraExif || undefined,
+          trashed: viewingTrash,
+          sort_by: sortBy,
+          sort_dir: sortDir,
+          random_seed: sortBy === "random" ? randomSeed : undefined,
           limit: 120,
           offset: offsetVal,
         });
@@ -129,6 +226,16 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
       hasEditsOnly,
       creationsOnly,
       minRating,
+      flagFilter,
+      hideRejects,
+      cameraFilter,
+      locationFilter,
+      noGpsOnly,
+      noCameraExif,
+      viewingTrash,
+      sortBy,
+      sortDir,
+      randomSeed,
     ]
   );
 
@@ -140,18 +247,21 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
     void fetchItems(0, false);
   }, [fetchItems]);
 
-  const handleScan = async () => {
-    setScanning(true);
-    try {
-      const res = await photosApi.scanLibrary(false);
-      if (
+  const finishScanUi = useCallback(
+    async (res: ScanProgressStatus) => {
+      setScanning(false);
+      setScanProgress(null);
+      if (res.last_error) {
+        setScanNotice(`Vault update warning: ${res.last_error}`);
+      } else if (
         res.added > 0 ||
         res.updated > 0 ||
+        res.moved > 0 ||
         res.removed > 0 ||
-        (res.orphan_thumbs_removed ?? 0) > 0
+        res.orphan_thumbs_removed > 0
       ) {
         setScanNotice(
-          `Vault updated: ${res.scanned.toLocaleString()} checked · +${res.added} added · ${res.updated} updated · ${res.removed} missing removed · ${res.total.toLocaleString()} active`
+          `Vault updated: ${res.scanned.toLocaleString()} checked · +${res.added} added · ${res.moved} moved · ${res.updated} updated · ${res.removed} missing removed · ${res.total.toLocaleString()} active`
         );
       } else {
         setScanNotice(
@@ -159,8 +269,8 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
         );
       }
       setSelectedIds(new Set());
+      lastSelectedIdxRef.current = null;
       await Promise.all([loadMetadata(), fetchItems(0, false)]);
-
       if (lightboxId != null) {
         photosApi.getItem(lightboxId).catch(() => setLightboxId(null));
       }
@@ -170,8 +280,58 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
       if (aiLabItem) {
         photosApi.getItem(aiLabItem.id).catch(() => setAiLabItem(null));
       }
-    } finally {
+    },
+    [loadMetadata, fetchItems, lightboxId, studioItem, aiLabItem]
+  );
+
+  // Check if a background scan is already running on mount
+  useEffect(() => {
+    photosApi
+      .getScanStatus()
+      .then((st) => {
+        if (st.running) {
+          setScanning(true);
+          setScanProgress(st);
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  // Poll /scan/status while background scan runs
+  useEffect(() => {
+    if (!scanning) return;
+    let active = true;
+    const id = window.setInterval(() => {
+      photosApi
+        .getScanStatus()
+        .then((st) => {
+          if (!active) return;
+          setScanProgress(st);
+          if (!st.running) {
+            window.clearInterval(id);
+            void finishScanUi(st);
+          }
+        })
+        .catch(() => {});
+    }, 600);
+    return () => {
+      active = false;
+      window.clearInterval(id);
+    };
+  }, [scanning, finishScanUi]);
+
+  const handleScan = async () => {
+    setScanning(true);
+    try {
+      const res = await photosApi.scanLibrary(false, true);
+      setScanProgress(res);
+      if (!res.running) {
+        await finishScanUi(res);
+      }
+    } catch (ex) {
       setScanning(false);
+      setScanProgress(null);
+      setScanNotice(ex instanceof Error ? ex.message : "Failed to start vault scan.");
     }
   };
 
@@ -186,16 +346,48 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
     setHasEditsOnly(false);
     setCreationsOnly(false);
     setMinRating(0);
+    setFlagFilter("");
+    setHideRejects(false);
+    setCameraFilter("");
+    setLocationFilter("");
+    setNoGpsOnly(false);
+    setNoCameraExif(false);
+    setViewingTrash(false);
+    setConfirmEmptyTrash(false);
   };
 
-  const toggleSelect = (id: number) => {
+  const handleSelectItem = useCallback(
+    (id: number, index: number, shiftKey: boolean) => {
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        if (shiftKey && lastSelectedIdxRef.current !== null && items.length > 0) {
+          const lo = Math.max(0, Math.min(lastSelectedIdxRef.current, index));
+          const hi = Math.min(items.length - 1, Math.max(lastSelectedIdxRef.current, index));
+          for (let i = lo; i <= hi; i++) {
+            next.add(items[i].id);
+          }
+        } else if (next.has(id)) {
+          next.delete(id);
+        } else {
+          next.add(id);
+        }
+        return next;
+      });
+      lastSelectedIdxRef.current = index;
+    },
+    [items]
+  );
+
+  const handleSelectBatch = useCallback((ids: number[], select: boolean) => {
     setSelectedIds((prev) => {
       const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
+      for (const id of ids) {
+        if (select) next.add(id);
+        else next.delete(id);
+      }
       return next;
     });
-  };
+  }, []);
 
   const handleItemUpdated = (updated: PhotoItem) => {
     setItems((prev) => prev.map((it) => (it.id === updated.id ? updated : it)));
@@ -230,13 +422,24 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
       onThisDay ||
       hasEditsOnly ||
       creationsOnly ||
-      minRating > 0
+      minRating > 0 ||
+      flagFilter ||
+      hideRejects ||
+      cameraFilter ||
+      locationFilter ||
+      noGpsOnly ||
+      noCameraExif ||
+      viewingTrash
   );
 
   const tab = (activeTab || "photos_timeline") as PhotosTab;
+  const pctDone =
+    scanProgress && scanProgress.total_candidates > 0
+      ? Math.min(100, Math.round((scanProgress.processed / scanProgress.total_candidates) * 100))
+      : 0;
 
   return (
-    <div className="flex flex-col h-[calc(100vh-2rem)] min-h-[600px] px-4 py-3 gap-3 max-w-[1680px] mx-auto w-full">
+    <div className="flex flex-col h-[calc(100vh-2rem)] min-h-[600px] px-4 py-3 gap-2.5 max-w-[1720px] mx-auto w-full">
       {/* Header Strip */}
       <header className="rounded-xl border border-slate-800 bg-[#0d1424] px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 shrink-0">
         <div className="flex items-center gap-3 min-w-0">
@@ -245,9 +448,7 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
           </div>
           <div className="min-w-0">
             <div className="flex items-center gap-2">
-              <h1 className="text-sm font-black tracking-wide uppercase text-slate-100">
-                Darkroom
-              </h1>
+              <h1 className="text-sm font-black tracking-wide uppercase text-slate-100">Darkroom</h1>
               <span className="px-2 py-0.5 rounded bg-slate-900 border border-slate-700 font-mono text-[10.5px] text-amber-300 truncate max-w-[210px]">
                 {stats?.active_root || "D:\\credpic"}
               </span>
@@ -278,7 +479,7 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
             type="button"
             onClick={() => void handleScan()}
             disabled={scanning}
-            title="Rescan source folders, add new files, and remove deleted items & cached thumbnails"
+            title="Multi-core rescan of source folders, move tracking, and missing-file / thumbnail purge"
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-700 bg-slate-900 hover:border-amber-500/45 text-slate-200 font-semibold disabled:opacity-60"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${scanning ? "animate-spin" : ""}`} />
@@ -296,7 +497,38 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
         </div>
       </header>
 
-      {scanNotice && (
+      {/* Live Multi-Core Scan Progress Bar */}
+      {scanning && scanProgress && (
+        <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-200 space-y-1.5 shrink-0">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-semibold">
+              {scanProgress.phase === "walking"
+                ? `Walking vault folders (${scanProgress.scanned.toLocaleString()} discovered)...`
+                : scanProgress.phase === "indexing"
+                ? `Indexing multi-core: ${scanProgress.processed.toLocaleString()} / ${scanProgress.total_candidates.toLocaleString()} (${pctDone}%) · +${scanProgress.added} new · ${scanProgress.moved} moved`
+                : "Pruning missing records & orphan thumbnails..."}
+            </span>
+            {scanProgress.eta_sec != null && scanProgress.eta_sec > 0 && (
+              <span className="font-mono text-[11px] text-amber-300">ETA ~{Math.ceil(scanProgress.eta_sec)}s</span>
+            )}
+          </div>
+          <div className="h-1.5 w-full rounded-full bg-slate-900 overflow-hidden">
+            <div
+              className="h-full bg-gradient-to-r from-amber-400 to-rose-400 transition-all duration-300"
+              style={{
+                width:
+                  scanProgress.phase === "walking"
+                    ? "15%"
+                    : scanProgress.phase === "pruning"
+                    ? "95%"
+                    : `${Math.max(8, pctDone)}%`,
+              }}
+            />
+          </div>
+        </div>
+      )}
+
+      {!scanning && scanNotice && (
         <div className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-1.5 text-xs text-emerald-200 flex items-center justify-between gap-2 shrink-0">
           <span>{scanNotice}</span>
           <button
@@ -313,9 +545,107 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
       {/* Route Views */}
       {tab === "photos_timeline" && (
         <>
-          {/* Filter + Multi-Select Action Bar */}
+          {/* Dedicated Trash Banner */}
+          {viewingTrash && (
+            <div className="rounded-lg border border-rose-500/45 bg-rose-500/10 px-3 py-2 text-xs text-rose-100 flex flex-wrap items-center justify-between gap-2 shrink-0">
+              <div className="flex items-center gap-2">
+                <Trash2 className="w-4 h-4 text-rose-400" />
+                <span className="font-bold">Viewing Trash Bin ({total} items in .credenza\.trash)</span>
+              </div>
+              <div className="flex items-center gap-2">
+                {selectedIds.size > 0 && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void photosApi
+                          .batchUpdate({ photo_ids: Array.from(selectedIds), action: "restore" })
+                          .then(() => {
+                            setSelectedIds(new Set());
+                            void Promise.all([loadMetadata(), fetchItems(0, false)]);
+                          })
+                      }
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-500 text-slate-950 font-bold"
+                    >
+                      <RotateCcw className="w-3 h-3" /> Restore ({selectedIds.size})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void photosApi
+                          .batchUpdate({ photo_ids: Array.from(selectedIds), action: "permanent_delete" })
+                          .then(() => {
+                            setSelectedIds(new Set());
+                            void Promise.all([loadMetadata(), fetchItems(0, false)]);
+                          })
+                      }
+                      className="px-2.5 py-1 rounded bg-rose-600 text-white font-bold"
+                    >
+                      Delete Forever ({selectedIds.size})
+                    </button>
+                  </>
+                )}
+                {total > 0 && !confirmEmptyTrash && (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmEmptyTrash(true)}
+                    className="px-2.5 py-1 rounded border border-rose-400/50 bg-slate-950 text-rose-200 font-semibold"
+                  >
+                    Empty All Trash
+                  </button>
+                )}
+                {confirmEmptyTrash && (
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void photosApi.emptyTrash().then(() => {
+                          setConfirmEmptyTrash(false);
+                          setSelectedIds(new Set());
+                          void Promise.all([loadMetadata(), fetchItems(0, false)]);
+                        })
+                      }
+                      className="px-2.5 py-1 rounded bg-rose-600 text-white font-bold"
+                    >
+                      Confirm Empty ({total})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmEmptyTrash(false)}
+                      className="px-2 py-1 rounded bg-slate-800 text-slate-300"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setViewingTrash(false)}
+                  className="px-2.5 py-1 rounded bg-slate-900 border border-slate-700 text-slate-200"
+                >
+                  Exit Trash
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Primary Sort, Group, View Mode & Filter Bar */}
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
             <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setSidebarOpen((v) => !v)}
+                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border font-semibold ${
+                  sidebarOpen
+                    ? "bg-amber-500/15 border-amber-500/45 text-amber-200"
+                    : "bg-[#0d1424] border-slate-800 text-slate-300"
+                }`}
+                title="Toggle Folders & Audit Facets Sidebar"
+              >
+                {sidebarOpen ? <PanelLeftClose className="w-3.5 h-3.5" /> : <PanelLeftOpen className="w-3.5 h-3.5" />}
+                Folders
+              </button>
+
               <button
                 type="button"
                 onClick={() => setFavoritesOnly((v) => !v)}
@@ -327,6 +657,7 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
               >
                 <Heart className="w-3.5 h-3.5" /> Favorites
               </button>
+
               <button
                 type="button"
                 onClick={() => setOnThisDay((v) => !v)}
@@ -338,25 +669,27 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
               >
                 <Calendar className="w-3.5 h-3.5" /> On This Day ({stats?.on_this_day_count ?? 0})
               </button>
+
               <select
                 value={mediaFilter}
                 onChange={(e) => setMediaFilter(e.target.value)}
-                className="px-2.5 py-1 rounded-lg bg-[#0d1424] border border-slate-800 text-slate-200"
+                className="px-2 py-1 rounded-lg bg-[#0d1424] border border-slate-800 text-slate-200"
               >
                 <option value="">All Media</option>
                 <option value="photo">Photos / HEIC</option>
                 <option value="raw">Camera RAW</option>
                 <option value="video">Home Videos</option>
               </select>
+
               <select
                 value={minRating}
                 onChange={(e) => setMinRating(Number(e.target.value))}
-                className="px-2.5 py-1 rounded-lg bg-[#0d1424] border border-slate-800 text-slate-200"
+                className="px-2 py-1 rounded-lg bg-[#0d1424] border border-slate-800 text-slate-200"
               >
-                <option value={0}>Any Rating</option>
-                <option value={3}>3+ Stars</option>
-                <option value={4}>4+ Stars</option>
-                <option value={5}>5 Stars</option>
+                <option value={0}>Any ★</option>
+                <option value={3}>3+ ★</option>
+                <option value={4}>4+ ★</option>
+                <option value={5}>5 ★</option>
               </select>
 
               {hasAnyFilter && (
@@ -365,17 +698,151 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
                   onClick={resetFilters}
                   className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-800 text-slate-200"
                 >
-                  <X className="w-3 h-3" /> Clear
+                  <X className="w-3 h-3" /> Clear Filters
                 </button>
               )}
             </div>
 
-            {selectedIds.size > 0 && (
-              <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-rose-500/40 bg-rose-500/10 px-2.5 py-1">
+            {/* Right-side Sort, Group, Density & View Mode Controls */}
+            <div className="flex flex-wrap items-center gap-1.5">
+              {/* Sort By + Direction */}
+              <div className="inline-flex items-center rounded-lg border border-slate-800 bg-[#0d1424] overflow-hidden">
+                <select
+                  value={sortBy}
+                  onChange={(e) => setSortBy(e.target.value as PhotoSortBy)}
+                  className="px-2 py-1 bg-transparent text-slate-200 focus:outline-none"
+                  title="Sort Order"
+                >
+                  <option value="captured_at" className="bg-slate-900">Sort: Date Taken</option>
+                  <option value="imported_at" className="bg-slate-900">Sort: Date Imported</option>
+                  <option value="file_mtime" className="bg-slate-900">Sort: File Modified</option>
+                  <option value="filename" className="bg-slate-900">Sort: Filename</option>
+                  <option value="folder" className="bg-slate-900">Sort: Folder Path</option>
+                  <option value="rating" className="bg-slate-900">Sort: Rating &amp; Fav</option>
+                  <option value="sharpness" className="bg-slate-900">Sort: Sharpness</option>
+                  <option value="file_size" className="bg-slate-900">Sort: File Size</option>
+                  <option value="resolution" className="bg-slate-900">Sort: Resolution</option>
+                  <option value="random" className="bg-slate-900">Sort: Shuffle</option>
+                </select>
+                {sortBy === "random" ? (
+                  <button
+                    type="button"
+                    onClick={() => setRandomSeed((s) => (s * 48271) % 999983 || 17)}
+                    className="px-2 py-1 border-l border-slate-800 text-amber-300 hover:bg-slate-800"
+                    title="Reshuffle order"
+                  >
+                    <Shuffle className="w-3.5 h-3.5" />
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setSortDir((d) => (d === "desc" ? "asc" : "desc"))}
+                    className="px-2 py-1 border-l border-slate-800 text-slate-300 hover:bg-slate-800"
+                    title={sortDir === "desc" ? "Descending (Newest/Highest First)" : "Ascending"}
+                  >
+                    {sortDir === "desc" ? <ArrowDown className="w-3.5 h-3.5" /> : <ArrowUp className="w-3.5 h-3.5" />}
+                  </button>
+                )}
+              </div>
+
+              {/* Group By (Grid mode) */}
+              {viewLayout === "grid" && (
+                <>
+                  <select
+                    value={groupBy}
+                    onChange={(e) => setGroupBy(e.target.value as PhotoGroupBy)}
+                    className="px-2 py-1 rounded-lg bg-[#0d1424] border border-slate-800 text-slate-200"
+                    title="Group grid with sticky headers"
+                  >
+                    <option value="none">No Grouping</option>
+                    <option value="month">Group: Month</option>
+                    <option value="day">Group: Day</option>
+                    <option value="folder">Group: Folder</option>
+                  </select>
+
+                  {/* Zoom Density Slider */}
+                  <div
+                    className="hidden sm:inline-flex items-center gap-1.5 px-2 py-1 rounded-lg bg-[#0d1424] border border-slate-800"
+                    title={`Grid Columns: ${densityCols}`}
+                  >
+                    <span className="text-[10.5px] text-slate-400">Size</span>
+                    <input
+                      type="range"
+                      min={2}
+                      max={10}
+                      value={densityCols}
+                      onChange={(e) => setDensityCols(Number(e.target.value))}
+                      className="w-16 accent-amber-400 cursor-pointer"
+                    />
+                  </div>
+
+                  {/* Aspect Fit vs Fill */}
+                  <button
+                    type="button"
+                    onClick={() => setAspectMode((m) => (m === "cover" ? "contain" : "cover"))}
+                    className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border font-semibold ${
+                      aspectMode === "contain"
+                        ? "bg-amber-500/20 border-amber-500/45 text-amber-200"
+                        : "bg-[#0d1424] border-slate-800 text-slate-300"
+                    }`}
+                    title="Toggle Square Crop vs Natural Uncropped Aspect Ratio"
+                  >
+                    {aspectMode === "contain" ? (
+                      <>
+                        <Minimize2 className="w-3 h-3" /> Fit
+                      </>
+                    ) : (
+                      <>
+                        <Maximize2 className="w-3 h-3" /> Fill
+                      </>
+                    )}
+                  </button>
+                </>
+              )}
+
+              {/* View Mode Switcher: Grid / Filmstrip Loupe / Metadata Table */}
+              <div className="inline-flex items-center rounded-lg border border-slate-800 bg-[#0d1424] p-0.5">
+                {[
+                  { id: "grid" as PhotoViewLayout, label: "Grid", icon: <LayoutGrid className="w-3.5 h-3.5" /> },
+                  { id: "loupe" as PhotoViewLayout, label: "Loupe", icon: <Film className="w-3.5 h-3.5" /> },
+                  { id: "table" as PhotoViewLayout, label: "Table", icon: <Table2 className="w-3.5 h-3.5" /> },
+                ].map((m) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => setViewLayout(m.id)}
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-semibold transition ${
+                      viewLayout === m.id
+                        ? "bg-amber-500/25 text-amber-200"
+                        : "text-slate-400 hover:text-slate-200"
+                    }`}
+                  >
+                    {m.icon}
+                    <span className="hidden xl:inline">{m.label}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          {/* Multi-Select Batch Action Bar */}
+          {selectedIds.size > 0 && !viewingTrash && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-1.5 text-xs shrink-0">
+              <div className="flex flex-wrap items-center gap-2">
                 <span className="inline-flex items-center gap-1 font-bold text-rose-200">
                   <CheckSquare className="w-3.5 h-3.5" />
                   {selectedIds.size} selected
                 </span>
+                <button
+                  type="button"
+                  onClick={() => handleSelectBatch(items.map((it) => it.id), true)}
+                  className="px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-slate-200 hover:border-amber-400"
+                >
+                  Select All Loaded ({items.length})
+                </button>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
                 <select
                   value={batchAlbumId}
                   onChange={(e) => setBatchAlbumId(e.target.value)}
@@ -404,6 +871,15 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
                     <FolderPlus className="w-3 h-3" /> Add
                   </button>
                 )}
+
+                <button
+                  type="button"
+                  onClick={() => setRepairModalOpen(true)}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-500/25 border border-amber-400/50 text-amber-100 font-semibold"
+                >
+                  <CalendarClock className="w-3 h-3" /> Fix Dates / Location
+                </button>
+
                 <button
                   type="button"
                   onClick={() => {
@@ -431,35 +907,118 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
                 </button>
                 <button
                   type="button"
-                  onClick={() => setSelectedIds(new Set())}
+                  onClick={() => {
+                    setSelectedIds(new Set());
+                    lastSelectedIdxRef.current = null;
+                  }}
                   className="text-slate-400 hover:text-white px-1"
                 >
                   None
                 </button>
               </div>
+            </div>
+          )}
+
+          {/* Main Workspace Area: Collapsible Folder/Facet Sidebar + Active View Mode */}
+          <div className="flex gap-3 flex-1 min-h-0">
+            {sidebarOpen && (
+              <PhotoFolderSidebar
+                folders={folders}
+                facets={facets}
+                totalActive={stats?.total_items ?? total}
+                activeFolder={folderFilter}
+                activeFlag={flagFilter}
+                hideRejects={hideRejects}
+                cameraFilter={cameraFilter}
+                locationFilter={locationFilter}
+                noGpsOnly={noGpsOnly}
+                noCameraExif={noCameraExif}
+                viewingTrash={viewingTrash}
+                onSelectFolder={setFolderFilter}
+                onSelectFlag={setFlagFilter}
+                onToggleHideRejects={() => setHideRejects((v) => !v)}
+                onSelectCamera={setCameraFilter}
+                onSelectLocation={setLocationFilter}
+                onToggleNoGps={() => setNoGpsOnly((v) => !v)}
+                onToggleNoCameraExif={() => setNoCameraExif((v) => !v)}
+                onToggleTrash={(open) => {
+                  setViewingTrash(open);
+                  setSelectedIds(new Set());
+                }}
+              />
+            )}
+
+            {loading ? (
+              <div className="flex-1 flex items-center justify-center text-sm text-slate-400 rounded-xl border border-slate-800/80 bg-[#080d18]">
+                Loading Darkroom vault...
+              </div>
+            ) : viewLayout === "loupe" ? (
+              <PhotoFilmstripLoupeView
+                items={items}
+                total={total}
+                hasMore={hasMore}
+                loadingMore={loadingMore}
+                selectedIds={selectedIds}
+                onSelectItem={handleSelectItem}
+                onUpdated={handleItemUpdated}
+                onTrashed={(id) => {
+                  setItems((prev) => prev.filter((x) => x.id !== id));
+                  void loadMetadata();
+                }}
+                onOpenLightbox={(id) => setLightboxId(id)}
+                onOpenStudio={(it) => {
+                  setStudioItem(it);
+                  onNavigateHash("#/photos/studio");
+                }}
+                onOpenAiLab={(it) => {
+                  setAiLabItem(it);
+                  onNavigateHash("#/photos/ai-lab");
+                }}
+                onLoadMore={() => void fetchItems(items.length, true)}
+              />
+            ) : viewLayout === "table" ? (
+              <PhotoMetadataTableView
+                items={items}
+                total={total}
+                hasMore={hasMore}
+                loadingMore={loadingMore}
+                selectedIds={selectedIds}
+                sortBy={sortBy}
+                sortDir={sortDir}
+                onSortHeader={(field) => {
+                  if (sortBy === field) {
+                    setSortDir((d) => (d === "desc" ? "asc" : "desc"));
+                  } else {
+                    setSortBy(field);
+                    setSortDir("desc");
+                  }
+                }}
+                onSelectItem={handleSelectItem}
+                onOpenLightbox={(id) => setLightboxId(id)}
+                onUpdated={handleItemUpdated}
+                onLoadMore={() => void fetchItems(items.length, true)}
+              />
+            ) : (
+              <VirtualizedPhotoGrid
+                items={items}
+                total={total}
+                hasMore={hasMore}
+                loadingMore={loadingMore}
+                selectedIds={selectedIds}
+                timelineBuckets={buckets}
+                activeYearMonth={activeYearMonth}
+                densityCols={densityCols}
+                aspectMode={aspectMode}
+                groupBy={groupBy}
+                onSelectYearMonth={(ym) => setActiveYearMonth(ym)}
+                onSelectItem={handleSelectItem}
+                onSelectBatch={handleSelectBatch}
+                onOpenLightbox={(id) => setLightboxId(id)}
+                onToggleFavorite={(it) => void handleToggleFav(it)}
+                onLoadMore={() => void fetchItems(items.length, true)}
+              />
             )}
           </div>
-
-          {loading ? (
-            <div className="flex-1 flex items-center justify-center text-sm text-slate-400">
-              Loading Darkroom vault...
-            </div>
-          ) : (
-            <VirtualizedPhotoGrid
-              items={items}
-              total={total}
-              hasMore={hasMore}
-              loadingMore={loadingMore}
-              selectedIds={selectedIds}
-              timelineBuckets={buckets}
-              activeYearMonth={activeYearMonth}
-              onSelectYearMonth={(ym) => setActiveYearMonth(ym)}
-              onToggleSelect={toggleSelect}
-              onOpenLightbox={(id) => setLightboxId(id)}
-              onToggleFavorite={(it) => void handleToggleFav(it)}
-              onLoadMore={() => void fetchItems(items.length, true)}
-            />
-          )}
         </>
       )}
 
@@ -478,6 +1037,7 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
             if (f.has_edits) setHasEditsOnly(true);
             if (f.creations_only) setCreationsOnly(true);
             if (f.media_type) setMediaFilter(f.media_type);
+            if (f.trashed) setViewingTrash(true);
             onNavigateHash("#/photos/timeline");
           }}
           onNavigateHash={onNavigateHash}
@@ -539,6 +1099,18 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
             selected_count: selectedIds.size,
           }}
           onDataMutated={() => {
+            void Promise.all([loadMetadata(), fetchItems(0, false)]);
+          }}
+        />
+      )}
+
+      {/* Bulk Date & Location Repair Modal */}
+      {repairModalOpen && selectedIds.size > 0 && (
+        <PhotoDateRepairModal
+          photoIds={Array.from(selectedIds)}
+          onClose={() => setRepairModalOpen(false)}
+          onRepaired={(msg) => {
+            setScanNotice(msg);
             void Promise.all([loadMetadata(), fetchItems(0, false)]);
           }}
         />

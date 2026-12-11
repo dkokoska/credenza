@@ -153,6 +153,31 @@ class PhotoItemPatch(BaseModel):
     user_tags: Optional[List[str]] = None
     notes: Optional[str] = None
     location_label: Optional[str] = None
+    captured_at: Optional[str] = None
+
+
+class PhotoFacetBucket(BaseModel):
+    value: str
+    label: str
+    count: int
+
+
+class PhotoFacetsResponse(BaseModel):
+    cameras: List[PhotoFacetBucket] = Field(default_factory=list)
+    locations: List[PhotoFacetBucket] = Field(default_factory=list)
+    flags: Dict[str, int] = Field(default_factory=dict)
+    media_types: Dict[str, int] = Field(default_factory=dict)
+    no_gps_count: int = 0
+    no_exif_camera_count: int = 0
+    trashed_count: int = 0
+
+
+class PhotoDateRepairRequest(BaseModel):
+    photo_ids: List[int] = Field(default_factory=list)
+    mode: str = "infer_from_path"  # "infer_from_path" | "set_date" | "shift_hours"
+    captured_at: Optional[str] = None
+    shift_hours: Optional[float] = None
+    location_label: Optional[str] = None
 
 
 class PhotoBatchUpdateRequest(BaseModel):

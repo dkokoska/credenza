@@ -642,3 +642,149 @@ def test_update_vault_prunes_deleted_files_and_orphan_thumbs(photos_env):
     prune_alb = next(a for a in albums if a["id"] == alb_id)
     assert prune_alb["item_count"] == 0
     assert prune_alb["cover_photo_id"] is None
+
+
+def test_sorting_facets_parallel_move_tracking_and_date_repair(photos_env):
+    vault: Path = photos_env["vault_root"]
+    client: TestClient = photos_env["client"]
+
+    # Seed 4 varied photos with different dates, filenames, sizes, sharpness & camera/location
+    f_alpha = vault / "Trip_A" / "alpha_wide.jpg"
+    f_alpha.parent.mkdir(parents=True, exist_ok=True)
+    f_alpha.write_bytes(
+        _make_jpeg_bytes(
+            color=(40, 80, 120),
+            size=(320, 240),
+            dt_str="2024:05:10 10:00:00",
+            gps_lat=41.88,
+            gps_lon=-87.63,
+        )
+    )
+    f_beta = vault / "Trip_B" / "IMG_20220704_153000.jpg"
+    f_beta.parent.mkdir(parents=True, exist_ok=True)
+    # No EXIF header so infer_from_path can fix it later
+    im_plain = Image.new("RGB", (480, 360), (220, 140, 60))
+    buf_plain = io.BytesIO()
+    im_plain.save(buf_plain, format="JPEG", quality=95)
+    f_beta.write_bytes(buf_plain.getvalue())
+
+    f_gamma = vault / "Trip_A" / "zeta_small.jpg"
+    f_gamma.write_bytes(_make_jpeg_bytes(color=(15, 190, 90), size=(160, 120), dt_str="2025:11:01 12:00:00", stripe=False))
+
+    f_delta = vault / "Trip_C" / "delta_bright.jpg"
+    f_delta.parent.mkdir(parents=True, exist_ok=True)
+    f_delta.write_bytes(_make_jpeg_bytes(color=(200, 50, 90), size=(640, 480), dt_str="2026:02:02 09:00:00"))
+
+    r_scan = client.post("/api/photos/scan")
+    assert r_scan.status_code == 200
+    assert r_scan.json()["added"] == 4
+
+    all_items = client.get("/api/photos/items", params={"limit": 50}).json()["items"]
+    by_name = {it["filename"]: it for it in all_items}
+    alpha_id = by_name["alpha_wide.jpg"]["id"]
+    beta_id = by_name["IMG_20220704_153000.jpg"]["id"]
+    gamma_id = by_name["zeta_small.jpg"]["id"]
+    delta_id = by_name["delta_bright.jpg"]["id"]
+
+    client.patch(f"/api/photos/items/{alpha_id}", json={"rating": 5, "favorite": True, "flag": "pick"})
+    client.patch(f"/api/photos/items/{gamma_id}", json={"flag": "reject"})
+    client.put(
+        f"/api/photos/items/{alpha_id}/recipe",
+        json={"preset": "kodak_gold", "exposure": 0.25},
+    )
+    alb = client.post(
+        "/api/photos/albums",
+        json={"name": "Move Preserve Album", "photo_ids": [alpha_id]},
+    ).json()
+
+    # 1. Multi-axis sorting & hide_rejects & deterministic seeded random pagination
+    r_fn = client.get("/api/photos/items", params={"sort_by": "filename", "sort_dir": "asc"}).json()["items"]
+    assert [it["filename"] for it in r_fn] == sorted([it["filename"] for it in r_fn], key=str.lower)
+
+    r_sharp = client.get("/api/photos/items", params={"sort_by": "sharpness", "sort_dir": "desc"}).json()["items"]
+    assert r_sharp[0]["sharpness"] >= r_sharp[-1]["sharpness"]
+
+    r_size = client.get("/api/photos/items", params={"sort_by": "file_size", "sort_dir": "desc"}).json()["items"]
+    assert r_size[0]["file_size"] >= r_size[-1]["file_size"]
+
+    r_rate = client.get("/api/photos/items", params={"sort_by": "rating", "sort_dir": "desc"}).json()["items"]
+    assert r_rate[0]["id"] == alpha_id
+
+    r_no_rej = client.get("/api/photos/items", params={"hide_rejects": True}).json()["items"]
+    assert all(it["id"] != gamma_id for it in r_no_rej)
+
+    rnd_p1 = [it["id"] for it in client.get("/api/photos/items", params={"sort_by": "random", "random_seed": 42, "limit": 2, "offset": 0}).json()["items"]]
+    rnd_p2 = [it["id"] for it in client.get("/api/photos/items", params={"sort_by": "random", "random_seed": 42, "limit": 2, "offset": 2}).json()["items"]]
+    assert len(set(rnd_p1) | set(rnd_p2)) == 4
+
+    # 2. Facets & EXIF filters
+    fct = client.get("/api/photos/facets").json()
+    assert fct["flags"]["pick"] >= 1
+    assert fct["flags"]["reject"] >= 1
+    assert fct["no_exif_camera_count"] >= 1
+    no_cam = client.get("/api/photos/items", params={"no_camera_exif": True}).json()["items"]
+    assert any(it["id"] == beta_id for it in no_cam)
+    chi = client.get("/api/photos/items", params={"location_label": "Chicago, IL"}).json()["items"]
+    assert len(chi) == 1 and chi[0]["id"] == alpha_id
+
+    # 3. Parallel multi-core scan + SHA-256 move tracking preserving ratings/edits/albums + scan/status
+    moved_dest = vault / "Curated_Best" / "alpha_wide_renamed.jpg"
+    moved_dest.parent.mkdir(parents=True, exist_ok=True)
+    moved_dest.write_bytes(f_alpha.read_bytes())
+    f_alpha.unlink()
+
+    extra_dir = vault / "Bulk_New"
+    extra_dir.mkdir(parents=True, exist_ok=True)
+    for idx in range(4):
+        (extra_dir / f"parallel_{idx}.jpg").write_bytes(
+            _make_jpeg_bytes(color=(10 + idx * 30, 100, 200 - idx * 20), dt_str=f"2026:05:0{idx + 1} 12:00:00")
+        )
+
+    r_move_scan = client.post("/api/photos/update-vault")
+    assert r_move_scan.status_code == 200
+    mv_data = r_move_scan.json()
+    assert mv_data["moved"] == 1
+    assert mv_data["added"] == 4
+    assert mv_data["removed"] == 0
+
+    st_prog = client.get("/api/photos/scan/status").json()
+    assert st_prog["running"] is False
+    assert st_prog["phase"] == "done"
+    assert st_prog["moved"] == 1
+
+    moved_item = client.get(f"/api/photos/items/{alpha_id}").json()
+    assert moved_item["rel_path"] == "Curated_Best/alpha_wide_renamed.jpg"
+    assert moved_item["rating"] == 5
+    assert moved_item["favorite"] is True
+    assert moved_item["has_edits"] is True
+    alb_items = client.get("/api/photos/items", params={"album_id": alb["id"]}).json()["items"]
+    assert any(it["id"] == alpha_id for it in alb_items)
+
+    # 4. Bulk Date/EXIF Repair + single-item PATCH captured_at
+    r_inf = client.post(
+        "/api/photos/items/repair-dates",
+        json={"photo_ids": [beta_id], "mode": "infer_from_path", "location_label": "Lake Tahoe"},
+    )
+    assert r_inf.status_code == 200
+    assert r_inf.json()["updated"] == 1
+    beta_after = client.get(f"/api/photos/items/{beta_id}").json()
+    assert beta_after["captured_date"] == "2022-07-04"
+    assert beta_after["location_label"] == "Lake Tahoe"
+
+    r_shift = client.post(
+        "/api/photos/items/repair-dates",
+        json={"photo_ids": [beta_id], "mode": "shift_hours", "shift_hours": 12.0},
+    )
+    assert r_shift.status_code == 200
+    assert client.get(f"/api/photos/items/{beta_id}").json()["captured_date"] == "2022-07-05"
+
+    r_set = client.post(
+        "/api/photos/items/repair-dates",
+        json={"photo_ids": [delta_id], "mode": "set_date", "captured_at": "2020-01-15T08:00:00"},
+    )
+    assert r_set.status_code == 200
+    assert client.get(f"/api/photos/items/{delta_id}").json()["captured_date"] == "2020-01-15"
+
+    r_patch_dt = client.patch(f"/api/photos/items/{delta_id}", json={"captured_at": "2021-06-20"})
+    assert r_patch_dt.status_code == 200
+    assert r_patch_dt.json()["captured_date"] == "2021-06-20"

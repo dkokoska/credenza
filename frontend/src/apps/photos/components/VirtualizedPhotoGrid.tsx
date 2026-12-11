@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Check, Film, Heart, Sliders, Sparkles, Star } from "lucide-react";
+import { Check, CheckSquare, Film, Heart, Sliders, Sparkles, Star } from "lucide-react";
 import { photoThumbUrl } from "../api";
-import type { PhotoItem, TimelineBucket } from "../types";
+import type { PhotoAspectMode, PhotoGroupBy, PhotoItem, TimelineBucket } from "../types";
 
 interface Props {
   items: PhotoItem[];
@@ -11,15 +11,36 @@ interface Props {
   selectedIds: Set<number>;
   timelineBuckets: TimelineBucket[];
   activeYearMonth: string;
+  densityCols: number;
+  aspectMode: PhotoAspectMode;
+  groupBy: PhotoGroupBy;
   onSelectYearMonth: (ym: string) => void;
-  onToggleSelect: (id: number) => void;
+  onSelectItem: (id: number, index: number, shiftKey: boolean) => void;
+  onSelectBatch: (ids: number[], select: boolean) => void;
   onOpenLightbox: (id: number) => void;
   onToggleFavorite: (item: PhotoItem) => void;
   onLoadMore: () => void;
 }
 
-const CARD_HEIGHT = 206;
-const OVERSCAN_ROWS = 3;
+const HEADER_HEIGHT = 38;
+const OVERSCAN_PX = 600;
+
+type VirtualRow =
+  | {
+      kind: "header";
+      key: string;
+      label: string;
+      groupIds: number[];
+      top: number;
+      height: number;
+    }
+  | {
+      kind: "cards";
+      key: string;
+      entries: { item: PhotoItem; flatIndex: number }[];
+      top: number;
+      height: number;
+    };
 
 export const VirtualizedPhotoGrid: React.FC<Props> = ({
   items,
@@ -29,14 +50,18 @@ export const VirtualizedPhotoGrid: React.FC<Props> = ({
   selectedIds,
   timelineBuckets,
   activeYearMonth,
+  densityCols,
+  aspectMode,
+  groupBy,
   onSelectYearMonth,
-  onToggleSelect,
+  onSelectItem,
+  onSelectBatch,
   onOpenLightbox,
   onToggleFavorite,
   onLoadMore,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const [cols, setCols] = useState(5);
+  const [cols, setCols] = useState(densityCols || 5);
   const [scrollTop, setScrollTop] = useState(0);
   const [viewportH, setViewportH] = useState(640);
   const [brokenIds, setBrokenIds] = useState<Set<number>>(new Set());
@@ -49,10 +74,11 @@ export const VirtualizedPhotoGrid: React.FC<Props> = ({
     const el = containerRef.current;
     if (!el) return;
     const w = el.clientWidth;
-    const nextCols = w >= 1450 ? 6 : w >= 1120 ? 5 : w >= 820 ? 4 : w >= 540 ? 3 : 2;
-    setCols(nextCols);
+    const target = Math.max(2, Math.min(10, densityCols || 5));
+    const maxFitting = w >= 1450 ? 10 : w >= 1120 ? 8 : w >= 820 ? 6 : w >= 540 ? 4 : 3;
+    setCols(Math.min(target, maxFitting));
     setViewportH(el.clientHeight || 640);
-  }, []);
+  }, [densityCols]);
 
   useEffect(() => {
     measure();
@@ -61,23 +87,108 @@ export const VirtualizedPhotoGrid: React.FC<Props> = ({
     return () => ro?.disconnect();
   }, [measure]);
 
-  const rowCount = Math.ceil(items.length / cols);
-  const totalHeight = rowCount * CARD_HEIGHT;
+  const cardHeight = cols >= 8 ? 140 : cols >= 6 ? 186 : cols >= 4 ? 224 : 310;
+  const useLgThumb = cols <= 3;
 
-  const startRow = Math.max(0, Math.floor(scrollTop / CARD_HEIGHT) - OVERSCAN_ROWS);
-  const visibleRowCount = Math.ceil(viewportH / CARD_HEIGHT) + OVERSCAN_ROWS * 2;
-  const endRow = Math.min(rowCount, startRow + visibleRowCount);
+  const { virtualRows, totalHeight, headerRows } = useMemo(() => {
+    const rows: VirtualRow[] = [];
+    const headers: Extract<VirtualRow, { kind: "header" }>[] = [];
+    let y = 0;
 
-  const visibleSlice = useMemo(() => {
-    const rows: { rowIdx: number; rowItems: PhotoItem[] }[] = [];
-    for (let r = startRow; r < endRow; r++) {
-      rows.push({
-        rowIdx: r,
-        rowItems: items.slice(r * cols, r * cols + cols),
+    if (groupBy === "none") {
+      for (let i = 0; i < items.length; i += cols) {
+        const entries = items.slice(i, i + cols).map((item, k) => ({ item, flatIndex: i + k }));
+        rows.push({
+          kind: "cards",
+          key: `row-${i}`,
+          entries,
+          top: y,
+          height: cardHeight,
+        });
+        y += cardHeight;
+      }
+    } else {
+      const grouped = new Map<string, { item: PhotoItem; flatIndex: number }[]>();
+      items.forEach((item, idx) => {
+        const key =
+          groupBy === "month"
+            ? item.year_month || "Unknown Date"
+            : groupBy === "day"
+            ? item.captured_date || "Unknown Date"
+            : item.folder_rel || "(Vault Root)";
+        const bucket = grouped.get(key) || [];
+        bucket.push({ item, flatIndex: idx });
+        grouped.set(key, bucket);
       });
+
+      for (const [label, bucket] of grouped.entries()) {
+        const groupIds = bucket.map((b) => b.item.id);
+        const hRow: Extract<VirtualRow, { kind: "header" }> = {
+          kind: "header",
+          key: `hdr-${label}`,
+          label,
+          groupIds,
+          top: y,
+          height: HEADER_HEIGHT,
+        };
+        rows.push(hRow);
+        headers.push(hRow);
+        y += HEADER_HEIGHT;
+
+        for (let i = 0; i < bucket.length; i += cols) {
+          rows.push({
+            kind: "cards",
+            key: `row-${label}-${i}`,
+            entries: bucket.slice(i, i + cols),
+            top: y,
+            height: cardHeight,
+          });
+          y += cardHeight;
+        }
+      }
     }
-    return rows;
-  }, [items, cols, startRow, endRow]);
+
+    return { virtualRows: rows, totalHeight: y, headerRows: headers };
+  }, [items, cols, groupBy, cardHeight]);
+
+  // O(log N) binary search for visible slice
+  const visibleRows = useMemo(() => {
+    if (virtualRows.length === 0) return [];
+    const minY = Math.max(0, scrollTop - OVERSCAN_PX);
+    const maxY = scrollTop + viewportH + OVERSCAN_PX;
+
+    let lo = 0;
+    let hi = virtualRows.length - 1;
+    let startIdx = 0;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      const r = virtualRows[mid];
+      if (r.top + r.height >= minY) {
+        startIdx = mid;
+        hi = mid - 1;
+      } else {
+        lo = mid + 1;
+      }
+    }
+
+    const out: VirtualRow[] = [];
+    for (let i = startIdx; i < virtualRows.length; i++) {
+      const r = virtualRows[i];
+      if (r.top > maxY) break;
+      out.push(r);
+    }
+    return out;
+  }, [virtualRows, scrollTop, viewportH]);
+
+  const activeStickyHeader = useMemo(() => {
+    if (groupBy === "none" || headerRows.length === 0) return null;
+    let current = headerRows[0];
+    for (const h of headerRows) {
+      if (h.top <= scrollTop + 4) current = h;
+      else break;
+    }
+    return current;
+  }, [groupBy, headerRows, scrollTop]);
 
   const handleScroll = (e: React.UIEvent<HTMLDivElement>) => {
     const el = e.currentTarget;
@@ -98,183 +209,249 @@ export const VirtualizedPhotoGrid: React.FC<Props> = ({
     return Array.from(seen.entries());
   }, [timelineBuckets]);
 
+  const renderGroupBar = (label: string, groupIds: number[]) => {
+    const allSel = groupIds.length > 0 && groupIds.every((id) => selectedIds.has(id));
+    return (
+      <div className="flex items-center justify-between gap-2 px-2.5 py-1 rounded-lg bg-[#0d1424]/95 border border-slate-800/90 text-xs">
+        <div className="flex items-center gap-2 min-w-0">
+          <span className="font-bold text-amber-300 truncate">{label}</span>
+          <span className="text-[10.5px] text-slate-400 tabular-nums">({groupIds.length})</span>
+        </div>
+        <button
+          type="button"
+          onClick={() => onSelectBatch(groupIds, !allSel)}
+          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10.5px] font-semibold border transition ${
+            allSel
+              ? "bg-rose-500/20 border-rose-500/45 text-rose-200"
+              : "bg-slate-900 border-slate-700 text-slate-300 hover:border-amber-400"
+          }`}
+        >
+          <CheckSquare className="w-3 h-3" />
+          {allSel ? "Deselect Group" : `Select All (${groupIds.length})`}
+        </button>
+      </div>
+    );
+  };
+
   return (
     <div className="flex gap-3 flex-1 min-h-0">
       {/* Main Virtualized Scroll Grid */}
-      <div
-        ref={containerRef}
-        onScroll={handleScroll}
-        className="flex-1 min-h-0 overflow-y-auto pr-1 relative rounded-xl border border-slate-800/80 bg-[#080d18] p-3"
-      >
-        {items.length === 0 ? (
-          <div className="h-full min-h-[280px] flex flex-col items-center justify-center text-center text-slate-400 space-y-2">
-            <p className="text-sm font-semibold text-slate-200">No photos or videos match this view yet.</p>
-            <p className="text-xs text-slate-500 max-w-md">
-              Drop photos in D:\credpic (and hit Scan Vault) or drag-and-drop files / Takeout ZIPs in Import &amp; Phone Drop.
-            </p>
-          </div>
-        ) : (
-          <div style={{ height: totalHeight + 56, position: "relative" }}>
-            {visibleSlice.map(({ rowIdx, rowItems }) => (
-              <div
-                key={rowIdx}
-                style={{
-                  position: "absolute",
-                  top: rowIdx * CARD_HEIGHT,
-                  left: 0,
-                  right: 0,
-                  height: CARD_HEIGHT - 10,
-                  display: "grid",
-                  gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`,
-                  gap: "10px",
-                }}
-              >
-                {rowItems.map((item) => {
-                  const selected = selectedIds.has(item.id);
-                  return (
-                    <div
-                      key={item.id}
-                      onClick={() => onOpenLightbox(item.id)}
-                      className={`group relative rounded-xl overflow-hidden border bg-[#0d1424] cursor-pointer transition ${
-                        selected
-                          ? "border-rose-400 ring-2 ring-rose-500/40"
-                          : "border-slate-800/90 hover:border-amber-500/45"
-                      }`}
-                    >
-                      {brokenIds.has(item.id) ? (
-                        <div className="w-full h-full flex flex-col items-center justify-center bg-slate-900/90 text-slate-500 text-[10px] px-2 text-center gap-1">
-                          <span className="font-semibold text-slate-400">Missing on disk</span>
-                          <span>Click Update Vault</span>
-                        </div>
-                      ) : (
-                        <img
-                          src={photoThumbUrl(item.id, "sm", item.thumb_version)}
-                          alt={item.filename}
-                          loading="lazy"
-                          onError={() =>
-                            setBrokenIds((prev) => {
-                              const next = new Set(prev);
-                              next.add(item.id);
-                              return next;
-                            })
-                          }
-                          className="w-full h-full object-cover transition duration-300 group-hover:scale-[1.03]"
-                        />
-                      )}
-
-                      {/* Gradient scrim */}
-                      <div className="pointer-events-none absolute inset-x-0 bottom-0 h-16 bg-gradient-to-t from-slate-950/95 via-slate-950/55 to-transparent" />
-
-                      {/* Selection Checkbox */}
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onToggleSelect(item.id);
-                        }}
-                        title="Select item"
-                        className={`absolute top-2 left-2 w-6 h-6 rounded-md border flex items-center justify-center transition ${
-                          selected
-                            ? "bg-rose-500 border-rose-300 text-slate-950 opacity-100"
-                            : "bg-slate-950/70 border-slate-600/80 text-transparent opacity-0 group-hover:opacity-100 hover:border-slate-300"
-                        }`}
-                      >
-                        <Check className="w-3.5 h-3.5 stroke-[3]" />
-                      </button>
-
-                      {/* Media / Edit / Creation Badges */}
-                      <div className="absolute top-2 right-2 flex items-center gap-1">
-                        {item.media_type === "raw" && (
-                          <span className="px-1.5 py-0.5 rounded bg-amber-500/90 text-slate-950 text-[9px] font-black uppercase">
-                            RAW
-                          </span>
-                        )}
-                        {item.media_type === "video" && (
-                          <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-sky-500/90 text-slate-950 text-[9px] font-black uppercase">
-                            <Film className="w-2.5 h-2.5" />
-                            {item.duration_sec ? `${Math.round(item.duration_sec)}s` : "VID"}
-                          </span>
-                        )}
-                        {item.parent_id != null && (
-                          <span
-                            title="AI Lab or Derivative Creation"
-                            className="inline-flex items-center px-1.5 py-0.5 rounded bg-fuchsia-500/90 text-slate-950 text-[9px] font-black"
-                          >
-                            <Sparkles className="w-2.5 h-2.5" />
-                          </span>
-                        )}
-                        {item.has_edits && (
-                          <span
-                            title="Non-destructive Darkroom edits applied"
-                            className="inline-flex items-center px-1.5 py-0.5 rounded bg-emerald-500/90 text-slate-950 text-[9px] font-black"
-                          >
-                            <Sliders className="w-2.5 h-2.5" />
-                          </span>
-                        )}
-                      </div>
-
-                      {/* Bottom Metadata Strip */}
-                      <div className="absolute inset-x-2 bottom-1.5 flex items-end justify-between gap-1 text-[10.5px]">
-                        <div className="min-w-0">
-                          <div className="font-semibold text-slate-100 truncate">
-                            {item.location_label || item.filename}
-                          </div>
-                          <div className="text-[10px] text-slate-400 flex items-center gap-1.5">
-                            <span>{item.captured_date}</span>
-                            {item.rating > 0 && (
-                              <span className="inline-flex items-center gap-0.5 text-amber-300 font-bold">
-                                <Star className="w-2.5 h-2.5 fill-amber-400" />
-                                {item.rating}
-                              </span>
-                            )}
-                            {item.flag === "pick" && (
-                              <span className="text-emerald-300 font-bold">PICK</span>
-                            )}
-                            {item.flag === "reject" && (
-                              <span className="text-rose-400 font-bold">REJ</span>
-                            )}
-                          </div>
-                        </div>
-
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onToggleFavorite(item);
-                          }}
-                          className={`p-1 rounded-full transition ${
-                            item.favorite
-                              ? "text-rose-400"
-                              : "text-slate-400 opacity-0 group-hover:opacity-100 hover:text-rose-300"
-                          }`}
-                          title={item.favorite ? "Unfavorite" : "Favorite"}
-                        >
-                          <Heart className={`w-3.5 h-3.5 ${item.favorite ? "fill-rose-400" : ""}`} />
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            ))}
-
-            {hasMore && (
-              <div
-                style={{ position: "absolute", bottom: 8, left: 0, right: 0 }}
-                className="flex justify-center"
-              >
-                <button
-                  type="button"
-                  onClick={onLoadMore}
-                  disabled={loadingMore}
-                  className="px-4 py-1.5 rounded-lg border border-slate-700 bg-slate-900 text-xs font-semibold text-slate-200 hover:border-amber-500/50"
-                >
-                  {loadingMore ? "Loading..." : `Load more (${items.length} of ${total.toLocaleString()})`}
-                </button>
-              </div>
-            )}
+      <div className="flex-1 min-w-0 min-h-0 flex flex-col relative rounded-xl border border-slate-800/80 bg-[#080d18]">
+        {activeStickyHeader && items.length > 0 && (
+          <div className="shrink-0 px-3 pt-2 pb-1 bg-[#080d18]/95 border-b border-slate-800/60 z-10">
+            {renderGroupBar(activeStickyHeader.label, activeStickyHeader.groupIds)}
           </div>
         )}
+
+        <div
+          ref={containerRef}
+          onScroll={handleScroll}
+          className="flex-1 min-h-0 overflow-y-auto p-3 relative"
+        >
+          {items.length === 0 ? (
+            <div className="h-full min-h-[280px] flex flex-col items-center justify-center text-center text-slate-400 space-y-2">
+              <p className="text-sm font-semibold text-slate-200">No photos or videos match this view yet.</p>
+              <p className="text-xs text-slate-500 max-w-md">
+                Drop photos in D:\credpic (and hit Update Vault) or adjust your sort/folder filters.
+              </p>
+            </div>
+          ) : (
+            <div style={{ height: totalHeight + 56, position: "relative" }}>
+              {visibleRows.map((vRow) => {
+                if (vRow.kind === "header") {
+                  return (
+                    <div
+                      key={vRow.key}
+                      style={{
+                        position: "absolute",
+                        top: vRow.top,
+                        left: 0,
+                        right: 0,
+                        height: vRow.height - 6,
+                      }}
+                    >
+                      {renderGroupBar(vRow.label, vRow.groupIds)}
+                    </div>
+                  );
+                }
+
+                return (
+                  <div
+                    key={vRow.key}
+                    style={{
+                      position: "absolute",
+                      top: vRow.top,
+                      left: 0,
+                      right: 0,
+                      height: vRow.height - 10,
+                      display: "grid",
+                      gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`,
+                      gap: "10px",
+                    }}
+                  >
+                    {vRow.entries.map(({ item, flatIndex }) => {
+                      const selected = selectedIds.has(item.id);
+                      return (
+                        <div
+                          key={item.id}
+                          onClick={(e) => {
+                            if (e.shiftKey) {
+                              e.preventDefault();
+                              onSelectItem(item.id, flatIndex, true);
+                            } else {
+                              onOpenLightbox(item.id);
+                            }
+                          }}
+                          className={`group relative rounded-xl overflow-hidden border bg-[#0d1424] cursor-pointer transition ${
+                            selected
+                              ? "border-rose-400 ring-2 ring-rose-500/40"
+                              : item.flag === "reject"
+                              ? "border-rose-900/60 opacity-60 hover:opacity-100"
+                              : "border-slate-800/90 hover:border-amber-500/45"
+                          }`}
+                        >
+                          {brokenIds.has(item.id) ? (
+                            <div className="w-full h-full flex flex-col items-center justify-center bg-slate-900/90 text-slate-500 text-[10px] px-2 text-center gap-1">
+                              <span className="font-semibold text-slate-400">Missing on disk</span>
+                              <span>Click Update Vault</span>
+                            </div>
+                          ) : (
+                            <img
+                              src={photoThumbUrl(item.id, useLgThumb ? "lg" : "sm", item.thumb_version)}
+                              alt={item.filename}
+                              loading="lazy"
+                              onError={() =>
+                                setBrokenIds((prev) => {
+                                  const next = new Set(prev);
+                                  next.add(item.id);
+                                  return next;
+                                })
+                              }
+                              className={`w-full h-full transition duration-300 ${
+                                aspectMode === "contain"
+                                  ? "object-contain bg-[#050912] p-0.5"
+                                  : "object-cover group-hover:scale-[1.03]"
+                              }`}
+                            />
+                          )}
+
+                          {/* Gradient scrim */}
+                          <div className="pointer-events-none absolute inset-x-0 bottom-0 h-14 bg-gradient-to-t from-slate-950/95 via-slate-950/55 to-transparent" />
+
+                          {/* Selection Checkbox (supports Shift+Click range) */}
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onSelectItem(item.id, flatIndex, e.shiftKey);
+                            }}
+                            title="Select item (Shift+Click for range)"
+                            className={`absolute top-2 left-2 w-6 h-6 rounded-md border flex items-center justify-center transition ${
+                              selected
+                                ? "bg-rose-500 border-rose-300 text-slate-950 opacity-100"
+                                : "bg-slate-950/70 border-slate-600/80 text-transparent opacity-0 group-hover:opacity-100 hover:border-slate-300"
+                            }`}
+                          >
+                            <Check className="w-3.5 h-3.5 stroke-[3]" />
+                          </button>
+
+                          {/* Media / Edit / Creation Badges */}
+                          <div className="absolute top-2 right-2 flex items-center gap-1">
+                            {item.media_type === "raw" && (
+                              <span className="px-1.5 py-0.5 rounded bg-amber-500/90 text-slate-950 text-[9px] font-black uppercase">
+                                RAW
+                              </span>
+                            )}
+                            {item.media_type === "video" && (
+                              <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-sky-500/90 text-slate-950 text-[9px] font-black uppercase">
+                                <Film className="w-2.5 h-2.5" />
+                                {item.duration_sec ? `${Math.round(item.duration_sec)}s` : "VID"}
+                              </span>
+                            )}
+                            {item.parent_id != null && (
+                              <span
+                                title="AI Lab or Derivative Creation"
+                                className="inline-flex items-center px-1.5 py-0.5 rounded bg-fuchsia-500/90 text-slate-950 text-[9px] font-black"
+                              >
+                                <Sparkles className="w-2.5 h-2.5" />
+                              </span>
+                            )}
+                            {item.has_edits && (
+                              <span
+                                title="Non-destructive Darkroom edits applied"
+                                className="inline-flex items-center px-1.5 py-0.5 rounded bg-emerald-500/90 text-slate-950 text-[9px] font-black"
+                              >
+                                <Sliders className="w-2.5 h-2.5" />
+                              </span>
+                            )}
+                          </div>
+
+                          {/* Bottom Metadata Strip */}
+                          {cols <= 8 && (
+                            <div className="absolute inset-x-2 bottom-1.5 flex items-end justify-between gap-1 text-[10.5px]">
+                              <div className="min-w-0">
+                                <div className="font-semibold text-slate-100 truncate">
+                                  {item.location_label || item.filename}
+                                </div>
+                                <div className="text-[10px] text-slate-400 flex items-center gap-1.5">
+                                  <span>{item.captured_date}</span>
+                                  {item.rating > 0 && (
+                                    <span className="inline-flex items-center gap-0.5 text-amber-300 font-bold">
+                                      <Star className="w-2.5 h-2.5 fill-amber-400" />
+                                      {item.rating}
+                                    </span>
+                                  )}
+                                  {item.flag === "pick" && (
+                                    <span className="text-emerald-300 font-bold">PICK</span>
+                                  )}
+                                  {item.flag === "reject" && (
+                                    <span className="text-rose-400 font-bold">REJ</span>
+                                  )}
+                                </div>
+                              </div>
+
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onToggleFavorite(item);
+                                }}
+                                className={`p-1 rounded-full transition ${
+                                  item.favorite
+                                    ? "text-rose-400"
+                                    : "text-slate-400 opacity-0 group-hover:opacity-100 hover:text-rose-300"
+                                }`}
+                                title={item.favorite ? "Unfavorite" : "Favorite"}
+                              >
+                                <Heart className={`w-3.5 h-3.5 ${item.favorite ? "fill-rose-400" : ""}`} />
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                );
+              })}
+
+              {hasMore && (
+                <div
+                  style={{ position: "absolute", bottom: 8, left: 0, right: 0 }}
+                  className="flex justify-center"
+                >
+                  <button
+                    type="button"
+                    onClick={onLoadMore}
+                    disabled={loadingMore}
+                    className="px-4 py-1.5 rounded-lg border border-slate-700 bg-slate-900 text-xs font-semibold text-slate-200 hover:border-amber-500/50"
+                  >
+                    {loadingMore ? "Loading..." : `Load more (${items.length} of ${total.toLocaleString()})`}
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
       </div>
 
       {/* 50k+ Year / Month Timeline Scrubber */}

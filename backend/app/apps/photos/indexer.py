@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import concurrent.futures
 from datetime import datetime, timezone
 import hashlib
 import io
@@ -9,6 +10,8 @@ from pathlib import Path
 import re
 import sqlite3
 import tempfile
+import threading
+import time
 import zipfile
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
@@ -21,7 +24,7 @@ from .db import (
     sync_photo_fts,
 )
 from .geocoder import reverse_geocode_offline
-from .imaging import classify_media_type, extract_exif_metadata, generate_thumbnails
+from .imaging import classify_media_type, extract_exif_metadata, generate_thumbnails, render_thumbnails_to_bytes
 
 _SAFE_NAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
 
@@ -57,6 +60,54 @@ def _parse_iso_dt_fields(iso_str: str) -> Tuple[str, str, str, str]:
         dt = datetime.now(timezone.utc)
     iso = dt.isoformat()
     return iso, dt.strftime("%Y-%m-%d"), dt.strftime("%Y-%m"), dt.strftime("%m-%d")
+
+
+_DT_FULL_RE = re.compile(
+    r"(?<!\d)(19[7-9]\d|20[0-4]\d)[-_.]?(0[1-9]|1[0-2])[-_.]?(0[1-9]|[12]\d|3[01])[-_ T.]?([01]\d|2[0-3])[-_.]?([0-5]\d)[-_.]?([0-5]\d)"
+)
+_DT_DATE_SEP_RE = re.compile(
+    r"(?<!\d)(19[7-9]\d|20[0-4]\d)[-_./](0[1-9]|1[0-2])[-_./](0[1-9]|[12]\d|3[01])(?!\d)"
+)
+_DT_DATE_COMPACT_RE = re.compile(
+    r"(?<!\d)(19[7-9]\d|20[0-4]\d)(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])(?!\d)"
+)
+_DT_YM_RE = re.compile(r"(?<!\d)(19[7-9]\d|20[0-4]\d)[-_/](0[1-9]|1[0-2])(?!\d)")
+
+
+def infer_datetime_from_path(rel_path: str, filename: str = "") -> Optional[str]:
+    """Infer an ISO UTC timestamp from camera filename or parent folder names."""
+    for target in (filename or "", rel_path or ""):
+        if not target:
+            continue
+        m = _DT_FULL_RE.search(target)
+        if m:
+            try:
+                y, mo, d, h, mi, s = (int(g) for g in m.groups())
+                return datetime(y, mo, d, h, mi, s, tzinfo=timezone.utc).isoformat()
+            except ValueError:
+                pass
+        m = _DT_DATE_SEP_RE.search(target)
+        if m:
+            try:
+                y, mo, d = (int(g) for g in m.groups())
+                return datetime(y, mo, d, 12, 0, 0, tzinfo=timezone.utc).isoformat()
+            except ValueError:
+                pass
+        m = _DT_DATE_COMPACT_RE.search(target)
+        if m:
+            try:
+                y, mo, d = (int(g) for g in m.groups())
+                return datetime(y, mo, d, 12, 0, 0, tzinfo=timezone.utc).isoformat()
+            except ValueError:
+                pass
+        m = _DT_YM_RE.search(target)
+        if m:
+            try:
+                y, mo = (int(g) for g in m.groups())
+                return datetime(y, mo, 1, 12, 0, 0, tzinfo=timezone.utc).isoformat()
+            except ValueError:
+                pass
+    return None
 
 
 def _index_single_file(
@@ -257,125 +308,520 @@ def _purge_photo_index_and_thumbs(
     conn.execute("DELETE FROM photos WHERE id = ?", (photo_id,))
 
 
-def scan_photos_library(root: Optional[Path] = None, force_rehash: bool = False) -> Dict[str, int]:
-    """Incrementally walk the active photos vault, skipping .credenza and hidden folders."""
+_SCAN_EXEC_LOCK = threading.Lock()
+_SCAN_STATE_LOCK = threading.Lock()
+_SCAN_PROGRESS: Dict[str, Any] = {
+    "running": False,
+    "phase": "idle",
+    "total_candidates": 0,
+    "processed": 0,
+    "scanned": 0,
+    "added": 0,
+    "updated": 0,
+    "moved": 0,
+    "unchanged": 0,
+    "removed": 0,
+    "orphan_thumbs_removed": 0,
+    "total": 0,
+    "eta_sec": None,
+    "started_at": None,
+    "finished_at": None,
+    "last_error": "",
+}
+
+
+def get_scan_progress() -> Dict[str, Any]:
+    with _SCAN_STATE_LOCK:
+        return dict(_SCAN_PROGRESS)
+
+
+def _update_scan_progress(**kwargs: Any) -> None:
+    with _SCAN_STATE_LOCK:
+        _SCAN_PROGRESS.update(kwargs)
+
+
+def _prepare_media_worker(
+    item: Tuple[Path, str, str, Optional[Dict[str, Any]]],
+) -> Dict[str, Any]:
+    """Thread-safe decode/hash/thumbnail worker with zero SQLite access."""
+    fpath, rel, media_type, existing_info = item
+    stat = fpath.stat()
+    file_size = int(stat.st_size)
+    file_mtime = round(float(stat.st_mtime), 2)
+    sha = compute_file_sha256(fpath)
+    exif = extract_exif_metadata(fpath, media_type)
+
+    raw_captured = exif.get("captured_at")
+    if not raw_captured:
+        raw_captured = datetime.fromtimestamp(stat.st_mtime, tz=timezone.utc).isoformat()
+    captured_at, captured_date, year_month, month_day = _parse_iso_dt_fields(raw_captured)
+
+    recipe = None
+    if existing_info and existing_info.get("edit_recipe_json"):
+        try:
+            parsed = json.loads(str(existing_info["edit_recipe_json"] or "{}"))
+            if isinstance(parsed, dict) and parsed:
+                recipe = parsed
+        except Exception:
+            recipe = None
+
+    w, h, dur_sec, dhash, sharpness, palette, sm_bytes, lg_bytes = render_thumbnails_to_bytes(
+        fpath,
+        media_type,
+        recipe=recipe,
+    )
+    parent_rel = Path(rel).parent.as_posix()
+    folder_rel = "" if parent_rel in (".", "") else parent_rel
+
+    return {
+        "fpath": fpath,
+        "rel": rel,
+        "filename": fpath.name,
+        "ext": fpath.suffix.lower(),
+        "media_type": media_type,
+        "folder_rel": folder_rel,
+        "sha": sha,
+        "file_size": file_size,
+        "file_mtime": file_mtime,
+        "captured_at": captured_at,
+        "captured_date": captured_date,
+        "year_month": year_month,
+        "month_day": month_day,
+        "exif": exif,
+        "w": w,
+        "h": h,
+        "dur_sec": dur_sec,
+        "dhash": dhash,
+        "sharpness": sharpness,
+        "palette": palette,
+        "sm_bytes": sm_bytes,
+        "lg_bytes": lg_bytes,
+        "existing_info": existing_info,
+    }
+
+
+def _write_thumb_pair(thumbs_dir: Path, photo_id: int, sm_bytes: bytes, lg_bytes: bytes) -> None:
+    sm_dir = thumbs_dir / "sm"
+    lg_dir = thumbs_dir / "lg"
+    sm_dir.mkdir(parents=True, exist_ok=True)
+    lg_dir.mkdir(parents=True, exist_ok=True)
+    (lg_dir / f"{photo_id}.webp").write_bytes(lg_bytes)
+    (sm_dir / f"{photo_id}.webp").write_bytes(sm_bytes)
+
+
+def start_background_scan(root: Optional[Path] = None, force_rehash: bool = False) -> Dict[str, Any]:
+    """Launch scan_photos_library asynchronously if not already running."""
+    with _SCAN_STATE_LOCK:
+        if _SCAN_PROGRESS.get("running"):
+            return {"ok": True, "already_running": True, **dict(_SCAN_PROGRESS)}
+        target_root = root if root is not None else init_photos_db()
+        _SCAN_PROGRESS.update(
+            {
+                "running": True,
+                "phase": "walking",
+                "total_candidates": 0,
+                "processed": 0,
+                "scanned": 0,
+                "added": 0,
+                "updated": 0,
+                "moved": 0,
+                "unchanged": 0,
+                "removed": 0,
+                "orphan_thumbs_removed": 0,
+                "total": int(_SCAN_PROGRESS.get("total") or 0),
+                "eta_sec": None,
+                "started_at": datetime.now(timezone.utc).isoformat(),
+                "finished_at": None,
+                "last_error": "",
+            }
+        )
+        snapshot = dict(_SCAN_PROGRESS)
+
+    def _runner() -> None:
+        try:
+            scan_photos_library(target_root, force_rehash=force_rehash, _from_bg_launcher=True)
+        except Exception as exc:
+            _update_scan_progress(
+                running=False,
+                phase="error",
+                last_error=str(exc),
+                finished_at=datetime.now(timezone.utc).isoformat(),
+            )
+
+    t = threading.Thread(target=_runner, name="darkroom-vault-scan", daemon=True)
+    t.start()
+    return {"ok": True, "started": True, **snapshot}
+
+
+def scan_photos_library(
+    root: Optional[Path] = None,
+    force_rehash: bool = False,
+    *,
+    _from_bg_launcher: bool = False,
+) -> Dict[str, int]:
+    """Incrementally walk the active photos vault with multi-core thumbnailing, SHA-256 move-tracking, and pruning."""
     active_root = root if root is not None else init_photos_db()
-    conn = get_photos_connection(active_root)
-    thumbs_dir = photos_thumbs_dir(active_root)
-    is_nt = os.name == "nt"
-    scanned = 0
-    added = 0
-    updated = 0
-    unchanged = 0
-    removed = 0
-    orphan_thumbs_removed = 0
-    seen_ids: set[int] = set()
+    with _SCAN_EXEC_LOCK:
+        t0 = time.monotonic()
+        if not _from_bg_launcher:
+            _update_scan_progress(
+                running=True,
+                phase="walking",
+                total_candidates=0,
+                processed=0,
+                scanned=0,
+                added=0,
+                updated=0,
+                moved=0,
+                unchanged=0,
+                removed=0,
+                orphan_thumbs_removed=0,
+                eta_sec=None,
+                started_at=datetime.now(timezone.utc).isoformat(),
+                finished_at=None,
+                last_error="",
+            )
 
-    try:
-        pre_rows = conn.execute(
-            "SELECT id, rel_path, file_size, file_mtime, trashed FROM photos"
-        ).fetchall()
-        existing_by_norm: Dict[str, sqlite3.Row] = {
-            (str(r["rel_path"]).lower() if is_nt else str(r["rel_path"])): r
-            for r in pre_rows
-        }
+        conn = get_photos_connection(active_root)
+        thumbs_dir = photos_thumbs_dir(active_root)
+        is_nt = os.name == "nt"
+        scanned = 0
+        added = 0
+        updated = 0
+        moved = 0
+        unchanged = 0
+        removed = 0
+        orphan_thumbs_removed = 0
+        seen_ids: set[int] = set()
 
-        for dirpath, dirnames, filenames in os.walk(active_root):
-            # Prune .credenza and hidden directories cleanly
-            dirnames[:] = [
-                d
-                for d in sorted(dirnames)
-                if d != ".credenza" and not d.startswith(".")
-            ]
-            for fname in sorted(filenames):
-                if fname.startswith("."):
-                    continue
-                fpath = Path(dirpath) / fname
-                if classify_media_type(fpath.suffix.lower()) is None:
-                    continue
-                rel = fpath.relative_to(active_root).as_posix()
-                norm_rel = rel.lower() if is_nt else rel
-                scanned += 1
+        try:
+            pre_rows = conn.execute(
+                "SELECT id, rel_path, sha256, file_size, file_mtime, trashed, has_edits, edit_recipe_json FROM photos"
+            ).fetchall()
+            existing_by_norm: Dict[str, sqlite3.Row] = {
+                (str(r["rel_path"]).lower() if is_nt else str(r["rel_path"])): r
+                for r in pre_rows
+            }
 
-                if not force_rehash and norm_rel in existing_by_norm:
-                    ex = existing_by_norm[norm_rel]
-                    eid = int(ex["id"])
-                    try:
-                        st_stat = fpath.stat()
-                        if (
-                            int(ex["trashed"] or 0) == 0
-                            and int(ex["file_size"] or 0) == int(st_stat.st_size)
-                            and abs(float(ex["file_mtime"] or 0.0) - round(float(st_stat.st_mtime), 2)) < 0.05
-                            and (thumbs_dir / "sm" / f"{eid}.webp").exists()
-                        ):
-                            seen_ids.add(eid)
-                            unchanged += 1
-                            if str(ex["rel_path"]) != rel:
-                                parent_rel = Path(rel).parent.as_posix()
-                                folder_rel = "" if parent_rel in (".", "") else parent_rel
-                                conn.execute(
-                                    "UPDATE photos SET rel_path = ?, filename = ?, folder_rel = ? WHERE id = ?",
-                                    (rel, fpath.name, folder_rel, eid),
-                                )
-                                sync_photo_fts(conn, eid)
-                            continue
-                    except OSError:
+            work_items: List[Tuple[Path, str, str, Optional[Dict[str, Any]]]] = []
+            work_norm_rels: set[str] = set()
+
+            for dirpath, dirnames, filenames in os.walk(active_root):
+                # Prune .credenza and hidden directories cleanly
+                dirnames[:] = [
+                    d
+                    for d in sorted(dirnames)
+                    if d != ".credenza" and not d.startswith(".")
+                ]
+                for fname in sorted(filenames):
+                    if fname.startswith("."):
                         continue
+                    fpath = Path(dirpath) / fname
+                    media_type = classify_media_type(fpath.suffix.lower())
+                    if media_type is None:
+                        continue
+                    rel = fpath.relative_to(active_root).as_posix()
+                    norm_rel = rel.lower() if is_nt else rel
+                    scanned += 1
 
-                try:
-                    pid, st = _index_single_file(conn, active_root, fpath, rel_path=rel, force_rehash=force_rehash)
-                    seen_ids.add(pid)
-                    if st == "added":
-                        added += 1
-                    elif st == "updated":
-                        updated += 1
-                    else:
-                        unchanged += 1
-                    if (added + updated) > 0 and (added + updated) % 150 == 0:
-                        conn.commit()
-                except Exception:
-                    continue
-
-        # Purge rows whose on-disk source (or .trash archive file) no longer exists
-        for r in pre_rows:
-            pid = int(r["id"])
-            is_trashed = int(r["trashed"] or 0) == 1
-            if not is_trashed:
-                if pid not in seen_ids:
-                    _purge_photo_index_and_thumbs(conn, thumbs_dir, pid)
-                    removed += 1
-            else:
-                trash_path = active_root / str(r["rel_path"])
-                if not trash_path.exists():
-                    _purge_photo_index_and_thumbs(conn, thumbs_dir, pid)
-                    removed += 1
-
-        # Sweep orphan .webp thumbnails that no longer map to any DB row
-        valid_ids = {int(r[0]) for r in conn.execute("SELECT id FROM photos").fetchall()}
-        for sub in ("sm", "lg"):
-            sub_dir = thumbs_dir / sub
-            if sub_dir.exists():
-                for wp in sub_dir.glob("*.webp"):
-                    if wp.stem.isdigit() and int(wp.stem) not in valid_ids:
+                    ex = existing_by_norm.get(norm_rel)
+                    if not force_rehash and ex is not None:
+                        eid = int(ex["id"])
                         try:
-                            wp.unlink(missing_ok=True)
-                            orphan_thumbs_removed += 1
+                            st_stat = fpath.stat()
+                            if (
+                                int(ex["trashed"] or 0) == 0
+                                and int(ex["file_size"] or 0) == int(st_stat.st_size)
+                                and abs(float(ex["file_mtime"] or 0.0) - round(float(st_stat.st_mtime), 2)) < 0.05
+                                and (thumbs_dir / "sm" / f"{eid}.webp").exists()
+                            ):
+                                seen_ids.add(eid)
+                                unchanged += 1
+                                if str(ex["rel_path"]) != rel:
+                                    parent_rel = Path(rel).parent.as_posix()
+                                    folder_rel = "" if parent_rel in (".", "") else parent_rel
+                                    conn.execute(
+                                        "UPDATE photos SET rel_path = ?, filename = ?, folder_rel = ? WHERE id = ?",
+                                        (rel, fpath.name, folder_rel, eid),
+                                    )
+                                    sync_photo_fts(conn, eid)
+                                continue
                         except OSError:
-                            pass
+                            continue
 
-        conn.commit()
-        total = int(conn.execute("SELECT COUNT(*) FROM photos WHERE trashed = 0").fetchone()[0])
-        return {
-            "scanned": scanned,
-            "added": added,
-            "updated": updated,
-            "unchanged": unchanged,
-            "removed": removed,
-            "orphan_thumbs_removed": orphan_thumbs_removed,
-            "total": total,
-        }
-    finally:
-        conn.close()
+                    ex_dict = (
+                        {
+                            "id": int(ex["id"]),
+                            "edit_recipe_json": str(ex["edit_recipe_json"] or "{}"),
+                        }
+                        if ex is not None
+                        else None
+                    )
+                    work_items.append((fpath, rel, media_type, ex_dict))
+                    work_norm_rels.add(norm_rel)
+
+            # Build SHA-256 move-tracking pool from active DB rows whose path disappeared
+            missing_by_sha: Dict[str, List[sqlite3.Row]] = {}
+            for r in pre_rows:
+                if int(r["trashed"] or 0) != 0:
+                    continue
+                rid = int(r["id"])
+                if rid in seen_ids:
+                    continue
+                r_norm = str(r["rel_path"]).lower() if is_nt else str(r["rel_path"])
+                if r_norm in work_norm_rels:
+                    continue
+                sha_val = str(r["sha256"] or "").strip()
+                if sha_val:
+                    missing_by_sha.setdefault(sha_val, []).append(r)
+
+            total_candidates = len(work_items)
+            _update_scan_progress(
+                phase="indexing" if total_candidates > 0 else "pruning",
+                scanned=scanned,
+                unchanged=unchanged,
+                total_candidates=total_candidates,
+                processed=0,
+            )
+
+            processed = 0
+            idx_t0 = time.monotonic()
+
+            def _apply_worker_result(res: Dict[str, Any]) -> None:
+                nonlocal added, updated, moved, processed
+                now_iso = datetime.now(timezone.utc).isoformat()
+                ex_info = res["existing_info"]
+                exif = res["exif"]
+                sha = res["sha"]
+
+                if ex_info is not None:
+                    photo_id = int(ex_info["id"])
+                    conn.execute(
+                        """
+                        UPDATE photos SET
+                            rel_path = ?, filename = ?, ext = ?, media_type = ?, folder_rel = ?, sha256 = ?,
+                            file_size = ?, file_mtime = ?, captured_at = ?, captured_date = ?, year_month = ?, month_day = ?,
+                            camera_make = COALESCE(NULLIF(?, ''), camera_make),
+                            camera_model = COALESCE(NULLIF(?, ''), camera_model),
+                            lens_model = COALESCE(NULLIF(?, ''), lens_model),
+                            focal_length_mm = COALESCE(?, focal_length_mm),
+                            aperture = COALESCE(?, aperture),
+                            shutter_speed = COALESCE(NULLIF(?, ''), shutter_speed),
+                            iso = COALESCE(?, iso),
+                            gps_lat = COALESCE(?, gps_lat),
+                            gps_lon = COALESCE(?, gps_lon),
+                            location_label = COALESCE(NULLIF(?, ''), location_label),
+                            width = ?, height = ?, duration_sec = ?, dhash = ?, sharpness = ?, palette_json = ?,
+                            trashed = 0, updated_at = ?
+                        WHERE id = ?
+                        """,
+                        (
+                            res["rel"],
+                            res["filename"],
+                            res["ext"],
+                            res["media_type"],
+                            res["folder_rel"],
+                            sha,
+                            res["file_size"],
+                            res["file_mtime"],
+                            res["captured_at"],
+                            res["captured_date"],
+                            res["year_month"],
+                            res["month_day"],
+                            exif.get("camera_make", ""),
+                            exif.get("camera_model", ""),
+                            exif.get("lens_model", ""),
+                            exif.get("focal_length_mm"),
+                            exif.get("aperture"),
+                            exif.get("shutter_speed", ""),
+                            exif.get("iso"),
+                            exif.get("gps_lat"),
+                            exif.get("gps_lon"),
+                            exif.get("location_label") or "",
+                            res["w"],
+                            res["h"],
+                            res["dur_sec"],
+                            res["dhash"],
+                            res["sharpness"],
+                            json.dumps(res["palette"]),
+                            now_iso,
+                            photo_id,
+                        ),
+                    )
+                    _write_thumb_pair(thumbs_dir, photo_id, res["sm_bytes"], res["lg_bytes"])
+                    sync_photo_fts(conn, photo_id)
+                    seen_ids.add(photo_id)
+                    updated += 1
+                elif sha in missing_by_sha and missing_by_sha[sha]:
+                    moved_row = missing_by_sha[sha].pop(0)
+                    photo_id = int(moved_row["id"])
+                    conn.execute(
+                        """
+                        UPDATE photos SET
+                            rel_path = ?, filename = ?, folder_rel = ?, file_size = ?, file_mtime = ?, updated_at = ?
+                        WHERE id = ?
+                        """,
+                        (
+                            res["rel"],
+                            res["filename"],
+                            res["folder_rel"],
+                            res["file_size"],
+                            res["file_mtime"],
+                            now_iso,
+                            photo_id,
+                        ),
+                    )
+                    has_edits = int(moved_row["has_edits"] or 0) == 1
+                    sm_exists = (thumbs_dir / "sm" / f"{photo_id}.webp").exists()
+                    if not has_edits or not sm_exists:
+                        _write_thumb_pair(thumbs_dir, photo_id, res["sm_bytes"], res["lg_bytes"])
+                    sync_photo_fts(conn, photo_id)
+                    seen_ids.add(photo_id)
+                    moved += 1
+                else:
+                    cur = conn.execute(
+                        """
+                        INSERT INTO photos (
+                            rel_path, filename, ext, media_type, folder_rel, sha256,
+                            file_size, file_mtime, captured_at, captured_date, year_month, month_day,
+                            camera_make, camera_model, lens_model, focal_length_mm, aperture, shutter_speed, iso,
+                            gps_lat, gps_lon, location_label, width, height, duration_sec, dhash, sharpness, palette_json,
+                            created_at, updated_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            res["rel"],
+                            res["filename"],
+                            res["ext"],
+                            res["media_type"],
+                            res["folder_rel"],
+                            sha,
+                            res["file_size"],
+                            res["file_mtime"],
+                            res["captured_at"],
+                            res["captured_date"],
+                            res["year_month"],
+                            res["month_day"],
+                            exif.get("camera_make", ""),
+                            exif.get("camera_model", ""),
+                            exif.get("lens_model", ""),
+                            exif.get("focal_length_mm"),
+                            exif.get("aperture"),
+                            exif.get("shutter_speed", ""),
+                            exif.get("iso"),
+                            exif.get("gps_lat"),
+                            exif.get("gps_lon"),
+                            exif.get("location_label") or "",
+                            res["w"],
+                            res["h"],
+                            res["dur_sec"],
+                            res["dhash"],
+                            res["sharpness"],
+                            json.dumps(res["palette"]),
+                            now_iso,
+                            now_iso,
+                        ),
+                    )
+                    photo_id = int(cur.lastrowid)
+                    _write_thumb_pair(thumbs_dir, photo_id, res["sm_bytes"], res["lg_bytes"])
+                    sync_photo_fts(conn, photo_id)
+                    seen_ids.add(photo_id)
+                    added += 1
+
+                processed += 1
+                elapsed = max(0.05, time.monotonic() - idx_t0)
+                rate = processed / elapsed
+                eta = round((total_candidates - processed) / rate, 1) if rate > 0 and processed < total_candidates else 0.0
+                _update_scan_progress(
+                    processed=processed,
+                    added=added,
+                    updated=updated,
+                    moved=moved,
+                    eta_sec=eta,
+                )
+                if processed % 100 == 0:
+                    conn.commit()
+
+            if total_candidates == 1:
+                try:
+                    _apply_worker_result(_prepare_media_worker(work_items[0]))
+                except Exception:
+                    processed += 1
+            elif total_candidates > 1:
+                workers = min(8, total_candidates, max(2, os.cpu_count() or 4))
+                with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+                    for idx_start in range(0, total_candidates, 64):
+                        chunk = work_items[idx_start : idx_start + 64]
+                        futures = [pool.submit(_prepare_media_worker, it) for it in chunk]
+                        for fut in futures:
+                            try:
+                                res = fut.result()
+                                _apply_worker_result(res)
+                            except Exception:
+                                processed += 1
+
+            _update_scan_progress(phase="pruning", eta_sec=0.0)
+
+            # Purge rows whose on-disk source (or .trash archive file) no longer exists
+            for r in pre_rows:
+                pid = int(r["id"])
+                is_trashed = int(r["trashed"] or 0) == 1
+                if not is_trashed:
+                    if pid not in seen_ids:
+                        _purge_photo_index_and_thumbs(conn, thumbs_dir, pid)
+                        removed += 1
+                else:
+                    trash_path = active_root / str(r["rel_path"])
+                    if not trash_path.exists():
+                        _purge_photo_index_and_thumbs(conn, thumbs_dir, pid)
+                        removed += 1
+
+            # Sweep orphan .webp thumbnails that no longer map to any DB row
+            valid_ids = {int(r[0]) for r in conn.execute("SELECT id FROM photos").fetchall()}
+            for sub in ("sm", "lg"):
+                sub_dir = thumbs_dir / sub
+                if sub_dir.exists():
+                    for wp in sub_dir.glob("*.webp"):
+                        if wp.stem.isdigit() and int(wp.stem) not in valid_ids:
+                            try:
+                                wp.unlink(missing_ok=True)
+                                orphan_thumbs_removed += 1
+                            except OSError:
+                                pass
+
+            conn.commit()
+            total = int(conn.execute("SELECT COUNT(*) FROM photos WHERE trashed = 0").fetchone()[0])
+            result = {
+                "scanned": scanned,
+                "added": added,
+                "updated": updated,
+                "moved": moved,
+                "unchanged": unchanged,
+                "removed": removed,
+                "orphan_thumbs_removed": orphan_thumbs_removed,
+                "total": total,
+            }
+            _update_scan_progress(
+                running=False,
+                phase="done",
+                processed=total_candidates,
+                removed=removed,
+                orphan_thumbs_removed=orphan_thumbs_removed,
+                total=total,
+                eta_sec=0.0,
+                finished_at=datetime.now(timezone.utc).isoformat(),
+            )
+            return result
+        except Exception as exc:
+            _update_scan_progress(
+                running=False,
+                phase="error",
+                last_error=str(exc),
+                finished_at=datetime.now(timezone.utc).isoformat(),
+            )
+            raise
+        finally:
+            conn.close()
 
 
 def _link_to_album(conn: sqlite3.Connection, album_id: Optional[int], photo_id: int) -> None:
