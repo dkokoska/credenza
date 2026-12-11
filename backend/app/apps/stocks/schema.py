@@ -267,6 +267,7 @@ def init_schema(conn: sqlite3.Connection) -> None:
             cash_delta REAL NOT NULL DEFAULT 0,
             realized_pnl REAL,
             notes TEXT NOT NULL DEFAULT '',
+            exit_tag TEXT NOT NULL DEFAULT '',
             created_at TEXT NOT NULL
         );
 
@@ -372,6 +373,10 @@ def init_schema(conn: sqlite3.Connection) -> None:
     if "created_at" not in ph_cols:
         conn.execute("ALTER TABLE portfolio_holdings ADD COLUMN created_at TEXT")
         conn.execute("UPDATE portfolio_holdings SET created_at = updated_at WHERE created_at IS NULL")
+
+    ptx_cols = {r["name"] for r in conn.execute("PRAGMA table_info(portfolio_transactions)").fetchall()}
+    if "exit_tag" not in ptx_cols:
+        conn.execute("ALTER TABLE portfolio_transactions ADD COLUMN exit_tag TEXT NOT NULL DEFAULT ''")
 
     pb_cols = {r["name"] for r in conn.execute("PRAGMA table_info(prebuy_items)").fetchall()}
     if "tranches_filled" not in pb_cols:

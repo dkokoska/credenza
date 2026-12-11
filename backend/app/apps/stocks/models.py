@@ -711,6 +711,7 @@ class PortfolioTradeRequest(BaseModel):
     price_target: Optional[float] = None
     target_weight_pct: Optional[float] = None
     notes: str = ""
+    exit_tag: str = ""
 
 
 class PortfolioCashUpdate(BaseModel):
@@ -733,7 +734,73 @@ class PortfolioTransactionItem(BaseModel):
     cash_delta: float = 0.0
     realized_pnl: Optional[float] = None
     notes: str = ""
+    exit_tag: str = ""
     created_at: str
+
+
+class PortfolioTransactionMetaUpdate(BaseModel):
+    exit_tag: Optional[str] = None
+    notes: Optional[str] = None
+
+
+class ClosedTradeItem(BaseModel):
+    tx_id: int
+    symbol: str
+    name: Optional[str] = None
+    sector: Optional[str] = None
+    action: str
+    closed_at: str
+    shares_sold: float
+    entry_price: Optional[float] = None
+    exit_price: Optional[float] = None
+    cost_basis: Optional[float] = None
+    proceeds: Optional[float] = None
+    realized_pnl: Optional[float] = None
+    realized_return_pct: Optional[float] = None
+    days_held: Optional[int] = None
+    still_held: bool = False
+    current_price: Optional[float] = None
+    since_sold_pct: Optional[float] = None
+    since_sold_dollar_impact: Optional[float] = None
+    exit_verdict: Optional[str] = None
+    reentry_badge: Optional[str] = None
+    composite_score: Optional[float] = None
+    model_base_target: Optional[float] = None
+    model_bear_target: Optional[float] = None
+    exit_tag: str = ""
+    notes: str = ""
+
+
+class ClosedTradeTagSummary(BaseModel):
+    tag: str
+    count: int
+    winners: int
+    losers: int
+    win_rate_pct: Optional[float] = None
+    total_realized_pnl: float = 0.0
+    avg_since_sold_pct: Optional[float] = None
+
+
+class ClosedTradesScorecardResponse(BaseModel):
+    timeframe: str = "all"
+    trade_count: int = 0
+    winners_count: int = 0
+    losers_count: int = 0
+    breakeven_count: int = 0
+    win_rate_pct: Optional[float] = None
+    total_realized_pnl: float = 0.0
+    gross_wins: float = 0.0
+    gross_losses: float = 0.0
+    profit_factor: Optional[float] = None
+    avg_winner_pct: Optional[float] = None
+    avg_loser_pct: Optional[float] = None
+    avg_days_held: Optional[float] = None
+    good_exits_count: int = 0
+    left_on_table_count: int = 0
+    net_exit_timing_dollars: float = 0.0
+    reentry_count: int = 0
+    by_exit_tag: List[ClosedTradeTagSummary] = Field(default_factory=list)
+    trades: List[ClosedTradeItem] = Field(default_factory=list)
 
 
 class PortfolioDividendEvent(BaseModel):

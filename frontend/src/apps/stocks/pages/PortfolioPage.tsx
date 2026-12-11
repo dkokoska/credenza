@@ -26,6 +26,7 @@ import {
 import { api } from "../api";
 import { AiRatingBadge, hasQuantAiDivergence } from "../components/AiRatingBadge";
 import { daysUntil } from "../components/CatalystsPanel";
+import { ClosedTradesPanel } from "../components/ClosedTradesPanel";
 import { PortfolioAnalyticsPanels } from "../components/PortfolioAnalyticsPanels";
 import { PortfolioChartsPanel } from "../components/PortfolioChartsPanel";
 import { PortfolioPerformanceCard } from "../components/PortfolioPerformanceCard";
@@ -59,7 +60,7 @@ type SortKey =
   | "model_upside_pct"
   | "rsi_14";
 
-type PortfolioTab = "holdings" | "charts" | "activity" | "dividends" | "ai";
+type PortfolioTab = "holdings" | "charts" | "sold" | "activity" | "dividends" | "ai";
 
 function fmtSignedCurrency(val: number): string {
   const sign = val >= 0 ? "+" : "-";
@@ -829,6 +830,28 @@ export const PortfolioPage: React.FC<Props> = ({
                 >
                   <BarChart3 className="w-3.5 h-3.5" />
                   Charts &amp; Risk
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setActiveTab("sold")}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-semibold transition ${
+                    activeTab === "sold"
+                      ? "bg-cyan-500/20 border border-cyan-500/45 text-cyan-200"
+                      : "text-slate-400 hover:text-slate-200 hover:bg-slate-800/80 border border-transparent"
+                  }`}
+                >
+                  <DollarSign className="w-3.5 h-3.5" />
+                  Closed / Sold
+                  {Math.abs(data.realized_pnl_total ?? 0) >= 0.01 && (
+                    <span
+                      className={`px-1.5 py-0.2 rounded bg-slate-900/90 text-[10px] font-semibold tabular-nums ${
+                        (data.realized_pnl_total ?? 0) >= 0 ? "text-emerald-400" : "text-rose-400"
+                      }`}
+                    >
+                      {fmtSignedCurrency(data.realized_pnl_total ?? 0)}
+                    </span>
+                  )}
                 </button>
 
                 <button
@@ -1843,6 +1866,13 @@ export const PortfolioPage: React.FC<Props> = ({
                   </>
                 )}
               </div>
+            )}
+
+            {activeTab === "sold" && (
+              <ClosedTradesPanel
+                refreshKey={portfolioVersion + refreshVersion + (data.recent_transactions?.length ?? 0)}
+                onSelectStock={onSelectStock}
+              />
             )}
 
             {activeTab === "activity" && (

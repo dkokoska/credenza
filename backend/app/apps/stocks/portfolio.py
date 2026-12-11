@@ -231,13 +231,14 @@ def _log_tx(
     cash_delta: float = 0.0,
     realized_pnl: Optional[float] = None,
     notes: str = "",
+    exit_tag: str = "",
 ) -> None:
     now_iso = datetime.now(timezone.utc).isoformat()
     conn.execute(
         """
         INSERT INTO portfolio_transactions (
-            symbol, action, shares_delta, price, cash_delta, realized_pnl, notes, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            symbol, action, shares_delta, price, cash_delta, realized_pnl, notes, exit_tag, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             symbol.strip().upper() if symbol else None,
@@ -247,6 +248,7 @@ def _log_tx(
             round(float(cash_delta), 2),
             round(float(realized_pnl), 2) if realized_pnl is not None else None,
             (notes or "").strip(),
+            (exit_tag or "").strip()[:48],
             now_iso,
         ),
     )
@@ -694,7 +696,8 @@ def get_portfolio_summary(
 
     tx_rows = conn.execute(
         """
-        SELECT id, symbol, action, shares_delta, price, cash_delta, realized_pnl, notes, created_at
+        SELECT id, symbol, action, shares_delta, price, cash_delta, realized_pnl, notes,
+               COALESCE(exit_tag, '') AS exit_tag, created_at
         FROM portfolio_transactions
         ORDER BY id DESC
         LIMIT 30
@@ -710,6 +713,7 @@ def get_portfolio_summary(
             "cash_delta": float(t["cash_delta"] or 0.0),
             "realized_pnl": float(t["realized_pnl"]) if t["realized_pnl"] is not None else None,
             "notes": t["notes"] or "",
+            "exit_tag": t["exit_tag"] or "",
             "created_at": t["created_at"],
         }
         for t in tx_rows
@@ -955,6 +959,7 @@ def execute_trade(
     price_target: Optional[float] = None,
     target_weight_pct: Optional[float] = None,
     notes: str = "",
+    exit_tag: str = "",
 ) -> Dict[str, Any]:
     sym = (symbol or "").strip().upper()
     act = (action or "").strip().lower()
@@ -1046,6 +1051,7 @@ def execute_trade(
             cash_delta,
             realized_pnl=realized_pnl,
             notes=notes,
+            exit_tag=exit_tag,
         )
 
     _invalidate_portfolio_review(conn)
@@ -1165,7 +1171,8 @@ def apply_cash_flow(
 def list_transactions(conn: sqlite3.Connection, limit: int = 50) -> List[Dict[str, Any]]:
     rows = conn.execute(
         """
-        SELECT id, symbol, action, shares_delta, price, cash_delta, realized_pnl, notes, created_at
+        SELECT id, symbol, action, shares_delta, price, cash_delta, realized_pnl, notes,
+               COALESCE(exit_tag, '') AS exit_tag, created_at
         FROM portfolio_transactions
         ORDER BY id DESC
         LIMIT ?
@@ -1182,10 +1189,313 @@ def list_transactions(conn: sqlite3.Connection, limit: int = 50) -> List[Dict[st
             "cash_delta": float(r["cash_delta"] or 0.0),
             "realized_pnl": float(r["realized_pnl"]) if r["realized_pnl"] is not None else None,
             "notes": r["notes"] or "",
+            "exit_tag": r["exit_tag"] or "",
             "created_at": r["created_at"],
         }
         for r in rows
     ]
+
+
+def update_transaction_meta(
+    conn: sqlite3.Connection,
+    tx_id: int,
+    exit_tag: Optional[str] = None,
+    notes: Optional[str] = None,
+) -> Dict[str, Any]:
+    row = conn.execute(
+        "SELECT id FROM portfolio_transactions WHERE id = ?",
+        (int(tx_id),),
+    ).fetchone()
+    if not row:
+        raise ValueError(f"Transaction #{tx_id} not found.")
+    if exit_tag is not None:
+        conn.execute(
+            "UPDATE portfolio_transactions SET exit_tag = ? WHERE id = ?",
+            (str(exit_tag).strip()[:48], int(tx_id)),
+        )
+    if notes is not None:
+        conn.execute(
+            "UPDATE portfolio_transactions SET notes = ? WHERE id = ?",
+            (str(notes).strip(), int(tx_id)),
+        )
+    conn.commit()
+    updated = conn.execute(
+        """
+        SELECT id, symbol, action, shares_delta, price, cash_delta, realized_pnl, notes,
+               COALESCE(exit_tag, '') AS exit_tag, created_at
+        FROM portfolio_transactions
+        WHERE id = ?
+        """,
+        (int(tx_id),),
+    ).fetchone()
+    return {
+        "id": int(updated["id"]),
+        "symbol": updated["symbol"],
+        "action": updated["action"],
+        "shares_delta": float(updated["shares_delta"] or 0.0),
+        "price": float(updated["price"]) if updated["price"] is not None else None,
+        "cash_delta": float(updated["cash_delta"] or 0.0),
+        "realized_pnl": float(updated["realized_pnl"]) if updated["realized_pnl"] is not None else None,
+        "notes": updated["notes"] or "",
+        "exit_tag": updated["exit_tag"] or "",
+        "created_at": updated["created_at"],
+    }
+
+
+def _parse_iso_dt(raw: Optional[str]) -> Optional[datetime]:
+    if not raw:
+        return None
+    try:
+        dt = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt
+    except Exception:
+        return None
+
+
+def get_closed_trades_scorecard(
+    conn: sqlite3.Connection,
+    timeframe: str = "all",
+) -> Dict[str, Any]:
+    tf = (timeframe or "all").strip().lower()
+    if tf not in ("all", "ytd", "1y", "90d"):
+        tf = "all"
+
+    now_utc = datetime.now(timezone.utc)
+    cutoff_iso: Optional[str] = None
+    if tf == "ytd":
+        cutoff_iso = datetime(now_utc.year, 1, 1, tzinfo=timezone.utc).isoformat()
+    elif tf == "1y":
+        cutoff_iso = (now_utc - timedelta(days=365)).isoformat()
+    elif tf == "90d":
+        cutoff_iso = (now_utc - timedelta(days=90)).isoformat()
+
+    # Reconstruct holding tenure start dates per transaction id across symbol round-trips
+    all_tx = conn.execute(
+        """
+        SELECT id, symbol, action, shares_delta, price, created_at
+        FROM portfolio_transactions
+        WHERE symbol IS NOT NULL
+        ORDER BY created_at ASC, id ASC
+        """
+    ).fetchall()
+
+    lot_open_dt: Dict[str, Optional[datetime]] = {}
+    lot_last_entry_px: Dict[str, Optional[float]] = {}
+    days_held_by_tx: Dict[int, Optional[int]] = {}
+    fallback_entry_by_tx: Dict[int, Optional[float]] = {}
+
+    for r in all_tx:
+        tx_id = int(r["id"])
+        sym = str(r["symbol"]).upper()
+        act = str(r["action"] or "").upper()
+        sh_d = float(r["shares_delta"] or 0.0)
+        px = float(r["price"]) if r["price"] is not None else None
+        dt = _parse_iso_dt(r["created_at"])
+
+        if act in ("BUY", "ADD", "PROMOTE") and sh_d > 0:
+            if lot_open_dt.get(sym) is None and dt is not None:
+                lot_open_dt[sym] = dt
+            if px is not None and px > 0:
+                lot_last_entry_px[sym] = px
+        elif act in ("SELL", "TRIM", "REMOVE") and sh_d < 0:
+            open_dt = lot_open_dt.get(sym)
+            if open_dt is not None and dt is not None:
+                days_held_by_tx[tx_id] = max(0, (dt.date() - open_dt.date()).days)
+            fallback_entry_by_tx[tx_id] = lot_last_entry_px.get(sym)
+            if act in ("SELL", "REMOVE"):
+                lot_open_dt[sym] = None
+
+    where_cutoff = "AND t.created_at >= ?" if cutoff_iso else ""
+    params: Tuple[Any, ...] = (cutoff_iso,) if cutoff_iso else ()
+    exit_rows = conn.execute(
+        f"""
+        SELECT t.id, t.symbol, t.action, t.shares_delta, t.price AS exit_price,
+               t.realized_pnl, t.notes, COALESCE(t.exit_tag, '') AS exit_tag, t.created_at,
+               s.name, s.sector, s.price AS current_price, s.composite_score,
+               s.rsi_14, s.model_bear_target, s.model_base_target,
+               CASE WHEN ph.symbol IS NOT NULL THEN 1 ELSE 0 END AS still_held
+        FROM portfolio_transactions t
+        LEFT JOIN stocks s ON s.symbol = t.symbol
+        LEFT JOIN portfolio_holdings ph ON ph.symbol = t.symbol
+        WHERE t.symbol IS NOT NULL
+          AND t.action IN ('SELL', 'TRIM', 'REMOVE')
+          AND t.shares_delta < 0
+          {where_cutoff}
+        ORDER BY t.created_at DESC, t.id DESC
+        """,
+        params,
+    ).fetchall()
+
+    trades: List[Dict[str, Any]] = []
+    winners_count = 0
+    losers_count = 0
+    breakeven_count = 0
+    total_realized_pnl = 0.0
+    gross_wins = 0.0
+    gross_losses = 0.0
+    win_pcts: List[float] = []
+    loss_pcts: List[float] = []
+    held_days_list: List[int] = []
+    good_exits_count = 0
+    left_on_table_count = 0
+    net_exit_timing_dollars = 0.0
+    reentry_count = 0
+    tag_buckets: Dict[str, List[Dict[str, Any]]] = {}
+
+    for r in exit_rows:
+        tx_id = int(r["id"])
+        sym = str(r["symbol"]).upper()
+        shares_sold = round(abs(float(r["shares_delta"] or 0.0)), 6)
+        exit_px = round(float(r["exit_price"]), 4) if r["exit_price"] is not None else None
+        realized = round(float(r["realized_pnl"]), 2) if r["realized_pnl"] is not None else None
+        cur_px = round(float(r["current_price"]), 4) if r["current_price"] is not None else None
+        still_held = bool(r["still_held"])
+        proceeds = round(exit_px * shares_sold, 2) if (exit_px is not None and shares_sold > 0) else None
+
+        if exit_px is not None and realized is not None and shares_sold > 0:
+            entry_px: Optional[float] = round(exit_px - (realized / shares_sold), 4)
+            if entry_px <= 0:
+                entry_px = fallback_entry_by_tx.get(tx_id)
+        else:
+            entry_px = fallback_entry_by_tx.get(tx_id)
+
+        cost_basis = round(entry_px * shares_sold, 2) if (entry_px is not None and entry_px > 0 and shares_sold > 0) else None
+        ret_pct: Optional[float] = None
+        if realized is not None and cost_basis is not None and cost_basis > 0:
+            ret_pct = round(realized / cost_basis, 4)
+
+        if realized is not None:
+            total_realized_pnl += realized
+            if realized > 0.005:
+                winners_count += 1
+                gross_wins += realized
+                if ret_pct is not None:
+                    win_pcts.append(ret_pct)
+            elif realized < -0.005:
+                losers_count += 1
+                gross_losses += abs(realized)
+                if ret_pct is not None:
+                    loss_pcts.append(ret_pct)
+            else:
+                breakeven_count += 1
+
+        days_held = days_held_by_tx.get(tx_id)
+        if days_held is not None:
+            held_days_list.append(days_held)
+
+        since_sold_pct: Optional[float] = None
+        since_sold_impact: Optional[float] = None
+        exit_verdict: Optional[str] = None
+        if cur_px is not None and cur_px > 0 and exit_px is not None and exit_px > 0:
+            since_sold_pct = round((cur_px - exit_px) / exit_px, 4)
+            since_sold_impact = round((cur_px - exit_px) * shares_sold, 2)
+            # Positive net_exit_timing_dollars means selling higher saved vs holding until now
+            net_exit_timing_dollars += round((exit_px - cur_px) * shares_sold, 2)
+            if since_sold_pct <= -0.02:
+                exit_verdict = "Good Exit"
+                good_exits_count += 1
+            elif since_sold_pct >= 0.05:
+                exit_verdict = "Left on Table"
+                left_on_table_count += 1
+            else:
+                exit_verdict = "Flat Since Exit"
+
+        m_bear = float(r["model_bear_target"]) if r["model_bear_target"] is not None else None
+        m_base = float(r["model_base_target"]) if r["model_base_target"] is not None else None
+        comp_score = float(r["composite_score"]) if r["composite_score"] is not None else None
+        rsi = float(r["rsi_14"]) if r["rsi_14"] is not None else None
+
+        reentry_badge: Optional[str] = None
+        if not still_held and cur_px is not None and cur_px > 0:
+            if m_bear is not None and m_bear > 0 and cur_px <= m_bear * 1.03:
+                reentry_badge = "At Model Bear"
+            elif since_sold_pct is not None and since_sold_pct <= -0.10 and (comp_score or 0) >= 65:
+                reentry_badge = "Pullback Re-Entry"
+            elif rsi is not None and rsi <= 35 and (comp_score or 0) >= 60:
+                reentry_badge = "Oversold Watch"
+        if reentry_badge:
+            reentry_count += 1
+
+        tag_str = str(r["exit_tag"] or "").strip()
+        trade_obj = {
+            "tx_id": tx_id,
+            "symbol": sym,
+            "name": r["name"],
+            "sector": r["sector"],
+            "action": str(r["action"]).upper(),
+            "closed_at": str(r["created_at"]),
+            "shares_sold": shares_sold,
+            "entry_price": entry_px,
+            "exit_price": exit_px,
+            "cost_basis": cost_basis,
+            "proceeds": proceeds,
+            "realized_pnl": realized,
+            "realized_return_pct": ret_pct,
+            "days_held": days_held,
+            "still_held": still_held,
+            "current_price": cur_px,
+            "since_sold_pct": since_sold_pct,
+            "since_sold_dollar_impact": since_sold_impact,
+            "exit_verdict": exit_verdict,
+            "reentry_badge": reentry_badge,
+            "composite_score": comp_score,
+            "model_base_target": m_base,
+            "model_bear_target": m_bear,
+            "exit_tag": tag_str,
+            "notes": r["notes"] or "",
+        }
+        trades.append(trade_obj)
+
+        bucket_tag = tag_str or "Untagged"
+        tag_buckets.setdefault(bucket_tag, []).append(trade_obj)
+
+    decided = winners_count + losers_count
+    win_rate_pct = round(winners_count / decided, 4) if decided > 0 else None
+    profit_factor = round(gross_wins / gross_losses, 2) if gross_losses > 0 else (99.99 if gross_wins > 0 else None)
+    avg_winner_pct = round(sum(win_pcts) / len(win_pcts), 4) if win_pcts else None
+    avg_loser_pct = round(sum(loss_pcts) / len(loss_pcts), 4) if loss_pcts else None
+    avg_days_held = round(sum(held_days_list) / len(held_days_list), 1) if held_days_list else None
+
+    by_exit_tag: List[Dict[str, Any]] = []
+    for t_name, items in tag_buckets.items():
+        w = sum(1 for x in items if (x["realized_pnl"] or 0) > 0.005)
+        l = sum(1 for x in items if (x["realized_pnl"] or 0) < -0.005)
+        d = w + l
+        since_vals = [x["since_sold_pct"] for x in items if x["since_sold_pct"] is not None]
+        by_exit_tag.append({
+            "tag": t_name,
+            "count": len(items),
+            "winners": w,
+            "losers": l,
+            "win_rate_pct": round(w / d, 4) if d > 0 else None,
+            "total_realized_pnl": round(sum((x["realized_pnl"] or 0.0) for x in items), 2),
+            "avg_since_sold_pct": round(sum(since_vals) / len(since_vals), 4) if since_vals else None,
+        })
+    by_exit_tag.sort(key=lambda x: (-x["count"], -abs(x["total_realized_pnl"])))
+
+    return {
+        "timeframe": tf,
+        "trade_count": len(trades),
+        "winners_count": winners_count,
+        "losers_count": losers_count,
+        "breakeven_count": breakeven_count,
+        "win_rate_pct": win_rate_pct,
+        "total_realized_pnl": round(total_realized_pnl, 2),
+        "gross_wins": round(gross_wins, 2),
+        "gross_losses": round(gross_losses, 2),
+        "profit_factor": profit_factor,
+        "avg_winner_pct": avg_winner_pct,
+        "avg_loser_pct": avg_loser_pct,
+        "avg_days_held": avg_days_held,
+        "good_exits_count": good_exits_count,
+        "left_on_table_count": left_on_table_count,
+        "net_exit_timing_dollars": round(net_exit_timing_dollars, 2),
+        "reentry_count": reentry_count,
+        "by_exit_tag": by_exit_tag,
+        "trades": trades,
+    }
 
 
 def delete_transaction(conn: sqlite3.Connection, tx_id: int) -> Dict[str, Any]:

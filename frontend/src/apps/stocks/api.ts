@@ -26,6 +26,8 @@ import type {
   PortfolioCorrelationResponse,
   PortfolioHistoryResponse,
   PortfolioSummaryResponse,
+  PortfolioTransactionItem,
+  ClosedTradesScorecardResponse,
   PreBuyAiRankResponse,
   PreBuyPromoteResponse,
   PreBuyScorecardResponse,
@@ -257,6 +259,7 @@ export const api = {
       price_target?: number | null;
       target_weight_pct?: number | null;
       notes?: string;
+      exit_tag?: string;
     }
   ) =>
     request<PortfolioSummaryResponse>(`/api/portfolio/holdings/${encodeURIComponent(symbol)}/trade`, {
@@ -288,6 +291,18 @@ export const api = {
   deletePortfolioTransaction: (txId: number) =>
     request<PortfolioSummaryResponse>(`/api/portfolio/transactions/${txId}`, {
       method: "DELETE",
+    }),
+  getClosedTrades: (timeframe: "all" | "ytd" | "1y" | "90d" = "all") =>
+    request<ClosedTradesScorecardResponse>(
+      `/api/portfolio/closed-trades?timeframe=${encodeURIComponent(timeframe)}`
+    ),
+  updatePortfolioTransaction: (
+    txId: number,
+    payload: { exit_tag?: string; notes?: string }
+  ) =>
+    request<PortfolioTransactionItem>(`/api/portfolio/transactions/${txId}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
     }),
   getPortfolioHistory: (period = "3M", mode: "auto" | "snapshots" | "backfill" = "auto") =>
     request<PortfolioHistoryResponse>(

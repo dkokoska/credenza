@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { ArrowDownRight, ArrowUpRight, Check, Loader2, X } from "lucide-react";
 import { api } from "../api";
+import { EXIT_REASON_TAGS } from "./ClosedTradesPanel";
 import type { PortfolioHoldingItem, PortfolioSummaryResponse } from "../types";
 import { fmtNum, fmtPrice } from "../utils/format";
 
@@ -26,6 +27,7 @@ export const PortfolioTradeModal: React.FC<Props> = ({
   const [price, setPrice] = useState("");
   const [adjustCash, setAdjustCash] = useState(true);
   const [notes, setNotes] = useState("");
+  const [exitTag, setExitTag] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -37,6 +39,7 @@ export const PortfolioTradeModal: React.FC<Props> = ({
     setShares("");
     setAdjustCash(true);
     setNotes("");
+    setExitTag("");
     setError(null);
   }, [holding, initialAction]);
 
@@ -99,6 +102,7 @@ export const PortfolioTradeModal: React.FC<Props> = ({
         price: priceNum,
         adjust_cash: adjustCash,
         notes: notes.trim(),
+        exit_tag: action === "sell" ? exitTag : "",
       });
       onExecuted(next);
     } catch (err) {
@@ -239,6 +243,28 @@ export const PortfolioTradeModal: React.FC<Props> = ({
               />
             </label>
           </div>
+
+          {action === "sell" && (
+            <div className="space-y-1.5">
+              <span className="text-slate-400 block font-medium">Exit Reason (optional)</span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {EXIT_REASON_TAGS.map((tag) => (
+                  <button
+                    key={tag}
+                    type="button"
+                    onClick={() => setExitTag((prev) => (prev === tag ? "" : tag))}
+                    className={`px-2 py-0.5 rounded border text-[11px] font-medium transition ${
+                      exitTag === tag
+                        ? "bg-rose-500/20 border-rose-500/45 text-rose-200"
+                        : "bg-slate-900 border-slate-700 text-slate-400 hover:text-slate-200"
+                    }`}
+                  >
+                    {tag}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
 
           <label className="space-y-1 block">
             <span className="text-slate-400 block font-medium">Trade Note (optional)</span>

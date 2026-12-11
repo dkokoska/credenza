@@ -5,6 +5,7 @@ from fastapi import APIRouter, HTTPException, Query
 from ....core.database import get_connection
 from ..models import (
     AiBriefRequest,
+    ClosedTradesScorecardResponse,
     PortfolioAiReviewResponse,
     PortfolioCashFlowRequest,
     PortfolioCashUpdate,
@@ -15,6 +16,7 @@ from ..models import (
     PortfolioSummaryResponse,
     PortfolioTradeRequest,
     PortfolioTransactionItem,
+    PortfolioTransactionMetaUpdate,
 )
 from ..portfolio import (
     apply_cash_flow,
@@ -23,12 +25,14 @@ from ..portfolio import (
     execute_trade,
     generate_portfolio_review,
     get_cached_portfolio_review,
+    get_closed_trades_scorecard,
     get_portfolio_correlation,
     get_portfolio_history,
     get_portfolio_summary,
     list_transactions,
     update_holding,
     update_portfolio_cash,
+    update_transaction_meta,
     upsert_holding,
 )
 
@@ -109,6 +113,7 @@ def trade_portfolio_holding(symbol: str, payload: PortfolioTradeRequest):
             price_target=payload.price_target,
             target_weight_pct=payload.target_weight_pct,
             notes=payload.notes,
+            exit_tag=payload.exit_tag,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
@@ -158,6 +163,31 @@ def read_portfolio_transactions(limit: int = Query(default=50, ge=1, le=200)):
     conn = get_connection()
     try:
         return list_transactions(conn, limit=limit)
+    finally:
+        conn.close()
+
+
+@router.get("/closed-trades", response_model=ClosedTradesScorecardResponse)
+def read_closed_trades(timeframe: str = Query(default="all")):
+    conn = get_connection()
+    try:
+        return get_closed_trades_scorecard(conn, timeframe=timeframe)
+    finally:
+        conn.close()
+
+
+@router.patch("/transactions/{tx_id}", response_model=PortfolioTransactionItem)
+def patch_portfolio_transaction_meta(tx_id: int, payload: PortfolioTransactionMetaUpdate):
+    conn = get_connection()
+    try:
+        return update_transaction_meta(
+            conn,
+            tx_id=tx_id,
+            exit_tag=payload.exit_tag,
+            notes=payload.notes,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
     finally:
         conn.close()
 

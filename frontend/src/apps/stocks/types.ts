@@ -670,7 +670,68 @@ export interface PortfolioTransactionItem {
   cash_delta: number;
   realized_pnl?: number | null;
   notes: string;
+  exit_tag?: string;
   created_at: string;
+}
+
+export interface ClosedTradeItem {
+  tx_id: number;
+  symbol: string;
+  name?: string | null;
+  sector?: string | null;
+  action: string;
+  closed_at: string;
+  shares_sold: number;
+  entry_price?: number | null;
+  exit_price?: number | null;
+  cost_basis?: number | null;
+  proceeds?: number | null;
+  realized_pnl?: number | null;
+  realized_return_pct?: number | null;
+  days_held?: number | null;
+  still_held: boolean;
+  current_price?: number | null;
+  since_sold_pct?: number | null;
+  since_sold_dollar_impact?: number | null;
+  exit_verdict?: "Good Exit" | "Left on Table" | "Flat Since Exit" | string | null;
+  reentry_badge?: "At Model Bear" | "Pullback Re-Entry" | "Oversold Watch" | string | null;
+  composite_score?: number | null;
+  model_base_target?: number | null;
+  model_bear_target?: number | null;
+  exit_tag: string;
+  notes: string;
+}
+
+export interface ClosedTradeTagSummary {
+  tag: string;
+  count: number;
+  winners: number;
+  losers: number;
+  win_rate_pct?: number | null;
+  total_realized_pnl: number;
+  avg_since_sold_pct?: number | null;
+}
+
+export interface ClosedTradesScorecardResponse {
+  timeframe: string;
+  trade_count: number;
+  winners_count: number;
+  losers_count: number;
+  breakeven_count: number;
+  win_rate_pct?: number | null;
+  total_realized_pnl: number;
+  gross_wins: number;
+  gross_losses: number;
+  profit_factor?: number | null;
+  avg_winner_pct?: number | null;
+  avg_loser_pct?: number | null;
+  avg_days_held?: number | null;
+  good_exits_count: number;
+  left_on_table_count: number;
+  net_exit_timing_dollars: number;
+  reentry_count: number;
+  by_exit_tag: ClosedTradeTagSummary[];
+  trades: ClosedTradeItem[];
 }
 
 export interface PortfolioDividendEvent {
