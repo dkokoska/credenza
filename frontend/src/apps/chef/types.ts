@@ -122,6 +122,8 @@ export interface ChefSettings {
   default_servings: number;
   dietary_notes: string;
   equipment: string[];
+  kaggle_username?: string;
+  kaggle_key_configured?: boolean;
 }
 
 export interface ChefOverview {
@@ -172,6 +174,7 @@ export interface DatasetPreviewItem {
   author: string;
   language: string;
   category: string;
+  cuisine?: string;
   tags: string[];
   ingredient_count: number;
   step_count: number;
@@ -189,6 +192,7 @@ export interface DatasetPreviewResponse {
   languages: DatasetFacetCount[];
   top_sources: DatasetFacetCount[];
   categories: DatasetFacetCount[];
+  top_cuisines?: DatasetFacetCount[];
   top_tags: DatasetFacetCount[];
   items: DatasetPreviewItem[];
 }

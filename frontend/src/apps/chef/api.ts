@@ -17,7 +17,7 @@ export const chefApi = {
 
   getSettings: () => request<ChefSettings>("/api/chef/settings"),
 
-  updateSettings: (payload: Partial<ChefSettings>) =>
+  updateSettings: (payload: Partial<ChefSettings> & { kaggle_key?: string }) =>
     request<ChefSettings>("/api/chef/settings", {
       method: "PUT",
       body: JSON.stringify(payload),
@@ -136,12 +136,14 @@ export const chefApi = {
     source_filter?: string;
     language?: string;
     category?: string;
+    cuisine?: string;
     limit?: number;
     offset?: number;
   }) =>
     request<DatasetPreviewResponse>("/api/chef/import/dataset/preview", {
       method: "POST",
       body: JSON.stringify(payload),
+      timeoutMs: 240_000,
     }),
 
   uploadDatasetFile: (file: File) => {
@@ -150,6 +152,7 @@ export const chefApi = {
     return request<DatasetPreviewResponse>("/api/chef/import/dataset/upload", {
       method: "POST",
       body: fd,
+      timeoutMs: 240_000,
     });
   },
 
@@ -162,12 +165,14 @@ export const chefApi = {
     source_filter?: string;
     language?: string;
     category?: string;
+    cuisine?: string;
     limit?: number;
     skip_duplicates?: boolean;
   }) =>
     request<DatasetImportResponse>("/api/chef/import/dataset/import", {
       method: "POST",
       body: JSON.stringify(payload),
+      timeoutMs: 240_000,
     }),
 
   scanFridgeIngredients: (file: File) => {

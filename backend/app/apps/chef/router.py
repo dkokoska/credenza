@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 import re
+import tempfile
 from typing import Any, Dict, List, Optional
 import uuid
 from zoneinfo import ZoneInfo
@@ -146,6 +147,8 @@ def save_chef_settings(payload: ChefSettingsUpdate):
             default_servings=payload.default_servings,
             dietary_notes=payload.dietary_notes,
             equipment=payload.equipment,
+            kaggle_username=payload.kaggle_username,
+            kaggle_key=payload.kaggle_key,
         )
     finally:
         conn.close()
@@ -421,6 +424,7 @@ def preview_dataset_endpoint(payload: DatasetPreviewRequest):
             source_filter=payload.source_filter,
             language=payload.language,
             category=payload.category,
+            cuisine=payload.cuisine,
             limit=payload.limit,
             offset=payload.offset,
         )
@@ -432,17 +436,30 @@ def preview_dataset_endpoint(payload: DatasetPreviewRequest):
 
 @router.post("/import/dataset/upload")
 async def upload_dataset_endpoint(file: UploadFile = File(...)):
-    raw = await file.read()
+    spooled = tempfile.SpooledTemporaryFile(max_size=32 * 1024 * 1024)
+    total = 0
+    max_bytes = 500 * 1024 * 1024
+    while True:
+        chunk = await file.read(1024 * 1024)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > max_bytes:
+            spooled.close()
+            raise HTTPException(status_code=400, detail="Uploaded dataset exceeds 500 MB safety limit.")
+        spooled.write(chunk)
+    spooled.seek(0)
     conn = get_chef_connection()
     try:
         return preview_uploaded_dataset(
             conn,
             filename=file.filename or "dataset.json",
-            raw_bytes=raw,
+            raw_bytes=spooled,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     finally:
+        spooled.close()
         conn.close()
 
 
@@ -460,6 +477,7 @@ def import_dataset_endpoint(payload: DatasetImportRequest):
             source_filter=payload.source_filter,
             language=payload.language,
             category=payload.category,
+            cuisine=payload.cuisine,
             limit=payload.limit,
             skip_duplicates=payload.skip_duplicates,
         )

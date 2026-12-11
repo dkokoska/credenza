@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import json
+import os
 from pathlib import Path
 import re
 import sqlite3
@@ -648,6 +649,41 @@ def _row_to_grocery(row: sqlite3.Row) -> Dict[str, Any]:
     }
 
 
+def get_kaggle_credentials(conn: Optional[sqlite3.Connection] = None) -> Tuple[str, str]:
+    """Resolve Kaggle (username, key) from chef_settings, environment variables, or ~/.kaggle/kaggle.json."""
+    u = ""
+    k = ""
+    if conn is not None:
+        try:
+            rows = conn.execute(
+                "SELECT key, value FROM chef_settings WHERE key IN ('kaggle_username', 'kaggle_key')"
+            ).fetchall()
+            kv = {str(r["key"]): str(r["value"]).strip() for r in rows}
+            u = kv.get("kaggle_username", "")
+            k = kv.get("kaggle_key", "")
+        except Exception:
+            pass
+    if u and k:
+        return u, k
+
+    env_u = (os.environ.get("KAGGLE_USERNAME") or "").strip()
+    env_k = (os.environ.get("KAGGLE_KEY") or "").strip()
+    if env_u and env_k:
+        return env_u, env_k
+
+    kfile = Path.home() / ".kaggle" / "kaggle.json"
+    if kfile.is_file():
+        try:
+            data = json.loads(kfile.read_text(encoding="utf-8"))
+            fu = str(data.get("username") or "").strip()
+            fk = str(data.get("key") or "").strip()
+            if fu and fk:
+                return fu, fk
+        except Exception:
+            pass
+    return u, ""
+
+
 def get_chef_settings(conn: sqlite3.Connection) -> Dict[str, Any]:
     rows = conn.execute("SELECT key, value FROM chef_settings").fetchall()
     kv = {str(r["key"]): str(r["value"]) for r in rows}
@@ -664,10 +700,13 @@ def get_chef_settings(conn: sqlite3.Connection) -> Dict[str, Any]:
                 eq = [str(x).strip() for x in parsed if str(x).strip()]
         except Exception:
             pass
+    k_user, k_key = get_kaggle_credentials(conn)
     return {
         "default_servings": servings,
         "dietary_notes": dietary_notes,
         "equipment": eq,
+        "kaggle_username": k_user,
+        "kaggle_key_configured": bool(k_user and k_key),
     }
 
 
@@ -677,6 +716,8 @@ def update_chef_settings(
     default_servings: Optional[int] = None,
     dietary_notes: Optional[str] = None,
     equipment: Optional[List[str]] = None,
+    kaggle_username: Optional[str] = None,
+    kaggle_key: Optional[str] = None,
 ) -> Dict[str, Any]:
     if default_servings is not None:
         val = str(max(1, min(24, int(default_servings))))
@@ -695,6 +736,20 @@ def update_chef_settings(
             "INSERT OR REPLACE INTO chef_settings (key, value) VALUES ('equipment', ?)",
             (json.dumps(clean_eq),),
         )
+    if kaggle_username is not None:
+        conn.execute(
+            "INSERT OR REPLACE INTO chef_settings (key, value) VALUES ('kaggle_username', ?)",
+            (str(kaggle_username).strip(),),
+        )
+    if kaggle_key is not None:
+        clean_key = str(kaggle_key).strip()
+        if clean_key == "":
+            conn.execute("DELETE FROM chef_settings WHERE key = 'kaggle_key'")
+        else:
+            conn.execute(
+                "INSERT OR REPLACE INTO chef_settings (key, value) VALUES ('kaggle_key', ?)",
+                (clean_key,),
+            )
     conn.commit()
     return get_chef_settings(conn)
 

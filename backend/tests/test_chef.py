@@ -525,3 +525,149 @@ def test_chef_dataset_import_github_gitlab_bbc_and_upload(chef_client, monkeypat
     assert r_up_imp.status_code == 200, r_up_imp.text
     assert r_up_imp.json()["imported_count"] == 1
 
+
+def test_chef_kaggle_extended_64k_csv_and_credentials(chef_client, monkeypatch):
+    import csv
+
+    _, _, client = chef_client
+    dataset_import.clear_dataset_import_cache()
+
+    # 1. URL spec parser supports both base 64k and extended 64k Kaggle URLs
+    assert dataset_import.parse_kaggle_dataset_spec(
+        "https://www.kaggle.com/datasets/prashantsingh001/recipes-dataset-64k-dishes"
+    ) == ("prashantsingh001", "recipes-dataset-64k-dishes")
+    assert dataset_import.parse_kaggle_dataset_spec(
+        "https://www.kaggle.com/datasets/wafaaelhusseini/extended-recipes-dataset-64k-dishes?select=recipes_extended.csv"
+    ) == ("wafaaelhusseini", "extended-recipes-dataset-64k-dishes")
+
+    # 2. Save & mask Kaggle credentials cleanly (never leak kaggle_key!)
+    r_save = client.put(
+        "/api/chef/settings",
+        json={"kaggle_username": "davidchef", "kaggle_key": "secret-kaggle-token-99"},
+    )
+    assert r_save.status_code == 200, r_save.text
+    s_body = r_save.json()
+    assert s_body["kaggle_username"] == "davidchef"
+    assert s_body["kaggle_key_configured"] is True
+    assert "kaggle_key" not in s_body
+
+    # 3. Mock Kaggle download returning ZIP with enriched recipes_extended.csv + duplicate .jsonl
+    csv_buf = io.StringIO()
+    writer = csv.DictWriter(
+        csv_buf,
+        fieldnames=[
+            "recipe_title",
+            "course",
+            "cuisine_list",
+            "taste_profile",
+            "difficulty",
+            "is_gluten_free",
+            "est_prep_time_min",
+            "est_cook_time_min",
+            "ingredients",
+            "directions",
+        ],
+    )
+    writer.writeheader()
+    writer.writerow(
+        {
+            "recipe_title": "Saffron Seafood Zarzuela",
+            "course": "Main Course",
+            "cuisine_list": "['Spanish', 'Mediterranean']",
+            "taste_profile": "savory",
+            "difficulty": "medium",
+            "is_gluten_free": "True",
+            "est_prep_time_min": "20",
+            "est_cook_time_min": "30",
+            "ingredients": "['1 lb mussels', '2 tbsp olive oil', '3 cloves garlic, minced']",
+            "directions": json.dumps(["Sauté garlic 2 minutes.", "Simmer mussels in broth 6 minutes."]),
+        }
+    )
+    writer.writerow(
+        {
+            "recipe_title": "Maple Bourbon Pecan Tart",
+            "course": "Dessert",
+            "cuisine_list": "['American']",
+            "taste_profile": "sweet",
+            "difficulty": "easy",
+            "is_gluten_free": "False",
+            "est_prep_time_min": "15",
+            "est_cook_time_min": "40",
+            "ingredients": "['2 cups pecans', '1/2 cup maple syrup']",
+            "directions": json.dumps(["Bake tart for 40 minutes at 350F."]),
+        }
+    )
+
+    zbuf = io.BytesIO()
+    with zipfile.ZipFile(zbuf, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("recipes_extended.csv", csv_buf.getvalue())
+        # Companion JSONL repeating one title -> must deduplicate cleanly
+        zf.writestr(
+            "companion.jsonl",
+            json.dumps(
+                {
+                    "recipe_title": "Saffron Seafood Zarzuela",
+                    "ingredients": ["1 lb mussels"],
+                    "directions": ["Simmer 6 minutes."],
+                }
+            )
+            + "\n",
+        )
+    kaggle_zip = zbuf.getvalue()
+
+    seen_auth = {}
+
+    def fake_download_kaggle(chef_conn, owner, slug):
+        u, k = chef_db.get_kaggle_credentials(chef_conn)
+        seen_auth["pair"] = (u, k)
+        return io.BytesIO(kaggle_zip), "zip"
+
+    monkeypatch.setattr(dataset_import, "_download_kaggle_dataset", fake_download_kaggle)
+
+    r_prev = client.post(
+        "/api/chef/import/dataset/preview",
+        json={
+            "source": "https://www.kaggle.com/datasets/wafaaelhusseini/extended-recipes-dataset-64k-dishes",
+            "cuisine": "Spanish",
+        },
+    )
+    assert r_prev.status_code == 200, r_prev.text
+    assert seen_auth["pair"] == ("davidchef", "secret-kaggle-token-99")
+    prev_body = r_prev.json()
+    assert prev_body["total_in_dataset"] == 2
+    assert prev_body["filtered_count"] == 1
+    assert any(c["value"] == "Spanish" for c in prev_body["top_cuisines"])
+    assert prev_body["items"][0]["category"] == "Dinner"
+    assert "gluten-free" in prev_body["items"][0]["tags"]
+
+    r_imp = client.post(
+        "/api/chef/import/dataset/import",
+        json={
+            "source": "https://www.kaggle.com/datasets/wafaaelhusseini/extended-recipes-dataset-64k-dishes",
+            "cuisine": "Spanish",
+            "limit": 10,
+        },
+    )
+    assert r_imp.status_code == 200, r_imp.text
+    assert r_imp.json()["imported_count"] == 1
+
+    # Verify lazy materialization created aisle tags & step timers in SQLite
+    recs = client.get("/api/chef/recipes?q=Zarzuela").json()
+    assert len(recs) == 1
+    zarz = recs[0]
+    assert zarz["cuisine"] == "Spanish"
+    assert zarz["prep_minutes"] == 20
+    assert zarz["cook_minutes"] == 30
+    assert zarz["steps"][0]["duration_sec"] == 120
+    assert zarz["ingredients"][2]["aisle"] == "Produce"
+
+    # 4. Raw .csv file upload works directly via streaming endpoint
+    raw_csv_bytes = csv_buf.getvalue().encode("utf-8")
+    r_csv_up = client.post(
+        "/api/chef/import/dataset/upload",
+        files={"file": ("recipes_extended.csv", raw_csv_bytes, "text/csv")},
+    )
+    assert r_csv_up.status_code == 200, r_csv_up.text
+    assert r_csv_up.json()["total_in_dataset"] == 2
+
+

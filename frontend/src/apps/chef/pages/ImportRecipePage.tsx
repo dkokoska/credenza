@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
   Camera,
   CheckCircle2,
@@ -8,6 +8,7 @@ import {
   Loader2,
   Plus,
   Search,
+  ShieldCheck,
   Sparkles,
   Trash2,
   Upload,
@@ -30,12 +31,22 @@ type ImportMode = "url" | "photo" | "youtube" | "dataset" | "ai";
 
 const DATASET_PRESETS = [
   {
-    label: "dpapathanasiou/recipes (GitHub)",
+    label: "Kaggle Extended 64k Dishes",
+    source: "https://www.kaggle.com/datasets/wafaaelhusseini/extended-recipes-dataset-64k-dishes",
+    badge: "Kaggle 64k+",
+  },
+  {
+    label: "Kaggle 64k Dishes (Base)",
+    source: "https://www.kaggle.com/datasets/prashantsingh001/recipes-dataset-64k-dishes",
+    badge: "Kaggle 64k",
+  },
+  {
+    label: "dpapathanasiou/recipes",
     source: "dpapathanasiou/recipes",
     badge: "GitHub JSON",
   },
   {
-    label: "Salzburg BBC Good Food (1,600+ JSON)",
+    label: "Salzburg BBC Good Food (1,600+)",
     source: "https://frosch.cosy.sbg.ac.at/datasets/json/recipes",
     badge: "GitLab JSON",
   },
@@ -76,17 +87,35 @@ export const ImportRecipePage: React.FC<Props> = ({ onSaved, onOpenVault }) => {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // Bulk GitHub / Dataset state
+  // Bulk GitHub / Kaggle / Dataset state
   const [datasetInput, setDatasetInput] = useState("dpapathanasiou/recipes");
   const [datasetPreview, setDatasetPreview] = useState<DatasetPreviewResponse | null>(null);
   const [dsQuery, setDsQuery] = useState("");
   const [dsSourceFilter, setDsSourceFilter] = useState("");
   const [dsCategory, setDsCategory] = useState("");
+  const [dsCuisine, setDsCuisine] = useState("");
   const [dsTag, setDsTag] = useState("");
   const [dsLanguage, setDsLanguage] = useState("");
   const [selectedKeys, setSelectedKeys] = useState<Set<string>>(new Set());
   const [dsBusy, setDsBusy] = useState<string | null>(null);
   const [dsImportRes, setDsImportRes] = useState<DatasetImportResponse | null>(null);
+
+  // Kaggle API credentials state
+  const [kaggleOpen, setKaggleOpen] = useState(false);
+  const [kaggleUsername, setKaggleUsername] = useState("");
+  const [kaggleKey, setKaggleKey] = useState("");
+  const [kaggleConfigured, setKaggleConfigured] = useState(false);
+  const [kaggleNotice, setKaggleNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    chefApi
+      .getSettings()
+      .then((s) => {
+        setKaggleUsername(s.kaggle_username || "");
+        setKaggleConfigured(Boolean(s.kaggle_key_configured));
+      })
+      .catch(() => {});
+  }, []);
 
   const handleExtractUrl = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -159,6 +188,7 @@ export const ImportRecipePage: React.FC<Props> = ({ onSaved, onOpenVault }) => {
       setDsQuery("");
       setDsSourceFilter("");
       setDsCategory("");
+      setDsCuisine("");
       setDsTag("");
       setDsLanguage("");
     }
@@ -168,6 +198,7 @@ export const ImportRecipePage: React.FC<Props> = ({ onSaved, onOpenVault }) => {
         query: resetFilters ? "" : dsQuery,
         source_filter: resetFilters ? "" : dsSourceFilter,
         category: resetFilters ? "" : dsCategory,
+        cuisine: resetFilters ? "" : dsCuisine,
         tag: resetFilters ? "" : dsTag,
         language: resetFilters ? "" : dsLanguage,
         limit: 60,
@@ -178,6 +209,24 @@ export const ImportRecipePage: React.FC<Props> = ({ onSaved, onOpenVault }) => {
       setError(err instanceof Error ? err.message : "Failed scanning repository/dataset");
     } finally {
       setDsBusy(null);
+    }
+  };
+
+  const handleSaveKaggleCreds = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setKaggleNotice(null);
+    setError(null);
+    try {
+      const updated = await chefApi.updateSettings({
+        kaggle_username: kaggleUsername.trim(),
+        ...(kaggleKey.trim() ? { kaggle_key: kaggleKey.trim() } : {}),
+      });
+      setKaggleConfigured(Boolean(updated.kaggle_key_configured));
+      setKaggleKey("");
+      setKaggleNotice("Kaggle credentials saved.");
+      setKaggleOpen(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed saving Kaggle credentials");
     }
   };
 
@@ -213,6 +262,7 @@ export const ImportRecipePage: React.FC<Props> = ({ onSaved, onOpenVault }) => {
         query: onlySelected ? "" : dsQuery,
         source_filter: onlySelected ? "" : dsSourceFilter,
         category: onlySelected ? "" : dsCategory,
+        cuisine: onlySelected ? "" : dsCuisine,
         tag: onlySelected ? "" : dsTag,
         language: onlySelected ? "" : dsLanguage,
         limit,
@@ -227,6 +277,7 @@ export const ImportRecipePage: React.FC<Props> = ({ onSaved, onOpenVault }) => {
         query: dsQuery,
         source_filter: dsSourceFilter,
         category: dsCategory,
+        cuisine: dsCuisine,
         tag: dsTag,
         language: dsLanguage,
         limit: 60,
@@ -387,19 +438,71 @@ export const ImportRecipePage: React.FC<Props> = ({ onSaved, onOpenVault }) => {
           <div className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="text-xs text-slate-300">
-                Scan public GitHub/GitLab recipe repos, raw <span className="font-mono text-orange-300">.json/.zip</span> datasets, or upload a local archive in bulk (zero API key required).
+                Scan public GitHub/GitLab recipe repos, Kaggle datasets, raw <span className="font-mono text-orange-300">.json/.csv/.zip</span> URLs, or upload a local file.
               </div>
-              <label className="cursor-pointer px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-200 flex items-center gap-1.5">
-                {dsBusy === "upload" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5 text-orange-400" />}
-                Upload .json / .zip
-                <input
-                  type="file"
-                  accept=".json,.jsonl,.ndjson,.zip"
-                  onChange={handleUploadDatasetFile}
-                  className="hidden"
-                />
-              </label>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setKaggleOpen((v) => !v)}
+                  className={`px-3 py-1.5 rounded-lg border text-xs font-medium flex items-center gap-1.5 transition ${
+                    kaggleConfigured
+                      ? "bg-emerald-500/15 border-emerald-500/35 text-emerald-300"
+                      : "bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200"
+                  }`}
+                >
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  {kaggleConfigured ? "Kaggle Key Ready" : "Kaggle API Token"}
+                </button>
+                <label className="cursor-pointer px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-200 flex items-center gap-1.5">
+                  {dsBusy === "upload" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5 text-orange-400" />}
+                  Upload .json / .csv / .zip
+                  <input
+                    type="file"
+                    accept=".json,.jsonl,.ndjson,.csv,.zip"
+                    onChange={handleUploadDatasetFile}
+                    className="hidden"
+                  />
+                </label>
+              </div>
             </div>
+
+            {kaggleOpen && (
+              <form
+                onSubmit={handleSaveKaggleCreds}
+                className="bg-slate-950/70 border border-slate-800 rounded-xl p-3 space-y-2"
+              >
+                <div className="text-[11px] text-slate-400">
+                  Optional for gated Kaggle downloads (from <span className="text-slate-200">kaggle.com → Settings → Create New API Token</span>):
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                  <input
+                    type="text"
+                    placeholder="Kaggle Username"
+                    value={kaggleUsername}
+                    onChange={(e) => setKaggleUsername(e.target.value)}
+                    className="sm:col-span-4 px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-xs text-slate-100"
+                  />
+                  <input
+                    type="password"
+                    placeholder={kaggleConfigured ? "API Key saved (enter new key to replace)" : "Kaggle API Key"}
+                    value={kaggleKey}
+                    onChange={(e) => setKaggleKey(e.target.value)}
+                    className="sm:col-span-6 px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-xs text-slate-100"
+                  />
+                  <button
+                    type="submit"
+                    className="sm:col-span-2 px-3 py-1.5 rounded-lg bg-orange-500 hover:bg-orange-400 text-slate-950 font-bold text-xs"
+                  >
+                    Save Token
+                  </button>
+                </div>
+              </form>
+            )}
+            {kaggleNotice && (
+              <div className="px-3 py-1.5 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-300">
+                {kaggleNotice}
+              </div>
+            )}
 
             {/* Quick Presets */}
             <div className="flex flex-wrap items-center gap-2">
@@ -431,7 +534,7 @@ export const ImportRecipePage: React.FC<Props> = ({ onSaved, onOpenVault }) => {
             >
               <input
                 type="text"
-                placeholder="owner/repo, https://github.com/..., https://frosch.cosy.sbg.ac.at/datasets/json/recipes, or raw .json URL"
+                placeholder="owner/repo, https://www.kaggle.com/datasets/..., https://frosch.cosy.sbg.ac.at/datasets/json/recipes, or raw .csv/.json URL"
                 value={datasetInput}
                 onChange={(e) => setDatasetInput(e.target.value)}
                 className="flex-1 min-w-[260px] px-3.5 py-2.5 rounded-xl bg-slate-900 border border-slate-800 text-sm text-slate-100"
@@ -442,7 +545,7 @@ export const ImportRecipePage: React.FC<Props> = ({ onSaved, onOpenVault }) => {
                 className="px-5 py-2.5 rounded-xl bg-orange-500 hover:bg-orange-400 text-slate-950 font-bold text-xs flex items-center gap-1.5"
               >
                 {dsBusy === "preview" ? <Loader2 className="w-4 h-4 animate-spin" /> : <Search className="w-4 h-4" />}
-                {dsBusy === "preview" ? "Scanning Archive..." : "Scan Repository"}
+                {dsBusy === "preview" ? "Scanning Archive..." : "Scan Dataset"}
               </button>
             </form>
 
@@ -486,17 +589,17 @@ export const ImportRecipePage: React.FC<Props> = ({ onSaved, onOpenVault }) => {
                     placeholder="Filter by title or ingredient..."
                     value={dsQuery}
                     onChange={(e) => setDsQuery(e.target.value)}
-                    className="sm:col-span-4 px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-xs text-slate-100"
+                    className="sm:col-span-3 px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-xs text-slate-100"
                   />
                   <select
-                    value={dsSourceFilter}
-                    onChange={(e) => setDsSourceFilter(e.target.value)}
+                    value={dsCuisine}
+                    onChange={(e) => setDsCuisine(e.target.value)}
                     className="sm:col-span-2 px-2 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-xs text-slate-200"
                   >
-                    <option value="">All Sources</option>
-                    {datasetPreview.top_sources.map((s) => (
-                      <option key={s.value} value={s.value}>
-                        {s.value} ({s.count})
+                    <option value="">All Cuisines</option>
+                    {(datasetPreview.top_cuisines || []).map((c) => (
+                      <option key={c.value} value={c.value}>
+                        {c.value} ({c.count})
                       </option>
                     ))}
                   </select>
@@ -513,11 +616,23 @@ export const ImportRecipePage: React.FC<Props> = ({ onSaved, onOpenVault }) => {
                     ))}
                   </select>
                   <select
-                    value={dsTag}
-                    onChange={(e) => setDsTag(e.target.value)}
+                    value={dsSourceFilter}
+                    onChange={(e) => setDsSourceFilter(e.target.value)}
                     className="sm:col-span-2 px-2 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-xs text-slate-200"
                   >
-                    <option value="">All Tags</option>
+                    <option value="">All Sources</option>
+                    {datasetPreview.top_sources.map((s) => (
+                      <option key={s.value} value={s.value}>
+                        {s.value} ({s.count})
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    value={dsTag}
+                    onChange={(e) => setDsTag(e.target.value)}
+                    className="sm:col-span-1 px-2 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-xs text-slate-200"
+                  >
+                    <option value="">Tags</option>
                     {datasetPreview.top_tags.map((t) => (
                       <option key={t.value} value={t.value}>
                         {t.value} ({t.count})
@@ -612,6 +727,7 @@ export const ImportRecipePage: React.FC<Props> = ({ onSaved, onOpenVault }) => {
                             <div className="font-semibold text-slate-100 truncate">{item.title}</div>
                             <div className="text-[11px] text-slate-400 flex flex-wrap items-center gap-2">
                               {item.source && <span className="text-orange-300/90">{item.source}</span>}
+                              {item.cuisine && <span className="text-cyan-300/90">{item.cuisine}</span>}
                               <span>{item.category}</span>
                               <span>{item.ingredient_count} ing</span>
                               <span>{item.step_count} steps</span>

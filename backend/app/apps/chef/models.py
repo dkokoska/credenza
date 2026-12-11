@@ -198,12 +198,16 @@ class ChefSettingsUpdate(BaseModel):
     default_servings: Optional[int] = Field(default=None, ge=1, le=24)
     dietary_notes: Optional[str] = None
     equipment: Optional[List[str]] = None
+    kaggle_username: Optional[str] = None
+    kaggle_key: Optional[str] = None
 
 
 class ChefSettingsResponse(BaseModel):
     default_servings: int = 4
     dietary_notes: str = ""
     equipment: List[str] = Field(default_factory=list)
+    kaggle_username: str = ""
+    kaggle_key_configured: bool = False
 
 
 class ChefOverviewResponse(BaseModel):
@@ -273,6 +277,7 @@ class DatasetPreviewRequest(BaseModel):
     source_filter: str = ""
     language: str = ""
     category: str = ""
+    cuisine: str = ""
     limit: int = Field(default=60, ge=1, le=200)
     offset: int = Field(default=0, ge=0)
 
@@ -286,5 +291,6 @@ class DatasetImportRequest(BaseModel):
     source_filter: str = ""
     language: str = ""
     category: str = ""
+    cuisine: str = ""
     limit: int = Field(default=100, ge=1, le=1000)
     skip_duplicates: bool = True
