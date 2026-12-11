@@ -1,9 +1,14 @@
-import React from "react";
+import React, { useState } from "react";
 import {
   Camera,
+  ChevronDown,
+  ChevronRight,
   Flag,
+  Film,
   MapPin,
   MapPinOff,
+  RotateCcw,
+  Star,
   Trash2,
 } from "lucide-react";
 import type { PhotoFacetsResponse } from "../types";
@@ -11,6 +16,8 @@ import type { PhotoFacetsResponse } from "../types";
 interface Props {
   facets: PhotoFacetsResponse | null;
   totalActive: number;
+  mediaFilter: string;
+  minRating: number;
   activeFlag: string;
   hideRejects: boolean;
   cameraFilter: string;
@@ -18,6 +25,9 @@ interface Props {
   noGpsOnly: boolean;
   noCameraExif: boolean;
   viewingTrash: boolean;
+  hasAnyFilter?: boolean;
+  onSelectMedia: (media: string) => void;
+  onSelectMinRating: (rating: number) => void;
   onSelectFlag: (flag: string) => void;
   onToggleHideRejects: () => void;
   onSelectCamera: (cam: string) => void;
@@ -25,11 +35,14 @@ interface Props {
   onToggleNoGps: () => void;
   onToggleNoCameraExif: () => void;
   onToggleTrash: (open: boolean) => void;
+  onResetFilters?: () => void;
 }
 
 export const PhotoFolderSidebar: React.FC<Props> = ({
   facets,
   totalActive,
+  mediaFilter,
+  minRating,
   activeFlag,
   hideRejects,
   cameraFilter,
@@ -37,6 +50,9 @@ export const PhotoFolderSidebar: React.FC<Props> = ({
   noGpsOnly,
   noCameraExif,
   viewingTrash,
+  hasAnyFilter = false,
+  onSelectMedia,
+  onSelectMinRating,
   onSelectFlag,
   onToggleHideRejects,
   onSelectCamera,
@@ -44,18 +60,104 @@ export const PhotoFolderSidebar: React.FC<Props> = ({
   onToggleNoGps,
   onToggleNoCameraExif,
   onToggleTrash,
+  onResetFilters,
 }) => {
+  const [auditOpen, setAuditOpen] = useState(
+    Boolean(noGpsOnly || noCameraExif || viewingTrash)
+  );
+  const trashedCount = facets?.trashed_count ?? 0;
+
   return (
-    <aside className="hidden md:flex flex-col w-60 shrink-0 rounded-xl border border-slate-800/90 bg-[#0b1120] p-2.5 overflow-y-auto gap-3 text-xs">
-      {/* Culling Flags */}
+    <aside className="hidden md:flex flex-col w-56 shrink-0 rounded-xl border border-slate-800/90 bg-[#0b1120] p-3 overflow-y-auto gap-3 text-xs">
+      {/* Header */}
+      <div className="flex items-center justify-between px-0.5">
+        <span className="text-[11px] font-bold uppercase tracking-wider text-slate-300">
+          Filters
+        </span>
+        {hasAnyFilter && onResetFilters && (
+          <button
+            type="button"
+            onClick={onResetFilters}
+            className="inline-flex items-center gap-1 text-[10.5px] font-medium text-amber-300 hover:text-amber-200"
+          >
+            <RotateCcw className="w-3 h-3" /> Reset
+          </button>
+        )}
+      </div>
+
+      {/* Media Type */}
       <section className="space-y-1.5">
-        <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400 px-1 flex items-center gap-1">
+        <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400 px-0.5 flex items-center gap-1">
+          <Film className="w-3 h-3 text-cyan-400" />
+          Media Type
+        </div>
+        <div className="grid grid-cols-2 gap-1">
+          {[
+            { key: "", label: "All" },
+            { key: "photo", label: "Photos" },
+            { key: "raw", label: "RAW" },
+            { key: "video", label: "Video" },
+          ].map((m) => (
+            <button
+              key={m.key || "all"}
+              type="button"
+              onClick={() => {
+                onToggleTrash(false);
+                onSelectMedia(mediaFilter === m.key && m.key !== "" ? "" : m.key);
+              }}
+              className={`px-2 py-1 rounded text-[10.5px] border text-center transition ${
+                !viewingTrash && mediaFilter === m.key
+                  ? "bg-amber-500/20 border-amber-500/45 text-amber-200 font-semibold"
+                  : "bg-slate-900/70 border-slate-800 text-slate-300 hover:border-slate-700"
+              }`}
+            >
+              {m.label}
+            </button>
+          ))}
+        </div>
+      </section>
+
+      {/* Minimum Star Rating */}
+      <section className="space-y-1.5 pt-2 border-t border-slate-800/80">
+        <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400 px-0.5 flex items-center gap-1">
+          <Star className="w-3 h-3 text-amber-400" />
+          Rating
+        </div>
+        <div className="grid grid-cols-4 gap-1">
+          {[
+            { val: 0, label: "Any" },
+            { val: 3, label: "3+★" },
+            { val: 4, label: "4+★" },
+            { val: 5, label: "5★" },
+          ].map((r) => (
+            <button
+              key={r.val}
+              type="button"
+              onClick={() => {
+                onToggleTrash(false);
+                onSelectMinRating(minRating === r.val && r.val !== 0 ? 0 : r.val);
+              }}
+              className={`px-1.5 py-1 rounded text-[10.5px] border text-center transition ${
+                !viewingTrash && minRating === r.val
+                  ? "bg-amber-500/20 border-amber-500/45 text-amber-200 font-semibold"
+                  : "bg-slate-900/70 border-slate-800 text-slate-300 hover:border-slate-700"
+              }`}
+            >
+              {r.label}
+            </button>
+          ))}
+        </div>
+      </section>
+
+      {/* Culling Flags */}
+      <section className="space-y-1.5 pt-2 border-t border-slate-800/80">
+        <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400 px-0.5 flex items-center gap-1">
           <Flag className="w-3 h-3 text-emerald-400" />
           Culling Flags
         </div>
         <div className="grid grid-cols-2 gap-1">
           {[
-            { key: "", label: "All Flags", cnt: totalActive },
+            { key: "", label: "All", cnt: totalActive },
             { key: "pick", label: "Picks", cnt: facets?.flags?.pick ?? 0 },
             { key: "unflagged", label: "Unflagged", cnt: facets?.flags?.unflagged ?? 0 },
             { key: "reject", label: "Rejects", cnt: facets?.flags?.reject ?? 0 },
@@ -78,7 +180,7 @@ export const PhotoFolderSidebar: React.FC<Props> = ({
             </button>
           ))}
         </div>
-        <label className="flex items-center gap-2 px-1 py-0.5 text-[11px] text-slate-300 cursor-pointer select-none">
+        <label className="flex items-center gap-2 px-0.5 py-0.5 text-[11px] text-slate-300 cursor-pointer select-none">
           <input
             type="checkbox"
             checked={hideRejects}
@@ -89,76 +191,10 @@ export const PhotoFolderSidebar: React.FC<Props> = ({
         </label>
       </section>
 
-      {/* Audit & Trash */}
-      <section className="space-y-1 pt-2 border-t border-slate-800/80">
-        <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400 px-1">
-          Library Audit
-        </div>
-        <button
-          type="button"
-          onClick={() => {
-            onToggleTrash(false);
-            onToggleNoGps();
-          }}
-          className={`w-full flex items-center justify-between px-2 py-1 rounded text-[11px] transition ${
-            noGpsOnly
-              ? "bg-amber-500/20 text-amber-200 font-semibold"
-              : "text-slate-300 hover:bg-slate-800/60"
-          }`}
-        >
-          <span className="inline-flex items-center gap-1.5">
-            <MapPinOff className="w-3.5 h-3.5 text-slate-400" />
-            Missing GPS
-          </span>
-          <span className="text-[10px] tabular-nums text-slate-400">
-            {facets?.no_gps_count ?? 0}
-          </span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => {
-            onToggleTrash(false);
-            onToggleNoCameraExif();
-          }}
-          className={`w-full flex items-center justify-between px-2 py-1 rounded text-[11px] transition ${
-            noCameraExif
-              ? "bg-amber-500/20 text-amber-200 font-semibold"
-              : "text-slate-300 hover:bg-slate-800/60"
-          }`}
-        >
-          <span className="inline-flex items-center gap-1.5">
-            <Camera className="w-3.5 h-3.5 text-slate-400" />
-            No Camera EXIF
-          </span>
-          <span className="text-[10px] tabular-nums text-slate-400">
-            {facets?.no_exif_camera_count ?? 0}
-          </span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => onToggleTrash(!viewingTrash)}
-          className={`w-full flex items-center justify-between px-2 py-1 rounded text-[11px] transition ${
-            viewingTrash
-              ? "bg-rose-500/25 border border-rose-500/50 text-rose-200 font-semibold"
-              : "text-slate-300 hover:bg-slate-800/60"
-          }`}
-        >
-          <span className="inline-flex items-center gap-1.5">
-            <Trash2 className="w-3.5 h-3.5 text-rose-400" />
-            Trash Bin
-          </span>
-          <span className="text-[10px] tabular-nums text-rose-300">
-            {facets?.trashed_count ?? 0}
-          </span>
-        </button>
-      </section>
-
       {/* Top Locations */}
       {facets && facets.locations.length > 0 && (
         <section className="space-y-1 pt-2 border-t border-slate-800/80">
-          <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400 px-1 flex items-center gap-1">
+          <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400 px-0.5 flex items-center gap-1">
             <MapPin className="w-3 h-3 text-amber-400" />
             Locations
           </div>
@@ -188,7 +224,7 @@ export const PhotoFolderSidebar: React.FC<Props> = ({
       {/* Top Cameras */}
       {facets && facets.cameras.length > 0 && (
         <section className="space-y-1 pt-2 border-t border-slate-800/80">
-          <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400 px-1 flex items-center gap-1">
+          <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400 px-0.5 flex items-center gap-1">
             <Camera className="w-3 h-3 text-sky-400" />
             Cameras
           </div>
@@ -214,6 +250,88 @@ export const PhotoFolderSidebar: React.FC<Props> = ({
           </div>
         </section>
       )}
+
+      {/* Collapsible Library Audit & Trash */}
+      <section className="space-y-1 pt-2 border-t border-slate-800/80">
+        <button
+          type="button"
+          onClick={() => setAuditOpen((v) => !v)}
+          aria-expanded={auditOpen}
+          className="w-full flex items-center justify-between px-0.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-slate-400 hover:text-slate-200"
+        >
+          <span className="inline-flex items-center gap-1">
+            {auditOpen ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
+            Audit &amp; Trash
+          </span>
+          {trashedCount > 0 && (
+            <span className="px-1.5 py-0.2 rounded bg-rose-500/15 text-rose-300 font-mono text-[9.5px]">
+              {trashedCount}
+            </span>
+          )}
+        </button>
+
+        {auditOpen && (
+          <div className="space-y-1 pt-1">
+            <button
+              type="button"
+              onClick={() => {
+                onToggleTrash(false);
+                onToggleNoGps();
+              }}
+              className={`w-full flex items-center justify-between px-2 py-1 rounded text-[11px] transition ${
+                noGpsOnly
+                  ? "bg-amber-500/20 text-amber-200 font-semibold"
+                  : "text-slate-300 hover:bg-slate-800/60"
+              }`}
+            >
+              <span className="inline-flex items-center gap-1.5">
+                <MapPinOff className="w-3.5 h-3.5 text-slate-400" />
+                Missing GPS
+              </span>
+              <span className="text-[10px] tabular-nums text-slate-400">
+                {facets?.no_gps_count ?? 0}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                onToggleTrash(false);
+                onToggleNoCameraExif();
+              }}
+              className={`w-full flex items-center justify-between px-2 py-1 rounded text-[11px] transition ${
+                noCameraExif
+                  ? "bg-amber-500/20 text-amber-200 font-semibold"
+                  : "text-slate-300 hover:bg-slate-800/60"
+              }`}
+            >
+              <span className="inline-flex items-center gap-1.5">
+                <Camera className="w-3.5 h-3.5 text-slate-400" />
+                No Camera EXIF
+              </span>
+              <span className="text-[10px] tabular-nums text-slate-400">
+                {facets?.no_exif_camera_count ?? 0}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onToggleTrash(!viewingTrash)}
+              className={`w-full flex items-center justify-between px-2 py-1 rounded text-[11px] transition ${
+                viewingTrash
+                  ? "bg-rose-500/25 border border-rose-500/50 text-rose-200 font-semibold"
+                  : "text-slate-300 hover:bg-slate-800/60"
+              }`}
+            >
+              <span className="inline-flex items-center gap-1.5">
+                <Trash2 className="w-3.5 h-3.5 text-rose-400" />
+                Trash Bin
+              </span>
+              <span className="text-[10px] tabular-nums text-rose-300">{trashedCount}</span>
+            </button>
+          </div>
+        )}
+      </section>
     </aside>
   );
 };

@@ -14,12 +14,34 @@ interface Props {
   densityCols: number;
   aspectMode: PhotoAspectMode;
   groupBy: PhotoGroupBy;
+  captionMode?: "hover" | "always";
   onSelectYearMonth: (ym: string) => void;
   onSelectItem: (id: number, index: number, shiftKey: boolean) => void;
   onSelectBatch: (ids: number[], select: boolean) => void;
   onOpenLightbox: (id: number) => void;
   onToggleFavorite: (item: PhotoItem) => void;
   onLoadMore: () => void;
+}
+
+const MONTH_SHORT: Record<string, string> = {
+  "01": "Jan",
+  "02": "Feb",
+  "03": "Mar",
+  "04": "Apr",
+  "05": "May",
+  "06": "Jun",
+  "07": "Jul",
+  "08": "Aug",
+  "09": "Sep",
+  "10": "Oct",
+  "11": "Nov",
+  "12": "Dec",
+};
+
+function formatBucketMonth(m: string): string {
+  const clean = (m || "").trim();
+  const padded = clean.length === 1 ? `0${clean}` : clean;
+  return MONTH_SHORT[padded] || clean;
 }
 
 const HEADER_HEIGHT = 38;
@@ -53,6 +75,7 @@ export const VirtualizedPhotoGrid: React.FC<Props> = ({
   densityCols,
   aspectMode,
   groupBy,
+  captionMode = "hover",
   onSelectYearMonth,
   onSelectItem,
   onSelectBatch,
@@ -252,7 +275,7 @@ export const VirtualizedPhotoGrid: React.FC<Props> = ({
             <div className="h-full min-h-[280px] flex flex-col items-center justify-center text-center text-slate-400 space-y-2">
               <p className="text-sm font-semibold text-slate-200">No photos or videos match this view yet.</p>
               <p className="text-xs text-slate-500 max-w-md">
-                Drop photos in D:\credpic (and hit Update Vault) or adjust your sort/folder filters.
+                Drop photos in your vault folder and click Update Vault, or adjust your active filters.
               </p>
             </div>
           ) : (
@@ -335,8 +358,22 @@ export const VirtualizedPhotoGrid: React.FC<Props> = ({
                             />
                           )}
 
+                          {/* Persistent Favorite Corner Indicator (when captions are hover-only) */}
+                          {captionMode === "hover" && item.favorite && (
+                            <span
+                              title="Favorite"
+                              className="pointer-events-none absolute bottom-2 right-2 p-1 rounded-full bg-slate-950/60 backdrop-blur-[2px] text-rose-400 group-hover:opacity-0 transition-opacity"
+                            >
+                              <Heart className="w-3 h-3 fill-rose-400" />
+                            </span>
+                          )}
+
                           {/* Gradient scrim */}
-                          <div className="pointer-events-none absolute inset-x-0 bottom-0 h-14 bg-gradient-to-t from-slate-950/95 via-slate-950/55 to-transparent" />
+                          <div
+                            className={`pointer-events-none absolute inset-x-0 bottom-0 h-14 bg-gradient-to-t from-slate-950/95 via-slate-950/55 to-transparent transition-opacity ${
+                              captionMode === "hover" ? "opacity-0 group-hover:opacity-100" : "opacity-100"
+                            }`}
+                          />
 
                           {/* Selection Checkbox (supports Shift+Click range) */}
                           <button
@@ -388,7 +425,11 @@ export const VirtualizedPhotoGrid: React.FC<Props> = ({
 
                           {/* Bottom Metadata Strip */}
                           {cols <= 8 && (
-                            <div className="absolute inset-x-2 bottom-1.5 flex items-end justify-between gap-1 text-[10.5px]">
+                            <div
+                              className={`absolute inset-x-2 bottom-1.5 flex items-end justify-between gap-1 text-[10.5px] transition-opacity ${
+                                captionMode === "hover" ? "opacity-0 group-hover:opacity-100" : "opacity-100"
+                              }`}
+                            >
                               <div className="min-w-0">
                                 <div className="font-semibold text-slate-100 truncate">
                                   {item.location_label || item.filename}
@@ -454,39 +495,37 @@ export const VirtualizedPhotoGrid: React.FC<Props> = ({
         </div>
       </div>
 
-      {/* 50k+ Year / Month Timeline Scrubber */}
+      {/* Sleek Year / Month Timeline Scrubber */}
       {timelineBuckets.length > 0 && (
-        <aside className="hidden lg:flex flex-col w-28 shrink-0 rounded-xl border border-slate-800/80 bg-[#0b1120] p-2 overflow-y-auto gap-1.5">
-          <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400 px-1">
-            Timeline
-          </div>
+        <aside className="hidden lg:flex flex-col w-20 shrink-0 rounded-xl border border-slate-800/80 bg-[#0b1120] p-1.5 overflow-y-auto gap-1">
           <button
             type="button"
             onClick={() => onSelectYearMonth("")}
-            className={`text-left px-2 py-1 rounded text-[11px] font-semibold transition ${
+            className={`text-center px-1.5 py-1 rounded-md text-[10.5px] font-semibold transition ${
               !activeYearMonth
-                ? "bg-rose-500/20 text-rose-200 border border-rose-500/40"
-                : "text-slate-400 hover:text-slate-200"
+                ? "bg-amber-500/20 text-amber-200 border border-amber-500/40"
+                : "text-slate-400 hover:text-slate-200 border border-transparent"
             }`}
           >
-            All Dates
+            All
           </button>
           {yearsList.map(([yr, buckets]) => (
             <div key={yr} className="space-y-0.5 pt-1 border-t border-slate-800/70">
-              <div className="px-1 text-[10px] font-black text-amber-300">{yr}</div>
+              <div className="px-1 text-[10px] font-bold text-amber-300/90 tabular-nums">{yr}</div>
               {buckets.map((b) => (
                 <button
                   key={b.year_month}
                   type="button"
+                  title={`${formatBucketMonth(b.month)} ${yr}: ${b.count.toLocaleString()} items`}
                   onClick={() => onSelectYearMonth(activeYearMonth === b.year_month ? "" : b.year_month)}
-                  className={`w-full flex items-center justify-between px-1.5 py-0.5 rounded text-[10.5px] transition ${
+                  className={`w-full flex items-center justify-between px-1.5 py-0.5 rounded text-[10px] transition ${
                     activeYearMonth === b.year_month
                       ? "bg-amber-500/20 text-amber-200 font-bold"
                       : "text-slate-400 hover:text-slate-200 hover:bg-slate-800/60"
                   }`}
                 >
-                  <span>{b.month}</span>
-                  <span className="text-[9.5px] opacity-75 tabular-nums">{b.count}</span>
+                  <span>{formatBucketMonth(b.month)}</span>
+                  <span className="text-[9px] opacity-60 tabular-nums">{b.count}</span>
                 </button>
               ))}
             </div>

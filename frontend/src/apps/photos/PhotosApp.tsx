@@ -18,6 +18,7 @@ import {
   RotateCcw,
   Search,
   Shuffle,
+  SlidersHorizontal,
   Sparkles,
   Table2,
   Trash2,
@@ -130,9 +131,14 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
   const [groupBy, setGroupBy] = useState<PhotoGroupBy>(() =>
     readPref<PhotoGroupBy>("darkroom_group_by", "none")
   );
-  const [sidebarOpen, setSidebarOpen] = useState<boolean>(
-    () => readPref("darkroom_sidebar_open", "1") === "1"
+  const [captionMode, setCaptionMode] = useState<"hover" | "always">(() =>
+    readPref<"hover" | "always">("darkroom_caption_mode", "hover") === "always" ? "always" : "hover"
   );
+  const [sidebarOpen, setSidebarOpen] = useState<boolean>(
+    () => readPref<string>("darkroom_sidebar_open", "0") === "1"
+  );
+  const [viewPopoverOpen, setViewPopoverOpen] = useState(false);
+  const viewPopoverRef = useRef<HTMLDivElement | null>(null);
 
   // Interactive Selection, Lightbox, Date Repair, Studio & AI Lab focus
   const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
@@ -149,7 +155,26 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
   useEffect(() => writePref("darkroom_density_cols", String(densityCols)), [densityCols]);
   useEffect(() => writePref("darkroom_aspect_mode", aspectMode), [aspectMode]);
   useEffect(() => writePref("darkroom_group_by", groupBy), [groupBy]);
+  useEffect(() => writePref("darkroom_caption_mode", captionMode), [captionMode]);
   useEffect(() => writePref("darkroom_sidebar_open", sidebarOpen ? "1" : "0"), [sidebarOpen]);
+
+  useEffect(() => {
+    if (!viewPopoverOpen) return;
+    const onDocDown = (e: MouseEvent) => {
+      if (viewPopoverRef.current && !viewPopoverRef.current.contains(e.target as Node)) {
+        setViewPopoverOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setViewPopoverOpen(false);
+    };
+    document.addEventListener("mousedown", onDocDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDocDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [viewPopoverOpen]);
 
   // Sync URL query params like ?on_this_day=1&id=12
   useEffect(() => {
@@ -468,6 +493,114 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
       viewingTrash
   );
 
+  const secondaryFilterCount =
+    (mediaFilter ? 1 : 0) +
+    (minRating > 0 ? 1 : 0) +
+    (flagFilter ? 1 : 0) +
+    (hideRejects ? 1 : 0) +
+    (cameraFilter ? 1 : 0) +
+    (locationFilter ? 1 : 0) +
+    (noGpsOnly ? 1 : 0) +
+    (noCameraExif ? 1 : 0) +
+    (viewingTrash ? 1 : 0) +
+    (folderFilter ? 1 : 0) +
+    (activeYearMonth ? 1 : 0) +
+    (albumId != null ? 1 : 0) +
+    (hasEditsOnly ? 1 : 0) +
+    (creationsOnly ? 1 : 0);
+
+  const activeChips = useMemo(() => {
+    const chips: { key: string; label: string; onClear: () => void }[] = [];
+    if (mediaFilter) {
+      chips.push({
+        key: "media",
+        label: mediaFilter === "raw" ? "RAW" : mediaFilter === "video" ? "Videos" : "Photos",
+        onClear: () => setMediaFilter(""),
+      });
+    }
+    if (minRating > 0) {
+      chips.push({
+        key: "rating",
+        label: `${minRating}+★`,
+        onClear: () => setMinRating(0),
+      });
+    }
+    if (flagFilter) {
+      chips.push({
+        key: "flag",
+        label: flagFilter === "pick" ? "Picks" : flagFilter === "reject" ? "Rejects" : "Unflagged",
+        onClear: () => setFlagFilter(""),
+      });
+    }
+    if (hideRejects) {
+      chips.push({
+        key: "hideRejects",
+        label: "No Rejects",
+        onClear: () => setHideRejects(false),
+      });
+    }
+    if (locationFilter) {
+      chips.push({
+        key: "location",
+        label: locationFilter,
+        onClear: () => setLocationFilter(""),
+      });
+    }
+    if (cameraFilter) {
+      chips.push({
+        key: "camera",
+        label: cameraFilter,
+        onClear: () => setCameraFilter(""),
+      });
+    }
+    if (folderFilter) {
+      chips.push({
+        key: "folder",
+        label: folderFilter === "__root__" ? "Vault Root" : folderFilter,
+        onClear: () => setFolderFilter(null),
+      });
+    }
+    if (activeYearMonth) {
+      chips.push({
+        key: "ym",
+        label: activeYearMonth,
+        onClear: () => setActiveYearMonth(""),
+      });
+    }
+    if (albumId != null) {
+      const albName = albums.find((a) => a.id === albumId)?.name || `Album #${albumId}`;
+      chips.push({
+        key: "album",
+        label: albName,
+        onClear: () => setAlbumId(null),
+      });
+    }
+    if (noGpsOnly) {
+      chips.push({ key: "nogps", label: "No GPS", onClear: () => setNoGpsOnly(false) });
+    }
+    if (noCameraExif) {
+      chips.push({ key: "noexif", label: "No EXIF", onClear: () => setNoCameraExif(false) });
+    }
+    if (viewingTrash) {
+      chips.push({ key: "trash", label: "Trash", onClear: () => setViewingTrash(false) });
+    }
+    return chips;
+  }, [
+    mediaFilter,
+    minRating,
+    flagFilter,
+    hideRejects,
+    locationFilter,
+    cameraFilter,
+    folderFilter,
+    activeYearMonth,
+    albumId,
+    albums,
+    noGpsOnly,
+    noCameraExif,
+    viewingTrash,
+  ]);
+
   const tab = (activeTab || "photos_timeline") as PhotosTab;
   const pctDone =
     scanProgress && scanProgress.total_candidates > 0
@@ -485,13 +618,19 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
           <div className="min-w-0">
             <div className="flex items-center gap-2">
               <h1 className="text-sm font-black tracking-wide uppercase text-slate-100">Darkroom</h1>
-              <span className="px-2 py-0.5 rounded bg-slate-900 border border-slate-700 font-mono text-[10.5px] text-amber-300 truncate max-w-[210px]">
-                {stats?.active_root || "D:\\credpic"}
+              <span
+                title={stats?.active_root || "Vault root"}
+                className="text-[11px] font-mono text-slate-400 truncate max-w-[240px]"
+              >
+                {stats?.active_root || "Vault"}
               </span>
             </div>
             <div className="text-[11px] text-slate-400 tabular-nums">
-              {(stats?.total_items ?? total).toLocaleString()} items · {stats?.favorite_count ?? 0} favorites ·{" "}
-              {stats?.raw_count ?? 0} RAW · {stats?.video_count ?? 0} videos
+              {hasAnyFilter && stats?.total_items != null && total !== stats.total_items
+                ? `${total.toLocaleString()} of ${stats.total_items.toLocaleString()} items`
+                : `${(stats?.total_items ?? total).toLocaleString()} items`}{" "}
+              · {stats?.favorite_count ?? 0} favorites · {stats?.raw_count ?? 0} RAW ·{" "}
+              {stats?.video_count ?? 0} videos
             </div>
           </div>
         </div>
@@ -507,8 +646,18 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
                 if (tab !== "photos_timeline") onNavigateHash("#/photos/timeline");
               }}
               placeholder="Search city, camera, OCR, AI tags..."
-              className="w-56 pl-8 pr-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-slate-100 focus:outline-none focus:border-amber-400"
+              className="w-56 pl-8 pr-7 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-slate-100 focus:outline-none focus:border-amber-400"
             />
+            {searchQ && (
+              <button
+                type="button"
+                onClick={() => setSearchQ("")}
+                title="Clear search"
+                className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-100"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
           </div>
 
           <button
@@ -700,100 +849,89 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
             </div>
           )}
 
-          {/* Primary Sort, Group, View Mode & Filter Bar */}
+          {/* Streamlined Toolbar: Filters + Active Chips | Sort + View Options + Layout */}
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
-            <div className="flex flex-wrap items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5 min-w-0">
               <button
                 type="button"
                 onClick={() => setSidebarOpen((v) => !v)}
-                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border font-semibold ${
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border font-semibold transition ${
                   sidebarOpen
                     ? "bg-amber-500/15 border-amber-500/45 text-amber-200"
-                    : "bg-[#0d1424] border-slate-800 text-slate-300"
+                    : "bg-[#0d1424] border-slate-800 text-slate-300 hover:border-slate-700"
                 }`}
-                title="Toggle Culling, Audit, Location & Camera Filters"
+                title="Toggle Media, Rating, Culling, Location & Camera Filters"
               >
                 {sidebarOpen ? <PanelLeftClose className="w-3.5 h-3.5" /> : <PanelLeftOpen className="w-3.5 h-3.5" />}
-                Filters
+                <span>Filters</span>
+                {secondaryFilterCount > 0 && (
+                  <span className="px-1.5 py-0.2 rounded-full bg-amber-500/25 text-amber-200 text-[10px] font-bold tabular-nums">
+                    {secondaryFilterCount}
+                  </span>
+                )}
               </button>
 
               <button
                 type="button"
                 onClick={() => setFavoritesOnly((v) => !v)}
-                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border font-semibold ${
+                className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border font-semibold transition ${
                   favoritesOnly
                     ? "bg-rose-500/20 border-rose-500/45 text-rose-200"
-                    : "bg-[#0d1424] border-slate-800 text-slate-300"
+                    : "bg-[#0d1424] border-slate-800 text-slate-300 hover:border-slate-700"
                 }`}
               >
-                <Heart className="w-3.5 h-3.5" /> Favorites
+                <Heart className={`w-3.5 h-3.5 ${favoritesOnly ? "fill-rose-400 text-rose-400" : ""}`} />
+                <span>Favorites</span>
               </button>
 
               <button
                 type="button"
                 onClick={() => setOnThisDay((v) => !v)}
-                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border font-semibold ${
+                className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border font-semibold transition ${
                   onThisDay
                     ? "bg-amber-500/20 border-amber-500/45 text-amber-200"
-                    : "bg-[#0d1424] border-slate-800 text-slate-300"
+                    : "bg-[#0d1424] border-slate-800 text-slate-300 hover:border-slate-700"
                 }`}
               >
-                <Calendar className="w-3.5 h-3.5" /> On This Day ({stats?.on_this_day_count ?? 0})
+                <Calendar className="w-3.5 h-3.5" />
+                <span>
+                  On This Day
+                  {(stats?.on_this_day_count ?? 0) > 0 ? ` (${stats?.on_this_day_count})` : ""}
+                </span>
               </button>
 
-              <select
-                value={mediaFilter}
-                onChange={(e) => setMediaFilter(e.target.value)}
-                className="px-2 py-1 rounded-lg bg-[#0d1424] border border-slate-800 text-slate-200"
-              >
-                <option value="">All Media</option>
-                <option value="photo">Photos / HEIC</option>
-                <option value="raw">Camera RAW</option>
-                <option value="video">Home Videos</option>
-              </select>
-
-              <select
-                value={minRating}
-                onChange={(e) => setMinRating(Number(e.target.value))}
-                className="px-2 py-1 rounded-lg bg-[#0d1424] border border-slate-800 text-slate-200"
-              >
-                <option value={0}>Any ★</option>
-                <option value={3}>3+ ★</option>
-                <option value={4}>4+ ★</option>
-                <option value={5}>5 ★</option>
-              </select>
-
-              {folderFilter && (
+              {activeChips.map((chip) => (
                 <button
+                  key={chip.key}
                   type="button"
-                  onClick={() => setFolderFilter(null)}
-                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-500/15 border border-amber-500/40 text-amber-200"
-                  title="Clear active folder filter"
+                  onClick={chip.onClear}
+                  title={`Remove ${chip.label} filter`}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-500/15 border border-amber-500/35 text-amber-200 text-[11px] font-medium max-w-[160px]"
                 >
-                  <span>Folder: {folderFilter === "__root__" ? "(Vault Root)" : folderFilter}</span>
-                  <X className="w-3 h-3" />
+                  <span className="truncate">{chip.label}</span>
+                  <X className="w-3 h-3 shrink-0" />
                 </button>
-              )}
+              ))}
 
               {hasAnyFilter && (
                 <button
                   type="button"
                   onClick={resetFilters}
-                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-800 text-slate-200"
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-800/80 hover:bg-slate-800 text-slate-300 text-[11px]"
                 >
-                  <X className="w-3 h-3" /> Clear Filters
+                  Clear
                 </button>
               )}
             </div>
 
-            {/* Right-side Sort, Group, Density & View Mode Controls */}
+            {/* Right-side Sort, View Popover & Layout Switcher */}
             <div className="flex flex-wrap items-center gap-1.5">
               {/* Sort By + Direction */}
               <div className="inline-flex items-center rounded-lg border border-slate-800 bg-[#0d1424] overflow-hidden">
                 <select
                   value={sortBy}
                   onChange={(e) => setSortBy(e.target.value as PhotoSortBy)}
-                  className="px-2 py-1 bg-transparent text-slate-200 focus:outline-none"
+                  className="px-2.5 py-1.5 bg-transparent text-slate-200 focus:outline-none"
                   title="Sort Order"
                 >
                   <option value="captured_at" className="bg-slate-900">Sort: Date Taken</option>
@@ -811,7 +949,7 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
                   <button
                     type="button"
                     onClick={() => setRandomSeed((s) => (s * 48271) % 999983 || 17)}
-                    className="px-2 py-1 border-l border-slate-800 text-amber-300 hover:bg-slate-800"
+                    className="px-2 py-1.5 border-l border-slate-800 text-amber-300 hover:bg-slate-800"
                     title="Reshuffle order"
                   >
                     <Shuffle className="w-3.5 h-3.5" />
@@ -820,7 +958,7 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
                   <button
                     type="button"
                     onClick={() => setSortDir((d) => (d === "desc" ? "asc" : "desc"))}
-                    className="px-2 py-1 border-l border-slate-800 text-slate-300 hover:bg-slate-800"
+                    className="px-2 py-1.5 border-l border-slate-800 text-slate-300 hover:bg-slate-800"
                     title={sortDir === "desc" ? "Descending (Newest/Highest First)" : "Ascending"}
                   >
                     {sortDir === "desc" ? <ArrowDown className="w-3.5 h-3.5" /> : <ArrowUp className="w-3.5 h-3.5" />}
@@ -828,59 +966,113 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
                 )}
               </div>
 
-              {/* Group By (Grid mode) */}
+              {/* View Options Popover (Size, Group, Fit/Fill, Captions) */}
               {viewLayout === "grid" && (
-                <>
-                  <select
-                    value={groupBy}
-                    onChange={(e) => setGroupBy(e.target.value as PhotoGroupBy)}
-                    className="px-2 py-1 rounded-lg bg-[#0d1424] border border-slate-800 text-slate-200"
-                    title="Group grid with sticky headers"
-                  >
-                    <option value="none">No Grouping</option>
-                    <option value="month">Group: Month</option>
-                    <option value="day">Group: Day</option>
-                    <option value="folder">Group: Folder</option>
-                  </select>
-
-                  {/* Zoom Density Slider */}
-                  <div
-                    className="hidden sm:inline-flex items-center gap-1.5 px-2 py-1 rounded-lg bg-[#0d1424] border border-slate-800"
-                    title={`Grid Columns: ${densityCols}`}
-                  >
-                    <span className="text-[10.5px] text-slate-400">Size</span>
-                    <input
-                      type="range"
-                      min={2}
-                      max={10}
-                      value={densityCols}
-                      onChange={(e) => setDensityCols(Number(e.target.value))}
-                      className="w-16 accent-amber-400 cursor-pointer"
-                    />
-                  </div>
-
-                  {/* Aspect Fit vs Fill */}
+                <div ref={viewPopoverRef} className="relative">
                   <button
                     type="button"
-                    onClick={() => setAspectMode((m) => (m === "cover" ? "contain" : "cover"))}
-                    className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border font-semibold ${
-                      aspectMode === "contain"
-                        ? "bg-amber-500/20 border-amber-500/45 text-amber-200"
-                        : "bg-[#0d1424] border-slate-800 text-slate-300"
+                    onClick={() => setViewPopoverOpen((v) => !v)}
+                    aria-expanded={viewPopoverOpen}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border font-semibold transition ${
+                      viewPopoverOpen
+                        ? "bg-amber-500/15 border-amber-500/45 text-amber-200"
+                        : "bg-[#0d1424] border-slate-800 text-slate-300 hover:border-slate-700"
                     }`}
-                    title="Toggle Square Crop vs Natural Uncropped Aspect Ratio"
+                    title="Grid size, grouping, crop ratio & captions"
                   >
-                    {aspectMode === "contain" ? (
-                      <>
-                        <Minimize2 className="w-3 h-3" /> Fit
-                      </>
-                    ) : (
-                      <>
-                        <Maximize2 className="w-3 h-3" /> Fill
-                      </>
-                    )}
+                    <SlidersHorizontal className="w-3.5 h-3.5" />
+                    <span>View</span>
                   </button>
-                </>
+
+                  {viewPopoverOpen && (
+                    <div className="absolute right-0 mt-1.5 w-64 rounded-xl border border-slate-700 bg-[#0d1424] shadow-2xl p-3.5 space-y-3 z-40">
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between text-[11px]">
+                          <span className="font-medium text-slate-300">Grid Density</span>
+                          <span className="font-mono text-amber-300">{densityCols} cols</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={2}
+                          max={10}
+                          value={densityCols}
+                          onChange={(e) => setDensityCols(Number(e.target.value))}
+                          className="w-full accent-amber-400 cursor-pointer"
+                        />
+                      </div>
+
+                      <div className="space-y-1">
+                        <span className="block text-[11px] font-medium text-slate-300">Group By</span>
+                        <select
+                          value={groupBy}
+                          onChange={(e) => setGroupBy(e.target.value as PhotoGroupBy)}
+                          className="w-full px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-slate-100 text-xs focus:outline-none focus:border-amber-400"
+                        >
+                          <option value="none">No Grouping</option>
+                          <option value="month">Month</option>
+                          <option value="day">Day</option>
+                          <option value="folder">Folder</option>
+                        </select>
+                      </div>
+
+                      <div className="space-y-1">
+                        <span className="block text-[11px] font-medium text-slate-300">Thumbnail Aspect</span>
+                        <div className="grid grid-cols-2 gap-1 bg-slate-950 p-0.5 rounded-lg border border-slate-800">
+                          <button
+                            type="button"
+                            onClick={() => setAspectMode("cover")}
+                            className={`inline-flex items-center justify-center gap-1 py-1 rounded-md text-[11px] font-semibold transition ${
+                              aspectMode === "cover"
+                                ? "bg-amber-500/20 text-amber-200"
+                                : "text-slate-400 hover:text-slate-200"
+                            }`}
+                          >
+                            <Maximize2 className="w-3 h-3" /> Fill
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setAspectMode("contain")}
+                            className={`inline-flex items-center justify-center gap-1 py-1 rounded-md text-[11px] font-semibold transition ${
+                              aspectMode === "contain"
+                                ? "bg-amber-500/20 text-amber-200"
+                                : "text-slate-400 hover:text-slate-200"
+                            }`}
+                          >
+                            <Minimize2 className="w-3 h-3" /> Fit
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="space-y-1">
+                        <span className="block text-[11px] font-medium text-slate-300">Tile Captions</span>
+                        <div className="grid grid-cols-2 gap-1 bg-slate-950 p-0.5 rounded-lg border border-slate-800">
+                          <button
+                            type="button"
+                            onClick={() => setCaptionMode("hover")}
+                            className={`py-1 rounded-md text-[11px] font-semibold transition ${
+                              captionMode === "hover"
+                                ? "bg-amber-500/20 text-amber-200"
+                                : "text-slate-400 hover:text-slate-200"
+                            }`}
+                          >
+                            On Hover
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setCaptionMode("always")}
+                            className={`py-1 rounded-md text-[11px] font-semibold transition ${
+                              captionMode === "always"
+                                ? "bg-amber-500/20 text-amber-200"
+                                : "text-slate-400 hover:text-slate-200"
+                            }`}
+                          >
+                            Always
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
               )}
 
               {/* View Mode Switcher: Grid / Filmstrip Loupe / Metadata Table */}
@@ -894,7 +1086,7 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
                     key={m.id}
                     type="button"
                     onClick={() => setViewLayout(m.id)}
-                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-semibold transition ${
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md font-semibold transition ${
                       viewLayout === m.id
                         ? "bg-amber-500/25 text-amber-200"
                         : "text-slate-400 hover:text-slate-200"
@@ -1008,6 +1200,8 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
               <PhotoFolderSidebar
                 facets={facets}
                 totalActive={stats?.total_items ?? total}
+                mediaFilter={mediaFilter}
+                minRating={minRating}
                 activeFlag={flagFilter}
                 hideRejects={hideRejects}
                 cameraFilter={cameraFilter}
@@ -1015,6 +1209,9 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
                 noGpsOnly={noGpsOnly}
                 noCameraExif={noCameraExif}
                 viewingTrash={viewingTrash}
+                hasAnyFilter={hasAnyFilter}
+                onSelectMedia={setMediaFilter}
+                onSelectMinRating={setMinRating}
                 onSelectFlag={setFlagFilter}
                 onToggleHideRejects={() => setHideRejects((v) => !v)}
                 onSelectCamera={setCameraFilter}
@@ -1025,6 +1222,7 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
                   setViewingTrash(open);
                   setSelectedIds(new Set());
                 }}
+                onResetFilters={resetFilters}
               />
             )}
 
@@ -1090,6 +1288,7 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
                 densityCols={densityCols}
                 aspectMode={aspectMode}
                 groupBy={groupBy}
+                captionMode={captionMode}
                 onSelectYearMonth={(ym) => setActiveYearMonth(ym)}
                 onSelectItem={handleSelectItem}
                 onSelectBatch={handleSelectBatch}
