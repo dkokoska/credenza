@@ -1102,3 +1102,143 @@ def test_timeline_anchor_year_month_bidirectional_window(photos_env):
     d_asc = r_asc.json()
     assert d_asc["offset"] == 2
     assert [it["filename"] for it in d_asc["items"]] == ["m_mar_1.jpg", "m_mar_2.jpg"]
+
+
+def test_tv_render_discovery_and_unified_casting_sessions(photos_env, monkeypatch):
+    client: TestClient = photos_env["client"]
+
+    # Upload 2 sample photos
+    r_up = client.post(
+        "/api/photos/upload",
+        files=[
+            ("files", ("cast_1.jpg", _make_jpeg_bytes(color=(35, 140, 210), dt_str="2026:05:10 10:00:00"), "image/jpeg")),
+            ("files", ("cast_2.jpg", _make_jpeg_bytes(color=(210, 120, 45), dt_str="2026:05:11 11:00:00"), "image/jpeg")),
+        ],
+    )
+    assert r_up.status_code == 200
+    ids = [it["id"] for it in r_up.json()["items"]]
+
+    # 1. Verify 4K TV JPEG render endpoint works & returns valid JPEG
+    r_jpg = client.get(f"/api/photos/items/{ids[0]}/tv-image.jpg")
+    assert r_jpg.status_code == 200
+    assert r_jpg.headers["content-type"].startswith("image/jpeg")
+    assert r_jpg.content[:2] == b"\xff\xd8"
+
+    # 2. Save Apple TV, Google TV Streamer & Fire TV devices
+    r_atv = client.post(
+        "/api/photos/tv/devices",
+        json={"name": "Living Room Apple TV", "host": "192.168.1.60", "device_type": "appletv"},
+    )
+    assert r_atv.status_code == 200
+    assert r_atv.json()["port"] == 7000
+    atv_id = r_atv.json()["id"]
+
+    r_gtv = client.post(
+        "/api/photos/tv/devices",
+        json={"name": "Den Google TV Streamer", "host": "192.168.1.61", "device_type": "googletv"},
+    )
+    assert r_gtv.status_code == 200
+    assert r_gtv.json()["port"] == 6466
+    gtv_id = r_gtv.json()["id"]
+
+    r_ftv = client.post(
+        "/api/photos/tv/devices",
+        json={"name": "Bedroom Fire TV", "host": "192.168.1.62", "device_type": "firetv"},
+    )
+    assert r_ftv.status_code == 200
+    assert r_ftv.json()["port"] == 5555
+    ftv_id = r_ftv.json()["id"]
+
+    # 3. LAN Discovery reports saved status accurately
+    from app.apps.photos import tv_cast
+
+    monkeypatch.setattr(
+        tv_cast,
+        "_discover_chromecasts_sync",
+        lambda _timeout=3.5: [
+            {"name": "Den Google TV Streamer", "host": "192.168.1.61", "port": 8009, "device_type": "googletv", "model": "Google TV Streamer", "identifier": "gtv-1"}
+        ],
+    )
+
+    async def _fake_airplay_scan(_timeout=3.5):
+        return [
+            {"name": "Playroom Apple TV", "host": "192.168.1.75", "port": 7000, "device_type": "appletv", "model": "AppleTV14,1", "identifier": "atv-new"}
+        ]
+
+    monkeypatch.setattr(tv_cast, "_discover_airplay_async", _fake_airplay_scan)
+    r_disc = client.post("/api/photos/tv/discover")
+    assert r_disc.status_code == 200
+    disc_list = r_disc.json()["devices"]
+    assert len(disc_list) == 2
+    by_host = {d["host"]: d for d in disc_list}
+    assert by_host["192.168.1.61"]["already_saved"] is True
+    assert by_host["192.168.1.75"]["already_saved"] is False
+
+    # 4. Mocked Google Cast push + next/prev/pause/resume/stop controls
+    cast_calls: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        tv_cast,
+        "_push_chromecast_sync",
+        lambda host, port, media_url, ctype, title: cast_calls.append(
+            {"host": host, "media_url": media_url, "ctype": ctype, "title": title}
+        ),
+    )
+
+    r_cast_gtv = client.post(
+        "/api/photos/tv/cast",
+        json={"device_id": gtv_id, "source": "recent", "photo_ids": ids, "interval_sec": 0},
+    )
+    assert r_cast_gtv.status_code == 200
+    sess = r_cast_gtv.json()
+    assert sess["active"] is True
+    assert sess["device_type"] == "googletv"
+    assert sess["total_items"] == 2
+    assert sess["current_index"] == 0
+    assert len(cast_calls) == 1
+    assert f"/api/photos/items/{ids[0]}/tv-image.jpg" in cast_calls[0]["media_url"]
+
+    # Step Next -> pushes slide 1
+    r_next = client.post("/api/photos/tv/session/control", json={"action": "next"})
+    assert r_next.status_code == 200
+    assert r_next.json()["current_index"] == 1
+    assert len(cast_calls) == 2
+    assert f"/api/photos/items/{ids[1]}/tv-image.jpg" in cast_calls[1]["media_url"]
+
+    # Pause & Resume
+    assert client.post("/api/photos/tv/session/control", json={"action": "pause"}).json()["playing"] is False
+    assert client.post("/api/photos/tv/session/control", json={"action": "resume"}).json()["playing"] is True
+
+    # 5. Mocked Apple TV AirPlay cast
+    atv_urls: list[str] = []
+
+    async def _fake_atv_push(host: str, media_url: str):
+        atv_urls.append(f"{host}|{media_url}")
+
+    monkeypatch.setattr(tv_cast, "_push_appletv_item", _fake_atv_push)
+    r_cast_atv = client.post(
+        "/api/photos/tv/cast",
+        json={"device_id": atv_id, "source": "recent", "photo_ids": [ids[0]], "interval_sec": 0},
+    )
+    assert r_cast_atv.status_code == 200
+    assert r_cast_atv.json()["device_type"] == "appletv"
+    assert len(atv_urls) == 1 and atv_urls[0].startswith("192.168.1.60|")
+
+    # 6. Mocked Fire TV ADB cast uses ?view=tv&session=...
+    adb_cmds: list[str] = []
+    monkeypatch.setattr(
+        tv_cast,
+        "_run_adb_shell",
+        lambda _conn, _dev_id, cmds: adb_cmds.extend(cmds) or ["Starting: Intent"],
+    )
+    r_cast_ftv = client.post(
+        "/api/photos/tv/cast",
+        json={"device_id": ftv_id, "source": "recent", "interval_sec": 10},
+    )
+    assert r_cast_ftv.status_code == 200
+    assert "?view=tv&session=" in r_cast_ftv.json()["tv_url"]
+    assert any("?view=tv&session=" in c for c in adb_cmds)
+
+    # Stop session cleans up
+    r_stop = client.post("/api/photos/tv/session/control", json={"action": "stop"})
+    assert r_stop.status_code == 200
+    assert r_stop.json()["active"] is False

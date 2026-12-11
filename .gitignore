@@ -22,6 +22,7 @@ tools/sidequest-ue-extract/*.usmap
 .env.*
 .watchroom_adbkey*
 .watchroom_googletv_*.pem
+.watchroom_appletv_*
 
 # Python / Virtualenv / Tests
 .venv/

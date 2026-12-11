@@ -292,5 +292,32 @@ class TvCastPhotosResponse(BaseModel):
     tv_url: str
 
 
+class TvDeviceCreateRequest(BaseModel):
+    name: str
+    host: str
+    port: Optional[int] = None
+    device_type: str = "firetv"  # "firetv" | "googletv" | "androidtv" | "appletv" | "chromecast"
+    is_default: bool = True
+
+
+class TvPinPairRequest(BaseModel):
+    pin: str
+
+
+class TvSessionStartRequest(BaseModel):
+    device_id: Optional[int] = None
+    source: str = "favorites"  # "favorites" | "on_this_day" | "recent" | "album:<id>" | "photo:<id>"
+    photo_ids: List[int] = Field(default_factory=list)
+    interval_sec: int = Field(default=12, ge=0, le=3600)
+    shuffle: bool = False
+    port: int = 8080
+
+
+class TvSessionControlRequest(BaseModel):
+    action: str  # "next" | "prev" | "pause" | "resume" | "stop" | "goto" | "set_interval"
+    index: Optional[int] = None
+    interval_sec: Optional[int] = None
+
+
 class PhotosSettingsUpdate(BaseModel):
     photos_library_root: str

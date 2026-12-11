@@ -6,6 +6,8 @@ import {
   CalendarClock,
   Camera,
   CheckSquare,
+  ChevronLeft,
+  ChevronRight,
   Film,
   FolderPlus,
   Heart,
@@ -14,14 +16,18 @@ import {
   Minimize2,
   PanelLeftClose,
   PanelLeftOpen,
+  Pause,
+  Play,
   RefreshCw,
   RotateCcw,
   Search,
   Shuffle,
   SlidersHorizontal,
   Sparkles,
+  Square,
   Table2,
   Trash2,
+  Tv,
   X,
 } from "lucide-react";
 import { StandardAgentWorkspace } from "../../core/components/StandardAgentWorkspace";
@@ -30,6 +36,7 @@ import { photosApi } from "./api";
 import { DarkroomStudioView } from "./components/DarkroomStudioView";
 import { PhotoAiLabView } from "./components/PhotoAiLabView";
 import { PhotoAlbumsFoldersView } from "./components/PhotoAlbumsFoldersView";
+import { PhotoCastModal } from "./components/PhotoCastModal";
 import { PhotoCullDuplicatesView } from "./components/PhotoCullDuplicatesView";
 import { PhotoDateRepairModal } from "./components/PhotoDateRepairModal";
 import { PhotoFilmstripLoupeView } from "./components/PhotoFilmstripLoupeView";
@@ -54,6 +61,7 @@ import type {
   PhotoViewLayout,
   ScanProgressStatus,
   TimelineBucket,
+  TvCastSessionState,
 } from "./types";
 
 function readPref<T extends string>(key: string, fallback: T): T {
@@ -156,6 +164,30 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
   const [studioItem, setStudioItem] = useState<PhotoItem | null>(null);
   const [aiLabItem, setAiLabItem] = useState<PhotoItem | null>(null);
   const [batchAlbumId, setBatchAlbumId] = useState<string>("");
+  const [castModal, setCastModal] = useState<{ open: boolean; photoIds: number[]; label?: string }>({
+    open: false,
+    photoIds: [],
+  });
+  const [castSession, setCastSession] = useState<TvCastSessionState | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    const syncCast = () => {
+      photosApi
+        .getTvSession()
+        .then((sess) => {
+          if (active) setCastSession(sess.active ? sess : null);
+        })
+        .catch(() => {});
+    };
+    syncCast();
+    if (!castSession?.active) return () => { active = false; };
+    const id = window.setInterval(syncCast, 3000);
+    return () => {
+      active = false;
+      window.clearInterval(id);
+    };
+  }, [castSession?.active]);
 
   useEffect(() => writePref("darkroom_sort_by", sortBy), [sortBy]);
   useEffect(() => writePref("darkroom_sort_dir", sortDir), [sortDir]);
@@ -702,6 +734,26 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
 
           <button
             type="button"
+            onClick={() =>
+              setCastModal({
+                open: true,
+                photoIds: selectedIds.size > 0 ? Array.from(selectedIds) : [],
+                label: selectedIds.size > 0 ? `Selected (${selectedIds.size})` : undefined,
+              })
+            }
+            title="Cast to Apple TV, Google TV Streamer, or Fire TV"
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border font-semibold transition ${
+              castSession?.active
+                ? "bg-cyan-500/15 border-cyan-500/45 text-cyan-200"
+                : "border-slate-700 bg-slate-900 hover:border-cyan-500/45 text-slate-200"
+            }`}
+          >
+            <Tv className="w-3.5 h-3.5 text-cyan-400" />
+            <span>{castSession?.active ? "Casting" : "Cast TV"}</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => void handleScan()}
             disabled={scanning}
             title="Multi-core rescan of source folders, move tracking, and missing-file / thumbnail purge"
@@ -721,6 +773,84 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
           </button>
         </div>
       </header>
+
+      {/* Active TV Cast Control Mini-Bar */}
+      {castSession?.active && (
+        <div className="rounded-xl border border-cyan-500/35 bg-cyan-500/10 px-3.5 py-2 text-xs text-cyan-100 flex flex-wrap items-center justify-between gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
+            <Tv className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
+            <span className="font-bold text-cyan-200">Casting to {castSession.device_name}</span>
+            <span className="text-slate-300 tabular-nums">
+              · {castSession.current_index + 1} / {castSession.total_items}
+            </span>
+            {castSession.current_item && (
+              <span className="text-slate-300 truncate max-w-[260px]">
+                · {castSession.current_item.location_label || castSession.current_item.filename}
+              </span>
+            )}
+            {castSession.last_error && (
+              <span className="text-rose-300 truncate max-w-[240px]">({castSession.last_error})</span>
+            )}
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            {castSession.total_items > 1 && (
+              <>
+                <button
+                  type="button"
+                  onClick={() =>
+                    void photosApi.controlTvSession({ action: "prev" }).then((s) => setCastSession(s.active ? s : null))
+                  }
+                  title="Previous slide"
+                  className="p-1 rounded bg-slate-900/80 border border-slate-700 hover:border-cyan-400 text-slate-200"
+                >
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    void photosApi
+                      .controlTvSession({ action: castSession.playing ? "pause" : "resume" })
+                      .then((s) => setCastSession(s.active ? s : null))
+                  }
+                  title={castSession.playing ? "Pause slideshow" : "Resume slideshow"}
+                  className="p-1 rounded bg-slate-900/80 border border-slate-700 hover:border-cyan-400 text-slate-200"
+                >
+                  {castSession.playing ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    void photosApi.controlTvSession({ action: "next" }).then((s) => setCastSession(s.active ? s : null))
+                  }
+                  title="Next slide"
+                  className="p-1 rounded bg-slate-900/80 border border-slate-700 hover:border-cyan-400 text-slate-200"
+                >
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+              </>
+            )}
+            {castSession.tv_url && (
+              <a
+                href={castSession.tv_url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="px-2 py-1 rounded bg-slate-900/80 border border-slate-700 hover:border-cyan-400 text-[11px] font-semibold text-cyan-200"
+              >
+                TV Frame
+              </a>
+            )}
+            <button
+              type="button"
+              onClick={() => void photosApi.controlTvSession({ action: "stop" }).then(() => setCastSession(null))}
+              title="Stop casting"
+              className="inline-flex items-center gap-1 px-2 py-1 rounded bg-rose-500/20 border border-rose-500/40 text-[11px] font-semibold text-rose-200 hover:bg-rose-500/30"
+            >
+              <Square className="w-2.5 h-2.5 fill-rose-300" /> Stop
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Live Multi-Core Scan Progress Bar */}
       {scanning && scanProgress && (
@@ -1189,6 +1319,20 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
 
                 <button
                   type="button"
+                  onClick={() =>
+                    setCastModal({
+                      open: true,
+                      photoIds: Array.from(selectedIds),
+                      label: `Selected (${selectedIds.size})`,
+                    })
+                  }
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-cyan-500/25 border border-cyan-400/50 text-cyan-100 font-semibold"
+                >
+                  <Tv className="w-3 h-3" /> Cast
+                </button>
+
+                <button
+                  type="button"
                   onClick={() => setRepairModalOpen(true)}
                   className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-500/25 border border-amber-400/50 text-amber-100 font-semibold"
                 >
@@ -1477,6 +1621,24 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
             setAiLabItem(it);
             onNavigateHash("#/photos/ai-lab");
           }}
+          onCastPhoto={(it) => {
+            setCastModal({
+              open: true,
+              photoIds: [it.id],
+              label: it.location_label || it.filename,
+            });
+          }}
+        />
+      )}
+
+      {/* TV Cast Modal */}
+      {castModal.open && (
+        <PhotoCastModal
+          albums={albums}
+          initialPhotoIds={castModal.photoIds}
+          initialSourceLabel={castModal.label}
+          onCastStarted={(sess) => setCastSession(sess.active ? sess : null)}
+          onClose={() => setCastModal({ open: false, photoIds: [] })}
         />
       )}
     </div>

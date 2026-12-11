@@ -185,7 +185,15 @@ export function App() {
     );
   }
 
-  if (cleanStandaloneHash === "#/photos/tv") {
+  const activeAppIdFromSearch = useMemo(() => {
+    try {
+      return (new URLSearchParams(window.location.search).get("view") || "").trim().toLowerCase();
+    } catch {
+      return "";
+    }
+  }, []);
+
+  if (cleanStandaloneHash === "#/photos/tv" || activeAppIdFromSearch === "tv") {
     return (
       <Suspense fallback={<div className="py-16 text-center text-sm text-slate-400">Loading TV Slideshow...</div>}>
         <PhotoTvAmbientPage hash={hash} onNavigateHash={navigateHash} />

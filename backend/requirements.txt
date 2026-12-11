@@ -16,3 +16,5 @@ pillow>=10.4.0
 pillow-heif>=0.18.0
 segno>=1.6.1
 python-multipart>=0.0.12
+pychromecast>=14.0.0
+pyatv>=0.16.0

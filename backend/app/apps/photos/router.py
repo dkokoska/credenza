@@ -10,7 +10,7 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, Response, StreamingResponse
-from PIL import Image
+from PIL import Image, ImageOps
 
 from ...core.database import get_connection as get_core_connection, save_core_settings
 from .ai_studio import analyze_photos_vision, pick_burst_winner_with_vision, run_generative_photo_edit
@@ -83,6 +83,20 @@ from .models import (
     TripPhotoMatchesResponse,
     TvCastPhotosRequest,
     TvCastPhotosResponse,
+    TvDeviceCreateRequest,
+    TvPinPairRequest,
+    TvSessionControlRequest,
+    TvSessionStartRequest,
+)
+from ...apps.watchroom.firetv import add_tv_device, delete_tv_device
+from .tv_cast import (
+    control_cast_session,
+    discover_lan_tv_devices,
+    finish_appletv_pairing,
+    get_cast_session_state,
+    list_darkroom_tv_devices,
+    start_appletv_pairing,
+    start_cast_session,
 )
 
 router = APIRouter(prefix="/api/photos", tags=["photos"])
@@ -875,6 +889,45 @@ def read_photo_thumb(photo_id: int, size: str = Query(default="sm")):
     )
 
 
+@router.get("/items/{photo_id}/tv-image.jpg")
+def read_photo_tv_jpeg(photo_id: int):
+    """Render & cache a 4K JPEG (EXIF-oriented + edit recipe) for Chromecast, Apple TV & TV frames."""
+    _, active_root, _ = _vault_ctx()
+    tv_dir = photos_thumbs_dir(active_root) / "tv"
+    tv_dir.mkdir(parents=True, exist_ok=True)
+
+    conn = get_photos_connection(active_root)
+    try:
+        row = conn.execute(
+            "SELECT id, rel_path, media_type, edit_recipe_json, thumb_version FROM photos WHERE id = ?",
+            (int(photo_id),),
+        ).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="Photo not found.")
+        src = active_root / str(row["rel_path"])
+        if not src.exists():
+            raise HTTPException(status_code=404, detail="Source media missing on disk.")
+        ver = int(row["thumb_version"] or 1)
+        out_path = tv_dir / f"{int(photo_id)}_{ver}.jpg"
+        if not out_path.exists():
+            recipe = json.loads(str(row["edit_recipe_json"] or "{}"))
+            base_img = _open_display_image(src, str(row["media_type"] or "photo"))
+            base_img = ImageOps.exif_transpose(base_img)
+            rendered = apply_edit_recipe_pil(base_img, recipe if recipe else None)
+            if rendered.mode != "RGB":
+                rendered = rendered.convert("RGB")
+            rendered.thumbnail((3840, 2160), Image.Resampling.LANCZOS)
+            rendered.save(out_path, format="JPEG", quality=90, optimize=True)
+    finally:
+        conn.close()
+
+    return FileResponse(
+        path=str(out_path),
+        media_type="image/jpeg",
+        headers={"Cache-Control": "private, max-age=3600"},
+    )
+
+
 @router.get("/items/{photo_id}/media")
 def stream_or_read_photo_media(photo_id: int, request: Request):
     _, active_root, _ = _vault_ctx()
@@ -1311,3 +1364,117 @@ async def cast_photos_tv_endpoint(payload: TvCastPhotosRequest):
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     finally:
         core_conn.close()
+
+
+@router.get("/tv/devices")
+def read_tv_devices_endpoint():
+    core_conn = get_core_connection()
+    try:
+        return list_darkroom_tv_devices(core_conn)
+    finally:
+        core_conn.close()
+
+
+@router.post("/tv/discover")
+async def discover_tv_devices_endpoint(timeout_s: float = Query(default=3.5, ge=1.0, le=10.0)):
+    core_conn = get_core_connection()
+    try:
+        devices = await discover_lan_tv_devices(core_conn, timeout_s=timeout_s)
+        return {"devices": devices}
+    finally:
+        core_conn.close()
+
+
+@router.post("/tv/devices")
+def add_tv_device_endpoint(payload: TvDeviceCreateRequest):
+    core_conn = get_core_connection()
+    try:
+        return add_tv_device(
+            core_conn,
+            name=payload.name,
+            host=payload.host,
+            port=payload.port,
+            device_type=payload.device_type,
+            is_default=payload.is_default,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    finally:
+        core_conn.close()
+
+
+@router.delete("/tv/devices/{device_id}")
+def delete_tv_device_endpoint(device_id: int):
+    core_conn = get_core_connection()
+    try:
+        deleted = delete_tv_device(core_conn, device_id)
+        if not deleted:
+            raise HTTPException(status_code=404, detail="TV device not found.")
+        return {"ok": True}
+    finally:
+        core_conn.close()
+
+
+@router.post("/tv/appletv/{device_id}/pair/start")
+async def start_appletv_pair_endpoint(device_id: int):
+    core_conn = get_core_connection()
+    try:
+        return await start_appletv_pairing(core_conn, device_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except (ValueError, ConnectionError, OSError, TimeoutError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    finally:
+        core_conn.close()
+
+
+@router.post("/tv/appletv/{device_id}/pair/finish")
+async def finish_appletv_pair_endpoint(device_id: int, payload: TvPinPairRequest):
+    core_conn = get_core_connection()
+    try:
+        return await finish_appletv_pairing(core_conn, device_id, payload.pin)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except (ValueError, ConnectionError, OSError, TimeoutError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    finally:
+        core_conn.close()
+
+
+@router.post("/tv/cast")
+async def start_tv_cast_endpoint(payload: TvSessionStartRequest):
+    _, active_root, _ = _vault_ctx()
+    core_conn = get_core_connection()
+    pconn = get_photos_connection(active_root)
+    try:
+        return await start_cast_session(
+            core_conn,
+            pconn,
+            device_id=payload.device_id,
+            source=payload.source,
+            photo_ids=payload.photo_ids,
+            interval_sec=payload.interval_sec,
+            shuffle=payload.shuffle,
+            port=payload.port,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except (ValueError, PermissionError, ConnectionError, OSError, TimeoutError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    finally:
+        pconn.close()
+        core_conn.close()
+
+
+@router.get("/tv/session")
+def read_tv_cast_session_endpoint():
+    return get_cast_session_state()
+
+
+@router.post("/tv/session/control")
+async def control_tv_cast_session_endpoint(payload: TvSessionControlRequest):
+    return await control_cast_session(
+        payload.action,
+        index=payload.index,
+        interval_sec=payload.interval_sec,
+    )

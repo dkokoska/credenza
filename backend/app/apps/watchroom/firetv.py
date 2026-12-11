@@ -133,7 +133,7 @@ def add_tv_device(
     conn: sqlite3.Connection,
     name: str,
     host: str,
-    port: int = 5555,
+    port: Optional[int] = None,
     device_type: str = "firetv",
     is_default: bool = True,
 ) -> Dict[str, Any]:
@@ -141,12 +141,21 @@ def add_tv_device(
     if not clean_name:
         raise ValueError("Device name is required.")
     clean_host = validate_lan_host(host)
-    if not (1 <= int(port) <= 65535):
-        raise ValueError("Port must be between 1 and 65535.")
     clean_type = (device_type or "firetv").strip().lower()
-    if clean_type not in ("firetv", "googletv", "androidtv"):
+    if clean_type not in ("firetv", "googletv", "androidtv", "appletv", "chromecast"):
         clean_type = "firetv"
-    resolved_port = int(port) if port else (6466 if clean_type == "googletv" else 5555)
+    default_port = (
+        7000
+        if clean_type == "appletv"
+        else 8009
+        if clean_type == "chromecast"
+        else 6466
+        if clean_type in ("googletv", "androidtv")
+        else 5555
+    )
+    resolved_port = int(port) if (port is not None and int(port) > 0) else default_port
+    if not (1 <= resolved_port <= 65535):
+        raise ValueError("Port must be between 1 and 65535.")
 
     now = datetime.now(timezone.utc).isoformat()
     if is_default:

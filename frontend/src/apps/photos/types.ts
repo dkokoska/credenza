@@ -255,3 +255,55 @@ export interface ImportProgressStatus {
   finished_at?: string | null;
   last_error?: string;
 }
+
+export type TvDeviceType = "firetv" | "googletv" | "androidtv" | "appletv" | "chromecast";
+
+export interface DarkroomTvDevice {
+  id: number;
+  name: string;
+  device_type: TvDeviceType | string;
+  host: string;
+  port: number;
+  is_default: boolean;
+  last_connected_at?: string | null;
+  created_at: string;
+  paired?: boolean | null;
+}
+
+export interface DiscoveredTvDevice {
+  name: string;
+  host: string;
+  port: number;
+  device_type: TvDeviceType | string;
+  model: string;
+  identifier: string;
+  already_saved: boolean;
+  saved_device_id?: number | null;
+}
+
+export interface TvCastItemBrief {
+  id: number;
+  filename: string;
+  location_label: string;
+  captured_date: string;
+  media_type: string;
+  thumb_version: number;
+}
+
+export interface TvCastSessionState {
+  active: boolean;
+  session_id: string;
+  device_id?: number | null;
+  device_name: string;
+  device_type: string;
+  source: string;
+  total_items: number;
+  current_index: number;
+  playing: boolean;
+  interval_sec: number;
+  tv_url: string;
+  qr_svg: string;
+  last_error: string;
+  current_item?: TvCastItemBrief | null;
+  items: TvCastItemBrief[];
+}

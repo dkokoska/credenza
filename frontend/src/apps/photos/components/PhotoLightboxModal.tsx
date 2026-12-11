@@ -11,6 +11,7 @@ import {
   Star,
   Tag,
   Trash2,
+  Tv,
   X,
 } from "lucide-react";
 import { photoMediaUrl, photoThumbUrl, photosApi } from "../api";
@@ -27,6 +28,7 @@ interface Props {
   onTrashed: (id: number) => void;
   onOpenStudio: (item: PhotoItem) => void;
   onOpenAiLab: (item: PhotoItem) => void;
+  onCastPhoto?: (item: PhotoItem) => void;
 }
 
 export const PhotoLightboxModal: React.FC<Props> = ({
@@ -40,6 +42,7 @@ export const PhotoLightboxModal: React.FC<Props> = ({
   onTrashed,
   onOpenStudio,
   onOpenAiLab,
+  onCastPhoto,
 }) => {
   const [notes, setNotes] = useState(item.notes || "");
   const [tagInput, setTagInput] = useState("");
@@ -132,6 +135,17 @@ export const PhotoLightboxModal: React.FC<Props> = ({
           </div>
 
           <div className="flex items-center gap-1.5">
+            {onCastPhoto && (
+              <button
+                type="button"
+                onClick={() => onCastPhoto(item)}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-cyan-500/40 bg-cyan-500/15 text-cyan-200 text-xs font-semibold hover:bg-cyan-500/25"
+                title="Cast to Apple TV, Google TV Streamer, or Fire TV"
+              >
+                <Tv className="w-3.5 h-3.5" />
+                Cast
+              </button>
+            )}
             {item.media_type !== "video" && (
               <>
                 <button

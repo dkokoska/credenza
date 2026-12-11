@@ -3,6 +3,8 @@ import { request } from "../../core/http";
 const apiFetch = request;
 const apiUrl = (path: string) => path;
 import type {
+  DarkroomTvDevice,
+  DiscoveredTvDevice,
   ImportProgressStatus,
   ParlorPhotoPackResponse,
   PhoneDropInfoResponse,
@@ -20,6 +22,7 @@ import type {
   ScanProgressStatus,
   TimelineBucket,
   TripPhotoMatchesResponse,
+  TvCastSessionState,
 } from "./types";
 
 export const DEFAULT_RECIPE: PhotoEditRecipe = {
@@ -46,6 +49,10 @@ export function photoThumbUrl(id: number, size: "sm" | "lg" = "sm", version = 1)
 
 export function photoMediaUrl(id: number): string {
   return apiUrl(`/api/photos/items/${id}/media`);
+}
+
+export function photoTvImageUrl(id: number, version = 1): string {
+  return apiUrl(`/api/photos/items/${id}/tv-image.jpg?v=${version}`);
 }
 
 export interface PhotoQueryParams {
@@ -360,6 +367,68 @@ export const photosApi = {
     port?: number;
   }): Promise<{ ok: boolean; message: string; tv_url: string }> =>
     apiFetch("/api/photos/cast-tv", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+
+  getTvDevices: (): Promise<{
+    devices: DarkroomTvDevice[];
+    chromecast_available: boolean;
+    airplay_available: boolean;
+  }> => apiFetch("/api/photos/tv/devices"),
+
+  discoverTvDevices: (timeoutS = 3.5): Promise<{ devices: DiscoveredTvDevice[] }> =>
+    apiFetch(`/api/photos/tv/discover?timeout_s=${timeoutS}`, { method: "POST" }),
+
+  addTvDevice: (payload: {
+    name: string;
+    host: string;
+    port?: number | null;
+    device_type: string;
+    is_default?: boolean;
+  }): Promise<DarkroomTvDevice> =>
+    apiFetch("/api/photos/tv/devices", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+
+  deleteTvDevice: (deviceId: number): Promise<{ ok: boolean }> =>
+    apiFetch(`/api/photos/tv/devices/${deviceId}`, { method: "DELETE" }),
+
+  startAppleTvPair: (deviceId: number): Promise<{ ok: boolean; message: string }> =>
+    apiFetch(`/api/photos/tv/appletv/${deviceId}/pair/start`, { method: "POST" }),
+
+  finishAppleTvPair: (deviceId: number, pin: string): Promise<{ ok: boolean; message: string }> =>
+    apiFetch(`/api/photos/tv/appletv/${deviceId}/pair/finish`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ pin }),
+    }),
+
+  startTvCast: (payload: {
+    device_id?: number | null;
+    source?: string;
+    photo_ids?: number[];
+    interval_sec?: number;
+    shuffle?: boolean;
+    port?: number;
+  }): Promise<TvCastSessionState> =>
+    apiFetch("/api/photos/tv/cast", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+
+  getTvSession: (): Promise<TvCastSessionState> => apiFetch("/api/photos/tv/session"),
+
+  controlTvSession: (payload: {
+    action: "next" | "prev" | "pause" | "resume" | "stop" | "goto" | "set_interval";
+    index?: number;
+    interval_sec?: number;
+  }): Promise<TvCastSessionState> =>
+    apiFetch("/api/photos/tv/session/control", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
