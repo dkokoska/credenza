@@ -385,11 +385,13 @@ def _execute_job_handler(
         return "Local watchlist digest updated"
 
     if job_id == "sitroom_local_triage":
-        from ..apps.sitroom.ai_brief import run_local_osint_triage
+        from ..apps.sitroom.ai_brief import run_local_triage_and_sitreps
 
         with background_local_llm_scope():
-            run_local_osint_triage(conn, force=True)
-        return "Local OSINT triage completed"
+            res = run_local_triage_and_sitreps(conn, force=True)
+        cnt = len(res.get("sitreps_refreshed") or [])
+        pb = " + Global Brief" if res.get("global_brief_refreshed") else ""
+        return f"OSINT triage + {cnt} SitRep(s){pb} refreshed locally"
 
     if job_id == "baseball_local_scout":
         from ..apps.baseball.media import run_local_player_badge_tagger

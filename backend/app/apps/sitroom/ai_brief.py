@@ -5,16 +5,19 @@ from typing import Any, Dict, List, Optional
 
 from ...core.llm import (
     DEFAULT_GEMINI_MODEL,
+    _LAST_LLM_MODEL_USED,
     _str_list,
     call_gemini_json,
     call_local_loaded_json,
+    get_last_llm_model_used,
     get_local_llm_context_length,
+    is_interactive_local_llm_busy,
     require_gemini_key,
 )
 from ..stocks.youtube import _fetch_transcript_text, _fetch_video_oembed, extract_video_id
 from .intel import fetch_osint_news, get_flashpoints_radar, get_market_impact, get_theater_detail
 from .polymarket import get_polymarket_payload
-from .theaters import THEATER_BY_ID
+from .theaters import REGIONAL_THEATER_IDS, THEATER_BY_ID
 from .watches import list_watch_rules
 
 
@@ -43,6 +46,8 @@ def generate_theater_sitrep(
     conn: sqlite3.Connection,
     theater_id: str,
     force: bool = False,
+    *,
+    local_only: bool = False,
 ) -> Dict[str, Any]:
     if theater_id not in THEATER_BY_ID:
         raise ValueError(f"Unknown theater '{theater_id}'")
@@ -52,7 +57,7 @@ def generate_theater_sitrep(
         if cached is not None:
             return cached
 
-    api_key = require_gemini_key(conn)
+    api_key = "" if local_only else require_gemini_key(conn)
     detail = get_theater_detail(conn, theater_id, force=False)
     market = get_market_impact(conn, force=False)
     th = THEATER_BY_ID[theater_id]
@@ -105,7 +110,15 @@ def generate_theater_sitrep(
         '- "confidence_note": 1 short sentence on source coverage and uncertainty\n'
     )
 
-    parsed = call_gemini_json(api_key, prompt, temperature=0.2, timeout=45)
+    if local_only:
+        parsed, model_used = call_local_loaded_json(conn, prompt, temperature=0.2, timeout=75)
+    else:
+        tok = _LAST_LLM_MODEL_USED.set("")
+        try:
+            parsed = call_gemini_json(api_key, prompt, temperature=0.2, timeout=45)
+            model_used = get_last_llm_model_used() or DEFAULT_GEMINI_MODEL
+        finally:
+            _LAST_LLM_MODEL_USED.reset(tok)
     threat = str(parsed.get("threat_level") or summary["alert_level"]).strip().upper()
     if threat not in ("CRITICAL", "HIGH", "ELEVATED", "WATCH"):
         threat = summary["alert_level"]
@@ -137,12 +150,12 @@ def generate_theater_sitrep(
             model = excluded.model,
             generated_at = excluded.generated_at
         """,
-        (theater_id, json.dumps(payload), DEFAULT_GEMINI_MODEL, now),
+        (theater_id, json.dumps(payload), model_used, now),
     )
     conn.commit()
     return {
         **payload,
-        "model": DEFAULT_GEMINI_MODEL,
+        "model": model_used,
         "generated_at": now,
         "cached": False,
     }
@@ -264,13 +277,18 @@ def get_cached_global_brief(conn: sqlite3.Connection) -> Optional[Dict[str, Any]
         return None
 
 
-def generate_global_brief(conn: sqlite3.Connection, force: bool = False) -> Dict[str, Any]:
+def generate_global_brief(
+    conn: sqlite3.Connection,
+    force: bool = False,
+    *,
+    local_only: bool = False,
+) -> Dict[str, Any]:
     if not force:
         cached = get_cached_global_brief(conn)
         if cached is not None:
             return cached
 
-    api_key = require_gemini_key(conn)
+    api_key = "" if local_only else require_gemini_key(conn)
     radar = get_flashpoints_radar(conn, force=False)
     market = get_market_impact(conn, force=False)
     articles, _, _ = fetch_osint_news(conn, theater="all", category="all", q="", force=False)
@@ -332,7 +350,15 @@ def generate_global_brief(conn: sqlite3.Connection, force: bool = False) -> Dict
         '- "confidence_note": 1 short sentence noting OSINT/GDELT source coverage\n'
     )
 
-    parsed = call_gemini_json(api_key, prompt, temperature=0.2, timeout=45)
+    if local_only:
+        parsed, model_used = call_local_loaded_json(conn, prompt, temperature=0.2, timeout=75)
+    else:
+        tok = _LAST_LLM_MODEL_USED.set("")
+        try:
+            parsed = call_gemini_json(api_key, prompt, temperature=0.2, timeout=45)
+            model_used = get_last_llm_model_used() or DEFAULT_GEMINI_MODEL
+        finally:
+            _LAST_LLM_MODEL_USED.reset(tok)
     posture = str(parsed.get("overall_posture") or "ELEVATED").strip().upper()
     if posture not in ("CRITICAL", "HIGH", "ELEVATED", "GUARDED"):
         posture = "ELEVATED"
@@ -372,12 +398,12 @@ def generate_global_brief(conn: sqlite3.Connection, force: bool = False) -> Dict
             model = excluded.model,
             generated_at = excluded.generated_at
         """,
-        (_GLOBAL_BRIEF_KEY, json.dumps(payload), DEFAULT_GEMINI_MODEL, now),
+        (_GLOBAL_BRIEF_KEY, json.dumps(payload), model_used, now),
     )
     conn.commit()
     return {
         **payload,
-        "model": DEFAULT_GEMINI_MODEL,
+        "model": model_used,
         "generated_at": now,
         "cached": False,
     }
@@ -537,3 +563,49 @@ def run_local_osint_triage(conn: sqlite3.Connection, force: bool = False) -> Dic
     )
     conn.commit()
     return payload
+
+
+def run_local_triage_and_sitreps(conn: sqlite3.Connection, force: bool = True) -> Dict[str, Any]:
+    """Run local OSINT dispatch triage and regenerate Briefcase SitReps + Global Brief strictly locally."""
+    triage = run_local_osint_triage(conn, force=force)
+    sitreps_refreshed: List[str] = []
+    global_brief_refreshed = False
+    errors: List[str] = []
+
+    try:
+        generate_theater_sitrep(conn, "global", force=True, local_only=True)
+        sitreps_refreshed.append("global")
+    except Exception as exc:
+        errors.append(f"global: {exc}")
+
+    if not is_interactive_local_llm_busy():
+        try:
+            generate_global_brief(conn, force=True, local_only=True)
+            global_brief_refreshed = True
+        except Exception as exc:
+            errors.append(f"pdb_global: {exc}")
+
+    cached_rows = conn.execute(
+        "SELECT theater FROM sitroom_sitrep_cache WHERE theater != ?",
+        (_GLOBAL_BRIEF_KEY,),
+    ).fetchall()
+    cached_set = {str(r["theater"]) for r in cached_rows}
+    ordered_regionals = [t for t in REGIONAL_THEATER_IDS if t in cached_set] + [
+        t for t in REGIONAL_THEATER_IDS if t not in cached_set
+    ]
+
+    for th_id in ordered_regionals:
+        if is_interactive_local_llm_busy():
+            break
+        try:
+            generate_theater_sitrep(conn, th_id, force=True, local_only=True)
+            sitreps_refreshed.append(th_id)
+        except Exception as exc:
+            errors.append(f"{th_id}: {exc}")
+
+    return {
+        "triage": triage,
+        "sitreps_refreshed": sitreps_refreshed,
+        "global_brief_refreshed": global_brief_refreshed,
+        "errors": errors,
+    }

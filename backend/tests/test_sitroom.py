@@ -1019,3 +1019,127 @@ def test_sitroom_local_osint_triage_and_cache(sitroom_client, monkeypatch):
     assert r_get.status_code == 200
     assert r_get.json()["triage"]["cached"] is True
     assert len(r_get.json()["triage"]["clusters"]) == 1
+
+
+def test_sitroom_local_triage_job_regenerates_sitreps_and_global_brief(sitroom_client, monkeypatch):
+    from app.apps.sitroom import ai_brief
+    from app.core import llm, scheduler
+
+    db_file, _ = sitroom_client
+    llm.reset_local_llm_contention_state()
+
+    conn = database.get_connection(db_file)
+    try:
+        # Remove Gemini API key to ensure local_only SitRep + Global Brief require zero cloud keys
+        database.save_core_settings(
+            conn,
+            {
+                "gemini_api_key": "",
+                "local_llm_enabled": True,
+                "local_llm_url": "http://127.0.0.1:11434",
+                "local_llm_model": "gemma4:e4b",
+            },
+        )
+    finally:
+        conn.close()
+
+    monkeypatch.setattr(
+        ai_brief,
+        "fetch_osint_news",
+        lambda conn, theater="all", category="all", q="", force=False: (
+            [{"title": "Shipping lane alert near Hormuz", "theater": "iran_me", "severity": "high", "severity_score": 80, "publisher": "Wire A", "location_name": "Hormuz"}],
+            [],
+            "2026-12-10T00:00:00Z",
+        ),
+    )
+    monkeypatch.setattr(
+        ai_brief,
+        "get_theater_detail",
+        lambda conn, theater_id, force=False: {
+            "summary": {
+                "theater": theater_id,
+                "name": theater_id,
+                "escalation_score": 68,
+                "alert_level": "HIGH",
+                "surge_pct_24h": 42.0,
+                "avg_tone": -3.1,
+            },
+            "articles": [{"title": "Naval standoff reported", "severity": "high", "publisher": "Wire", "location_name": "Hormuz"}],
+            "events": [{"title": "Vessel advisory", "severity": "high", "mention_count": 4, "location_name": "Hormuz"}],
+        },
+    )
+    monkeypatch.setattr(
+        ai_brief,
+        "get_flashpoints_radar",
+        lambda conn, force=False: {
+            "alerts": [
+                {"name": "Iran & Middle East", "alert_level": "HIGH", "escalation_score": 68, "surge_pct_24h": 42.0, "top_headlines": ["Naval standoff"]}
+            ]
+        },
+    )
+    monkeypatch.setattr(
+        ai_brief,
+        "get_market_impact",
+        lambda conn, force=False: {"proxies": [{"symbol": "CL=F", "name": "WTI", "price": 76.2, "change_pct": 0.02}], "portfolio_exposures": []},
+    )
+    monkeypatch.setattr(
+        ai_brief,
+        "get_polymarket_payload",
+        lambda conn, theater="all", limit=8, force=False: {"markets": [], "movers": []},
+    )
+
+    def _fake_local_json(conn, prompt, temperature=0.2, timeout=75):
+        if "deduplicating" in prompt.lower() or "triage" in prompt.lower():
+            return (
+                {"clusters": [{"headline": "Hormuz Alert", "theater": "iran_me", "severity": "high", "escalation_score": 70, "actors": [], "locations": [], "source_count": 2, "summary": "Test"}], "watch_triage": []},
+                "local:gemma4:e4b",
+            )
+        if "president's daily brief" in prompt.lower():
+            return (
+                {
+                    "headline": "Local Global Morning Brief",
+                    "overall_posture": "HIGH",
+                    "executive_summary": "Hormuz activity remains elevated.",
+                    "theater_bullets": [{"theater": "Iran & ME", "status": "HIGH", "summary": "Maritime alerts active."}],
+                    "top_escalation_risks": ["Tanker interdiction"],
+                    "portfolio_action_notes": ["Watch energy exposure"],
+                    "watch_next_24h": ["Monitor chokepoints"],
+                    "confidence_note": "Local Gemma 4 test",
+                },
+                "local:gemma4:e4b",
+            )
+        return (
+            {
+                "headline": "Local Theater SitRep",
+                "threat_level": "HIGH",
+                "escalation_trajectory": "Volatile / Holding",
+                "executive_summary": "Regional posture stable at elevated level.",
+                "key_developments": ["Naval advisories updated."],
+                "watchouts_72h": ["Watch strait transit."],
+                "market_implications": ["Crude sensitivity remains bid."],
+                "confidence_note": "Local Gemma 4 test",
+            },
+            "local:gemma4:e4b",
+        )
+
+    monkeypatch.setattr(ai_brief, "call_local_loaded_json", _fake_local_json)
+
+    res = scheduler.execute_job_sync("sitroom_local_triage", manual=True)
+    assert res["status"] == "ok", res
+    assert "SitRep" in res["telemetry"]["last_summary"]
+    assert "Global Brief" in res["telemetry"]["last_summary"]
+
+    # Confirm sitrep cache rows persisted with local:gemma4:e4b model
+    conn = database.get_connection(db_file)
+    try:
+        global_sr = ai_brief.get_cached_sitrep(conn, "global")
+        assert global_sr is not None
+        assert global_sr["model"] == "local:gemma4:e4b"
+        pdb = ai_brief.get_cached_global_brief(conn)
+        assert pdb is not None
+        assert pdb["model"] == "local:gemma4:e4b"
+        iran_sr = ai_brief.get_cached_sitrep(conn, "iran_me")
+        assert iran_sr is not None
+        assert iran_sr["model"] == "local:gemma4:e4b"
+    finally:
+        conn.close()
