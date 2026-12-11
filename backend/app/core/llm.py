@@ -40,6 +40,7 @@ _LOCAL_MODELS_CACHE: Dict[str, Tuple[float, List[Dict[str, Any]]]] = {}
 _LOCAL_MODELS_CACHE_TTL = 30.0
 _LOCAL_PROPS_CTX_CACHE: Dict[str, Tuple[float, Optional[int]]] = {}
 _LOCAL_PROPS_CTX_CACHE_TTL = 60.0
+_LOCAL_SERVER_KIND_CACHE: Dict[str, str] = {}
 
 _LOCAL_CONTENTION_LOCK = threading.Lock()
 _INTERACTIVE_LOCAL_INFLIGHT = 0
@@ -213,6 +214,105 @@ def _parse_vram_gb(mem_obj: Any) -> Optional[float]:
     return round(total_bytes / 1e9, 2)
 
 
+def _fetch_ollama_metadata(clean_url: str, timeout: int = 3) -> Optional[Dict[str, Dict[str, Any]]]:
+    """Fetch capabilities, active loaded state, VRAM, and n_ctx from Ollama /api/tags & /api/ps."""
+    try:
+        tags_resp = requests.get(f"{clean_url}/api/tags", timeout=timeout)
+    except Exception:
+        return None
+    if tags_resp.status_code != 200:
+        return None
+    try:
+        tags_body = tags_resp.json()
+    except Exception:
+        return None
+    raw_models = tags_body.get("models") if isinstance(tags_body, dict) else None
+    if not isinstance(raw_models, list):
+        return None
+
+    _LOCAL_SERVER_KIND_CACHE[clean_url] = "ollama"
+    meta_by_name: Dict[str, Dict[str, Any]] = {}
+
+    for m in raw_models:
+        if not isinstance(m, dict):
+            continue
+        name = str(m.get("name") or m.get("model") or "").strip()
+        if not name:
+            continue
+        caps_raw = m.get("capabilities") if isinstance(m.get("capabilities"), list) else []
+        caps = [str(c).strip().lower() for c in caps_raw if str(c).strip()]
+        modalities: List[str] = ["text"]
+        if "vision" in caps and "vision" not in modalities:
+            modalities.append("vision")
+        if "audio" in caps and "audio" not in modalities:
+            modalities.append("audio")
+
+        details = m.get("details") if isinstance(m.get("details"), dict) else {}
+        ctx_len: Optional[int] = None
+        if details.get("context_length") is not None:
+            try:
+                val = int(details["context_length"])
+                if val > 0:
+                    ctx_len = val
+            except (TypeError, ValueError):
+                pass
+
+        entry = {
+            "modalities": modalities,
+            "capabilities": caps,
+            "context_length": ctx_len,
+            "status": "available",
+            "vram_gb": None,
+        }
+        meta_by_name[name] = entry
+        alt = str(m.get("model") or "").strip()
+        if alt and alt != name:
+            meta_by_name[alt] = entry
+
+    try:
+        ps_resp = requests.get(f"{clean_url}/api/ps", timeout=timeout)
+        if ps_resp.status_code == 200:
+            ps_body = ps_resp.json()
+            ps_list = ps_body.get("models") if isinstance(ps_body, dict) else None
+            if isinstance(ps_list, list):
+                for pm in ps_list:
+                    if not isinstance(pm, dict):
+                        continue
+                    pname = str(pm.get("name") or pm.get("model") or "").strip()
+                    if not pname:
+                        continue
+                    target = meta_by_name.get(pname)
+                    if target is None:
+                        target = {
+                            "modalities": ["text"],
+                            "capabilities": [],
+                            "context_length": None,
+                            "status": "loaded",
+                            "vram_gb": None,
+                        }
+                        meta_by_name[pname] = target
+                    target["status"] = "loaded"
+                    if pm.get("context_length") is not None:
+                        try:
+                            ps_ctx = int(pm["context_length"])
+                            if ps_ctx > 0:
+                                target["context_length"] = ps_ctx
+                        except (TypeError, ValueError):
+                            pass
+                    vram_raw = pm.get("size_vram") or pm.get("size")
+                    if vram_raw is not None:
+                        try:
+                            vbytes = int(vram_raw)
+                            if vbytes > 0:
+                                target["vram_gb"] = round(vbytes / 1e9, 2)
+                        except (TypeError, ValueError):
+                            pass
+    except Exception:
+        pass
+
+    return meta_by_name
+
+
 def fetch_local_llm_models(
     base_url: str,
     *,
@@ -243,6 +343,12 @@ def fetch_local_llm_models(
     if not isinstance(raw_list, list):
         raw_list = []
 
+    needs_ollama_probe = bool(raw_list) and any(
+        isinstance(item, dict) and not isinstance(item.get("architecture"), dict)
+        for item in raw_list
+    )
+    ollama_meta = _fetch_ollama_metadata(clean_url, timeout=min(timeout, 3)) if needs_ollama_probe else None
+
     models: List[Dict[str, Any]] = []
     for item in raw_list:
         if not isinstance(item, dict):
@@ -266,13 +372,29 @@ def fetch_local_llm_models(
             context_length = int(ctx_raw) if ctx_raw is not None else None
         except (TypeError, ValueError):
             context_length = None
+        vram_gb = _parse_vram_gb(item.get("memory"))
+
+        if ollama_meta:
+            om = ollama_meta.get(mid) or ollama_meta.get(f"{mid}:latest")
+            if om:
+                if om.get("modalities"):
+                    modalities = list(om["modalities"])
+                if om.get("status"):
+                    status = str(om["status"])
+                if context_length is None and om.get("context_length") is not None:
+                    context_length = om["context_length"]
+                elif om.get("status") == "loaded" and om.get("context_length") is not None:
+                    context_length = om["context_length"]
+                if vram_gb is None and om.get("vram_gb") is not None:
+                    vram_gb = om["vram_gb"]
+
         models.append(
             {
                 "id": mid,
                 "status": status,
                 "modalities": modalities,
                 "context_length": context_length,
-                "vram_gb": _parse_vram_gb(item.get("memory")),
+                "vram_gb": vram_gb,
             }
         )
 
@@ -338,7 +460,7 @@ def _extract_local_message_text(msg: Any) -> str:
     primary = _strip_think_tags(str(msg.get("content") or ""))
     if primary:
         return primary
-    reasoning = msg.get("reasoning_content")
+    reasoning = msg.get("reasoning_content") or msg.get("reasoning")
     if isinstance(reasoning, str) and reasoning.strip():
         return _strip_think_tags(reasoning)
     return ""
@@ -391,10 +513,10 @@ def probe_local_llm(url: str, model: str = "", run_test: bool = False) -> Dict[s
             return res
         t0 = time.perf_counter()
         try:
-            payload = {
+            payload: Dict[str, Any] = {
                 "model": selected_model,
                 "temperature": 0.1,
-                "max_tokens": 40,
+                "max_tokens": 256,
                 "response_format": {"type": "json_object"},
                 "messages": [
                     {
@@ -403,13 +525,16 @@ def probe_local_llm(url: str, model: str = "", run_test: bool = False) -> Dict[s
                     }
                 ],
             }
+            if _LOCAL_SERVER_KIND_CACHE.get(clean_url) == "ollama":
+                payload["think"] = False
             with _track_local_llm_call():
                 resp = requests.post(
                     f"{clean_url}/v1/chat/completions",
                     json=payload,
                     timeout=(10, 60),
                 )
-            elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+            raw_elapsed = max(0.0005, time.perf_counter() - t0)
+            elapsed_ms = round(raw_elapsed * 1000.0, 1)
             res["test_latency_ms"] = elapsed_ms
             if resp.status_code != 200:
                 res["test_ok"] = False
@@ -425,6 +550,13 @@ def probe_local_llm(url: str, model: str = "", run_test: bool = False) -> Dict[s
             if tps_raw is not None:
                 try:
                     res["tokens_per_sec"] = round(float(tps_raw), 1)
+                except (TypeError, ValueError):
+                    pass
+            elif isinstance(body.get("usage"), dict) and body["usage"].get("completion_tokens") is not None:
+                try:
+                    comp_toks = float(body["usage"]["completion_tokens"])
+                    if comp_toks > 0:
+                        res["tokens_per_sec"] = round(comp_toks / raw_elapsed, 1)
                 except (TypeError, ValueError):
                     pass
             res["test_ok"] = True

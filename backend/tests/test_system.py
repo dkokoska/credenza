@@ -1259,6 +1259,119 @@ def test_gemma4_thought_channels_context_budget_and_multimodal_helpers(system_cl
         conn.close()
 
 
+def test_ollama_adapter_enriches_capabilities_ps_context_and_probe_tps(system_client, monkeypatch):
+    db_file, _ = system_client
+    llm._LOCAL_MODELS_CACHE.clear()
+    llm._LOCAL_PROPS_CTX_CACHE.clear()
+    llm._LOCAL_SERVER_KIND_CACHE.clear()
+    llm.reset_local_llm_contention_state()
+
+    class _MockResp:
+        def __init__(self, status_code: int, body: dict):
+            self.status_code = status_code
+            self._body = body
+            self.text = json.dumps(body)
+
+        def json(self):
+            return self._body
+
+    def _fake_get(url: str, timeout=None):
+        if url == "http://127.0.0.1:11434/v1/models":
+            return _MockResp(
+                200,
+                {
+                    "object": "list",
+                    "data": [{"id": "gemma4:e4b", "object": "model", "owned_by": "library"}],
+                },
+            )
+        if url == "http://127.0.0.1:11434/api/tags":
+            return _MockResp(
+                200,
+                {
+                    "models": [
+                        {
+                            "name": "gemma4:e4b",
+                            "model": "gemma4:e4b",
+                            "details": {"context_length": 131072, "quantization_level": "Q4_K_M"},
+                            "capabilities": ["completion", "vision", "audio", "tools", "thinking"],
+                        }
+                    ]
+                },
+            )
+        if url == "http://127.0.0.1:11434/api/ps":
+            return _MockResp(
+                200,
+                {
+                    "models": [
+                        {
+                            "name": "gemma4:e4b",
+                            "model": "gemma4:e4b",
+                            "size_vram": 593504500,
+                            "context_length": 32768,
+                        }
+                    ]
+                },
+            )
+        raise AssertionError(f"Unexpected GET {url}")
+
+    posted_payloads = []
+
+    def _fake_post(url: str, json=None, timeout=None):
+        posted_payloads.append(json)
+        return _MockResp(
+            200,
+            {
+                "choices": [{"message": {"role": "assistant", "content": '{"status": "ok", "caption": "Harbor", "transcript": "test note"}'}}],
+                "usage": {"completion_tokens": 20},
+            },
+        )
+
+    monkeypatch.setattr(llm.requests, "get", _fake_get)
+    monkeypatch.setattr(llm.requests, "post", _fake_post)
+
+    conn = database.get_connection(db_file)
+    try:
+        database.save_core_settings(
+            conn,
+            {
+                "local_llm_enabled": True,
+                "local_llm_url": "http://127.0.0.1:11434",
+                "local_llm_model": "gemma4:e4b",
+                "local_llm_routing": "local_only",
+            },
+        )
+
+        models = llm.fetch_local_llm_models("http://127.0.0.1:11434", force_refresh=True)
+        assert len(models) == 1
+        assert models[0]["id"] == "gemma4:e4b"
+        assert models[0]["status"] == "loaded"
+        assert models[0]["modalities"] == ["text", "vision", "audio"]
+        assert models[0]["context_length"] == 32768
+        assert models[0]["vram_gb"] == 0.59
+
+        # Context scaling picks up 32,768 active Ollama context
+        assert llm.get_local_llm_context_length(conn, "stocks") == 32768
+        budget = llm.get_effective_input_char_budget(conn, "stocks", local_min_chars=12000, local_max_chars=120000)
+        assert 80000 <= budget <= 84000
+
+        # Vision + Audio helpers succeed against Ollama metadata
+        vis_res, _ = llm.call_local_vision_json(conn, "Describe", [b"jpegbytes"])
+        assert vis_res["caption"] == "Harbor"
+        aud_res, _ = llm.call_local_audio_json(conn, "Transcribe", b"RIFF1234WAVE")
+        assert aud_res["transcript"] == "test note"
+
+        # Probe passes think=False and derives tokens_per_sec from usage.completion_tokens
+        probe = llm.probe_local_llm("http://127.0.0.1:11434", "gemma4:e4b", run_test=True)
+        assert probe["reachable"] is True
+        assert probe["test_ok"] is True
+        assert probe["tokens_per_sec"] is not None and probe["tokens_per_sec"] > 0
+        assert posted_payloads[-1].get("think") is False
+        assert posted_payloads[-1].get("max_tokens") == 256
+    finally:
+        llm.reset_local_llm_contention_state()
+        conn.close()
+
+
 
 
 
