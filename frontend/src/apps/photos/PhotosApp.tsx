@@ -45,6 +45,7 @@ import { PhotoFolderSidebar } from "./components/PhotoFolderSidebar";
 import { PhotoImportDropView } from "./components/PhotoImportDropView";
 import { PhotoLightboxModal } from "./components/PhotoLightboxModal";
 import { PhotoMetadataTableView } from "./components/PhotoMetadataTableView";
+import { PhotoSpotlightBanner, type TimelineSpotlight } from "./components/PhotoSpotlightBanner";
 import { PhotoWorldMapView } from "./components/PhotoWorldMapView";
 import { VirtualizedPhotoGrid } from "./components/VirtualizedPhotoGrid";
 import type {
@@ -57,6 +58,7 @@ import type {
   PhotoGroupBy,
   PhotoItem,
   PhotoLibraryStats,
+  PhotoPerson,
   PhotoSortBy,
   PhotoSortDir,
   PhotosTab,
@@ -89,6 +91,15 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
   const [folders, setFolders] = useState<PhotoFolderNode[]>([]);
   const [buckets, setBuckets] = useState<TimelineBucket[]>([]);
   const [facets, setFacets] = useState<PhotoFacetsResponse | null>(null);
+  const [namedPeople, setNamedPeople] = useState<PhotoPerson[]>([]);
+
+  const [spotlight, setSpotlight] = useState<TimelineSpotlight | null>(null);
+  const [spotlightShuffling, setSpotlightShuffling] = useState(false);
+  const [spotlightDismissed, setSpotlightDismissed] = useState(false);
+  const [spotlightLightboxItem, setSpotlightLightboxItem] = useState<PhotoItem | null>(null);
+  const prevTabRef = useRef<string>(activeTab || "photos_timeline");
+  const initialSpotlightFiredRef = useRef(false);
+  const skipNextSpotlightRef = useRef(false);
 
   const [items, setItems] = useState<PhotoItem[]>([]);
   const [total, setTotal] = useState(0);
@@ -113,7 +124,7 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
   });
   const [albumId, setAlbumId] = useState<number | null>(null);
   const [folderFilter, setFolderFilter] = useState<string | null>(null);
-  const [mediaFilter, setMediaFilter] = useState<string>("");
+  const [mediaFilter, setMediaFilter] = useState<string>("photo");
   const [favoritesOnly, setFavoritesOnly] = useState(false);
   const [onThisDay, setOnThisDay] = useState(false);
   const [hasEditsOnly, setHasEditsOnly] = useState(false);
@@ -241,22 +252,29 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
 
   const loadMetadata = useCallback(async () => {
     try {
-      const [st, albs, flds, bkts, fct] = await Promise.all([
+      const [st, albs, flds, bkts, fct, ppl] = await Promise.all([
         photosApi.getStatus(),
         photosApi.listAlbums(),
         photosApi.getFolders(),
-        photosApi.getTimelineBuckets(),
+        photosApi.getTimelineBuckets({
+          media_type: mediaFilter || undefined,
+          favorites_only: favoritesOnly,
+        }),
         photosApi.getFacets(),
+        photosApi.listPeople(false).catch(() => null),
       ]);
       setStats(st);
       setAlbums(albs);
       setFolders(flds);
       setBuckets(bkts);
       setFacets(fct);
+      if (ppl) {
+        setNamedPeople((ppl.people || []).filter((p) => Boolean(p.name.trim()) && p.photo_count > 0));
+      }
     } catch {
       // non-fatal
     }
-  }, []);
+  }, [mediaFilter, favoritesOnly]);
 
   const buildQueryBase = useCallback(
     () => ({
@@ -506,7 +524,7 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
     setScrollResetToken((t) => t + 1);
     setAlbumId(null);
     setFolderFilter(null);
-    setMediaFilter("");
+    setMediaFilter("photo");
     setFavoritesOnly(false);
     setOnThisDay(false);
     setHasEditsOnly(false);
@@ -563,6 +581,15 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
 
   const handleItemUpdated = (updated: PhotoItem) => {
     setItems((prev) => prev.map((it) => (it.id === updated.id ? updated : it)));
+    setSpotlight((prev) =>
+      prev
+        ? {
+            ...prev,
+            previews: prev.previews.map((it) => (it.id === updated.id ? updated : it)),
+          }
+        : null
+    );
+    if (spotlightLightboxItem?.id === updated.id) setSpotlightLightboxItem(updated);
     if (studioItem?.id === updated.id) setStudioItem(updated);
     if (aiLabItem?.id === updated.id) setAiLabItem(updated);
     void loadMetadata();
@@ -582,13 +609,16 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
     () => (lightboxId == null ? -1 : items.findIndex((i) => i.id === lightboxId)),
     [lightboxId, items]
   );
-  const lightboxItem = lightboxIndex >= 0 ? items[lightboxIndex] : null;
+  const lightboxItem =
+    lightboxIndex >= 0 ? items[lightboxIndex] : spotlightLightboxItem;
+
+  const isCustomMediaFilter = mediaFilter !== "" && mediaFilter !== "photo";
 
   const hasAnyFilter = Boolean(
     searchQ ||
       albumId != null ||
       folderFilter ||
-      mediaFilter ||
+      isCustomMediaFilter ||
       favoritesOnly ||
       onThisDay ||
       hasEditsOnly ||
@@ -609,7 +639,7 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
   );
 
   const secondaryFilterCount =
-    (mediaFilter ? 1 : 0) +
+    (isCustomMediaFilter ? 1 : 0) +
     (minRating > 0 ? 1 : 0) +
     (flagFilter ? 1 : 0) +
     (hideRejects ? 1 : 0) +
@@ -629,11 +659,11 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
 
   const activeChips = useMemo(() => {
     const chips: { key: string; label: string; onClear: () => void }[] = [];
-    if (mediaFilter) {
+    if (isCustomMediaFilter) {
       chips.push({
         key: "media",
-        label: mediaFilter === "raw" ? "RAW" : mediaFilter === "video" ? "Videos" : "Photos",
-        onClear: () => setMediaFilter(""),
+        label: mediaFilter === "raw" ? "RAW" : "Videos",
+        onClear: () => setMediaFilter("photo"),
       });
     }
     if (minRating > 0) {
@@ -736,6 +766,7 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
     flagFilter,
     hideRejects,
     locationFilter,
+    isCustomMediaFilter,
     personId,
     personName,
     sceneFilter,
@@ -752,6 +783,114 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
   ]);
 
   const tab = (activeTab || "photos_timeline") as PhotosTab;
+
+  const pickRandomSpotlight = useCallback(
+    async (excludeKey?: string) => {
+      type Candidate = {
+        kind: "person" | "place";
+        key: string;
+        title: string;
+        subtitle: string;
+        count: number;
+        personId?: number;
+        faceId?: number | null;
+        locationLabel?: string;
+      };
+      const richPeople = namedPeople.filter((p) => p.photo_count >= 2);
+      const pplPool = (richPeople.length > 0 ? richPeople : namedPeople).map<Candidate>((p) => ({
+        kind: "person",
+        key: `person:${p.id}`,
+        title: p.name,
+        subtitle: "People Spotlight",
+        count: p.photo_count,
+        personId: p.id,
+        faceId: p.cover_face_id,
+      }));
+      const rawPlaces = (facets?.locations || []).filter((l) => l.value !== "__unknown__" && l.count > 0);
+      const richPlaces = rawPlaces.filter((l) => l.count >= 2);
+      const placePool = (richPlaces.length > 0 ? richPlaces : rawPlaces).map<Candidate>((l) => ({
+        kind: "place",
+        key: `place:${l.value}`,
+        title: l.label.split(",")[0].trim() || l.label,
+        subtitle: l.label.includes(",") ? l.label.split(",").slice(1).join(",").trim() : "Place Spotlight",
+        count: l.count,
+        locationLabel: l.value,
+      }));
+
+      let pool: Candidate[] = [];
+      if (pplPool.length > 0 && placePool.length > 0) {
+        const filteredPpl = pplPool.filter((c) => c.key !== excludeKey);
+        const filteredPlaces = placePool.filter((c) => c.key !== excludeKey);
+        if (Math.random() < 0.5 && filteredPpl.length > 0) pool = filteredPpl;
+        else if (filteredPlaces.length > 0) pool = filteredPlaces;
+        else pool = [...filteredPpl, ...filteredPlaces];
+      } else {
+        pool = [...pplPool, ...placePool].filter((c) => c.key !== excludeKey);
+      }
+      if (pool.length === 0) {
+        pool = [...pplPool, ...placePool];
+      }
+      if (pool.length === 0) return;
+
+      const pick = pool[Math.floor(Math.random() * pool.length)];
+      setSpotlightShuffling(true);
+      try {
+        const res = await photosApi.listItems({
+          media_type: "photo",
+          person_id: pick.personId,
+          location_label: pick.locationLabel,
+          sort_by: "rating",
+          sort_dir: "desc",
+          limit: 5,
+        });
+        if (res.items.length > 0) {
+          setSpotlight({
+            ...pick,
+            previews: res.items,
+          });
+          setSpotlightDismissed(false);
+        }
+      } catch {
+        // non-fatal
+      } finally {
+        setSpotlightShuffling(false);
+      }
+    },
+    [namedPeople, facets]
+  );
+
+  // Auto-pop a random Person or Place spotlight on initial Timeline load and when returning to Timeline
+  useEffect(() => {
+    const prevTab = prevTabRef.current;
+    prevTabRef.current = tab;
+    if (tab !== "photos_timeline") return;
+    const hasExplicitTarget = Boolean(personId != null || locationFilter || albumId != null || sceneFilter || tagFilter || onThisDay);
+    if (hasExplicitTarget) return;
+
+    const returnedFromOtherTab = prevTab !== "photos_timeline";
+    if (returnedFromOtherTab) {
+      if (skipNextSpotlightRef.current) {
+        skipNextSpotlightRef.current = false;
+        return;
+      }
+      if (facets !== null || namedPeople.length > 0) {
+        setSpotlightDismissed(false);
+        void pickRandomSpotlight(spotlight?.key);
+      }
+      return;
+    }
+
+    if (!initialSpotlightFiredRef.current && (facets !== null || namedPeople.length > 0)) {
+      const hasCandidates =
+        namedPeople.length > 0 ||
+        (facets?.locations || []).some((l) => l.value !== "__unknown__" && l.count > 0);
+      if (hasCandidates) {
+        initialSpotlightFiredRef.current = true;
+        void pickRandomSpotlight();
+      }
+    }
+  }, [tab, facets, namedPeople, personId, locationFilter, albumId, sceneFilter, tagFilter, onThisDay, pickRandomSpotlight, spotlight?.key]);
+
   const pctDone =
     scanProgress && scanProgress.total_candidates > 0
       ? Math.min(100, Math.round((scanProgress.processed / scanProgress.total_candidates) * 100))
@@ -1154,6 +1293,24 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
 
               <button
                 type="button"
+                onClick={() => setMediaFilter((v) => (v === "photo" ? "" : "photo"))}
+                title={
+                  mediaFilter === "photo"
+                    ? "Showing photos only — click to include videos & RAW"
+                    : "Click to show photos only"
+                }
+                className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border font-semibold transition ${
+                  mediaFilter === "photo"
+                    ? "bg-amber-500/20 border-amber-500/45 text-amber-200"
+                    : "bg-[#0d1424] border-slate-800 text-slate-300 hover:border-slate-700"
+                }`}
+              >
+                <Camera className="w-3.5 h-3.5" />
+                <span>{mediaFilter === "photo" ? "Photos Only" : "All Media"}</span>
+              </button>
+
+              <button
+                type="button"
                 onClick={() => setFavoritesOnly((v) => !v)}
                 className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border font-semibold transition ${
                   favoritesOnly
@@ -1380,6 +1537,52 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
               </div>
             </div>
           </div>
+
+          {/* Random Person / Place Spotlight */}
+          {spotlight &&
+            !spotlightDismissed &&
+            !viewingTrash &&
+            personId == null &&
+            !locationFilter &&
+            albumId == null && (
+              <PhotoSpotlightBanner
+                spotlight={spotlight}
+                shuffling={spotlightShuffling}
+                onOpenPhoto={(photo) => {
+                  const found = items.find((i) => i.id === photo.id);
+                  if (found) {
+                    setSpotlightLightboxItem(null);
+                    setLightboxId(found.id);
+                  } else {
+                    setLightboxId(null);
+                    setSpotlightLightboxItem(photo);
+                  }
+                }}
+                onApplyFilter={(sp) => {
+                  resetFilters();
+                  if (sp.kind === "person" && sp.personId != null) {
+                    setPersonId(sp.personId);
+                    setPersonName(sp.title);
+                  } else if (sp.kind === "place" && sp.locationLabel) {
+                    setLocationFilter(sp.locationLabel);
+                  }
+                }}
+                onCast={(sp) => {
+                  setCastModal({
+                    open: true,
+                    photoIds: [],
+                    label: sp.title,
+                    initialFilter: {
+                      person_id: sp.personId ?? null,
+                      person_name: sp.kind === "person" ? sp.title : undefined,
+                      location_label: sp.locationLabel || undefined,
+                    },
+                  });
+                }}
+                onShuffle={() => void pickRandomSpotlight(spotlight.key)}
+                onDismiss={() => setSpotlightDismissed(true)}
+              />
+            )}
 
           {/* Multi-Select Batch Action Bar */}
           {selectedIds.size > 0 && !viewingTrash && (
@@ -1624,6 +1827,7 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
         <PhotoExploreView
           facets={facets}
           onOpenInTimeline={(f) => {
+            skipNextSpotlightRef.current = true;
             resetFilters();
             if (f.person_id != null) {
               setPersonId(f.person_id);
@@ -1657,6 +1861,7 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
           folders={folders}
           onRefreshMeta={() => void loadMetadata()}
           onOpenFilterInTimeline={(f) => {
+            skipNextSpotlightRef.current = true;
             resetFilters();
             if (f.album_id !== undefined) setAlbumId(f.album_id ?? null);
             if (f.folder !== undefined) setFolderFilter(f.folder ?? null);
@@ -1750,7 +1955,10 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
           item={lightboxItem}
           hasPrev={lightboxIndex > 0}
           hasNext={lightboxIndex >= 0 && lightboxIndex < items.length - 1}
-          onClose={() => setLightboxId(null)}
+          onClose={() => {
+            setLightboxId(null);
+            setSpotlightLightboxItem(null);
+          }}
           onPrev={() => setLightboxId(items[lightboxIndex - 1].id)}
           onNext={() => setLightboxId(items[lightboxIndex + 1].id)}
           onUpdated={handleItemUpdated}
