@@ -164,6 +164,7 @@ export interface SystemSettingsResponse {
   job_intervals_sec?: Record<string, number>;
   chef_flux_batch_size?: number;
   chef_flux_gpu_batch_size?: number;
+  photos_vision_batch_size?: number;
   market_refresh_schedule?: MarketRefreshScheduleConfig;
   registered_apps: RegisteredAppMeta[];
   registered_jobs: RegisteredJobMeta[];
@@ -193,6 +194,7 @@ export interface SystemSettingsUpdate {
   job_intervals_sec?: Record<string, number>;
   chef_flux_batch_size?: number;
   chef_flux_gpu_batch_size?: number;
+  photos_vision_batch_size?: number;
   market_refresh_schedule?: Partial<MarketRefreshScheduleConfig>;
 }
 

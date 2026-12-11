@@ -11,7 +11,7 @@ from typing import Any, Dict, List, Optional, Union
 from PIL import Image
 import requests
 
-from ...core.database import get_core_settings
+from ...core.database import get_core_settings, normalize_photos_vision_batch_size
 from ...core.llm import (
     INTERACTIONS_API_REVISION,
     call_gemini_multimodal_json,
@@ -20,7 +20,7 @@ from ...core.llm import (
     require_gemini_key,
 )
 from .db import get_photos_connection, photos_thumbs_dir, resolve_photos_root, row_to_photo_item, sync_photo_fts
-from .imaging import extract_video_sample_frames, generate_thumbnails
+from .imaging import extract_video_sample_frames, generate_thumbnails, has_ffmpeg_video_support
 from .indexer import ingest_uploaded_file
 
 VALID_AI_LAB_MODELS = {
@@ -50,6 +50,20 @@ _VIDEO_VISION_PROMPT = (
     '  "tags": ["lowercase", "searchable", "keywords", "up to 8"],\n'
     '  "ocr_text": "Any legible signs, captions, or screen text visible across frames verbatim, or empty string"\n'
     "}"
+)
+
+_PLACEHOLDER_VIDEO_CAPTION_TOKENS: tuple[str, ...] = (
+    "video reel",
+    "no visual content",
+    "video file metadata",
+    "video file information",
+    "video file details",
+    "video file listing",
+    "video file interface",
+    "details of a video file",
+    "displaying a video file",
+    "dark or black screen",
+    "entirely black and contains no visible",
 )
 
 
@@ -123,9 +137,10 @@ def analyze_photos_vision(
 
     updated_items: List[Dict[str, Any]] = []
     errors: List[str] = []
+    skipped_videos = 0
     now_iso = datetime.now(timezone.utc).isoformat()
 
-    for pid in photo_ids[:25]:
+    for pid in photo_ids[:100]:
         row = photos_conn.execute(
             "SELECT * FROM photos WHERE id = ? AND trashed = 0", (int(pid),)
         ).fetchone()
@@ -133,29 +148,34 @@ def analyze_photos_vision(
             continue
         try:
             is_video = str(row["media_type"] or "").strip().lower() == "video"
-            if prov == "local":
-                if is_video:
-                    src_video = root / str(row["rel_path"])
-                    frames = extract_video_sample_frames(
-                        src_video,
-                        duration_sec=row["duration_sec"],
-                        count=3,
-                        max_dim=768,
+            if is_video:
+                src_video = root / str(row["rel_path"])
+                frames = extract_video_sample_frames(
+                    src_video,
+                    duration_sec=row["duration_sec"],
+                    count=3,
+                    max_dim=768,
+                )
+                if not frames:
+                    skipped_videos += 1
+                    errors.append(f"#{pid}: Skipped video (install ffmpeg to extract real frames)")
+                    continue
+                if prov == "local":
+                    labels = [f"Frame {idx + 1} of {len(frames)}" for idx in range(len(frames))]
+                    parsed, model_used = _call_local_vision_json(
+                        core_conn,
+                        frames,
+                        prompt=_VIDEO_VISION_PROMPT,
+                        image_labels=labels,
                     )
-                    if frames:
-                        labels = [f"Frame {idx + 1} of {len(frames)}" for idx in range(len(frames))]
-                        parsed, model_used = _call_local_vision_json(
-                            core_conn,
-                            frames,
-                            prompt=_VIDEO_VISION_PROMPT,
-                            image_labels=labels,
-                        )
-                    else:
-                        jpeg_bytes = _get_preview_jpeg_bytes(root, row, max_dim=1024)
-                        parsed, model_used = _call_local_vision_json(core_conn, [jpeg_bytes])
                 else:
-                    jpeg_bytes = _get_preview_jpeg_bytes(root, row, max_dim=1024)
-                    parsed, model_used = _call_local_vision_json(core_conn, [jpeg_bytes])
+                    parsed = call_gemini_multimodal_json(
+                        api_key, _VISION_PROMPT, "image/jpeg", frames[0], temperature=0.15, timeout=60
+                    )
+                    model_used = str(get_core_settings(core_conn).get("gemini_model") or "gemini")
+            elif prov == "local":
+                jpeg_bytes = _get_preview_jpeg_bytes(root, row, max_dim=1024)
+                parsed, model_used = _call_local_vision_json(core_conn, [jpeg_bytes])
             else:
                 jpeg_bytes = _get_preview_jpeg_bytes(root, row, max_dim=1024)
                 parsed = call_gemini_multimodal_json(
@@ -186,28 +206,90 @@ def analyze_photos_vision(
         except Exception as exc:
             errors.append(f"#{pid}: {exc}")
 
-    return {"analyzed": len(updated_items), "items": updated_items, "errors": errors}
+    return {
+        "analyzed": len(updated_items),
+        "items": updated_items,
+        "errors": errors,
+        "skipped_videos": skipped_videos,
+    }
 
 
-def run_background_local_vision_sweep(core_conn: sqlite3.Connection, limit: int = 8) -> str:
+def clear_placeholder_video_vision_tags(photos_conn: sqlite3.Connection) -> Dict[str, Any]:
+    """Reset synthetic 'VIDEO REEL' placeholder vision tags on videos while keeping genuine frame captions."""
+    rows = photos_conn.execute(
+        """
+        SELECT id, ai_caption, ocr_text
+        FROM photos
+        WHERE media_type = 'video' AND ai_analyzed_at IS NOT NULL AND ai_analyzed_at != ''
+        """
+    ).fetchall()
+    now_iso = datetime.now(timezone.utc).isoformat()
+    cleared_ids: List[int] = []
+    for row in rows:
+        ocr_low = str(row["ocr_text"] or "").lower()
+        cap_low = str(row["ai_caption"] or "").lower()
+        if "video reel" in ocr_low or any(tok in cap_low for tok in _PLACEHOLDER_VIDEO_CAPTION_TOKENS):
+            pid = int(row["id"])
+            photos_conn.execute(
+                """
+                UPDATE photos
+                SET ai_caption = '', ai_tags_json = '[]', ocr_text = '', ai_scene = '',
+                    ai_model = '', ai_analyzed_at = '', updated_at = ?
+                WHERE id = ?
+                """,
+                (now_iso, pid),
+            )
+            sync_photo_fts(photos_conn, pid)
+            cleared_ids.append(pid)
+    if cleared_ids:
+        photos_conn.commit()
+    return {"cleared_count": len(cleared_ids), "cleared_ids": cleared_ids}
+
+
+def run_background_local_vision_sweep(
+    core_conn: sqlite3.Connection,
+    limit: Optional[int] = None,
+) -> str:
     """Strictly uses the currently loaded Local Vision LLM — never sends photos to cloud automatically."""
     cfg = get_core_settings(core_conn)
     if not cfg.get("local_llm_enabled"):
         return "Local LLM disabled"
+    eff_limit = normalize_photos_vision_batch_size(
+        limit if limit is not None else cfg.get("photos_vision_batch_size")
+    )
+    ffmpeg_ok = has_ffmpeg_video_support()
     root, _ = resolve_photos_root(core_conn)
     pconn = get_photos_connection(root)
     try:
-        rows = pconn.execute(
+        if ffmpeg_ok:
+            sql = """
+                SELECT id FROM photos
+                WHERE trashed = 0 AND (ai_analyzed_at IS NULL OR ai_analyzed_at = '')
+                ORDER BY captured_at DESC, id DESC
+                LIMIT ?
             """
-            SELECT id FROM photos
-            WHERE trashed = 0 AND (ai_analyzed_at IS NULL OR ai_analyzed_at = '')
-            ORDER BY captured_at DESC, id DESC
-            LIMIT ?
-            """,
-            (max(1, min(20, int(limit))),),
-        ).fetchall()
+        else:
+            sql = """
+                SELECT id FROM photos
+                WHERE trashed = 0 AND media_type != 'video'
+                  AND (ai_analyzed_at IS NULL OR ai_analyzed_at = '')
+                ORDER BY captured_at DESC, id DESC
+                LIMIT ?
+            """
+        rows = pconn.execute(sql, (eff_limit,)).fetchall()
         ids = [int(r["id"]) for r in rows]
         if not ids:
+            if not ffmpeg_ok:
+                vid_pending = pconn.execute(
+                    """
+                    SELECT 1 FROM photos
+                    WHERE trashed = 0 AND media_type = 'video'
+                      AND (ai_analyzed_at IS NULL OR ai_analyzed_at = '')
+                    LIMIT 1
+                    """
+                ).fetchone()
+                if vid_pending is not None:
+                    return "All photos already analyzed (videos skipped — install ffmpeg for video frames)"
             return "All photos already analyzed"
         res = analyze_photos_vision(core_conn, pconn, root, ids, provider="local")
         return f"Tagged {res['analyzed']}/{len(ids)} photos locally"

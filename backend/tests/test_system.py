@@ -61,6 +61,7 @@ def test_system_settings_defaults_and_updates(system_client):
     assert body["job_intervals_sec"]["sitroom_local_triage"] == 1800
     assert body["chef_flux_batch_size"] == 24
     assert body["chef_flux_gpu_batch_size"] == 2
+    assert body["photos_vision_batch_size"] == 24
 
     r_put = client.put(
         "/api/system/settings",
@@ -77,12 +78,14 @@ def test_system_settings_defaults_and_updates(system_client):
             "background_jobs": {"stocks_watchlist_refresh": False},
             "chef_flux_batch_size": 48,
             "chef_flux_gpu_batch_size": 3,
+            "photos_vision_batch_size": 32,
         },
     )
     assert r_put.status_code == 200
     updated = r_put.json()
     assert updated["chef_flux_batch_size"] == 48
     assert updated["chef_flux_gpu_batch_size"] == 3
+    assert updated["photos_vision_batch_size"] == 32
     assert updated["gemini_api_key"] == ""
     assert updated["gemini_api_key_configured"] is True
     assert updated["gemini_api_key_masked"] == "••••-key"
@@ -120,6 +123,7 @@ def test_system_settings_defaults_and_updates(system_client):
             "clear_tmdb_api_key": True,
             "chef_flux_batch_size": 999,
             "chef_flux_gpu_batch_size": 99,
+            "photos_vision_batch_size": 999,
         },
     )
     assert r_clear.status_code == 200
@@ -130,6 +134,7 @@ def test_system_settings_defaults_and_updates(system_client):
     assert cleared["tmdb_api_key_configured"] is False
     assert cleared["chef_flux_batch_size"] == 200
     assert cleared["chef_flux_gpu_batch_size"] == 4
+    assert cleared["photos_vision_batch_size"] == 100
 
 
 def test_system_settings_forbids_disabling_all_apps(system_client):

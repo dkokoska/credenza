@@ -12,6 +12,7 @@ from .database import (
     get_connection,
     get_core_settings,
     normalize_market_refresh_schedule,
+    normalize_photos_vision_batch_size,
 )
 from .llm import background_local_llm_scope, is_interactive_local_llm_busy
 from .registry import BackgroundJobDefinition, get_registered_job, list_registered_jobs
@@ -577,8 +578,10 @@ def _execute_job_handler(
     if job_id == "photos_local_vision":
         from ..apps.photos.ai_studio import run_background_local_vision_sweep
 
+        core_cfg = get_core_settings(conn)
+        batch_limit = normalize_photos_vision_batch_size(core_cfg.get("photos_vision_batch_size"))
         with background_local_llm_scope():
-            return run_background_local_vision_sweep(conn, limit=8)
+            return run_background_local_vision_sweep(conn, limit=batch_limit)
 
     if job_id == "chef_local_photo_painter":
         from ..apps.chef.db import get_chef_connection, init_chef_db

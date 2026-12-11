@@ -27,7 +27,12 @@ from .db import (
     sync_photo_fts,
     trash_photo_by_id,
 )
-from .imaging import _open_display_image, apply_edit_recipe_pil, generate_thumbnails
+from .imaging import (
+    _open_display_image,
+    apply_edit_recipe_pil,
+    generate_thumbnails,
+    has_ffmpeg_video_support,
+)
 from .indexer import (
     _parse_iso_dt_fields,
     find_duplicate_and_burst_groups,
@@ -1191,12 +1196,17 @@ def run_vision_tagging(payload: PhotoVisionAnalyzeRequest):
     try:
         ids = list(payload.photo_ids)
         if not ids:
-            rows = pconn.execute(
-                "SELECT id FROM photos WHERE trashed = 0 AND (ai_analyzed_at IS NULL OR ai_analyzed_at = '') ORDER BY captured_at DESC LIMIT 6"
-            ).fetchall()
+            if has_ffmpeg_video_support():
+                rows = pconn.execute(
+                    "SELECT id FROM photos WHERE trashed = 0 AND (ai_analyzed_at IS NULL OR ai_analyzed_at = '') ORDER BY captured_at DESC LIMIT 6"
+                ).fetchall()
+            else:
+                rows = pconn.execute(
+                    "SELECT id FROM photos WHERE trashed = 0 AND media_type != 'video' AND (ai_analyzed_at IS NULL OR ai_analyzed_at = '') ORDER BY captured_at DESC LIMIT 6"
+                ).fetchall()
             ids = [int(r["id"]) for r in rows]
         if not ids:
-            return {"analyzed": 0, "items": [], "errors": []}
+            return {"analyzed": 0, "items": [], "errors": [], "skipped_videos": 0}
         try:
             return analyze_photos_vision(core_conn, pconn, active_root, ids, provider=payload.provider)
         except ValueError as exc:

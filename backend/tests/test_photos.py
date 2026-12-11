@@ -915,3 +915,143 @@ def test_gemma4_multiframe_video_vision_and_burst_ai_picker(photos_env, monkeypa
     assert "eyes are open" in pick["reason"]
     assert pick["model"] == "local:gemma-4-E4B-it"
     assert pick["notes"][str(id_blink)] == "Mid-blink"
+
+
+def test_photos_vision_skips_placeholder_videos_clears_bogus_tags_and_uses_batch_size(photos_env, monkeypatch):
+    from app.apps.photos import ai_studio, db as photos_db
+    from app.core import database, scheduler
+
+    core_db = photos_env["core_db"]
+    root = photos_env["vault_root"]
+    client = photos_env["client"]
+    for idx, dt in enumerate(
+        (
+            "2026:07:01 10:00:00",
+            "2026:07:02 10:00:00",
+            "2026:07:03 10:00:00",
+        ),
+        start=1,
+    ):
+        (root / f"real_photo_{idx}.jpg").write_bytes(
+            _make_jpeg_bytes(color=(30 * idx, 90, 180), dt_str=dt)
+        )
+    (root / "no_ffmpeg_clip.mp4").write_bytes(b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom")
+
+    client.post("/api/photos/scan")
+    items = client.get("/api/photos/items").json()["items"]
+    by_name = {it["filename"]: it for it in items}
+    id_p1 = by_name["real_photo_1.jpg"]["id"]
+    id_p2 = by_name["real_photo_2.jpg"]["id"]
+    id_p3 = by_name["real_photo_3.jpg"]["id"]
+    id_vid = by_name["no_ffmpeg_clip.mp4"]["id"]
+
+    called_ids: list[int] = []
+    monkeypatch.setattr(ai_studio, "has_ffmpeg_video_support", lambda: False)
+    monkeypatch.setattr(ai_studio, "extract_video_sample_frames", lambda *_a, **_kw: [])
+
+    def _fake_local_vision(_conn, _imgs, **_kw):
+        return {
+            "caption": "Sunny mountain hike overlooking a pine valley.",
+            "scene": "Landscape",
+            "tags": ["mountain", "hike"],
+            "ocr_text": "",
+        }, "local:gemma4:e4b"
+
+    monkeypatch.setattr(ai_studio, "_call_local_vision_json", _fake_local_vision)
+
+    core_conn = database.get_connection(core_db)
+    pconn = photos_db.get_photos_connection(root)
+    try:
+        # 1. Explicit call against video with no extracted frames skips cleanly without LLM invocation
+        orig_analyze = ai_studio.analyze_photos_vision
+        res_vid = orig_analyze(core_conn, pconn, root, [id_vid], provider="local")
+        assert res_vid["analyzed"] == 0
+        assert res_vid["skipped_videos"] == 1
+        assert "install ffmpeg" in res_vid["errors"][0]
+
+        vid_row = pconn.execute("SELECT ai_analyzed_at, ai_caption FROM photos WHERE id = ?", (id_vid,)).fetchone()
+        assert not vid_row["ai_analyzed_at"]
+        assert (vid_row["ai_caption"] or "") == ""
+
+        # 2. Scheduler job respects photos_vision_batch_size=2 and excludes placeholder videos
+        database.save_core_settings(
+            core_conn,
+            {"local_llm_enabled": True, "photos_vision_batch_size": 2},
+        )
+        job_res = scheduler.execute_job_sync("photos_local_vision", manual=True, conn_override=core_conn)
+        assert job_res["status"] == "ok", job_res
+        assert job_res["telemetry"]["last_summary"] == "Tagged 2/2 photos locally"
+
+        analyzed_rows = pconn.execute(
+            "SELECT id, media_type FROM photos WHERE ai_analyzed_at IS NOT NULL AND ai_analyzed_at != '' ORDER BY id"
+        ).fetchall()
+        analyzed_ids = {int(r["id"]) for r in analyzed_rows}
+        assert analyzed_ids == {id_p2, id_p3}
+        assert id_vid not in analyzed_ids
+
+        # Remaining real photo is tagged on next sweep, leaving only the video -> graceful skip summary
+        msg_next = ai_studio.run_background_local_vision_sweep(core_conn, limit=5)
+        assert msg_next == "Tagged 1/1 photos locally"
+        assert ai_studio.run_background_local_vision_sweep(core_conn, limit=5) == (
+            "All photos already analyzed (videos skipped — install ffmpeg for video frames)"
+        )
+
+        # 3. Cleanup helper clears bogus VIDEO REEL captions + FTS while keeping genuine video captions
+        (root / "genuine_clip.mp4").write_bytes(b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x01mp42isom")
+        client.post("/api/photos/scan")
+        gen_row = pconn.execute("SELECT id FROM photos WHERE filename = 'genuine_clip.mp4'").fetchone()
+        assert gen_row is not None
+        id_gen = int(gen_row["id"])
+
+        now_iso = "2026-12-11T12:00:00+00:00"
+        pconn.execute(
+            """
+            UPDATE photos
+            SET ai_caption = 'A dark screen displaying video file metadata and a Video Reel label.',
+                ai_tags_json = '["video", "reel"]',
+                ocr_text = 'VIDEO REEL\nno_ffmpeg_clip.mp4',
+                ai_scene = 'Document',
+                ai_model = 'local:gemma4:e4b',
+                ai_analyzed_at = ?
+            WHERE id = ?
+            """,
+            (now_iso, id_vid),
+        )
+        pconn.execute(
+            """
+            UPDATE photos
+            SET ai_caption = 'Golden retriever running through surf at sunset.',
+                ai_tags_json = '["dog", "beach"]',
+                ocr_text = 'MARIN BEACH',
+                ai_scene = 'Pets',
+                ai_model = 'local:gemma4:e4b',
+                ai_analyzed_at = ?
+            WHERE id = ?
+            """,
+            (now_iso, id_gen),
+        )
+        photos_db.sync_photo_fts(pconn, id_vid)
+        photos_db.sync_photo_fts(pconn, id_gen)
+        pconn.commit()
+
+        assert len(client.get("/api/photos/items", params={"q": "Video Reel"}).json()["items"]) == 1
+
+        cleared = ai_studio.clear_placeholder_video_vision_tags(pconn)
+        assert cleared["cleared_count"] == 1
+        assert cleared["cleared_ids"] == [id_vid]
+
+        bogus_after = pconn.execute("SELECT ai_caption, ocr_text, ai_scene, ai_analyzed_at FROM photos WHERE id = ?", (id_vid,)).fetchone()
+        assert bogus_after["ai_caption"] == ""
+        assert bogus_after["ocr_text"] == ""
+        assert bogus_after["ai_scene"] == ""
+        assert bogus_after["ai_analyzed_at"] == ""
+
+        gen_after = pconn.execute("SELECT ai_caption, ai_analyzed_at FROM photos WHERE id = ?", (id_gen,)).fetchone()
+        assert "Golden retriever" in gen_after["ai_caption"]
+        assert gen_after["ai_analyzed_at"] == now_iso
+
+        assert len(client.get("/api/photos/items", params={"q": "Video Reel"}).json()["items"]) == 0
+        assert len(client.get("/api/photos/items", params={"q": "retriever"}).json()["items"]) == 1
+    finally:
+        pconn.close()
+        core_conn.close()

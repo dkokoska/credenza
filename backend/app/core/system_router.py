@@ -14,12 +14,14 @@ from .database import (
     DEFAULT_CHEF_FLUX_BATCH_SIZE,
     DEFAULT_CHEF_FLUX_GPU_BATCH_SIZE,
     DEFAULT_MARKET_REFRESH_SCHEDULE,
+    DEFAULT_PHOTOS_VISION_BATCH_SIZE,
     get_connection,
     get_core_settings,
     normalize_chef_flux_batch_size,
     normalize_chef_flux_gpu_batch_size,
     normalize_job_intervals_sec,
     normalize_market_refresh_schedule,
+    normalize_photos_vision_batch_size,
     save_core_settings,
 )
 from .llm import (
@@ -194,6 +196,7 @@ class SystemSettingsResponse(BaseModel):
     job_intervals_sec: Dict[str, int] = {}
     chef_flux_batch_size: int = DEFAULT_CHEF_FLUX_BATCH_SIZE
     chef_flux_gpu_batch_size: int = DEFAULT_CHEF_FLUX_GPU_BATCH_SIZE
+    photos_vision_batch_size: int = DEFAULT_PHOTOS_VISION_BATCH_SIZE
     market_refresh_schedule: MarketRefreshScheduleConfig = MarketRefreshScheduleConfig()
     registered_apps: List[RegisteredAppMeta]
     registered_jobs: List[RegisteredJobMeta]
@@ -223,6 +226,7 @@ class SystemSettingsUpdate(BaseModel):
     job_intervals_sec: Optional[Dict[str, int]] = None
     chef_flux_batch_size: Optional[int] = None
     chef_flux_gpu_batch_size: Optional[int] = None
+    photos_vision_batch_size: Optional[int] = None
     market_refresh_schedule: Optional[MarketRefreshScheduleUpdate] = None
 
 
@@ -279,6 +283,7 @@ def _build_response(cfg: Dict, conn=None) -> SystemSettingsResponse:
         job_intervals_sec=intervals,
         chef_flux_batch_size=normalize_chef_flux_batch_size(cfg.get("chef_flux_batch_size")),
         chef_flux_gpu_batch_size=normalize_chef_flux_gpu_batch_size(cfg.get("chef_flux_gpu_batch_size")),
+        photos_vision_batch_size=normalize_photos_vision_batch_size(cfg.get("photos_vision_batch_size")),
         market_refresh_schedule=MarketRefreshScheduleConfig(**sched),
         registered_apps=[
             RegisteredAppMeta(
@@ -426,6 +431,10 @@ def update_system_settings(payload: SystemSettingsUpdate):
         if payload.chef_flux_gpu_batch_size is not None:
             update_dict["chef_flux_gpu_batch_size"] = normalize_chef_flux_gpu_batch_size(
                 payload.chef_flux_gpu_batch_size
+            )
+        if payload.photos_vision_batch_size is not None:
+            update_dict["photos_vision_batch_size"] = normalize_photos_vision_batch_size(
+                payload.photos_vision_batch_size
             )
 
         if payload.market_refresh_schedule is not None:

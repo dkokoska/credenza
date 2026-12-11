@@ -154,6 +154,7 @@ export const SystemSettingsPage: React.FC<Props> = ({ onSettingsSaved, onExit })
   const [jobIntervalsSec, setJobIntervalsSec] = useState<Record<string, number>>({});
   const [chefFluxBatchSize, setChefFluxBatchSize] = useState<number>(24);
   const [chefFluxGpuBatchSize, setChefFluxGpuBatchSize] = useState<number>(2);
+  const [photosVisionBatchSize, setPhotosVisionBatchSize] = useState<number>(24);
   const [marketSchedule, setMarketSchedule] = useState<MarketRefreshScheduleConfig>(DEFAULT_MARKET_SCHEDULE);
   const [jobsSnapshot, setJobsSnapshot] = useState<BackgroundJobsStatusResponse | null>(null);
   const [runningJobs, setRunningJobs] = useState<Record<string, boolean>>({});
@@ -192,6 +193,7 @@ export const SystemSettingsPage: React.FC<Props> = ({ onSettingsSaved, onExit })
         setJobIntervalsSec(res.job_intervals_sec || {});
         setChefFluxBatchSize(res.chef_flux_batch_size ?? 24);
         setChefFluxGpuBatchSize(res.chef_flux_gpu_batch_size ?? 2);
+        setPhotosVisionBatchSize(res.photos_vision_batch_size ?? 24);
         setMarketSchedule(res.market_refresh_schedule || DEFAULT_MARKET_SCHEDULE);
         refreshJobsTelemetry();
       })
@@ -315,6 +317,7 @@ export const SystemSettingsPage: React.FC<Props> = ({ onSettingsSaved, onExit })
         job_intervals_sec: jobIntervalsSec,
         chef_flux_batch_size: chefFluxBatchSize,
         chef_flux_gpu_batch_size: chefFluxGpuBatchSize,
+        photos_vision_batch_size: photosVisionBatchSize,
         market_refresh_schedule: marketSchedule,
       });
       setSettings(updated);
@@ -326,6 +329,7 @@ export const SystemSettingsPage: React.FC<Props> = ({ onSettingsSaved, onExit })
       setJobIntervalsSec(updated.job_intervals_sec || jobIntervalsSec);
       setChefFluxBatchSize(updated.chef_flux_batch_size ?? chefFluxBatchSize);
       setChefFluxGpuBatchSize(updated.chef_flux_gpu_batch_size ?? chefFluxGpuBatchSize);
+      setPhotosVisionBatchSize(updated.photos_vision_batch_size ?? photosVisionBatchSize);
       setMarketSchedule(updated.market_refresh_schedule || marketSchedule);
       refreshJobsTelemetry();
       setNewGeminiKey("");
@@ -1375,6 +1379,24 @@ export const SystemSettingsPage: React.FC<Props> = ({ onSettingsSaved, onExit })
                         ))}
                       </select>
                     </>
+                  )}
+                  {job.id === "photos_local_vision" && (
+                    <select
+                      aria-label="Darkroom photos per vision run"
+                      value={photosVisionBatchSize}
+                      onChange={(e) => setPhotosVisionBatchSize(Number(e.target.value))}
+                      title="Photos analyzed per scheduled local vision run"
+                      className="px-2 py-1 rounded-lg bg-slate-950 border border-slate-700 text-[11px] text-slate-200 focus:outline-none focus:border-cyan-500"
+                    >
+                      {![8, 16, 24, 32, 48, 64, 100].includes(photosVisionBatchSize) && (
+                        <option value={photosVisionBatchSize}>{photosVisionBatchSize} photos/run</option>
+                      )}
+                      {[8, 16, 24, 32, 48, 64, 100].map((n) => (
+                        <option key={n} value={n}>
+                          {n} photos/run
+                        </option>
+                      ))}
+                    </select>
                   )}
                   <select
                     aria-label={`${job.name} interval`}

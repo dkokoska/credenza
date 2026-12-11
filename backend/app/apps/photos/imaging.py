@@ -370,6 +370,11 @@ def extract_video_meta_and_poster(file_path: Path) -> Tuple[int, int, Optional[f
     return width, height, duration_sec, poster
 
 
+def has_ffmpeg_video_support() -> bool:
+    """Return True when ffmpeg is available on PATH to extract real video frames."""
+    return bool(shutil.which("ffmpeg"))
+
+
 def extract_video_sample_frames(
     file_path: Path,
     *,
