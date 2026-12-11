@@ -1126,6 +1126,9 @@ def test_chef_tonight_quick_add_favorites_diversity_and_ai_photo(chef_client, mo
 
 def test_chef_fast_lane_local_llm_and_flux_batch_painter(chef_client, monkeypatch):
     from app.apps.chef import photo_painter
+    from app.core import scheduler
+
+    assert photo_painter.is_local_flux_available()["diffusers_installed"] is True
 
     core_db, c_db, client = chef_client
     core_conn = database.get_connection(core_db)
@@ -1226,6 +1229,33 @@ def test_chef_fast_lane_local_llm_and_flux_batch_painter(chef_client, monkeypatc
         st_body = r_stat.json()
         assert st_body["total_with_photos_count"] >= 3
         assert st_body["completed"] == 3
+
+        # 4. Fatal gated-repo / auth errors abort immediately on attempt #1 and surface in scheduler telemetry
+        render_attempts = []
+
+        def fake_gated_error(_prompt):
+            render_attempts.append(1)
+            raise RuntimeError(
+                "403 Client Error: Cannot access gated repo for url "
+                "https://huggingface.co/black-forest-labs/FLUX.1-schnell/resolve/main/model_index.json"
+            )
+
+        monkeypatch.setattr(photo_painter, "_render_flux_pil_image", fake_gated_error)
+        err_res = photo_painter.run_local_flux_photo_batch(conn, limit=3, tier="priority", respect_contention=False)
+        assert len(render_attempts) == 1
+        assert err_res["failed"] == 1
+        assert err_res["completed"] == 0
+        assert "huggingface.co/black-forest-labs/FLUX.1-schnell" in err_res["error"]
+
+        job_conn = database.get_connection(core_db)
+        try:
+            database.save_core_settings(job_conn, {"local_llm_enabled": True})
+            job_res = scheduler.execute_job_sync("chef_local_photo_painter", manual=True, conn_override=job_conn)
+            assert job_res["status"] == "error"
+            assert job_res["telemetry"]["last_status"] == "error"
+            assert "gated" in job_res["telemetry"]["last_error"].lower()
+        finally:
+            job_conn.close()
     finally:
         conn.close()
 

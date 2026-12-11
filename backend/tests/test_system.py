@@ -57,6 +57,8 @@ def test_system_settings_defaults_and_updates(system_client):
     assert body["background_jobs"]["stocks_local_digest"] is False
     assert body["background_jobs"]["sitroom_local_triage"] is False
     assert body["background_jobs"]["baseball_local_scout"] is False
+    assert body["job_intervals_sec"]["sitroom_intel_refresh"] == 1800
+    assert body["job_intervals_sec"]["sitroom_local_triage"] == 1800
 
     r_put = client.put(
         "/api/system/settings",

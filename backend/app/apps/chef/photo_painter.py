@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 import gc
 import importlib.util
 import io
+import os
 import sqlite3
 import threading
 import time
@@ -22,6 +23,11 @@ from .db import (
 from .nutrition_engine import EDITORIAL_DOMAINS, PERSONAL_SOURCE_TYPES
 
 FLUX_MODEL_ID = "black-forest-labs/FLUX.1-schnell"
+
+
+def get_flux_model_id() -> str:
+    return (os.environ.get("CHEF_FLUX_MODEL_ID") or FLUX_MODEL_ID).strip() or FLUX_MODEL_ID
+
 
 _FLUX_LOCK = threading.Lock()
 _FLUX_PIPE: Any = None
@@ -45,11 +51,16 @@ _BATCH_STATE: Dict[str, Any] = {
 
 
 def is_local_flux_available() -> Dict[str, Any]:
-    diffusers_ok = bool(importlib.util.find_spec("diffusers")) and bool(importlib.util.find_spec("protobuf"))
+    diffusers_ok = (
+        bool(importlib.util.find_spec("diffusers"))
+        and bool(importlib.util.find_spec("google.protobuf"))
+        and bool(importlib.util.find_spec("sentencepiece"))
+    )
     cuda_ok = False
     gpu_name = ""
     vram_total_gb = 0.0
     vram_free_gb = 0.0
+    model_id = get_flux_model_id()
 
     try:
         import torch
@@ -67,7 +78,7 @@ def is_local_flux_available() -> Dict[str, Any]:
     try:
         from huggingface_hub import try_to_load_from_cache
 
-        hit = try_to_load_from_cache(FLUX_MODEL_ID, "model_index.json")
+        hit = try_to_load_from_cache(model_id, "model_index.json")
         model_cached = bool(hit and isinstance(hit, str))
     except Exception:
         model_cached = False
@@ -79,7 +90,7 @@ def is_local_flux_available() -> Dict[str, Any]:
         "gpu_name": gpu_name,
         "vram_total_gb": vram_total_gb,
         "vram_free_gb": vram_free_gb,
-        "model_id": FLUX_MODEL_ID,
+        "model_id": model_id,
         "model_cached": model_cached,
         "pipeline_loaded": _FLUX_PIPE is not None,
     }
@@ -95,7 +106,7 @@ def _load_flux_pipeline() -> Any:
     if not torch.cuda.is_available():
         raise RuntimeError("CUDA GPU is not available for local FLUX.1-schnell inference.")
 
-    pipe = FluxPipeline.from_pretrained(FLUX_MODEL_ID, torch_dtype=torch.bfloat16)
+    pipe = FluxPipeline.from_pretrained(get_flux_model_id(), torch_dtype=torch.bfloat16)
     pipe.enable_model_cpu_offload()
     _FLUX_PIPE = pipe
     return _FLUX_PIPE
@@ -251,6 +262,35 @@ def select_priority_photo_candidates(
     return chosen[:safe_limit]
 
 
+def _is_fatal_batch_error(exc: Exception) -> bool:
+    low = str(exc).lower()
+    fatal_tokens = (
+        "401",
+        "403",
+        "gated",
+        "unauthorized",
+        "cannot access",
+        "not available",
+        "no module named",
+        "cuda out of memory",
+        "localentrynotfounderror",
+    )
+    return any(tok in low for tok in fatal_tokens)
+
+
+def _format_flux_error(exc: Exception) -> str:
+    raw = str(exc).strip()
+    low = raw.lower()
+    model_id = get_flux_model_id()
+    if any(tok in low for tok in ("401", "403", "gated", "cannot access")):
+        return (
+            f"Hugging Face gated-repo access required for {model_id}: accept the Apache-2.0 license at "
+            f"https://huggingface.co/{model_id} and ensure your HF token (HF_TOKEN or huggingface-cli login) "
+            "allows reading public gated repos."
+        )
+    return raw[:280]
+
+
 def run_local_flux_photo_batch(
     chef_conn: sqlite3.Connection,
     *,
@@ -282,6 +322,7 @@ def run_local_flux_photo_batch(
     completed = 0
     failed = 0
     deferred = False
+    last_error = ""
 
     try:
         for rid in candidate_ids:
@@ -308,10 +349,12 @@ def run_local_flux_photo_batch(
                     _BATCH_STATE["avg_sec_per_image"] = round(elapsed / completed, 2)
             except Exception as exc:
                 failed += 1
+                msg = _format_flux_error(exc)
+                last_error = msg
                 with _BATCH_LOCK:
                     _BATCH_STATE["failed"] = failed
-                    _BATCH_STATE["error"] = str(exc)[:240]
-                if "not available" in str(exc).lower():
+                    _BATCH_STATE["error"] = msg
+                if _is_fatal_batch_error(exc):
                     break
     finally:
         unload_flux_pipeline()
@@ -325,6 +368,7 @@ def run_local_flux_photo_batch(
         "failed": failed,
         "total_target": len(candidate_ids),
         "deferred": deferred,
+        "error": last_error,
     }
 
 

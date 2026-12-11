@@ -447,6 +447,12 @@ def _execute_job_handler(
                 res = run_local_flux_photo_batch(
                     cconn, limit=8, tier="priority", respect_contention=True
                 )
+            if res["total_target"] > 0 and res["completed"] == 0 and res["failed"] > 0:
+                raise RuntimeError(
+                    res.get("error") or f"Local FLUX.1-schnell failed on {res['failed']} recipe(s)."
+                )
+            if res["completed"] > 0 and res["failed"] > 0:
+                return f"Painted {res['completed']}/{res['total_target']} dish photo(s) ({res['failed']} failed) locally via FLUX.1-schnell"
             return f"Painted {res['completed']}/{res['total_target']} dish photo(s) locally via FLUX.1-schnell"
         finally:
             cconn.close()
