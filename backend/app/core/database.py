@@ -236,6 +236,20 @@ def init_db(db_path: Path | None = None) -> None:
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_core_agent_threads_app ON core_agent_threads(app_id, updated_at DESC)"
         )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS core_job_telemetry (
+                job_id TEXT PRIMARY KEY,
+                last_run_at TEXT,
+                last_duration_ms INTEGER,
+                last_status TEXT NOT NULL DEFAULT 'idle',
+                last_summary TEXT NOT NULL DEFAULT '',
+                last_error TEXT NOT NULL DEFAULT '',
+                run_count INTEGER NOT NULL DEFAULT 0,
+                updated_at TEXT NOT NULL
+            )
+            """
+        )
 
         for init_fn in _SCHEMA_INITIALIZERS:
             init_fn(conn)

@@ -34,6 +34,7 @@ _STARTUP_DELAYS_SEC: Dict[str, float] = {
 _TELEMETRY_LOCK = threading.Lock()
 _JOB_TELEMETRY: Dict[str, Dict[str, Any]] = {}
 _JOB_EXEC_LOCKS: Dict[str, threading.Lock] = {}
+_HYDRATED_DB_KEY: Optional[str] = None
 
 _WAKEUP_LOCK = threading.Lock()
 _WAKEUP_SUBSCRIBERS: List[Tuple[asyncio.AbstractEventLoop, asyncio.Event]] = []
@@ -41,9 +42,11 @@ _WAKEUP_SUBSCRIBERS: List[Tuple[asyncio.AbstractEventLoop, asyncio.Event]] = []
 
 def reset_scheduler_state() -> None:
     """Clear in-memory telemetry and locks (used in tests)."""
+    global _HYDRATED_DB_KEY
     with _TELEMETRY_LOCK:
         _JOB_TELEMETRY.clear()
         _JOB_EXEC_LOCKS.clear()
+        _HYDRATED_DB_KEY = None
 
 
 def notify_scheduler_wakeup() -> None:
@@ -93,6 +96,147 @@ def _update_telemetry(job_id: str, **updates: Any) -> Dict[str, Any]:
         entry = _JOB_TELEMETRY.setdefault(job_id, _default_telemetry_entry())
         entry.update(updates)
         return dict(entry)
+
+
+def _resolve_db_key(conn: sqlite3.Connection) -> str:
+    try:
+        rows = conn.execute("PRAGMA database_list").fetchall()
+        for r in rows:
+            name = r["name"] if isinstance(r, sqlite3.Row) else r[1]
+            filepath = r["file"] if isinstance(r, sqlite3.Row) else r[2]
+            if name == "main" and str(filepath or "").strip():
+                return str(filepath).strip()
+    except Exception:
+        pass
+    return f"mem:{id(conn)}"
+
+
+def _ensure_telemetry_hydrated(conn: Optional[sqlite3.Connection] = None) -> None:
+    global _HYDRATED_DB_KEY
+    own_conn = conn is None
+    db_conn = conn if conn is not None else get_connection()
+    try:
+        db_key = _resolve_db_key(db_conn)
+        with _TELEMETRY_LOCK:
+            if _HYDRATED_DB_KEY == db_key:
+                return
+
+        loaded: Dict[str, Dict[str, Any]] = {}
+        try:
+            has_tbl = db_conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'core_job_telemetry'"
+            ).fetchone()
+            if has_tbl is not None:
+                rows = db_conn.execute(
+                    """
+                    SELECT job_id, last_run_at, last_duration_ms, last_status,
+                           last_summary, last_error, run_count
+                    FROM core_job_telemetry
+                    """
+                ).fetchall()
+                for row in rows:
+                    jid = str(row["job_id"] if isinstance(row, sqlite3.Row) else row[0])
+                    entry = _default_telemetry_entry()
+                    entry.update(
+                        {
+                            "running": False,
+                            "last_run_at": row["last_run_at"] if isinstance(row, sqlite3.Row) else row[1],
+                            "last_duration_ms": row["last_duration_ms"] if isinstance(row, sqlite3.Row) else row[2],
+                            "last_status": (row["last_status"] if isinstance(row, sqlite3.Row) else row[3]) or "idle",
+                            "last_summary": (row["last_summary"] if isinstance(row, sqlite3.Row) else row[4]) or "",
+                            "last_error": (row["last_error"] if isinstance(row, sqlite3.Row) else row[5]) or "",
+                            "next_run_at": None,
+                            "run_count": int((row["run_count"] if isinstance(row, sqlite3.Row) else row[6]) or 0),
+                        }
+                    )
+                    loaded[jid] = entry
+        except sqlite3.OperationalError:
+            loaded = {}
+
+        with _TELEMETRY_LOCK:
+            if _HYDRATED_DB_KEY == db_key:
+                return
+            _JOB_TELEMETRY.clear()
+            _JOB_TELEMETRY.update(loaded)
+            _HYDRATED_DB_KEY = db_key
+    finally:
+        if own_conn:
+            db_conn.close()
+
+
+def _persist_telemetry_entry(conn: sqlite3.Connection, job_id: str, entry: Dict[str, Any]) -> None:
+    try:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS core_job_telemetry (
+                job_id TEXT PRIMARY KEY,
+                last_run_at TEXT,
+                last_duration_ms INTEGER,
+                last_status TEXT NOT NULL DEFAULT 'idle',
+                last_summary TEXT NOT NULL DEFAULT '',
+                last_error TEXT NOT NULL DEFAULT '',
+                run_count INTEGER NOT NULL DEFAULT 0,
+                updated_at TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO core_job_telemetry (
+                job_id, last_run_at, last_duration_ms, last_status,
+                last_summary, last_error, run_count, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(job_id) DO UPDATE SET
+                last_run_at = excluded.last_run_at,
+                last_duration_ms = excluded.last_duration_ms,
+                last_status = excluded.last_status,
+                last_summary = excluded.last_summary,
+                last_error = excluded.last_error,
+                run_count = excluded.run_count,
+                updated_at = excluded.updated_at
+            """,
+            (
+                job_id,
+                entry.get("last_run_at"),
+                entry.get("last_duration_ms"),
+                str(entry.get("last_status") or "idle"),
+                str(entry.get("last_summary") or ""),
+                str(entry.get("last_error") or ""),
+                int(entry.get("run_count") or 0),
+                datetime.now(timezone.utc).isoformat(),
+            ),
+        )
+        conn.commit()
+    except Exception:
+        logger.exception("Failed persisting telemetry for job %s", job_id)
+
+
+def compute_remaining_delay_sec(
+    job_id: str,
+    effective_interval_sec: int,
+    last_run_at: Optional[str],
+    *,
+    now_utc: Optional[datetime] = None,
+    is_startup: bool = False,
+) -> float:
+    startup_stagger = float(_STARTUP_DELAYS_SEC.get(job_id, 30.0))
+    interval = max(1.0, float(effective_interval_sec))
+    now = now_utc or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+
+    if last_run_at:
+        try:
+            last_dt = datetime.fromisoformat(str(last_run_at).replace("Z", "+00:00"))
+            if last_dt.tzinfo is None:
+                last_dt = last_dt.replace(tzinfo=timezone.utc)
+            elapsed = max(0.0, (now - last_dt).total_seconds())
+            remaining = max(0.0, interval - elapsed)
+            return max(remaining, startup_stagger) if is_startup else remaining
+        except Exception:
+            pass
+
+    return startup_stagger if is_startup else 0.0
 
 
 def _fmt_interval(sec: int) -> str:
@@ -487,6 +631,7 @@ def execute_job_sync(
     own_conn = conn_override is None
     conn = conn_override if conn_override is not None else get_connection()
     try:
+        _ensure_telemetry_hydrated(conn)
         core_cfg = get_core_settings(conn)
         plan = compute_job_plan(job_def, core_cfg)
 
@@ -534,6 +679,9 @@ def execute_job_sync(
                 last_error="",
                 run_count=int(prev.get("run_count") or 0) + 1,
             )
+            _persist_telemetry_entry(conn, job_id, telem)
+            if manual:
+                notify_scheduler_wakeup()
             return {"status": "ok", "plan": plan, "telemetry": telem}
         except Exception as exc:
             dur_ms = int(round((time.perf_counter() - t0) * 1000.0))
@@ -551,6 +699,9 @@ def execute_job_sync(
                 last_summary="",
                 last_error=err_text[:400],
             )
+            _persist_telemetry_entry(conn, job_id, telem)
+            if manual:
+                notify_scheduler_wakeup()
             return {"status": "error", "error": err_text, "plan": plan, "telemetry": telem}
         finally:
             lock.release()
@@ -564,6 +715,7 @@ def get_jobs_status_snapshot(conn: Optional[sqlite3.Connection] = None) -> Dict[
     own_conn = conn is None
     db_conn = conn if conn is not None else get_connection()
     try:
+        _ensure_telemetry_hydrated(db_conn)
         core_cfg = get_core_settings(db_conn)
     finally:
         if own_conn:
@@ -646,9 +798,8 @@ async def _job_loop(job_id: str) -> None:
     with _WAKEUP_LOCK:
         _WAKEUP_SUBSCRIBERS.append(sub)
 
-    initial_delay = _STARTUP_DELAYS_SEC.get(job_id, 30.0)
-    last_attempt_mono: Optional[float] = None
-    override_delay_sec: Optional[float] = initial_delay
+    is_startup = True
+    retry_delay_sec: Optional[float] = None
 
     try:
         while True:
@@ -662,21 +813,24 @@ async def _job_loop(job_id: str) -> None:
                 continue
 
             if not plan["can_run"]:
+                is_startup = False
                 _update_telemetry(job_id, next_run_at=None)
                 ev.clear()
                 await ev.wait()
                 ev.clear()
-                override_delay_sec = 0.0
                 continue
 
-            if override_delay_sec is not None:
-                delay_sec = max(0.0, float(override_delay_sec))
-                override_delay_sec = None
-            elif last_attempt_mono is None:
-                delay_sec = float(plan["effective_interval_sec"])
+            telem = _get_telemetry_copy(job_id)
+            if retry_delay_sec is not None:
+                delay_sec = max(0.0, float(retry_delay_sec))
+                retry_delay_sec = None
             else:
-                elapsed = time.monotonic() - last_attempt_mono
-                delay_sec = max(0.0, float(plan["effective_interval_sec"]) - elapsed)
+                delay_sec = compute_remaining_delay_sec(
+                    job_id,
+                    plan["effective_interval_sec"],
+                    telem.get("last_run_at"),
+                    is_startup=is_startup,
+                )
 
             if delay_sec > 0.0:
                 next_ts = (datetime.now(timezone.utc) + timedelta(seconds=delay_sec)).isoformat()
@@ -685,16 +839,20 @@ async def _job_loop(job_id: str) -> None:
                 try:
                     await asyncio.wait_for(ev.wait(), timeout=delay_sec)
                     ev.clear()
-                    # Settings changed while waiting -> recompute remaining delay immediately
+                    # Settings changed or manual run occurred while waiting -> recompute remaining delay
+                    is_startup = False
                     continue
                 except asyncio.TimeoutError:
                     pass
 
+            is_startup = False
             _update_telemetry(job_id, next_run_at=None)
-            last_attempt_mono = time.monotonic()
             result = await asyncio.to_thread(execute_job_sync, job_id, manual=False)
-            if result.get("status") == "deferred":
-                override_delay_sec = float(result.get("retry_in_sec") or 30.0)
+            status_val = result.get("status")
+            if status_val == "deferred":
+                retry_delay_sec = float(result.get("retry_in_sec") or 30.0)
+            elif status_val in ("skipped", "already_running"):
+                retry_delay_sec = 30.0
     except asyncio.CancelledError:
         return
     finally:
@@ -706,6 +864,10 @@ async def _job_loop(job_id: str) -> None:
 
 def start_background_scheduler() -> List[asyncio.Task]:
     """Spawn one adaptive async scheduler task per registered background job."""
+    try:
+        _ensure_telemetry_hydrated()
+    except Exception:
+        logger.exception("Failed initial job telemetry hydration")
     return [asyncio.create_task(_job_loop(job.id)) for job in list_registered_jobs()]
 
 

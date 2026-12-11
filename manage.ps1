@@ -2,7 +2,9 @@
     [ValidateSet("start", "stop", "restart", "rebuild", "status", "logs", "dev", "firewall")]
     [string]$Action = "status",
     [int]$Port = 8080,
-    [switch]$Follow
+    [switch]$Follow,
+    [switch]$Reload,
+    [switch]$Force
 )
 
 $ErrorActionPreference = "Stop"
@@ -81,6 +83,27 @@ function Kill-ProcessTree {
 function Stop-ServerTree {
     param([int]$TargetPort)
     $killedAny = $false
+
+    $existingListeners = Get-PortListeners -TargetPort $TargetPort
+    if (!$Force -and $existingListeners.Count -gt 0) {
+        $drainDeadline = (Get-Date).AddSeconds(15)
+        $announcedDrain = $false
+        while ((Get-Date) -lt $drainDeadline) {
+            try {
+                $jobsResp = Invoke-RestMethod -Uri "http://127.0.0.1:$TargetPort/api/system/jobs" -TimeoutSec 2 -ErrorAction Stop
+                $active = @($jobsResp.jobs | Where-Object { $_.running -eq $true })
+                if ($active.Count -eq 0) { break }
+                if (!$announcedDrain) {
+                    $names = ($active | ForEach-Object { $_.name }) -join ", "
+                    Write-Host "Waiting up to 15s for active background job(s) to finish: $names (pass -Force to skip)..." -ForegroundColor Yellow
+                    $announcedDrain = $true
+                }
+                Start-Sleep -Milliseconds 1500
+            } catch {
+                break
+            }
+        }
+    }
 
     if (Test-Path $PidFile) {
         $rawPid = (Get-Content $PidFile -ErrorAction SilentlyContinue | Select-Object -First 1)
@@ -161,9 +184,14 @@ function Start-SingleServer {
     if (Test-Path $OutLog) { Remove-Item $OutLog -Force -ErrorAction SilentlyContinue }
     if (Test-Path $ErrLog) { Remove-Item $ErrLog -Force -ErrorAction SilentlyContinue }
 
+    $uvicornArgs = @("-u", "-m", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "$TargetPort")
+    if ($Reload) {
+        $uvicornArgs += @("--reload", "--reload-dir", "app")
+    }
+
     Write-Host "Starting StockPicker Unified LAN server on 0.0.0.0:$TargetPort..." -ForegroundColor Cyan
     $proc = Start-Process -FilePath $PythonExe `
-        -ArgumentList "-u", "-m", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "$TargetPort" `
+        -ArgumentList $uvicornArgs `
         -WorkingDirectory $BackendDir `
         -RedirectStandardOutput $OutLog `
         -RedirectStandardError $ErrLog `
@@ -203,9 +231,11 @@ function Start-SingleServer {
     $lanIp = Get-LanIp
     Write-Host ""
     Write-Host "  PID       : $($proc.Id)" -ForegroundColor White
+    Write-Host "  Mode      : $(if ($Reload) { 'Auto-Reload (watches backend/app)' } else { 'Standard (single worker)' })" -ForegroundColor DarkCyan
     Write-Host "  Local URL : http://127.0.0.1:$TargetPort" -ForegroundColor Cyan
     Write-Host "  LAN URL   : http://${lanIp}:$TargetPort" -ForegroundColor Green
     Write-Host "  Logs      : $RunDir" -ForegroundColor DarkGray
+    Write-Host "  Tip       : Rebuilding frontend/dist serves immediately without restarting Python." -ForegroundColor DarkGray
     Write-Host ""
 }
 

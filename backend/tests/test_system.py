@@ -1388,6 +1388,77 @@ def test_ollama_adapter_enriches_capabilities_ps_context_and_probe_tps(system_cl
         conn.close()
 
 
+def test_scheduler_persists_last_run_across_restart_and_respects_remaining_interval(system_client, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    from app.apps.stocks import markets
+    from app.core import scheduler
+
+    db_file, client = system_client
+    scheduler.reset_scheduler_state()
+
+    monkeypatch.setattr(
+        "app.apps.stocks.market_data.refresh_watchlist_prices",
+        lambda conn: {"refreshed": 9, "failed": 0, "symbols": [], "mode": "prices_only"},
+    )
+    monkeypatch.setattr(
+        markets,
+        "get_markets_overview",
+        lambda force_refresh=False: {"updated_at": "now"},
+    )
+
+    r_run = client.post("/api/system/jobs/stocks_ticker_pulse/run")
+    assert r_run.status_code == 200, r_run.text
+    run_job = r_run.json()["job"]
+    assert run_job["last_status"] == "ok"
+    assert run_job["run_count"] == 1
+    persisted_ts = run_job["last_run_at"]
+    persisted_summary = run_job["last_summary"]
+    assert persisted_ts
+
+    # Verify DB row directly
+    conn = sqlite3.connect(str(db_file))
+    try:
+        row = conn.execute(
+            "SELECT last_status, run_count, last_run_at, last_summary FROM core_job_telemetry WHERE job_id = 'stocks_ticker_pulse'"
+        ).fetchone()
+        assert row is not None
+        assert row[0] == "ok"
+        assert row[1] == 1
+        assert row[2] == persisted_ts
+        assert row[3] == persisted_summary
+    finally:
+        conn.close()
+
+    # Simulate a server restart by clearing in-memory scheduler caches
+    scheduler.reset_scheduler_state()
+    after_restart = client.get("/api/system/jobs").json()
+    pulse = next(j for j in after_restart["jobs"] if j["id"] == "stocks_ticker_pulse")
+    assert pulse["last_status"] == "ok"
+    assert pulse["run_count"] == 1
+    assert pulse["running"] is False
+    assert pulse["last_run_at"] == persisted_ts
+    assert pulse["last_summary"] == persisted_summary
+
+    # Startup countdown respects remaining interval instead of firing immediately after restart
+    now_ref = datetime(2026, 12, 11, 6, 30, tzinfo=timezone.utc)
+    ran_5m_ago = (now_ref - timedelta(minutes=5)).isoformat()
+    delay_5m = scheduler.compute_remaining_delay_sec(
+        "chef_local_photo_painter", 1800, ran_5m_ago, now_utc=now_ref, is_startup=True
+    )
+    assert delay_5m == pytest.approx(1500.0, abs=1.0)
+
+    ran_2h_ago = (now_ref - timedelta(hours=2)).isoformat()
+    delay_2h = scheduler.compute_remaining_delay_sec(
+        "chef_local_photo_painter", 1800, ran_2h_ago, now_utc=now_ref, is_startup=True
+    )
+    assert delay_2h == pytest.approx(120.0)
+
+    delay_never = scheduler.compute_remaining_delay_sec(
+        "chef_local_photo_painter", 1800, None, now_utc=now_ref, is_startup=True
+    )
+    assert delay_never == pytest.approx(120.0)
+
+
 
 
 
