@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 import contextvars
 from datetime import datetime, timedelta, timezone
 import json
@@ -3577,6 +3578,28 @@ def run_metis_turn(
         reset_active_llm_app(app_tok)
 
 
+@contextmanager
+def _metis_turn_context(channel: str, prefer_cache: bool):
+    app_tok = set_active_llm_app("metis")
+    ch_tok = _ACTIVE_SOURCE_CHANNEL.set((channel or "web").strip().lower())
+    cache_tok = _PREFER_FAST_CACHE.set(bool(prefer_cache))
+    try:
+        yield
+    finally:
+        for var, tok in (
+            (_PREFER_FAST_CACHE, cache_tok),
+            (_ACTIVE_SOURCE_CHANNEL, ch_tok),
+        ):
+            try:
+                var.reset(tok)
+            except ValueError:
+                pass
+        try:
+            reset_active_llm_app(app_tok)
+        except ValueError:
+            pass
+
+
 def run_metis_turn_stream(
     conn: sqlite3.Connection,
     message: str,
@@ -3594,11 +3617,9 @@ def run_metis_turn_stream(
 
     eff_speed = "deep" if (speed_mode or "").strip().lower() == "deep" else "fast"
     prefer_cache = eff_speed == "fast" and not _wants_live_fetch(clean_msg)
-    app_tok = set_active_llm_app("metis")
-    ch_tok = _ACTIVE_SOURCE_CHANNEL.set((channel or "web").strip().lower())
-    cache_tok = _PREFER_FAST_CACHE.set(prefer_cache)
     t_turn0 = time.perf_counter()
-    try:
+
+    with _metis_turn_context(channel, prefer_cache):
         api_key = require_gemini_key(conn, app_id="metis")
         prep = _prepare_metis_turn(
             conn,
@@ -3609,39 +3630,41 @@ def run_metis_turn_stream(
             screen_image_b64=screen_image_b64,
             speed_mode=eff_speed,
         )
-        tid = prep["tid"]
-        sys_inst = prep["sys_inst"]
-        contents = prep["contents"]
-        tool_steps = prep["tool_steps"]
-        cards = prep["cards"]
-        ui_commands = prep["ui_commands"]
-        pending_created = prep["pending_created"]
-        active_tools = prep["active_tools"]
-        max_steps = prep["max_steps"]
-        tool_thinking = prep["tool_thinking"]
-        tools_ms = float(prep["ritual_tools_ms"])
-        llm_ms = 0.0
-        llm_calls = 0
 
-        for step_meta in tool_steps:
-            yield {"event": "tool_done", "data": step_meta}
+    tid = prep["tid"]
+    sys_inst = prep["sys_inst"]
+    contents = prep["contents"]
+    tool_steps = prep["tool_steps"]
+    cards = prep["cards"]
+    ui_commands = prep["ui_commands"]
+    pending_created = prep["pending_created"]
+    active_tools = prep["active_tools"]
+    max_steps = prep["max_steps"]
+    tool_thinking = prep["tool_thinking"]
+    tools_ms = float(prep["ritual_tools_ms"])
+    llm_ms = 0.0
+    llm_calls = 0
 
-        final_text = ""
-        used_model = ""
-        needs_streaming_synth = False
+    for step_meta in tool_steps:
+        yield {"event": "tool_done", "data": step_meta}
 
-        if not active_tools:
-            needs_streaming_synth = True
-        else:
-            for step_idx in range(max_steps):
-                yield {
-                    "event": "status",
-                    "data": {
-                        "phase": "routing",
-                        "label": "Routing query..." if step_idx == 0 else "Reviewing tool results...",
-                    },
-                }
-                t_llm0 = time.perf_counter()
+    final_text = ""
+    used_model = ""
+    needs_streaming_synth = False
+
+    if not active_tools:
+        needs_streaming_synth = True
+    else:
+        for step_idx in range(max_steps):
+            yield {
+                "event": "status",
+                "data": {
+                    "phase": "routing",
+                    "label": "Routing query..." if step_idx == 0 else "Reviewing tool results...",
+                },
+            }
+            t_llm0 = time.perf_counter()
+            with _metis_turn_context(channel, prefer_cache):
                 turn = call_gemini_tool_turn(
                     api_key,
                     contents=contents,
@@ -3651,23 +3674,24 @@ def run_metis_turn_stream(
                     timeout=65,
                     thinking_level=tool_thinking,
                 )
-                llm_ms += (time.perf_counter() - t_llm0) * 1000.0
-                llm_calls += 1
-                if turn.get("model"):
-                    used_model = str(turn["model"])
-                fcalls = turn["function_calls"]
-                if not fcalls:
-                    final_text = turn["text"] or "Done."
-                    if final_text:
-                        yield {"event": "delta", "data": {"text": final_text}}
-                    break
+            llm_ms += (time.perf_counter() - t_llm0) * 1000.0
+            llm_calls += 1
+            if turn.get("model"):
+                used_model = str(turn["model"])
+            fcalls = turn["function_calls"]
+            if not fcalls:
+                final_text = turn["text"] or "Done."
+                if final_text:
+                    yield {"event": "delta", "data": {"text": final_text}}
+                break
 
-                yield {
-                    "event": "status",
-                    "data": {"phase": "tools", "label": _status_label_for_tools(fcalls)},
-                }
-                contents.append(turn["content"])
-                t_tools0 = time.perf_counter()
+            yield {
+                "event": "status",
+                "data": {"phase": "tools", "label": _status_label_for_tools(fcalls)},
+            }
+            contents.append(turn["content"])
+            t_tools0 = time.perf_counter()
+            with _metis_turn_context(channel, prefer_cache):
                 exec_out = _execute_metis_tool_calls(
                     conn,
                     fcalls,
@@ -3676,69 +3700,78 @@ def run_metis_turn_stream(
                     pending_created=pending_created,
                     ui_commands=ui_commands,
                 )
-                tools_ms += (time.perf_counter() - t_tools0) * 1000.0
-                resp_parts: List[Dict[str, Any]] = []
-                all_ok = True
-                for fc, (step_meta, pruned_obj) in zip(fcalls, exec_out):
-                    tool_steps.append(step_meta)
-                    yield {"event": "tool_done", "data": step_meta}
-                    if step_meta.get("status") != "ok":
-                        all_ok = False
-                    resp_parts.append({"functionResponse": {"name": fc["name"], "response": pruned_obj}})
-                contents.append({"role": "user", "parts": resp_parts})
+            tools_ms += (time.perf_counter() - t_tools0) * 1000.0
+            resp_parts: List[Dict[str, Any]] = []
+            all_ok = True
+            for fc, (step_meta, pruned_obj) in zip(fcalls, exec_out):
+                tool_steps.append(step_meta)
+                yield {"event": "tool_done", "data": step_meta}
+                if step_meta.get("status") != "ok":
+                    all_ok = False
+                resp_parts.append({"functionResponse": {"name": fc["name"], "response": pruned_obj}})
+            contents.append({"role": "user", "parts": resp_parts})
 
-                ran_primary_domain = any(fc.get("name") in _DIRECT_STREAM_TOOLS_AFTER_STEP for fc in fcalls)
-                if eff_speed == "fast" and all_ok and ran_primary_domain:
-                    needs_streaming_synth = True
-                    break
-
-            if not final_text and not needs_streaming_synth:
+            ran_primary_domain = any(fc.get("name") in _DIRECT_STREAM_TOOLS_AFTER_STEP for fc in fcalls)
+            if eff_speed == "fast" and all_ok and ran_primary_domain:
                 needs_streaming_synth = True
+                break
 
-        if needs_streaming_synth and not final_text:
-            yield {"event": "status", "data": {"phase": "synthesizing", "label": "Drafting reply..."}}
-            synth_contents = list(contents)
-            if tool_steps:
-                synth_contents.append(
-                    {
-                        "role": "user",
-                        "parts": [
-                            {
-                                "text": "Respond clearly and concisely to the user's request above using the tool outputs gathered."
-                            }
-                        ],
-                    }
+        if not final_text and not needs_streaming_synth:
+            needs_streaming_synth = True
+
+    if needs_streaming_synth and not final_text:
+        yield {"event": "status", "data": {"phase": "synthesizing", "label": "Drafting reply..."}}
+        synth_contents = list(contents)
+        if tool_steps:
+            synth_contents.append(
+                {
+                    "role": "user",
+                    "parts": [
+                        {
+                            "text": "Respond clearly and concisely to the user's request above using the tool outputs gathered."
+                        }
+                    ],
+                }
+            )
+        t_llm0 = time.perf_counter()
+        with _metis_turn_context(channel, prefer_cache):
+            stream_iter = iter(
+                stream_gemini_text_turn(
+                    api_key,
+                    contents=synth_contents,
+                    system_instruction=sys_inst,
+                    temperature=0.3 if not tool_steps else 0.25,
+                    timeout=65,
+                    thinking_level=tool_thinking,
                 )
-            t_llm0 = time.perf_counter()
-            for sev in stream_gemini_text_turn(
-                api_key,
-                contents=synth_contents,
-                system_instruction=sys_inst,
-                temperature=0.3 if not tool_steps else 0.25,
-                timeout=65,
-                thinking_level=tool_thinking,
-            ):
-                if sev.get("type") == "delta" and sev.get("text"):
-                    yield {"event": "delta", "data": {"text": sev["text"]}}
-                elif sev.get("type") == "done":
-                    final_text = str(sev.get("text") or "").strip() or final_text
-                    if sev.get("model"):
-                        used_model = str(sev["model"])
-            llm_ms += (time.perf_counter() - t_llm0) * 1000.0
-            llm_calls += 1
-            if not final_text:
-                final_text = "Completed workflow." if tool_steps else "Done."
+            )
+        while True:
+            with _metis_turn_context(channel, prefer_cache):
+                sev = next(stream_iter, None)
+            if sev is None:
+                break
+            if sev.get("type") == "delta" and sev.get("text"):
+                yield {"event": "delta", "data": {"text": sev["text"]}}
+            elif sev.get("type") == "done":
+                final_text = str(sev.get("text") or "").strip() or final_text
+                if sev.get("model"):
+                    used_model = str(sev["model"])
+        llm_ms += (time.perf_counter() - t_llm0) * 1000.0
+        llm_calls += 1
+        if not final_text:
+            final_text = "Completed workflow." if tool_steps else "Done."
 
-        timings = {
-            "total_ms": round((time.perf_counter() - t_turn0) * 1000.0, 1),
-            "llm_ms": round(llm_ms, 1),
-            "tools_ms": round(tools_ms, 1),
-            "llm_calls": llm_calls,
-            "tools_count": len(tool_steps),
-            "tools_offered": len(active_tools),
-            "speed_mode": eff_speed,
-            "streamed": True,
-        }
+    timings = {
+        "total_ms": round((time.perf_counter() - t_turn0) * 1000.0, 1),
+        "llm_ms": round(llm_ms, 1),
+        "tools_ms": round(tools_ms, 1),
+        "llm_calls": llm_calls,
+        "tools_count": len(tool_steps),
+        "tools_offered": len(active_tools),
+        "speed_mode": eff_speed,
+        "streamed": True,
+    }
+    with _metis_turn_context(channel, prefer_cache):
         result = _finalize_metis_turn(
             conn,
             tid=tid,
@@ -3751,11 +3784,7 @@ def run_metis_turn_stream(
             pending_created=pending_created,
             timings=timings,
         )
-        yield {"event": "done", "data": result}
-    finally:
-        _PREFER_FAST_CACHE.reset(cache_tok)
-        _ACTIVE_SOURCE_CHANNEL.reset(ch_tok)
-        reset_active_llm_app(app_tok)
+    yield {"event": "done", "data": result}
 
 
 def run_metis_proactive_pulse(

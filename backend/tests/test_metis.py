@@ -1448,5 +1448,19 @@ def test_metis_tool_pruning_compact_outputs_thinking_timings_and_sse_stream(meti
         tid = done_obj["thread_id"]
         saved_thread = client.get(f"/api/metis/threads/{tid}").json()
         assert any(m["content"] == "Hello from stream." for m in saved_thread["messages"])
+
+        # 5. Cross-context generator stepping (simulates Starlette StreamingResponse threadpool contexts)
+        import contextvars
+
+        for probe_prompt in ("Explain beta simply.", "Explain alpha simply."):
+            gen = metis_agent.run_metis_turn_stream(conn, probe_prompt, speed_mode="fast")
+            cross_events: List[Dict[str, Any]] = []
+            while True:
+                try:
+                    ev = contextvars.copy_context().run(next, gen)
+                    cross_events.append(ev)
+                except StopIteration:
+                    break
+            assert any(e.get("event") == "done" for e in cross_events)
     finally:
         conn.close()
