@@ -78,6 +78,7 @@ interface Props {
   systemSettings?: SystemSettingsResponse | null;
   onNavigateHash: (hash: string) => void;
   onSwitchApp: (app: AppManifest) => void;
+  onToggleSystem?: () => void;
 }
 
 function formatShortModelName(raw: string): string {
@@ -368,7 +369,9 @@ export const Sidebar: React.FC<Props> = ({
   systemSettings,
   onNavigateHash,
   onSwitchApp,
+  onToggleSystem,
 }) => {
+  const handleSystemClick = () => (onToggleSystem ? onToggleSystem() : onNavigateHash("#/system"));
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [collapsed, setCollapsed] = useState<boolean>(() => {
@@ -540,8 +543,9 @@ export const Sidebar: React.FC<Props> = ({
                 type="button"
                 onClick={() => {
                   setMobileOpen(false);
-                  onNavigateHash("#/system");
+                  handleSystemClick();
                 }}
+                title={isSystemActive ? "Save & close System Settings" : "Open System Settings"}
                 className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-[13px] font-medium text-left transition ${
                   isSystemActive
                     ? "bg-cyan-500/15 text-cyan-300 border border-cyan-500/30"
@@ -740,7 +744,8 @@ export const Sidebar: React.FC<Props> = ({
           </button>
 
           <button
-            onClick={() => onNavigateHash("#/system")}
+            onClick={handleSystemClick}
+            title={isSystemActive ? "Save & close System Settings" : "Open System Settings"}
             className={`w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-[13px] font-medium text-left transition ${
               isSystemActive
                 ? "bg-cyan-500/15 text-cyan-300 border border-cyan-500/30"
@@ -761,7 +766,7 @@ export const Sidebar: React.FC<Props> = ({
             activeAppId={activeApp.id}
             isSystemActive={isSystemActive}
             systemSettings={systemSettings}
-            onOpenSettings={() => onNavigateHash("#/system")}
+            onOpenSettings={handleSystemClick}
           />
           <div className="px-1 text-[11px] text-slate-500 flex items-center justify-between gap-2">
             <span>Credenza</span>

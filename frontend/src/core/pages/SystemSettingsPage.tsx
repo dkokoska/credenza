@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import {
   Activity,
   CheckCircle2,
@@ -120,12 +120,27 @@ function jobStateBadgeClass(state: string, lastStatus: string): string {
   }
 }
 
+export interface SystemSettingsPageHandle {
+  saveAndClose: () => Promise<void>;
+}
+
 interface Props {
   onSettingsSaved?: (updated: SystemSettingsResponse) => void;
   onExit?: () => void;
 }
 
-export const SystemSettingsPage: React.FC<Props> = ({ onSettingsSaved, onExit }) => {
+export const SystemSettingsPage = React.forwardRef<SystemSettingsPageHandle, Props>(
+  ({ onSettingsSaved, onExit }, ref) => {
+  const saveAndCloseRef = useRef<() => Promise<void>>(async () => {
+    onExit?.();
+  });
+  useImperativeHandle(
+    ref,
+    () => ({
+      saveAndClose: () => saveAndCloseRef.current(),
+    }),
+    []
+  );
   const [settings, setSettings] = useState<SystemSettingsResponse | null>(null);
   const [saving, setSaving] = useState(false);
   const [savedMsg, setSavedMsg] = useState(false);
@@ -273,7 +288,8 @@ export const SystemSettingsPage: React.FC<Props> = ({ onSettingsSaved, onExit })
     });
   };
 
-  const handleSave = async () => {
+  const handleSave = async (): Promise<boolean> => {
+    if (saving) return false;
     setSaving(true);
     setSavedMsg(false);
     setErrorMsg(null);
@@ -345,11 +361,19 @@ export const SystemSettingsPage: React.FC<Props> = ({ onSettingsSaved, onExit })
       setSavedMsg(true);
       onSettingsSaved?.(updated);
       setTimeout(() => setSavedMsg(false), 3000);
+      return true;
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Failed to save system settings");
+      return false;
     } finally {
       setSaving(false);
     }
+  };
+
+  saveAndCloseRef.current = async () => {
+    if (saving) return;
+    const ok = await handleSave();
+    if (ok) onExit?.();
   };
 
   const handleRunJobNow = async (jobId: string) => {
@@ -1479,4 +1503,4 @@ export const SystemSettingsPage: React.FC<Props> = ({ onSettingsSaved, onExit })
       </div>
     </div>
   );
-};
+});

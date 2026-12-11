@@ -2,7 +2,7 @@ import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } fr
 import { coreApi } from "./core/api";
 import { Sidebar } from "./core/components/Sidebar";
 import { MetisGlobalWidget } from "./core/components/MetisGlobalWidget";
-import { SystemSettingsPage } from "./core/pages/SystemSettingsPage";
+import { SystemSettingsPage, type SystemSettingsPageHandle } from "./core/pages/SystemSettingsPage";
 import { APP_REGISTRY, resolveRoute } from "./core/registry";
 import type { AppId, AppManifest, SystemSettingsResponse } from "./core/types";
 
@@ -95,6 +95,7 @@ export function App() {
   }, [route, hash, enabledApps]);
 
   const companionChannelRef = useRef<BroadcastChannel | null>(null);
+  const systemSettingsRef = useRef<SystemSettingsPageHandle | null>(null);
   useEffect(() => {
     if (isPopout || route.isCompanion || typeof BroadcastChannel === "undefined") return;
     const ch = new BroadcastChannel("credenza-companion");
@@ -160,6 +161,18 @@ export function App() {
     },
     [navigateHash]
   );
+
+  const handleToggleSystem = useCallback(() => {
+    if (route.isSystem) {
+      if (systemSettingsRef.current) {
+        void systemSettingsRef.current.saveAndClose();
+      } else {
+        navigateHash(lastNonSystemHash || sidebarApp.defaultHash);
+      }
+    } else {
+      navigateHash("#/system");
+    }
+  }, [route.isSystem, navigateHash, lastNonSystemHash, sidebarApp.defaultHash]);
 
   const ActiveAppComponent = routeManifest.Component;
   const cleanStandaloneHash = hash.trim().toLowerCase().split("?")[0];
@@ -232,12 +245,14 @@ export function App() {
         systemSettings={systemSettings}
         onNavigateHash={navigateHash}
         onSwitchApp={handleSwitchApp}
+        onToggleSystem={handleToggleSystem}
       />
 
       <div className="flex-1 flex flex-col min-w-0">
         {route.isSystem ? (
           <main className="flex-1 p-4 lg:p-6 max-w-[1600px] w-full mx-auto">
             <SystemSettingsPage
+              ref={systemSettingsRef}
               onSettingsSaved={setSystemSettings}
               onExit={() => navigateHash(lastNonSystemHash || sidebarApp.defaultHash)}
             />
