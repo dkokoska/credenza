@@ -3123,6 +3123,24 @@ def run_metis_proactive_pulse(
                 )
                 if nudge:
                     created_nudges.append(nudge)
+
+            near_zone = [
+                it for it in (pb.get("items") or []) if it.get("near_buy_zone") and not it.get("in_buy_zone")
+            ]
+            for it in near_zone[:5]:
+                sym = str(it["symbol"]).upper()
+                gap_v = float(it.get("pct_to_entry") or 0.0)
+                nudge = add_nudge_if_new(
+                    conn,
+                    dedup_key=f"prebuy_near:{sym}:{today_et}",
+                    category="prebuy",
+                    severity="medium",
+                    title=f"Pre-Buy Near Entry: {sym} (+{gap_v:.1f}%)",
+                    body=f"{sym} is ${float(it.get('price') or 0):.2f}, within +{gap_v:.1f}% of your ${float(it.get('target_entry') or 0):.2f} target entry.",
+                    action_hash="#/prebuy",
+                )
+                if nudge:
+                    created_nudges.append(nudge)
         except Exception:
             pass
 

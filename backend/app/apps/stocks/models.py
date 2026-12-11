@@ -976,6 +976,17 @@ class PreBuyPromoteRequest(BaseModel):
     price_target: Optional[float] = None
     notes: str = ""
     deduct_cash: bool = True
+    keep_in_prebuy: bool = False
+    next_entry_step_pct: Optional[float] = Field(default=None, ge=0.0, le=25.0)
+
+
+class PreBuyAutoPlanRequest(BaseModel):
+    symbol: Optional[str] = None
+    sizing_mode: str = "portfolio_pct"
+    portfolio_pct: float = Field(default=2.0, ge=0.1, le=25.0)
+    risk_pct: float = Field(default=0.75, ge=0.1, le=10.0)
+    fixed_usd: float = Field(default=15000.0, ge=100.0, le=1000000.0)
+    overwrite: bool = False
 
 
 class StockAlertItem(BaseModel):
@@ -1008,9 +1019,14 @@ class PreBuyItemView(BaseModel):
     price_target: Optional[float] = None
     planned_amount: Optional[float] = None
     notes: str = ""
+    tranches_filled: int = 0
+    initial_planned_amount: Optional[float] = None
     price: Optional[float] = None
     change: Optional[float] = None
     change_pct: Optional[float] = None
+    sma_20: Optional[float] = None
+    sma_50: Optional[float] = None
+    sma_200: Optional[float] = None
     composite_score: Optional[float] = None
     signal_tier: Optional[str] = None
     score_delta_7d: Optional[float] = None
@@ -1023,10 +1039,20 @@ class PreBuyItemView(BaseModel):
     in_portfolio: bool = False
     pct_to_entry: Optional[float] = None
     in_buy_zone: bool = False
+    near_buy_zone: bool = False
     reward_risk: Optional[float] = None
     est_shares: Optional[float] = None
     earnings_days: Optional[int] = None
     earnings_soon: bool = False
+    days_staged: int = 0
+    is_stale: bool = False
+    stale_reason: Optional[str] = None
+    knife_status: Optional[str] = None
+    knife_label: Optional[str] = None
+    bargain_score: Optional[int] = None
+    recommended_tranche_fraction: Optional[float] = None
+    recommended_tranche_label: Optional[str] = None
+    should_warn_full_size: bool = False
     ai_verdict: Optional[str] = None
     ai_conviction: Optional[str] = None
     ai_memo_at: Optional[str] = None
@@ -1044,9 +1070,27 @@ class PreBuyItemView(BaseModel):
     ext_change: Optional[float] = None
     ext_change_pct: Optional[float] = None
     ext_in_buy_zone: bool = False
+    ext_near_buy_zone: bool = False
     ext_pct_to_entry: Optional[float] = None
     added_at: str
     updated_at: str
+
+
+class PreBuyDiscoveryCandidate(BaseModel):
+    symbol: str
+    name: Optional[str] = None
+    sector: Optional[str] = None
+    price: Optional[float] = None
+    change_pct: Optional[float] = None
+    composite_score: Optional[float] = None
+    signal_tier: Optional[str] = None
+    bargain_score: int = 0
+    knife_status: str = "pullback_watch"
+    knife_label: str = "Pullback Watch"
+    recommended_tranche_label: Optional[str] = None
+    model_upside_pct: Optional[float] = None
+    model_asymmetry_rr: Optional[float] = None
+    headline_reason: str = ""
 
 
 class PreBuySummaryResponse(BaseModel):
@@ -1056,18 +1100,67 @@ class PreBuySummaryResponse(BaseModel):
     pullback_count: int = 0
     researching_count: int = 0
     in_buy_zone_count: int = 0
+    near_buy_zone_count: int = 0
+    stale_count: int = 0
     earnings_warning_count: int = 0
     portfolio_cash: float = 0.0
     total_planned_amount: float = 0.0
     cash_remaining_after_plan: float = 0.0
     extended_session: Optional[str] = None
     extended_in_buy_zone_count: int = 0
+    extended_near_buy_zone_count: int = 0
     extended_updated_at: Optional[str] = None
+    tactical_regime: Optional[str] = None
+    tactical_score: Optional[int] = None
+    discovery_candidates: List[PreBuyDiscoveryCandidate] = Field(default_factory=list)
 
 
 class PreBuyPromoteResponse(BaseModel):
     prebuy: PreBuySummaryResponse
     portfolio: PortfolioSummaryResponse
+
+
+class PreBuyPromoteOutcome(BaseModel):
+    symbol: str
+    stage: str = "ready"
+    staged_target_entry: Optional[float] = None
+    exec_price: float
+    current_price: Optional[float] = None
+    shares: float
+    deployed_amount: float
+    tranche_num: int = 1
+    kept_in_prebuy: bool = False
+    slippage_pct: Optional[float] = None
+    return_pct: Optional[float] = None
+    promoted_at: str
+
+
+class PreBuyScorecardResponse(BaseModel):
+    total_promotions: int = 0
+    win_rate_pct: Optional[float] = None
+    avg_return_pct: Optional[float] = None
+    avg_slippage_pct: Optional[float] = None
+    best_symbol: Optional[str] = None
+    outcomes: List[PreBuyPromoteOutcome] = Field(default_factory=list)
+
+
+class PreBuyTradeImpactResponse(BaseModel):
+    symbol: str
+    sector: Optional[str] = None
+    trade_amount: float
+    current_portfolio_value: float = 0.0
+    current_cash: float = 0.0
+    projected_cash: float = 0.0
+    projected_cash_pct: float = 0.0
+    current_sector_weight_pct: float = 0.0
+    projected_sector_weight_pct: float = 0.0
+    projected_position_weight_pct: float = 0.0
+    same_sector_holdings: List[str] = Field(default_factory=list)
+    current_beta: Optional[float] = None
+    projected_beta: Optional[float] = None
+    top_correlated_symbol: Optional[str] = None
+    top_correlation: Optional[float] = None
+    warnings: List[str] = Field(default_factory=list)
 
 
 class PreBuyAiRankItem(BaseModel):

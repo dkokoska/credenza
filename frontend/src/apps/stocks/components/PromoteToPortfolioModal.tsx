@@ -1,7 +1,13 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { ArrowRightCircle, Check, Loader2, ShieldAlert, X } from "lucide-react";
 import { api } from "../api";
-import type { PortfolioHoldingItem, PreBuyItem, PreBuyPromoteResponse, SymbolEntryGuard } from "../types";
+import type {
+  PortfolioHoldingItem,
+  PreBuyItem,
+  PreBuyPromoteResponse,
+  PreBuyTradeImpactResponse,
+  SymbolEntryGuard,
+} from "../types";
 import { fmtNum, fmtPrice } from "../utils/format";
 
 interface Props {
@@ -26,7 +32,12 @@ export const PromoteToPortfolioModal: React.FC<Props> = ({
   const [priceTarget, setPriceTarget] = useState("");
   const [notes, setNotes] = useState("");
   const [deductCash, setDeductCash] = useState(true);
+  const [keepInPreBuy, setKeepInPreBuy] = useState(false);
+  const [nextStepPct, setNextStepPct] = useState("3");
+  const keepTouchedRef = useRef(false);
   const [entryGuard, setEntryGuard] = useState<SymbolEntryGuard | null>(null);
+  const [tradeImpact, setTradeImpact] = useState<PreBuyTradeImpactResponse | null>(null);
+  const [impactLoading, setImpactLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -48,7 +59,11 @@ export const PromoteToPortfolioModal: React.FC<Props> = ({
     setPriceTarget(pt != null && pt > 0 ? String(Number(pt.toFixed(2))) : "");
     setNotes(item.notes || "");
     setDeductCash(true);
+    setKeepInPreBuy(false);
+    setNextStepPct("3");
+    keepTouchedRef.current = false;
     setEntryGuard(null);
+    setTradeImpact(null);
     setError(null);
 
     let active = true;
@@ -65,6 +80,43 @@ export const PromoteToPortfolioModal: React.FC<Props> = ({
       active = false;
     };
   }, [item, existingHolding]);
+
+  const sharesNumVal = Number(shares);
+  const costNumVal = Number(avgCost);
+  const liveTradeCost =
+    Number.isFinite(sharesNumVal) && Number.isFinite(costNumVal) && sharesNumVal > 0 && costNumVal >= 0
+      ? sharesNumVal * costNumVal
+      : 0;
+
+  useEffect(() => {
+    if (!item || keepTouchedRef.current) return;
+    if (item.planned_amount && item.planned_amount > 0 && liveTradeCost > 0) {
+      setKeepInPreBuy(liveTradeCost < item.planned_amount * 0.85);
+    }
+  }, [item, liveTradeCost]);
+
+  useEffect(() => {
+    if (!item) return;
+    let active = true;
+    setImpactLoading(true);
+    const timer = window.setTimeout(() => {
+      api
+        .getPreBuyImpact(item.symbol, liveTradeCost, true)
+        .then((res) => {
+          if (active) setTradeImpact(res);
+        })
+        .catch(() => {
+          if (active) setTradeImpact(null);
+        })
+        .finally(() => {
+          if (active) setImpactLoading(false);
+        });
+    }, 280);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [item, liveTradeCost]);
 
   useEffect(() => {
     if (!item) return;
@@ -108,6 +160,7 @@ export const PromoteToPortfolioModal: React.FC<Props> = ({
     setSubmitting(true);
     setError(null);
     try {
+      const stepPctNum = keepInPreBuy && Number(nextStepPct) > 0 ? Number(nextStepPct) : null;
       const res = await api.promotePreBuy(item.symbol, {
         shares: sharesNum,
         avg_cost: costNum,
@@ -115,6 +168,8 @@ export const PromoteToPortfolioModal: React.FC<Props> = ({
         price_target: ptNum,
         notes: notes.trim(),
         deduct_cash: deductCash,
+        keep_in_prebuy: keepInPreBuy,
+        next_entry_step_pct: stepPctNum,
       });
       onPromoted(res);
     } catch (err) {
@@ -216,6 +271,8 @@ export const PromoteToPortfolioModal: React.FC<Props> = ({
                         onClick={() => {
                           if (baseShares <= 0 && sharesNum > 0) setBaseShares(sharesNum);
                           setShares(String(frac >= 1 ? refBase : sized));
+                          keepTouchedRef.current = true;
+                          setKeepInPreBuy(frac < 0.85);
                         }}
                         className={`px-2 py-0.5 rounded border text-[10px] font-semibold transition ${
                           Math.abs(entryGuard.recommended_tranche_fraction - frac) < 0.08
@@ -323,12 +380,87 @@ export const PromoteToPortfolioModal: React.FC<Props> = ({
               />
               <span>Deduct trade cost from Portfolio Cash balance</span>
             </label>
+            <div className="pt-1 border-t border-slate-800/80 space-y-2">
+              <label className="flex items-center gap-2 cursor-pointer text-slate-200">
+                <input
+                  type="checkbox"
+                  checked={keepInPreBuy}
+                  onChange={(e) => {
+                    keepTouchedRef.current = true;
+                    setKeepInPreBuy(e.target.checked);
+                  }}
+                  className="accent-cyan-400"
+                />
+                <span>Keep remaining tranche staged in Pre-Buy (multi-tranche)</span>
+              </label>
+              {keepInPreBuy && (
+                <div className="flex items-center justify-between gap-2 pl-5 text-[11px] text-slate-400">
+                  <span>Next tranche entry step-down:</span>
+                  <select
+                    value={nextStepPct}
+                    onChange={(e) => setNextStepPct(e.target.value)}
+                    className="px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-slate-200 text-[11px]"
+                  >
+                    <option value="0">Keep current entry</option>
+                    <option value="2">-2% lower</option>
+                    <option value="3">-3% lower</option>
+                    <option value="5">-5% lower</option>
+                  </select>
+                </div>
+              )}
+            </div>
             {exceedsCash && (
               <div className="text-[11px] text-amber-300">
                 Note: Cost exceeds Portfolio Cash (${portfolioCash.toLocaleString("en-US", { maximumFractionDigits: 0 })}); cash will floor at $0.00.
               </div>
             )}
           </div>
+
+          {(tradeImpact || impactLoading) && (
+            <div className="rounded-xl bg-slate-950/70 border border-slate-800 p-3 space-y-1.5 text-[11px]">
+              <div className="flex items-center justify-between text-slate-400 font-semibold uppercase tracking-wider text-[10px]">
+                <span>Post-Trade Portfolio Impact</span>
+                {impactLoading && <Loader2 className="w-3 h-3 animate-spin text-cyan-400" />}
+              </div>
+              {tradeImpact && (
+                <>
+                  <div className="grid grid-cols-3 gap-2 tabular-nums">
+                    <div>
+                      <span className="text-slate-500 block text-[10px]">Cash After</span>
+                      <span className="text-slate-200 font-semibold">
+                        {tradeImpact.projected_cash_pct.toFixed(1)}%
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-slate-500 block text-[10px]">
+                        {tradeImpact.sector || "Sector"} Wt
+                      </span>
+                      <span className="text-cyan-300 font-semibold">
+                        {tradeImpact.current_sector_weight_pct.toFixed(1)}% →{" "}
+                        {tradeImpact.projected_sector_weight_pct.toFixed(1)}%
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-slate-500 block text-[10px]">Beta / Corr</span>
+                      <span className="text-slate-200 font-semibold">
+                        {tradeImpact.projected_beta != null ? tradeImpact.projected_beta.toFixed(2) : "—"}
+                        {tradeImpact.top_correlated_symbol && tradeImpact.top_correlation != null
+                          ? ` · ${tradeImpact.top_correlated_symbol} ${tradeImpact.top_correlation.toFixed(2)}`
+                          : ""}
+                      </span>
+                    </div>
+                  </div>
+                  {tradeImpact.warnings.length > 0 && (
+                    <div className="space-y-0.5 pt-1 text-[10px] text-amber-300">
+                      {tradeImpact.warnings.map((w, i) => (
+                        <div key={i}>⚠ {w}</div>
+                      ))}
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+          )}
 
           <div className="flex items-center justify-end gap-2 pt-1">
             <button

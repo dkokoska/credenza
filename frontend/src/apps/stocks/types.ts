@@ -911,9 +911,14 @@ export interface PreBuyItem {
   price_target?: number | null;
   planned_amount?: number | null;
   notes: string;
+  tranches_filled?: number;
+  initial_planned_amount?: number | null;
   price?: number | null;
   change?: number | null;
   change_pct?: number | null;
+  sma_20?: number | null;
+  sma_50?: number | null;
+  sma_200?: number | null;
   composite_score?: number | null;
   signal_tier?: string | null;
   score_delta_7d?: number | null;
@@ -926,10 +931,20 @@ export interface PreBuyItem {
   in_portfolio: boolean;
   pct_to_entry?: number | null;
   in_buy_zone: boolean;
+  near_buy_zone?: boolean;
   reward_risk?: number | null;
   est_shares?: number | null;
   earnings_days?: number | null;
   earnings_soon: boolean;
+  days_staged?: number;
+  is_stale?: boolean;
+  stale_reason?: string | null;
+  knife_status?: string | null;
+  knife_label?: string | null;
+  bargain_score?: number | null;
+  recommended_tranche_fraction?: number | null;
+  recommended_tranche_label?: string | null;
+  should_warn_full_size?: boolean;
   ai_verdict?: string | null;
   ai_conviction?: string | null;
   ai_memo_at?: string | null;
@@ -947,9 +962,27 @@ export interface PreBuyItem {
   ext_change?: number | null;
   ext_change_pct?: number | null;
   ext_in_buy_zone?: boolean;
+  ext_near_buy_zone?: boolean;
   ext_pct_to_entry?: number | null;
   added_at: string;
   updated_at: string;
+}
+
+export interface PreBuyDiscoveryCandidate {
+  symbol: string;
+  name?: string | null;
+  sector?: string | null;
+  price?: number | null;
+  change_pct?: number | null;
+  composite_score?: number | null;
+  signal_tier?: string | null;
+  bargain_score: number;
+  knife_status: string;
+  knife_label: string;
+  recommended_tranche_label?: string | null;
+  model_upside_pct?: number | null;
+  model_asymmetry_rr?: number | null;
+  headline_reason: string;
 }
 
 export interface PreBuySummaryResponse {
@@ -959,13 +992,62 @@ export interface PreBuySummaryResponse {
   pullback_count: number;
   researching_count: number;
   in_buy_zone_count: number;
+  near_buy_zone_count?: number;
+  stale_count?: number;
   earnings_warning_count: number;
   portfolio_cash: number;
   total_planned_amount: number;
   cash_remaining_after_plan: number;
   extended_session?: "pre" | "post" | string | null;
   extended_in_buy_zone_count?: number;
+  extended_near_buy_zone_count?: number;
   extended_updated_at?: string | null;
+  tactical_regime?: string | null;
+  tactical_score?: number | null;
+  discovery_candidates?: PreBuyDiscoveryCandidate[];
+}
+
+export interface PreBuyPromoteOutcome {
+  symbol: string;
+  stage: string;
+  staged_target_entry?: number | null;
+  exec_price: number;
+  current_price?: number | null;
+  shares: number;
+  deployed_amount: number;
+  tranche_num: number;
+  kept_in_prebuy: boolean;
+  slippage_pct?: number | null;
+  return_pct?: number | null;
+  promoted_at: string;
+}
+
+export interface PreBuyScorecardResponse {
+  total_promotions: number;
+  win_rate_pct?: number | null;
+  avg_return_pct?: number | null;
+  avg_slippage_pct?: number | null;
+  best_symbol?: string | null;
+  outcomes: PreBuyPromoteOutcome[];
+}
+
+export interface PreBuyTradeImpactResponse {
+  symbol: string;
+  sector?: string | null;
+  trade_amount: number;
+  current_portfolio_value: number;
+  current_cash: number;
+  projected_cash: number;
+  projected_cash_pct: number;
+  current_sector_weight_pct: number;
+  projected_sector_weight_pct: number;
+  projected_position_weight_pct: number;
+  same_sector_holdings: string[];
+  current_beta?: number | null;
+  projected_beta?: number | null;
+  top_correlated_symbol?: string | null;
+  top_correlation?: number | null;
+  warnings: string[];
 }
 
 export interface PreBuyPromoteResponse {

@@ -1517,6 +1517,20 @@ def run_stocks_local_intelligence_sweep(
 
     generate_local_watchlist_digest(conn, force_refresh=force_refresh)
 
+    prebuy_ranker_refreshed = False
+    try:
+        from .prebuy import generate_prebuy_ranker, get_prebuy_summary
+
+        pb = get_prebuy_summary(conn, include_extended=False)
+        active_zone = [
+            it for it in (pb.get("items") or []) if it.get("in_buy_zone") or it.get("near_buy_zone")
+        ]
+        if active_zone:
+            generate_prebuy_ranker(conn, force_refresh=True, local_only=True)
+            prebuy_ranker_refreshed = True
+    except Exception:
+        prebuy_ranker_refreshed = False
+
     return {
         "news_pulse_refreshed": bool(pulse_res.get("refreshed")),
         "news_tone": pulse_res.get("tone"),
@@ -1524,5 +1538,6 @@ def run_stocks_local_intelligence_sweep(
         "videos_analyzed": len(yt_res.get("analyzed") or []),
         "videos_skipped_no_transcript": int(yt_res.get("skipped_no_transcript") or 0),
         "nudges_created": len(nudges),
+        "prebuy_ranker_refreshed": prebuy_ranker_refreshed,
         "digest_updated": True,
     }

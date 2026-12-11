@@ -1,3 +1,4 @@
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timezone
 import json
 import sqlite3
@@ -13,11 +14,12 @@ from .ai import (
     call_gemini_json,
 )
 from .market_data import fetch_extended_quotes
-from .markets import get_markets_overview, summarize_opening_tape_for_ai
+from .markets import get_cached_markets_state, get_markets_overview, summarize_opening_tape_for_ai
 from .portfolio import (
     PORTFOLIO_REVIEW_CACHE_KEY,
     _ensure_stock_row,
     _log_tx,
+    _pearson_corr,
     get_portfolio_summary,
     record_portfolio_snapshot,
     upsert_holding,
@@ -28,6 +30,14 @@ from .schema import (
     get_score_deltas_7d,
     get_settings,
     save_settings,
+)
+from .tactical import (
+    _evaluate_row,
+    _get_benchmark_change_pct,
+    _load_cached_insider_buy_symbols,
+    _load_escalating_filing_symbols,
+    compute_tactical_horizon,
+    scan_bargain_radar,
 )
 
 VALID_PREBUY_STAGES = {"ready", "pullback", "researching"}
@@ -94,12 +104,16 @@ def get_prebuy_summary(
     rows = conn.execute(
         """
         SELECT p.symbol, p.stage, p.target_entry, p.stop_loss, p.price_target,
-               p.planned_amount, p.notes, p.added_at, p.updated_at,
-               s.name, s.sector, s.price, s.change, s.change_pct,
-               s.composite_score, s.signal_tier, s.rsi_14,
-               s.pe_fwd, s.peg_fwd, s.yield_fwd, s.beta_24m, s.next_earnings_date,
+               p.planned_amount, p.notes, p.tranches_filled, p.initial_planned_amount,
+               p.added_at, p.updated_at,
+               s.name, s.sector, s.price, s.change, s.change_pct, s.day_low, s.day_high,
+               s.sma_20, s.sma_50, s.sma_200, s.macd_hist,
+               s.composite_score, s.valuation_score, s.health_score, s.signal_tier,
+               s.rsi_14, s.pe_fwd, s.peg_fwd, s.yield_fwd, s.beta_24m,
+               s.volume, s.avg_vol, s.week52_high, s.next_earnings_date,
                s.model_bear_target, s.model_base_target, s.model_bull_target,
-               s.model_asymmetry_rr, s.cycle_risk_level, s.durability_score, s.model_updated_at
+               s.model_asymmetry_rr, s.cycle_risk_level, s.durability_score, s.model_updated_at,
+               s.in_watchlist
         FROM prebuy_items p
         LEFT JOIN stocks s ON s.symbol = p.symbol
         ORDER BY p.symbol ASC
@@ -109,11 +123,28 @@ def get_prebuy_summary(
     deltas = get_score_deltas_7d(conn)
     memo_map = get_cached_memo_ratings(conn)
 
+    try:
+        _, cached_frames = get_cached_markets_state()
+    except Exception:
+        cached_frames = {}
+    tactical_outlook = compute_tactical_horizon(conn, frames=cached_frames)
+    tactical_score = int(tactical_outlook.get("composite_score") or 0)
+    tactical_regime = str(tactical_outlook.get("regime") or "Neutral / Two-Way Chop")
+    bench_chg = _get_benchmark_change_pct(conn)
+    insider_buys = _load_cached_insider_buy_symbols(conn)
+    escalating_filings = _load_escalating_filing_symbols(conn)
+    prebuy_raw_map: Dict[str, Dict[str, Any]] = {
+        str(r["symbol"]).upper(): dict(r) for r in rows
+    }
+    today_utc = datetime.now(timezone.utc).date()
+
     items: List[Dict[str, Any]] = []
     ready_count = 0
     pullback_count = 0
     researching_count = 0
     in_buy_zone_count = 0
+    near_buy_zone_count = 0
+    stale_count = 0
     earnings_warning_count = 0
     total_planned_amount = 0.0
 
@@ -146,6 +177,12 @@ def get_prebuy_summary(
         if price is not None and target_entry is not None and target_entry > 0:
             pct_to_entry = round(((price - target_entry) / target_entry) * 100.0, 2)
 
+        near_buy_zone = bool(
+            not in_buy_zone and pct_to_entry is not None and 0.0 < pct_to_entry <= 2.5
+        )
+        if near_buy_zone:
+            near_buy_zone_count += 1
+
         ref_entry = target_entry if (target_entry is not None and target_entry > 0) else price
         reward_risk: Optional[float] = None
         if (
@@ -167,6 +204,58 @@ def get_prebuy_summary(
         if earnings_soon:
             earnings_warning_count += 1
 
+        days_staged = 0
+        raw_added = str(r["added_at"] or "").strip()[:10]
+        if len(raw_added) == 10:
+            try:
+                days_staged = max(0, (today_utc - date.fromisoformat(raw_added)).days)
+            except ValueError:
+                days_staged = 0
+
+        delta_7d = deltas.get(sym)
+        is_stale = False
+        stale_reason: Optional[str] = None
+        if days_staged >= 14:
+            if delta_7d is not None and float(delta_7d) <= -5.0:
+                is_stale = True
+                stale_reason = f"Staged {days_staged}d · Score {float(delta_7d):+.1f} (7d)"
+            elif stage == "researching" and target_entry is None:
+                is_stale = True
+                stale_reason = f"Staged {days_staged}d with no entry plan"
+            elif pct_to_entry is not None and pct_to_entry > 25.0:
+                is_stale = True
+                stale_reason = f"Staged {days_staged}d · {pct_to_entry:.0f}% above entry"
+        if is_stale:
+            stale_count += 1
+
+        knife_status: Optional[str] = None
+        knife_label: Optional[str] = None
+        bargain_score: Optional[int] = None
+        rec_frac: Optional[float] = None
+        rec_label: Optional[str] = None
+        warn_full = False
+        if price is not None and price > 0:
+            ev = _evaluate_row(
+                dict(r),
+                bench_chg=bench_chg,
+                tactical_score=tactical_score,
+                owned_set=owned_syms,
+                prebuy_map=prebuy_raw_map,
+                insider_buys=insider_buys,
+                escalating_filings=escalating_filings,
+            )
+            knife_status = ev["knife_status"]
+            knife_label = ev["knife_label"]
+            bargain_score = int(ev["bargain_score"])
+            rec_frac = float(ev["recommended_tranche_fraction"])
+            rec_label = str(ev["recommended_tranche_label"])
+            warn_full = bool(
+                knife_status in ("falling_knife", "stretched_high")
+                or tactical_score <= -25
+                or earnings_soon
+                or (knife_status == "pullback_watch" and tactical_score <= -15)
+            )
+
         live_up, live_rr = compute_live_model_metrics(
             price, r["model_bear_target"], r["model_base_target"]
         )
@@ -183,12 +272,17 @@ def get_prebuy_summary(
                 "price_target": price_target,
                 "planned_amount": planned_amount,
                 "notes": r["notes"] or "",
+                "tranches_filled": int(r["tranches_filled"] or 0),
+                "initial_planned_amount": _to_float_opt(r["initial_planned_amount"]),
                 "price": round(price, 4) if price is not None else None,
                 "change": _to_float_opt(r["change"]),
                 "change_pct": _to_float_opt(r["change_pct"]),
+                "sma_20": _to_float_opt(r["sma_20"]),
+                "sma_50": _to_float_opt(r["sma_50"]),
+                "sma_200": _to_float_opt(r["sma_200"]),
                 "composite_score": _to_float_opt(r["composite_score"]),
                 "signal_tier": r["signal_tier"],
-                "score_delta_7d": deltas.get(sym),
+                "score_delta_7d": delta_7d,
                 "rsi_14": _to_float_opt(r["rsi_14"]),
                 "pe_fwd": _to_float_opt(r["pe_fwd"]),
                 "peg_fwd": _to_float_opt(r["peg_fwd"]),
@@ -198,10 +292,20 @@ def get_prebuy_summary(
                 "in_portfolio": sym in owned_syms,
                 "pct_to_entry": pct_to_entry,
                 "in_buy_zone": in_buy_zone,
+                "near_buy_zone": near_buy_zone,
                 "reward_risk": reward_risk,
                 "est_shares": est_shares,
                 "earnings_days": earnings_days,
                 "earnings_soon": earnings_soon,
+                "days_staged": days_staged,
+                "is_stale": is_stale,
+                "stale_reason": stale_reason,
+                "knife_status": knife_status,
+                "knife_label": knife_label,
+                "bargain_score": bargain_score,
+                "recommended_tranche_fraction": rec_frac,
+                "recommended_tranche_label": rec_label,
+                "should_warn_full_size": warn_full,
                 "ai_verdict": (memo_map.get(sym) or {}).get("ai_verdict"),
                 "ai_conviction": (memo_map.get(sym) or {}).get("ai_conviction"),
                 "ai_memo_at": (memo_map.get(sym) or {}).get("ai_memo_at"),
@@ -219,6 +323,7 @@ def get_prebuy_summary(
                 "ext_change": None,
                 "ext_change_pct": None,
                 "ext_in_buy_zone": False,
+                "ext_near_buy_zone": False,
                 "ext_pct_to_entry": None,
                 "added_at": r["added_at"],
                 "updated_at": r["updated_at"],
@@ -227,6 +332,7 @@ def get_prebuy_summary(
 
     extended_session: Optional[str] = None
     extended_in_buy_zone_count = 0
+    extended_near_buy_zone_count = 0
     extended_updated_at: Optional[str] = None
     if include_extended and items:
         ext_map = fetch_extended_quotes(
@@ -251,11 +357,16 @@ def get_prebuy_summary(
                 te = it.get("target_entry")
                 if te is not None and float(te) > 0:
                     te_f = float(te)
-                    it["ext_pct_to_entry"] = round(((ext_val - te_f) / te_f) * 100.0, 2)
+                    ext_pct = round(((ext_val - te_f) / te_f) * 100.0, 2)
+                    it["ext_pct_to_entry"] = ext_pct
                     in_ext_bz = ext_val <= te_f
+                    in_ext_near = (not in_ext_bz) and 0.0 < ext_pct <= 2.5
                     it["ext_in_buy_zone"] = in_ext_bz
+                    it["ext_near_buy_zone"] = in_ext_near
                     if in_ext_bz:
                         extended_in_buy_zone_count += 1
+                    elif in_ext_near:
+                        extended_near_buy_zone_count += 1
                 session_counts[ext_sess] = session_counts.get(ext_sess, 0) + 1
                 if q.get("updated_at"):
                     ext_ts_list.append(str(q["updated_at"]))
@@ -265,12 +376,83 @@ def get_prebuy_summary(
 
     items.sort(
         key=lambda x: (
-            0 if (x["in_buy_zone"] or x.get("ext_in_buy_zone")) else 1,
+            0 if (x["in_buy_zone"] or x.get("ext_in_buy_zone")) else (1 if (x.get("near_buy_zone") or x.get("ext_near_buy_zone")) else 2),
             STAGE_PRIORITY.get(x["stage"], 9),
             -(x["composite_score"] if x["composite_score"] is not None else -1.0),
             x["symbol"],
         )
     )
+
+    discovery_candidates: List[Dict[str, Any]] = []
+    seen_disc = owned_syms | set(prebuy_raw_map.keys())
+    try:
+        radar = scan_bargain_radar(conn, tactical_outlook=tactical_outlook, limit=25)
+        for b in radar.get("bargains") or []:
+            bsym = str(b.get("symbol") or "").upper()
+            if not bsym or bsym in seen_disc or b.get("knife_status") == "falling_knife":
+                continue
+            seen_disc.add(bsym)
+            discovery_candidates.append(
+                {
+                    "symbol": bsym,
+                    "name": b.get("name"),
+                    "sector": b.get("sector"),
+                    "price": b.get("price"),
+                    "change_pct": b.get("change_pct"),
+                    "composite_score": b.get("composite_score"),
+                    "signal_tier": b.get("signal_tier"),
+                    "bargain_score": int(b.get("bargain_score") or 0),
+                    "knife_status": str(b.get("knife_status") or "pullback_watch"),
+                    "knife_label": str(b.get("knife_label") or "Pullback Watch"),
+                    "recommended_tranche_label": b.get("recommended_tranche_label"),
+                    "model_upside_pct": b.get("model_upside_pct"),
+                    "model_asymmetry_rr": b.get("model_asymmetry_rr"),
+                    "headline_reason": str(b.get("summary") or "Quality setup"),
+                }
+            )
+            if len(discovery_candidates) >= 5:
+                break
+    except Exception:
+        pass
+
+    if len(discovery_candidates) < 5:
+        top_rows = conn.execute(
+            """
+            SELECT symbol, name, sector, price, change_pct, composite_score, signal_tier,
+                   model_bear_target, model_base_target
+            FROM stocks
+            WHERE is_benchmark = 0 AND price IS NOT NULL AND price > 0
+            ORDER BY COALESCE(composite_score, 0) DESC, symbol ASC
+            LIMIT 25
+            """
+        ).fetchall()
+        for tr in top_rows:
+            tsym = str(tr["symbol"]).upper()
+            if tsym in seen_disc:
+                continue
+            seen_disc.add(tsym)
+            tpx = _to_float_opt(tr["price"])
+            up, rr = compute_live_model_metrics(tpx, tr["model_bear_target"], tr["model_base_target"])
+            discovery_candidates.append(
+                {
+                    "symbol": tsym,
+                    "name": tr["name"],
+                    "sector": tr["sector"],
+                    "price": round(tpx, 2) if tpx is not None else None,
+                    "change_pct": _to_float_opt(tr["change_pct"]),
+                    "composite_score": _to_float_opt(tr["composite_score"]),
+                    "signal_tier": tr["signal_tier"],
+                    "bargain_score": 0,
+                    "knife_status": "constructive_trend",
+                    "knife_label": "Top Quant Rank",
+                    "recommended_tranche_label": "Full / Deploy",
+                    "model_upside_pct": up,
+                    "model_asymmetry_rr": rr,
+                    "headline_reason": f"Score {tr['composite_score']:.0f}" if tr["composite_score"] is not None else "Quant watchlist candidate",
+                }
+            )
+            if len(discovery_candidates) >= 5:
+                break
 
     total_planned_rounded = round(total_planned_amount, 2)
     return {
@@ -280,13 +462,19 @@ def get_prebuy_summary(
         "pullback_count": pullback_count,
         "researching_count": researching_count,
         "in_buy_zone_count": in_buy_zone_count,
+        "near_buy_zone_count": near_buy_zone_count,
+        "stale_count": stale_count,
         "earnings_warning_count": earnings_warning_count,
         "portfolio_cash": round(cash, 2),
         "total_planned_amount": total_planned_rounded,
         "cash_remaining_after_plan": round(cash - total_planned_rounded, 2),
         "extended_session": extended_session,
         "extended_in_buy_zone_count": extended_in_buy_zone_count,
+        "extended_near_buy_zone_count": extended_near_buy_zone_count,
         "extended_updated_at": extended_updated_at,
+        "tactical_regime": tactical_regime,
+        "tactical_score": tactical_score,
+        "discovery_candidates": discovery_candidates,
     }
 
 
@@ -317,18 +505,20 @@ def upsert_prebuy_item(
     conn.execute(
         """
         INSERT INTO prebuy_items (
-            symbol, stage, target_entry, stop_loss, price_target, planned_amount, notes, added_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            symbol, stage, target_entry, stop_loss, price_target, planned_amount, notes,
+            tranches_filled, initial_planned_amount, added_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
         ON CONFLICT(symbol) DO UPDATE SET
             stage = excluded.stage,
             target_entry = excluded.target_entry,
             stop_loss = excluded.stop_loss,
             price_target = excluded.price_target,
             planned_amount = excluded.planned_amount,
+            initial_planned_amount = COALESCE(excluded.planned_amount, prebuy_items.initial_planned_amount),
             notes = excluded.notes,
             updated_at = excluded.updated_at
         """,
-        (sym, norm_stage, t_entry, s_loss, p_target, p_amt, (notes or "").strip(), now_iso, now_iso),
+        (sym, norm_stage, t_entry, s_loss, p_target, p_amt, (notes or "").strip(), p_amt, now_iso, now_iso),
     )
     _invalidate_prebuy_ranker(conn)
     conn.commit()
@@ -358,7 +548,10 @@ def update_prebuy_item(
     if "price_target" in fields:
         updates["price_target"] = _validate_non_negative_opt(fields["price_target"], "Price target")
     if "planned_amount" in fields:
-        updates["planned_amount"] = _validate_non_negative_opt(fields["planned_amount"], "Planned amount")
+        p_upd = _validate_non_negative_opt(fields["planned_amount"], "Planned amount")
+        updates["planned_amount"] = p_upd
+        if p_upd is not None and _to_float_opt(existing["initial_planned_amount"]) is None:
+            updates["initial_planned_amount"] = p_upd
     if "notes" in fields and fields["notes"] is not None:
         updates["notes"] = str(fields["notes"]).strip()
 
@@ -367,6 +560,123 @@ def update_prebuy_item(
     assignments = ", ".join(f"{k} = ?" for k in updates.keys())
     params = list(updates.values()) + [sym]
     conn.execute(f"UPDATE prebuy_items SET {assignments} WHERE symbol = ?", params)
+    _invalidate_prebuy_ranker(conn)
+    conn.commit()
+    return get_prebuy_summary(conn)
+
+
+def auto_plan_prebuy_items(
+    conn: sqlite3.Connection,
+    *,
+    symbol: Optional[str] = None,
+    sizing_mode: str = "portfolio_pct",
+    portfolio_pct: float = 2.0,
+    risk_pct: float = 0.75,
+    fixed_usd: float = 15000.0,
+    overwrite: bool = False,
+) -> Dict[str, Any]:
+    clean_sym = (symbol or "").strip().upper() or None
+    mode = (sizing_mode or "portfolio_pct").strip().lower()
+    if mode not in {"portfolio_pct", "risk_pct", "fixed_usd"}:
+        raise ValueError(f"Unsupported sizing_mode '{sizing_mode}'.")
+
+    portfolio_snap = get_portfolio_summary(conn, include_extended=False)
+    ref_capital = float(portfolio_snap.get("total_value") or 0.0)
+    if ref_capital <= 0:
+        ref_capital = max(float(portfolio_snap.get("cash") or 0.0), float(fixed_usd) * 4.0)
+
+    sql = """
+        SELECT p.symbol, p.stage, p.target_entry, p.stop_loss, p.price_target,
+               p.planned_amount, p.initial_planned_amount, p.notes,
+               s.price, s.sma_50, s.sma_200, s.model_bear_target, s.model_base_target
+        FROM prebuy_items p
+        LEFT JOIN stocks s ON s.symbol = p.symbol
+    """
+    params: List[Any] = []
+    if clean_sym:
+        sql += " WHERE p.symbol = ?"
+        params.append(clean_sym)
+
+    target_rows = conn.execute(sql, params).fetchall()
+    if clean_sym and not target_rows:
+        raise ValueError(f"{clean_sym} is not in your Pre-Buy Pad.")
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    for row in target_rows:
+        sym = str(row["symbol"]).upper()
+        cur_stage = str(row["stage"] or "ready").lower()
+        px = _to_float_opt(row["price"])
+        sma50 = _to_float_opt(row["sma_50"])
+        sma200 = _to_float_opt(row["sma_200"])
+        m_bear = _to_float_opt(row["model_bear_target"])
+        m_base = _to_float_opt(row["model_base_target"])
+
+        cur_entry = _to_float_opt(row["target_entry"])
+        cur_stop = _to_float_opt(row["stop_loss"])
+        cur_target = _to_float_opt(row["price_target"])
+        cur_planned = _to_float_opt(row["planned_amount"])
+
+        eff_entry = cur_entry
+        if eff_entry is None or overwrite:
+            anchors_below = [
+                a
+                for a in (sma50, sma200, m_bear)
+                if a is not None and a > 0 and (px is None or a <= px * 0.995)
+            ]
+            if cur_stage in ("pullback", "researching"):
+                if anchors_below:
+                    eff_entry = round(max(anchors_below), 2)
+                elif px is not None and px > 0:
+                    eff_entry = round(px * 0.97, 2)
+            else:
+                if px is not None and px > 0:
+                    eff_entry = round(px, 2)
+                elif sma50 is not None and sma50 > 0:
+                    eff_entry = round(sma50, 2)
+
+        eff_stop = cur_stop
+        if (eff_stop is None or overwrite) and eff_entry is not None and eff_entry > 0:
+            bear_stop = (m_bear * 0.98) if (m_bear is not None and 0 < m_bear < eff_entry * 0.96) else None
+            base_stop = eff_entry * 0.92
+            chosen_stop = max(base_stop * 0.85, bear_stop) if bear_stop is not None else base_stop
+            eff_stop = round(max(0.01, min(eff_entry * 0.95, chosen_stop)), 2)
+
+        eff_target = cur_target
+        if (eff_target is None or overwrite) and eff_entry is not None and eff_entry > 0:
+            if m_base is not None and m_base > eff_entry * 1.05:
+                eff_target = round(m_base, 2)
+            elif eff_stop is not None and eff_entry > eff_stop:
+                eff_target = round(eff_entry + 2.5 * (eff_entry - eff_stop), 2)
+            else:
+                eff_target = round(eff_entry * 1.20, 2)
+
+        eff_planned = cur_planned
+        if eff_planned is None or overwrite:
+            if mode == "risk_pct" and eff_entry is not None and eff_stop is not None and eff_entry > eff_stop:
+                risk_usd = ref_capital * (float(risk_pct) / 100.0)
+                est_sh = risk_usd / (eff_entry - eff_stop)
+                eff_planned = round(min(ref_capital * 0.15, est_sh * eff_entry), 2)
+            elif mode == "fixed_usd":
+                eff_planned = round(float(fixed_usd), 2)
+            else:
+                eff_planned = round(ref_capital * (float(portfolio_pct) / 100.0), 2)
+
+        next_stage = cur_stage
+        if cur_stage == "researching" and eff_entry is not None and eff_entry > 0:
+            next_stage = "pullback" if (px is not None and px > eff_entry) else "ready"
+
+        init_plan = _to_float_opt(row["initial_planned_amount"]) or eff_planned
+        conn.execute(
+            """
+            UPDATE prebuy_items
+            SET stage = ?, target_entry = ?, stop_loss = ?, price_target = ?,
+                planned_amount = ?, initial_planned_amount = COALESCE(initial_planned_amount, ?),
+                updated_at = ?
+            WHERE symbol = ?
+            """,
+            (next_stage, eff_entry, eff_stop, eff_target, eff_planned, init_plan, now_iso, sym),
+        )
+
     _invalidate_prebuy_ranker(conn)
     conn.commit()
     return get_prebuy_summary(conn)
@@ -391,6 +701,8 @@ def promote_prebuy_to_portfolio(
     deduct_cash: bool = True,
     stop_loss: Optional[float] = None,
     price_target: Optional[float] = None,
+    keep_in_prebuy: bool = False,
+    next_entry_step_pct: Optional[float] = None,
 ) -> Dict[str, Any]:
     sym = (symbol or "").strip().upper()
     if shares <= 0:
@@ -401,7 +713,11 @@ def promote_prebuy_to_portfolio(
     p_target = _validate_non_negative_opt(price_target, "Price target")
 
     prebuy_row = conn.execute(
-        "SELECT notes, stop_loss, price_target FROM prebuy_items WHERE symbol = ?",
+        """
+        SELECT stage, target_entry, stop_loss, price_target, planned_amount, notes,
+               tranches_filled, initial_planned_amount
+        FROM prebuy_items WHERE symbol = ?
+        """,
         (sym,),
     ).fetchone()
     if not prebuy_row:
@@ -410,6 +726,9 @@ def promote_prebuy_to_portfolio(
     chosen_notes = (notes or "").strip() or prebuy_notes
     prebuy_stop = _to_float_opt(prebuy_row["stop_loss"])
     prebuy_target = _to_float_opt(prebuy_row["price_target"])
+    staged_entry = _to_float_opt(prebuy_row["target_entry"])
+    staged_stage = str(prebuy_row["stage"] or "ready").lower()
+    tranche_num = int(prebuy_row["tranches_filled"] or 0) + 1
 
     existing_holding = conn.execute(
         "SELECT shares, avg_cost, stop_loss, price_target, notes FROM portfolio_holdings WHERE symbol = ?",
@@ -460,6 +779,7 @@ def promote_prebuy_to_portfolio(
                 log_tx=False,
             )
 
+        deployed_amount = round(float(shares) * float(avg_cost), 2)
         cash_delta = 0.0
         if deduct_cash:
             settings = get_settings(conn)
@@ -467,7 +787,7 @@ def promote_prebuy_to_portfolio(
                 cur_cash = max(0.0, float(settings.get("portfolio_cash") or 0.0))
             except Exception:
                 cur_cash = 0.0
-            cash_delta = round(-float(shares) * float(avg_cost), 2)
+            cash_delta = -deployed_amount
             new_cash = round(max(0.0, cur_cash + cash_delta), 2)
             save_settings(conn, {"portfolio_cash": new_cash}, commit=False)
 
@@ -478,9 +798,76 @@ def promote_prebuy_to_portfolio(
             float(shares),
             float(avg_cost),
             cash_delta,
-            notes=chosen_notes or "Promoted from Pre-Buy Pad",
+            notes=chosen_notes or f"Promoted tranche #{tranche_num} from Pre-Buy Pad",
         )
-        conn.execute("DELETE FROM prebuy_items WHERE symbol = ?", (sym,))
+
+        slippage_pct: Optional[float] = None
+        if staged_entry is not None and staged_entry > 0:
+            slippage_pct = round(((float(avg_cost) - staged_entry) / staged_entry) * 100.0, 2)
+        now_iso = datetime.now(timezone.utc).isoformat()
+        conn.execute(
+            """
+            INSERT INTO prebuy_promote_history (
+                symbol, stage, staged_target_entry, exec_price, shares, deployed_amount,
+                tranche_num, kept_in_prebuy, slippage_pct, promoted_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                sym,
+                staged_stage,
+                staged_entry,
+                float(avg_cost),
+                float(shares),
+                deployed_amount,
+                tranche_num,
+                1 if keep_in_prebuy else 0,
+                slippage_pct,
+                now_iso,
+            ),
+        )
+
+        if keep_in_prebuy:
+            old_planned = _to_float_opt(prebuy_row["planned_amount"])
+            init_planned = _to_float_opt(prebuy_row["initial_planned_amount"]) or old_planned
+            remaining_planned = (
+                round(max(0.0, old_planned - deployed_amount), 2)
+                if old_planned is not None
+                else None
+            )
+            next_entry = staged_entry
+            if next_entry_step_pct is not None and float(next_entry_step_pct) > 0:
+                ref_px = staged_entry if (staged_entry is not None and staged_entry > 0) else float(avg_cost)
+                if ref_px > 0:
+                    next_entry = round(ref_px * (1.0 - float(next_entry_step_pct) / 100.0), 2)
+            conn.execute(
+                """
+                UPDATE prebuy_items
+                SET stage = 'pullback',
+                    target_entry = ?,
+                    stop_loss = COALESCE(?, stop_loss),
+                    price_target = COALESCE(?, price_target),
+                    planned_amount = ?,
+                    initial_planned_amount = COALESCE(initial_planned_amount, ?),
+                    tranches_filled = ?,
+                    notes = ?,
+                    updated_at = ?
+                WHERE symbol = ?
+                """,
+                (
+                    next_entry,
+                    s_loss,
+                    p_target,
+                    remaining_planned,
+                    init_planned,
+                    tranche_num,
+                    chosen_notes,
+                    now_iso,
+                    sym,
+                ),
+            )
+        else:
+            conn.execute("DELETE FROM prebuy_items WHERE symbol = ?", (sym,))
+
         conn.execute(
             "DELETE FROM ai_cache WHERE cache_key IN (?, ?)",
             (PREBUY_RANKER_CACHE_KEY, PORTFOLIO_REVIEW_CACHE_KEY),
@@ -494,6 +881,247 @@ def promote_prebuy_to_portfolio(
     return {
         "prebuy": get_prebuy_summary(conn),
         "portfolio": get_portfolio_summary(conn),
+    }
+
+
+def get_prebuy_trade_impact(
+    conn: sqlite3.Connection,
+    symbol: str,
+    amount: float,
+    *,
+    include_correlation: bool = True,
+) -> Dict[str, Any]:
+    sym = (symbol or "").strip().upper()
+    trade_amt = max(0.0, float(amount or 0.0))
+    portfolio = get_portfolio_summary(conn, include_extended=False)
+    cur_cash = float(portfolio.get("cash") or 0.0)
+    cur_total = float(portfolio.get("total_value") or 0.0)
+    cur_eq = float(portfolio.get("equities_value") or 0.0)
+    cur_beta = _to_float_opt(portfolio.get("weighted_beta"))
+
+    row = conn.execute(
+        "SELECT sector, beta_24m, yahoo_symbol FROM stocks WHERE UPPER(symbol) = ?",
+        (sym,),
+    ).fetchone()
+    cand_sector = (str(row["sector"]).strip() if row and row["sector"] else "") or "Other"
+    cand_beta = _to_float_opt(row["beta_24m"]) if row else None
+    cand_yahoo = (str(row["yahoo_symbol"]).strip().upper() if row and row["yahoo_symbol"] else sym)
+
+    holdings = list(portfolio.get("holdings") or [])
+    cur_sec_val = 0.0
+    same_sector_holdings: List[str] = []
+    cur_pos_val = 0.0
+    for h in holdings:
+        h_sym = str(h["symbol"]).upper()
+        mv = float(h.get("market_value") or 0.0)
+        h_sec = (str(h.get("sector") or "").strip() or "Other")
+        if h_sec == cand_sector:
+            cur_sec_val += mv
+            if h_sym != sym:
+                same_sector_holdings.append(h_sym)
+        if h_sym == sym:
+            cur_pos_val = mv
+
+    # Buying adds equities while deducting cash up to cur_cash (extra capital assumed new cash if exceeds)
+    cash_used = min(cur_cash, trade_amt)
+    proj_cash = round(cur_cash - cash_used, 2)
+    proj_eq = cur_eq + trade_amt
+    proj_total = proj_eq + proj_cash
+    proj_cash_pct = round((proj_cash / proj_total) * 100.0, 2) if proj_total > 0 else 0.0
+    cur_sec_wt = round((cur_sec_val / cur_total) * 100.0, 2) if cur_total > 0 else 0.0
+    proj_sec_wt = round(((cur_sec_val + trade_amt) / proj_total) * 100.0, 2) if proj_total > 0 else 0.0
+    proj_pos_wt = round(((cur_pos_val + trade_amt) / proj_total) * 100.0, 2) if proj_total > 0 else 0.0
+
+    proj_beta = cur_beta
+    if cur_beta is not None and proj_eq > 0:
+        eff_cand_beta = cand_beta if cand_beta is not None else 1.0
+        proj_beta = round(((cur_beta * cur_eq) + (eff_cand_beta * trade_amt)) / proj_eq, 2)
+    elif cur_beta is None and cand_beta is not None and trade_amt > 0:
+        proj_beta = round(cand_beta, 2)
+
+    top_corr_sym: Optional[str] = None
+    top_corr_val: Optional[float] = None
+    if include_correlation and holdings:
+        try:
+            from .charts import fetch_chart_series
+
+            top_h = sorted(holdings, key=lambda x: float(x.get("market_value") or 0.0), reverse=True)[:6]
+            yahoo_rows = conn.execute(
+                f"SELECT symbol, yahoo_symbol FROM stocks WHERE symbol IN ({','.join('?' for _ in top_h)})",
+                [str(h["symbol"]).upper() for h in top_h],
+            ).fetchall()
+            ymap = {str(r["symbol"]).upper(): str(r["yahoo_symbol"] or r["symbol"]).upper() for r in yahoo_rows}
+            targets = [(sym, cand_yahoo)] + [
+                (str(h["symbol"]).upper(), ymap.get(str(h["symbol"]).upper(), str(h["symbol"]).upper()))
+                for h in top_h
+                if str(h["symbol"]).upper() != sym
+            ]
+            rets_by_sym: Dict[str, Dict[str, float]] = {}
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                futs = {pool.submit(fetch_chart_series, ysym, "6M"): s for s, ysym in targets}
+                for fut, s in futs.items():
+                    try:
+                        ch_res = fut.result()
+                        candles = [
+                            (str(c["time"])[:10], float(c["close"]))
+                            for c in (ch_res.get("candles") or [])
+                            if c.get("time") and c.get("close") is not None and float(c["close"]) > 0
+                        ]
+                        candles.sort(key=lambda x: x[0])
+                        r_map: Dict[str, float] = {}
+                        for i in range(1, len(candles)):
+                            p_c = candles[i - 1][1]
+                            if p_c > 0:
+                                r_map[candles[i][0]] = (candles[i][1] - p_c) / p_c
+                        rets_by_sym[s] = r_map
+                    except Exception:
+                        rets_by_sym[s] = {}
+            cand_r = rets_by_sym.get(sym, {})
+            for h_s, _ in targets[1:]:
+                hr = rets_by_sym.get(h_s, {})
+                common = sorted(set(cand_r.keys()) & set(hr.keys()))[-90:]
+                corr = _pearson_corr([cand_r[d] for d in common], [hr[d] for d in common])
+                if corr is not None and (top_corr_val is None or abs(corr) > abs(top_corr_val)):
+                    top_corr_val = corr
+                    top_corr_sym = h_s
+        except Exception:
+            pass
+
+    warnings: List[str] = []
+    if trade_amt > cur_cash and cur_cash > 0:
+        warnings.append(f"Trade (${trade_amt:,.0f}) exceeds available cash (${cur_cash:,.0f}).")
+    if proj_cash_pct < 5.0 and proj_total > 0:
+        warnings.append(f"Cash reserve drops to {proj_cash_pct:.1f}% (<5% buffer).")
+    if proj_sec_wt >= 25.0:
+        warnings.append(f"{cand_sector} exposure rises to {proj_sec_wt:.1f}% (same sector: {', '.join(same_sector_holdings) or 'new'}).")
+    if proj_pos_wt >= 15.0:
+        warnings.append(f"Single-name weight in {sym} reaches {proj_pos_wt:.1f}%.")
+    if top_corr_sym and top_corr_val is not None and top_corr_val >= 0.70:
+        warnings.append(f"High 90d return correlation ({top_corr_val:.2f}) with existing {top_corr_sym}.")
+
+    return {
+        "symbol": sym,
+        "sector": cand_sector,
+        "trade_amount": round(trade_amt, 2),
+        "current_portfolio_value": round(cur_total, 2),
+        "current_cash": round(cur_cash, 2),
+        "projected_cash": proj_cash,
+        "projected_cash_pct": proj_cash_pct,
+        "current_sector_weight_pct": cur_sec_wt,
+        "projected_sector_weight_pct": proj_sec_wt,
+        "projected_position_weight_pct": proj_pos_wt,
+        "same_sector_holdings": same_sector_holdings,
+        "current_beta": cur_beta,
+        "projected_beta": proj_beta,
+        "top_correlated_symbol": top_corr_sym,
+        "top_correlation": top_corr_val,
+        "warnings": warnings,
+    }
+
+
+def get_prebuy_scorecard(conn: sqlite3.Connection) -> Dict[str, Any]:
+    hist_rows = conn.execute(
+        """
+        SELECT h.symbol, h.stage, h.staged_target_entry, h.exec_price, h.shares,
+               h.deployed_amount, h.tranche_num, h.kept_in_prebuy, h.slippage_pct,
+               h.promoted_at, s.price AS current_price
+        FROM prebuy_promote_history h
+        LEFT JOIN stocks s ON UPPER(s.symbol) = UPPER(h.symbol)
+        ORDER BY h.id DESC
+        LIMIT 50
+        """
+    ).fetchall()
+
+    seen_keys = set()
+    outcomes: List[Dict[str, Any]] = []
+    for r in hist_rows:
+        sym = str(r["symbol"]).upper()
+        promoted_at = str(r["promoted_at"] or "")
+        seen_keys.add((sym, promoted_at[:16]))
+        exec_px = float(r["exec_price"])
+        cur_px = _to_float_opt(r["current_price"])
+        ret_pct = (
+            round(((cur_px - exec_px) / exec_px) * 100.0, 2)
+            if (cur_px is not None and cur_px > 0 and exec_px > 0)
+            else None
+        )
+        outcomes.append(
+            {
+                "symbol": sym,
+                "stage": str(r["stage"] or "ready"),
+                "staged_target_entry": _to_float_opt(r["staged_target_entry"]),
+                "exec_price": round(exec_px, 4),
+                "current_price": round(cur_px, 4) if cur_px is not None else None,
+                "shares": float(r["shares"]),
+                "deployed_amount": round(float(r["deployed_amount"]), 2),
+                "tranche_num": int(r["tranche_num"] or 1),
+                "kept_in_prebuy": bool(r["kept_in_prebuy"]),
+                "slippage_pct": _to_float_opt(r["slippage_pct"]),
+                "return_pct": ret_pct,
+                "promoted_at": promoted_at,
+            }
+        )
+
+    # Backfill legacy PROMOTE transactions from before prebuy_promote_history existed
+    legacy_rows = conn.execute(
+        """
+        SELECT t.symbol, t.shares_delta, t.price, t.created_at, s.price AS current_price
+        FROM portfolio_transactions t
+        LEFT JOIN stocks s ON UPPER(s.symbol) = UPPER(t.symbol)
+        WHERE UPPER(t.action) = 'PROMOTE' AND t.symbol IS NOT NULL AND t.price IS NOT NULL
+        ORDER BY t.id DESC
+        LIMIT 50
+        """
+    ).fetchall()
+    for lr in legacy_rows:
+        sym = str(lr["symbol"]).upper()
+        created_at = str(lr["created_at"] or "")
+        if (sym, created_at[:16]) in seen_keys:
+            continue
+        seen_keys.add((sym, created_at[:16]))
+        exec_px = float(lr["price"])
+        sh = float(lr["shares_delta"] or 0.0)
+        cur_px = _to_float_opt(lr["current_price"])
+        ret_pct = (
+            round(((cur_px - exec_px) / exec_px) * 100.0, 2)
+            if (cur_px is not None and cur_px > 0 and exec_px > 0)
+            else None
+        )
+        outcomes.append(
+            {
+                "symbol": sym,
+                "stage": "ready",
+                "staged_target_entry": None,
+                "exec_price": round(exec_px, 4),
+                "current_price": round(cur_px, 4) if cur_px is not None else None,
+                "shares": sh,
+                "deployed_amount": round(sh * exec_px, 2),
+                "tranche_num": 1,
+                "kept_in_prebuy": False,
+                "slippage_pct": None,
+                "return_pct": ret_pct,
+                "promoted_at": created_at,
+            }
+        )
+
+    outcomes.sort(key=lambda o: o["promoted_at"], reverse=True)
+    rets = [o["return_pct"] for o in outcomes if o["return_pct"] is not None]
+    slips = [o["slippage_pct"] for o in outcomes if o["slippage_pct"] is not None]
+    win_rate = round((sum(1 for r in rets if r > 0) / len(rets)) * 100.0, 1) if rets else None
+    avg_ret = round(sum(rets) / len(rets), 2) if rets else None
+    avg_slip = round(sum(slips) / len(slips), 2) if slips else None
+    best_sym = None
+    with_ret = [o for o in outcomes if o["return_pct"] is not None]
+    if with_ret:
+        best_sym = max(with_ret, key=lambda o: float(o["return_pct"]))["symbol"]
+
+    return {
+        "total_promotions": len(outcomes),
+        "win_rate_pct": win_rate,
+        "avg_return_pct": avg_ret,
+        "avg_slippage_pct": avg_slip,
+        "best_symbol": best_sym,
+        "outcomes": outcomes[:25],
     }
 
 

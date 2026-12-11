@@ -28,8 +28,10 @@ import type {
   PortfolioSummaryResponse,
   PreBuyAiRankResponse,
   PreBuyPromoteResponse,
+  PreBuyScorecardResponse,
   PreBuyStage,
   PreBuySummaryResponse,
+  PreBuyTradeImpactResponse,
   SecFilingDiffResponse,
   SecFilingsResponse,
   SettingsModel,
@@ -343,6 +345,28 @@ export const api = {
     request<PreBuySummaryResponse>(`/api/prebuy/${encodeURIComponent(symbol)}`, {
       method: "DELETE",
     }),
+  autoPlanPreBuy: (
+    payload: {
+      symbol?: string;
+      sizing_mode?: "portfolio_pct" | "risk_pct" | "fixed_usd";
+      portfolio_pct?: number;
+      risk_pct?: number;
+      fixed_usd?: number;
+      overwrite?: boolean;
+    } = {}
+  ) =>
+    request<PreBuySummaryResponse>("/api/prebuy/auto-plan", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  getPreBuyImpact: (symbol: string, amount: number, includeCorrelation = true) =>
+    request<PreBuyTradeImpactResponse>(
+      `/api/prebuy/impact?symbol=${encodeURIComponent(symbol)}&amount=${encodeURIComponent(
+        String(amount)
+      )}&include_correlation=${includeCorrelation ? "true" : "false"}`
+    ),
+  getPreBuyScorecard: () =>
+    request<PreBuyScorecardResponse>("/api/prebuy/scorecard"),
   promotePreBuy: (
     symbol: string,
     payload: {
@@ -352,6 +376,8 @@ export const api = {
       price_target?: number | null;
       notes?: string;
       deduct_cash?: boolean;
+      keep_in_prebuy?: boolean;
+      next_entry_step_pct?: number | null;
     }
   ) =>
     request<PreBuyPromoteResponse>(`/api/prebuy/${encodeURIComponent(symbol)}/promote`, {
@@ -360,10 +386,11 @@ export const api = {
     }),
   getCachedPreBuyRanker: () =>
     request<PreBuyAiRankResponse | null>("/api/prebuy/ai-rank"),
-  generatePreBuyRanker: (force_refresh = false) =>
+  generatePreBuyRanker: (force_refresh = false, local_only = false) =>
     request<PreBuyAiRankResponse>("/api/prebuy/ai-rank", {
       method: "POST",
-      body: JSON.stringify({ force_refresh }),
+      body: JSON.stringify({ force_refresh, local_only }),
+      timeoutMs: local_only ? 120_000 : 90_000,
     }),
   getSecFilings: (symbol: string, forceRefresh = false) =>
     request<SecFilingsResponse>(

@@ -6,17 +6,23 @@ from ....core.database import get_connection
 from ..models import (
     AiBriefRequest,
     PreBuyAiRankResponse,
+    PreBuyAutoPlanRequest,
     PreBuyItemUpdate,
     PreBuyItemUpsert,
     PreBuyPromoteRequest,
     PreBuyPromoteResponse,
+    PreBuyScorecardResponse,
     PreBuySummaryResponse,
+    PreBuyTradeImpactResponse,
 )
 from ..prebuy import (
+    auto_plan_prebuy_items,
     delete_prebuy_item,
     generate_prebuy_ranker,
     get_cached_prebuy_ranker,
+    get_prebuy_scorecard,
     get_prebuy_summary,
+    get_prebuy_trade_impact,
     promote_prebuy_to_portfolio,
     update_prebuy_item,
     upsert_prebuy_item,
@@ -61,6 +67,54 @@ def stage_prebuy_item(payload: PreBuyItemUpsert):
         conn.close()
 
 
+@router.post("/auto-plan", response_model=PreBuySummaryResponse)
+def auto_plan_items(payload: PreBuyAutoPlanRequest = PreBuyAutoPlanRequest()):
+    conn = get_connection()
+    try:
+        return auto_plan_prebuy_items(
+            conn,
+            symbol=payload.symbol,
+            sizing_mode=payload.sizing_mode,
+            portfolio_pct=payload.portfolio_pct,
+            risk_pct=payload.risk_pct,
+            fixed_usd=payload.fixed_usd,
+            overwrite=payload.overwrite,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.get("/impact", response_model=PreBuyTradeImpactResponse)
+def read_prebuy_trade_impact(
+    symbol: str = Query(..., min_length=1),
+    amount: float = Query(..., ge=0.0),
+    include_correlation: bool = Query(default=True),
+):
+    conn = get_connection()
+    try:
+        return get_prebuy_trade_impact(
+            conn,
+            symbol=symbol,
+            amount=amount,
+            include_correlation=include_correlation,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.get("/scorecard", response_model=PreBuyScorecardResponse)
+def read_prebuy_scorecard():
+    conn = get_connection()
+    try:
+        return get_prebuy_scorecard(conn)
+    finally:
+        conn.close()
+
+
 @router.patch("/{symbol}", response_model=PreBuySummaryResponse)
 def edit_prebuy_item(symbol: str, payload: PreBuyItemUpdate):
     conn = get_connection()
@@ -97,6 +151,8 @@ def promote_item_to_portfolio(symbol: str, payload: PreBuyPromoteRequest):
             price_target=payload.price_target,
             notes=payload.notes,
             deduct_cash=payload.deduct_cash,
+            keep_in_prebuy=payload.keep_in_prebuy,
+            next_entry_step_pct=payload.next_entry_step_pct,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))

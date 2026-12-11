@@ -246,3 +246,142 @@ def test_prebuy_ai_ranker_mocked_and_cache_invalidation(prebuy_client, monkeypat
     assert calls["n"] == 2
     assert prebuy_client.put("/api/portfolio/cash", json={"cash": 9500.0}).status_code == 200
     assert prebuy_client.get("/api/prebuy/ai-rank").json() is None
+
+
+def test_prebuy_multitranche_autoplan_impact_scorecard_and_local_ranker(prebuy_client, monkeypatch):
+    _seed_sample_stocks()
+    old_added_iso = (datetime.now(timezone.utc) - timedelta(days=20)).isoformat()
+    with database.get_connection() as conn:
+        # Enrich AAPL / MSFT / NVDA / UNH with SMA / model / beta data
+        conn.execute(
+            "UPDATE stocks SET sma_20 = 192.0, sma_50 = 186.0, sma_200 = 180.0, beta_24m = 1.25, model_bear_target = 178.0, model_base_target = 232.0, valuation_score = 72.0, health_score = 78.0 WHERE symbol = 'AAPL'"
+        )
+        conn.execute(
+            "UPDATE stocks SET sma_20 = 425.0, sma_50 = 408.0, sma_200 = 395.0, beta_24m = 1.10, model_bear_target = 390.0, model_base_target = 480.0 WHERE symbol = 'MSFT'"
+        )
+        conn.execute(
+            "UPDATE stocks SET sma_20 = 136.0, sma_50 = 128.0, sma_200 = 120.0, beta_24m = 1.65, model_bear_target = 125.0, model_base_target = 165.0 WHERE symbol = 'NVDA'"
+        )
+        conn.execute(
+            "UPDATE stocks SET sma_20 = 512.0, sma_50 = 505.0, sma_200 = 490.0, beta_24m = 0.72, model_bear_target = 485.0, model_base_target = 580.0 WHERE symbol = 'UNH'"
+        )
+        # Seed a legacy PROMOTE transaction to confirm scorecard backfills historical promotes
+        conn.execute(
+            """
+            INSERT INTO portfolio_transactions (symbol, action, shares_delta, price, cash_delta, realized_pnl, notes, created_at)
+            VALUES ('UNH', 'PROMOTE', 2.0, 500.0, -1000.0, NULL, 'Legacy promote', ?)
+            """,
+            ((datetime.now(timezone.utc) - timedelta(days=5)).isoformat(),),
+        )
+        conn.commit()
+
+    assert prebuy_client.put("/api/portfolio/cash", json={"cash": 50000.0}).status_code == 200
+    assert prebuy_client.post(
+        "/api/portfolio/holdings",
+        json={"symbol": "MSFT", "shares": 25.0, "avg_cost": 400.0},
+    ).status_code == 200
+
+    # 1. Stage NVDA with blank plan & old added_at -> stale + discovery candidates populated (UNH/AAPL not owned/staged)
+    assert prebuy_client.post("/api/prebuy", json={"symbol": "NVDA", "stage": "researching"}).status_code == 200
+    # Stage AAPL 2% above target_entry (190 vs 186.5 -> +1.88% => near_buy_zone)
+    assert prebuy_client.post(
+        "/api/prebuy",
+        json={"symbol": "AAPL", "stage": "pullback", "target_entry": 186.5, "planned_amount": 9000.0},
+    ).status_code == 200
+    with database.get_connection() as conn:
+        conn.execute("UPDATE prebuy_items SET added_at = ? WHERE symbol = 'NVDA'", (old_added_iso,))
+        conn.commit()
+
+    pb1 = prebuy_client.get("/api/prebuy").json()
+    by_sym1 = {it["symbol"]: it for it in pb1["items"]}
+    assert by_sym1["NVDA"]["days_staged"] >= 19
+    assert by_sym1["NVDA"]["is_stale"] is True
+    assert by_sym1["NVDA"]["knife_label"] is not None
+    assert by_sym1["AAPL"]["near_buy_zone"] is True
+    assert by_sym1["AAPL"]["in_buy_zone"] is False
+    assert pb1["near_buy_zone_count"] == 1
+    assert pb1["stale_count"] >= 1
+    disc_syms = [d["symbol"] for d in pb1["discovery_candidates"]]
+    assert "UNH" in disc_syms
+
+    # 2. Auto-Plan Missing fills NVDA blank plan and AAPL missing stop/target while preserving AAPL's target_entry=186.5
+    ap = prebuy_client.post("/api/prebuy/auto-plan", json={"sizing_mode": "fixed_usd", "fixed_usd": 12000.0}).json()
+    by_ap = {it["symbol"]: it for it in ap["items"]}
+    assert by_ap["NVDA"]["target_entry"] is not None and by_ap["NVDA"]["stop_loss"] is not None
+    assert by_ap["NVDA"]["price_target"] == pytest.approx(165.0)
+    assert by_ap["NVDA"]["planned_amount"] == pytest.approx(12000.0)
+    assert by_ap["NVDA"]["stage"] in ("ready", "pullback")
+    assert by_ap["AAPL"]["target_entry"] == pytest.approx(186.5)
+    assert by_ap["AAPL"]["planned_amount"] == pytest.approx(9000.0)
+    assert by_ap["AAPL"]["stop_loss"] is not None and by_ap["AAPL"]["price_target"] == pytest.approx(232.0)
+
+    # 3. Pre-trade impact preview reports cash %, sector concentration vs MSFT, and beta shift
+    r_imp = prebuy_client.get("/api/prebuy/impact?symbol=AAPL&amount=15000&include_correlation=false")
+    assert r_imp.status_code == 200, r_imp.text
+    imp = r_imp.json()
+    assert imp["sector"] == "Technology"
+    assert "MSFT" in imp["same_sector_holdings"]
+    assert imp["projected_sector_weight_pct"] > imp["current_sector_weight_pct"]
+    assert imp["projected_cash_pct"] < 100.0
+    assert imp["projected_beta"] is not None
+    assert any("Technology" in w for w in imp["warnings"])
+
+    # 4. Multi-tranche Promote keeps AAPL in Pre-Buy, steps down entry by 3%, decrements planned $, and increments tranches_filled
+    r_prom = prebuy_client.post(
+        "/api/prebuy/AAPL/promote",
+        json={
+            "shares": 15.0,
+            "avg_cost": 188.0,
+            "deduct_cash": True,
+            "keep_in_prebuy": True,
+            "next_entry_step_pct": 3.0,
+        },
+    )
+    assert r_prom.status_code == 200, r_prom.text
+    prom_body = r_prom.json()
+    aapl_after = next((it for it in prom_body["prebuy"]["items"] if it["symbol"] == "AAPL"), None)
+    assert aapl_after is not None
+    assert aapl_after["tranches_filled"] == 1
+    assert aapl_after["stage"] == "pullback"
+    assert aapl_after["planned_amount"] == pytest.approx(9000.0 - 2820.0)
+    assert aapl_after["target_entry"] == pytest.approx(round(186.5 * 0.97, 2))
+    assert any(h["symbol"] == "AAPL" and h["shares"] == pytest.approx(15.0) for h in prom_body["portfolio"]["holdings"])
+
+    # 5. Execution scorecard reflects AAPL promote (+ slippage & return) and legacy UNH promote
+    sc = prebuy_client.get("/api/prebuy/scorecard").json()
+    assert sc["total_promotions"] == 2
+    assert sc["avg_slippage_pct"] is not None
+    assert sc["avg_return_pct"] is not None
+    assert sc["win_rate_pct"] == pytest.approx(100.0)
+    aapl_out = next(o for o in sc["outcomes"] if o["symbol"] == "AAPL")
+    assert aapl_out["tranche_num"] == 1
+    assert aapl_out["kept_in_prebuy"] is True
+    assert aapl_out["slippage_pct"] == pytest.approx(round(((188.0 - 186.5) / 186.5) * 100.0, 2))
+
+    # 6. Fast Local Rank routes via call_local_loaded_json without needing cloud Gemini key
+    monkeypatch.setattr(
+        prebuy_service,
+        "call_local_loaded_json",
+        lambda conn, prompt, temperature=0.25, timeout=90: (
+            {
+                "headline": "Local rank prefers AAPL Tranche #2 setup",
+                "summary": "AAPL pullback limit sits below live price.",
+                "ranked_picks": [
+                    {
+                        "rank": 1,
+                        "symbol": "AAPL",
+                        "action": "Starter Position",
+                        "suggested_allocation": 3000,
+                        "rationale": "Remaining tranche ready on dip.",
+                        "risk_flag": "Tech weight",
+                    }
+                ],
+                "portfolio_fit_notes": ["Keep cash buffer above 15%."],
+                "cash_plan": "Deploy tranche #2 on 3% dip.",
+            },
+            "gemma4:e4b",
+        ),
+    )
+    r_local = prebuy_client.post("/api/prebuy/ai-rank", json={"force_refresh": True, "local_only": True})
+    assert r_local.status_code == 200, r_local.text
+    assert r_local.json()["model_used"] == "gemma4:e4b"

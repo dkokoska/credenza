@@ -244,9 +244,27 @@ def init_schema(conn: sqlite3.Connection) -> None:
             price_target REAL,
             planned_amount REAL,
             notes TEXT NOT NULL DEFAULT '',
+            tranches_filled INTEGER NOT NULL DEFAULT 0,
+            initial_planned_amount REAL,
             added_at TEXT NOT NULL,
             updated_at TEXT NOT NULL
         );
+
+        CREATE TABLE IF NOT EXISTS prebuy_promote_history (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            symbol TEXT NOT NULL,
+            stage TEXT NOT NULL DEFAULT 'ready',
+            staged_target_entry REAL,
+            exec_price REAL NOT NULL,
+            shares REAL NOT NULL,
+            deployed_amount REAL NOT NULL,
+            tranche_num INTEGER NOT NULL DEFAULT 1,
+            kept_in_prebuy INTEGER NOT NULL DEFAULT 0,
+            slippage_pct REAL,
+            promoted_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_prebuy_promote_sym ON prebuy_promote_history(symbol, promoted_at DESC);
 
         CREATE TABLE IF NOT EXISTS endgame_plan (
             id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -302,6 +320,12 @@ def init_schema(conn: sqlite3.Connection) -> None:
     if "created_at" not in ph_cols:
         conn.execute("ALTER TABLE portfolio_holdings ADD COLUMN created_at TEXT")
         conn.execute("UPDATE portfolio_holdings SET created_at = updated_at WHERE created_at IS NULL")
+
+    pb_cols = {r["name"] for r in conn.execute("PRAGMA table_info(prebuy_items)").fetchall()}
+    if "tranches_filled" not in pb_cols:
+        conn.execute("ALTER TABLE prebuy_items ADD COLUMN tranches_filled INTEGER NOT NULL DEFAULT 0")
+    if "initial_planned_amount" not in pb_cols:
+        conn.execute("ALTER TABLE prebuy_items ADD COLUMN initial_planned_amount REAL")
 
     for key, val in DEFAULT_SETTINGS.items():
         conn.execute(
