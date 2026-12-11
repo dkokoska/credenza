@@ -35,6 +35,23 @@ V2_EXTRA_RSS_FEEDS: List[Tuple[str, str, str, str]] = [
     ),
 ]
 
+V3_EXTRA_RSS_FEEDS: List[Tuple[str, str, str, str]] = [
+    ("BBC Latin America", "https://feeds.bbci.co.uk/news/world/latin_america/rss.xml", "americas_latam", "regional"),
+    (
+        "Google News: South America & LatAm",
+        "https://news.google.com/rss/search?q=Venezuela+OR+Guyana+OR+Colombia+OR+Ecuador+OR+%22Panama+Canal%22+OR+Brazil+crisis+OR+military+OR+cartel+when:5d&hl=en-US&gl=US&ceid=US:en",
+        "americas_latam",
+        "wire",
+    ),
+    ("BBC US & Canada", "https://feeds.bbci.co.uk/news/world/us_and_canada/rss.xml", "us_domestic", "regional"),
+    (
+        "Google News: US Security & Infrastructure",
+        "https://news.google.com/rss/search?q=%22United+States%22+cyberattack+OR+%22power+grid%22+OR+%22National+Guard%22+OR+%22port+strike%22+OR+CISA+OR+DHS+when:3d&hl=en-US&gl=US&ceid=US:en",
+        "us_domestic",
+        "domestic",
+    ),
+]
+
 DEFAULT_RSS_FEEDS: List[Tuple[str, str, str, str]] = [
     ("BBC World News", "https://feeds.bbci.co.uk/news/world/rss.xml", "global", "wire"),
     ("BBC Middle East", "https://feeds.bbci.co.uk/news/world/middle_east/rss.xml", "iran_me", "regional"),
@@ -48,7 +65,7 @@ DEFAULT_RSS_FEEDS: List[Tuple[str, str, str, str]] = [
     ("The War Zone", "https://www.twz.com/feed", "global", "defense"),
     ("Defense One", "https://www.defenseone.com/rss/all/", "global", "defense"),
     ("ReliefWeb Crises", "https://reliefweb.int/updates/rss.xml", "africa_other", "humanitarian"),
-] + V2_EXTRA_RSS_FEEDS
+] + V2_EXTRA_RSS_FEEDS + V3_EXTRA_RSS_FEEDS
 
 DEFAULT_YOUTUBE_CHANNELS: List[Tuple[str, str, str, str]] = [
     ("UCC3ehuUksTyQ7bbjGntmx3Q", "Perun", "@PerunAU", "global"),
@@ -147,6 +164,23 @@ def init_sitroom_schema(conn: sqlite3.Connection) -> None:
         )
         """
     )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS sitroom_custom_theaters (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            short_name TEXT NOT NULL,
+            description TEXT NOT NULL DEFAULT '',
+            center_lat REAL NOT NULL DEFAULT 20.0,
+            center_lng REAL NOT NULL DEFAULT 0.0,
+            zoom INTEGER NOT NULL DEFAULT 5,
+            gdelt_query TEXT NOT NULL DEFAULT '',
+            keywords_json TEXT NOT NULL DEFAULT '[]',
+            market_channels_json TEXT NOT NULL DEFAULT '[]',
+            created_at TEXT NOT NULL
+        )
+        """
+    )
 
     now = datetime.now(timezone.utc).isoformat()
     feed_cnt = conn.execute("SELECT COUNT(*) AS cnt FROM sitroom_rss_feeds").fetchone()["cnt"]
@@ -161,6 +195,10 @@ def init_sitroom_schema(conn: sqlite3.Connection) -> None:
         conn.execute(
             "INSERT OR IGNORE INTO sitroom_snapshot_cache (cache_key, payload_json, updated_at) VALUES (?, ?, ?)",
             ("meta:feeds_v2_seeded", "true", now),
+        )
+        conn.execute(
+            "INSERT OR IGNORE INTO sitroom_snapshot_cache (cache_key, payload_json, updated_at) VALUES (?, ?, ?)",
+            ("meta:feeds_v3_seeded", "true", now),
         )
     else:
         v2_seeded = conn.execute(
@@ -178,6 +216,22 @@ def init_sitroom_schema(conn: sqlite3.Connection) -> None:
             conn.execute(
                 "INSERT OR REPLACE INTO sitroom_snapshot_cache (cache_key, payload_json, updated_at) VALUES (?, ?, ?)",
                 ("meta:feeds_v2_seeded", "true", now),
+            )
+        v3_seeded = conn.execute(
+            "SELECT 1 FROM sitroom_snapshot_cache WHERE cache_key = 'meta:feeds_v3_seeded'"
+        ).fetchone()
+        if not v3_seeded:
+            conn.executemany(
+                """
+                INSERT OR IGNORE INTO sitroom_rss_feeds (name, url, theater, category, enabled, created_at)
+                VALUES (?, ?, ?, ?, 1, ?)
+                """,
+                [(name, url, theater, cat, now) for name, url, theater, cat in V3_EXTRA_RSS_FEEDS],
+            )
+            conn.execute("DELETE FROM sitroom_snapshot_cache WHERE cache_key = 'rss_articles'")
+            conn.execute(
+                "INSERT OR REPLACE INTO sitroom_snapshot_cache (cache_key, payload_json, updated_at) VALUES (?, ?, ?)",
+                ("meta:feeds_v3_seeded", "true", now),
             )
 
     yt_cnt = conn.execute("SELECT COUNT(*) AS cnt FROM sitroom_youtube_channels").fetchone()["cnt"]

@@ -57,6 +57,7 @@ class TheaterSummary(BaseModel):
     surge_pct_24h: float
     avg_tone: Optional[float] = None
     market_channels: List[str] = Field(default_factory=list)
+    is_custom: bool = False
 
 
 class MapResponse(BaseModel):
@@ -174,6 +175,49 @@ class FlashpointAlert(BaseModel):
     zoom: int
     market_channels: List[str] = Field(default_factory=list)
     top_headlines: List[str] = Field(default_factory=list)
+    is_custom: bool = False
+
+
+class CustomTheaterCreate(BaseModel):
+    name: str
+    short_name: str = ""
+    description: str = ""
+    center_lat: float = 20.0
+    center_lng: float = 0.0
+    zoom: int = 5
+    keywords: List[str] = Field(default_factory=list)
+    gdelt_query: str = ""
+    market_channels: List[str] = Field(default_factory=list)
+    theater_id: Optional[str] = None
+
+
+class CustomTheaterItem(BaseModel):
+    id: str
+    name: str
+    short_name: str
+    description: str = ""
+    center_lat: float
+    center_lng: float
+    zoom: int
+    gdelt_query: str
+    keywords: List[str] = Field(default_factory=list)
+    market_channels: List[str] = Field(default_factory=list)
+    is_custom: bool = True
+    created_at: str = ""
+
+
+class EmergingTheaterCandidate(BaseModel):
+    suggested_id: str
+    name: str
+    short_name: str
+    description: str = ""
+    center_lat: float
+    center_lng: float
+    keywords: List[str] = Field(default_factory=list)
+    gdelt_query: str = ""
+    severity: str = "elevated"
+    source_count: int = 1
+    rationale: str = ""
 
 
 class FlashpointsResponse(BaseModel):
@@ -402,6 +446,7 @@ class LocalWatchTriageItem(BaseModel):
 class LocalOsintTriageResponse(BaseModel):
     clusters: List[LocalOsintCluster] = Field(default_factory=list)
     watch_triage: List[LocalWatchTriageItem] = Field(default_factory=list)
+    emerging_theaters: List[EmergingTheaterCandidate] = Field(default_factory=list)
     total_articles_scanned: int = 0
     deduped_count: int = 0
     model_used: str = ""

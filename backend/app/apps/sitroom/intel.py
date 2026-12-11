@@ -16,7 +16,6 @@ from ...core.url_safety import validate_outbound_url
 from ..stocks.news import parse_feed_xml
 from .polymarket import fetch_polymarket_markets, get_polymarket_updated_at, invalidate_polymarket_cache
 from .theaters import (
-    REGIONAL_THEATER_IDS,
     STRATEGIC_SITES,
     TACTICAL_OVERLAYS,
     THEATER_BY_ID,
@@ -24,7 +23,11 @@ from .theaters import (
     classify_category,
     classify_theater,
     geocode_text,
+    get_all_theaters,
+    get_regional_theater_ids,
+    get_theater_map,
     is_conflict_relevant,
+    list_custom_theaters,
     score_severity,
 )
 from .watches import get_local_daily_timeline, record_daily_theater_metrics
@@ -85,19 +88,19 @@ _TAG_STRIP_RE = re.compile(r"<[^>]+>")
 _WS_RE = re.compile(r"\s+")
 
 MARKET_PROXIES: List[Dict[str, Any]] = [
-    {"symbol": "CL=F", "name": "WTI Crude Oil", "group": "Energy", "theaters": ["iran_me", "africa_other"]},
-    {"symbol": "BZ=F", "name": "Brent Crude Oil", "group": "Energy", "theaters": ["iran_me", "ukraine", "africa_other"]},
-    {"symbol": "XLE", "name": "Energy Select SPDR", "group": "Energy", "theaters": ["iran_me", "africa_other"]},
-    {"symbol": "GLD", "name": "SPDR Gold Shares", "group": "Safe Haven", "theaters": ["global", "iran_me", "korea"]},
-    {"symbol": "^VIX", "name": "CBOE Volatility Index", "group": "Safe Haven", "theaters": ["global", "iran_me", "indo_pacific"]},
-    {"symbol": "TLT", "name": "20+ Yr Treasury ETF", "group": "Safe Haven", "theaters": ["global"]},
-    {"symbol": "ITA", "name": "US Aerospace & Defense", "group": "Defense", "theaters": ["ukraine", "iran_me", "korea", "indo_pacific"]},
+    {"symbol": "CL=F", "name": "WTI Crude Oil", "group": "Energy", "theaters": ["iran_me", "africa_other", "americas_latam"]},
+    {"symbol": "BZ=F", "name": "Brent Crude Oil", "group": "Energy", "theaters": ["iran_me", "ukraine", "africa_other", "americas_latam"]},
+    {"symbol": "XLE", "name": "Energy Select SPDR", "group": "Energy", "theaters": ["iran_me", "africa_other", "americas_latam", "us_domestic"]},
+    {"symbol": "GLD", "name": "SPDR Gold Shares", "group": "Safe Haven", "theaters": ["global", "iran_me", "korea", "americas_latam", "us_domestic"]},
+    {"symbol": "^VIX", "name": "CBOE Volatility Index", "group": "Safe Haven", "theaters": ["global", "iran_me", "indo_pacific", "us_domestic"]},
+    {"symbol": "TLT", "name": "20+ Yr Treasury ETF", "group": "Safe Haven", "theaters": ["global", "us_domestic"]},
+    {"symbol": "ITA", "name": "US Aerospace & Defense", "group": "Defense", "theaters": ["ukraine", "iran_me", "korea", "indo_pacific", "us_domestic"]},
     {"symbol": "LMT", "name": "Lockheed Martin", "group": "Defense", "theaters": ["ukraine", "iran_me", "indo_pacific"]},
     {"symbol": "RTX", "name": "RTX Corp", "group": "Defense", "theaters": ["ukraine", "iran_me"]},
     {"symbol": "NOC", "name": "Northrop Grumman", "group": "Defense", "theaters": ["korea", "indo_pacific", "ukraine"]},
     {"symbol": "SMH", "name": "VanEck Semiconductor", "group": "Semis / Indo-Pacific", "theaters": ["indo_pacific", "korea"]},
     {"symbol": "TSM", "name": "TSMC ADR", "group": "Semis / Indo-Pacific", "theaters": ["indo_pacific"]},
-    {"symbol": "WEAT", "name": "Teucrium Wheat ETF", "group": "Agriculture", "theaters": ["ukraine"]},
+    {"symbol": "WEAT", "name": "Teucrium Wheat ETF", "group": "Agriculture", "theaters": ["ukraine", "americas_latam"]},
 ]
 
 
@@ -209,7 +212,9 @@ def fetch_gdelt_geo_events(
     force: bool = False,
     conn: Optional[sqlite3.Connection] = None,
 ) -> Tuple[List[Dict[str, Any]], bool]:
-    th_id = theater_id if theater_id in THEATER_BY_ID else "global"
+    theater_map = get_theater_map(conn)
+    custom_theaters = list_custom_theaters(conn)
+    th_id = theater_id if theater_id in theater_map else "global"
     win = timespan if timespan in ("24h", "72h", "7d") else "72h"
     now = datetime.now(timezone.utc)
     snap_key = f"gdelt_geo:{th_id}:{win}"
@@ -235,7 +240,7 @@ def fetch_gdelt_geo_events(
             if stale_events is None:
                 stale_events = snap_data
 
-    th = THEATER_BY_ID[th_id]
+    th = theater_map[th_id]
     events: List[Dict[str, Any]] = []
     degraded = False
     if _is_gdelt_in_cooldown(now):
@@ -288,7 +293,15 @@ def fetch_gdelt_geo_events(
                     url = links[0]["url"] if links else ""
 
                     combined_text = f"{headline} {loc_name}"
-                    ev_theater = th_id if th_id != "global" else classify_theater(combined_text, default_theater="global")
+                    ev_theater = (
+                        th_id
+                        if th_id != "global"
+                        else classify_theater(
+                            combined_text,
+                            default_theater="global",
+                            custom_theaters=custom_theaters,
+                        )
+                    )
                     ev_cat = classify_category(combined_text)
                     sev_score, sev_label = score_severity(combined_text, mention_count=count_val)
 
@@ -334,7 +347,8 @@ def fetch_gdelt_timeline(
     conn: Optional[sqlite3.Connection] = None,
     pace_seconds: float = 0.0,
 ) -> Tuple[List[Dict[str, Any]], bool]:
-    th_id = theater_id if theater_id in THEATER_BY_ID else "global"
+    theater_map = get_theater_map(conn)
+    th_id = theater_id if theater_id in theater_map else "global"
     win = timespan if timespan in ("24h", "72h", "7d", "14d") else "7d"
     now = datetime.now(timezone.utc)
     snap_key = f"gdelt_tl:{th_id}:{win}"
@@ -360,7 +374,7 @@ def fetch_gdelt_timeline(
             if stale_series is None:
                 stale_series = snap_data
 
-    th = THEATER_BY_ID[th_id]
+    th = theater_map[th_id]
     by_day: Dict[str, Dict[str, Any]] = {}
     degraded = False
     rate_limited = False
@@ -485,7 +499,8 @@ def add_rss_feed(
     if not clean_name:
         raise ValueError("Feed name is required.")
     clean_url = validate_outbound_url(url)
-    clean_theater = theater if theater in THEATER_BY_ID else "global"
+    theater_map = get_theater_map(conn)
+    clean_theater = theater if theater in theater_map else "global"
     clean_cat = (category or "wire").strip().lower() or "wire"
     now = datetime.now(timezone.utc).isoformat()
     try:
@@ -557,7 +572,12 @@ def _record_feed_health(feed_id: Optional[int], status: str, item_count: int, er
         }
 
 
-def _fetch_single_rss_feed(feed: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], bool]:
+def _fetch_single_rss_feed(
+    feed: Dict[str, Any],
+    *,
+    custom_theaters: Optional[List[Dict[str, Any]]] = None,
+    theater_map: Optional[Dict[str, Dict[str, Any]]] = None,
+) -> Tuple[List[Dict[str, Any]], bool]:
     feed_id = feed.get("id")
     try:
         resp = requests.get(feed["url"], headers=_HEADERS, timeout=RSS_FETCH_TIMEOUT_SECONDS)
@@ -582,10 +602,14 @@ def _fetch_single_rss_feed(feed: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], 
             if not is_conflict_relevant(text_blob, feed.get("theater") or "global"):
                 continue
             default_th = feed.get("theater") or "global"
-            theater = classify_theater(text_blob, default_theater=default_th)
+            theater = classify_theater(
+                text_blob,
+                default_theater=default_th,
+                custom_theaters=custom_theaters,
+            )
             category = classify_category(text_blob)
             sev_score, sev_label = score_severity(text_blob)
-            geo = geocode_text(text_blob, theater)
+            geo = geocode_text(text_blob, theater, theater_map=theater_map)
             out.append({
                 "id": _make_id("rss", f"{item['link']}:{item['title']}"),
                 "title": item["title"],
@@ -620,8 +644,11 @@ def fetch_osint_news(
 ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], bool]:
     all_feeds = list_rss_feeds(conn)
     enabled_feeds = [f for f in all_feeds if f["enabled"]]
-    sig = tuple((f["id"], f["url"], f["theater"]) for f in enabled_feeds)
-    sig_list = [list(x) for x in sig]
+    custom_theaters = list_custom_theaters(conn)
+    theater_map = get_theater_map(conn)
+    custom_sig = tuple((ct["id"], tuple(ct["keywords"])) for ct in custom_theaters)
+    sig = (tuple((f["id"], f["url"], f["theater"]) for f in enabled_feeds), custom_sig)
+    sig_list = [[list(x) for x in sig[0]], [list(x) for x in sig[1]]]
     now = datetime.now(timezone.utc)
 
     base_articles: Optional[List[Dict[str, Any]]] = None
@@ -656,7 +683,15 @@ def fetch_osint_news(
         failed_feeds = 0
         if enabled_feeds:
             with ThreadPoolExecutor(max_workers=min(10, len(enabled_feeds))) as pool:
-                futs = [pool.submit(_fetch_single_rss_feed, f) for f in enabled_feeds]
+                futs = [
+                    pool.submit(
+                        _fetch_single_rss_feed,
+                        f,
+                        custom_theaters=custom_theaters,
+                        theater_map=theater_map,
+                    )
+                    for f in enabled_feeds
+                ]
                 for fut in as_completed(futs):
                     items, err = fut.result()
                     if err:
@@ -885,12 +920,12 @@ def _get_latest_gdelt_updated_at(conn: Optional[sqlite3.Connection]) -> Optional
 
 
 def _build_theater_summary(
-    tid: str,
+    th: Dict[str, Any],
     th_articles: List[Dict[str, Any]],
     tl: List[Dict[str, Any]],
     cutoff_24h: datetime,
 ) -> Dict[str, Any]:
-    th = THEATER_BY_ID[tid]
+    tid = str(th["id"])
     rss_24h = 0
     for art in th_articles:
         pub = art.get("published_at")
@@ -930,6 +965,7 @@ def _build_theater_summary(
         "surge_pct_24h": surge_pct,
         "avg_tone": avg_tone,
         "market_channels": th["market_channels"],
+        "is_custom": bool(th.get("is_custom", False)),
     }
 
 
@@ -943,13 +979,13 @@ def get_theater_summaries(
     cutoff_24h = now - timedelta(hours=24)
 
     summaries: List[Dict[str, Any]] = []
-    for th in THEATERS:
+    for th in get_all_theaters(conn):
         tid = th["id"]
         th_articles = articles if tid == "global" else [a for a in articles if a["theater"] == tid]
         tl = _peek_timeline_cache(conn, tid, "7d", now, allow_stale=True) or []
         if not tl:
             tl = get_local_daily_timeline(conn, tid, days=7)
-        summaries.append(_build_theater_summary(tid, th_articles, tl, cutoff_24h))
+        summaries.append(_build_theater_summary(th, th_articles, tl, cutoff_24h))
     return summaries
 
 
@@ -959,9 +995,10 @@ def get_map_payload(
     window: str = "72h",
     force: bool = False,
 ) -> Dict[str, Any]:
-    th_id = theater if theater in THEATER_BY_ID else "global"
+    theater_map = get_theater_map(conn)
+    th_id = theater if theater in theater_map else "global"
     win = window if window in ("24h", "72h", "7d") else "72h"
-    th = THEATER_BY_ID[th_id]
+    th = theater_map[th_id]
     now = datetime.now(timezone.utc)
 
     articles, _, rss_degraded = fetch_osint_news(
@@ -1018,8 +1055,10 @@ def get_theater_detail(
     theater_id: str,
     force: bool = False,
 ) -> Dict[str, Any]:
-    if theater_id not in THEATER_BY_ID:
+    theater_map = get_theater_map(conn)
+    if theater_id not in theater_map:
         raise ValueError(f"Unknown theater '{theater_id}'")
+    th_obj = theater_map[theater_id]
 
     now = datetime.now(timezone.utc)
     cutoff_24h = now - timedelta(hours=24)
@@ -1045,7 +1084,7 @@ def get_theater_detail(
             timeline = _rss_timeline_fallback(articles, theater_id)
             timeline_source = "rss_fallback"
 
-    summary = _build_theater_summary(theater_id, articles, timeline, cutoff_24h)
+    summary = _build_theater_summary(th_obj, articles, timeline, cutoff_24h)
 
     osint_events = _events_from_rss(articles)
     combined_events = (gdelt_events + osint_events)[:60]
@@ -1074,12 +1113,13 @@ def get_theater_detail(
 def get_flashpoints_radar(conn: sqlite3.Connection, force: bool = False) -> Dict[str, Any]:
     now = datetime.now(timezone.utc)
     summaries = get_theater_summaries(conn, force=force)
+    regional_ids = set(get_regional_theater_ids(conn))
     articles, _, _ = fetch_osint_news(conn, theater="all", category="all", q="", force=False)
 
     alerts: List[Dict[str, Any]] = []
     for s in summaries:
         tid = s["id"]
-        if tid not in REGIONAL_THEATER_IDS:
+        if tid not in regional_ids:
             continue
         tl = _peek_timeline_cache(conn, tid, "7d", now, allow_stale=True) or get_local_daily_timeline(conn, tid, days=7)
         prior_pts = [p["volume"] for p in tl[:-1]] if len(tl) > 1 else []
@@ -1101,6 +1141,7 @@ def get_flashpoints_radar(conn: sqlite3.Connection, force: bool = False) -> Dict
             "zoom": s["zoom"],
             "market_channels": s["market_channels"],
             "top_headlines": th_headlines,
+            "is_custom": bool(s.get("is_custom", False)),
         })
 
     alerts.sort(key=lambda a: (a["escalation_score"], a["surge_pct_24h"]), reverse=True)
@@ -1313,7 +1354,8 @@ def _run_refresh_pipeline(
     gdelt_pace_seconds: float = 5.5,
 ) -> Dict[str, Any]:
     """Execute the shared RSS -> Market -> (optional GDELT) refresh pipeline."""
-    summary: Dict[str, Any] = {"ok": True, "theaters_count": len(THEATERS)}
+    all_theaters = get_all_theaters(conn)
+    summary: Dict[str, Any] = {"ok": True, "theaters_count": len(all_theaters)}
     warmed_tl = 0
     geo_count = 0
     geo_deg = False
@@ -1378,7 +1420,7 @@ def _run_refresh_pipeline(
             except Exception:
                 geo_deg = True
 
-            for th in THEATERS:
+            for th in all_theaters:
                 if _is_gdelt_in_cooldown(datetime.now(timezone.utc)):
                     break
                 if gdelt_pace_seconds > 0:

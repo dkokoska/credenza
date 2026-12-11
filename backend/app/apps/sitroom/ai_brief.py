@@ -1,5 +1,6 @@
 from datetime import datetime, timezone
 import json
+import re
 import sqlite3
 from typing import Any, Dict, List, Optional
 
@@ -17,7 +18,7 @@ from ...core.llm import (
 from ..stocks.youtube import _fetch_transcript_text, _fetch_video_oembed, extract_video_id
 from .intel import fetch_osint_news, get_flashpoints_radar, get_market_impact, get_theater_detail
 from .polymarket import get_polymarket_payload
-from .theaters import REGIONAL_THEATER_IDS, THEATER_BY_ID
+from .theaters import THEATER_BY_ID, get_all_theaters, get_regional_theater_ids, get_theater_map
 from .watches import list_watch_rules
 
 
@@ -49,7 +50,8 @@ def generate_theater_sitrep(
     *,
     local_only: bool = False,
 ) -> Dict[str, Any]:
-    if theater_id not in THEATER_BY_ID:
+    theater_map = get_theater_map(conn)
+    if theater_id not in theater_map:
         raise ValueError(f"Unknown theater '{theater_id}'")
 
     if not force:
@@ -60,7 +62,7 @@ def generate_theater_sitrep(
     api_key = "" if local_only else require_gemini_key(conn)
     detail = get_theater_detail(conn, theater_id, force=False)
     market = get_market_impact(conn, force=False)
-    th = THEATER_BY_ID[theater_id]
+    th = theater_map[theater_id]
     summary = detail["summary"]
 
     headlines = [
@@ -443,6 +445,12 @@ def run_local_osint_triage(conn: sqlite3.Connection, force: bool = False) -> Dic
                 pass
 
     articles, _, _ = fetch_osint_news(conn, theater="all", category="all", q="", force=False)
+    all_theaters = get_all_theaters(conn)
+    valid_theater_ids = {t["id"] for t in all_theaters}
+    tracked_regionals = [t for t in all_theaters if t["id"] != "global"]
+    tracked_names_lower = {str(t["name"]).lower() for t in all_theaters}
+    tracked_list_str = ", ".join(f"{t['id']} ({t['name']})" for t in tracked_regionals)
+
     n_ctx = get_local_llm_context_length(conn, "sitroom") or 16384
     # Scale dispatch intake to local context window (~180 tokens headroom per dispatch w/ snippet).
     max_articles = min(100, max(35, (max(4096, int(n_ctx)) - 3500) // 180))
@@ -467,20 +475,26 @@ def run_local_osint_triage(conn: sqlite3.Connection, force: bool = False) -> Dic
 
     prompt = (
         "You are an OSINT desk analyst triaging raw wire dispatches on a local GPU.\n"
+        f"Currently tracked regional theaters: {tracked_list_str}.\n"
         "Deduplicate overlapping multi-source reports of the same event into 3-8 distinct incident clusters, "
-        "extract actors and locations, score escalation 0-100, and triage any Watch Rules triggered by these headlines.\n\n"
+        "extract actors and locations, score escalation 0-100, triage any triggered Watch Rules, "
+        "AND detect 0-3 Emerging Flashpoint regions if >=2 dispatches (or a major crisis) point to an unlisted region outside the tracked theaters above.\n\n"
         "Raw OSINT Dispatches:\n"
         + ("\n".join(headline_lines) if headline_lines else "- No recent headlines available.")
         + "\n\nActive Watch Rules:\n"
         + ("\n".join(rule_lines) if rule_lines else "- None configured.")
         + "\n\nReturn a valid JSON object with these exact keys:\n"
         '- "clusters": array of 3-8 incident objects:\n'
-        '  {"headline": "concise cluster title", "theater": "global|iran_me|ukraine|korea|indo_pacific|africa_other", '
+        f'  {{"headline": "concise cluster title", "theater": "global|{"|".join(t["id"] for t in tracked_regionals)}", '
         '"severity": "critical|high|elevated|moderate", "escalation_score": <0-100 int>, '
         '"actors": ["actor1", ...], "locations": ["loc1", ...], "source_count": <int >= 1>, '
         '"summary": "1-2 sentence consolidated summary"}\n'
         '- "watch_triage": array of triggered or noteworthy Watch Rule assessments:\n'
         '  {"rule_keyword": "<keyword>", "urgency": "critical|high|elevated|low", "rationale": "1 short sentence"}\n'
+        '- "emerging_theaters": array of 0-3 unlisted flashpoints outside tracked theaters (empty array [] if all activity fits existing theaters):\n'
+        '  {"suggested_id": "snake_case_id", "name": "Concise Theater Name", "short_name": "Short Name", '
+        '"center_lat": <float>, "center_lng": <float>, "keywords": ["kw1", "kw2", "kw3"], '
+        '"severity": "critical|high|elevated", "source_count": <int >= 1>, "rationale": "1 short sentence on why this needs tracking"}\n'
     )
 
     parsed, model_used = call_local_loaded_json(conn, prompt, temperature=0.15, timeout=75)
@@ -495,7 +509,7 @@ def run_local_osint_triage(conn: sqlite3.Connection, force: bool = False) -> Dic
             if not hl:
                 continue
             th = str(item.get("theater") or "global").strip().lower()
-            if th not in ("global", "iran_me", "ukraine", "korea", "indo_pacific", "africa_other"):
+            if th not in valid_theater_ids:
                 th = "global"
             sev = str(item.get("severity") or "elevated").strip().lower()
             if sev not in ("critical", "high", "elevated", "moderate"):
@@ -541,10 +555,57 @@ def run_local_osint_triage(conn: sqlite3.Connection, force: bool = False) -> Dic
                 }
             )
 
+    emerging_theaters: List[Dict[str, Any]] = []
+    raw_emerging = parsed.get("emerging_theaters") or []
+    if isinstance(raw_emerging, list):
+        for item in raw_emerging[:3]:
+            if not isinstance(item, dict):
+                continue
+            ename = str(item.get("name") or "").strip()[:80]
+            if not ename or ename.lower() in tracked_names_lower:
+                continue
+            raw_sid = re.sub(r"[^a-z0-9]+", "_", str(item.get("suggested_id") or ename).lower()).strip("_")[:36]
+            if not raw_sid or raw_sid in valid_theater_ids:
+                raw_sid = f"custom_{raw_sid or 'flashpoint'}"
+            elif not raw_sid.startswith("custom_"):
+                raw_sid = f"custom_{raw_sid}"
+            if raw_sid in valid_theater_ids:
+                continue
+            kws = _str_list(item.get("keywords"), 8) or [ename]
+            try:
+                lat_v = max(-85.0, min(85.0, float(item.get("center_lat") or 20.0)))
+                lng_v = max(-180.0, min(180.0, float(item.get("center_lng") or 0.0)))
+            except (TypeError, ValueError):
+                lat_v, lng_v = 20.0, 0.0
+            esev = str(item.get("severity") or "elevated").strip().lower()
+            if esev not in ("critical", "high", "elevated", "moderate"):
+                esev = "elevated"
+            try:
+                esc_cnt = max(1, int(item.get("source_count") or 1))
+            except (TypeError, ValueError):
+                esc_cnt = 1
+            terms = " OR ".join(f'"{k}"' if " " in k else k for k in kws[:6])
+            emerging_theaters.append(
+                {
+                    "suggested_id": raw_sid,
+                    "name": ename,
+                    "short_name": str(item.get("short_name") or ename).strip()[:28],
+                    "description": str(item.get("rationale") or f"Emerging flashpoint: {ename}").strip()[:240],
+                    "center_lat": round(lat_v, 3),
+                    "center_lng": round(lng_v, 3),
+                    "keywords": kws,
+                    "gdelt_query": f"({terms}) (crisis OR conflict OR military OR security OR strike OR protest) sourcelang:english",
+                    "severity": esev,
+                    "source_count": esc_cnt,
+                    "rationale": str(item.get("rationale") or "").strip()[:240],
+                }
+            )
+
     now = datetime.now(timezone.utc).isoformat()
     payload = {
         "clusters": clusters,
         "watch_triage": watch_triage,
+        "emerging_theaters": emerging_theaters,
         "total_articles_scanned": len(sample),
         "deduped_count": max(0, len(sample) - len(clusters)),
         "model_used": model_used,
@@ -590,8 +651,9 @@ def run_local_triage_and_sitreps(conn: sqlite3.Connection, force: bool = True) -
         (_GLOBAL_BRIEF_KEY,),
     ).fetchall()
     cached_set = {str(r["theater"]) for r in cached_rows}
-    ordered_regionals = [t for t in REGIONAL_THEATER_IDS if t in cached_set] + [
-        t for t in REGIONAL_THEATER_IDS if t not in cached_set
+    regional_ids = get_regional_theater_ids(conn)
+    ordered_regionals = [t for t in regional_ids if t in cached_set] + [
+        t for t in regional_ids if t not in cached_set
     ]
 
     for th_id in ordered_regionals:

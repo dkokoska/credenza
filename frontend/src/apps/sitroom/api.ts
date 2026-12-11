@@ -1,5 +1,6 @@
 import { request } from "../../core/http";
 import type {
+  CustomTheaterItem,
   FlashpointsResponse,
   GlobalBriefResponse,
   GlobalBriefStatusResponse,
@@ -37,6 +38,29 @@ export const sitroomApi = {
 
   getTheaters: (force = false) =>
     request<TheaterSummary[]>(`/api/sitroom/theaters?force=${force}`),
+
+  createCustomTheater: (payload: {
+    name: string;
+    short_name?: string;
+    description?: string;
+    center_lat?: number;
+    center_lng?: number;
+    zoom?: number;
+    keywords?: string[];
+    gdelt_query?: string;
+    market_channels?: string[];
+    theater_id?: string;
+  }) =>
+    request<CustomTheaterItem>("/api/sitroom/theaters/custom", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  deleteCustomTheater: (theaterId: string) =>
+    request<{ deleted: boolean; id: string }>(
+      `/api/sitroom/theaters/custom/${encodeURIComponent(theaterId)}`,
+      { method: "DELETE" }
+    ),
 
   getTheaterDetail: (theaterId: string, force = false) =>
     request<TheaterDetailResponse>(
@@ -170,6 +194,8 @@ export const THEATER_LABELS: Record<string, string> = {
   korea: "Korean Peninsula",
   indo_pacific: "Taiwan Strait & Indo-Pacific",
   africa_other: "Sudan, Red Sea & Sahel",
+  americas_latam: "Americas & Latin America",
+  us_domestic: "US Domestic & Infrastructure",
 };
 
 export const CATEGORY_LABELS: Record<string, string> = {

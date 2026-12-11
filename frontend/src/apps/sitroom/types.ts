@@ -53,6 +53,7 @@ export interface TheaterSummary {
   surge_pct_24h: number;
   avg_tone?: number | null;
   market_channels: string[];
+  is_custom?: boolean;
 }
 
 export interface MapResponse {
@@ -170,6 +171,36 @@ export interface FlashpointAlert {
   zoom: number;
   market_channels: string[];
   top_headlines: string[];
+  is_custom?: boolean;
+}
+
+export interface CustomTheaterItem {
+  id: string;
+  name: string;
+  short_name: string;
+  description: string;
+  center_lat: number;
+  center_lng: number;
+  zoom: number;
+  gdelt_query: string;
+  keywords: string[];
+  market_channels: string[];
+  is_custom: boolean;
+  created_at: string;
+}
+
+export interface EmergingTheaterCandidate {
+  suggested_id: string;
+  name: string;
+  short_name: string;
+  description: string;
+  center_lat: number;
+  center_lng: number;
+  keywords: string[];
+  gdelt_query: string;
+  severity: string;
+  source_count: number;
+  rationale: string;
 }
 
 export interface FlashpointsResponse {
@@ -365,6 +396,7 @@ export interface LocalWatchTriageItem {
 export interface LocalOsintTriageResponse {
   clusters: LocalOsintCluster[];
   watch_triage: LocalWatchTriageItem[];
+  emerging_theaters?: EmergingTheaterCandidate[];
   total_articles_scanned: number;
   deduped_count: number;
   model_used: string;

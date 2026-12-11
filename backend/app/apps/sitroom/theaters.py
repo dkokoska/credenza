@@ -1,4 +1,7 @@
+from datetime import datetime, timezone
+import json
 import re
+import sqlite3
 from typing import Any, Dict, List, Optional, Tuple
 
 THEATERS: List[Dict[str, Any]] = [
@@ -68,10 +71,40 @@ THEATERS: List[Dict[str, Any]] = [
         "gdelt_query": '(Sudan OR Khartoum OR Darfur OR "Bab el-Mandeb" OR Yemen OR Sahel OR Somalia) (attack OR clash OR airstrike OR rebel OR RSF OR Houthi OR militia) sourcelang:english',
         "market_channels": ["Red Sea Freight", "Gold", "Oil Transit"],
     },
+    {
+        "id": "americas_latam",
+        "name": "Americas & Latin America",
+        "short_name": "Americas / LatAm",
+        "description": "Venezuela-Guyana Essequibo tensions, Panama Canal transit risk, Andean cartel/security crises, and critical mineral corridors.",
+        "center_lat": -8.0,
+        "center_lng": -65.0,
+        "zoom": 3,
+        "gdelt_query": '(Venezuela OR Essequibo OR Guyana OR "Panama Canal" OR Colombia OR Ecuador OR Brazil OR Peru OR Bolivia OR cartel) (crisis OR military OR border OR blockade OR protest OR strike OR coup OR energy OR lithium) sourcelang:english',
+        "market_channels": ["Crude Oil", "Panama Transit", "Copper / Lithium"],
+    },
+    {
+        "id": "us_domestic",
+        "name": "US Domestic & Infrastructure",
+        "short_name": "US Domestic",
+        "description": "US border & National Guard deployments, critical grid/pipeline outages, port strikes, CISA/cyber incidents, and domestic security posture.",
+        "center_lat": 38.5,
+        "center_lng": -97.0,
+        "zoom": 4,
+        "gdelt_query": '("United States" OR Pentagon OR CISA OR DHS OR "National Guard") (cyberattack OR "power grid" OR blackout OR pipeline OR "port strike" OR border OR emergency OR outage OR security) sourcelang:english',
+        "market_channels": ["VIX", "US Treasuries", "US Energy & Ports"],
+    },
 ]
 
 THEATER_BY_ID: Dict[str, Dict[str, Any]] = {t["id"]: t for t in THEATERS}
-REGIONAL_THEATER_IDS: List[str] = ["iran_me", "ukraine", "korea", "indo_pacific", "africa_other"]
+REGIONAL_THEATER_IDS: List[str] = [
+    "iran_me",
+    "ukraine",
+    "korea",
+    "indo_pacific",
+    "africa_other",
+    "americas_latam",
+    "us_domestic",
+]
 
 STRATEGIC_SITES: List[Dict[str, Any]] = [
     {
@@ -273,6 +306,98 @@ STRATEGIC_SITES: List[Dict[str, Any]] = [
         "site_type": "frontline",
         "summary": "Epicenter of Sudan SAF–RSF urban fighting and humanitarian crisis.",
         "market_channels": ["GLD"],
+    },
+    # Americas & Latin America
+    {
+        "id": "panama_canal",
+        "name": "Panama Canal",
+        "theater": "americas_latam",
+        "lat": 9.08,
+        "lng": -79.68,
+        "site_type": "chokepoint",
+        "summary": "Vital Atlantic–Pacific maritime shipping lane connecting US Gulf/East Coast trade with Asia.",
+        "market_channels": ["XLE", "WEAT", "^VIX"],
+    },
+    {
+        "id": "caracas",
+        "name": "Caracas",
+        "theater": "americas_latam",
+        "lat": 10.48,
+        "lng": -66.90,
+        "site_type": "capital",
+        "summary": "Venezuelan political command & PDVSA oil export policy hub.",
+        "market_channels": ["CL=F", "BZ=F", "XLE"],
+    },
+    {
+        "id": "essequibo",
+        "name": "Essequibo Border Sector",
+        "theater": "americas_latam",
+        "lat": 6.50,
+        "lng": -59.50,
+        "site_type": "frontline",
+        "summary": "Disputed Venezuela–Guyana resource territory adjacent to offshore Stabroek Block oil fields.",
+        "market_channels": ["CL=F", "BZ=F", "XLE"],
+    },
+    {
+        "id": "guayaquil",
+        "name": "Guayaquil Port & Pacific Hub",
+        "theater": "americas_latam",
+        "lat": -2.19,
+        "lng": -79.89,
+        "site_type": "frontline",
+        "summary": "Ecuador's primary commercial port & cartel internal security flashpoint.",
+        "market_channels": ["GLD"],
+    },
+    {
+        "id": "lithium_triangle",
+        "name": "Andean Lithium Triangle",
+        "theater": "americas_latam",
+        "lat": -23.65,
+        "lng": -67.50,
+        "site_type": "base",
+        "summary": "Chile–Argentina–Bolivia critical battery mineral extraction corridor.",
+        "market_channels": ["GLD", "^VIX"],
+    },
+    # US Domestic & Infrastructure
+    {
+        "id": "washington_dc",
+        "name": "Washington, D.C.",
+        "theater": "us_domestic",
+        "lat": 38.90,
+        "lng": -77.04,
+        "site_type": "capital",
+        "summary": "US federal security command, Pentagon, DHS/CISA & policy hub.",
+        "market_channels": ["TLT", "^VIX", "ITA"],
+    },
+    {
+        "id": "houston_ship_channel",
+        "name": "Houston Ship Channel / Gulf",
+        "theater": "us_domestic",
+        "lat": 29.73,
+        "lng": -95.26,
+        "site_type": "chokepoint",
+        "summary": "Largest US petrochemical refining, LNG export & energy logistics corridor.",
+        "market_channels": ["CL=F", "XLE"],
+    },
+    {
+        "id": "port_of_la",
+        "name": "Ports of Los Angeles / Long Beach",
+        "theater": "us_domestic",
+        "lat": 33.74,
+        "lng": -118.27,
+        "site_type": "chokepoint",
+        "summary": "Primary US Pacific container gateway sensitive to labor disruptions & supply shocks.",
+        "market_channels": ["^VIX", "TLT"],
+    },
+    {
+        "id": "us_southern_border",
+        "name": "US Southern Border Sector",
+        "theater": "us_domestic",
+        "lat": 31.76,
+        "lng": -106.49,
+        "site_type": "frontline",
+        "summary": "El Paso / Texas–Mexico border corridor for National Guard & federal logistics operations.",
+        "market_channels": ["^VIX", "ITA"],
     },
 ]
 
@@ -546,6 +671,38 @@ COUNTRY_GAZETTEER: Dict[str, Tuple[float, float, str, str]] = {
     "somalia": (5.15, 46.20, "Somalia", "africa_other"),
     "sahel": (14.50, 2.00, "Sahel Region", "africa_other"),
     "mali": (17.57, -4.00, "Mali", "africa_other"),
+    # Americas & Latin America
+    "venezuela": (6.42, -66.59, "Venezuela", "americas_latam"),
+    "guyana": (4.86, -58.93, "Guyana", "americas_latam"),
+    "colombia": (4.57, -74.30, "Colombia", "americas_latam"),
+    "ecuador": (-1.83, -78.18, "Ecuador", "americas_latam"),
+    "brazil": (-14.24, -51.93, "Brazil", "americas_latam"),
+    "peru": (-9.19, -75.02, "Peru", "americas_latam"),
+    "chile": (-35.68, -71.54, "Chile", "americas_latam"),
+    "argentina": (-38.42, -63.62, "Argentina", "americas_latam"),
+    "bolivia": (-16.29, -63.59, "Bolivia", "americas_latam"),
+    "panama": (8.54, -80.78, "Panama", "americas_latam"),
+    "mexico": (23.63, -102.55, "Mexico", "americas_latam"),
+    "caracas": (10.48, -66.90, "Caracas, Venezuela", "americas_latam"),
+    "essequibo": (6.50, -59.50, "Essequibo Region", "americas_latam"),
+    "panama canal": (9.08, -79.68, "Panama Canal", "americas_latam"),
+    "bogota": (4.71, -74.07, "Bogota, Colombia", "americas_latam"),
+    "quito": (-0.18, -78.47, "Quito, Ecuador", "americas_latam"),
+    "guayaquil": (-2.19, -79.89, "Guayaquil, Ecuador", "americas_latam"),
+    "brasilia": (-15.79, -47.88, "Brasilia, Brazil", "americas_latam"),
+    "sao paulo": (-23.55, -46.63, "Sao Paulo, Brazil", "americas_latam"),
+    "lima": (-12.05, -77.04, "Lima, Peru", "americas_latam"),
+    "darien": (8.40, -77.65, "Darien Gap", "americas_latam"),
+    # US Domestic & Infrastructure
+    "united states": (39.83, -98.58, "United States", "us_domestic"),
+    "washington dc": (38.90, -77.04, "Washington, D.C.", "us_domestic"),
+    "pentagon": (38.87, -77.06, "Pentagon / Arlington, VA", "us_domestic"),
+    "houston": (29.76, -95.37, "Houston, TX", "us_domestic"),
+    "texas": (31.97, -99.90, "Texas, USA", "us_domestic"),
+    "el paso": (31.76, -106.49, "El Paso, TX", "us_domestic"),
+    "los angeles": (34.05, -118.24, "Los Angeles, CA", "us_domestic"),
+    "new york": (40.71, -74.01, "New York, NY", "us_domestic"),
+    "new orleans": (29.95, -90.07, "New Orleans, LA", "us_domestic"),
 }
 
 LOCATION_GAZETTEER: Dict[str, Tuple[float, float, str, str]] = {
@@ -589,6 +746,20 @@ _THEATER_PATTERNS: List[Tuple[str, re.Pattern]] = [
             re.IGNORECASE,
         ),
     ),
+    (
+        "americas_latam",
+        re.compile(
+            r"\b(?:venezuela|caracas|maduro|guyana|essequibo|colombia|bogota|ecuador|quito|guayaquil|panama canal|panama|brazil|brasilia|peru|lima|chile|argentina|bolivia|darien|latin america|south america|cartel)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "us_domestic",
+        re.compile(
+            r"\b(?:united states|u\.s\.|pentagon|homeland security|dhs|cisa|national guard|fbi|southern border|texas border|power grid|colonial pipeline|port strike|east coast port|west coast port|washington dc|washington, d\.c\.|capitol|faa ground stop|domestic terror|federal reserve emergency)\b",
+            re.IGNORECASE,
+        ),
+    ),
 ]
 
 _CATEGORY_PATTERNS: List[Tuple[str, re.Pattern]] = [
@@ -623,7 +794,7 @@ _CATEGORY_PATTERNS: List[Tuple[str, re.Pattern]] = [
 ]
 
 _CONFLICT_RELEVANT_RE = re.compile(
-    r"\b(?:war|conflict|strike|airstrike|missile|drone|rocket|bomb|attack|military|army|navy|naval|troop|frontline|nuclear|icbm|sanction|ceasefire|escalation|clash|rebel|militia|artillery|defense|defence|security|blockade|warship|mobilization|hormuz|taiwan|ukraine|iran|israel|north korea|pyongyang|sudan|russia|gaza|hezbollah|houthi)\b",
+    r"\b(?:war|conflict|strike|airstrike|missile|drone|rocket|bomb|attack|military|army|navy|naval|troop|frontline|nuclear|icbm|sanction|ceasefire|escalation|clash|rebel|militia|artillery|defense|defence|security|blockade|warship|mobilization|hormuz|taiwan|ukraine|iran|israel|north korea|pyongyang|sudan|russia|gaza|hezbollah|houthi|cartel|cyberattack|power grid|blackout|pipeline|port strike|national guard|cisa|homeland|unrest|protest|venezuela|essequibo|panama canal|sabotage|emergency|border)\b",
     re.IGNORECASE,
 )
 
@@ -641,18 +812,174 @@ _ELEVATED_KW_RE = re.compile(
 )
 
 
-def classify_theater(text: str, default_theater: str = "global") -> str:
+def _row_to_custom_theater(r: sqlite3.Row) -> Dict[str, Any]:
+    try:
+        keywords = json.loads(r["keywords_json"] or "[]")
+        if not isinstance(keywords, list):
+            keywords = []
+    except Exception:
+        keywords = []
+    try:
+        channels = json.loads(r["market_channels_json"] or "[]")
+        if not isinstance(channels, list):
+            channels = []
+    except Exception:
+        channels = []
+    return {
+        "id": str(r["id"]),
+        "name": str(r["name"]),
+        "short_name": str(r["short_name"] or r["name"])[:28],
+        "description": str(r["description"] or ""),
+        "center_lat": float(r["center_lat"]),
+        "center_lng": float(r["center_lng"]),
+        "zoom": int(r["zoom"]),
+        "gdelt_query": str(r["gdelt_query"] or ""),
+        "keywords": [str(k).strip() for k in keywords if str(k).strip()],
+        "market_channels": [str(c).strip() for c in channels if str(c).strip()] or ["VIX", "Gold"],
+        "is_custom": True,
+        "created_at": str(r["created_at"] or ""),
+    }
+
+
+def list_custom_theaters(conn: Optional[sqlite3.Connection]) -> List[Dict[str, Any]]:
+    if conn is None:
+        return []
+    try:
+        rows = conn.execute(
+            "SELECT * FROM sitroom_custom_theaters ORDER BY created_at ASC, name ASC"
+        ).fetchall()
+        return [_row_to_custom_theater(r) for r in rows]
+    except Exception:
+        return []
+
+
+def get_all_theaters(conn: Optional[sqlite3.Connection]) -> List[Dict[str, Any]]:
+    built = [dict(t, is_custom=False) for t in THEATERS]
+    return built + list_custom_theaters(conn)
+
+
+def get_theater_map(conn: Optional[sqlite3.Connection]) -> Dict[str, Dict[str, Any]]:
+    return {t["id"]: t for t in get_all_theaters(conn)}
+
+
+def get_regional_theater_ids(conn: Optional[sqlite3.Connection]) -> List[str]:
+    return [t["id"] for t in get_all_theaters(conn) if t["id"] != "global"]
+
+
+def create_custom_theater(
+    conn: sqlite3.Connection,
+    *,
+    name: str,
+    short_name: str = "",
+    description: str = "",
+    center_lat: float = 20.0,
+    center_lng: float = 0.0,
+    zoom: int = 5,
+    keywords: Optional[List[str]] = None,
+    gdelt_query: str = "",
+    market_channels: Optional[List[str]] = None,
+    theater_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    clean_name = (name or "").strip()[:80]
+    if not clean_name:
+        raise ValueError("Theater name is required.")
+    clean_short = (short_name or clean_name).strip()[:28]
+    raw_slug = re.sub(r"[^a-z0-9]+", "_", (theater_id or clean_name).lower()).strip("_")[:40]
+    if not raw_slug or raw_slug in THEATER_BY_ID:
+        raw_slug = f"custom_{raw_slug or 'flashpoint'}"
+    if not raw_slug.startswith("custom_"):
+        raw_slug = f"custom_{raw_slug}"
+
+    clean_kws = [str(k).strip() for k in (keywords or []) if str(k).strip()][:16]
+    if not clean_kws:
+        clean_kws = [clean_name]
+
+    clean_query = (gdelt_query or "").strip()
+    if not clean_query:
+        terms = " OR ".join(f'"{k}"' if " " in k else k for k in clean_kws[:6])
+        clean_query = f"({terms}) (crisis OR conflict OR military OR security OR strike OR protest OR outage) sourcelang:english"
+
+    clean_channels = [str(c).strip() for c in (market_channels or []) if str(c).strip()][:6] or ["VIX", "Gold"]
+    lat_val = max(-85.0, min(85.0, float(center_lat)))
+    lng_val = max(-180.0, min(180.0, float(center_lng)))
+    zoom_val = max(2, min(9, int(zoom)))
+    now = datetime.now(timezone.utc).isoformat()
+
+    conn.execute(
+        """
+        INSERT INTO sitroom_custom_theaters (
+            id, name, short_name, description, center_lat, center_lng, zoom,
+            gdelt_query, keywords_json, market_channels_json, created_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+            name = excluded.name,
+            short_name = excluded.short_name,
+            description = excluded.description,
+            center_lat = excluded.center_lat,
+            center_lng = excluded.center_lng,
+            zoom = excluded.zoom,
+            gdelt_query = excluded.gdelt_query,
+            keywords_json = excluded.keywords_json,
+            market_channels_json = excluded.market_channels_json
+        """,
+        (
+            raw_slug,
+            clean_name,
+            clean_short,
+            (description or f"Dynamic tracked flashpoint: {clean_name}").strip()[:280],
+            lat_val,
+            lng_val,
+            zoom_val,
+            clean_query[:400],
+            json.dumps(clean_kws),
+            json.dumps(clean_channels),
+            now,
+        ),
+    )
+    conn.commit()
+    row = conn.execute("SELECT * FROM sitroom_custom_theaters WHERE id = ?", (raw_slug,)).fetchone()
+    return _row_to_custom_theater(row)
+
+
+def delete_custom_theater(conn: sqlite3.Connection, theater_id: str) -> bool:
+    tid = (theater_id or "").strip()
+    if not tid or tid in THEATER_BY_ID:
+        return False
+    cur = conn.execute("DELETE FROM sitroom_custom_theaters WHERE id = ?", (tid,))
+    conn.execute("DELETE FROM sitroom_sitrep_cache WHERE theater = ?", (tid,))
+    conn.commit()
+    return cur.rowcount > 0
+
+
+def classify_theater(
+    text: str,
+    default_theater: str = "global",
+    custom_theaters: Optional[List[Dict[str, Any]]] = None,
+) -> str:
     body = (text or "").strip()
+    custom_ids = {str(ct.get("id") or "") for ct in (custom_theaters or []) if ct.get("id")}
+    valid_fallback = default_theater if (default_theater in THEATER_BY_ID or default_theater in custom_ids) else "global"
     if not body:
-        return default_theater
+        return valid_fallback
     scores: Dict[str, int] = {}
     for tid, pat in _THEATER_PATTERNS:
         hits = len(pat.findall(body))
         if hits > 0:
             scores[tid] = hits
+    for ct in custom_theaters or []:
+        cid = str(ct.get("id") or "").strip()
+        kws = [str(k).strip() for k in (ct.get("keywords") or []) if len(str(k).strip()) >= 2]
+        if not cid or not kws:
+            continue
+        pat = re.compile(r"\b(?:" + "|".join(re.escape(k) for k in kws[:16]) + r")\b", re.IGNORECASE)
+        hits = len(pat.findall(body))
+        if hits > 0:
+            # Slight weight boost so targeted custom flashpoints win over broad region defaults
+            scores[cid] = hits + 1
     if scores:
         return max(scores.items(), key=lambda kv: kv[1])[0]
-    return default_theater if default_theater in THEATER_BY_ID else "global"
+    return valid_fallback
 
 
 def classify_category(text: str) -> str:
@@ -697,7 +1024,11 @@ def score_severity(
     return score, label
 
 
-def geocode_text(text: str, theater: str = "global") -> Optional[Tuple[float, float, str]]:
+def geocode_text(
+    text: str,
+    theater: str = "global",
+    theater_map: Optional[Dict[str, Dict[str, Any]]] = None,
+) -> Optional[Tuple[float, float, str]]:
     lower = (text or "").lower()
     if not lower:
         return None
@@ -707,8 +1038,9 @@ def geocode_text(text: str, theater: str = "global") -> Optional[Tuple[float, fl
             if re.search(rf"\b{re.escape(key)}\b", lower):
                 lat, lng, place, _ = table[key]
                 return lat, lng, place
-    if theater in THEATER_BY_ID and theater != "global":
-        th = THEATER_BY_ID[theater]
+    tmap = theater_map or THEATER_BY_ID
+    if theater in tmap and theater != "global":
+        th = tmap[theater]
         return float(th["center_lat"]), float(th["center_lng"]), th["name"]
     return None
 
@@ -717,6 +1049,4 @@ def is_conflict_relevant(text: str, feed_theater: str = "global") -> bool:
     body = (text or "").strip()
     if not body:
         return False
-    if feed_theater in ("iran_me", "ukraine", "korea", "indo_pacific"):
-        return bool(_CONFLICT_RELEVANT_RE.search(body))
     return bool(_CONFLICT_RELEVANT_RE.search(body))

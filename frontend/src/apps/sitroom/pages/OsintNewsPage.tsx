@@ -32,6 +32,7 @@ export const OsintNewsPage: React.FC<Props> = ({ refresh }) => {
   const [triageLoading, setTriageLoading] = useState(false);
   const [triageErr, setTriageErr] = useState<string | null>(null);
   const [triageOpen, setTriageOpen] = useState(true);
+  const [trackedNotice, setTrackedNotice] = useState<string | null>(null);
   const prevRevisionRef = useRef(refresh.revision);
 
   const loadNews = useCallback(
@@ -251,6 +252,50 @@ export const OsintNewsPage: React.FC<Props> = ({ refresh }) => {
 
         {triage && triageOpen && (
           <div className="space-y-3 pt-1">
+            {trackedNotice && (
+              <div className="p-2 rounded-lg bg-emerald-500/15 border border-emerald-500/35 text-xs text-emerald-200">
+                {trackedNotice}
+              </div>
+            )}
+            {(triage.emerging_theaters ?? []).length > 0 && (
+              <div className="rounded-lg border border-emerald-500/35 bg-emerald-950/15 p-2.5 space-y-2">
+                <div className="text-[11px] font-bold uppercase tracking-wider text-emerald-300">
+                  Emerging Flashpoints Outside Current Theaters
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {(triage.emerging_theaters ?? []).map((cand) => (
+                    <div
+                      key={cand.suggested_id}
+                      className="flex flex-wrap items-center gap-2 rounded-lg bg-slate-950/80 border border-slate-800 px-2.5 py-1.5 text-[11px]"
+                    >
+                      <span className="font-semibold text-slate-100">{cand.name}</span>
+                      <span className="text-slate-400">{cand.rationale}</span>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const created = await sitroomApi.createCustomTheater({
+                            theater_id: cand.suggested_id,
+                            name: cand.name,
+                            short_name: cand.short_name,
+                            description: cand.description || cand.rationale,
+                            center_lat: cand.center_lat,
+                            center_lng: cand.center_lng,
+                            keywords: cand.keywords,
+                            gdelt_query: cand.gdelt_query,
+                          });
+                          setTrackedNotice(`Added "${created.name}" to Briefcase theaters.`);
+                          refresh.triggerRefresh({ includeGdelt: false, includeMarket: false });
+                        }}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-[10px]"
+                      >
+                        <Plus className="w-3 h-3" />
+                        Track as Theater
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
             {triage.watch_triage.length > 0 && (
               <div className="flex flex-wrap gap-2">
                 {triage.watch_triage.map((wt, i) => (

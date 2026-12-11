@@ -31,10 +31,13 @@ from .intel import (
     get_sitroom_refresh_status,
     get_theater_detail,
     get_theater_summaries,
+    invalidate_sitroom_intel_caches,
     start_sitroom_refresh,
     toggle_rss_feed,
 )
 from .models import (
+    CustomTheaterCreate,
+    CustomTheaterItem,
     FlashpointsResponse,
     GlobalBriefResponse,
     GlobalBriefStatusResponse,
@@ -62,7 +65,7 @@ from .models import (
     YouTubeFeedResponse,
 )
 from .polymarket import get_polymarket_payload
-from .theaters import THEATER_BY_ID
+from .theaters import create_custom_theater, delete_custom_theater, get_theater_map
 from .youtube_feed import (
     add_sitroom_channel,
     delete_sitroom_channel,
@@ -102,12 +105,49 @@ def read_theaters(force: bool = Query(False)):
         conn.close()
 
 
-@router.get("/theaters/{theater_id}", response_model=TheaterDetailResponse)
-def read_theater_detail(theater_id: str, force: bool = Query(False)):
-    if theater_id not in THEATER_BY_ID:
-        raise HTTPException(status_code=404, detail=f"Theater '{theater_id}' not found.")
+@router.post("/theaters/custom", response_model=CustomTheaterItem)
+def create_custom_theater_endpoint(payload: CustomTheaterCreate):
     conn = get_connection()
     try:
+        created = create_custom_theater(
+            conn,
+            name=payload.name,
+            short_name=payload.short_name,
+            description=payload.description,
+            center_lat=payload.center_lat,
+            center_lng=payload.center_lng,
+            zoom=payload.zoom,
+            keywords=payload.keywords,
+            gdelt_query=payload.gdelt_query,
+            market_channels=payload.market_channels,
+            theater_id=payload.theater_id,
+        )
+        invalidate_sitroom_intel_caches()
+        return created
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    finally:
+        conn.close()
+
+
+@router.delete("/theaters/custom/{theater_id}")
+def delete_custom_theater_endpoint(theater_id: str):
+    conn = get_connection()
+    try:
+        if not delete_custom_theater(conn, theater_id):
+            raise HTTPException(status_code=404, detail=f"Custom theater '{theater_id}' not found.")
+        invalidate_sitroom_intel_caches()
+        return {"deleted": True, "id": theater_id}
+    finally:
+        conn.close()
+
+
+@router.get("/theaters/{theater_id}", response_model=TheaterDetailResponse)
+def read_theater_detail(theater_id: str, force: bool = Query(False)):
+    conn = get_connection()
+    try:
+        if theater_id not in get_theater_map(conn):
+            raise HTTPException(status_code=404, detail=f"Theater '{theater_id}' not found.")
         detail = get_theater_detail(conn, theater_id, force=force)
         detail["prediction_markets"] = get_polymarket_payload(
             conn, theater=theater_id, limit=8, force=False
@@ -121,10 +161,10 @@ def read_theater_detail(theater_id: str, force: bool = Query(False)):
 
 @router.post("/theaters/{theater_id}/sitrep", response_model=SitRepResponse)
 def create_theater_sitrep(theater_id: str, force: bool = Query(False)):
-    if theater_id not in THEATER_BY_ID:
-        raise HTTPException(status_code=404, detail=f"Theater '{theater_id}' not found.")
     conn = get_connection()
     try:
+        if theater_id not in get_theater_map(conn):
+            raise HTTPException(status_code=404, detail=f"Theater '{theater_id}' not found.")
         return generate_theater_sitrep(conn, theater_id, force=force)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

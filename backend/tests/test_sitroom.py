@@ -79,10 +79,12 @@ def test_sitroom_schema_seeds_defaults(sitroom_client):
     r_feeds = client.get("/api/sitroom/rss-feeds")
     assert r_feeds.status_code == 200
     feeds = r_feeds.json()
-    assert len(feeds) == 20
+    assert len(feeds) == 24
     assert any("38 North" == f["name"] for f in feeds)
     assert any("Ukrainska Pravda" == f["name"] for f in feeds)
     assert any("Times of Israel" == f["name"] for f in feeds)
+    assert any("BBC Latin America" == f["name"] for f in feeds)
+    assert any("BBC US & Canada" == f["name"] for f in feeds)
 
     r_ch = client.get("/api/sitroom/youtube/channels")
     assert r_ch.status_code == 200
@@ -288,7 +290,9 @@ def test_sitroom_flashpoints_and_market_impact(sitroom_client, monkeypatch):
     r_fp = client.get("/api/sitroom/flashpoints")
     assert r_fp.status_code == 200
     alerts = r_fp.json()["alerts"]
-    assert len(alerts) == 5
+    assert len(alerts) == 7
+    alert_theaters = {a["theater"] for a in alerts}
+    assert {"americas_latam", "us_domestic"}.issubset(alert_theaters)
     korea = next(a for a in alerts if a["theater"] == "korea")
     assert korea["surge_pct_24h"] > 100.0
 
@@ -486,7 +490,7 @@ def test_sitroom_warm_caches_and_429_short_circuit(sitroom_client, monkeypatch):
         assert summary["ok"] is True
         assert summary["rss_count"] >= 1
         assert summary["gdelt_geo_count"] >= 2
-        assert summary["theaters_count"] == 6
+        assert summary["theaters_count"] == 8
     finally:
         conn.close()
 
@@ -1143,3 +1147,118 @@ def test_sitroom_local_triage_job_regenerates_sitreps_and_global_brief(sitroom_c
         assert iran_sr["model"] == "local:gemma4:e4b"
     finally:
         conn.close()
+
+
+def test_sitroom_americas_us_theaters_custom_crud_and_emerging_discovery(sitroom_client, monkeypatch):
+    from app.apps.sitroom import ai_brief, intel, theaters
+
+    db_file, client = sitroom_client
+
+    # 1. Americas / LatAm and US Domestic classification & geocoding
+    assert theaters.classify_theater("Venezuela troops deploy near Essequibo border with Guyana") == "americas_latam"
+    assert theaters.classify_theater("CISA warns of US power grid cyberattack after blackout alert") == "us_domestic"
+    geo_sa = theaters.geocode_text("Panama Canal shipping queue expands")
+    assert geo_sa is not None and geo_sa[2] == "Panama Canal"
+    geo_us = theaters.geocode_text("Texas National Guard deployment at El Paso")
+    assert geo_us is not None and "El Paso" in geo_us[2]
+
+    # Built-in theaters include americas_latam and us_domestic cleanly
+    ths = client.get("/api/sitroom/theaters").json()
+    tids = {t["id"] for t in ths}
+    assert "americas_latam" in tids
+    assert "us_domestic" in tids
+
+    # 2. Custom theater CRUD + dynamic classification + detail + flashpoints + delete
+    r_create = client.post(
+        "/api/sitroom/theaters/custom",
+        json={
+            "name": "Arctic Shipping Corridor",
+            "short_name": "Arctic",
+            "description": "High-north icebreaker & Svalbard sea-lane confrontations.",
+            "center_lat": 74.5,
+            "center_lng": 25.0,
+            "keywords": ["arctic", "svalbard", "northern sea route", "icebreaker"],
+        },
+    )
+    assert r_create.status_code == 200, r_create.text
+    created = r_create.json()
+    cid = created["id"]
+    assert cid == "custom_arctic_shipping_corridor"
+    assert created["is_custom"] is True
+
+    # Classify an incoming RSS feed headline against custom theater
+    conn = database.get_connection(db_file)
+    try:
+        custom_list = theaters.list_custom_theaters(conn)
+        assert theaters.classify_theater(
+            "Russian nuclear icebreaker escort blocked near Svalbard waters in Arctic patrol",
+            custom_theaters=custom_list,
+        ) == cid
+    finally:
+        conn.close()
+
+    # Custom theater appears in /theaters, /flashpoints, and /theaters/{cid}
+    assert any(t["id"] == cid and t["is_custom"] is True for t in client.get("/api/sitroom/theaters").json())
+    fp = client.get("/api/sitroom/flashpoints").json()
+    assert any(a["theater"] == cid and a["is_custom"] is True for a in fp["alerts"])
+    det = client.get(f"/api/sitroom/theaters/{cid}")
+    assert det.status_code == 200
+    assert det.json()["summary"]["name"] == "Arctic Shipping Corridor"
+
+    # 3. Emerging flashpoint discovery parsed inside local-triage
+    monkeypatch.setattr(
+        ai_brief,
+        "fetch_osint_news",
+        lambda conn, theater="all", category="all", q="", force=False: (
+            [{"title": "Greenland & Arctic strait dispute deepens", "theater": "global", "severity": "high", "publisher": "Wire", "location_name": "Greenland"}],
+            [],
+            "2026-12-10T00:00:00Z",
+        ),
+    )
+    monkeypatch.setattr(
+        ai_brief,
+        "call_local_loaded_json",
+        lambda conn, prompt, temperature=0.15, timeout=75: (
+            {
+                "clusters": [
+                    {
+                        "headline": "Greenland / High North Security Alert",
+                        "theater": "global",
+                        "severity": "high",
+                        "escalation_score": 66,
+                        "actors": ["NATO", "Russia"],
+                        "locations": ["Greenland"],
+                        "source_count": 3,
+                        "summary": "Multiple naval patrols reported near Greenland.",
+                    }
+                ],
+                "watch_triage": [],
+                "emerging_theaters": [
+                    {
+                        "suggested_id": "greenland_high_north",
+                        "name": "Greenland & High North",
+                        "short_name": "Greenland",
+                        "center_lat": 71.7,
+                        "center_lng": -42.6,
+                        "keywords": ["greenland", "thule", "pituffik", "giuk gap"],
+                        "severity": "high",
+                        "source_count": 3,
+                        "rationale": "3 dispatches show naval patrol buildup around GIUK Gap and Greenland.",
+                    }
+                ],
+            },
+            "local:gemma4:e4b",
+        ),
+    )
+    r_tr = client.post("/api/sitroom/local-triage?force=true")
+    assert r_tr.status_code == 200, r_tr.text
+    tr_body = r_tr.json()
+    assert len(tr_body["emerging_theaters"]) == 1
+    assert tr_body["emerging_theaters"][0]["suggested_id"] == "custom_greenland_high_north"
+    assert tr_body["emerging_theaters"][0]["name"] == "Greenland & High North"
+
+    # Delete custom theater cleans up
+    r_del = client.delete(f"/api/sitroom/theaters/custom/{cid}")
+    assert r_del.status_code == 200
+    assert r_del.json()["deleted"] is True
+    assert client.get(f"/api/sitroom/theaters/{cid}").status_code == 404

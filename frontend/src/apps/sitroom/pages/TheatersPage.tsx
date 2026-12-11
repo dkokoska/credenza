@@ -21,7 +21,7 @@ import {
 import { RefreshControls } from "../components/RefreshControls";
 import { PredictionMarketsPanel } from "../components/PredictionMarketsPanel";
 import { SitRepCard } from "../components/SitRepCard";
-import type { SitRepResponse, TheaterDetailResponse } from "../types";
+import type { SitRepResponse, TheaterDetailResponse, TheaterSummary } from "../types";
 import type { SitRoomRefreshHandle } from "../useSitRoomRefresh";
 
 interface Props {
@@ -31,12 +31,14 @@ interface Props {
   refresh: SitRoomRefreshHandle;
 }
 
-const THEATER_TABS = [
+const FALLBACK_THEATERS: Array<{ id: string; label: string; is_custom?: boolean }> = [
   { id: "iran_me", label: "Iran & Middle East" },
   { id: "ukraine", label: "Ukraine & Black Sea" },
   { id: "korea", label: "Korean Peninsula" },
   { id: "indo_pacific", label: "Taiwan & Indo-Pacific" },
   { id: "africa_other", label: "Sudan / Red Sea" },
+  { id: "americas_latam", label: "Americas & LatAm" },
+  { id: "us_domestic", label: "US Domestic" },
   { id: "global", label: "Global Overview" },
 ];
 
@@ -46,6 +48,7 @@ export const TheatersPage: React.FC<Props> = ({
   onLocateOnMap,
   refresh,
 }) => {
+  const [theaterList, setTheaterList] = useState<TheaterSummary[]>([]);
   const [detail, setDetail] = useState<TheaterDetailResponse | null>(null);
   const [sitrep, setSitrep] = useState<SitRepResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -72,10 +75,14 @@ export const TheatersPage: React.FC<Props> = ({
         setLoadError(null);
       }
       try {
-        const res = await sitroomApi.getTheaterDetail(theater, false);
+        const [res, ths] = await Promise.all([
+          sitroomApi.getTheaterDetail(theater, false),
+          sitroomApi.getTheaters(false).catch(() => null),
+        ]);
         if (myReqId !== reqIdRef.current) return;
         setDetail(res);
         setSitrep(res.sitrep ?? null);
+        if (ths && ths.length > 0) setTheaterList(ths);
         setLoadError(null);
       } catch (err) {
         if (myReqId !== reqIdRef.current) return;
@@ -128,18 +135,31 @@ export const TheatersPage: React.FC<Props> = ({
       {/* Theater Selector */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1.5">
-          {THEATER_TABS.map((t) => (
+          {(theaterList.length > 0
+            ? [
+                ...theaterList
+                  .filter((t) => t.id !== "global")
+                  .map((t) => ({ id: t.id, label: t.short_name || t.name, is_custom: Boolean(t.is_custom) })),
+                { id: "global", label: "Global Overview", is_custom: false },
+              ]
+            : FALLBACK_THEATERS
+          ).map((t) => (
             <button
               key={t.id}
               type="button"
               onClick={() => onChangeTheater(t.id)}
-              className={`px-3 py-1.5 rounded-lg border text-xs font-medium transition ${
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-medium transition ${
                 theater === t.id
                   ? "bg-rose-500/20 border-rose-500/50 text-rose-200 font-semibold"
                   : "bg-slate-900/70 hover:bg-slate-800 border-slate-800 text-slate-300"
               }`}
             >
-              {t.label}
+              <span>{t.label}</span>
+              {t.is_custom && (
+                <span className="px-1 py-0.2 rounded bg-cyan-500/15 border border-cyan-500/35 text-[9px] font-bold text-cyan-300">
+                  CUSTOM
+                </span>
+              )}
             </button>
           ))}
         </div>

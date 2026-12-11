@@ -124,6 +124,8 @@ export const CommandMapPage: React.FC<Props> = ({
                 { id: "korea", short_name: "Korea", alert_level: "ELEVATED", escalation_score: 0 },
                 { id: "indo_pacific", short_name: "Indo-Pacific", alert_level: "ELEVATED", escalation_score: 0 },
                 { id: "africa_other", short_name: "Sudan / Red Sea", alert_level: "ELEVATED", escalation_score: 0 },
+                { id: "americas_latam", short_name: "Americas / LatAm", alert_level: "ELEVATED", escalation_score: 0 },
+                { id: "us_domestic", short_name: "US Domestic", alert_level: "ELEVATED", escalation_score: 0 },
               ]
             ).map((th) => {
               const active = theater === th.id;
