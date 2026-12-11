@@ -1,86 +1,16 @@
-import React, { useMemo, useState } from "react";
+import React from "react";
 import {
   Camera,
-  ChevronDown,
-  ChevronRight,
   Flag,
-  Folder,
-  FolderOpen,
   MapPin,
   MapPinOff,
   Trash2,
 } from "lucide-react";
-import type { PhotoFacetsResponse, PhotoFolderNode } from "../types";
-
-interface TreeNode {
-  name: string;
-  fullPath: string;
-  directCount: number;
-  totalCount: number;
-  children: TreeNode[];
-}
-
-function buildFolderTree(nodes: PhotoFolderNode[]): { rootCount: number; tree: TreeNode[] } {
-  let rootCount = 0;
-  const map = new Map<string, TreeNode>();
-
-  const getOrCreate = (fullPath: string, name: string): TreeNode => {
-    let n = map.get(fullPath);
-    if (!n) {
-      n = { name, fullPath, directCount: 0, totalCount: 0, children: [] };
-      map.set(fullPath, n);
-    }
-    return n;
-  };
-
-  for (const row of nodes) {
-    const rel = (row.folder_rel || "").trim();
-    if (!rel) {
-      rootCount += row.count;
-      continue;
-    }
-    const parts = rel.split("/").filter(Boolean);
-    let curPath = "";
-    for (let i = 0; i < parts.length; i++) {
-      const part = parts[i];
-      curPath = curPath ? `${curPath}/${part}` : part;
-      const node = getOrCreate(curPath, part);
-      if (i === parts.length - 1) {
-        node.directCount += row.count;
-      }
-      node.totalCount += row.count;
-    }
-  }
-
-  const roots: TreeNode[] = [];
-  for (const node of map.values()) {
-    const idx = node.fullPath.lastIndexOf("/");
-    if (idx < 0) {
-      roots.push(node);
-    } else {
-      const parentPath = node.fullPath.slice(0, idx);
-      const parent = map.get(parentPath);
-      if (parent && !parent.children.some((c) => c.fullPath === node.fullPath)) {
-        parent.children.push(node);
-      } else if (!parent) {
-        roots.push(node);
-      }
-    }
-  }
-
-  const sortTree = (arr: TreeNode[]) => {
-    arr.sort((a, b) => a.name.localeCompare(b.name));
-    for (const n of arr) sortTree(n.children);
-  };
-  sortTree(roots);
-  return { rootCount, tree: roots };
-}
+import type { PhotoFacetsResponse } from "../types";
 
 interface Props {
-  folders: PhotoFolderNode[];
   facets: PhotoFacetsResponse | null;
   totalActive: number;
-  activeFolder: string | null;
   activeFlag: string;
   hideRejects: boolean;
   cameraFilter: string;
@@ -88,7 +18,6 @@ interface Props {
   noGpsOnly: boolean;
   noCameraExif: boolean;
   viewingTrash: boolean;
-  onSelectFolder: (folder: string | null) => void;
   onSelectFlag: (flag: string) => void;
   onToggleHideRejects: () => void;
   onSelectCamera: (cam: string) => void;
@@ -99,10 +28,8 @@ interface Props {
 }
 
 export const PhotoFolderSidebar: React.FC<Props> = ({
-  folders,
   facets,
   totalActive,
-  activeFolder,
   activeFlag,
   hideRejects,
   cameraFilter,
@@ -110,7 +37,6 @@ export const PhotoFolderSidebar: React.FC<Props> = ({
   noGpsOnly,
   noCameraExif,
   viewingTrash,
-  onSelectFolder,
   onSelectFlag,
   onToggleHideRejects,
   onSelectCamera,
@@ -119,111 +45,10 @@ export const PhotoFolderSidebar: React.FC<Props> = ({
   onToggleNoCameraExif,
   onToggleTrash,
 }) => {
-  const [expanded, setExpanded] = useState<Set<string>>(new Set());
-  const { rootCount, tree } = useMemo(() => buildFolderTree(folders), [folders]);
-
-  const toggleExpand = (path: string) => {
-    setExpanded((prev) => {
-      const next = new Set(prev);
-      if (next.has(path)) next.delete(path);
-      else next.add(path);
-      return next;
-    });
-  };
-
-  const renderNode = (node: TreeNode, depth = 0): React.ReactNode => {
-    const isExp = expanded.has(node.fullPath);
-    const hasKids = node.children.length > 0;
-    const isSelected = !viewingTrash && activeFolder === node.fullPath;
-    return (
-      <div key={node.fullPath}>
-        <div
-          className={`flex items-center gap-1 pr-1.5 py-1 rounded-md text-[11px] cursor-pointer transition ${
-            isSelected
-              ? "bg-amber-500/20 text-amber-200 font-semibold"
-              : "text-slate-300 hover:bg-slate-800/60"
-          }`}
-          style={{ paddingLeft: `${depth * 12 + 4}px` }}
-          onClick={() => {
-            onToggleTrash(false);
-            onSelectFolder(isSelected ? null : node.fullPath);
-          }}
-        >
-          {hasKids ? (
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                toggleExpand(node.fullPath);
-              }}
-              className="p-0.5 rounded hover:bg-slate-700/70 text-slate-400 shrink-0"
-            >
-              {isExp ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
-            </button>
-          ) : (
-            <span className="w-4 shrink-0" />
-          )}
-          {isSelected ? (
-            <FolderOpen className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-          ) : (
-            <Folder className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-          )}
-          <span className="truncate flex-1">{node.name}</span>
-          <span className="text-[9.5px] text-slate-500 tabular-nums">{node.totalCount}</span>
-        </div>
-        {hasKids && isExp && node.children.map((ch) => renderNode(ch, depth + 1))}
-      </div>
-    );
-  };
-
   return (
     <aside className="hidden md:flex flex-col w-60 shrink-0 rounded-xl border border-slate-800/90 bg-[#0b1120] p-2.5 overflow-y-auto gap-3 text-xs">
-      {/* Nested Folder Tree */}
-      <section className="space-y-1">
-        <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400 px-1">
-          Source Folders
-        </div>
-        <button
-          type="button"
-          onClick={() => {
-            onToggleTrash(false);
-            onSelectFolder(null);
-          }}
-          className={`w-full flex items-center justify-between px-2 py-1 rounded-md text-[11px] transition ${
-            !viewingTrash && activeFolder === null
-              ? "bg-rose-500/20 text-rose-200 border border-rose-500/40 font-semibold"
-              : "text-slate-300 hover:bg-slate-800/60"
-          }`}
-        >
-          <span>All Vault Items</span>
-          <span className="text-[10px] opacity-80 tabular-nums">{totalActive.toLocaleString()}</span>
-        </button>
-
-        {rootCount > 0 && (
-          <button
-            type="button"
-            onClick={() => {
-              onToggleTrash(false);
-              onSelectFolder(activeFolder === "__root__" ? null : "__root__");
-            }}
-            className={`w-full flex items-center justify-between px-2 py-1 rounded-md text-[11px] transition ${
-              !viewingTrash && activeFolder === "__root__"
-                ? "bg-amber-500/20 text-amber-200 font-semibold"
-                : "text-slate-400 hover:bg-slate-800/60"
-            }`}
-          >
-            <span>(Vault Root)</span>
-            <span className="text-[10px] opacity-75 tabular-nums">{rootCount}</span>
-          </button>
-        )}
-
-        <div className="max-h-56 overflow-y-auto space-y-0.5 pr-0.5">
-          {tree.map((node) => renderNode(node, 0))}
-        </div>
-      </section>
-
       {/* Culling Flags */}
-      <section className="space-y-1.5 pt-2 border-t border-slate-800/80">
+      <section className="space-y-1.5">
         <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400 px-1 flex items-center gap-1">
           <Flag className="w-3 h-3 text-emerald-400" />
           Culling Flags

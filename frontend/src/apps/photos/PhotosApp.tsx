@@ -640,10 +640,10 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
                     ? "bg-amber-500/15 border-amber-500/45 text-amber-200"
                     : "bg-[#0d1424] border-slate-800 text-slate-300"
                 }`}
-                title="Toggle Folders & Audit Facets Sidebar"
+                title="Toggle Culling, Audit, Location & Camera Filters"
               >
                 {sidebarOpen ? <PanelLeftClose className="w-3.5 h-3.5" /> : <PanelLeftOpen className="w-3.5 h-3.5" />}
-                Folders
+                Filters
               </button>
 
               <button
@@ -691,6 +691,18 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
                 <option value={4}>4+ ★</option>
                 <option value={5}>5 ★</option>
               </select>
+
+              {folderFilter && (
+                <button
+                  type="button"
+                  onClick={() => setFolderFilter(null)}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-500/15 border border-amber-500/40 text-amber-200"
+                  title="Clear active folder filter"
+                >
+                  <span>Folder: {folderFilter === "__root__" ? "(Vault Root)" : folderFilter}</span>
+                  <X className="w-3 h-3" />
+                </button>
+              )}
 
               {hasAnyFilter && (
                 <button
@@ -923,10 +935,8 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
           <div className="flex gap-3 flex-1 min-h-0">
             {sidebarOpen && (
               <PhotoFolderSidebar
-                folders={folders}
                 facets={facets}
                 totalActive={stats?.total_items ?? total}
-                activeFolder={folderFilter}
                 activeFlag={flagFilter}
                 hideRejects={hideRejects}
                 cameraFilter={cameraFilter}
@@ -934,7 +944,6 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
                 noGpsOnly={noGpsOnly}
                 noCameraExif={noCameraExif}
                 viewingTrash={viewingTrash}
-                onSelectFolder={setFolderFilter}
                 onSelectFlag={setFlagFilter}
                 onToggleHideRejects={() => setHideRejects((v) => !v)}
                 onSelectCamera={setCameraFilter}
