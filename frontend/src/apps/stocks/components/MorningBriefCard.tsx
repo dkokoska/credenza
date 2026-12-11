@@ -5,6 +5,8 @@ import type { MorningBriefResponse } from "../types";
 
 interface Props {
   onSelectStock: (symbol: string) => void;
+  collapsed?: boolean;
+  onToggleCollapsed?: () => void;
 }
 
 function regimeBadge(regime: string): string {
@@ -18,11 +20,25 @@ function regimeBadge(regime: string): string {
   }
 }
 
-export const MorningBriefCard: React.FC<Props> = ({ onSelectStock }) => {
+export const MorningBriefCard: React.FC<Props> = ({
+  onSelectStock,
+  collapsed: controlledCollapsed,
+  onToggleCollapsed,
+}) => {
   const [brief, setBrief] = useState<MorningBriefResponse | null>(null);
   const [loading, setLoading] = useState(false);
-  const [collapsed, setCollapsed] = useState(true);
+  const [internalCollapsed, setInternalCollapsed] = useState(true);
   const [error, setError] = useState<string | null>(null);
+
+  const collapsed = controlledCollapsed ?? internalCollapsed;
+  const setCollapsed = (next: boolean | ((prev: boolean) => boolean)) => {
+    const resolved = typeof next === "function" ? next(collapsed) : next;
+    if (onToggleCollapsed) {
+      if (resolved !== collapsed) onToggleCollapsed();
+    } else {
+      setInternalCollapsed(resolved);
+    }
+  };
 
   useEffect(() => {
     api
@@ -49,20 +65,20 @@ export const MorningBriefCard: React.FC<Props> = ({ onSelectStock }) => {
 
   if (!brief) {
     return (
-      <div className="bg-slate-900/70 border border-slate-800 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2.5">
+      <div className="bg-[#0d1424] border border-slate-800 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2.5 min-w-0 flex-1">
           <Sparkles className="w-4 h-4 text-cyan-400 shrink-0" />
-          <div>
-            <div className="text-xs font-semibold text-slate-100">
-              AI Daily Macro & Watchlist Briefing
+          <div className="min-w-0">
+            <div className="text-xs font-bold uppercase tracking-wider text-slate-100">
+              AI Morning Brief
             </div>
-            <div className="text-[11px] text-slate-400">
-              Synthesize global markets, sentiment, news feeds, YouTube theses, and top Strong Buy setups
+            <div className="text-[11px] text-slate-400 truncate">
+              Synthesize global markets, sentiment, news &amp; Strong Buy setups
             </div>
           </div>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-2 shrink-0">
           {error && <span className="text-xs text-rose-400">{error}</span>}
           <button
             type="button"
@@ -71,7 +87,7 @@ export const MorningBriefCard: React.FC<Props> = ({ onSelectStock }) => {
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-cyan-300 text-xs font-semibold disabled:opacity-50 transition"
           >
             <Sparkles className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
-            {loading ? "Generating Brief..." : "Generate Morning Brief"}
+            {loading ? "Generating..." : "Generate Brief"}
           </button>
         </div>
       </div>
@@ -80,11 +96,11 @@ export const MorningBriefCard: React.FC<Props> = ({ onSelectStock }) => {
 
   return (
     <div className="bg-[#0d1424] border border-cyan-500/30 rounded-xl p-4 space-y-3">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="space-y-1">
+      <div className="flex items-start justify-between gap-3">
+        <div className="space-y-1 min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
-            <Sparkles className="w-4 h-4 text-cyan-400" />
-            <span className="text-[11px] font-bold uppercase tracking-wider text-cyan-300">
+            <Sparkles className="w-4 h-4 text-cyan-400 shrink-0" />
+            <span className="text-xs font-bold uppercase tracking-wider text-cyan-300">
               AI Morning Brief
             </span>
             <span
@@ -98,16 +114,18 @@ export const MorningBriefCard: React.FC<Props> = ({ onSelectStock }) => {
               {new Date(brief.generated_at).toLocaleTimeString()}
             </span>
           </div>
-          <h2 className="text-sm font-bold text-slate-100">{brief.headline}</h2>
+          <h2 className={`text-xs font-semibold text-slate-200 ${collapsed ? "truncate" : "text-sm font-bold text-slate-100"}`}>
+            {brief.headline}
+          </h2>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5 shrink-0">
           {error && <span className="text-xs text-rose-400">{error}</span>}
           <button
             type="button"
             onClick={() => handleGenerate(true)}
             disabled={loading}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] text-slate-200 disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-medium text-slate-200 disabled:opacity-50"
           >
             <RefreshCw className={`w-3 h-3 ${loading ? "animate-spin" : ""}`} />
             {loading ? "Refreshing..." : "Regenerate"}
@@ -115,7 +133,7 @@ export const MorningBriefCard: React.FC<Props> = ({ onSelectStock }) => {
           <button
             type="button"
             onClick={() => setCollapsed((c) => !c)}
-            className="p-1 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300"
+            className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300"
             title={collapsed ? "Expand brief" : "Collapse brief"}
           >
             {collapsed ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronUp className="w-3.5 h-3.5" />}

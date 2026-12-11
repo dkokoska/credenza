@@ -80,28 +80,26 @@ export const TacticalHorizonCard: React.FC<{
 
   return (
     <section className={`border rounded-xl p-4 space-y-3 ${st.shell}`}>
-      <div className="flex flex-wrap items-start justify-between gap-2">
-        <div className="space-y-1">
+      <div className="flex items-start justify-between gap-3">
+        <div className="space-y-1 min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
             <Compass className="w-4 h-4 text-cyan-400 shrink-0" />
             <h2 className="text-xs font-bold uppercase tracking-wider text-slate-100">
               2–5D Tactical Outlook
             </h2>
-            <span className={`px-2 py-0.5 rounded-full border text-[11px] font-bold ${st.badge}`}>
+            <span className={`px-2 py-0.5 rounded-full border text-[10.5px] font-bold ${st.badge}`}>
               {outlook.regime}
             </span>
           </div>
-          <p className="text-xs text-slate-300">{outlook.headline}</p>
+          <p className="text-xs text-slate-300 leading-snug">{outlook.headline}</p>
         </div>
 
-        <div className="flex items-center gap-3 shrink-0">
-          <div className="text-right">
-            <div className={`text-xl font-extrabold tabular-nums ${st.text}`}>
-              {clamped >= 0 ? `+${clamped}` : clamped}
-            </div>
-            <div className="text-[10px] text-slate-400 tabular-nums">
-              {outlook.horizon_bias} · {outlook.probability_up_pct}% up-odds
-            </div>
+        <div className="text-right shrink-0">
+          <div className={`text-2xl font-extrabold tabular-nums leading-none ${st.text}`}>
+            {clamped >= 0 ? `+${clamped}` : clamped}
+          </div>
+          <div className="text-[10px] text-slate-400 tabular-nums mt-1 whitespace-nowrap">
+            {outlook.horizon_bias} · {outlook.probability_up_pct}% up-odds
           </div>
         </div>
       </div>
@@ -132,27 +130,36 @@ export const TacticalHorizonCard: React.FC<{
       {/* 6 Sub-Signals Grid */}
       <div className={`grid grid-cols-1 ${compact ? "sm:grid-cols-2 lg:grid-cols-3" : "sm:grid-cols-2"} gap-2`}>
         {outlook.sub_signals.map((sub) => {
-          const subTone =
+          const scoreCls =
             sub.tone === "bullish"
-              ? "text-emerald-300 border-emerald-500/25 bg-emerald-500/[0.04]"
+              ? "text-emerald-300"
               : sub.tone === "bearish"
-              ? "text-rose-300 border-rose-500/25 bg-rose-500/[0.04]"
-              : "text-slate-300 border-slate-800 bg-slate-950/60";
+              ? "text-rose-300"
+              : "text-slate-300";
+          const dotCls =
+            sub.tone === "bullish"
+              ? "bg-emerald-400"
+              : sub.tone === "bearish"
+              ? "bg-rose-400"
+              : "bg-slate-500";
           return (
             <div
               key={sub.key}
-              className={`rounded-lg border px-2.5 py-2 space-y-0.5 ${subTone}`}
+              className="rounded-lg border border-slate-800/80 bg-slate-950/55 px-2.5 py-2 space-y-0.5"
               title={sub.detail}
             >
               <div className="flex items-center justify-between gap-2 text-[11px]">
-                <span className="font-semibold text-slate-200 truncate">{sub.name}</span>
-                <span className="font-mono font-bold tabular-nums shrink-0">
+                <span className="inline-flex items-center gap-1.5 font-medium text-slate-200 truncate">
+                  <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${dotCls}`} />
+                  <span className="truncate">{sub.name}</span>
+                </span>
+                <span className={`font-mono font-bold tabular-nums shrink-0 ${scoreCls}`}>
                   {sub.score >= 0 ? `+${sub.score}` : sub.score}
                 </span>
               </div>
-              <div className="flex items-center justify-between gap-2 text-[10px]">
+              <div className="flex items-center justify-between gap-2 text-[10px] pl-3">
                 <span className="text-slate-400 truncate">{sub.status}</span>
-                <span className="font-medium tabular-nums shrink-0">{sub.display_value}</span>
+                <span className="font-medium tabular-nums text-slate-300 shrink-0">{sub.display_value}</span>
               </div>
             </div>
           );
@@ -199,7 +206,11 @@ export const BargainRadarPanel: React.FC<{
   const unstagedCount =
     summary.unstaged_count ??
     bargains.filter((b) => !b.is_owned && !b.in_prebuy && !prebuyMap[b.symbol]).length;
-  const visibleRows = expanded ? filtered : filtered.slice(0, 10);
+  const stabilizedCount =
+    summary.stabilized_count ?? bargains.filter((b) => b.knife_status === "stabilized").length;
+  const knifeCount =
+    summary.falling_knife_count ?? bargains.filter((b) => b.knife_status === "falling_knife").length;
+  const visibleRows = expanded ? filtered : filtered.slice(0, 5);
 
   const handleStageRow = async (symbol: string, stage: PreBuyStage) => {
     const fn = onStageAndAutoPlan ?? onStagePreBuy;
@@ -213,44 +224,37 @@ export const BargainRadarPanel: React.FC<{
   };
 
   return (
-    <section className="bg-[#0d1424] border border-slate-800 rounded-xl p-4 space-y-3">
+    <section className="bg-[#0d1424] border border-slate-800 rounded-xl p-4 space-y-3 h-full flex flex-col">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="space-y-0.5">
-          <div className="flex flex-wrap items-center gap-2">
-            <Radar className="w-4 h-4 text-emerald-400" />
+        <div className="flex flex-wrap items-center gap-2.5 min-w-0">
+          <div className="flex items-center gap-2">
+            <Radar className="w-4 h-4 text-emerald-400 shrink-0" />
             <h2 className="text-xs font-bold uppercase tracking-wider text-slate-100">
-              Bargain &amp; Capitulation Radar
+              Bargain Radar
             </h2>
-            <span className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/35 text-[10px] font-semibold text-emerald-300 tabular-nums">
-              {summary.stabilized_count ?? bargains.filter((b) => b.knife_status === "stabilized").length} stabilized
-            </span>
-            <span className="px-2 py-0.5 rounded bg-cyan-500/15 border border-cyan-500/35 text-[10px] font-semibold text-cyan-300 tabular-nums">
-              {unstagedCount} unstaged
-            </span>
-            <span className="px-2 py-0.5 rounded bg-rose-500/15 border border-rose-500/35 text-[10px] font-semibold text-rose-300 tabular-nums">
-              {summary.falling_knife_count ?? bargains.filter((b) => b.knife_status === "falling_knife").length} falling knives
-            </span>
           </div>
-          <p className="text-[11px] text-slate-400">
-            Surfaces quality washouts, 200-DMA / bear-target floors &amp; volume reversals with anti-knife tranche guardrails.
-          </p>
+          <span className="text-[11px] text-slate-400 tabular-nums">
+            <span className="text-emerald-300 font-semibold">{stabilizedCount}</span> stabilized ·{" "}
+            <span className="text-cyan-300 font-semibold">{unstagedCount}</span> unstaged ·{" "}
+            <span className="text-rose-300 font-semibold">{knifeCount}</span> knives
+          </span>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1 bg-slate-950/70 p-1 rounded-lg border border-slate-800">
+        <div className="flex flex-wrap items-center gap-1 bg-slate-950/70 p-0.5 rounded-lg border border-slate-800">
           {(
             [
               ["all", "All"],
-              ["unstaged", "Fresh / Unstaged"],
+              ["unstaged", "Fresh"],
               ["stabilized", "Stabilized"],
-              ["quality_washout", "Quality Washout"],
-              ["tracked", "Held / Pre-Buy"],
+              ["quality_washout", "Washout"],
+              ["tracked", "Tracked"],
             ] as [BargainFilter, string][]
           ).map(([key, label]) => (
             <button
               key={key}
               type="button"
               onClick={() => setFilter(key)}
-              className={`px-2.5 py-1 rounded text-[11px] font-semibold transition ${
+              className={`px-2 py-1 rounded text-[11px] font-medium transition ${
                 filter === key
                   ? "bg-cyan-500/20 text-cyan-300 border border-cyan-500/40"
                   : "text-slate-400 hover:text-slate-200 border border-transparent"
@@ -267,15 +271,21 @@ export const BargainRadarPanel: React.FC<{
           No active candidates match this filter right now. Try switching to All or refreshing watchlist prices.
         </div>
       ) : (
-        <div className={`space-y-2 pr-1 ${expanded ? "max-h-[620px]" : "max-h-[420px]"} overflow-y-auto`}>
+        <div className={`space-y-1.5 flex-1 ${expanded ? "max-h-[560px] overflow-y-auto pr-1" : ""}`}>
           {visibleRows.map((item) => {
             const isStaged = item.in_prebuy || Boolean(prebuyMap[item.symbol]);
             const chgUp = (item.change_pct ?? 0) >= 0;
             const isBusy = stagingSym === item.symbol;
+            const statusShort =
+              item.knife_status === "stabilized"
+                ? "Stabilized"
+                : item.knife_status === "falling_knife"
+                ? "Knife"
+                : "Caution";
             return (
               <div
                 key={item.symbol}
-                className="rounded-lg bg-slate-950/60 hover:bg-slate-900/90 border border-slate-800/90 p-2.5 space-y-2 transition"
+                className="rounded-lg bg-slate-950/55 hover:bg-slate-900/90 border border-slate-800/80 px-3 py-2 space-y-1.5 transition"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-2 min-w-0">
@@ -286,25 +296,29 @@ export const BargainRadarPanel: React.FC<{
                     >
                       {item.symbol}
                     </button>
-                    <span className="text-xs text-slate-400 truncate max-w-[170px]">{item.name}</span>
+                    <span className="text-xs text-slate-400 truncate max-w-[140px]">{item.name}</span>
                     {item.is_owned && (
-                      <span className="px-1.5 py-0.5 rounded bg-cyan-500/15 border border-cyan-500/35 text-[10px] font-semibold text-cyan-300">
+                      <span className="px-1.5 py-0.2 rounded bg-cyan-500/15 border border-cyan-500/35 text-[9.5px] font-semibold text-cyan-300">
                         Held
                       </span>
                     )}
                     <span
-                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[10px] font-bold ${knifeBadgeStyles(
+                      title={`${item.knife_label} · ${item.recommended_tranche_label}`}
+                      className={`inline-flex items-center gap-1 px-1.5 py-0.2 rounded-full border text-[10px] font-semibold ${knifeBadgeStyles(
                         item.knife_status
                       )}`}
                     >
                       {item.knife_status === "stabilized" ? (
-                        <CheckCircle2 className="w-3 h-3" />
+                        <CheckCircle2 className="w-2.5 h-2.5" />
                       ) : item.knife_status === "falling_knife" ? (
-                        <ShieldAlert className="w-3 h-3" />
+                        <ShieldAlert className="w-2.5 h-2.5" />
                       ) : (
-                        <AlertTriangle className="w-3 h-3" />
+                        <AlertTriangle className="w-2.5 h-2.5" />
                       )}
-                      {item.knife_label} · {item.recommended_tranche_label}
+                      {statusShort}
+                    </span>
+                    <span className="hidden sm:inline text-[10.5px] text-slate-500 truncate max-w-[120px]">
+                      {item.recommended_tranche_label}
                     </span>
                   </div>
 
@@ -322,7 +336,7 @@ export const BargainRadarPanel: React.FC<{
                       )}
                     </div>
                     <span
-                      className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-[11px] font-extrabold text-emerald-300 tabular-nums"
+                      className="px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-[11px] font-bold text-emerald-300 tabular-nums"
                       title="Bargain Radar Conviction Score"
                     >
                       {item.bargain_score}
@@ -346,59 +360,64 @@ export const BargainRadarPanel: React.FC<{
                             ? "Stage in Pre-Buy and auto-calculate entry, stop, target, and tranche size"
                             : "Stage in Pre-Buy Pad"
                         }
-                        className={`inline-flex items-center gap-1 px-2 py-1 rounded text-[10px] font-semibold border transition disabled:opacity-50 ${
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10.5px] font-semibold border transition disabled:opacity-50 ${
                           isStaged
                             ? "bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700"
                             : "bg-cyan-500/15 border-cyan-500/35 text-cyan-300 hover:bg-cyan-500/25"
                         }`}
                       >
                         {!isStaged && <Plus className="w-3 h-3" />}
-                        {isBusy ? "Staging..." : isStaged ? "Staged" : onStageAndAutoPlan ? "Stage + Plan" : "Pre-Buy"}
+                        {isBusy ? "Staging..." : isStaged ? "Staged" : onStageAndAutoPlan ? "Stage" : "Pre-Buy"}
                       </button>
                     )}
                   </div>
                 </div>
 
-                <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-400">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {item.triggers.map((tr) => (
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[10.5px] text-slate-400">
+                  <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                    {item.triggers.slice(0, 3).map((tr) => (
                       <span
                         key={tr.key}
                         title={tr.detail}
-                        className={`px-1.5 py-0.5 rounded border ${
+                        className={`px-1.5 py-0.2 rounded border text-[10px] ${
                           tr.tone === "bearish"
-                            ? "bg-rose-500/10 border-rose-500/30 text-rose-300"
+                            ? "bg-rose-500/10 border-rose-500/25 text-rose-300"
                             : tr.tone === "warning"
-                            ? "bg-amber-500/10 border-amber-500/30 text-amber-300"
-                            : "bg-emerald-500/10 border-emerald-500/30 text-emerald-300"
+                            ? "bg-amber-500/10 border-amber-500/25 text-amber-300"
+                            : "bg-slate-900 border-slate-700/80 text-slate-300"
                         }`}
                       >
                         {tr.label}
                       </span>
                     ))}
+                    {item.triggers.length > 3 && (
+                      <span className="text-[10px] text-slate-500">
+                        +{item.triggers.length - 3}
+                      </span>
+                    )}
                   </div>
-                  <div className="flex items-center gap-2.5 tabular-nums text-slate-400 shrink-0">
+                  <div className="flex items-center gap-2.5 tabular-nums text-slate-400 shrink-0 text-[10.5px]">
                     {item.rsi_14 != null && <span>RSI {fmtNum(item.rsi_14, 1)}</span>}
                     {item.valuation_score != null && <span>Val {fmtNum(item.valuation_score, 0)}</span>}
                     {item.pct_vs_sma200 != null && (
-                      <span>vs 200D {fmtPct(item.pct_vs_sma200, true)}</span>
+                      <span>200D {fmtPct(item.pct_vs_sma200, true)}</span>
                     )}
                     {item.model_asymmetry_rr != null && (
-                      <span className="text-cyan-300">{fmtNum(item.model_asymmetry_rr, 1)}x R/R</span>
+                      <span className="text-cyan-300 font-medium">{fmtNum(item.model_asymmetry_rr, 1)}x R/R</span>
                     )}
                   </div>
                 </div>
               </div>
             );
           })}
-          {filtered.length > 10 && (
+          {filtered.length > 5 && (
             <div className="pt-1 flex justify-center">
               <button
                 type="button"
                 onClick={() => setExpanded((e) => !e)}
                 className="px-3 py-1 rounded-md bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[11px] font-semibold text-cyan-300 transition"
               >
-                {expanded ? "Show Top 10" : `Show All (${filtered.length})`}
+                {expanded ? "Show Top 5" : `Show All (${filtered.length})`}
               </button>
             </div>
           )}

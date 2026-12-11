@@ -17,7 +17,6 @@ import {
   Youtube,
 } from "lucide-react";
 import { api } from "../api";
-import { BuySignalsTicker } from "../components/BuySignalsTicker";
 import { daysUntil } from "../components/CatalystsPanel";
 import { MorningBriefCard } from "../components/MorningBriefCard";
 import { sentimentTextColor } from "../components/SentimentGauge";
@@ -134,10 +133,14 @@ export const HomePage: React.FC<Props> = ({
   const [news, setNews] = useState<NewsFeedResponse | null>(null);
   const [newsDigest, setNewsDigest] = useState<NewsDigestResponse | null>(null);
   const [localDigest, setLocalDigest] = useState<LocalWatchlistDigestResponse | null>(null);
+  const [morningBriefCollapsed, setMorningBriefCollapsed] = useState(true);
   const [localDigestCollapsed, setLocalDigestCollapsed] = useState(true);
   const [localDigestLoading, setLocalDigestLoading] = useState(false);
   const [localDigestErr, setLocalDigestErr] = useState<string | null>(null);
   const [ytAnalyses, setYtAnalyses] = useState<YouTubeAnalysis[]>([]);
+  const [alertsExpanded, setAlertsExpanded] = useState(false);
+  const [ideaTab, setIdeaTab] = useState<"strong_buys" | "earnings">("strong_buys");
+  const [intelTab, setIntelTab] = useState<"headlines" | "videos">("headlines");
   const [loaded, setLoaded] = useState(false);
 
   useEffect(() => {
@@ -272,73 +275,90 @@ export const HomePage: React.FC<Props> = ({
     }
   };
 
-  return (
-    <div className="space-y-5">
-      {/* Row 1: Buy Signals Marquee & Active Triggers */}
-      <BuySignalsTicker stocks={stocks} onSelectStock={onSelectStock} />
+  const visibleAlerts = alerts
+    ? alertsExpanded
+      ? alerts.alerts
+      : alerts.alerts.slice(0, 3)
+    : [];
 
+  return (
+    <div className="space-y-4">
+      {/* Row 1: Slim Active Triggers Strip */}
       {alerts && alerts.alerts.length > 0 && (
-        <div className="bg-[#0d1424] border border-slate-800 rounded-xl p-3 space-y-2">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-slate-200">
-              <Bell className="w-3.5 h-3.5 text-amber-400" />
-              Active Triggers &amp; Alerts ({alerts.total_count})
-            </div>
-            <div className="flex items-center gap-2 text-[11px] text-slate-400">
+        <div className="space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
+            <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-400">
+              <span className="inline-flex items-center gap-1.5 font-semibold text-slate-200">
+                <Bell className="w-3.5 h-3.5 text-amber-400" />
+                Alerts ({alerts.total_count})
+              </span>
               {alerts.critical_count > 0 && (
-                <span className="text-rose-300 font-semibold">{alerts.critical_count} critical</span>
+                <span className="text-rose-300 font-medium">{alerts.critical_count} critical</span>
               )}
               {alerts.warning_count > 0 && (
-                <span className="text-amber-300 font-semibold">{alerts.warning_count} warnings</span>
+                <span className="text-amber-300 font-medium">{alerts.warning_count} warning</span>
               )}
               {alerts.opportunity_count > 0 && (
-                <span className="text-emerald-300 font-semibold">{alerts.opportunity_count} setups</span>
+                <span className="text-emerald-300 font-medium">{alerts.opportunity_count} setups</span>
               )}
             </div>
-          </div>
-          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-2">
-            {alerts.alerts.slice(0, 4).map((a) => (
-              <div
-                key={a.id}
-                className={`flex items-start gap-2 px-2.5 py-2 rounded-lg border text-xs ${
-                  a.severity === "critical"
-                    ? "bg-rose-500/10 border-rose-500/35"
-                    : a.severity === "warning"
-                    ? "bg-amber-500/10 border-amber-500/35"
-                    : "bg-emerald-500/10 border-emerald-500/35"
-                }`}
+
+            {alerts.alerts.length > 3 && (
+              <button
+                type="button"
+                onClick={() => setAlertsExpanded((v) => !v)}
+                className="text-[11px] text-cyan-400 hover:text-cyan-300 font-medium"
               >
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (
-                      a.action_tab === "portfolio" ||
-                      a.action_tab === "prebuy" ||
-                      a.action_tab === "news" ||
-                      a.action_tab === "youtube"
-                    ) {
-                      onNavigate(a.action_tab);
-                    } else {
-                      onSelectStock(a.symbol);
-                    }
-                  }}
-                  className="flex-1 min-w-0 text-left"
+                {alertsExpanded ? "Show top 3" : `Show all (${alerts.alerts.length})`}
+              </button>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
+            {visibleAlerts.map((a) => {
+              const accent =
+                a.severity === "critical"
+                  ? "border-l-rose-400"
+                  : a.severity === "warning"
+                  ? "border-l-amber-400"
+                  : "border-l-emerald-400";
+              return (
+                <div
+                  key={a.id}
+                  className={`flex items-center gap-2 px-3 py-2 rounded-lg bg-[#0d1424] border border-slate-800 border-l-2 ${accent} text-xs hover:border-slate-700 transition`}
                 >
-                  <div className="font-semibold text-slate-100 truncate">{a.title}</div>
-                  <div className="text-[11px] text-slate-400 truncate">{a.detail}</div>
-                </button>
-                {onDismissAlert && (
                   <button
                     type="button"
-                    onClick={() => onDismissAlert(a.id)}
-                    className="p-0.5 text-slate-500 hover:text-slate-200 shrink-0"
-                    title="Dismiss for today"
+                    onClick={() => {
+                      if (
+                        a.action_tab === "portfolio" ||
+                        a.action_tab === "prebuy" ||
+                        a.action_tab === "news" ||
+                        a.action_tab === "youtube"
+                      ) {
+                        onNavigate(a.action_tab);
+                      } else {
+                        onSelectStock(a.symbol);
+                      }
+                    }}
+                    className="flex-1 min-w-0 text-left"
                   >
-                    <X className="w-3 h-3" />
+                    <div className="font-semibold text-slate-100 truncate">{a.title}</div>
+                    <div className="text-[11px] text-slate-400 truncate">{a.detail}</div>
                   </button>
-                )}
-              </div>
-            ))}
+                  {onDismissAlert && (
+                    <button
+                      type="button"
+                      onClick={() => onDismissAlert(a.id)}
+                      className="p-0.5 text-slate-500 hover:text-slate-200 shrink-0"
+                      title="Dismiss for today"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  )}
+                </div>
+              );
+            })}
           </div>
         </div>
       )}
@@ -532,10 +552,10 @@ export const HomePage: React.FC<Props> = ({
               {screenerPulse.strongBuy} Strong Buys
             </span>
             <span className="text-[11px] text-slate-400 tabular-nums">
-              / {screenerPulse.total}
+              {screenerPulse.total} tracked
             </span>
           </div>
-          <div className="flex flex-wrap items-center gap-2 text-[10px] text-slate-400 tabular-nums">
+          <div className="flex flex-wrap items-center gap-2 text-[10.5px] text-slate-400 tabular-nums">
             <span>
               <strong className="text-violet-300">{screenerPulse.squeeze}</strong> Squeeze
             </span>
@@ -551,6 +571,7 @@ export const HomePage: React.FC<Props> = ({
         </button>
       </div>
 
+      {/* Row 3: Centerpiece Tactical Horizon + Bargain Radar */}
       <TacticalSignalsPanel
         data={tacticalSignals}
         prebuyMap={prebuyMap}
@@ -559,223 +580,258 @@ export const HomePage: React.FC<Props> = ({
         onStageAndAutoPlan={onStageAndAutoPlan}
       />
 
-      <MorningBriefCard onSelectStock={onSelectStock} />
-
-      {/* Local Watchlist SEC & News Digest (collapsible) */}
-      <div className="bg-[#0d1424] border border-slate-800 rounded-xl p-4 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2 min-w-0">
-            <Cpu className="w-4 h-4 text-emerald-400 shrink-0" />
-            <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="text-xs font-bold uppercase tracking-wider text-slate-100">
-                  Local Watchlist SEC &amp; Catalyst Digest
-                </span>
-                {localDigest && (
-                  <span className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-[10px] font-mono text-emerald-300">
-                    {localDigest.tickers_scanned} scanned · {localDigest.model_used}
-                  </span>
-                )}
-              </div>
-              <p className="text-[11px] text-slate-400 truncate">
-                {localDigest
-                  ? localDigest.headline
-                  : "Sweep your watchlist quant scores, earnings dates & cached SEC memos locally on your GPU"}
-              </p>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              disabled={localDigestLoading}
-              onClick={() => void handleRunLocalDigest()}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-xs font-semibold text-emerald-300 disabled:opacity-50 transition"
-            >
-              <Cpu className={`w-3.5 h-3.5 ${localDigestLoading ? "animate-spin" : ""}`} />
-              {localDigestLoading ? "Sweeping..." : localDigest ? "Refresh Sweep" : "Run Local Sweep"}
-            </button>
-            {localDigest && (
-              <button
-                type="button"
-                onClick={() => setLocalDigestCollapsed((c) => !c)}
-                className="p-1.5 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300"
-                title={localDigestCollapsed ? "Expand local digest" : "Collapse local digest"}
-              >
-                {localDigestCollapsed ? (
-                  <ChevronDown className="w-3.5 h-3.5" />
-                ) : (
-                  <ChevronUp className="w-3.5 h-3.5" />
-                )}
-              </button>
-            )}
-          </div>
+      {/* Row 4: Unified 2-Column AI Briefings Strip */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
+        <div className={!morningBriefCollapsed ? "lg:col-span-2" : ""}>
+          <MorningBriefCard
+            onSelectStock={onSelectStock}
+            collapsed={morningBriefCollapsed}
+            onToggleCollapsed={() => setMorningBriefCollapsed((c) => !c)}
+          />
         </div>
 
-        {localDigestErr && (
-          <div className="p-2.5 rounded-lg bg-rose-500/10 border border-rose-500/35 text-xs text-rose-300">
-            {localDigestErr}
-          </div>
-        )}
-
-        {localDigest && !localDigestCollapsed && (
-          <div className="space-y-2.5">
-            {localDigest.ticker_signals.length > 0 && (
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-2">
-                {localDigest.ticker_signals.slice(0, 8).map((sig) => (
-                  <button
-                    key={sig.symbol}
-                    type="button"
-                    onClick={() => onSelectStock(sig.symbol)}
-                    className="text-left bg-slate-950/60 hover:bg-slate-900 border border-slate-800 rounded-lg p-2.5 space-y-1 transition"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-bold text-cyan-300">{sig.symbol}</span>
-                      <span className={`px-1.5 py-0.2 rounded border text-[10px] font-semibold ${stanceBadge(sig.stance)}`}>
-                        {sig.stance}
-                      </span>
-                    </div>
-                    {sig.catalyst && <div className="text-[11px] text-emerald-300/90 truncate">{sig.catalyst}</div>}
-                    <div className="text-[11px] text-slate-400 line-clamp-2">{sig.summary}</div>
-                    {sig.risk_flag && <div className="text-[10px] text-amber-300/90 truncate">Risk: {sig.risk_flag}</div>}
-                  </button>
-                ))}
-              </div>
-            )}
-            {localDigest.top_action_items.length > 0 && (
-              <div className="flex flex-wrap gap-2 text-[11px] text-slate-300 pt-1">
-                {localDigest.top_action_items.map((item, idx) => (
-                  <span key={idx} className="px-2.5 py-1 rounded-md bg-slate-950/70 border border-slate-800">
-                    • {item}
+        <div
+          className={`bg-[#0d1424] border border-slate-800 rounded-xl p-4 space-y-3 ${
+            !localDigestCollapsed ? "lg:col-span-2" : ""
+          }`}
+        >
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0 flex-1">
+              <Cpu className="w-4 h-4 text-emerald-400 shrink-0" />
+              <div className="min-w-0 space-y-0.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs font-bold uppercase tracking-wider text-slate-100">
+                    Local Watchlist Sweep
                   </span>
-                ))}
+                  {localDigest && (
+                    <span className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-[10px] font-mono text-emerald-300">
+                      {localDigest.tickers_scanned} scanned · {localDigest.model_used}
+                    </span>
+                  )}
+                </div>
+                <p className="text-xs text-slate-300 truncate">
+                  {localDigest
+                    ? localDigest.headline
+                    : "Scan watchlist quant scores, earnings & cached SEC filings on local GPU"}
+                </p>
               </div>
-            )}
+            </div>
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                disabled={localDigestLoading}
+                onClick={() => void handleRunLocalDigest()}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-[11px] font-semibold text-emerald-300 disabled:opacity-50 transition"
+              >
+                <Cpu className={`w-3.5 h-3.5 ${localDigestLoading ? "animate-spin" : ""}`} />
+                {localDigestLoading ? "Sweeping..." : localDigest ? "Refresh" : "Run Sweep"}
+              </button>
+              {localDigest && (
+                <button
+                  type="button"
+                  onClick={() => setLocalDigestCollapsed((c) => !c)}
+                  className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300"
+                  title={localDigestCollapsed ? "Expand local digest" : "Collapse local digest"}
+                >
+                  {localDigestCollapsed ? (
+                    <ChevronDown className="w-3.5 h-3.5" />
+                  ) : (
+                    <ChevronUp className="w-3.5 h-3.5" />
+                  )}
+                </button>
+              )}
+            </div>
           </div>
-        )}
+
+          {localDigestErr && (
+            <div className="p-2.5 rounded-lg bg-rose-500/10 border border-rose-500/35 text-xs text-rose-300">
+              {localDigestErr}
+            </div>
+          )}
+
+          {localDigest && !localDigestCollapsed && (
+            <div className="space-y-2.5 pt-1 border-t border-slate-800/80">
+              {localDigest.ticker_signals.length > 0 && (
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-2">
+                  {localDigest.ticker_signals.slice(0, 8).map((sig) => (
+                    <button
+                      key={sig.symbol}
+                      type="button"
+                      onClick={() => onSelectStock(sig.symbol)}
+                      className="text-left bg-slate-950/60 hover:bg-slate-900 border border-slate-800 rounded-lg p-2.5 space-y-1 transition"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-bold text-cyan-300">{sig.symbol}</span>
+                        <span
+                          className={`px-1.5 py-0.2 rounded border text-[10px] font-semibold ${stanceBadge(
+                            sig.stance
+                          )}`}
+                        >
+                          {sig.stance}
+                        </span>
+                      </div>
+                      {sig.catalyst && (
+                        <div className="text-[11px] text-emerald-300/90 truncate">{sig.catalyst}</div>
+                      )}
+                      <div className="text-[11px] text-slate-400 line-clamp-2">{sig.summary}</div>
+                      {sig.risk_flag && (
+                        <div className="text-[10px] text-amber-300/90 truncate">Risk: {sig.risk_flag}</div>
+                      )}
+                    </button>
+                  ))}
+                </div>
+              )}
+              {localDigest.top_action_items.length > 0 && (
+                <div className="flex flex-wrap gap-2 text-[11px] text-slate-300 pt-1">
+                  {localDigest.top_action_items.map((item, idx) => (
+                    <span
+                      key={idx}
+                      className="px-2.5 py-1 rounded-md bg-slate-950/70 border border-slate-800"
+                    >
+                      • {item}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
       </div>
 
-      {/* Row 3: Actionable Ideas */}
+      {/* Row 5: Consolidated Bottom Intelligence Deck */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
-        {/* Top Strong Buys & 7D Upgrades */}
+        {/* Left: Opportunities & Catalysts */}
         <section className="xl:col-span-7 bg-[#0d1424] border border-slate-800 rounded-xl p-4 space-y-3">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <Sparkles className="w-4 h-4 text-emerald-400" />
-              <h2 className="text-sm font-bold text-slate-100">
-                Top Strong Buy Setups &amp; 7D Upgrades
-              </h2>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1 bg-slate-950/70 p-0.5 rounded-lg border border-slate-800">
+              <button
+                type="button"
+                onClick={() => setIdeaTab("strong_buys")}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-semibold transition ${
+                  ideaTab === "strong_buys"
+                    ? "bg-cyan-500/20 text-cyan-200 border border-cyan-500/40"
+                    : "text-slate-400 hover:text-slate-200 border border-transparent"
+                }`}
+              >
+                <Sparkles className="w-3.5 h-3.5 text-emerald-400" />
+                Strong Buys
+              </button>
+              <button
+                type="button"
+                onClick={() => setIdeaTab("earnings")}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-semibold transition ${
+                  ideaTab === "earnings"
+                    ? "bg-cyan-500/20 text-cyan-200 border border-cyan-500/40"
+                    : "text-slate-400 hover:text-slate-200 border border-transparent"
+                }`}
+              >
+                <Calendar className="w-3.5 h-3.5 text-amber-400" />
+                Earnings 14D ({upcomingEarnings.length})
+              </button>
             </div>
+
             <button
               type="button"
               onClick={() => onNavigate("dashboard")}
               className="inline-flex items-center gap-1 text-[11px] text-cyan-400 hover:text-cyan-300 font-medium"
             >
-              Open Screening Room <ArrowRight className="w-3 h-3" />
+              Screening Room <ArrowRight className="w-3 h-3" />
             </button>
           </div>
 
-          {screenerPulse.upgrades.length > 0 && (
-            <div className="flex flex-wrap items-center gap-1.5 pb-2 border-b border-slate-800/80">
-              <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-400 mr-1">
-                7D Upgrades:
-              </span>
-              {screenerPulse.upgrades.map((s) => (
-                <button
-                  key={s.symbol}
-                  type="button"
-                  onClick={() => onSelectStock(s.symbol)}
-                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-900 hover:bg-slate-800 border border-emerald-500/30 text-[11px] transition"
-                >
-                  <span className="font-bold text-slate-100">{s.symbol}</span>
-                  <span className="text-emerald-400 font-semibold tabular-nums">
-                    +{(s.score_delta_7d ?? 0).toFixed(1)}
+          {ideaTab === "strong_buys" ? (
+            <>
+              {screenerPulse.upgrades.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5 pb-2 border-b border-slate-800/80">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-400 mr-1">
+                    7D Upgrades:
                   </span>
-                </button>
-              ))}
-            </div>
-          )}
-
-          <div className="divide-y divide-slate-800/70">
-            {screenerPulse.topStrongBuys.map((s) => {
-              const bubbles = computeStockBubbles(s).slice(0, 3);
-              const up = (s.change_pct ?? 0) >= 0;
-              return (
-                <div
-                  key={s.symbol}
-                  onClick={() => onSelectStock(s.symbol)}
-                  className="py-2.5 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2.5 cursor-pointer hover:bg-slate-800/35 px-2 -mx-2 rounded-lg transition"
-                >
-                  <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                    <span className="text-sm font-bold text-cyan-300 w-14 shrink-0">
-                      {s.symbol}
-                    </span>
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5 min-w-0">
-                        <span className="text-xs text-slate-200 font-medium truncate">
-                          {s.name ?? s.symbol}
-                        </span>
-                        {ownedSymbols.has(s.symbol) && (
-                          <span className="px-1.5 py-0.2 rounded bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 text-[9px] font-bold shrink-0">
-                            OWNED
-                          </span>
-                        )}
-                      </div>
-                      <div className="text-[10px] text-slate-500 truncate">{s.sector}</div>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center gap-1 shrink-0">
-                    {bubbles.map((b) => (
-                      <span
-                        key={b.id}
-                        title={b.title}
-                        className={`px-1.5 py-0.5 rounded border text-[9px] font-bold whitespace-nowrap ${b.cls}`}
-                      >
-                        {b.label}
+                  {screenerPulse.upgrades.map((s) => (
+                    <button
+                      key={s.symbol}
+                      type="button"
+                      onClick={() => onSelectStock(s.symbol)}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-900 hover:bg-slate-800 border border-emerald-500/30 text-[11px] transition"
+                    >
+                      <span className="font-bold text-slate-100">{s.symbol}</span>
+                      <span className="text-emerald-400 font-semibold tabular-nums">
+                        +{(s.score_delta_7d ?? 0).toFixed(1)}
                       </span>
-                    ))}
-                  </div>
+                    </button>
+                  ))}
+                </div>
+              )}
 
-                  <div className="flex items-center gap-3 text-xs tabular-nums shrink-0">
-                    <div className="text-right">
-                      <div className="font-semibold text-slate-100">{fmtPrice(s.price)}</div>
-                      <div className={`text-[10px] ${up ? "text-emerald-400" : "text-rose-400"}`}>
-                        {fmtPct(s.change_pct, true)}
+              <div className="divide-y divide-slate-800/70">
+                {screenerPulse.topStrongBuys.map((s) => {
+                  const bubbles = computeStockBubbles(s).slice(0, 2);
+                  const up = (s.change_pct ?? 0) >= 0;
+                  return (
+                    <div
+                      key={s.symbol}
+                      onClick={() => onSelectStock(s.symbol)}
+                      className="py-2.5 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2.5 cursor-pointer hover:bg-slate-800/35 px-2 -mx-2 rounded-lg transition"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                        <span className="text-sm font-bold text-cyan-300 w-14 shrink-0">
+                          {s.symbol}
+                        </span>
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span className="text-xs text-slate-200 font-medium truncate">
+                              {s.name ?? s.symbol}
+                            </span>
+                            {ownedSymbols.has(s.symbol) && (
+                              <span className="px-1.5 py-0.2 rounded bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 text-[9px] font-bold shrink-0">
+                                OWNED
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[10px] text-slate-500 truncate">{s.sector}</div>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1 shrink-0">
+                        {bubbles.map((b) => (
+                          <span
+                            key={b.id}
+                            title={b.title}
+                            className={`px-1.5 py-0.5 rounded border text-[9px] font-bold whitespace-nowrap ${b.cls}`}
+                          >
+                            {b.label}
+                          </span>
+                        ))}
+                      </div>
+
+                      <div className="flex items-center gap-3 text-xs tabular-nums shrink-0">
+                        <div className="text-right">
+                          <div className="font-semibold text-slate-100">{fmtPrice(s.price)}</div>
+                          <div className={`text-[10px] ${up ? "text-emerald-400" : "text-rose-400"}`}>
+                            {fmtPct(s.change_pct, true)}
+                          </div>
+                        </div>
+                        <div className="px-2 py-1 rounded bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 font-bold">
+                          {fmtNum(s.composite_score, 1)}
+                        </div>
                       </div>
                     </div>
-                    <div className="px-2 py-1 rounded bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 font-bold">
-                      {fmtNum(s.composite_score, 1)}
-                    </div>
+                  );
+                })}
+                {screenerPulse.topStrongBuys.length === 0 && (
+                  <div className="py-6 text-center text-xs text-slate-500">
+                    No Strong Buy stocks loaded yet.
                   </div>
-                </div>
-              );
-            })}
-            {screenerPulse.topStrongBuys.length === 0 && (
-              <div className="py-6 text-center text-xs text-slate-500">
-                No Strong Buy stocks loaded yet.
+                )}
               </div>
-            )}
-          </div>
-        </section>
-
-        {/* Upcoming Earnings (Next 14D) */}
-        <section className="xl:col-span-5 bg-[#0d1424] border border-slate-800 rounded-xl p-4 space-y-3">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <Calendar className="w-4 h-4 text-amber-400" />
-              <h2 className="text-sm font-bold text-slate-100">Upcoming Earnings (14D)</h2>
-            </div>
-            <span className="text-[11px] text-slate-500">Portfolio holdings first</span>
-          </div>
-
-          {upcomingEarnings.length > 0 ? (
+            </>
+          ) : upcomingEarnings.length > 0 ? (
             <div className="divide-y divide-slate-800/70">
               {upcomingEarnings.map(({ stock: s, days, owned }) => (
                 <div
                   key={s.symbol}
                   onClick={() => onSelectStock(s.symbol)}
-                  className="py-2 flex items-center justify-between gap-2 cursor-pointer hover:bg-slate-800/35 px-2 -mx-2 rounded-lg transition text-xs"
+                  className="py-2.5 flex items-center justify-between gap-2 cursor-pointer hover:bg-slate-800/35 px-2 -mx-2 rounded-lg transition text-xs"
                 >
                   <div className="flex items-center gap-2 min-w-0">
                     <span className="font-bold text-slate-100 w-12 shrink-0">{s.symbol}</span>
@@ -808,43 +864,63 @@ export const HomePage: React.FC<Props> = ({
             </div>
           )}
         </section>
-      </div>
 
-      {/* Row 4: Live Intelligence (News + Analyst Video Zone) */}
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
-        {/* Top Market Headlines */}
-        <section className="xl:col-span-7 bg-[#0d1424] border border-slate-800 rounded-xl p-4 space-y-3">
+        {/* Right: Market Intelligence (Headlines & Analyst Videos) */}
+        <section className="xl:col-span-5 bg-[#0d1424] border border-slate-800 rounded-xl p-4 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <Newspaper className="w-4 h-4 text-amber-400" />
-              <h2 className="text-sm font-bold text-slate-100">Top Market Headlines</h2>
-              {newsDigest && (
-                <span
-                  className={`px-2 py-0.5 rounded border text-[10px] font-bold ${stanceBadge(
-                    newsDigest.tone === "Mixed" ? "Neutral" : newsDigest.tone
-                  )}`}
-                >
-                  Pulse: {newsDigest.tone}
-                </span>
-              )}
+            <div className="flex items-center gap-1 bg-slate-950/70 p-0.5 rounded-lg border border-slate-800">
+              <button
+                type="button"
+                onClick={() => setIntelTab("headlines")}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-semibold transition ${
+                  intelTab === "headlines"
+                    ? "bg-cyan-500/20 text-cyan-200 border border-cyan-500/40"
+                    : "text-slate-400 hover:text-slate-200 border border-transparent"
+                }`}
+              >
+                <Newspaper className="w-3.5 h-3.5 text-amber-400" />
+                Headlines
+                {newsDigest && (
+                  <span
+                    className={`px-1.5 py-0.2 rounded border text-[9.5px] font-bold ${stanceBadge(
+                      newsDigest.tone === "Mixed" ? "Neutral" : newsDigest.tone
+                    )}`}
+                  >
+                    {newsDigest.tone}
+                  </span>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => setIntelTab("videos")}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-semibold transition ${
+                  intelTab === "videos"
+                    ? "bg-cyan-500/20 text-cyan-200 border border-cyan-500/40"
+                    : "text-slate-400 hover:text-slate-200 border border-transparent"
+                }`}
+              >
+                <Youtube className="w-3.5 h-3.5 text-rose-400" />
+                Videos ({topVideos.length})
+              </button>
             </div>
+
             <button
               type="button"
-              onClick={() => onNavigate("news")}
+              onClick={() => onNavigate(intelTab === "headlines" ? "news" : "youtube")}
               className="inline-flex items-center gap-1 text-[11px] text-cyan-400 hover:text-cyan-300 font-medium"
             >
-              View all News <ArrowRight className="w-3 h-3" />
+              {intelTab === "headlines" ? "All News" : "Video Zone"} <ArrowRight className="w-3 h-3" />
             </button>
           </div>
 
-          {topHeadlines.length > 0 ? (
-            <div className="divide-y divide-slate-800/70">
-              {topHeadlines.map((art, i) => {
-                const isOwned = art.tickers.some((t) => ownedSymbols.has(t));
-                const ago = timeAgoLabel(art.published_at);
-                return (
-                  <div key={`${art.link}-${i}`} className="py-2.5 space-y-1">
-                    <div className="flex items-start justify-between gap-2">
+          {intelTab === "headlines" ? (
+            topHeadlines.length > 0 ? (
+              <div className="divide-y divide-slate-800/70">
+                {topHeadlines.map((art, i) => {
+                  const isOwned = art.tickers.some((t) => ownedSymbols.has(t));
+                  const ago = timeAgoLabel(art.published_at);
+                  return (
+                    <div key={`${art.link}-${i}`} className="py-2.5 space-y-1">
                       <a
                         href={art.link}
                         target="_blank"
@@ -854,54 +930,35 @@ export const HomePage: React.FC<Props> = ({
                         <span>{art.title}</span>
                         <ExternalLink className="w-3 h-3 text-slate-500 shrink-0 mt-0.5" />
                       </a>
+                      <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-slate-500">
+                        <span className="font-semibold text-slate-400">{art.publisher}</span>
+                        {ago && <span>· {ago}</span>}
+                        {isOwned && (
+                          <span className="px-1.5 py-0.2 rounded bg-cyan-500/20 border border-cyan-500/40 text-cyan-300 text-[9px] font-bold">
+                            PORTFOLIO
+                          </span>
+                        )}
+                        {art.tickers.slice(0, 4).map((t) => (
+                          <button
+                            key={t}
+                            type="button"
+                            onClick={() => onSelectStock(t)}
+                            className="px-1.5 py-0.2 rounded bg-slate-800 hover:bg-cyan-500/20 text-cyan-300 font-semibold"
+                          >
+                            {t}
+                          </button>
+                        ))}
+                      </div>
                     </div>
-                    <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-slate-500">
-                      <span className="font-semibold text-slate-400">{art.publisher}</span>
-                      {ago && <span>· {ago}</span>}
-                      {isOwned && (
-                        <span className="px-1.5 py-0.2 rounded bg-cyan-500/20 border border-cyan-500/40 text-cyan-300 text-[9px] font-bold">
-                          PORTFOLIO
-                        </span>
-                      )}
-                      {art.tickers.slice(0, 4).map((t) => (
-                        <button
-                          key={t}
-                          type="button"
-                          onClick={() => onSelectStock(t)}
-                          className="px-1.5 py-0.2 rounded bg-slate-800 hover:bg-cyan-500/20 text-cyan-300 font-semibold"
-                        >
-                          {t}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          ) : (
-            <div className="py-8 text-center text-xs text-slate-500">
-              {loaded ? "No headlines available." : "Loading multi-source headlines..."}
-            </div>
-          )}
-        </section>
-
-        {/* Latest Analyst Video Theses */}
-        <section className="xl:col-span-5 bg-[#0d1424] border border-slate-800 rounded-xl p-4 space-y-3">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <Youtube className="w-4 h-4 text-rose-400" />
-              <h2 className="text-sm font-bold text-slate-100">Latest Analyst Video Theses</h2>
-            </div>
-            <button
-              type="button"
-              onClick={() => onNavigate("youtube")}
-              className="inline-flex items-center gap-1 text-[11px] text-cyan-400 hover:text-cyan-300 font-medium"
-            >
-              Video Zone <ArrowRight className="w-3 h-3" />
-            </button>
-          </div>
-
-          {topVideos.length > 0 ? (
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="py-8 text-center text-xs text-slate-500">
+                {loaded ? "No headlines available." : "Loading multi-source headlines..."}
+              </div>
+            )
+          ) : topVideos.length > 0 ? (
             <div className="space-y-2.5">
               {topVideos.map((v) => (
                 <div
@@ -950,7 +1007,7 @@ export const HomePage: React.FC<Props> = ({
             </div>
           ) : (
             <div className="py-8 text-center text-xs text-slate-500">
-              No analyzed videos yet — analyze a video in Analyst Video Zone to surface AI theses here.
+              No analyzed videos yet — analyze a video in Video Zone to surface AI theses here.
             </div>
           )}
         </section>
