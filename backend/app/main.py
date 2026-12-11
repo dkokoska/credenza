@@ -2,6 +2,7 @@ import asyncio
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 import logging
+import os
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
@@ -115,8 +116,9 @@ async def lifespan(app: FastAPI):
     finally:
         conn.close()
 
-    scheduler_tasks = start_background_scheduler()
-    telegram_task = start_telegram_poller()
+    testing_mode = os.environ.get("CREDENZA_TESTING", "").strip().lower() in ("1", "true", "yes")
+    scheduler_tasks = [] if testing_mode else start_background_scheduler()
+    telegram_task = None if testing_mode else start_telegram_poller()
     try:
         yield
     finally:

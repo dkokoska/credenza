@@ -7,6 +7,7 @@ requests>=2.32.0
 youtube-transcript-api>=1.0.0
 pydantic>=2.9.0
 pytest>=8.3.0
+pytest-xdist>=3.6.0
 httpx>=0.27.0
 adb-shell>=0.4.4
 rsa>=4.9
