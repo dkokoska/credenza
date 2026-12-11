@@ -7,6 +7,7 @@ import type {
   ParlorPhotoPackResponse,
   PhoneDropInfoResponse,
   PhotoAlbum,
+  PhotoBurstAiPickResponse,
   PhotoDuplicatesResponse,
   PhotoEditRecipe,
   PhotoFacetsResponse,
@@ -264,6 +265,14 @@ export const photosApi = {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
+    }),
+
+  aiPickBurstWinner: (photo_ids: number[]): Promise<PhotoBurstAiPickResponse> =>
+    apiFetch("/api/photos/duplicates/ai-pick", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ photo_ids }),
+      timeoutMs: 95_000,
     }),
 
   emptyTrash: (): Promise<{ ok: boolean; deleted: number }> =>

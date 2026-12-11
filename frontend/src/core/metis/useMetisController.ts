@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { metisApi } from "./api";
+import { startLocalWavRecorder, type LocalAudioRecorderSession } from "./localAudioRecorder";
 import type {
   MetisActionCard,
   MetisArcadeSession,
   MetisConfig,
   MetisDeskTimerState,
+  MetisLocalAudioResponse,
   MetisMemory,
   MetisNudge,
   MetisPendingAction,
@@ -150,6 +152,13 @@ export function useMetisController({
   const [screenPeekActive, setScreenPeekActive] = useState(false);
   const [screenPreviewUrl, setScreenPreviewUrl] = useState<string | null>(null);
   const [threads, setThreads] = useState<MetisThreadSummary[]>([]);
+  const [localAudioState, setLocalAudioState] = useState<
+    "idle" | "recording_chat" | "recording_memo" | "processing"
+  >("idle");
+  const [localAudioError, setLocalAudioError] = useState<string | null>(null);
+  const localRecRef = useRef<LocalAudioRecorderSession | null>(null);
+  const localAudioStateRef = useRef(localAudioState);
+  localAudioStateRef.current = localAudioState;
 
   const cmdSeqRef = useRef(0);
   const executedSeqsRef = useRef<Set<number>>(new Set());
@@ -932,8 +941,98 @@ export function useMetisController({
     return () => {
       stopLiveVoice(true);
       stopScreenPeek();
+      localRecRef.current?.cancel();
+      localRecRef.current = null;
     };
   }, [stopLiveVoice, stopScreenPeek]);
+
+  const cancelLocalAudio = useCallback(() => {
+    localRecRef.current?.cancel();
+    localRecRef.current = null;
+    setLocalAudioState("idle");
+    setLocalAudioError(null);
+  }, []);
+
+  const toggleLocalAudio = useCallback(
+    async (mode: "chat" | "memo"): Promise<MetisLocalAudioResponse | null> => {
+      const curState = localAudioStateRef.current;
+      if (curState === "processing") return null;
+
+      const targetRecordingState = mode === "memo" ? "recording_memo" : "recording_chat";
+      if (curState === "idle") {
+        setLocalAudioError(null);
+        if (liveStatusRef.current !== "idle") {
+          stopLiveVoice(true);
+        }
+        try {
+          const sess = await startLocalWavRecorder();
+          localRecRef.current = sess;
+          setLocalAudioState(targetRecordingState);
+        } catch (exc) {
+          setLocalAudioError(exc instanceof Error ? exc.message : "Microphone access failed");
+        }
+        return null;
+      }
+
+      if (curState !== targetRecordingState) {
+        cancelLocalAudio();
+        return null;
+      }
+
+      const sess = localRecRef.current;
+      localRecRef.current = null;
+      if (!sess) {
+        setLocalAudioState("idle");
+        return null;
+      }
+
+      setLocalAudioState("processing");
+      setLocalAudioError(null);
+      try {
+        const rec = await sess.stop();
+        if (rec.durationSec < 0.3 || !rec.wavBase64) {
+          setLocalAudioError("Clip too short — speak for at least half a second and click stop.");
+          setLocalAudioState("idle");
+          return null;
+        }
+        const res = await metisApi.sendLocalAudio({
+          audio_wav_b64: rec.wavBase64,
+          mode,
+          thread_id: mode === "chat" ? threadIdRef.current : null,
+          channel: surface === "companion" ? "companion" : "web",
+          active_context: activeContextRef.current,
+        });
+        if (mode === "chat" && res.chat) {
+          const chatRes = res.chat;
+          const userMsg: MetisThreadMessage = {
+            id: Date.now(),
+            thread_id: chatRes.thread_id,
+            role: "user",
+            content: res.transcript,
+            tool_steps: [],
+            cards: [],
+            model: res.audio_model || "",
+            created_at: new Date().toISOString(),
+          };
+          setThreadId(chatRes.thread_id);
+          setMessages((prev) => [...prev, userMsg, chatRes.message]);
+          if (chatRes.active_game !== undefined) setActiveGame(chatRes.active_game);
+          if (chatRes.ui_commands && chatRes.ui_commands.length > 0) {
+            dispatchUiCommands(chatRes.ui_commands);
+          }
+          void refreshThreads();
+        }
+        void refreshState();
+        setLocalAudioState("idle");
+        return res;
+      } catch (exc) {
+        setLocalAudioError(exc instanceof Error ? exc.message : "Local audio processing failed");
+        setLocalAudioState("idle");
+        return null;
+      }
+    },
+    [cancelLocalAudio, dispatchUiCommands, refreshState, refreshThreads, stopLiveVoice, surface]
+  );
 
   const sendChat = useCallback(
     async (text: string) => {
@@ -1071,12 +1170,16 @@ export function useMetisController({
     liveCards,
     screenPeekActive,
     screenPreviewUrl,
+    localAudioState,
+    localAudioError,
     refreshState,
     refreshThreads,
     selectThread,
     deleteThread,
     sendChat,
     resetChat,
+    toggleLocalAudio,
+    cancelLocalAudio,
     startLiveVoice,
     stopLiveVoice,
     toggleLiveVoice,

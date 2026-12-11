@@ -209,6 +209,17 @@ class PhotoDuplicateResolveRequest(BaseModel):
     mode: str = "trash"  # "trash" | "reject"
 
 
+class PhotoBurstAiPickRequest(BaseModel):
+    photo_ids: List[int] = Field(default_factory=list)
+
+
+class PhotoBurstAiPickResponse(BaseModel):
+    winner_id: int
+    reason: str
+    model: str
+    notes: Dict[str, str] = Field(default_factory=dict)
+
+
 class PhotoVisionAnalyzeRequest(BaseModel):
     photo_ids: List[int] = Field(default_factory=list)
     provider: str = "auto"  # "auto" | "local" | "gemini"

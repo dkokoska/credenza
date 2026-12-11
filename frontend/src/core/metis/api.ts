@@ -6,6 +6,7 @@ import type {
   MetisConfig,
   MetisConfigUpdate,
   MetisDeskTimerState,
+  MetisLocalAudioResponse,
   MetisMemory,
   MetisPendingAction,
   MetisStateResponse,
@@ -37,6 +38,20 @@ export const metisApi = {
       method: "POST",
       body: JSON.stringify(payload),
       timeoutMs: 90_000,
+    }),
+
+  sendLocalAudio: (payload: {
+    audio_wav_b64: string;
+    mode: "chat" | "memo";
+    thread_id?: number | null;
+    channel?: string;
+    active_context?: Record<string, unknown>;
+    category?: string;
+  }) =>
+    request<MetisLocalAudioResponse>("/api/metis/local-audio", {
+      method: "POST",
+      body: JSON.stringify(payload),
+      timeoutMs: 120_000,
     }),
 
   listThreads: () => request<{ threads: MetisThreadSummary[] }>("/api/metis/threads"),

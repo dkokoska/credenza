@@ -1141,3 +1141,91 @@ def test_metis_briefings_rituals_nudge_dismiss_holding_guards_and_memory_edit(me
         assert re_pulse["created"] == 0
     finally:
         conn.close()
+
+
+def test_metis_local_audio_voice_memo_and_chat(metis_client, monkeypatch):
+    import base64
+    from app.core import metis_router
+
+    core_db, _, client = metis_client
+    conn = database.get_connection(core_db)
+    database.save_core_settings(
+        conn,
+        {
+            "local_llm_enabled": True,
+            "local_llm_url": "http://127.0.0.1:8081",
+            "local_llm_model": "gemma-4-E4B-it",
+        },
+    )
+    conn.close()
+
+    fake_wav = b"RIFF\x24\x00\x00\x00WAVEfmt " + (b"\x00" * 64)
+    wav_b64 = base64.b64encode(fake_wav).decode("ascii")
+
+    # 1. Offline Voice Memo mode (saves directly to metis_memories with source='local_audio')
+    monkeypatch.setattr(
+        metis_router,
+        "call_local_audio_json",
+        lambda _conn, _prompt, _wav, **_kw: (
+            {
+                "transcript": "Remember to cap NVDA position size below ten percent before earnings",
+                "title": "NVDA Earnings Position Cap",
+                "summary": "Keep NVDA below 10% portfolio weight heading into earnings.",
+                "category": "investing_rule",
+            },
+            "local:gemma-4-E4B-it",
+        ),
+    )
+
+    r_memo = client.post("/api/metis/local-audio", json={"audio_wav_b64": wav_b64, "mode": "memo"})
+    assert r_memo.status_code == 200, r_memo.text
+    memo_body = r_memo.json()
+    assert memo_body["mode"] == "memo"
+    assert memo_body["audio_model"] == "local:gemma-4-E4B-it"
+    assert memo_body["memory"]["title"] == "NVDA Earnings Position Cap"
+    assert memo_body["memory"]["source"] == "local_audio"
+    assert memo_body["memory"]["category"] == "investing_rule"
+
+    # 2. Offline Chat mode (transcribes locally then calls run_metis_turn)
+    monkeypatch.setattr(
+        metis_router,
+        "call_local_audio_json",
+        lambda _conn, _prompt, _wav, **_kw: (
+            {"transcript": "What did my last note say?"},
+            "local:gemma-4-E4B-it",
+        ),
+    )
+    captured_turns: List[str] = []
+
+    def _fake_turn(_conn, message: str, **_kw):
+        captured_turns.append(message)
+        return {
+            "reply": "You noted keeping NVDA under 10% weight.",
+            "model": "local:gemma-4-E4B-it",
+            "thread_id": 7,
+            "thread": {"id": 7, "app_id": "metis", "title": "Voice Chat", "message_count": 2, "created_at": "", "updated_at": ""},
+            "message": {
+                "id": 99,
+                "thread_id": 7,
+                "role": "assistant",
+                "content": "You noted keeping NVDA under 10% weight.",
+                "tool_steps": [],
+                "cards": [],
+                "model": "local:gemma-4-E4B-it",
+                "created_at": "",
+            },
+            "tool_steps": [],
+            "cards": [],
+            "ui_commands": [],
+            "pending_actions": [],
+            "active_game": None,
+        }
+
+    monkeypatch.setattr(metis_router, "run_metis_turn", _fake_turn)
+    r_chat = client.post("/api/metis/local-audio", json={"audio_wav_b64": f"data:audio/wav;base64,{wav_b64}", "mode": "chat"})
+    assert r_chat.status_code == 200, r_chat.text
+    chat_body = r_chat.json()
+    assert chat_body["mode"] == "chat"
+    assert chat_body["transcript"] == "What did my last note say?"
+    assert captured_turns == ["What did my last note say?"]
+    assert "NVDA under 10%" in chat_body["chat"]["reply"]

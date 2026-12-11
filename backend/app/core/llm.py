@@ -31,11 +31,15 @@ LOCAL_LLM_SENTINEL = "__local_llm__"
 DEFAULT_LOCAL_LLM_URL = "http://127.0.0.1:8081"
 VALID_LOCAL_LLM_ROUTING = {"cloud", "hybrid", "local_only"}
 VALID_LOCAL_APP_ROUTES = {"inherit", "local", "local_only", "cloud"}
+LOCAL_VISION_MODALITIES = {"image", "vision"}
+LOCAL_AUDIO_MODALITIES = {"audio"}
 
 _ACTIVE_LLM_APP_ID: contextvars.ContextVar[str] = contextvars.ContextVar("active_llm_app_id", default="")
 _LAST_LLM_MODEL_USED: contextvars.ContextVar[str] = contextvars.ContextVar("last_llm_model_used", default="")
 _LOCAL_MODELS_CACHE: Dict[str, Tuple[float, List[Dict[str, Any]]]] = {}
 _LOCAL_MODELS_CACHE_TTL = 30.0
+_LOCAL_PROPS_CTX_CACHE: Dict[str, Tuple[float, Optional[int]]] = {}
+_LOCAL_PROPS_CTX_CACHE_TTL = 60.0
 
 _LOCAL_CONTENTION_LOCK = threading.Lock()
 _INTERACTIVE_LOCAL_INFLIGHT = 0
@@ -318,7 +322,26 @@ def get_loaded_local_model(
 
 
 def _strip_think_tags(raw_text: str) -> str:
-    return re.sub(r"<think>.*?</think>", "", raw_text or "", flags=re.DOTALL | re.IGNORECASE).strip()
+    cleaned = raw_text or ""
+    cleaned = re.sub(r"<think>.*?</think>", "", cleaned, flags=re.DOTALL | re.IGNORECASE)
+    cleaned = re.sub(r"<thought>.*?</thought>", "", cleaned, flags=re.DOTALL | re.IGNORECASE)
+    cleaned = re.sub(r"<\|thought\|>.*?<\|thought\|>", "", cleaned, flags=re.DOTALL | re.IGNORECASE)
+    # Strip unclosed trailing thought channel if output truncated mid-thought
+    cleaned = re.sub(r"<\|thought\|>.*$", "", cleaned, flags=re.DOTALL | re.IGNORECASE)
+    return cleaned.strip()
+
+
+def _extract_local_message_text(msg: Any) -> str:
+    """Extract clean output text from an OpenAI/llama-server message dict (handling thought tags & reasoning_content)."""
+    if not isinstance(msg, dict):
+        return ""
+    primary = _strip_think_tags(str(msg.get("content") or ""))
+    if primary:
+        return primary
+    reasoning = msg.get("reasoning_content")
+    if isinstance(reasoning, str) and reasoning.strip():
+        return _strip_think_tags(reasoning)
+    return ""
 
 
 def probe_local_llm(url: str, model: str = "", run_test: bool = False) -> Dict[str, Any]:
@@ -395,7 +418,7 @@ def probe_local_llm(url: str, model: str = "", run_test: bool = False) -> Dict[s
             body = resp.json()
             choices = body.get("choices") if isinstance(body, dict) else None
             msg = (choices[0].get("message") if isinstance(choices, list) and choices else {}) or {}
-            raw_text = _strip_think_tags(str(msg.get("content") or ""))
+            raw_text = _extract_local_message_text(msg)
             parsed = _parse_gemini_json_text(raw_text)
             timings = body.get("timings") if isinstance(body.get("timings"), dict) else {}
             tps_raw = timings.get("predicted_per_second")
@@ -663,7 +686,8 @@ def _call_local_llm_json(
                 inl = p["inlineData"]
                 mime = str(inl.get("mimeType") or "").strip().lower()
                 b64 = str(inl.get("data") or "").strip()
-                if not mime.startswith("image/") or "image" not in modalities:
+                mod_set = {str(m).strip().lower() for m in (modalities or [])}
+                if not mime.startswith("image/") or not (mod_set & LOCAL_VISION_MODALITIES):
                     raise _LocalMultimodalUnsupportedError(
                         f"Local model '{model_id}' does not support '{mime or 'binary'}' uploads."
                     )
@@ -705,7 +729,7 @@ def _call_local_llm_json(
     choices = body.get("choices") if isinstance(body, dict) else None
     if not isinstance(choices, list) or not choices:
         raise ValueError("Local LLM returned no response choices.")
-    raw_text = _strip_think_tags(str(((choices[0] or {}).get("message") or {}).get("content") or ""))
+    raw_text = _extract_local_message_text((choices[0] or {}).get("message") or {})
     parsed = _parse_gemini_json_text(raw_text)
     _LAST_LLM_MODEL_USED.set(f"local:{model_id}")
     return parsed
@@ -863,7 +887,7 @@ def _call_local_llm_tool_turn(
         raise ValueError("Local LLM returned no response choices.")
     msg = (choices[0] or {}).get("message") or {}
 
-    raw_text = _strip_think_tags(str(msg.get("content") or ""))
+    raw_text = _extract_local_message_text(msg)
     gemini_parts: List[Dict[str, Any]] = []
     function_calls: List[Dict[str, Any]] = []
 
@@ -1001,6 +1025,224 @@ def call_local_loaded_json(
         timeout=timeout,
     )
     return parsed, f"local:{model_id}"
+
+
+def _fetch_local_props_n_ctx(clean_url: str, timeout: int = 3) -> Optional[int]:
+    """Query llama-server /props for active default_generation_settings.n_ctx."""
+    now = time.time()
+    cached = _LOCAL_PROPS_CTX_CACHE.get(clean_url)
+    if cached and (now - cached[0]) < _LOCAL_PROPS_CTX_CACHE_TTL:
+        return cached[1]
+    n_ctx: Optional[int] = None
+    try:
+        resp = requests.get(f"{clean_url}/props", timeout=timeout)
+        if resp.status_code == 200:
+            data = resp.json()
+            if isinstance(data, dict):
+                dgs = data.get("default_generation_settings") if isinstance(data.get("default_generation_settings"), dict) else {}
+                raw_ctx = dgs.get("n_ctx") or data.get("n_ctx")
+                if raw_ctx is not None:
+                    val = int(raw_ctx)
+                    if val > 0:
+                        n_ctx = val
+    except Exception:
+        n_ctx = None
+    _LOCAL_PROPS_CTX_CACHE[clean_url] = (now, n_ctx)
+    return n_ctx
+
+
+def get_local_llm_context_length(
+    conn: Optional[sqlite3.Connection] = None,
+    app_id: Optional[str] = None,
+) -> Optional[int]:
+    """Return active local llama-server n_ctx if the route uses a local LLM, else None for Gemini Cloud."""
+    route = _resolve_llm_route(conn, app_id)
+    if route["mode"] not in ("hybrid", "local_only") or not route["url"]:
+        return None
+    try:
+        clean_url = validate_local_llm_url(route["url"])
+    except Exception:
+        return 16384
+
+    cfg_model = route.get("model") or ""
+    try:
+        models = fetch_local_llm_models(clean_url)
+        for m in models:
+            if cfg_model and m.get("id") == cfg_model and m.get("context_length"):
+                return int(m["context_length"])
+        for m in models:
+            if m.get("status") == "loaded" and m.get("context_length"):
+                return int(m["context_length"])
+        for m in models:
+            if m.get("context_length"):
+                return int(m["context_length"])
+    except Exception:
+        pass
+
+    props_ctx = _fetch_local_props_n_ctx(clean_url)
+    if props_ctx and props_ctx > 0:
+        return props_ctx
+    return 16384
+
+
+def get_effective_input_char_budget(
+    conn: Optional[sqlite3.Connection] = None,
+    app_id: Optional[str] = None,
+    *,
+    cloud_chars: int = 28000,
+    local_min_chars: int = 12000,
+    local_max_chars: int = 120000,
+) -> int:
+    """Return a safe input-character budget scaled to active llama-server n_ctx or Gemini cloud capacity."""
+    n_ctx = get_local_llm_context_length(conn, app_id)
+    if n_ctx is None:
+        return cloud_chars
+    # Reserve ~3,500 tokens for instructions, thinking channel, and JSON output; ~2.8 chars/token.
+    usable_tokens = max(2000, int(n_ctx) - 3500)
+    budget = int(usable_tokens * 2.8)
+    return max(local_min_chars, min(local_max_chars, budget))
+
+
+def _require_loaded_local_server(
+    conn: sqlite3.Connection,
+    *,
+    get_loaded_fn: Any = None,
+) -> Tuple[str, str, List[str]]:
+    cfg = get_core_settings(conn)
+    if not cfg.get("local_llm_enabled"):
+        raise ValueError("Local LLM is disabled. Enable it in System Settings -> Local LLM.")
+    raw_url = str(cfg.get("local_llm_url") or "").strip()
+    if not raw_url:
+        raise ValueError("Local LLM URL is not configured in System Settings.")
+    clean_url = validate_local_llm_url(raw_url)
+    loader = get_loaded_fn or get_loaded_local_model
+    model_id, modalities = loader(clean_url)
+    return clean_url, model_id, list(modalities or [])
+
+
+def _post_local_multimodal_json(
+    clean_url: str,
+    model_id: str,
+    content_blocks: List[Dict[str, Any]],
+    *,
+    temperature: float = 0.15,
+    timeout: int = 90,
+    post_fn: Any = None,
+    error_prefix: str = "Local LLM",
+) -> Tuple[Dict[str, Any], str]:
+    req_body = {
+        "model": model_id,
+        "temperature": temperature,
+        "response_format": {"type": "json_object"},
+        "messages": [{"role": "user", "content": content_blocks}],
+    }
+    sender = post_fn or requests.post
+    try:
+        with _track_local_llm_call():
+            resp = sender(
+                f"{clean_url}/v1/chat/completions",
+                json=req_body,
+                timeout=(10, max(int(timeout), 75)) if sender is requests.post else timeout,
+            )
+    except requests.exceptions.Timeout as exc:
+        raise ValueError(f"{error_prefix} timed out (model={model_id}).") from exc
+    except requests.RequestException as exc:
+        raise ValueError(f"{error_prefix} network error: {exc}") from exc
+
+    if resp.status_code != 200:
+        raise ValueError(f"{error_prefix} error ({resp.status_code}): {resp.text[:240]}")
+
+    try:
+        body = resp.json()
+    except (ValueError, json.JSONDecodeError) as exc:
+        raise ValueError(f"{error_prefix} returned invalid JSON envelope: {exc}") from exc
+
+    choices = body.get("choices") or []
+    if not isinstance(choices, list) or not choices:
+        raise ValueError(f"{error_prefix} returned no response choices.")
+    raw_text = _extract_local_message_text((choices[0] or {}).get("message") or {})
+    parsed = _parse_gemini_json_text(raw_text)
+    model_label = f"local:{model_id}"
+    _LAST_LLM_MODEL_USED.set(model_label)
+    return parsed, model_label
+
+
+def call_local_vision_json(
+    conn: sqlite3.Connection,
+    prompt: str,
+    images_jpeg: List[bytes],
+    *,
+    image_labels: Optional[List[str]] = None,
+    temperature: float = 0.15,
+    timeout: int = 90,
+    _get_loaded_fn: Any = None,
+    _post_fn: Any = None,
+) -> Tuple[Dict[str, Any], str]:
+    """Run a strict local Vision JSON prompt (supports 1..N JPEG frames for Gemma 4 / Qwen-VL)."""
+    if not images_jpeg:
+        raise ValueError("At least one image frame is required for Local Vision.")
+    clean_url, model_id, modalities = _require_loaded_local_server(conn, get_loaded_fn=_get_loaded_fn)
+    mod_set = {str(m).strip().lower() for m in modalities if str(m).strip()}
+    if mod_set and not (mod_set & LOCAL_VISION_MODALITIES):
+        raise ValueError(
+            f"Loaded local model '{model_id}' does not report vision/image support (modalities={modalities}). "
+            "Ensure llama-server is launched with the Gemma 4 --mmproj file."
+        )
+
+    content_blocks: List[Dict[str, Any]] = [{"type": "text", "text": prompt}]
+    for idx, jpeg_bytes in enumerate(images_jpeg):
+        if image_labels and idx < len(image_labels) and image_labels[idx]:
+            content_blocks.append({"type": "text", "text": str(image_labels[idx])})
+        b64 = base64.b64encode(jpeg_bytes).decode("ascii")
+        content_blocks.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}})
+
+    return _post_local_multimodal_json(
+        clean_url,
+        model_id,
+        content_blocks,
+        temperature=temperature,
+        timeout=timeout,
+        post_fn=_post_fn,
+        error_prefix="Local Vision",
+    )
+
+
+def call_local_audio_json(
+    conn: sqlite3.Connection,
+    prompt: str,
+    audio_bytes: bytes,
+    *,
+    audio_format: str = "wav",
+    temperature: float = 0.15,
+    timeout: int = 90,
+    _get_loaded_fn: Any = None,
+    _post_fn: Any = None,
+) -> Tuple[Dict[str, Any], str]:
+    """Run a strict local native-audio JSON prompt (Gemma 4 E4B input_audio)."""
+    if not audio_bytes:
+        raise ValueError("Audio clip cannot be empty.")
+    clean_url, model_id, modalities = _require_loaded_local_server(conn, get_loaded_fn=_get_loaded_fn)
+    mod_set = {str(m).strip().lower() for m in modalities if str(m).strip()}
+    if mod_set and not (mod_set & LOCAL_AUDIO_MODALITIES):
+        raise ValueError(
+            f"Loaded local model '{model_id}' does not report native audio support (modalities={modalities}). "
+            "Ensure llama-server is launched with the Gemma 4 E4B --mmproj file."
+        )
+
+    b64_audio = base64.b64encode(audio_bytes).decode("ascii")
+    content_blocks: List[Dict[str, Any]] = [
+        {"type": "text", "text": prompt},
+        {"type": "input_audio", "input_audio": {"data": b64_audio, "format": audio_format}},
+    ]
+    return _post_local_multimodal_json(
+        clean_url,
+        model_id,
+        content_blocks,
+        temperature=temperature,
+        timeout=timeout,
+        post_fn=_post_fn,
+        error_prefix="Local Audio",
+    )
 
 
 def call_gemini_cloud_only_json(

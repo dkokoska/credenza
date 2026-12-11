@@ -1,7 +1,12 @@
 import React, { useEffect, useState } from "react";
-import { CheckCircle2, Crown, RotateCcw, Sparkles, Trash2 } from "lucide-react";
+import { CheckCircle2, Crown, Loader2, RotateCcw, Sparkles, Trash2 } from "lucide-react";
 import { photoThumbUrl, photosApi } from "../api";
-import type { PhotoDuplicateGroup, PhotoDuplicatesResponse, PhotoItem } from "../types";
+import type {
+  PhotoBurstAiPickResponse,
+  PhotoDuplicateGroup,
+  PhotoDuplicatesResponse,
+  PhotoItem,
+} from "../types";
 
 interface Props {
   onOpenLightbox: (id: number) => void;
@@ -13,6 +18,9 @@ export const PhotoCullDuplicatesView: React.FC<Props> = ({ onOpenLightbox, onCha
   const [trashedItems, setTrashedItems] = useState<PhotoItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [pickingGroupId, setPickingGroupId] = useState<string | null>(null);
+  const [aiPickByGroup, setAiPickByGroup] = useState<Record<string, PhotoBurstAiPickResponse>>({});
 
   const loadData = async () => {
     setLoading(true);
@@ -32,8 +40,23 @@ export const PhotoCullDuplicatesView: React.FC<Props> = ({ onOpenLightbox, onCha
     void loadData();
   }, []);
 
+  const handleAiPickGroup = async (grp: PhotoDuplicateGroup) => {
+    setErrorMsg(null);
+    setPickingGroupId(grp.group_id);
+    try {
+      const pick = await photosApi.aiPickBurstWinner(grp.items.map((i) => i.id));
+      setAiPickByGroup((prev) => ({ ...prev, [grp.group_id]: pick }));
+      setStatusMsg(`AI Vision compared ${Math.min(5, grp.items.length)} shots and picked #${pick.winner_id}.`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Local Vision burst pick failed.");
+    } finally {
+      setPickingGroupId(null);
+    }
+  };
+
   const handleResolveGroup = async (grp: PhotoDuplicateGroup) => {
-    const keepId = grp.recommended_keep_id;
+    const aiPick = aiPickByGroup[grp.group_id];
+    const keepId = aiPick?.winner_id ?? grp.recommended_keep_id;
     const removeIds = grp.items.filter((i) => i.id !== keepId).map((i) => i.id);
     if (removeIds.length === 0) return;
     await photosApi.resolveDuplicate({ keep_id: keepId, remove_ids: removeIds, mode: "trash" });
@@ -55,73 +78,114 @@ export const PhotoCullDuplicatesView: React.FC<Props> = ({ onOpenLightbox, onCha
     await loadData();
   };
 
-  const renderGroup = (grp: PhotoDuplicateGroup) => (
-    <div key={grp.group_id} className="rounded-xl border border-slate-800 bg-[#0d1424] p-3.5 space-y-2.5">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2 text-xs">
-          <span
-            className={`px-2 py-0.5 rounded-full border text-[10px] font-bold uppercase ${
-              grp.match_type === "exact_sha256"
-                ? "bg-rose-500/15 border-rose-500/40 text-rose-200"
-                : "bg-amber-500/15 border-amber-500/40 text-amber-200"
-            }`}
-          >
-            {grp.match_type === "exact_sha256" ? "Exact SHA-256 Match" : "Perceptual Burst Stack"}
-          </span>
-          <span className="text-slate-400">{grp.items.length} shots</span>
-        </div>
-        <button
-          type="button"
-          onClick={() => void handleResolveGroup(grp)}
-          className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-bold"
-        >
-          <CheckCircle2 className="w-3.5 h-3.5" />
-          Keep Sharpest &amp; Trash Rest
-        </button>
-      </div>
+  const renderGroup = (grp: PhotoDuplicateGroup) => {
+    const aiPick = aiPickByGroup[grp.group_id];
+    const effectiveKeepId = aiPick?.winner_id ?? grp.recommended_keep_id;
+    const isPicking = pickingGroupId === grp.group_id;
 
-      <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-6 gap-2">
-        {grp.items.map((it) => {
-          const isKeeper = it.id === grp.recommended_keep_id;
-          return (
-            <div
-              key={it.id}
-              onClick={() => onOpenLightbox(it.id)}
-              className={`rounded-lg border overflow-hidden cursor-pointer bg-slate-950 ${
-                isKeeper ? "border-emerald-400 ring-1 ring-emerald-500/40" : "border-slate-800 opacity-85"
+    return (
+      <div key={grp.group_id} className="rounded-xl border border-slate-800 bg-[#0d1424] p-3.5 space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-xs">
+            <span
+              className={`px-2 py-0.5 rounded-full border text-[10px] font-bold uppercase ${
+                grp.match_type === "exact_sha256"
+                  ? "bg-rose-500/15 border-rose-500/40 text-rose-200"
+                  : "bg-amber-500/15 border-amber-500/40 text-amber-200"
               }`}
             >
-              <div className="aspect-square relative">
-                <img
-                  src={photoThumbUrl(it.id, "sm", it.thumb_version)}
-                  alt={it.filename}
-                  className="w-full h-full object-cover"
-                />
-                {isKeeper && (
-                  <span className="absolute top-1.5 left-1.5 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-500 text-slate-950 text-[9.5px] font-black">
-                    <Crown className="w-2.5 h-2.5" />
-                    BEST
-                  </span>
+              {grp.match_type === "exact_sha256" ? "Exact SHA-256 Match" : "Perceptual Burst Stack"}
+            </span>
+            <span className="text-slate-400">{grp.items.length} shots</span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {grp.match_type === "perceptual_burst" && grp.items.length >= 2 && (
+              <button
+                type="button"
+                disabled={isPicking || pickingGroupId !== null}
+                onClick={() => void handleAiPickGroup(grp)}
+                className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg border border-violet-500/45 bg-violet-500/15 hover:bg-violet-500/25 disabled:opacity-50 text-violet-200 text-xs font-bold"
+              >
+                {isPicking ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Sparkles className="w-3.5 h-3.5" />
                 )}
-              </div>
-              <div className="p-1.5 text-[10px] space-y-0.5">
-                <div className="truncate font-semibold text-slate-200">{it.filename}</div>
-                <div className="text-slate-400 tabular-nums">
-                  {it.width}×{it.height} · Sharp {Math.round(it.sharpness)}
+                {isPicking ? "Comparing shots..." : "AI Pick Best (Vision)"}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => void handleResolveGroup(grp)}
+              className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-bold"
+            >
+              <CheckCircle2 className="w-3.5 h-3.5" />
+              {aiPick ? "Keep AI Winner & Trash Rest" : "Keep Sharpest & Trash Rest"}
+            </button>
+          </div>
+        </div>
+
+        {aiPick && (
+          <div className="rounded-lg border border-violet-500/35 bg-violet-500/10 px-3 py-2 text-[11px] text-violet-100 flex flex-wrap items-center justify-between gap-2">
+            <span>
+              <strong className="text-violet-300">AI Vision Pick (#{aiPick.winner_id}):</strong> {aiPick.reason}
+            </span>
+            <span className="text-[10px] text-violet-300/80 font-mono">{aiPick.model}</span>
+          </div>
+        )}
+
+        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-6 gap-2">
+          {grp.items.map((it) => {
+            const isKeeper = it.id === effectiveKeepId;
+            const shotNote = aiPick?.notes?.[String(it.id)];
+            return (
+              <div
+                key={it.id}
+                onClick={() => onOpenLightbox(it.id)}
+                className={`rounded-lg border overflow-hidden cursor-pointer bg-slate-950 ${
+                  isKeeper ? "border-emerald-400 ring-1 ring-emerald-500/40" : "border-slate-800 opacity-85"
+                }`}
+              >
+                <div className="aspect-square relative">
+                  <img
+                    src={photoThumbUrl(it.id, "sm", it.thumb_version)}
+                    alt={it.filename}
+                    className="w-full h-full object-cover"
+                  />
+                  {isKeeper && (
+                    <span className="absolute top-1.5 left-1.5 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-500 text-slate-950 text-[9.5px] font-black">
+                      <Crown className="w-2.5 h-2.5" />
+                      {aiPick ? "AI BEST" : "BEST"}
+                    </span>
+                  )}
+                </div>
+                <div className="p-1.5 text-[10px] space-y-0.5">
+                  <div className="truncate font-semibold text-slate-200">{it.filename}</div>
+                  <div className="text-slate-400 tabular-nums">
+                    {it.width}×{it.height} · Sharp {Math.round(it.sharpness)}
+                  </div>
+                  {shotNote && (
+                    <div className="text-[9.5px] text-violet-300 line-clamp-2">{shotNote}</div>
+                  )}
                 </div>
               </div>
-            </div>
-          );
-        })}
+            );
+          })}
+        </div>
       </div>
-    </div>
-  );
+    );
+  };
 
   return (
     <div className="flex-1 min-h-0 overflow-y-auto space-y-4 pr-1 text-xs">
       {statusMsg && (
         <div className="px-3 py-2 rounded-lg bg-emerald-500/15 border border-emerald-500/40 text-emerald-200">
           {statusMsg}
+        </div>
+      )}
+      {errorMsg && (
+        <div className="px-3 py-2 rounded-lg bg-rose-500/15 border border-rose-500/40 text-rose-200">
+          {errorMsg}
         </div>
       )}
 

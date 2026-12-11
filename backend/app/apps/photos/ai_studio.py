@@ -6,7 +6,7 @@ import io
 import json
 from pathlib import Path
 import sqlite3
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Union
 
 from PIL import Image
 import requests
@@ -14,14 +14,13 @@ import requests
 from ...core.database import get_core_settings
 from ...core.llm import (
     INTERACTIONS_API_REVISION,
-    _parse_gemini_json_text,
     call_gemini_multimodal_json,
+    call_local_vision_json,
     get_loaded_local_model,
     require_gemini_key,
 )
-from ...core.url_safety import validate_local_llm_url
 from .db import get_photos_connection, photos_thumbs_dir, resolve_photos_root, row_to_photo_item, sync_photo_fts
-from .imaging import generate_thumbnails
+from .imaging import extract_video_sample_frames, generate_thumbnails
 from .indexer import ingest_uploaded_file
 
 VALID_AI_LAB_MODELS = {
@@ -38,6 +37,18 @@ _VISION_PROMPT = (
     '  "scene": "Short category like Landscape, Portrait, Architecture, Food, Pets, Gaming, Document, Travel",\n'
     '  "tags": ["lowercase", "searchable", "keywords", "up to 8"],\n'
     '  "ocr_text": "Any legible signs, text, receipts, or screen text verbatim, or empty string"\n'
+    "}"
+)
+
+_VIDEO_VISION_PROMPT = (
+    "Analyze these chronological sample frames from a personal video clip for an offline search catalog.\n"
+    "Describe the overall activity, setting, people/pets/objects, and any visible signs or screen text across the clip.\n"
+    "Return JSON with exact shape:\n"
+    '{\n'
+    '  "caption": "One concise descriptive sentence summarizing the video clip action and setting",\n'
+    '  "scene": "Short category like Video, Family, Travel, Sports, Pets, Gaming, Event, Document",\n'
+    '  "tags": ["lowercase", "searchable", "keywords", "up to 8"],\n'
+    '  "ocr_text": "Any legible signs, captions, or screen text visible across frames verbatim, or empty string"\n'
     "}"
 )
 
@@ -70,40 +81,24 @@ def _get_preview_jpeg_bytes(root: Path, row: sqlite3.Row, max_dim: int = 1280) -
     raise FileNotFoundError(f"Preview unavailable for photo #{pid}.")
 
 
-def _call_local_vision_json(core_conn: sqlite3.Connection, jpeg_bytes: bytes) -> tuple[Dict[str, Any], str]:
-    cfg = get_core_settings(core_conn)
-    if not cfg.get("local_llm_enabled"):
-        raise ValueError("Local LLM is disabled. Enable it in System Settings -> Local LLM.")
-    raw_url = str(cfg.get("local_llm_url") or "").strip()
-    if not raw_url:
-        raise ValueError("Local LLM URL is not configured.")
-    clean_url = validate_local_llm_url(raw_url)
-    model_id, modalities = get_loaded_local_model(clean_url)
-    if modalities and "vision" not in [m.lower() for m in modalities]:
-        raise ValueError(f"Loaded local model '{model_id}' does not report vision support.")
-
-    b64 = base64.b64encode(jpeg_bytes).decode("ascii")
-    req_body = {
-        "model": model_id,
-        "temperature": 0.15,
-        "response_format": {"type": "json_object"},
-        "messages": [
-            {
-                "role": "user",
-                "content": [
-                    {"type": "text", "text": _VISION_PROMPT},
-                    {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}},
-                ],
-            }
-        ],
-    }
-    resp = requests.post(f"{clean_url}/v1/chat/completions", json=req_body, timeout=75)
-    if resp.status_code != 200:
-        raise ValueError(f"Local Vision error ({resp.status_code}): {resp.text[:240]}")
-    body = resp.json()
-    choices = body.get("choices") or []
-    raw_text = str(((choices[0] or {}).get("message") or {}).get("content") or "")
-    return _parse_gemini_json_text(raw_text), f"local:{model_id}"
+def _call_local_vision_json(
+    core_conn: sqlite3.Connection,
+    jpeg_input: Union[bytes, List[bytes]],
+    *,
+    prompt: str = _VISION_PROMPT,
+    image_labels: Optional[List[str]] = None,
+) -> tuple[Dict[str, Any], str]:
+    images = [jpeg_input] if isinstance(jpeg_input, (bytes, bytearray)) else list(jpeg_input)
+    return call_local_vision_json(
+        core_conn,
+        prompt,
+        images,
+        image_labels=image_labels,
+        temperature=0.15,
+        timeout=90,
+        _get_loaded_fn=get_loaded_local_model,
+        _post_fn=requests.post,
+    )
 
 
 def analyze_photos_vision(
@@ -137,10 +132,32 @@ def analyze_photos_vision(
         if row is None:
             continue
         try:
-            jpeg_bytes = _get_preview_jpeg_bytes(root, row, max_dim=1024)
+            is_video = str(row["media_type"] or "").strip().lower() == "video"
             if prov == "local":
-                parsed, model_used = _call_local_vision_json(core_conn, jpeg_bytes)
+                if is_video:
+                    src_video = root / str(row["rel_path"])
+                    frames = extract_video_sample_frames(
+                        src_video,
+                        duration_sec=row["duration_sec"],
+                        count=3,
+                        max_dim=768,
+                    )
+                    if frames:
+                        labels = [f"Frame {idx + 1} of {len(frames)}" for idx in range(len(frames))]
+                        parsed, model_used = _call_local_vision_json(
+                            core_conn,
+                            frames,
+                            prompt=_VIDEO_VISION_PROMPT,
+                            image_labels=labels,
+                        )
+                    else:
+                        jpeg_bytes = _get_preview_jpeg_bytes(root, row, max_dim=1024)
+                        parsed, model_used = _call_local_vision_json(core_conn, [jpeg_bytes])
+                else:
+                    jpeg_bytes = _get_preview_jpeg_bytes(root, row, max_dim=1024)
+                    parsed, model_used = _call_local_vision_json(core_conn, [jpeg_bytes])
             else:
+                jpeg_bytes = _get_preview_jpeg_bytes(root, row, max_dim=1024)
                 parsed = call_gemini_multimodal_json(
                     api_key, _VISION_PROMPT, "image/jpeg", jpeg_bytes, temperature=0.15, timeout=60
                 )
@@ -325,4 +342,106 @@ def run_generative_photo_edit(
         "interaction_id": interaction_id,
         "model": clean_model,
         "item": ingested["item"],
+    }
+
+
+def pick_burst_winner_with_vision(
+    core_conn: sqlite3.Connection,
+    photos_conn: sqlite3.Connection,
+    root: Path,
+    photo_ids: List[int],
+) -> Dict[str, Any]:
+    """Compare up to 5 burst shots side-by-side via Local Vision LLM and pick the sharpest/best keeper."""
+    clean_ids: List[int] = []
+    seen: set[int] = set()
+    for pid in photo_ids:
+        ival = int(pid)
+        if ival not in seen:
+            seen.add(ival)
+            clean_ids.append(ival)
+
+    if len(clean_ids) < 2:
+        raise ValueError("Select at least 2 photos in a burst group for AI comparison.")
+
+    placeholders = ",".join("?" for _ in clean_ids)
+    rows = photos_conn.execute(
+        f"SELECT * FROM photos WHERE id IN ({placeholders}) AND trashed = 0",
+        clean_ids,
+    ).fetchall()
+    if len(rows) < 2:
+        raise ValueError("At least 2 active photos are required for burst comparison.")
+
+    # Cap at 5 candidates so 5x 512px images comfortably fit inside -c 16384.
+    ranked_rows = sorted(
+        rows,
+        key=lambda r: (
+            float(r["sharpness"] or 0.0),
+            int(r["width"] or 0) * int(r["height"] or 0),
+        ),
+        reverse=True,
+    )[:5]
+
+    images_jpeg: List[bytes] = []
+    labels: List[str] = []
+    candidate_ids: List[int] = []
+    for r in ranked_rows:
+        pid = int(r["id"])
+        images_jpeg.append(_get_preview_jpeg_bytes(root, r, max_dim=512))
+        labels.append(
+            f"Candidate photo_id={pid} ({r['filename']}, {int(r['width'] or 0)}x{int(r['height'] or 0)}, "
+            f"sharpness={float(r['sharpness'] or 0.0):.1f})"
+        )
+        candidate_ids.append(pid)
+
+    prompt = (
+        "You are a photo editor picking the single best keeper from a burst sequence of similar photos.\n"
+        f"Compare ONLY these candidate photo IDs: {candidate_ids}.\n"
+        "Evaluate facial expressions (eyes open, natural smile, no blinking), subject sharpness (crisp focus vs motion blur), "
+        "lighting, and framing/composition.\n"
+        "Return strict JSON with this exact shape:\n"
+        "{\n"
+        f'  "winner_id": <one integer from {candidate_ids}>,\n'
+        '  "reason": "1-2 concise sentences explaining why this shot wins (e.g., eyes open, sharpest focus, best smile/framing)",\n'
+        '  "notes": {"<photo_id>": "short 4-8 word note for each candidate"}\n'
+        "}"
+    )
+
+    parsed, model_used = call_local_vision_json(
+        core_conn,
+        prompt,
+        images_jpeg,
+        image_labels=labels,
+        temperature=0.15,
+        timeout=90,
+        _get_loaded_fn=get_loaded_local_model,
+        _post_fn=requests.post,
+    )
+
+    raw_winner = parsed.get("winner_id")
+    winner_id = candidate_ids[0]
+    try:
+        cand = int(raw_winner)
+        if cand in candidate_ids:
+            winner_id = cand
+    except (TypeError, ValueError):
+        pass
+
+    reason = str(parsed.get("reason") or "").strip()[:320]
+    if not reason:
+        reason = f"Selected #{winner_id} as the cleanest, sharpest frame in this burst."
+
+    notes: Dict[str, str] = {}
+    raw_notes = parsed.get("notes")
+    if isinstance(raw_notes, dict):
+        for k, v in raw_notes.items():
+            sk = str(k).strip()
+            sv = str(v or "").strip()[:120]
+            if sk and sv:
+                notes[sk] = sv
+
+    return {
+        "winner_id": winner_id,
+        "reason": reason,
+        "model": model_used,
+        "notes": notes,
     }

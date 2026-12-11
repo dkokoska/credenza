@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, Response, StreamingResponse
 from PIL import Image
 
 from ...core.database import get_connection as get_core_connection, save_core_settings
-from .ai_studio import analyze_photos_vision, run_generative_photo_edit
+from .ai_studio import analyze_photos_vision, pick_burst_winner_with_vision, run_generative_photo_edit
 from .db import (
     get_configured_photos_root,
     get_photos_connection,
@@ -57,6 +57,8 @@ from .models import (
     PhotoAlbumItemsModify,
     PhotoAlbumUpdate,
     PhotoBatchUpdateRequest,
+    PhotoBurstAiPickRequest,
+    PhotoBurstAiPickResponse,
     PhotoDateRepairRequest,
     PhotoDuplicateResolveRequest,
     PhotoDuplicatesResponse,
@@ -1033,6 +1035,22 @@ def resolve_duplicate_group(payload: PhotoDuplicateResolveRequest):
         return {"ok": True, "keep_id": int(payload.keep_id), "removed": removed}
     finally:
         conn.close()
+
+
+@router.post("/duplicates/ai-pick", response_model=PhotoBurstAiPickResponse)
+def ai_pick_burst_winner(payload: PhotoBurstAiPickRequest):
+    _, active_root, _ = _vault_ctx()
+    core_conn = get_core_connection()
+    pconn = get_photos_connection(active_root)
+    try:
+        try:
+            res = pick_burst_winner_with_vision(core_conn, pconn, active_root, payload.photo_ids)
+            return PhotoBurstAiPickResponse(**res)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+    finally:
+        pconn.close()
+        core_conn.close()
 
 
 @router.post("/trash/empty")

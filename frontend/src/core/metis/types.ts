@@ -224,3 +224,11 @@ export interface MetisArcadeResponse {
   message: string;
   game: MetisArcadeSession | null;
 }
+
+export interface MetisLocalAudioResponse {
+  mode: "chat" | "memo";
+  transcript: string;
+  audio_model: string;
+  chat?: MetisChatResponse;
+  memory?: MetisMemory;
+}

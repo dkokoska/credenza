@@ -8,6 +8,7 @@ from ...core.llm import (
     _str_list,
     call_gemini_json,
     call_local_loaded_json,
+    get_local_llm_context_length,
     require_gemini_key,
 )
 from ..stocks.youtube import _fetch_transcript_text, _fetch_video_oembed, extract_video_id
@@ -416,14 +417,23 @@ def run_local_osint_triage(conn: sqlite3.Connection, force: bool = False) -> Dic
                 pass
 
     articles, _, _ = fetch_osint_news(conn, theater="all", category="all", q="", force=False)
-    sample = articles[:35]
+    n_ctx = get_local_llm_context_length(conn, "sitroom") or 16384
+    # Scale dispatch intake to local context window (~180 tokens headroom per dispatch w/ snippet).
+    max_articles = min(100, max(35, (max(4096, int(n_ctx)) - 3500) // 180))
+    sample = articles[:max_articles]
     rules = [r for r in list_watch_rules(conn) if r.get("enabled")]
 
-    headline_lines = [
-        f"- [{a.get('theater') or 'global'} | {str(a.get('severity') or 'moderate').upper()} | {a.get('publisher') or 'Wire'}] "
-        f"{a.get('title') or ''} ({a.get('location_name') or 'unspecified'})"
-        for a in sample
-    ]
+    headline_lines = []
+    for a in sample:
+        title_txt = str(a.get("title") or "").strip()
+        summary_txt = str(a.get("summary") or "").strip()
+        snippet = ""
+        if summary_txt and summary_txt.lower() not in title_txt.lower():
+            snippet = f" — {summary_txt[:120]}"
+        headline_lines.append(
+            f"- [{a.get('theater') or 'global'} | {str(a.get('severity') or 'moderate').upper()} | {a.get('publisher') or 'Wire'}] "
+            f"{title_txt} ({a.get('location_name') or 'unspecified'}){snippet}"
+        )
     rule_lines = [
         f"- \"{r['keyword']}\" (theater={r['theater']}, min_severity={r['min_severity']})"
         for r in rules[:12]

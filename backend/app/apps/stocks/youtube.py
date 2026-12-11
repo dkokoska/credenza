@@ -12,7 +12,7 @@ import xml.etree.ElementTree as ET
 import requests
 from youtube_transcript_api import YouTubeTranscriptApi
 
-from ...core.llm import get_last_llm_model_used, require_gemini_key
+from ...core.llm import get_effective_input_char_budget, get_last_llm_model_used, require_gemini_key
 from ...core.url_safety import validate_outbound_url
 from .ai import DEFAULT_GEMINI_MODEL, call_gemini_json
 from .schema import get_settings
@@ -402,8 +402,9 @@ def _call_gemini_analysis(
     title: str,
     channel_name: str,
     transcript: str,
+    max_chars: int = 28000,
 ) -> Dict[str, Any]:
-    clipped = transcript[:28000]
+    clipped = transcript[:max_chars]
     prompt = (
         "You are an institutional equity and macro research analyst.\n"
         f"Analyze the following YouTube video transcript.\n"
@@ -510,7 +511,10 @@ def analyze_youtube_video(
             "analyzed_at": now_iso,
         }
 
-    ai_result = _call_gemini_analysis(api_key, title, channel_name, transcript)
+    yt_budget = get_effective_input_char_budget(
+        conn, "stocks", cloud_chars=32000, local_min_chars=18000, local_max_chars=96000
+    )
+    ai_result = _call_gemini_analysis(api_key, title, channel_name, transcript, max_chars=yt_budget)
     merged_tickers = sorted(set(ai_result["tickers"]) | set(fallback_tickers))[:8]
     actual_model = get_last_llm_model_used() or DEFAULT_GEMINI_MODEL
 

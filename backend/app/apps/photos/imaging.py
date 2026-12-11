@@ -370,6 +370,69 @@ def extract_video_meta_and_poster(file_path: Path) -> Tuple[int, int, Optional[f
     return width, height, duration_sec, poster
 
 
+def extract_video_sample_frames(
+    file_path: Path,
+    *,
+    duration_sec: Optional[float] = None,
+    count: int = 3,
+    max_dim: int = 768,
+) -> List[bytes]:
+    """Sample evenly spaced JPEG frames across a video clip via ffmpeg for multimodal tagging."""
+    if not file_path.exists():
+        return []
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        return []
+
+    dur = duration_sec if (duration_sec and duration_sec > 0) else _parse_mp4_duration_sec(file_path)
+    if not dur or dur <= 0:
+        dur = 6.0
+
+    n = max(1, min(4, int(count)))
+    if dur < 1.5:
+        timestamps = [0.2] if n == 1 else sorted({round(max(0.05, dur * 0.2), 2), round(max(0.1, dur * 0.65), 2)})
+    else:
+        fractions = [0.5] if n == 1 else [0.15 + (0.70 * i / (n - 1)) for i in range(n)]
+        timestamps = []
+        for frac in fractions:
+            ts = round(max(0.1, min(dur - 0.15, dur * frac)), 2)
+            if not timestamps or abs(ts - timestamps[-1]) >= 0.25:
+                timestamps.append(ts)
+
+    frames: List[bytes] = []
+    for ts in timestamps:
+        try:
+            proc = subprocess.run(
+                [
+                    ffmpeg,
+                    "-y",
+                    "-ss",
+                    f"{ts:.2f}",
+                    "-i",
+                    str(file_path),
+                    "-frames:v",
+                    "1",
+                    "-f",
+                    "image2pipe",
+                    "-vcodec",
+                    "mjpeg",
+                    "pipe:1",
+                ],
+                capture_output=True,
+                timeout=10,
+            )
+            if proc.returncode == 0 and proc.stdout:
+                with Image.open(io.BytesIO(proc.stdout)) as im:
+                    rgb = im.convert("RGB")
+                    rgb.thumbnail((max_dim, max_dim), Image.Resampling.LANCZOS)
+                    buf = io.BytesIO()
+                    rgb.save(buf, format="JPEG", quality=82)
+                    frames.append(buf.getvalue())
+        except Exception:
+            continue
+    return frames
+
+
 _FILM_PRESETS: Dict[str, Dict[str, float]] = {
     "kodak_gold": {"exposure": 0.12, "contrast": 10, "warmth": 22, "vibrance": 14, "vignette": 16},
     "ilford_hp5": {"contrast": 26, "saturation": -100, "sharpness": 18, "vignette": 28},

@@ -146,6 +146,13 @@ export interface PhotoDuplicatesResponse {
   total_reclaimable_items: number;
 }
 
+export interface PhotoBurstAiPickResponse {
+  winner_id: number;
+  reason: string;
+  model: string;
+  notes: Record<string, string>;
+}
+
 export interface PhoneDropInfoResponse {
   lan_ip: string;
   port: number;

@@ -1138,6 +1138,127 @@ def test_system_jobs_endpoints_telemetry_interval_sync_and_contention_guard(syst
     assert digest_calls == ["ran"]
 
 
+def test_gemma4_thought_channels_context_budget_and_multimodal_helpers(system_client, monkeypatch):
+    db_file, _ = system_client
+    llm._LOCAL_MODELS_CACHE.clear()
+    llm._LOCAL_PROPS_CTX_CACHE.clear()
+    llm.reset_local_llm_contention_state()
+
+    # 1. Thought tag stripping across <think>, <thought>, and <|thought|> + reasoning_content fallback
+    assert llm._strip_think_tags("<|thought|>deliberating...<|thought|>{\"ok\": true}") == '{"ok": true}'
+    assert llm._strip_think_tags("<thought>step 1</thought>\n{\"ok\": 1}") == '{"ok": 1}'
+    assert llm._extract_local_message_text({"content": "<|thought|>thinking", "reasoning_content": '{"fallback": 2}'}) == '{"fallback": 2}'
+
+    conn = database.get_connection(db_file)
+    try:
+        # Cloud route -> None n_ctx -> returns cloud_chars
+        assert llm.get_local_llm_context_length(conn, "stocks") is None
+        assert llm.get_effective_input_char_budget(conn, "stocks", cloud_chars=31000) == 31000
+
+        # Local route with Gemma 4 E4B reporting image + audio + n_ctx via /props
+        database.save_core_settings(
+            conn,
+            {
+                "local_llm_enabled": True,
+                "local_llm_url": "http://127.0.0.1:8081",
+                "local_llm_model": "gemma-4-E4B-it-Q4_K_M.gguf",
+                "local_llm_routing": "local_only",
+            },
+        )
+
+        class _MockResp:
+            def __init__(self, status_code: int, body: dict):
+                self.status_code = status_code
+                self._body = body
+                self.text = json.dumps(body)
+
+            def json(self):
+                return self._body
+
+        props_ctx_val = {"default_generation_settings": {"n_ctx": 16384}}
+        models_payload = {
+            "data": [
+                {
+                    "id": "gemma-4-E4B-it-Q4_K_M.gguf",
+                    "status": {"value": "loaded"},
+                    "architecture": {"input_modalities": ["text", "image", "audio"]},
+                }
+            ]
+        }
+
+        def _fake_get(url: str, timeout=None):
+            if url.endswith("/v1/models"):
+                return _MockResp(200, models_payload)
+            if url.endswith("/props"):
+                return _MockResp(200, props_ctx_val)
+            raise AssertionError(f"Unexpected GET {url}")
+
+        posted_bodies = []
+
+        def _fake_post(url: str, json=None, timeout=None):
+            posted_bodies.append(json)
+            assert llm.is_interactive_local_llm_busy() is True
+            return _MockResp(
+                200,
+                {
+                    "choices": [
+                        {
+                            "message": {
+                                "content": '<|thought|>checking frames<|thought|>{"caption": "Mountain sunset", "transcript": "buy nvda"}'
+                            }
+                        }
+                    ]
+                },
+            )
+
+        monkeypatch.setattr(llm.requests, "get", _fake_get)
+        monkeypatch.setattr(llm.requests, "post", _fake_post)
+
+        # Verify -c 16384 budget (~36,075 chars) vs larger -c 65536 budget
+        assert llm.get_local_llm_context_length(conn, "stocks") == 16384
+        b_16k = llm.get_effective_input_char_budget(conn, "stocks", local_min_chars=12000, local_max_chars=120000)
+        assert 34000 <= b_16k <= 38000
+
+        llm._LOCAL_PROPS_CTX_CACHE.clear()
+        props_ctx_val["default_generation_settings"]["n_ctx"] = 65536
+        b_64k = llm.get_effective_input_char_budget(conn, "stocks", local_min_chars=12000, local_max_chars=120000)
+        assert b_64k == 120000
+
+        # Vision helper accepts "image" modality (not just "vision") and handles multi-frame labels
+        vis_parsed, vis_model = llm.call_local_vision_json(
+            conn,
+            "Describe frames",
+            [b"jpeg1", b"jpeg2"],
+            image_labels=["Frame 1", "Frame 2"],
+        )
+        assert vis_parsed["caption"] == "Mountain sunset"
+        assert vis_model == "local:gemma-4-E4B-it-Q4_K_M.gguf"
+        vis_blocks = posted_bodies[-1]["messages"][0]["content"]
+        assert sum(1 for b in vis_blocks if b.get("type") == "image_url") == 2
+
+        # Audio helper sends input_audio WAV payload
+        aud_parsed, aud_model = llm.call_local_audio_json(
+            conn,
+            "Transcribe clip",
+            b"RIFF\x00\x00\x00\x00WAVEfmt ",
+            audio_format="wav",
+        )
+        assert aud_parsed["transcript"] == "buy nvda"
+        assert aud_model == "local:gemma-4-E4B-it-Q4_K_M.gguf"
+        aud_blocks = posted_bodies[-1]["messages"][0]["content"]
+        assert aud_blocks[1]["type"] == "input_audio"
+        assert aud_blocks[1]["input_audio"]["format"] == "wav"
+
+        # Clear error when model lacks audio modality (--mmproj missing)
+        llm._LOCAL_MODELS_CACHE.clear()
+        models_payload["data"][0]["architecture"]["input_modalities"] = ["text"]
+        with pytest.raises(ValueError, match="mmproj"):
+            llm.call_local_audio_json(conn, "Transcribe", b"RIFF1234WAVE")
+    finally:
+        llm.reset_local_llm_contention_state()
+        conn.close()
+
+
 
 
 

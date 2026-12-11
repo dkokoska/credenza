@@ -24,6 +24,7 @@ import {
   Send,
   ShieldAlert,
   Sparkles,
+  Square,
   Sun,
   Trash2,
   Trophy,
@@ -834,12 +835,44 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
             <div ref={endRef} />
           </div>
 
+          {(controller.localAudioState !== "idle" || controller.localAudioError) && (
+            <div
+              className={`shrink-0 flex items-center justify-between gap-2 rounded-xl border px-2.5 py-1.5 text-xs ${
+                controller.localAudioError
+                  ? "border-rose-500/40 bg-rose-500/10 text-rose-200"
+                  : controller.localAudioState === "recording_memo"
+                  ? "border-amber-500/45 bg-amber-500/10 text-amber-200"
+                  : "border-cyan-500/45 bg-cyan-500/10 text-cyan-200"
+              }`}
+            >
+              <span className="truncate">
+                {controller.localAudioError
+                  ? controller.localAudioError
+                  : controller.localAudioState === "recording_memo"
+                  ? "Recording private offline Voice Memo (Gemma 4)… click Stop to save to Memory."
+                  : controller.localAudioState === "recording_chat"
+                  ? "Recording offline Voice Message (Gemma 4)… click Stop to send."
+                  : "Transcribing audio locally via Gemma 4 E4B…"}
+              </span>
+              {(controller.localAudioState === "recording_chat" ||
+                controller.localAudioState === "recording_memo") && (
+                <button
+                  type="button"
+                  onClick={controller.cancelLocalAudio}
+                  className="text-[11px] font-semibold underline shrink-0 hover:text-rose-200"
+                >
+                  Cancel
+                </button>
+              )}
+            </div>
+          )}
+
           <form
             onSubmit={(e) => {
               e.preventDefault();
               void handleSendChat();
             }}
-            className={`shrink-0 flex items-end gap-2 pt-2 border-t ${cls.divider}`}
+            className={`shrink-0 flex items-end gap-1.5 pt-2 border-t ${cls.divider}`}
           >
             <textarea
               rows={2}
@@ -860,6 +893,49 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
                 isStage ? "text-lg" : "text-xs"
               } ${cls.input}`}
             />
+            <button
+              type="button"
+              disabled={controller.chatLoading || controller.localAudioState === "processing"}
+              onClick={() => void controller.toggleLocalAudio("chat")}
+              title="Offline voice message via Local Gemma 4 E4B Audio (100% local)"
+              className={`p-3 rounded-xl border disabled:opacity-45 font-bold shrink-0 transition ${
+                controller.localAudioState === "recording_chat"
+                  ? "bg-rose-500 border-rose-400 text-slate-950 animate-pulse"
+                  : `${cls.badge} ${cls.textSecondary} hover:border-cyan-400/60 hover:text-cyan-200`
+              }`}
+            >
+              {controller.localAudioState === "recording_chat" ? (
+                <Square className={isStage ? "w-5 h-5" : "w-4 h-4"} />
+              ) : (
+                <Mic className={isStage ? "w-5 h-5" : "w-4 h-4"} />
+              )}
+            </button>
+            <button
+              type="button"
+              disabled={controller.chatLoading || controller.localAudioState === "processing"}
+              onClick={() => {
+                void controller.toggleLocalAudio("memo").then((res) => {
+                  if (res?.mode === "memo" && res.memory) {
+                    setStatusNotice({
+                      ok: true,
+                      text: `Saved offline voice memo (${res.audio_model}): "${res.memory.title}"`,
+                    });
+                  }
+                });
+              }}
+              title="Record private offline Voice Memo into Metis Memory (Gemma 4 E4B)"
+              className={`p-3 rounded-xl border disabled:opacity-45 font-bold shrink-0 transition ${
+                controller.localAudioState === "recording_memo"
+                  ? "bg-amber-400 border-amber-300 text-slate-950 animate-pulse"
+                  : `${cls.badge} ${cls.textSecondary} hover:border-amber-400/60 hover:text-amber-200`
+              }`}
+            >
+              {controller.localAudioState === "recording_memo" ? (
+                <Square className={isStage ? "w-5 h-5" : "w-4 h-4"} />
+              ) : (
+                <BookmarkPlus className={isStage ? "w-5 h-5" : "w-4 h-4"} />
+              )}
+            </button>
             <button
               type="submit"
               disabled={controller.chatLoading || !chatInput.trim()}

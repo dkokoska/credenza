@@ -13,6 +13,7 @@ from ...core.llm import (
     _require_gemini_key,
     _str_list,
     call_gemini_json,
+    get_effective_input_char_budget,
     get_last_llm_model_used,
 )
 from ...core.url_safety import validate_outbound_url
@@ -391,7 +392,10 @@ def summarize_sec_filing(
     clean_text = _html_to_text(resp.text)
     if len(clean_text) < 100:
         raise ValueError("SEC filing returned insufficient readable text.")
-    excerpt = _slice_filing_text(clean_text, form_clean, limit=18000)
+    excerpt_limit = get_effective_input_char_budget(
+        conn, "stocks", cloud_chars=28000, local_min_chars=18000, local_max_chars=96000
+    )
+    excerpt = _slice_filing_text(clean_text, form_clean, limit=excerpt_limit)
 
     prompt = (
         f"You are an institutional equity research analyst summarizing an SEC {form_clean} filing for {sym}.\n"
@@ -456,12 +460,14 @@ def _extract_diff_sections(text: str, form: str, limit: int = 14000) -> str:
     if len(text) <= limit:
         return text
 
+    risk_budget = max(3500, int(limit * 0.40))
+    mda_budget = max(5000, limit - risk_budget)
     risk_pos = _find_section_body(
         text,
         ("item 1a. risk factors", "item 1a risk factors", "risk factors"),
         min_body_chars=1000,
     )
-    risk_slice = text[risk_pos : risk_pos + 5500] if risk_pos != -1 else ""
+    risk_slice = text[risk_pos : risk_pos + risk_budget] if risk_pos != -1 else ""
 
     mda_anchors = (
         ("item 7. management", "management's discussion and analysis", "management’s discussion and analysis")
@@ -469,7 +475,7 @@ def _extract_diff_sections(text: str, form: str, limit: int = 14000) -> str:
         else ("item 2. management", "management's discussion and analysis", "management’s discussion and analysis")
     )
     mda_pos = _find_section_body(text, mda_anchors, min_body_chars=1500)
-    mda_slice = text[mda_pos : mda_pos + 8000] if mda_pos != -1 else ""
+    mda_slice = text[mda_pos : mda_pos + mda_budget] if mda_pos != -1 else ""
 
     combined = "\n\n".join(s for s in (risk_slice, mda_slice) if s)
     if combined:
@@ -560,8 +566,12 @@ def diff_sec_filings(
     if cur_resp.status_code != 200 or prior_resp.status_code != 200:
         raise ValueError("Could not download both SEC filings for YoY comparison.")
 
-    cur_text = _extract_diff_sections(_html_to_text(cur_resp.text), form_clean)
-    prior_text = _extract_diff_sections(_html_to_text(prior_resp.text), form_clean)
+    total_diff_budget = get_effective_input_char_budget(
+        conn, "stocks", cloud_chars=28000, local_min_chars=16000, local_max_chars=90000
+    )
+    per_filing_limit = max(8000, total_diff_budget // 2)
+    cur_text = _extract_diff_sections(_html_to_text(cur_resp.text), form_clean, limit=per_filing_limit)
+    prior_text = _extract_diff_sections(_html_to_text(prior_resp.text), form_clean, limit=per_filing_limit)
     if len(cur_text) < 100 or len(prior_text) < 100:
         raise ValueError("SEC filings returned insufficient readable text for comparison.")
 
@@ -653,9 +663,14 @@ def analyze_earnings_call(
         if len(text) < 150:
             raise ValueError("Please paste at least 150 characters of an earnings call transcript or provide a YouTube call URL.")
 
-    if len(text) > 28000:
-        prepared = text[:16000]
-        qa = text[-12000:]
+    call_budget = get_effective_input_char_budget(
+        conn, "stocks", cloud_chars=36000, local_min_chars=20000, local_max_chars=100000
+    )
+    if len(text) > call_budget:
+        prepared_len = max(8000, int(call_budget * 0.58))
+        qa_len = max(6000, call_budget - prepared_len)
+        prepared = text[:prepared_len]
+        qa = text[-qa_len:]
         excerpt = f"[PREPARED REMARKS]\n{prepared}\n\n[ANALYST Q&A]\n{qa}"
     else:
         excerpt = text

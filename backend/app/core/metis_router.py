@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import html
 from typing import Any, Dict, List, Optional
 
@@ -9,6 +10,7 @@ from pydantic import BaseModel, Field
 
 from .agent_runtime import delete_core_agent_thread, get_core_agent_thread, list_core_agent_threads
 from .database import get_connection
+from .llm import call_local_audio_json
 from .metis_agent import (
     check_and_notify_desk_timer_completion,
     resolve_metis_pending_action,
@@ -90,6 +92,15 @@ class MetisChatRequest(BaseModel):
     channel: str = "web"
     active_context: Optional[Dict[str, Any]] = None
     screen_image_b64: Optional[str] = None
+
+
+class MetisLocalAudioRequest(BaseModel):
+    audio_wav_b64: str
+    mode: str = "chat"  # "chat" | "memo"
+    thread_id: Optional[int] = None
+    channel: str = "web"
+    active_context: Optional[Dict[str, Any]] = None
+    category: Optional[str] = None
 
 
 class MetisMemoryRequest(BaseModel):
@@ -268,6 +279,100 @@ def metis_chat(payload: MetisChatRequest):
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.post("/local-audio")
+def metis_local_audio(payload: MetisLocalAudioRequest):
+    """Process private microphone WAV audio 100% locally via Gemma 4 E4B (chat or offline voice memo)."""
+    mode = (payload.mode or "chat").strip().lower()
+    if mode not in ("chat", "memo"):
+        raise HTTPException(status_code=400, detail="mode must be 'chat' or 'memo'.")
+
+    raw_b64 = (payload.audio_wav_b64 or "").strip()
+    if "," in raw_b64 and raw_b64.lower().startswith("data:"):
+        raw_b64 = raw_b64.split(",", 1)[1].strip()
+    if not raw_b64:
+        raise HTTPException(status_code=400, detail="audio_wav_b64 is required.")
+
+    try:
+        wav_bytes = base64.b64decode(raw_b64, validate=True)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid base64 WAV audio: {exc}") from exc
+
+    if len(wav_bytes) < 64:
+        raise HTTPException(status_code=400, detail="Audio clip is too short.")
+    if len(wav_bytes) > 12_000_000:
+        raise HTTPException(status_code=400, detail="Audio clip exceeds 12 MB limit.")
+
+    conn = get_connection()
+    try:
+        if mode == "memo":
+            prompt = (
+                "Listen carefully to this private voice memo and organize it into an offline Metis memory.\n"
+                "Return strict JSON with exact keys:\n"
+                '{\n'
+                '  "transcript": "<verbatim transcript of what was spoken>",\n'
+                '  "title": "<concise 3-7 word memo title>",\n'
+                '  "summary": "<clear, self-contained note capturing every key detail>",\n'
+                '  "category": "preference|investing_rule|retirement|goal|gaming|project|note"\n'
+                '}'
+            )
+            parsed, audio_model = call_local_audio_json(
+                conn, prompt, wav_bytes, audio_format="wav", temperature=0.15, timeout=90
+            )
+            transcript = str(parsed.get("transcript") or parsed.get("summary") or "").strip()
+            if not transcript:
+                raise ValueError("Could not transcribe speech from audio clip.")
+            memo_title = str(parsed.get("title") or "").strip()[:120] or "Offline Voice Memo"
+            memo_body = str(parsed.get("summary") or transcript).strip()[:2000]
+            parsed_cat = str(parsed.get("category") or "note").strip().lower()
+            valid_cats = {"preference", "investing_rule", "retirement", "goal", "gaming", "project", "note"}
+            if parsed_cat not in valid_cats:
+                parsed_cat = "note"
+            eff_cat = (payload.category or "").strip().lower() or parsed_cat
+            memory = create_memory(
+                conn,
+                category=eff_cat,
+                title=memo_title,
+                content=memo_body,
+                importance=3,
+                pinned=True,
+                source="local_audio",
+            )
+            return {
+                "mode": "memo",
+                "transcript": transcript,
+                "audio_model": audio_model,
+                "memory": memory,
+            }
+
+        prompt = (
+            "Listen carefully to this voice message and transcribe what the speaker said verbatim.\n"
+            'Return strict JSON with exact shape: {"transcript": "<verbatim transcript>"}'
+        )
+        parsed, audio_model = call_local_audio_json(
+            conn, prompt, wav_bytes, audio_format="wav", temperature=0.1, timeout=90
+        )
+        transcript = str(parsed.get("transcript") or parsed.get("text") or "").strip()
+        if not transcript:
+            raise ValueError("Could not transcribe speech from audio clip.")
+        turn_result = run_metis_turn(
+            conn,
+            transcript,
+            thread_id=payload.thread_id,
+            channel=payload.channel,
+            active_context=payload.active_context,
+        )
+        return {
+            "mode": "chat",
+            "transcript": transcript,
+            "audio_model": audio_model,
+            "chat": turn_result,
+        }
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     finally:
         conn.close()
 

@@ -814,3 +814,104 @@ def test_sorting_facets_parallel_move_tracking_and_date_repair(photos_env):
     r_patch_dt = client.patch(f"/api/photos/items/{delta_id}", json={"captured_at": "2021-06-20"})
     assert r_patch_dt.status_code == 200
     assert r_patch_dt.json()["captured_date"] == "2021-06-20"
+
+
+def test_gemma4_multiframe_video_vision_and_burst_ai_picker(photos_env, monkeypatch):
+    vault: Path = photos_env["vault_root"]
+    core_db: Path = photos_env["core_db"]
+    client: TestClient = photos_env["client"]
+
+    conn = database.get_connection(core_db)
+    database.save_core_settings(
+        conn,
+        {
+            "local_llm_enabled": True,
+            "local_llm_url": "http://127.0.0.1:8081",
+            "local_llm_model": "gemma-4-E4B-it",
+        },
+    )
+    conn.close()
+
+    # Create 2 visually similar burst JPEGs and 1 synthetic .mp4 entry
+    b1 = _make_jpeg_bytes(color=(80, 120, 210), dt_str="2026:07:01 11:00:00")
+    b2 = _make_jpeg_bytes(color=(82, 121, 208), dt_str="2026:07:01 11:00:01")
+    (vault / "portrait_blink.jpg").write_bytes(b1)
+    (vault / "portrait_smile.jpg").write_bytes(b2)
+    (vault / "beach_clip.mp4").write_bytes(b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom")
+
+    client.post("/api/photos/scan")
+    items = client.get("/api/photos/items").json()["items"]
+    by_name = {it["filename"]: it for it in items}
+    id_blink = by_name["portrait_blink.jpg"]["id"]
+    id_smile = by_name["portrait_smile.jpg"]["id"]
+    id_vid = by_name["beach_clip.mp4"]["id"]
+
+    from app.apps.photos import ai_studio
+
+    monkeypatch.setattr(ai_studio, "get_loaded_local_model", lambda _url: ("gemma-4-E4B-it", ["text", "image", "audio"]))
+    monkeypatch.setattr(
+        ai_studio,
+        "extract_video_sample_frames",
+        lambda *_args, **_kwargs: [_make_jpeg_bytes(color=(10, 80, 140)), _make_jpeg_bytes(color=(20, 120, 180)), _make_jpeg_bytes(color=(30, 150, 220))],
+    )
+
+    seen_calls: list[dict[str, Any]] = []
+
+    def _fake_post(url: str, json: Any = None, timeout: Any = None):
+        seen_calls.append(json)
+        blocks = json["messages"][0]["content"]
+        img_count = sum(1 for b in blocks if isinstance(b, dict) and b.get("type") == "image_url")
+        prompt_text = str(blocks[0].get("text") or "")
+        if "burst sequence" in prompt_text:
+            return _FakeHttpResp(
+                200,
+                {
+                    "choices": [
+                        {
+                            "message": {
+                                "content": (
+                                    f"<|thought|>Candidate {id_smile} has eyes open<|thought|>"
+                                    f'{{"winner_id": {id_smile}, "reason": "Subject eyes are open with natural smile and crisp focus.", '
+                                    f'"notes": {{"{id_smile}": "Eyes open, sharp smile", "{id_blink}": "Mid-blink"}}}}'
+                                )
+                            }
+                        }
+                    ]
+                },
+            )
+        # Video multi-frame response
+        assert img_count == 3
+        return _FakeHttpResp(
+            200,
+            {
+                "choices": [
+                    {
+                        "message": {
+                            "content": (
+                                '{"caption": "Golden retriever running through surf at sunset", '
+                                '"scene": "Pets", "tags": ["dog", "beach", "ocean"], "ocr_text": "MARIN BEACH"}'
+                            )
+                        }
+                    }
+                ]
+            },
+        )
+
+    monkeypatch.setattr(ai_studio.requests, "post", _fake_post)
+
+    # 1. Multi-frame video tagging via Gemma 4 "image" modality
+    r_vid = client.post("/api/photos/ai/vision", json={"photo_ids": [id_vid], "provider": "local"})
+    assert r_vid.status_code == 200
+    vid_item = r_vid.json()["items"][0]
+    assert "Golden retriever" in vid_item["ai_caption"]
+    assert "MARIN BEACH" in vid_item["ocr_text"]
+    assert len(client.get("/api/photos/items", params={"q": "retriever"}).json()["items"]) == 1
+
+    # 2. Local Vision Burst Winner Picker endpoint
+    r_pick = client.post("/api/photos/duplicates/ai-pick", json={"photo_ids": [id_blink, id_smile]})
+    assert r_pick.status_code == 200
+    pick = r_pick.json()
+    assert pick["winner_id"] == id_smile
+    assert "eyes are open" in pick["reason"]
+    assert pick["model"] == "local:gemma-4-E4B-it"
+    assert pick["notes"][str(id_blink)] == "Mid-blink"
