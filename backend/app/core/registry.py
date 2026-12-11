@@ -168,6 +168,17 @@ APP_DEFINITIONS: List[AppDefinition] = [
                 min_interval_sec=120,
                 max_interval_sec=14400,
             ),
+            BackgroundJobDefinition(
+                id="photos_local_faces",
+                app_id="photos",
+                name="Darkroom Local Face Indexer",
+                description="Detects and clusters faces locally on GPU/CPU for the People & Explore views (100% offline).",
+                default_enabled=False,
+                requires_local_llm=False,
+                default_interval_sec=3600,
+                min_interval_sec=300,
+                max_interval_sec=28800,
+            ),
         ],
     ),
     AppDefinition(

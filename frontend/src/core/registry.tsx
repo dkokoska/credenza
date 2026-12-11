@@ -190,6 +190,7 @@ const SIDEQUEST_NAV_ITEMS = [
 
 const PHOTOS_NAV_ITEMS = [
   { id: "photos_timeline", label: "Timeline", hash: "#/photos/timeline", icon: <Calendar className="w-4 h-4" /> },
+  { id: "photos_explore", label: "Explore", hash: "#/photos/explore", icon: <Compass className="w-4 h-4" /> },
   { id: "photos_albums", label: "Albums & Folders", hash: "#/photos/albums", icon: <ImageIcon className="w-4 h-4" /> },
   { id: "photos_studio", label: "Darkroom Studio", hash: "#/photos/studio", icon: <Sliders className="w-4 h-4" /> },
   { id: "photos_ai_lab", label: "AI Lab", hash: "#/photos/ai-lab", icon: <Sparkles className="w-4 h-4" /> },

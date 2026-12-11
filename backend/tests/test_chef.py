@@ -1128,7 +1128,15 @@ def test_chef_fast_lane_local_llm_and_flux_batch_painter(chef_client, monkeypatc
     from app.apps.chef import photo_painter
     from app.core import scheduler
 
-    assert photo_painter.is_local_flux_available()["diffusers_installed"] is True
+    avail_initial = photo_painter.is_local_flux_available()
+    assert isinstance(avail_initial["diffusers_installed"], bool)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(photo_painter.importlib.util, "find_spec", lambda _name: object())
+        assert photo_painter.is_local_flux_available()["diffusers_installed"] is True
+
+        mp.setattr(photo_painter.importlib.util, "find_spec", lambda _name: None)
+        assert photo_painter.is_local_flux_available()["diffusers_installed"] is False
 
     core_db, c_db, client = chef_client
     core_conn = database.get_connection(core_db)
@@ -1266,10 +1274,37 @@ def test_chef_fast_lane_local_llm_and_flux_batch_painter(chef_client, monkeypatc
 
 
 def test_chef_two_phase_gpu_pinned_batch_oom_fallback_and_scheduler_batch_size(chef_client, monkeypatch):
+    import contextlib
+    import sys
     from types import SimpleNamespace
-    import torch
+    import numpy as np
     from app.apps.chef import photo_painter
     from app.core import scheduler
+
+    class _FakeTensor:
+        def __init__(self, arr: np.ndarray):
+            self.arr = arr
+
+        @property
+        def shape(self):
+            return self.arr.shape
+
+        def __getitem__(self, item):
+            return _FakeTensor(self.arr[item])
+
+        def to(self, _dev):
+            return self
+
+    fake_torch = SimpleNamespace(
+        device=lambda s: str(s),
+        cuda=SimpleNamespace(is_available=lambda: True),
+        inference_mode=contextlib.nullcontext,
+        ones=lambda shape: _FakeTensor(np.ones(shape, dtype=np.float32)),
+        zeros=lambda shape: _FakeTensor(np.zeros(shape, dtype=np.float32)),
+        cat=lambda seq, dim=0: _FakeTensor(np.concatenate([x.arr for x in seq], axis=dim)),
+    )
+    monkeypatch.setitem(sys.modules, "torch", fake_torch)
+    torch = fake_torch
 
     core_db, c_db, client = chef_client
     moves = []

@@ -39,6 +39,7 @@ import { PhotoAlbumsFoldersView } from "./components/PhotoAlbumsFoldersView";
 import { PhotoCastModal } from "./components/PhotoCastModal";
 import { PhotoCullDuplicatesView } from "./components/PhotoCullDuplicatesView";
 import { PhotoDateRepairModal } from "./components/PhotoDateRepairModal";
+import { PhotoExploreView } from "./components/PhotoExploreView";
 import { PhotoFilmstripLoupeView } from "./components/PhotoFilmstripLoupeView";
 import { PhotoFolderSidebar } from "./components/PhotoFolderSidebar";
 import { PhotoImportDropView } from "./components/PhotoImportDropView";
@@ -47,6 +48,7 @@ import { PhotoMetadataTableView } from "./components/PhotoMetadataTableView";
 import { PhotoWorldMapView } from "./components/PhotoWorldMapView";
 import { VirtualizedPhotoGrid } from "./components/VirtualizedPhotoGrid";
 import type {
+  CastFilterPreset,
   ImportProgressStatus,
   PhotoAlbum,
   PhotoAspectMode,
@@ -121,6 +123,12 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
   const [hideRejects, setHideRejects] = useState(false);
   const [cameraFilter, setCameraFilter] = useState("");
   const [locationFilter, setLocationFilter] = useState("");
+  const [personId, setPersonId] = useState<number | null>(null);
+  const [personName, setPersonName] = useState("");
+  const [sceneFilter, setSceneFilter] = useState("");
+  const [tagFilter, setTagFilter] = useState("");
+  const [dateFrom, setDateFrom] = useState("");
+  const [dateTo, setDateTo] = useState("");
   const [noGpsOnly, setNoGpsOnly] = useState(false);
   const [noCameraExif, setNoCameraExif] = useState(false);
   const [viewingTrash, setViewingTrash] = useState(false);
@@ -164,7 +172,12 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
   const [studioItem, setStudioItem] = useState<PhotoItem | null>(null);
   const [aiLabItem, setAiLabItem] = useState<PhotoItem | null>(null);
   const [batchAlbumId, setBatchAlbumId] = useState<string>("");
-  const [castModal, setCastModal] = useState<{ open: boolean; photoIds: number[]; label?: string }>({
+  const [castModal, setCastModal] = useState<{
+    open: boolean;
+    photoIds: number[];
+    label?: string;
+    initialFilter?: CastFilterPreset | null;
+  }>({
     open: false,
     photoIds: [],
   });
@@ -260,6 +273,11 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
       hide_rejects: hideRejects || undefined,
       camera_model: cameraFilter || undefined,
       location_label: locationFilter || undefined,
+      person_id: personId,
+      scene: sceneFilter || undefined,
+      tag: tagFilter || undefined,
+      date_from: dateFrom || undefined,
+      date_to: dateTo || undefined,
       has_gps: noGpsOnly ? false : undefined,
       no_camera_exif: noCameraExif || undefined,
       trashed: viewingTrash,
@@ -281,6 +299,11 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
       hideRejects,
       cameraFilter,
       locationFilter,
+      personId,
+      sceneFilter,
+      tagFilter,
+      dateFrom,
+      dateTo,
       noGpsOnly,
       noCameraExif,
       viewingTrash,
@@ -493,6 +516,12 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
     setHideRejects(false);
     setCameraFilter("");
     setLocationFilter("");
+    setPersonId(null);
+    setPersonName("");
+    setSceneFilter("");
+    setTagFilter("");
+    setDateFrom("");
+    setDateTo("");
     setNoGpsOnly(false);
     setNoCameraExif(false);
     setViewingTrash(false);
@@ -569,6 +598,11 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
       hideRejects ||
       cameraFilter ||
       locationFilter ||
+      personId != null ||
+      sceneFilter ||
+      tagFilter ||
+      dateFrom ||
+      dateTo ||
       noGpsOnly ||
       noCameraExif ||
       viewingTrash
@@ -581,6 +615,10 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
     (hideRejects ? 1 : 0) +
     (cameraFilter ? 1 : 0) +
     (locationFilter ? 1 : 0) +
+    (personId != null ? 1 : 0) +
+    (sceneFilter ? 1 : 0) +
+    (tagFilter ? 1 : 0) +
+    (dateFrom || dateTo ? 1 : 0) +
     (noGpsOnly ? 1 : 0) +
     (noCameraExif ? 1 : 0) +
     (viewingTrash ? 1 : 0) +
@@ -617,6 +655,40 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
         key: "hideRejects",
         label: "No Rejects",
         onClear: () => setHideRejects(false),
+      });
+    }
+    if (personId != null) {
+      chips.push({
+        key: "person",
+        label: `Person: ${personName || `#${personId}`}`,
+        onClear: () => {
+          setPersonId(null);
+          setPersonName("");
+        },
+      });
+    }
+    if (sceneFilter) {
+      chips.push({
+        key: "scene",
+        label: `Scene: ${sceneFilter}`,
+        onClear: () => setSceneFilter(""),
+      });
+    }
+    if (tagFilter) {
+      chips.push({
+        key: "tag",
+        label: `#${tagFilter}`,
+        onClear: () => setTagFilter(""),
+      });
+    }
+    if (dateFrom || dateTo) {
+      chips.push({
+        key: "dates",
+        label: `${dateFrom || "..."} → ${dateTo || "..."}`,
+        onClear: () => {
+          setDateFrom("");
+          setDateTo("");
+        },
       });
     }
     if (locationFilter) {
@@ -664,6 +736,12 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
     flagFilter,
     hideRejects,
     locationFilter,
+    personId,
+    personName,
+    sceneFilter,
+    tagFilter,
+    dateFrom,
+    dateTo,
     cameraFilter,
     folderFilter,
     albumId,
@@ -734,13 +812,46 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
 
           <button
             type="button"
-            onClick={() =>
-              setCastModal({
-                open: true,
-                photoIds: selectedIds.size > 0 ? Array.from(selectedIds) : [],
-                label: selectedIds.size > 0 ? `Selected (${selectedIds.size})` : undefined,
-              })
-            }
+            onClick={() => {
+              if (selectedIds.size > 0) {
+                setCastModal({
+                  open: true,
+                  photoIds: Array.from(selectedIds),
+                  label: `Selected (${selectedIds.size})`,
+                });
+              } else if (
+                personId != null ||
+                locationFilter ||
+                sceneFilter ||
+                tagFilter ||
+                dateFrom ||
+                dateTo
+              ) {
+                const labelParts = [
+                  personName || (personId != null ? `Person #${personId}` : ""),
+                  locationFilter,
+                  sceneFilter,
+                  tagFilter ? `#${tagFilter}` : "",
+                ].filter(Boolean);
+                setCastModal({
+                  open: true,
+                  photoIds: [],
+                  label: labelParts.join(" · ") || "Filtered Mix",
+                  initialFilter: {
+                    person_id: personId,
+                    person_name: personName || undefined,
+                    location_label: locationFilter || undefined,
+                    scene: sceneFilter || undefined,
+                    tag: tagFilter || undefined,
+                    date_from: dateFrom || undefined,
+                    date_to: dateTo || undefined,
+                    favorites_only: favoritesOnly,
+                  },
+                });
+              } else {
+                setCastModal({ open: true, photoIds: [] });
+              }
+            }}
             title="Cast to Apple TV, Google TV Streamer, or Fire TV"
             className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border font-semibold transition ${
               castSession?.active
@@ -1390,6 +1501,8 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
                 hideRejects={hideRejects}
                 cameraFilter={cameraFilter}
                 locationFilter={locationFilter}
+                personId={personId}
+                sceneFilter={sceneFilter}
                 noGpsOnly={noGpsOnly}
                 noCameraExif={noCameraExif}
                 viewingTrash={viewingTrash}
@@ -1400,6 +1513,11 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
                 onToggleHideRejects={() => setHideRejects((v) => !v)}
                 onSelectCamera={setCameraFilter}
                 onSelectLocation={setLocationFilter}
+                onSelectPerson={(id, name) => {
+                  setPersonId(id);
+                  setPersonName(name || "");
+                }}
+                onSelectScene={setSceneFilter}
                 onToggleNoGps={() => setNoGpsOnly((v) => !v)}
                 onToggleNoCameraExif={() => setNoCameraExif((v) => !v)}
                 onToggleTrash={(open) => {
@@ -1500,6 +1618,36 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
             )}
           </div>
         </>
+      )}
+
+      {tab === "photos_explore" && (
+        <PhotoExploreView
+          facets={facets}
+          onOpenInTimeline={(f) => {
+            resetFilters();
+            if (f.person_id != null) {
+              setPersonId(f.person_id);
+              setPersonName(f.person_name || "");
+            }
+            if (f.location_label) setLocationFilter(f.location_label);
+            if (f.scene) setSceneFilter(f.scene);
+            if (f.tag) setTagFilter(f.tag);
+            if (f.date_from) setDateFrom(f.date_from);
+            if (f.date_to) setDateTo(f.date_to);
+            if (f.q) setSearchQ(f.q);
+            if (f.favorites_only) setFavoritesOnly(true);
+            onNavigateHash("#/photos/timeline");
+          }}
+          onCastPreset={(preset, label) =>
+            setCastModal({
+              open: true,
+              photoIds: [],
+              label,
+              initialFilter: preset,
+            })
+          }
+          onMetadataChanged={() => void loadMetadata()}
+        />
       )}
 
       {tab === "photos_albums" && (
@@ -1628,6 +1776,12 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
               label: it.location_label || it.filename,
             });
           }}
+          onFilterByPerson={(pid, pname) => {
+            resetFilters();
+            setPersonId(pid);
+            setPersonName(pname);
+            onNavigateHash("#/photos/timeline");
+          }}
         />
       )}
 
@@ -1637,6 +1791,7 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
           albums={albums}
           initialPhotoIds={castModal.photoIds}
           initialSourceLabel={castModal.label}
+          initialFilter={castModal.initialFilter}
           onCastStarted={(sess) => setCastSession(sess.active ? sess : null)}
           onClose={() => setCastModal({ open: false, photoIds: [] })}
         />

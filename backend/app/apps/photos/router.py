@@ -20,12 +20,29 @@ from .db import (
     init_photos_db,
     list_albums,
     permanent_delete_photo_by_id,
+    photos_faces_thumbs_dir,
     photos_thumbs_dir,
     resolve_photos_root,
     restore_photo_by_id,
     row_to_photo_item,
     sync_photo_fts,
     trash_photo_by_id,
+)
+from .explore import (
+    _escape_like_json_tag,
+    create_smart_topic,
+    delete_smart_topic,
+    get_places_and_trips,
+    get_subjects_summary,
+)
+from .faces import (
+    get_face_scan_progress,
+    get_photo_faces,
+    list_people,
+    merge_people,
+    scan_faces_batch,
+    start_background_face_scan,
+    update_person,
 )
 from .imaging import (
     _open_display_image,
@@ -53,8 +70,11 @@ from .integrations import (
     match_photos_for_trip,
 )
 from .models import (
+    FaceScanRequest,
     ParlorPhotoPackRequest,
     ParlorPhotoPackResponse,
+    PersonMergeRequest,
+    PersonUpdateRequest,
     PhoneDropInfoResponse,
     PhotoAiGenerateRequest,
     PhotoAlbum,
@@ -78,6 +98,7 @@ from .models import (
     PhotoListResponse,
     PhotosSettingsUpdate,
     PhotoVisionAnalyzeRequest,
+    SmartTopicCreateRequest,
     TakeoutImportRequest,
     TimelineBucket,
     TripPhotoMatchesResponse,
@@ -267,9 +288,51 @@ def read_photos_facets():
             FROM photos
             """
         ).fetchone()
+        scene_rows = conn.execute(
+            """
+            SELECT LOWER(TRIM(ai_scene)) AS scene_key, COUNT(*) AS cnt
+            FROM photos
+            WHERE trashed = 0 AND TRIM(ai_scene) != ''
+            GROUP BY scene_key
+            ORDER BY cnt DESC, scene_key ASC
+            LIMIT 25
+            """
+        ).fetchall()
+        scenes = [
+            PhotoFacetBucket(
+                value=str(r["scene_key"]),
+                label=str(r["scene_key"]).replace("_", " ").title(),
+                count=int(r["cnt"]),
+            )
+            for r in scene_rows
+        ]
+
+        people_rows = conn.execute(
+            """
+            SELECT pp.id, pp.name, COUNT(DISTINCT pf.photo_id) AS cnt
+            FROM photo_people pp
+            JOIN photo_faces pf ON pf.person_id = pp.id
+            JOIN photos p ON p.id = pf.photo_id
+            WHERE p.trashed = 0 AND pp.hidden = 0 AND TRIM(pp.name) != ''
+            GROUP BY pp.id
+            ORDER BY cnt DESC, pp.name COLLATE NOCASE ASC
+            LIMIT 25
+            """
+        ).fetchall()
+        people = [
+            PhotoFacetBucket(
+                value=str(int(r["id"])),
+                label=str(r["name"]),
+                count=int(r["cnt"]),
+            )
+            for r in people_rows
+        ]
+
         return PhotoFacetsResponse(
             cameras=cameras,
             locations=locations,
+            scenes=scenes,
+            people=people,
             flags=flags,
             media_types=media_types,
             no_gps_count=int(counts_row["no_gps"] or 0),
@@ -371,6 +434,11 @@ def list_photos_items(
     trashed: bool = Query(default=False),
     camera_model: Optional[str] = Query(default=None),
     location_label: Optional[str] = Query(default=None),
+    person_id: Optional[int] = Query(default=None),
+    scene: Optional[str] = Query(default=None),
+    tag: Optional[str] = Query(default=None),
+    date_from: Optional[str] = Query(default=None),
+    date_to: Optional[str] = Query(default=None),
     no_camera_exif: bool = Query(default=False),
     hide_rejects: bool = Query(default=False),
     sort_by: str = Query(default="captured_at"),
@@ -463,6 +531,30 @@ def list_photos_items(
 
         if no_camera_exif:
             where.append("p.camera_make = '' AND p.camera_model = ''")
+
+        if person_id is not None:
+            joins.append("JOIN photo_faces pf_f ON pf_f.photo_id = p.id")
+            where.append("pf_f.person_id = ?")
+            params.append(int(person_id))
+
+        if scene is not None and scene.strip():
+            where.append("LOWER(TRIM(p.ai_scene)) = LOWER(?)")
+            params.append(scene.strip())
+
+        if tag is not None and tag.strip():
+            pat = _escape_like_json_tag(tag.strip())
+            where.append(
+                "(LOWER(p.ai_tags_json) LIKE ? ESCAPE '\\' OR LOWER(p.user_tags_json) LIKE ? ESCAPE '\\')"
+            )
+            params.extend([pat, pat])
+
+        if date_from is not None and date_from.strip():
+            where.append("p.captured_date >= ?")
+            params.append(date_from.strip())
+
+        if date_to is not None and date_to.strip():
+            where.append("p.captured_date <= ?")
+            params.append(date_to.strip())
 
         direction = "ASC" if (sort_dir or "").strip().lower() == "asc" else "DESC"
         sb = (sort_by or "captured_at").strip().lower()
@@ -1453,6 +1545,13 @@ async def start_tv_cast_endpoint(payload: TvSessionStartRequest):
             device_id=payload.device_id,
             source=payload.source,
             photo_ids=payload.photo_ids,
+            person_id=payload.person_id,
+            location_label=payload.location_label,
+            scene=payload.scene,
+            tag=payload.tag,
+            date_from=payload.date_from,
+            date_to=payload.date_to,
+            favorites_only=payload.favorites_only,
             interval_sec=payload.interval_sec,
             shuffle=payload.shuffle,
             port=payload.port,
@@ -1478,3 +1577,128 @@ async def control_tv_cast_session_endpoint(payload: TvSessionControlRequest):
         index=payload.index,
         interval_sec=payload.interval_sec,
     )
+
+
+@router.get("/explore/subjects")
+def read_explore_subjects_endpoint():
+    _, active_root, _ = _vault_ctx()
+    pconn = get_photos_connection(active_root)
+    try:
+        return get_subjects_summary(pconn)
+    finally:
+        pconn.close()
+
+
+@router.post("/explore/topics")
+def create_explore_topic_endpoint(payload: SmartTopicCreateRequest):
+    _, active_root, _ = _vault_ctx()
+    pconn = get_photos_connection(active_root)
+    try:
+        return create_smart_topic(pconn, payload.name, payload.query)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    finally:
+        pconn.close()
+
+
+@router.delete("/explore/topics/{topic_id}")
+def delete_explore_topic_endpoint(topic_id: int):
+    _, active_root, _ = _vault_ctx()
+    pconn = get_photos_connection(active_root)
+    try:
+        deleted = delete_smart_topic(pconn, topic_id)
+        if not deleted:
+            raise HTTPException(status_code=404, detail="Smart topic not found.")
+        return {"ok": True}
+    finally:
+        pconn.close()
+
+
+@router.get("/explore/places")
+def read_explore_places_endpoint():
+    _, active_root, _ = _vault_ctx()
+    pconn = get_photos_connection(active_root)
+    try:
+        return get_places_and_trips(pconn)
+    finally:
+        pconn.close()
+
+
+@router.get("/people")
+def read_people_endpoint(include_hidden: bool = Query(default=False)):
+    _, active_root, _ = _vault_ctx()
+    pconn = get_photos_connection(active_root)
+    try:
+        return list_people(pconn, include_hidden=include_hidden)
+    finally:
+        pconn.close()
+
+
+@router.post("/people/scan")
+def trigger_face_scan_endpoint(payload: FaceScanRequest):
+    _, active_root, _ = _vault_ctx()
+    if payload.background:
+        return start_background_face_scan(
+            active_root,
+            limit=payload.limit,
+            rescan=payload.rescan,
+        )
+    try:
+        res = scan_faces_batch(active_root, limit=payload.limit, rescan=payload.rescan)
+        return {"ok": True, **res}
+    except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/people/scan/status")
+def read_face_scan_status_endpoint():
+    return get_face_scan_progress()
+
+
+@router.patch("/people/{person_id}")
+def patch_person_endpoint(person_id: int, payload: PersonUpdateRequest):
+    _, active_root, _ = _vault_ctx()
+    pconn = get_photos_connection(active_root)
+    try:
+        return update_person(
+            pconn,
+            person_id,
+            name=payload.name,
+            hidden=payload.hidden,
+            cover_face_id=payload.cover_face_id,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    finally:
+        pconn.close()
+
+
+@router.post("/people/merge")
+def merge_people_endpoint(payload: PersonMergeRequest):
+    _, active_root, _ = _vault_ctx()
+    pconn = get_photos_connection(active_root)
+    try:
+        return merge_people(pconn, payload.source_ids, payload.target_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    finally:
+        pconn.close()
+
+
+@router.get("/faces/{face_id}/thumb")
+def read_face_thumb_endpoint(face_id: int):
+    _, active_root, _ = _vault_ctx()
+    thumb_path = photos_faces_thumbs_dir(active_root) / f"{int(face_id)}.webp"
+    if not thumb_path.exists():
+        raise HTTPException(status_code=404, detail="Face thumbnail not found.")
+    return FileResponse(thumb_path, media_type="image/webp")
+
+
+@router.get("/items/{photo_id}/faces")
+def read_photo_faces_endpoint(photo_id: int):
+    _, active_root, _ = _vault_ctx()
+    pconn = get_photos_connection(active_root)
+    try:
+        return {"faces": get_photo_faces(pconn, photo_id)}
+    finally:
+        pconn.close()

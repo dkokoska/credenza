@@ -165,6 +165,8 @@ class PhotoFacetBucket(BaseModel):
 class PhotoFacetsResponse(BaseModel):
     cameras: List[PhotoFacetBucket] = Field(default_factory=list)
     locations: List[PhotoFacetBucket] = Field(default_factory=list)
+    scenes: List[PhotoFacetBucket] = Field(default_factory=list)
+    people: List[PhotoFacetBucket] = Field(default_factory=list)
     flags: Dict[str, int] = Field(default_factory=dict)
     media_types: Dict[str, int] = Field(default_factory=dict)
     no_gps_count: int = 0
@@ -306,11 +308,40 @@ class TvPinPairRequest(BaseModel):
 
 class TvSessionStartRequest(BaseModel):
     device_id: Optional[int] = None
-    source: str = "favorites"  # "favorites" | "on_this_day" | "recent" | "album:<id>" | "photo:<id>"
+    source: str = "favorites"  # "favorites" | "on_this_day" | "recent" | "album:<id>" | "photo:<id>" | "filter"
     photo_ids: List[int] = Field(default_factory=list)
+    person_id: Optional[int] = None
+    location_label: Optional[str] = None
+    scene: Optional[str] = None
+    tag: Optional[str] = None
+    date_from: Optional[str] = None
+    date_to: Optional[str] = None
+    favorites_only: bool = False
     interval_sec: int = Field(default=12, ge=0, le=3600)
     shuffle: bool = False
     port: int = 8080
+
+
+class SmartTopicCreateRequest(BaseModel):
+    name: str
+    query: Dict[str, Any] = Field(default_factory=dict)
+
+
+class PersonUpdateRequest(BaseModel):
+    name: Optional[str] = None
+    hidden: Optional[bool] = None
+    cover_face_id: Optional[int] = None
+
+
+class PersonMergeRequest(BaseModel):
+    source_ids: List[int] = Field(default_factory=list)
+    target_id: int
+
+
+class FaceScanRequest(BaseModel):
+    limit: int = Field(default=250, ge=0, le=5000)
+    rescan: bool = False
+    background: bool = True
 
 
 class TvSessionControlRequest(BaseModel):

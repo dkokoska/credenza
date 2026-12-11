@@ -31,6 +31,7 @@ _STARTUP_DELAYS_SEC: Dict[str, float] = {
     "baseball_local_scout": 90.0,
     "photos_local_vision": 105.0,
     "chef_local_photo_painter": 120.0,
+    "photos_local_faces": 135.0,
 }
 
 _TELEMETRY_LOCK = threading.Lock()
@@ -588,6 +589,17 @@ def _execute_job_handler(
         batch_limit = normalize_photos_vision_batch_size(core_cfg.get("photos_vision_batch_size"))
         with background_local_llm_scope():
             return run_background_local_vision_sweep(conn, limit=batch_limit)
+
+    if job_id == "photos_local_faces":
+        from ..apps.photos.faces import is_face_engine_available, scan_faces_batch
+
+        if not is_face_engine_available():
+            return "Skipped (offline face engine not installed)"
+        res = scan_faces_batch(limit=60)
+        return (
+            f"Scanned {res['scanned']} photo(s): +{res['faces_found']} face(s), "
+            f"{res['new_people']} new cluster(s), {res['remaining']} remaining"
+        )
 
     if job_id == "chef_local_photo_painter":
         from ..apps.chef.db import get_chef_connection, init_chef_db

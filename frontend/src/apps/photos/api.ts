@@ -5,6 +5,7 @@ const apiUrl = (path: string) => path;
 import type {
   DarkroomTvDevice,
   DiscoveredTvDevice,
+  FaceScanProgressStatus,
   ImportProgressStatus,
   ParlorPhotoPackResponse,
   PhoneDropInfoResponse,
@@ -13,13 +14,19 @@ import type {
   PhotoDuplicatesResponse,
   PhotoEditRecipe,
   PhotoFacetsResponse,
+  PhotoFaceTag,
   PhotoFolderNode,
   PhotoItem,
   PhotoLibraryStats,
   PhotoListResponse,
+  PhotoPeopleResponse,
+  PhotoPerson,
   PhotoSortBy,
   PhotoSortDir,
+  PlacesExploreResponse,
   ScanProgressStatus,
+  SmartTopic,
+  SubjectsExploreResponse,
   TimelineBucket,
   TripPhotoMatchesResponse,
   TvCastSessionState,
@@ -55,6 +62,10 @@ export function photoTvImageUrl(id: number, version = 1): string {
   return apiUrl(`/api/photos/items/${id}/tv-image.jpg?v=${version}`);
 }
 
+export function faceThumbUrl(faceId: number): string {
+  return apiUrl(`/api/photos/faces/${faceId}/thumb`);
+}
+
 export interface PhotoQueryParams {
   q?: string;
   album_id?: number | null;
@@ -73,6 +84,11 @@ export interface PhotoQueryParams {
   trashed?: boolean;
   camera_model?: string;
   location_label?: string;
+  person_id?: number | null;
+  scene?: string;
+  tag?: string;
+  date_from?: string;
+  date_to?: string;
   no_camera_exif?: boolean;
   hide_rejects?: boolean;
   sort_by?: PhotoSortBy;
@@ -136,6 +152,11 @@ export const photosApi = {
     if (params.trashed) sp.set("trashed", "true");
     if (params.camera_model) sp.set("camera_model", params.camera_model);
     if (params.location_label) sp.set("location_label", params.location_label);
+    if (params.person_id != null) sp.set("person_id", String(params.person_id));
+    if (params.scene) sp.set("scene", params.scene);
+    if (params.tag) sp.set("tag", params.tag);
+    if (params.date_from) sp.set("date_from", params.date_from);
+    if (params.date_to) sp.set("date_to", params.date_to);
     if (params.no_camera_exif) sp.set("no_camera_exif", "true");
     if (params.hide_rejects) sp.set("hide_rejects", "true");
     if (params.sort_by) sp.set("sort_by", params.sort_by);
@@ -411,6 +432,13 @@ export const photosApi = {
     device_id?: number | null;
     source?: string;
     photo_ids?: number[];
+    person_id?: number | null;
+    location_label?: string;
+    scene?: string;
+    tag?: string;
+    date_from?: string;
+    date_to?: string;
+    favorites_only?: boolean;
     interval_sec?: number;
     shuffle?: boolean;
     port?: number;
@@ -433,4 +461,60 @@ export const photosApi = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
     }),
+
+  getExploreSubjects: (): Promise<SubjectsExploreResponse> =>
+    apiFetch("/api/photos/explore/subjects"),
+
+  createSmartTopic: (payload: {
+    name: string;
+    query: Record<string, unknown>;
+  }): Promise<SmartTopic> =>
+    apiFetch("/api/photos/explore/topics", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+
+  deleteSmartTopic: (topicId: number): Promise<{ ok: boolean }> =>
+    apiFetch(`/api/photos/explore/topics/${topicId}`, { method: "DELETE" }),
+
+  getExplorePlaces: (): Promise<PlacesExploreResponse> =>
+    apiFetch("/api/photos/explore/places"),
+
+  listPeople: (includeHidden = false): Promise<PhotoPeopleResponse> =>
+    apiFetch(`/api/photos/people?include_hidden=${includeHidden ? "true" : "false"}`),
+
+  scanFaces: (payload: {
+    limit?: number;
+    rescan?: boolean;
+    background?: boolean;
+  }): Promise<FaceScanProgressStatus> =>
+    apiFetch("/api/photos/people/scan", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+
+  getFaceScanStatus: (): Promise<FaceScanProgressStatus> =>
+    apiFetch("/api/photos/people/scan/status"),
+
+  updatePerson: (
+    personId: number,
+    payload: { name?: string; hidden?: boolean; cover_face_id?: number }
+  ): Promise<PhotoPerson> =>
+    apiFetch(`/api/photos/people/${personId}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+
+  mergePeople: (source_ids: number[], target_id: number): Promise<PhotoPerson> =>
+    apiFetch("/api/photos/people/merge", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ source_ids, target_id }),
+    }),
+
+  getPhotoFaces: (photoId: number): Promise<{ faces: PhotoFaceTag[] }> =>
+    apiFetch(`/api/photos/items/${photoId}/faces`),
 };

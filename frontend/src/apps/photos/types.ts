@@ -1,5 +1,6 @@
 export type PhotosTab =
   | "photos_timeline"
+  | "photos_explore"
   | "photos_albums"
   | "photos_studio"
   | "photos_ai_lab"
@@ -207,6 +208,8 @@ export interface PhotoFacetBucket {
 export interface PhotoFacetsResponse {
   cameras: PhotoFacetBucket[];
   locations: PhotoFacetBucket[];
+  scenes?: PhotoFacetBucket[];
+  people?: PhotoFacetBucket[];
   flags: Record<string, number>;
   media_types: Record<string, number>;
   no_gps_count: number;
@@ -306,4 +309,146 @@ export interface TvCastSessionState {
   last_error: string;
   current_item?: TvCastItemBrief | null;
   items: TvCastItemBrief[];
+}
+
+export interface PhotoPerson {
+  id: number;
+  name: string;
+  cover_face_id?: number | null;
+  hidden: boolean;
+  photo_count: number;
+  face_count: number;
+  cover_photo_id?: number | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PhotoPeopleResponse {
+  people: PhotoPerson[];
+  scanned_photos: number;
+  unscanned_photos: number;
+  total_faces: number;
+  named_people: number;
+  unnamed_clusters: number;
+  engine_available: boolean;
+}
+
+export interface FaceScanProgressStatus {
+  ok?: boolean;
+  started?: boolean;
+  already_running?: boolean;
+  running: boolean;
+  phase: string;
+  total_candidates: number;
+  processed: number;
+  scanned: number;
+  faces_found: number;
+  new_people: number;
+  remaining: number;
+  eta_sec: number | null;
+  started_at?: string | null;
+  finished_at?: string | null;
+  last_error?: string;
+}
+
+export interface PhotoFaceTag {
+  face_id: number;
+  photo_id: number;
+  person_id?: number | null;
+  person_name: string;
+  person_hidden: boolean;
+  bbox: number[];
+  confidence: number;
+}
+
+export interface SubjectCard {
+  scene: string;
+  label: string;
+  count: number;
+  cover_photo_id?: number | null;
+  cover_thumb_version: number;
+  sample_photo_ids: number[];
+}
+
+export interface TagChip {
+  tag: string;
+  label: string;
+  count: number;
+  source: "ai" | "user" | "both" | string;
+  cover_photo_id?: number | null;
+  cover_thumb_version: number;
+}
+
+export interface SmartTopic {
+  id: number;
+  name: string;
+  query: {
+    scene?: string;
+    tag?: string;
+    location_label?: string;
+    person_id?: number;
+    q?: string;
+    favorites_only?: boolean;
+    date_from?: string;
+    date_to?: string;
+  };
+  count: number;
+  cover_photo_id?: number | null;
+  cover_thumb_version: number;
+  created_at: string;
+}
+
+export interface SubjectsExploreResponse {
+  scenes: SubjectCard[];
+  tags: TagChip[];
+  topics: SmartTopic[];
+  total_photos: number;
+  analyzed_count: number;
+  unanalyzed_count: number;
+}
+
+export interface PlaceCard {
+  location_label: string;
+  city: string;
+  region: string;
+  country: string;
+  count: number;
+  avg_lat?: number | null;
+  avg_lon?: number | null;
+  date_min: string;
+  date_max: string;
+  cover_photo_id?: number | null;
+  cover_thumb_version: number;
+}
+
+export interface AutoTripCard {
+  trip_key: string;
+  title: string;
+  primary_location: string;
+  locations: string[];
+  start_date: string;
+  end_date: string;
+  day_span: number;
+  count: number;
+  cover_photo_id?: number | null;
+  cover_thumb_version: number;
+  photo_ids: number[];
+}
+
+export interface PlacesExploreResponse {
+  places: PlaceCard[];
+  regions: { label: string; count: number }[];
+  trips: AutoTripCard[];
+  geotagged_count: number;
+}
+
+export interface CastFilterPreset {
+  person_id?: number | null;
+  person_name?: string;
+  location_label?: string;
+  scene?: string;
+  tag?: string;
+  date_from?: string;
+  date_to?: string;
+  favorites_only?: boolean;
 }

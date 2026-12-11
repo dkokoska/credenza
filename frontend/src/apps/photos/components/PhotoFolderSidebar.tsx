@@ -8,8 +8,10 @@ import {
   MapPin,
   MapPinOff,
   RotateCcw,
+  Sparkles,
   Star,
   Trash2,
+  Users,
 } from "lucide-react";
 import type { PhotoFacetsResponse } from "../types";
 
@@ -22,6 +24,8 @@ interface Props {
   hideRejects: boolean;
   cameraFilter: string;
   locationFilter: string;
+  personId: number | null;
+  sceneFilter: string;
   noGpsOnly: boolean;
   noCameraExif: boolean;
   viewingTrash: boolean;
@@ -32,6 +36,8 @@ interface Props {
   onToggleHideRejects: () => void;
   onSelectCamera: (cam: string) => void;
   onSelectLocation: (loc: string) => void;
+  onSelectPerson: (id: number | null, name?: string) => void;
+  onSelectScene: (scene: string) => void;
   onToggleNoGps: () => void;
   onToggleNoCameraExif: () => void;
   onToggleTrash: (open: boolean) => void;
@@ -47,6 +53,8 @@ export const PhotoFolderSidebar: React.FC<Props> = ({
   hideRejects,
   cameraFilter,
   locationFilter,
+  personId,
+  sceneFilter,
   noGpsOnly,
   noCameraExif,
   viewingTrash,
@@ -57,6 +65,8 @@ export const PhotoFolderSidebar: React.FC<Props> = ({
   onToggleHideRejects,
   onSelectCamera,
   onSelectLocation,
+  onSelectPerson,
+  onSelectScene,
   onToggleNoGps,
   onToggleNoCameraExif,
   onToggleTrash,
@@ -190,6 +200,73 @@ export const PhotoFolderSidebar: React.FC<Props> = ({
           <span>Hide Rejects in Grid</span>
         </label>
       </section>
+
+      {/* People */}
+      {facets && facets.people && facets.people.length > 0 && (
+        <section className="space-y-1 pt-2 border-t border-slate-800/80">
+          <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400 px-0.5 flex items-center gap-1">
+            <Users className="w-3 h-3 text-rose-400" />
+            People
+          </div>
+          <div className="max-h-36 overflow-y-auto space-y-0.5 pr-0.5">
+            {facets.people.slice(0, 14).map((p) => {
+              const pid = Number(p.value);
+              const active = !viewingTrash && personId === pid;
+              return (
+                <button
+                  key={p.value}
+                  type="button"
+                  onClick={() => {
+                    onToggleTrash(false);
+                    onSelectPerson(active ? null : pid, active ? "" : p.label);
+                  }}
+                  className={`w-full flex items-center justify-between px-2 py-0.5 rounded text-[10.5px] transition ${
+                    active
+                      ? "bg-rose-500/20 text-rose-200 font-semibold"
+                      : "text-slate-300 hover:bg-slate-800/60"
+                  }`}
+                >
+                  <span className="truncate">{p.label}</span>
+                  <span className="text-[9.5px] text-slate-500 tabular-nums">{p.count}</span>
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      {/* AI Scenes */}
+      {facets && facets.scenes && facets.scenes.length > 0 && (
+        <section className="space-y-1 pt-2 border-t border-slate-800/80">
+          <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400 px-0.5 flex items-center gap-1">
+            <Sparkles className="w-3 h-3 text-fuchsia-400" />
+            Subjects &amp; Scenes
+          </div>
+          <div className="max-h-36 overflow-y-auto space-y-0.5 pr-0.5">
+            {facets.scenes.slice(0, 14).map((sc) => {
+              const active = !viewingTrash && sceneFilter === sc.value;
+              return (
+                <button
+                  key={sc.value}
+                  type="button"
+                  onClick={() => {
+                    onToggleTrash(false);
+                    onSelectScene(active ? "" : sc.value);
+                  }}
+                  className={`w-full flex items-center justify-between px-2 py-0.5 rounded text-[10.5px] transition ${
+                    active
+                      ? "bg-fuchsia-500/20 text-fuchsia-200 font-semibold"
+                      : "text-slate-300 hover:bg-slate-800/60"
+                  }`}
+                >
+                  <span className="truncate">{sc.label}</span>
+                  <span className="text-[9.5px] text-slate-500 tabular-nums">{sc.count}</span>
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      )}
 
       {/* Top Locations */}
       {facets && facets.locations.length > 0 && (

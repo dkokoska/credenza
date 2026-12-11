@@ -14,9 +14,12 @@ import {
 } from "lucide-react";
 import { photosApi } from "../api";
 import type {
+  CastFilterPreset,
   DarkroomTvDevice,
   DiscoveredTvDevice,
   PhotoAlbum,
+  PhotoFacetsResponse,
+  PhotoPerson,
   TvCastSessionState,
 } from "../types";
 
@@ -24,6 +27,7 @@ interface Props {
   albums: PhotoAlbum[];
   initialPhotoIds?: number[];
   initialSourceLabel?: string;
+  initialFilter?: CastFilterPreset | null;
   onCastStarted: (session: TvCastSessionState) => void;
   onClose: () => void;
 }
@@ -55,14 +59,42 @@ export const PhotoCastModal: React.FC<Props> = ({
   albums,
   initialPhotoIds = [],
   initialSourceLabel,
+  initialFilter = null,
   onCastStarted,
   onClose,
 }) => {
+  const hasInitialFilter = Boolean(
+    initialFilter &&
+      (initialFilter.person_id != null ||
+        initialFilter.location_label ||
+        initialFilter.scene ||
+        initialFilter.tag ||
+        initialFilter.date_from ||
+        initialFilter.date_to ||
+        initialFilter.favorites_only)
+  );
   const [devices, setDevices] = useState<DarkroomTvDevice[]>([]);
   const [discovered, setDiscovered] = useState<DiscoveredTvDevice[]>([]);
+  const [facets, setFacets] = useState<PhotoFacetsResponse | null>(null);
+  const [peopleList, setPeopleList] = useState<PhotoPerson[]>([]);
   const [selectedDeviceId, setSelectedDeviceId] = useState<number | "browser" | null>(null);
   const [source, setSource] = useState<string>(() =>
-    initialPhotoIds.length > 0 ? "selected" : "favorites"
+    initialPhotoIds.length > 0 ? "selected" : hasInitialFilter ? "filter" : "favorites"
+  );
+  const [filterPersonId, setFilterPersonId] = useState<string>(() =>
+    initialFilter?.person_id != null ? String(initialFilter.person_id) : ""
+  );
+  const [filterLocation, setFilterLocation] = useState<string>(
+    () => initialFilter?.location_label || ""
+  );
+  const [filterScene, setFilterScene] = useState<string>(() => initialFilter?.scene || "");
+  const [filterTag, setFilterTag] = useState<string>(() => initialFilter?.tag || "");
+  const [filterDateFrom, setFilterDateFrom] = useState<string>(
+    () => initialFilter?.date_from || ""
+  );
+  const [filterDateTo, setFilterDateTo] = useState<string>(() => initialFilter?.date_to || "");
+  const [filterFavoritesOnly, setFilterFavoritesOnly] = useState<boolean>(
+    () => Boolean(initialFilter?.favorites_only)
   );
   const [intervalSec, setIntervalSec] = useState<number>(12);
   const [shuffle, setShuffle] = useState<boolean>(false);
@@ -99,6 +131,11 @@ export const PhotoCastModal: React.FC<Props> = ({
 
   useEffect(() => {
     void loadDevices();
+    photosApi.getFacets().then(setFacets).catch(() => {});
+    photosApi
+      .listPeople(false)
+      .then((res) => setPeopleList((res.people || []).filter((p) => Boolean(p.name.trim()))))
+      .catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -215,6 +252,13 @@ export const PhotoCastModal: React.FC<Props> = ({
         device_id: typeof selectedDeviceId === "number" ? selectedDeviceId : null,
         source: source === "selected" ? "recent" : source,
         photo_ids: useIds,
+        person_id: source === "filter" && filterPersonId ? Number(filterPersonId) : undefined,
+        location_label: source === "filter" && filterLocation ? filterLocation : undefined,
+        scene: source === "filter" && filterScene ? filterScene : undefined,
+        tag: source === "filter" && filterTag.trim() ? filterTag.trim() : undefined,
+        date_from: source === "filter" && filterDateFrom ? filterDateFrom : undefined,
+        date_to: source === "filter" && filterDateTo ? filterDateTo : undefined,
+        favorites_only: source === "filter" ? filterFavoritesOnly : false,
         interval_sec: intervalSec,
         shuffle,
         port,
@@ -541,6 +585,11 @@ export const PhotoCastModal: React.FC<Props> = ({
                     {initialSourceLabel || `Selected (${initialPhotoIds.length})`}
                   </option>
                 )}
+                <option value="filter">
+                  {hasInitialFilter && initialSourceLabel
+                    ? `Smart Mix: ${initialSourceLabel}`
+                    : "Smart Mix (Person / Place / Subject)"}
+                </option>
                 <option value="favorites">Favorites</option>
                 <option value="on_this_day">On This Day</option>
                 <option value="recent">Most Recent Photos</option>
@@ -569,6 +618,99 @@ export const PhotoCastModal: React.FC<Props> = ({
               </select>
             </label>
           </div>
+
+          {/* Mixable Categorization Filters when source === "filter" */}
+          {source === "filter" && (
+            <div className="rounded-xl border border-cyan-500/30 bg-cyan-500/5 p-3 space-y-2.5">
+              <div className="text-[10.5px] font-bold uppercase tracking-wider text-cyan-200">
+                Mix Filters (Combine Any)
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <select
+                  value={filterPersonId}
+                  onChange={(e) => setFilterPersonId(e.target.value)}
+                  className="px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-slate-100"
+                >
+                  <option value="">Any Person</option>
+                  {peopleList.map((p) => (
+                    <option key={p.id} value={String(p.id)}>
+                      {p.name} ({p.photo_count})
+                    </option>
+                  ))}
+                  {peopleList.length === 0 &&
+                    (facets?.people || []).map((p) => (
+                      <option key={p.value} value={p.value}>
+                        {p.label} ({p.count})
+                      </option>
+                    ))}
+                </select>
+
+                <select
+                  value={filterLocation}
+                  onChange={(e) => setFilterLocation(e.target.value)}
+                  className="px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-slate-100"
+                >
+                  <option value="">Any Place</option>
+                  {(facets?.locations || [])
+                    .filter((l) => l.value !== "__unknown__")
+                    .map((l) => (
+                      <option key={l.value} value={l.value}>
+                        {l.label} ({l.count})
+                      </option>
+                    ))}
+                </select>
+
+                <select
+                  value={filterScene}
+                  onChange={(e) => setFilterScene(e.target.value)}
+                  className="px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-slate-100"
+                >
+                  <option value="">Any Subject / Scene</option>
+                  {(facets?.scenes || []).map((s) => (
+                    <option key={s.value} value={s.value}>
+                      {s.label} ({s.count})
+                    </option>
+                  ))}
+                </select>
+
+                <input
+                  type="text"
+                  value={filterTag}
+                  onChange={(e) => setFilterTag(e.target.value)}
+                  placeholder="Optional #tag (e.g. sunset)"
+                  className="px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-slate-100"
+                />
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={filterFavoritesOnly}
+                    onChange={(e) => setFilterFavoritesOnly(e.target.checked)}
+                    className="rounded border-slate-600 bg-slate-900 accent-amber-400"
+                  />
+                  Favorites only
+                </label>
+
+                {(filterDateFrom || filterDateTo) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFilterDateFrom("");
+                      setFilterDateTo("");
+                    }}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-[10.5px] text-amber-200"
+                  >
+                    <span>
+                      Dates: {filterDateFrom || "..."} → {filterDateTo || "..."}
+                    </span>
+                    <X className="w-3 h-3" />
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
 
           <label className="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer select-none">
             <input

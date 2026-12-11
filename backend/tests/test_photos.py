@@ -1242,3 +1242,258 @@ def test_tv_render_discovery_and_unified_casting_sessions(photos_env, monkeypatc
     r_stop = client.post("/api/photos/tv/session/control", json={"action": "stop"})
     assert r_stop.status_code == 200
     assert r_stop.json()["active"] is False
+
+
+def test_face_scan_clustering_rename_merge_and_filter(photos_env):
+    import numpy as np
+    from PIL import Image
+    from app.apps.photos import faces
+
+    root = photos_env["vault_root"]
+    client: TestClient = photos_env["client"]
+
+    uploads = [
+        ("face_a1.jpg", "2026:06:01 10:00:00", (40, 120, 200)),
+        ("face_a2.jpg", "2026:06:02 10:00:00", (50, 130, 210)),
+        ("face_b1.jpg", "2026:06:03 10:00:00", (200, 90, 50)),
+        ("face_c1.jpg", "2026:06:04 10:00:00", (60, 190, 80)),
+    ]
+    r_up = client.post(
+        "/api/photos/upload",
+        files=[
+            ("files", (name, _make_jpeg_bytes(color=clr, dt_str=dt), "image/jpeg"))
+            for name, dt, clr in uploads
+        ],
+    )
+    assert r_up.status_code == 200
+    by_name = {it["filename"]: it["id"] for it in r_up.json()["items"]}
+
+    # Construct orthogonal deterministic 512-d unit vectors per identity
+    v_a = np.zeros(512, dtype=np.float32)
+    v_a[0] = 1.0
+    v_a_close = np.zeros(512, dtype=np.float32)
+    v_a_close[0] = 0.99
+    v_a_close[1] = 0.14
+    v_b = np.zeros(512, dtype=np.float32)
+    v_b[100] = 1.0
+    v_c = np.zeros(512, dtype=np.float32)
+    v_c[200] = 1.0
+
+    # Resolve lg thumb path -> photo_id mapping
+    id_by_stem = {str(pid): pid for pid in by_name.values()}
+
+    def _fake_detector(img_path):
+        pid = id_by_stem.get(img_path.stem)
+        if pid == by_name["face_a1.jpg"]:
+            vec = v_a
+        elif pid == by_name["face_a2.jpg"]:
+            vec = v_a_close
+        elif pid == by_name["face_b1.jpg"]:
+            vec = v_b
+        else:
+            vec = v_c
+        return [
+            {
+                "bbox": [0.2, 0.2, 0.5, 0.5],
+                "confidence": 0.99,
+                "embedding": vec,
+                "avatar": Image.new("RGB", (64, 64), (160, 140, 120)),
+            }
+        ]
+
+    scan_res = faces.scan_faces_batch(root, limit=20, detector=_fake_detector)
+    assert scan_res["scanned"] == 4
+    assert scan_res["faces_found"] == 4
+    assert scan_res["new_people"] == 3
+    assert scan_res["remaining"] == 0
+
+    r_ppl = client.get("/api/photos/people")
+    assert r_ppl.status_code == 200
+    ppl_data = r_ppl.json()
+    assert ppl_data["scanned_photos"] == 4
+    assert ppl_data["total_faces"] == 4
+    assert len(ppl_data["people"]) == 3
+
+    # Cluster with 2 photos corresponds to face_a1 + face_a2
+    cluster_a = next(p for p in ppl_data["people"] if p["photo_count"] == 2)
+    others = [p for p in ppl_data["people"] if p["id"] != cluster_a["id"]]
+    assert all(p["photo_count"] == 1 for p in others)
+
+    # Avatar WebP endpoint returns valid WebP
+    r_av = client.get(f"/api/photos/faces/{cluster_a['cover_face_id']}/thumb")
+    assert r_av.status_code == 200
+    assert r_av.headers["content-type"].startswith("image/webp")
+
+    # Rename Cluster A -> "Alex", verify person_id filter + FTS search + per-photo faces endpoint
+    r_ren = client.patch(f"/api/photos/people/{cluster_a['id']}", json={"name": "Alex"})
+    assert r_ren.status_code == 200
+    assert r_ren.json()["name"] == "Alex"
+
+    r_by_pid = client.get("/api/photos/items", params={"person_id": cluster_a["id"]}).json()
+    assert {it["filename"] for it in r_by_pid["items"]} == {"face_a1.jpg", "face_a2.jpg"}
+
+    r_fts = client.get("/api/photos/items", params={"q": "Alex"}).json()
+    assert {it["filename"] for it in r_fts["items"]} == {"face_a1.jpg", "face_a2.jpg"}
+
+    r_pfaces = client.get(f"/api/photos/items/{by_name['face_a1.jpg']}/faces")
+    assert r_pfaces.status_code == 200
+    f_list = r_pfaces.json()["faces"]
+    assert len(f_list) == 1
+    assert f_list[0]["person_name"] == "Alex"
+
+    # Merge first remaining cluster into Alex -> Alex now spans 3 photos
+    merge_src = others[0]["id"]
+    r_merge = client.post(
+        "/api/photos/people/merge",
+        json={"source_ids": [merge_src], "target_id": cluster_a["id"]},
+    )
+    assert r_merge.status_code == 200
+    assert r_merge.json()["photo_count"] == 3
+
+    # Hide remaining unnamed cluster
+    hide_id = others[1]["id"]
+    assert client.patch(f"/api/photos/people/{hide_id}", json={"hidden": True}).json()["hidden"] is True
+    visible_ids = {p["id"] for p in client.get("/api/photos/people").json()["people"]}
+    assert hide_id not in visible_ids
+    all_ids = {p["id"] for p in client.get("/api/photos/people?include_hidden=true").json()["people"]}
+    assert hide_id in all_ids
+
+
+def test_explore_subjects_places_trips_and_cast_filter_mix(photos_env):
+    from app.apps.photos import db as photos_db, tv_cast
+
+    root = photos_env["vault_root"]
+    client: TestClient = photos_env["client"]
+
+    # Upload 4 photos in a Yosemite trip + 1 separate recent Denver photo
+    trip_files = [
+        ("yosemite_1.jpg", "2025:07:10 09:00:00", (30, 140, 80)),
+        ("yosemite_2.jpg", "2025:07:11 11:00:00", (40, 150, 90)),
+        ("yosemite_3.jpg", "2025:07:12 15:00:00", (50, 160, 100)),
+        ("yosemite_4.jpg", "2025:07:13 17:00:00", (60, 170, 110)),
+        ("denver_dog.jpg", "2026:01:05 14:00:00", (180, 110, 40)),
+    ]
+    r_up = client.post(
+        "/api/photos/upload",
+        files=[
+            ("files", (name, _make_jpeg_bytes(color=clr, dt_str=dt), "image/jpeg"))
+            for name, dt, clr in trip_files
+        ],
+    )
+    assert r_up.status_code == 200
+    by_name = {it["filename"]: it["id"] for it in r_up.json()["items"]}
+
+    pconn = photos_db.get_photos_connection(root)
+    try:
+        for fn in ("yosemite_1.jpg", "yosemite_2.jpg", "yosemite_3.jpg", "yosemite_4.jpg"):
+            pconn.execute(
+                """
+                UPDATE photos
+                SET location_label = 'Yosemite Valley, CA, US',
+                    gps_lat = 37.7456, gps_lon = -119.5936,
+                    ai_scene = 'Landscape',
+                    ai_tags_json = '["mountains", "waterfall"]',
+                    ai_analyzed_at = '2026-02-01T00:00:00+00:00',
+                    favorite = CASE WHEN id = ? THEN 1 ELSE 0 END
+                WHERE id = ?
+                """,
+                (by_name["yosemite_1.jpg"], by_name[fn]),
+            )
+
+        pconn.execute(
+            """
+            UPDATE photos
+            SET location_label = 'Denver, CO, US',
+                gps_lat = 39.7392, gps_lon = -104.9903,
+                ai_scene = 'Pets',
+                ai_tags_json = '["dog", "golden"]',
+                user_tags_json = '["puppy"]',
+                ai_analyzed_at = '2026-02-01T00:00:00+00:00',
+                favorite = 1
+            WHERE id = ?
+            """,
+            (by_name["denver_dog.jpg"],),
+        )
+        # Create a named person "Alex" on yosemite_1 + denver_dog
+        now_iso = "2026-02-01T00:00:00+00:00"
+        cur_p = pconn.execute(
+            "INSERT INTO photo_people (name, hidden, created_at, updated_at) VALUES ('Alex', 0, ?, ?)",
+            (now_iso, now_iso),
+        )
+        alex_id = int(cur_p.lastrowid)
+        for pid in (by_name["yosemite_1.jpg"], by_name["denver_dog.jpg"]):
+            pconn.execute(
+                "INSERT INTO photo_faces (photo_id, person_id, bbox_json, confidence, created_at) VALUES (?, ?, '[0.1,0.1,0.3,0.3]', 0.99, ?)",
+                (pid, alex_id, now_iso),
+            )
+            photos_db.sync_photo_fts(pconn, pid)
+        pconn.commit()
+    finally:
+        pconn.close()
+
+    # 1. Explore Subjects returns scenes + merged AI/user tags
+    r_sub = client.get("/api/photos/explore/subjects")
+    assert r_sub.status_code == 200
+    sub = r_sub.json()
+    scene_map = {s["scene"]: s for s in sub["scenes"]}
+    assert scene_map["landscape"]["count"] == 4
+    assert scene_map["pets"]["count"] == 1
+    tag_map = {t["tag"]: t for t in sub["tags"]}
+    assert tag_map["mountains"]["count"] == 4
+    assert tag_map["puppy"]["count"] == 1
+
+    # 2. Smart Topic create -> live count -> delete
+    r_top = client.post(
+        "/api/photos/explore/topics",
+        json={"name": "Alex Pets", "query": {"person_id": alex_id, "scene": "Pets"}},
+    )
+    assert r_top.status_code == 200
+    topic = r_top.json()
+    assert topic["count"] == 1
+    assert client.delete(f"/api/photos/explore/topics/{topic['id']}").status_code == 200
+
+    # 3. Explore Places & Auto-Detected Trips
+    r_plc = client.get("/api/photos/explore/places")
+    assert r_plc.status_code == 200
+    plc = r_plc.json()
+    assert len(plc["places"]) == 2
+    assert len(plc["trips"]) == 1
+    trip = plc["trips"][0]
+    assert trip["start_date"] == "2025-07-10"
+    assert trip["end_date"] == "2025-07-13"
+    assert trip["count"] == 4
+
+    # 4. Combined Timeline filtering (person + place + scene + tag + date range)
+    r_mix = client.get(
+        "/api/photos/items",
+        params={
+            "person_id": alex_id,
+            "location_label": "Yosemite Valley, CA, US",
+            "scene": "Landscape",
+            "tag": "waterfall",
+            "date_from": "2025-07-01",
+            "date_to": "2025-07-31",
+        },
+    )
+    assert r_mix.status_code == 200
+    mix_items = r_mix.json()["items"]
+    assert [it["filename"] for it in mix_items] == ["yosemite_1.jpg"]
+
+    # 5. Cast to TV Smart Mix filter resolution & endpoint
+    r_cast = client.post(
+        "/api/photos/tv/cast",
+        json={
+            "source": "filter",
+            "person_id": alex_id,
+            "location_label": "Denver, CO, US",
+            "scene": "Pets",
+            "favorites_only": True,
+            "interval_sec": 0,
+        },
+    )
+    assert r_cast.status_code == 200
+    cast_sess = r_cast.json()
+    assert cast_sess["total_items"] == 1
+    assert cast_sess["current_item"]["filename"] == "denver_dog.jpg"
+    assert client.post("/api/photos/tv/session/control", json={"action": "stop"}).status_code == 200
+

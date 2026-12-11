@@ -12,10 +12,12 @@ import {
   Tag,
   Trash2,
   Tv,
+  User,
+  Users,
   X,
 } from "lucide-react";
-import { photoMediaUrl, photoThumbUrl, photosApi } from "../api";
-import type { PhotoItem } from "../types";
+import { faceThumbUrl, photoMediaUrl, photoThumbUrl, photosApi } from "../api";
+import type { PhotoFaceTag, PhotoItem } from "../types";
 
 interface Props {
   item: PhotoItem;
@@ -29,6 +31,7 @@ interface Props {
   onOpenStudio: (item: PhotoItem) => void;
   onOpenAiLab: (item: PhotoItem) => void;
   onCastPhoto?: (item: PhotoItem) => void;
+  onFilterByPerson?: (personId: number, personName: string) => void;
 }
 
 export const PhotoLightboxModal: React.FC<Props> = ({
@@ -43,17 +46,36 @@ export const PhotoLightboxModal: React.FC<Props> = ({
   onOpenStudio,
   onOpenAiLab,
   onCastPhoto,
+  onFilterByPerson,
 }) => {
   const [notes, setNotes] = useState(item.notes || "");
   const [tagInput, setTagInput] = useState("");
   const [dateInput, setDateInput] = useState((item.captured_at || item.captured_date || "").slice(0, 16));
   const [editingDate, setEditingDate] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [faces, setFaces] = useState<PhotoFaceTag[]>([]);
+  const [namingFaceId, setNamingFaceId] = useState<number | null>(null);
+  const [faceNameDraft, setFaceNameDraft] = useState("");
+  const [brokenFaceThumbs, setBrokenFaceThumbs] = useState<Set<number>>(new Set());
 
   useEffect(() => {
     setNotes(item.notes || "");
     setDateInput((item.captured_at || item.captured_date || "").slice(0, 16));
     setEditingDate(false);
+    setNamingFaceId(null);
+    setFaceNameDraft("");
+    let active = true;
+    photosApi
+      .getPhotoFaces(item.id)
+      .then((res) => {
+        if (active) setFaces(res.faces || []);
+      })
+      .catch(() => {
+        if (active) setFaces([]);
+      });
+    return () => {
+      active = false;
+    };
   }, [item.id, item.notes, item.captured_at, item.captured_date]);
 
   const patch = async (fields: Parameters<typeof photosApi.patchItem>[1]) => {
@@ -391,6 +413,92 @@ export const PhotoLightboxModal: React.FC<Props> = ({
                   className="flex-1 h-7 rounded-lg border border-slate-700/80"
                 />
               ))}
+            </div>
+          </div>
+        )}
+
+        {/* People in this Photo */}
+        {faces.length > 0 && (
+          <div className="space-y-2">
+            <div className="font-bold uppercase tracking-wider text-[10.5px] text-slate-400 flex items-center gap-1.5">
+              <Users className="w-3.5 h-3.5 text-amber-400" />
+              People ({faces.length})
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {faces.map((f) => {
+                const isNaming = namingFaceId === f.face_id;
+                return (
+                  <div
+                    key={f.face_id}
+                    className="flex items-center gap-2 rounded-full border border-slate-800 bg-slate-950/80 pl-1 pr-2.5 py-1 text-[11px]"
+                  >
+                    <div className="w-6 h-6 rounded-full overflow-hidden bg-slate-900 border border-slate-700 flex items-center justify-center shrink-0">
+                      {!brokenFaceThumbs.has(f.face_id) ? (
+                        <img
+                          src={faceThumbUrl(f.face_id)}
+                          alt={f.person_name || "Face"}
+                          onError={() =>
+                            setBrokenFaceThumbs((prev) => new Set(prev).add(f.face_id))
+                          }
+                          className="w-full h-full object-cover"
+                        />
+                      ) : (
+                        <User className="w-3.5 h-3.5 text-slate-500" />
+                      )}
+                    </div>
+
+                    {isNaming ? (
+                      <form
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          const clean = faceNameDraft.trim();
+                          if (!clean || f.person_id == null) return;
+                          void photosApi.updatePerson(f.person_id, { name: clean }).then(() => {
+                            setNamingFaceId(null);
+                            setFaceNameDraft("");
+                            return photosApi.getPhotoFaces(item.id).then((res) => setFaces(res.faces || []));
+                          });
+                        }}
+                      >
+                        <input
+                          type="text"
+                          autoFocus
+                          value={faceNameDraft}
+                          onChange={(e) => setFaceNameDraft(e.target.value)}
+                          onBlur={() => setNamingFaceId(null)}
+                          placeholder="Type name..."
+                          className="w-24 bg-transparent text-slate-100 focus:outline-none text-[11px]"
+                        />
+                      </form>
+                    ) : f.person_name && f.person_id != null ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (onFilterByPerson) {
+                            onFilterByPerson(f.person_id!, f.person_name);
+                            onClose();
+                          }
+                        }}
+                        title={`View all photos of ${f.person_name}`}
+                        className="font-semibold text-amber-200 hover:text-amber-100"
+                      >
+                        {f.person_name}
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setNamingFaceId(f.face_id);
+                          setFaceNameDraft("");
+                        }}
+                        className="text-slate-400 hover:text-amber-300"
+                      >
+                        Name person...
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           </div>
         )}

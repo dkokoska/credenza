@@ -19,6 +19,7 @@ from ...apps.watchroom.firetv import (
 )
 from ...apps.watchroom.googletv import _run_connected_remote
 from .db import row_to_photo_item
+from .explore import _escape_like_json_tag
 from .integrations import detect_lan_ip, make_qr_svg
 
 APPLETV_CREDS_PATH = BACKEND_ROOT / ".watchroom_appletv_creds.json"
@@ -272,11 +273,30 @@ def resolve_cast_playlist(
     *,
     source: str = "favorites",
     photo_ids: Optional[List[int]] = None,
+    person_id: Optional[int] = None,
+    location_label: Optional[str] = None,
+    scene: Optional[str] = None,
+    tag: Optional[str] = None,
+    date_from: Optional[str] = None,
+    date_to: Optional[str] = None,
+    favorites_only: bool = False,
     shuffle: bool = False,
     limit: int = 250,
 ) -> List[Dict[str, Any]]:
     clean_ids = [int(pid) for pid in (photo_ids or []) if int(pid) > 0]
     rows: List[sqlite3.Row] = []
+
+    has_filters = any(
+        [
+            person_id is not None,
+            bool((location_label or "").strip()),
+            bool((scene or "").strip()),
+            bool((tag or "").strip()),
+            bool((date_from or "").strip()),
+            bool((date_to or "").strip()),
+            bool(favorites_only),
+        ]
+    )
 
     if clean_ids:
         ph = ",".join("?" for _ in clean_ids)
@@ -286,6 +306,65 @@ def resolve_cast_playlist(
         ).fetchall()
         by_id = {int(r["id"]): r for r in raw_rows}
         rows = [by_id[pid] for pid in clean_ids if pid in by_id]
+    elif has_filters or (source or "").strip() == "filter":
+        src = (source or "filter").strip()
+        joins: List[str] = []
+        where: List[str] = ["p.trashed = 0"]
+        params: List[Any] = []
+
+        if src.startswith("album:"):
+            alb_id = int(src.split(":", 1)[1])
+            joins.append("JOIN photo_album_items ai ON ai.photo_id = p.id")
+            where.append("ai.album_id = ?")
+            params.append(alb_id)
+        elif src == "on_this_day":
+            where.append("p.month_day = ?")
+            params.append(datetime.now(timezone.utc).strftime("%m-%d"))
+        elif src == "favorites":
+            where.append("p.favorite = 1")
+
+        if favorites_only and src != "favorites":
+            where.append("p.favorite = 1")
+
+        if person_id is not None:
+            joins.append("JOIN photo_faces pf_c ON pf_c.photo_id = p.id")
+            where.append("pf_c.person_id = ?")
+            params.append(int(person_id))
+
+        if location_label and location_label.strip():
+            where.append("p.location_label = ?")
+            params.append(location_label.strip())
+
+        if scene and scene.strip():
+            where.append("LOWER(TRIM(p.ai_scene)) = LOWER(?)")
+            params.append(scene.strip())
+
+        if tag and tag.strip():
+            pat = _escape_like_json_tag(tag.strip())
+            where.append(
+                "(LOWER(p.ai_tags_json) LIKE ? ESCAPE '\\' OR LOWER(p.user_tags_json) LIKE ? ESCAPE '\\')"
+            )
+            params.extend([pat, pat])
+
+        if date_from and date_from.strip():
+            where.append("p.captured_date >= ?")
+            params.append(date_from.strip())
+
+        if date_to and date_to.strip():
+            where.append("p.captured_date <= ?")
+            params.append(date_to.strip())
+
+        join_sql = " ".join(joins)
+        where_sql = " AND ".join(where)
+        rows = pconn.execute(
+            f"""
+            SELECT DISTINCT p.* FROM photos p {join_sql}
+            WHERE {where_sql}
+            ORDER BY p.captured_at DESC, p.id DESC
+            LIMIT ?
+            """,
+            [*params, int(limit)],
+        ).fetchall()
     else:
         src = (source or "favorites").strip()
         if src.startswith("photo:"):
@@ -596,6 +675,13 @@ async def start_cast_session(
     device_id: Optional[int] = None,
     source: str = "favorites",
     photo_ids: Optional[List[int]] = None,
+    person_id: Optional[int] = None,
+    location_label: Optional[str] = None,
+    scene: Optional[str] = None,
+    tag: Optional[str] = None,
+    date_from: Optional[str] = None,
+    date_to: Optional[str] = None,
+    favorites_only: bool = False,
     interval_sec: int = 12,
     shuffle: bool = False,
     port: int = 8080,
@@ -606,6 +692,13 @@ async def start_cast_session(
         pconn,
         source=source,
         photo_ids=photo_ids,
+        person_id=person_id,
+        location_label=location_label,
+        scene=scene,
+        tag=tag,
+        date_from=date_from,
+        date_to=date_to,
+        favorites_only=favorites_only,
         shuffle=shuffle,
     )
     if not items:

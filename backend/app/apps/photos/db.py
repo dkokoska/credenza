@@ -25,6 +25,7 @@ def _ensure_vault_dirs(candidate: Path) -> Path:
     meta = candidate / ".credenza"
     (meta / "thumbs" / "sm").mkdir(parents=True, exist_ok=True)
     (meta / "thumbs" / "lg").mkdir(parents=True, exist_ok=True)
+    (meta / "thumbs" / "faces").mkdir(parents=True, exist_ok=True)
     (meta / ".trash").mkdir(parents=True, exist_ok=True)
     return candidate
 
@@ -74,6 +75,10 @@ def photos_db_path(root: Path) -> Path:
 
 def photos_thumbs_dir(root: Path) -> Path:
     return photos_meta_dir(root) / "thumbs"
+
+
+def photos_faces_thumbs_dir(root: Path) -> Path:
+    return photos_thumbs_dir(root) / "faces"
 
 
 def photos_trash_dir(root: Path) -> Path:
@@ -202,8 +207,49 @@ def init_photos_db(root: Optional[Path] = None) -> Path:
                     FOREIGN KEY (album_id) REFERENCES photo_albums(id) ON DELETE CASCADE,
                     FOREIGN KEY (photo_id) REFERENCES photos(id) ON DELETE CASCADE
                 );
+
+                CREATE TABLE IF NOT EXISTS photo_people (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT NOT NULL DEFAULT '',
+                    cover_face_id INTEGER,
+                    hidden INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS photo_faces (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    photo_id INTEGER NOT NULL,
+                    person_id INTEGER,
+                    bbox_json TEXT NOT NULL DEFAULT '[]',
+                    embedding_blob BLOB,
+                    confidence REAL NOT NULL DEFAULT 0.0,
+                    created_at TEXT NOT NULL,
+                    FOREIGN KEY (photo_id) REFERENCES photos(id) ON DELETE CASCADE,
+                    FOREIGN KEY (person_id) REFERENCES photo_people(id) ON DELETE SET NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS photo_smart_topics (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT NOT NULL UNIQUE,
+                    query_json TEXT NOT NULL DEFAULT '{}',
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_photo_faces_photo
+                    ON photo_faces(photo_id);
+                CREATE INDEX IF NOT EXISTS idx_photo_faces_person
+                    ON photo_faces(person_id);
+                CREATE INDEX IF NOT EXISTS idx_photos_scene
+                    ON photos(trashed, ai_scene);
                 """
             )
+            cols = {
+                str(r["name"])
+                for r in conn.execute("PRAGMA table_info(photos)").fetchall()
+            }
+            if "faces_scanned_at" not in cols:
+                conn.execute("ALTER TABLE photos ADD COLUMN faces_scanned_at TEXT")
             conn.commit()
             _PHOTOS_INITIALIZED_PATHS.add(resolved)
         finally:
@@ -250,6 +296,21 @@ def sync_photo_fts(conn: sqlite3.Connection, photo_id: int) -> None:
     if row is None or int(row["trashed"] or 0) == 1:
         return
     user_tags = " ".join(_loads_list(row["user_tags_json"]))
+    try:
+        people_rows = conn.execute(
+            """
+            SELECT DISTINCT pp.name
+            FROM photo_faces pf
+            JOIN photo_people pp ON pp.id = pf.person_id
+            WHERE pf.photo_id = ? AND pp.hidden = 0 AND TRIM(pp.name) != ''
+            """,
+            (int(photo_id),),
+        ).fetchall()
+        people_names = " ".join(str(r["name"]).strip() for r in people_rows if str(r["name"] or "").strip())
+        if people_names:
+            user_tags = f"{user_tags} {people_names}".strip()
+    except sqlite3.OperationalError:
+        pass
     ai_tags = " ".join(_loads_list(row["ai_tags_json"]))
     conn.execute(
         """
