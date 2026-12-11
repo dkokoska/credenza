@@ -39,6 +39,7 @@ import { PhotoMetadataTableView } from "./components/PhotoMetadataTableView";
 import { PhotoWorldMapView } from "./components/PhotoWorldMapView";
 import { VirtualizedPhotoGrid } from "./components/VirtualizedPhotoGrid";
 import type {
+  ImportProgressStatus,
   PhotoAlbum,
   PhotoAspectMode,
   PhotoFacetsResponse,
@@ -85,6 +86,7 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
   const [loadingMore, setLoadingMore] = useState(false);
   const [scanning, setScanning] = useState(false);
   const [scanProgress, setScanProgress] = useState<ScanProgressStatus | null>(null);
+  const [importProgress, setImportProgress] = useState<ImportProgressStatus | null>(null);
   const [scanNotice, setScanNotice] = useState<string | null>(null);
 
   // Active filters
@@ -284,7 +286,7 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
     [loadMetadata, fetchItems, lightboxId, studioItem, aiLabItem]
   );
 
-  // Check if a background scan is already running on mount
+  // Check if a background scan or import is already running on mount
   useEffect(() => {
     photosApi
       .getScanStatus()
@@ -295,7 +297,41 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
         }
       })
       .catch(() => {});
+    photosApi
+      .getImportStatus()
+      .then((st) => {
+        if (st.running) setImportProgress(st);
+      })
+      .catch(() => {});
   }, []);
+
+  // Poll /import-status when background Takeout import is running across tabs
+  useEffect(() => {
+    if (!importProgress?.running) return;
+    let active = true;
+    const id = window.setInterval(() => {
+      photosApi
+        .getImportStatus()
+        .then((st) => {
+          if (!active) return;
+          setImportProgress(st);
+          if (!st.running) {
+            window.clearInterval(id);
+            if (!st.last_error) {
+              setScanNotice(
+                `Import complete: +${st.imported.toLocaleString()} added, ${st.duplicates.toLocaleString()} duplicates skipped.`
+              );
+              void Promise.all([loadMetadata(), fetchItems(0, false)]);
+            }
+          }
+        })
+        .catch(() => {});
+    }, 800);
+    return () => {
+      active = false;
+      window.clearInterval(id);
+    };
+  }, [importProgress?.running, loadMetadata, fetchItems]);
 
   // Poll /scan/status while background scan runs
   useEffect(() => {
@@ -522,6 +558,41 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
                     : scanProgress.phase === "pruning"
                     ? "95%"
                     : `${Math.max(8, pctDone)}%`,
+              }}
+            />
+          </div>
+        </div>
+      )}
+
+      {tab !== "photos_import" && importProgress?.running && (
+        <div className="rounded-lg border border-emerald-500/45 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-200 space-y-1.5 shrink-0">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-semibold flex items-center gap-2">
+              <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping" />
+              {importProgress.phase === "scanning"
+                ? `Scanning ${importProgress.source_label || "Takeout"}...`
+                : `Importing Takeout: ${importProgress.processed.toLocaleString()} / ${importProgress.total_files.toLocaleString()} (+${importProgress.imported.toLocaleString()} new · ${importProgress.duplicates.toLocaleString()} dup)`}
+            </span>
+            {importProgress.eta_sec != null && importProgress.eta_sec > 0 && (
+              <span className="font-mono text-[11px] text-emerald-300">
+                ETA ~{Math.ceil(importProgress.eta_sec)}s
+              </span>
+            )}
+          </div>
+          <div className="h-1.5 w-full rounded-full bg-slate-900 overflow-hidden">
+            <div
+              className="h-full bg-gradient-to-r from-emerald-400 to-cyan-400 transition-all duration-300"
+              style={{
+                width:
+                  importProgress.total_files > 0
+                    ? `${Math.max(
+                        5,
+                        Math.min(
+                          100,
+                          Math.round((importProgress.processed / importProgress.total_files) * 100)
+                        )
+                      )}%`
+                    : "15%",
               }}
             />
           </div>

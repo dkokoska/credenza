@@ -31,12 +31,14 @@ from .imaging import _open_display_image, apply_edit_recipe_pil, generate_thumbn
 from .indexer import (
     _parse_iso_dt_fields,
     find_duplicate_and_burst_groups,
+    get_import_progress,
     get_scan_progress,
     import_takeout_archive_or_dir,
     infer_datetime_from_path,
     ingest_uploaded_file,
     scan_photos_library,
     start_background_scan,
+    start_background_takeout_import,
 )
 from .integrations import (
     build_parlor_pack_from_photos,
@@ -950,17 +952,26 @@ async def upload_photos(
     }
 
 
+@router.get("/import-status")
+def read_import_status():
+    return get_import_progress()
+
+
 @router.post("/import-takeout")
 async def import_takeout_endpoint(
     request: Request,
+    background: bool = Query(default=False),
     file: Optional[UploadFile] = File(default=None),
 ):
     _, active_root, _ = _vault_ctx()
     init_photos_db(active_root)
     if file is not None:
         raw = await file.read()
+        label = file.filename or "Takeout ZIP"
+        if background:
+            return start_background_takeout_import(active_root, zip_bytes=raw, source_label=label)
         try:
-            stats = import_takeout_archive_or_dir(active_root, zip_bytes=raw)
+            stats = import_takeout_archive_or_dir(active_root, zip_bytes=raw, source_label=label)
             return {"ok": True, **stats}
         except Exception as exc:
             raise HTTPException(status_code=400, detail=f"Takeout ZIP import failed: {exc}") from exc
@@ -971,8 +982,13 @@ async def import_takeout_endpoint(
         body = {}
     parsed = TakeoutImportRequest(**body)
     src = Path(parsed.source_dir).expanduser()
+    if background:
+        try:
+            return start_background_takeout_import(active_root, source_dir=src, source_label=str(src))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
     try:
-        stats = import_takeout_archive_or_dir(active_root, source_dir=src)
+        stats = import_takeout_archive_or_dir(active_root, source_dir=src, source_label=str(src))
         return {"ok": True, **stats}
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

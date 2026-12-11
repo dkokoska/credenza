@@ -228,3 +228,23 @@ export interface ScanProgressStatus {
   finished_at?: string | null;
   last_error?: string;
 }
+
+export interface ImportProgressStatus {
+  ok?: boolean;
+  started?: boolean;
+  already_running?: boolean;
+  running: boolean;
+  kind: string;
+  source_label: string;
+  phase: string;
+  total_files: number;
+  processed: number;
+  imported: number;
+  duplicates: number;
+  skipped: number;
+  current_file: string;
+  eta_sec: number | null;
+  started_at?: string | null;
+  finished_at?: string | null;
+  last_error?: string;
+}

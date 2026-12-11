@@ -978,90 +978,275 @@ def _match_sidecar_key(media_key: str, sidecar_map: Dict[str, Dict[str, Any]]) -
     return {}
 
 
+_IMPORT_EXEC_LOCK = threading.Lock()
+_IMPORT_STATE_LOCK = threading.Lock()
+_IMPORT_PROGRESS: Dict[str, Any] = {
+    "running": False,
+    "kind": "idle",
+    "source_label": "",
+    "phase": "idle",
+    "total_files": 0,
+    "processed": 0,
+    "imported": 0,
+    "duplicates": 0,
+    "skipped": 0,
+    "current_file": "",
+    "eta_sec": None,
+    "started_at": None,
+    "finished_at": None,
+    "last_error": "",
+}
+
+
+def get_import_progress() -> Dict[str, Any]:
+    with _IMPORT_STATE_LOCK:
+        return dict(_IMPORT_PROGRESS)
+
+
+def _update_import_progress(**kwargs: Any) -> None:
+    with _IMPORT_STATE_LOCK:
+        _IMPORT_PROGRESS.update(kwargs)
+
+
+def start_background_takeout_import(
+    root: Optional[Path] = None,
+    *,
+    zip_bytes: Optional[bytes] = None,
+    source_dir: Optional[Path] = None,
+    source_label: str = "",
+) -> Dict[str, Any]:
+    """Validate and launch Takeout ZIP or folder import in a background thread with live progress."""
+    if source_dir is not None and (not source_dir.exists() or not source_dir.is_dir()):
+        raise ValueError("Source directory does not exist.")
+    if zip_bytes is None and source_dir is None:
+        raise ValueError("Provide either a Takeout .zip upload or a source_dir path.")
+
+    kind = "takeout_zip" if zip_bytes is not None else "takeout_dir"
+    label = source_label or ("Takeout ZIP" if zip_bytes is not None else str(source_dir))
+
+    with _IMPORT_STATE_LOCK:
+        if _IMPORT_PROGRESS.get("running"):
+            return {"ok": True, "already_running": True, **dict(_IMPORT_PROGRESS)}
+        target_root = root if root is not None else init_photos_db()
+        _IMPORT_PROGRESS.update(
+            {
+                "running": True,
+                "kind": kind,
+                "source_label": label,
+                "phase": "scanning",
+                "total_files": 0,
+                "processed": 0,
+                "imported": 0,
+                "duplicates": 0,
+                "skipped": 0,
+                "current_file": "",
+                "eta_sec": None,
+                "started_at": datetime.now(timezone.utc).isoformat(),
+                "finished_at": None,
+                "last_error": "",
+            }
+        )
+        snapshot = dict(_IMPORT_PROGRESS)
+
+    def _runner() -> None:
+        try:
+            import_takeout_archive_or_dir(
+                target_root,
+                zip_bytes=zip_bytes,
+                source_dir=source_dir,
+                source_label=label,
+                _from_bg_launcher=True,
+            )
+        except Exception as exc:
+            _update_import_progress(
+                running=False,
+                phase="error",
+                last_error=str(exc),
+                finished_at=datetime.now(timezone.utc).isoformat(),
+            )
+
+    t = threading.Thread(target=_runner, name="darkroom-takeout-import", daemon=True)
+    t.start()
+    return {"ok": True, "started": True, **snapshot}
+
+
 def import_takeout_archive_or_dir(
     root: Path,
     *,
     zip_bytes: Optional[bytes] = None,
     source_dir: Optional[Path] = None,
+    source_label: str = "",
+    _from_bg_launcher: bool = False,
 ) -> Dict[str, int]:
     """Import Google Photos Takeout / Apple export ZIP or folder, pairing sidecar JSON metadata."""
-    imported = 0
-    duplicates = 0
-    skipped = 0
+    if zip_bytes is None and source_dir is None:
+        raise ValueError("Provide either a Takeout .zip upload or a source_dir path.")
+    if source_dir is not None and (not source_dir.exists() or not source_dir.is_dir()):
+        raise ValueError("Source directory does not exist.")
 
-    if zip_bytes is not None:
-        sidecars: Dict[str, Dict[str, Any]] = {}
-        media_entries: List[Tuple[str, zipfile.ZipInfo]] = []
-        with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as zf:
-            for info in zf.infolist():
-                if info.is_dir():
-                    continue
-                norm = info.filename.replace("\\", "/").lstrip("/")
-                if ".." in Path(norm).parts:
-                    skipped += 1
-                    continue
-                low = norm.lower()
-                if low.endswith(".json"):
-                    sidecars[low] = _parse_takeout_sidecar(zf.read(info))
-                elif classify_media_type(Path(low).suffix) is not None:
-                    media_entries.append((low, info))
+    kind = "takeout_zip" if zip_bytes is not None else "takeout_dir"
+    label = source_label or ("Takeout ZIP" if zip_bytes is not None else str(source_dir))
 
-            for low, info in media_entries:
-                meta = _match_sidecar_key(low, sidecars)
-                try:
-                    res = ingest_uploaded_file(
-                        root,
-                        Path(info.filename).name,
-                        zf.read(info),
-                        captured_override=meta.get("captured_override"),
-                        gps_override=meta.get("gps_override"),
-                        notes=str(meta.get("notes") or ""),
-                        favorite=bool(meta.get("favorite")),
+    with _IMPORT_EXEC_LOCK:
+        if not _from_bg_launcher:
+            _update_import_progress(
+                running=True,
+                kind=kind,
+                source_label=label,
+                phase="scanning",
+                total_files=0,
+                processed=0,
+                imported=0,
+                duplicates=0,
+                skipped=0,
+                current_file="",
+                eta_sec=None,
+                started_at=datetime.now(timezone.utc).isoformat(),
+                finished_at=None,
+                last_error="",
+            )
+
+        imported = 0
+        duplicates = 0
+        skipped = 0
+        processed = 0
+
+        try:
+            if zip_bytes is not None:
+                sidecars: Dict[str, Dict[str, Any]] = {}
+                media_entries: List[Tuple[str, zipfile.ZipInfo]] = []
+                with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as zf:
+                    for info in zf.infolist():
+                        if info.is_dir():
+                            continue
+                        norm = info.filename.replace("\\", "/").lstrip("/")
+                        if ".." in Path(norm).parts:
+                            skipped += 1
+                            continue
+                        low = norm.lower()
+                        if low.endswith(".json"):
+                            sidecars[low] = _parse_takeout_sidecar(zf.read(info))
+                        elif classify_media_type(Path(low).suffix) is not None:
+                            media_entries.append((low, info))
+
+                    total_files = len(media_entries)
+                    _update_import_progress(
+                        phase="importing",
+                        total_files=total_files,
+                        processed=0,
+                        skipped=skipped,
                     )
-                    if res["status"] == "imported":
-                        imported += 1
-                    else:
-                        duplicates += 1
-                except Exception:
-                    skipped += 1
-        return {"imported": imported, "duplicates": duplicates, "skipped": skipped}
+                    t_imp = time.monotonic()
 
-    if source_dir is not None:
-        if not source_dir.exists() or not source_dir.is_dir():
-            raise ValueError("Source directory does not exist.")
-        sidecars = {}
-        media_paths: List[Path] = []
-        for p in source_dir.rglob("*"):
-            if not p.is_file():
-                continue
-            rel_low = p.relative_to(source_dir).as_posix().lower()
-            if rel_low.endswith(".json"):
-                sidecars[rel_low] = _parse_takeout_sidecar(p.read_bytes())
-            elif classify_media_type(p.suffix.lower()) is not None:
-                media_paths.append(p)
+                    for low, info in media_entries:
+                        fname = Path(info.filename).name
+                        _update_import_progress(current_file=fname)
+                        meta = _match_sidecar_key(low, sidecars)
+                        try:
+                            res = ingest_uploaded_file(
+                                root,
+                                fname,
+                                zf.read(info),
+                                captured_override=meta.get("captured_override"),
+                                gps_override=meta.get("gps_override"),
+                                notes=str(meta.get("notes") or ""),
+                                favorite=bool(meta.get("favorite")),
+                            )
+                            if res["status"] == "imported":
+                                imported += 1
+                            else:
+                                duplicates += 1
+                        except Exception:
+                            skipped += 1
+                        processed += 1
+                        elapsed = max(0.05, time.monotonic() - t_imp)
+                        rate = processed / elapsed
+                        eta = round((total_files - processed) / rate, 1) if rate > 0 and processed < total_files else 0.0
+                        _update_import_progress(
+                            processed=processed,
+                            imported=imported,
+                            duplicates=duplicates,
+                            skipped=skipped,
+                            eta_sec=eta,
+                        )
+            else:
+                assert source_dir is not None
+                sidecars = {}
+                media_paths: List[Path] = []
+                for p in source_dir.rglob("*"):
+                    if not p.is_file():
+                        continue
+                    rel_low = p.relative_to(source_dir).as_posix().lower()
+                    if rel_low.endswith(".json"):
+                        sidecars[rel_low] = _parse_takeout_sidecar(p.read_bytes())
+                    elif classify_media_type(p.suffix.lower()) is not None:
+                        media_paths.append(p)
 
-        for mp in media_paths:
-            rel_low = mp.relative_to(source_dir).as_posix().lower()
-            meta = _match_sidecar_key(rel_low, sidecars)
-            try:
-                res = ingest_uploaded_file(
-                    root,
-                    mp.name,
-                    mp.read_bytes(),
-                    captured_override=meta.get("captured_override"),
-                    gps_override=meta.get("gps_override"),
-                    notes=str(meta.get("notes") or ""),
-                    favorite=bool(meta.get("favorite")),
+                total_files = len(media_paths)
+                _update_import_progress(
+                    phase="importing",
+                    total_files=total_files,
+                    processed=0,
                 )
-                if res["status"] == "imported":
-                    imported += 1
-                else:
-                    duplicates += 1
-            except Exception:
-                skipped += 1
-        return {"imported": imported, "duplicates": duplicates, "skipped": skipped}
+                t_imp = time.monotonic()
 
-    raise ValueError("Provide either a Takeout .zip upload or a source_dir path.")
+                for mp in media_paths:
+                    _update_import_progress(current_file=mp.name)
+                    rel_low = mp.relative_to(source_dir).as_posix().lower()
+                    meta = _match_sidecar_key(rel_low, sidecars)
+                    try:
+                        res = ingest_uploaded_file(
+                            root,
+                            mp.name,
+                            mp.read_bytes(),
+                            captured_override=meta.get("captured_override"),
+                            gps_override=meta.get("gps_override"),
+                            notes=str(meta.get("notes") or ""),
+                            favorite=bool(meta.get("favorite")),
+                        )
+                        if res["status"] == "imported":
+                            imported += 1
+                        else:
+                            duplicates += 1
+                    except Exception:
+                        skipped += 1
+                    processed += 1
+                    elapsed = max(0.05, time.monotonic() - t_imp)
+                    rate = processed / elapsed
+                    eta = round((total_files - processed) / rate, 1) if rate > 0 and processed < total_files else 0.0
+                    _update_import_progress(
+                        processed=processed,
+                        imported=imported,
+                        duplicates=duplicates,
+                        skipped=skipped,
+                        eta_sec=eta,
+                    )
+
+            _update_import_progress(
+                running=False,
+                phase="done",
+                processed=total_files,
+                imported=imported,
+                duplicates=duplicates,
+                skipped=skipped,
+                current_file="",
+                eta_sec=0.0,
+                finished_at=datetime.now(timezone.utc).isoformat(),
+            )
+            return {
+                "imported": imported,
+                "duplicates": duplicates,
+                "skipped": skipped,
+                "total_files": total_files,
+            }
+        except Exception as exc:
+            _update_import_progress(
+                running=False,
+                phase="error",
+                last_error=str(exc),
+                finished_at=datetime.now(timezone.utc).isoformat(),
+            )
+            raise
 
 
 def _hamming_hex(a: str, b: str) -> int:

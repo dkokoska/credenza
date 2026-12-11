@@ -3,6 +3,7 @@ import { request } from "../../core/http";
 const apiFetch = request;
 const apiUrl = (path: string) => path;
 import type {
+  ImportProgressStatus,
   ParlorPhotoPackResponse,
   PhoneDropInfoResponse,
   PhotoAlbum,
@@ -222,11 +223,15 @@ export const photosApi = {
   },
 
   importTakeoutZip: async (
-    file: File
-  ): Promise<{ ok: boolean; imported: number; duplicates: number; skipped: number }> => {
+    file: File,
+    background = false
+  ): Promise<ImportProgressStatus> => {
     const fd = new FormData();
     fd.append("file", file);
-    const res = await fetch(apiUrl("/api/photos/import-takeout"), { method: "POST", body: fd });
+    const res = await fetch(
+      apiUrl(`/api/photos/import-takeout?background=${background ? "true" : "false"}`),
+      { method: "POST", body: fd }
+    );
     const text = await res.text();
     const data = text ? JSON.parse(text) : {};
     if (!res.ok) throw new Error(data.detail || `Takeout import failed (${res.status})`);
@@ -234,13 +239,16 @@ export const photosApi = {
   },
 
   importTakeoutDir: (
-    source_dir: string
-  ): Promise<{ ok: boolean; imported: number; duplicates: number; skipped: number }> =>
-    apiFetch("/api/photos/import-takeout", {
+    source_dir: string,
+    background = false
+  ): Promise<ImportProgressStatus> =>
+    apiFetch(`/api/photos/import-takeout?background=${background ? "true" : "false"}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ source_dir }),
     }),
+
+  getImportStatus: (): Promise<ImportProgressStatus> => apiFetch("/api/photos/import-status"),
 
   getPhoneDropInfo: (port = 8080): Promise<PhoneDropInfoResponse> =>
     apiFetch(`/api/photos/phone-drop-info?port=${port}`),

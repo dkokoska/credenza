@@ -358,6 +358,32 @@ def test_takeout_zip_import_and_phone_drop_qr(photos_env):
     assert r_imp.status_code == 200
     res = r_imp.json()
     assert res["imported"] == 1
+    assert res["total_files"] == 1
+
+    st_done = client.get("/api/photos/import-status").json()
+    assert st_done["running"] is False
+    assert st_done["phase"] == "done"
+    assert st_done["imported"] == 1
+    assert st_done["total_files"] == 1
+
+    # Also test background folder import endpoint & status polling
+    tdir = tmp / "takeout_folder"
+    tdir.mkdir(parents=True, exist_ok=True)
+    (tdir / "bg_shot.jpg").write_bytes(_make_jpeg_bytes(color=(190, 80, 120), dt_str="2025:08:02 10:00:00"))
+    r_bg = client.post(
+        "/api/photos/import-takeout?background=true",
+        json={"source_dir": str(tdir)},
+    )
+    assert r_bg.status_code == 200
+    assert r_bg.json().get("started") is True or r_bg.json().get("phase") in ("scanning", "importing", "done")
+    import time as _t
+    for _ in range(40):
+        cur_st = client.get("/api/photos/import-status").json()
+        if not cur_st["running"]:
+            break
+        _t.sleep(0.05)
+    assert cur_st["phase"] == "done"
+    assert cur_st["imported"] == 1
 
     items = client.get("/api/photos/items", params={"q": "Marin"}).json()["items"]
     assert len(items) == 1

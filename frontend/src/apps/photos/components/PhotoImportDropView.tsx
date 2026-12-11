@@ -1,7 +1,13 @@
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import { Archive, FolderOpen, HardDrive, RefreshCw, Smartphone, Upload } from "lucide-react";
 import { photosApi } from "../api";
-import type { PhoneDropInfoResponse, PhotoAlbum, PhotoLibraryStats } from "../types";
+import type {
+  ImportProgressStatus,
+  PhoneDropInfoResponse,
+  PhotoAlbum,
+  PhotoLibraryStats,
+  ScanProgressStatus,
+} from "../types";
 
 interface Props {
   stats: PhotoLibraryStats | null;
@@ -9,14 +15,30 @@ interface Props {
   onImported: () => void;
 }
 
+interface UploadProgressState {
+  active: boolean;
+  total: number;
+  processed: number;
+  imported: number;
+  duplicates: number;
+  errors: number;
+  currentFile: string;
+  etaSec: number | null;
+}
+
+const UPLOAD_CHUNK_SIZE = 10;
+
 export const PhotoImportDropView: React.FC<Props> = ({ stats, albums, onImported }) => {
   const [rootInput, setRootInput] = useState(stats?.configured_root || "D:\\credpic");
   const [savingRoot, setSavingRoot] = useState(false);
   const [scanningVault, setScanningVault] = useState(false);
+  const [scanProgress, setScanProgress] = useState<ScanProgressStatus | null>(null);
   const [targetAlbumId, setTargetAlbumId] = useState<string>("");
   const [uploading, setUploading] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState<UploadProgressState | null>(null);
   const [takeoutDir, setTakeoutDir] = useState("");
   const [importingTakeout, setImportingTakeout] = useState(false);
+  const [importProgress, setImportProgress] = useState<ImportProgressStatus | null>(null);
   const [dropInfo, setDropInfo] = useState<PhoneDropInfoResponse | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errMsg, setErrMsg] = useState<string | null>(null);
@@ -29,6 +51,104 @@ export const PhotoImportDropView: React.FC<Props> = ({ stats, albums, onImported
   useEffect(() => {
     photosApi.getPhoneDropInfo(8080).then(setDropInfo).catch(() => {});
   }, []);
+
+  const finishScan = useCallback(
+    (res: ScanProgressStatus) => {
+      setScanningVault(false);
+      setScanProgress(null);
+      if (res.last_error) {
+        setErrMsg(`Vault update failed: ${res.last_error}`);
+      } else {
+        setStatusMsg(
+          `Update Vault complete: +${res.added} added, ${res.moved} moved, ${res.removed} missing removed, ${res.total.toLocaleString()} active.`
+        );
+        onImported();
+      }
+    },
+    [onImported]
+  );
+
+  const finishTakeout = useCallback(
+    (res: ImportProgressStatus) => {
+      setImportingTakeout(false);
+      setImportProgress(null);
+      if (res.last_error) {
+        setErrMsg(`Import failed: ${res.last_error}`);
+      } else {
+        setStatusMsg(
+          `Takeout import complete: ${res.imported.toLocaleString()} imported, ${res.duplicates.toLocaleString()} duplicates skipped, ${res.skipped.toLocaleString()} unsupported.`
+        );
+        onImported();
+      }
+    },
+    [onImported]
+  );
+
+  // Resume active background status if already running when switching tabs
+  useEffect(() => {
+    photosApi
+      .getImportStatus()
+      .then((st) => {
+        if (st.running) {
+          setImportingTakeout(true);
+          setImportProgress(st);
+        }
+      })
+      .catch(() => {});
+    photosApi
+      .getScanStatus()
+      .then((st) => {
+        if (st.running) {
+          setScanningVault(true);
+          setScanProgress(st);
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    if (!importingTakeout) return;
+    let active = true;
+    const id = window.setInterval(() => {
+      photosApi
+        .getImportStatus()
+        .then((st) => {
+          if (!active) return;
+          setImportProgress(st);
+          if (!st.running) {
+            window.clearInterval(id);
+            finishTakeout(st);
+          }
+        })
+        .catch(() => {});
+    }, 600);
+    return () => {
+      active = false;
+      window.clearInterval(id);
+    };
+  }, [importingTakeout, finishTakeout]);
+
+  useEffect(() => {
+    if (!scanningVault) return;
+    let active = true;
+    const id = window.setInterval(() => {
+      photosApi
+        .getScanStatus()
+        .then((st) => {
+          if (!active) return;
+          setScanProgress(st);
+          if (!st.running) {
+            window.clearInterval(id);
+            finishScan(st);
+          }
+        })
+        .catch(() => {});
+    }, 600);
+    return () => {
+      active = false;
+      window.clearInterval(id);
+    };
+  }, [scanningVault, finishScan]);
 
   const handleSaveRoot = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -45,21 +165,86 @@ export const PhotoImportDropView: React.FC<Props> = ({ stats, albums, onImported
     }
   };
 
+  const handleBackgroundScan = async () => {
+    setScanningVault(true);
+    setErrMsg(null);
+    setStatusMsg(null);
+    try {
+      const res = await photosApi.scanLibrary(false, true);
+      setScanProgress(res);
+      if (!res.running) finishScan(res);
+    } catch (err) {
+      setScanningVault(false);
+      setScanProgress(null);
+      setErrMsg(err instanceof Error ? err.message : "Failed to start vault update");
+    }
+  };
+
   const uploadFileList = async (files: FileList | File[]) => {
     const arr = Array.from(files);
     if (!arr.length) return;
     setUploading(true);
     setErrMsg(null);
+    setStatusMsg(null);
+    const albId = targetAlbumId ? Number(targetAlbumId) : null;
+    const t0 = performance.now();
+    let processed = 0;
+    let imported = 0;
+    let duplicates = 0;
+    let errors = 0;
+
+    setUploadProgress({
+      active: true,
+      total: arr.length,
+      processed: 0,
+      imported: 0,
+      duplicates: 0,
+      errors: 0,
+      currentFile: arr[0]?.name || "",
+      etaSec: null,
+    });
+
     try {
-      const res = await photosApi.uploadFiles(arr, targetAlbumId ? Number(targetAlbumId) : null);
+      for (let i = 0; i < arr.length; i += UPLOAD_CHUNK_SIZE) {
+        const chunk = arr.slice(i, i + UPLOAD_CHUNK_SIZE);
+        setUploadProgress((prev) =>
+          prev ? { ...prev, currentFile: chunk[0]?.name || "" } : null
+        );
+        try {
+          const res = await photosApi.uploadFiles(chunk, albId);
+          imported += res.imported_count;
+          duplicates += res.duplicate_count;
+          errors += res.errors?.length ?? 0;
+        } catch {
+          errors += chunk.length;
+        }
+        processed += chunk.length;
+        const elapsedSec = Math.max(0.1, (performance.now() - t0) / 1000);
+        const rate = processed / elapsedSec;
+        const eta =
+          rate > 0 && processed < arr.length
+            ? Math.round((arr.length - processed) / rate)
+            : 0;
+        setUploadProgress({
+          active: true,
+          total: arr.length,
+          processed,
+          imported,
+          duplicates,
+          errors,
+          currentFile: chunk[chunk.length - 1]?.name || "",
+          etaSec: eta,
+        });
+      }
       setStatusMsg(
-        `Uploaded ${res.imported_count} new item(s) to YYYY/YYYY-MM (${res.duplicate_count} exact SHA-256 duplicate(s) skipped).`
+        `Upload complete: ${imported.toLocaleString()} new item(s) saved to YYYY/YYYY-MM (${duplicates.toLocaleString()} duplicate(s) skipped${
+          errors > 0 ? `, ${errors} error(s)` : ""
+        }).`
       );
       onImported();
-    } catch (err) {
-      setErrMsg(err instanceof Error ? err.message : "Upload failed");
     } finally {
       setUploading(false);
+      setUploadProgress(null);
     }
   };
 
@@ -67,16 +252,15 @@ export const PhotoImportDropView: React.FC<Props> = ({ stats, albums, onImported
     if (!file) return;
     setImportingTakeout(true);
     setErrMsg(null);
+    setStatusMsg(null);
     try {
-      const res = await photosApi.importTakeoutZip(file);
-      setStatusMsg(
-        `Google Takeout ZIP complete: ${res.imported} imported, ${res.duplicates} duplicates skipped, ${res.skipped} unsupported.`
-      );
-      onImported();
+      const res = await photosApi.importTakeoutZip(file, true);
+      setImportProgress(res);
+      if (!res.running) finishTakeout(res);
     } catch (err) {
-      setErrMsg(err instanceof Error ? err.message : "Takeout ZIP import failed");
-    } finally {
       setImportingTakeout(false);
+      setImportProgress(null);
+      setErrMsg(err instanceof Error ? err.message : "Takeout ZIP import failed");
     }
   };
 
@@ -85,21 +269,144 @@ export const PhotoImportDropView: React.FC<Props> = ({ stats, albums, onImported
     if (!takeoutDir.trim()) return;
     setImportingTakeout(true);
     setErrMsg(null);
+    setStatusMsg(null);
     try {
-      const res = await photosApi.importTakeoutDir(takeoutDir.trim());
-      setStatusMsg(
-        `Takeout folder import complete: ${res.imported} imported, ${res.duplicates} duplicates skipped.`
-      );
-      onImported();
+      const res = await photosApi.importTakeoutDir(takeoutDir.trim(), true);
+      setImportProgress(res);
+      if (!res.running) finishTakeout(res);
     } catch (err) {
-      setErrMsg(err instanceof Error ? err.message : "Takeout folder import failed");
-    } finally {
       setImportingTakeout(false);
+      setImportProgress(null);
+      setErrMsg(err instanceof Error ? err.message : "Takeout folder import failed");
     }
   };
 
+  const importPct =
+    importProgress && importProgress.total_files > 0
+      ? Math.min(100, Math.round((importProgress.processed / importProgress.total_files) * 100))
+      : 0;
+  const uploadPct =
+    uploadProgress && uploadProgress.total > 0
+      ? Math.min(100, Math.round((uploadProgress.processed / uploadProgress.total) * 100))
+      : 0;
+  const scanPct =
+    scanProgress && scanProgress.total_candidates > 0
+      ? Math.min(100, Math.round((scanProgress.processed / scanProgress.total_candidates) * 100))
+      : 0;
+
   return (
     <div className="flex-1 min-h-0 overflow-y-auto space-y-4 pr-1 text-xs">
+      {/* Live Takeout Import Progress Card */}
+      {importingTakeout && importProgress && (
+        <div className="rounded-xl border border-emerald-500/45 bg-emerald-500/10 p-3.5 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 font-bold text-emerald-200">
+              <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-ping" />
+              <span>
+                {importProgress.phase === "scanning"
+                  ? `Scanning ${importProgress.source_label || "Takeout source"} for media & JSON sidecars...`
+                  : `Importing: ${importProgress.processed.toLocaleString()} / ${importProgress.total_files.toLocaleString()} (${importPct}%)`}
+              </span>
+            </div>
+            <div className="flex items-center gap-3 font-mono text-[11px] text-emerald-300">
+              <span>+{importProgress.imported.toLocaleString()} new</span>
+              <span>{importProgress.duplicates.toLocaleString()} dup</span>
+              {importProgress.skipped > 0 && <span>{importProgress.skipped} skipped</span>}
+              {importProgress.eta_sec != null && importProgress.eta_sec > 0 && (
+                <span>ETA ~{Math.ceil(importProgress.eta_sec)}s</span>
+              )}
+            </div>
+          </div>
+          <div className="h-2 w-full rounded-full bg-slate-900 overflow-hidden">
+            <div
+              className="h-full bg-gradient-to-r from-emerald-400 to-cyan-400 transition-all duration-300"
+              style={{
+                width:
+                  importProgress.phase === "scanning"
+                    ? "15%"
+                    : `${Math.max(5, importPct)}%`,
+              }}
+            />
+          </div>
+          {importProgress.current_file && (
+            <div className="text-[11px] text-slate-300 font-mono truncate">
+              Processing: {importProgress.current_file}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Live Chunked File Upload Progress Card */}
+      {uploadProgress && (
+        <div className="rounded-xl border border-rose-500/45 bg-rose-500/10 p-3.5 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 font-bold text-rose-200">
+              <span className="w-2.5 h-2.5 rounded-full bg-rose-400 animate-ping" />
+              <span>
+                Uploading &amp; Indexing: {uploadProgress.processed.toLocaleString()} /{" "}
+                {uploadProgress.total.toLocaleString()} ({uploadPct}%)
+              </span>
+            </div>
+            <div className="flex items-center gap-3 font-mono text-[11px] text-rose-200">
+              <span>+{uploadProgress.imported.toLocaleString()} new</span>
+              <span>{uploadProgress.duplicates.toLocaleString()} dup</span>
+              {uploadProgress.etaSec != null && uploadProgress.etaSec > 0 && (
+                <span>ETA ~{uploadProgress.etaSec}s</span>
+              )}
+            </div>
+          </div>
+          <div className="h-2 w-full rounded-full bg-slate-900 overflow-hidden">
+            <div
+              className="h-full bg-gradient-to-r from-rose-400 to-amber-400 transition-all duration-300"
+              style={{ width: `${Math.max(5, uploadPct)}%` }}
+            />
+          </div>
+          {uploadProgress.currentFile && (
+            <div className="text-[11px] text-slate-300 font-mono truncate">
+              Current batch file: {uploadProgress.currentFile}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Live Background Scan Progress inside Import Tab */}
+      {scanningVault && scanProgress && (
+        <div className="rounded-xl border border-amber-500/45 bg-amber-500/10 p-3.5 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 font-bold text-amber-200">
+              <span className="w-2.5 h-2.5 rounded-full bg-amber-400 animate-ping" />
+              <span>
+                {scanProgress.phase === "walking"
+                  ? `Scanning D:\\credpic (${scanProgress.scanned.toLocaleString()} found)...`
+                  : scanProgress.phase === "indexing"
+                  ? `Indexing multi-core: ${scanProgress.processed.toLocaleString()} / ${scanProgress.total_candidates.toLocaleString()} (${scanPct}%)`
+                  : "Pruning deleted records & orphan thumbnails..."}
+              </span>
+            </div>
+            <div className="flex items-center gap-3 font-mono text-[11px] text-amber-300">
+              <span>+{scanProgress.added} new</span>
+              <span>{scanProgress.moved} moved</span>
+              {scanProgress.eta_sec != null && scanProgress.eta_sec > 0 && (
+                <span>ETA ~{Math.ceil(scanProgress.eta_sec)}s</span>
+              )}
+            </div>
+          </div>
+          <div className="h-2 w-full rounded-full bg-slate-900 overflow-hidden">
+            <div
+              className="h-full bg-gradient-to-r from-amber-400 to-rose-400 transition-all duration-300"
+              style={{
+                width:
+                  scanProgress.phase === "walking"
+                    ? "15%"
+                    : scanProgress.phase === "pruning"
+                    ? "95%"
+                    : `${Math.max(8, scanPct)}%`,
+              }}
+            />
+          </div>
+        </div>
+      )}
+
       {statusMsg && (
         <div className="px-3 py-2 rounded-lg bg-emerald-500/15 border border-emerald-500/40 text-emerald-200">
           {statusMsg}
@@ -128,7 +435,9 @@ export const PhotoImportDropView: React.FC<Props> = ({ stats, albums, onImported
           )}
         </div>
         <p className="text-slate-400">
-          Keeps existing folders intact in-place, indexes metadata &amp; WebP thumbnails inside <code className="text-slate-200">.credenza\</code>, and files browser/phone uploads into <code className="text-slate-200">YYYY\YYYY-MM\</code>.
+          Keeps existing folders intact in-place, indexes metadata &amp; WebP thumbnails inside{" "}
+          <code className="text-slate-200">.credenza\</code>, and files browser/phone uploads into{" "}
+          <code className="text-slate-200">YYYY\YYYY-MM\</code>.
         </p>
         <div className="flex flex-wrap gap-2">
           <input
@@ -148,22 +457,7 @@ export const PhotoImportDropView: React.FC<Props> = ({ stats, albums, onImported
           <button
             type="button"
             disabled={scanningVault}
-            onClick={() => {
-              setScanningVault(true);
-              setErrMsg(null);
-              void photosApi
-                .scanLibrary(false)
-                .then((res) => {
-                  setStatusMsg(
-                    `Update Vault complete: +${res.added} added, ${res.removed} missing removed, ${res.total.toLocaleString()} active.`
-                  );
-                  onImported();
-                })
-                .catch((err) => {
-                  setErrMsg(err instanceof Error ? err.message : "Failed to update vault");
-                })
-                .finally(() => setScanningVault(false));
-            }}
+            onClick={() => void handleBackgroundScan()}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-700 bg-slate-900 hover:border-amber-500/45 text-slate-200 font-semibold disabled:opacity-60"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${scanningVault ? "animate-spin" : ""}`} />
@@ -186,17 +480,16 @@ export const PhotoImportDropView: React.FC<Props> = ({ stats, albums, onImported
             void uploadFileList(e.dataTransfer.files);
           }}
           className={`lg:col-span-7 rounded-xl border-2 border-dashed p-6 flex flex-col items-center justify-center text-center space-y-3 transition ${
-            dragActive
-              ? "border-rose-400 bg-rose-500/10"
-              : "border-slate-700 bg-[#0d1424]"
+            dragActive ? "border-rose-400 bg-rose-500/10" : "border-slate-700 bg-[#0d1424]"
           }`}
         >
-          <Upload className="w-8 h-8 text-rose-400" />
+          <Upload className={`w-8 h-8 text-rose-400 ${uploading ? "animate-bounce" : ""}`} />
           <div className="text-sm font-bold text-slate-100">
             Drag &amp; Drop Photos, RAWs, HEICs or Videos
           </div>
           <p className="text-slate-400 max-w-md">
-            Exact SHA-256 duplicates are skipped automatically. Files land in <code className="text-slate-200">D:\credpic\YYYY\YYYY-MM\</code>.
+            Exact SHA-256 duplicates are skipped automatically. Large drops upload in live-tracked chunks into{" "}
+            <code className="text-slate-200">D:\credpic\YYYY\YYYY-MM\</code>.
           </p>
           <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
             <select
@@ -211,11 +504,19 @@ export const PhotoImportDropView: React.FC<Props> = ({ stats, albums, onImported
                 </option>
               ))}
             </select>
-            <label className="px-4 py-1.5 rounded-lg bg-rose-500 hover:bg-rose-400 text-slate-950 font-bold cursor-pointer">
-              {uploading ? "Uploading..." : "Choose Files"}
+            <label
+              className={`px-4 py-1.5 rounded-lg bg-rose-500 hover:bg-rose-400 text-slate-950 font-bold cursor-pointer inline-flex items-center gap-1.5 ${
+                uploading ? "opacity-75 pointer-events-none" : ""
+              }`}
+            >
+              {uploading && <RefreshCw className="w-3.5 h-3.5 animate-spin" />}
+              {uploading && uploadProgress
+                ? `Uploading ${uploadProgress.processed}/${uploadProgress.total}...`
+                : "Choose Files"}
               <input
                 type="file"
                 multiple
+                disabled={uploading}
                 accept="image/*,video/*,.heic,.heif,.dng,.cr2,.cr3,.nef,.arw"
                 onChange={(e) => e.target.files && void uploadFileList(e.target.files)}
                 className="hidden"
@@ -263,14 +564,22 @@ export const PhotoImportDropView: React.FC<Props> = ({ stats, albums, onImported
           Google Photos Takeout &amp; Sidecar JSON Importer
         </div>
         <p className="text-slate-400">
-          Restores stripped capture timestamps, GPS coordinates, captions, and favorites from Takeout <code className="text-slate-200">.json</code> / <code className="text-slate-200">.supplemental-metadata.json</code> sidecars.
+          Restores stripped capture timestamps, GPS coordinates, captions, and favorites from Takeout{" "}
+          <code className="text-slate-200">.json</code> /{" "}
+          <code className="text-slate-200">.supplemental-metadata.json</code> sidecars. Runs in the background with live progress above.
         </p>
         <div className="flex flex-wrap items-center gap-3">
-          <label className="px-3.5 py-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/15 text-emerald-200 font-bold cursor-pointer hover:bg-emerald-500/25">
+          <label
+            className={`px-3.5 py-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/15 text-emerald-200 font-bold cursor-pointer hover:bg-emerald-500/25 inline-flex items-center gap-1.5 ${
+              importingTakeout ? "opacity-75 pointer-events-none" : ""
+            }`}
+          >
+            {importingTakeout && <RefreshCw className="w-3.5 h-3.5 animate-spin" />}
             {importingTakeout ? "Importing..." : "Upload Takeout .ZIP"}
             <input
               type="file"
               accept=".zip"
+              disabled={importingTakeout}
               onChange={(e) => void handleTakeoutZip(e.target.files?.[0])}
               className="hidden"
             />
@@ -281,15 +590,17 @@ export const PhotoImportDropView: React.FC<Props> = ({ stats, albums, onImported
               type="text"
               value={takeoutDir}
               onChange={(e) => setTakeoutDir(e.target.value)}
+              disabled={importingTakeout}
               placeholder="Or local unzipped Takeout folder path e.g. D:\Downloads\Takeout"
               className="flex-1 px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-slate-100"
             />
             <button
               type="submit"
               disabled={importingTakeout}
-              className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-100 font-semibold"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-100 font-semibold disabled:opacity-60"
             >
-              Import Folder
+              {importingTakeout && <RefreshCw className="w-3.5 h-3.5 animate-spin" />}
+              {importingTakeout ? "Importing..." : "Import Folder"}
             </button>
           </form>
         </div>
