@@ -10,7 +10,9 @@ import type {
   MetisLocalAudioResponse,
   MetisMemory,
   MetisPendingAction,
+  MetisSpeedMode,
   MetisStateResponse,
+  MetisStreamEvent,
   MetisThreadMessage,
   MetisThreadSummary,
   MetisToolStep,
@@ -35,12 +37,116 @@ export const metisApi = {
     active_context?: Record<string, unknown>;
     screen_image_b64?: string | null;
     nudge_id?: number | null;
+    speed_mode?: MetisSpeedMode;
   }) =>
     request<MetisChatResponse>("/api/metis/chat", {
       method: "POST",
       body: JSON.stringify(payload),
       timeoutMs: 90_000,
     }),
+
+  chatStream: async (
+    payload: {
+      message: string;
+      thread_id?: number | null;
+      channel?: string;
+      active_context?: Record<string, unknown>;
+      screen_image_b64?: string | null;
+      nudge_id?: number | null;
+      speed_mode?: MetisSpeedMode;
+    },
+    onEvent: (ev: MetisStreamEvent) => void
+  ): Promise<MetisChatResponse> => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 120_000);
+    try {
+      const resp = await fetch("/api/metis/chat/stream", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+        signal: controller.signal,
+      });
+      if (!resp.ok || !resp.body) {
+        let detail = `HTTP ${resp.status}`;
+        try {
+          const j = await resp.json();
+          if (typeof j?.detail === "string" && j.detail) detail = j.detail;
+        } catch {
+          // ignore
+        }
+        throw new Error(detail);
+      }
+      const reader = resp.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      let finalPayload: MetisChatResponse | null = null;
+
+      const dispatchRawEvent = (rawBlock: string) => {
+        const lines = rawBlock.split(/\r?\n/);
+        let eventName = "message";
+        const dataLines: string[] = [];
+        for (const line of lines) {
+          if (line.startsWith("event:")) {
+            eventName = line.slice(6).trim();
+          } else if (line.startsWith("data:")) {
+            dataLines.push(line.slice(5).trim());
+          }
+        }
+        if (dataLines.length === 0) return;
+        let parsed: unknown = {};
+        try {
+          parsed = JSON.parse(dataLines.join("\n"));
+        } catch {
+          return;
+        }
+        if (eventName === "error") {
+          const detailVal =
+            parsed && typeof parsed === "object" && "detail" in parsed
+              ? String((parsed as { detail?: unknown }).detail ?? "").trim()
+              : "";
+          throw new Error(detailVal || "Stream failed");
+        }
+        if (eventName === "done") {
+          finalPayload = parsed as MetisChatResponse;
+        }
+        if (
+          eventName === "status" ||
+          eventName === "tool_done" ||
+          eventName === "delta" ||
+          eventName === "done"
+        ) {
+          onEvent({ event: eventName, data: parsed });
+        }
+      };
+
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let sepIdx = buffer.indexOf("\n\n");
+        while (sepIdx !== -1) {
+          const block = buffer.slice(0, sepIdx);
+          buffer = buffer.slice(sepIdx + 2);
+          if (block.trim()) dispatchRawEvent(block);
+          sepIdx = buffer.indexOf("\n\n");
+        }
+      }
+      if (buffer.trim()) {
+        dispatchRawEvent(buffer);
+      }
+      if (!finalPayload) {
+        throw new Error("Stream ended before completion.");
+      }
+      return finalPayload;
+    } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") {
+        throw new Error("Request timed out");
+      }
+      throw err;
+    } finally {
+      clearTimeout(timer);
+    }
+  },
 
   capture: (payload: {
     target: "memory" | "stock_notes";

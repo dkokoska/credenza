@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import contextvars
 from datetime import datetime, timedelta, timezone
 import json
@@ -7,9 +8,10 @@ import random
 import re
 import sqlite3
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 from zoneinfo import ZoneInfo
 
+from . import database
 from .agent_runtime import (
     MAX_ACTION_CARDS,
     MAX_AGENT_STEPS,
@@ -26,6 +28,7 @@ from .llm import (
     require_gemini_key,
     reset_active_llm_app,
     set_active_llm_app,
+    stream_gemini_text_turn,
 )
 from .metis_db import (
     add_nudge_if_new,
@@ -55,6 +58,9 @@ from .metis_telegram import send_telegram_push
 
 _ACTIVE_SOURCE_CHANNEL: contextvars.ContextVar[str] = contextvars.ContextVar(
     "metis_source_channel", default="web"
+)
+_PREFER_FAST_CACHE: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "metis_prefer_fast_cache", default=False
 )
 
 _SCREEN_HASH_MAP: Dict[str, str] = {
@@ -1487,15 +1493,16 @@ def execute_metis_tool(
 
         from .agent_toolkits import _exec_stocks_tool
 
+        fast_cache = bool(_PREFER_FAST_CACHE.get())
         tool_map = {
             "market_pulse": ("get_insider_and_market_pulse", {"include_markets": True, "include_insiders": True}),
             "tactical_outlook": ("get_tactical_outlook_and_bargains", {"symbol": args.get("symbol"), "limit": 10}),
             "bargains": ("get_tactical_outlook_and_bargains", {"symbol": args.get("symbol"), "limit": 12}),
-            "portfolio": ("get_portfolio_and_prebuy", {"include_extended": True}),
-            "prebuy": ("get_portfolio_and_prebuy", {"include_extended": True}),
+            "portfolio": ("get_portfolio_and_prebuy", {"include_extended": not fast_cache}),
+            "prebuy": ("get_portfolio_and_prebuy", {"include_extended": not fast_cache}),
             "stock_detail": (
                 "inspect_stock_detail",
-                {"symbol": str(args.get("symbol") or "MSFT"), "include_live_catalysts": True},
+                {"symbol": str(args.get("symbol") or "MSFT"), "include_live_catalysts": not fast_cache},
             ),
             "screen": (
                 "screen_watchlist_stocks",
@@ -2800,6 +2807,627 @@ def check_and_notify_desk_timer_completion(
     return timer, None
 
 
+_COMMON_UPPER_WORDS = {
+    "AM", "PM", "US", "UK", "EU", "UN", "TV", "OK", "ID", "AI", "UI", "API",
+    "PDF", "URL", "WS", "DB", "QA", "VC", "HR", "PR", "IT", "IS", "IN", "ON",
+    "AT", "OF", "OR", "TO", "AN", "AS", "BY", "DO", "GO", "IF", "ME", "MY",
+    "NO", "SO", "UP", "WE", "HE", "AND", "FOR", "THE", "YOU", "NOT", "ARE",
+    "BUT", "ALL", "ANY", "CAN", "DID", "HAD", "HAS", "HER", "HIS", "HOW",
+    "ITS", "MAY", "NEW", "NOW", "OLD", "ONE", "OUR", "OUT", "OWN", "SAY",
+    "SEE", "SHE", "TOO", "TWO", "USE", "WAY", "WHO", "WHY", "YES", "YET",
+}
+
+_PARALLEL_SAFE_METIS_TOOLS = {
+    "recall_mentor_memories",
+    "query_alpha_and_endgame",
+    "socratic_stress_test",
+    "query_suite_app",
+    "check_gmail_inbox",
+    "sidequest_gaming_copilot",
+}
+
+_DIRECT_STREAM_TOOLS_AFTER_STEP = {
+    "query_alpha_and_endgame",
+    "socratic_stress_test",
+    "query_suite_app",
+    "check_gmail_inbox",
+    "sidequest_gaming_copilot",
+    "deliver_proactive_briefing",
+}
+
+_METIS_TOOL_STATUS_LABELS: Dict[str, str] = {
+    "remember_mentor_fact": "Saving memory...",
+    "manage_mentor_memory": "Updating memory...",
+    "recall_mentor_memories": "Recalling memories...",
+    "navigate_credenza_ui": "Updating UI screen...",
+    "control_desk_timer": "Updating desk timer...",
+    "query_alpha_and_endgame": "Checking Alpha & Endgame...",
+    "socratic_stress_test": "Stress-testing decision...",
+    "stage_guarded_financial_action": "Staging approval request...",
+    "confirm_or_reject_pending_action": "Resolving pending action...",
+    "query_suite_app": "Checking Credenza app...",
+    "sidequest_gaming_copilot": "Checking Sidequest guide...",
+    "play_interactive_game": "Updating Metis Arcade...",
+    "check_gmail_inbox": "Checking Gmail inbox...",
+    "send_email_via_metis": "Preparing email...",
+    "send_telegram_note": "Sending Telegram note...",
+    "deliver_proactive_briefing": "Assembling briefing...",
+    "manage_metis_nudges": "Updating Metis nudges...",
+    "manage_chef_kitchen": "Checking Chef kitchen...",
+}
+
+
+def select_metis_tools(
+    message: str,
+    active_context: Optional[Dict[str, Any]] = None,
+    *,
+    speed_mode: str = "fast",
+    has_active_game: bool = False,
+    has_pending_actions: bool = False,
+    has_screen_image: bool = False,
+) -> List[Dict[str, Any]]:
+    """Select only the Metis tool declarations relevant to the user turn (fast vs deep)."""
+    if (speed_mode or "").strip().lower() == "deep":
+        return list(METIS_TOOLS)
+
+    raw = message or ""
+    low = raw.lower()
+    ctx = active_context if isinstance(active_context, dict) else {}
+    app_ctx = str(ctx.get("app") or "").strip().lower()
+    selected: set[str] = set()
+
+    has_dollar_ticker = bool(re.search(r"\$[a-z]{1,5}\b", low))
+    upper_tokens = [
+        tok for tok in re.findall(r"\b[A-Z]{2,5}\b", raw) if tok not in _COMMON_UPPER_WORDS
+    ]
+    alpha_kw = (
+        "stock", "ticker", "market", "portfolio", "holding", "prebuy", "pre-buy",
+        "bargain", "capitulation", "tactical", "futures", "insider", "form 4",
+        "buy", "sell", "trade", "cash", "endgame", "retire", "pension",
+        "allocation", "stop", "target", "earnings", "rsi", "peg", "dcf",
+        "valuation", "watchlist", "stress-test", "stress test", "knife",
+        "spy", "qqq", "nvda", "aapl", "msft", "crm", "vix", "alpha",
+    )
+    if (
+        has_dollar_ticker
+        or bool(upper_tokens)
+        or app_ctx == "stocks"
+        or bool(ctx.get("symbol"))
+        or any(k in low for k in alpha_kw)
+    ):
+        selected.update({"query_alpha_and_endgame", "socratic_stress_test", "stage_guarded_financial_action"})
+
+    if has_pending_actions or any(
+        k in low for k in ("approve", "reject", "confirm", "pending", "cancel action")
+    ):
+        selected.add("confirm_or_reject_pending_action")
+
+    if any(
+        k in low
+        for k in (
+            "navigate", "open ", "go to", "show ", "switch", "monitor", "screen",
+            "dock", "video", "music", "frame", "bloomberg", "cnbc", "youtube",
+            "timer", "countdown", "alarm", "pomodoro", "stopwatch", "pause", "resume",
+        )
+    ):
+        selected.update({"navigate_credenza_ui", "control_desk_timer"})
+
+    if any(
+        k in low
+        for k in ("morning", "brief", "wrap", "recap", "nudge", "alert", "dismiss", "clear", "how was our day")
+    ):
+        selected.update({"deliver_proactive_briefing", "manage_metis_nudges"})
+
+    if any(
+        k in low for k in ("email", "gmail", "inbox", "mail", "reply", "send", "telegram", "tg", "text me")
+    ):
+        selected.update({"check_gmail_inbox", "send_email_via_metis", "send_telegram_note"})
+
+    if app_ctx in ("baseball", "sitroom", "watchroom", "essays", "tripdesk", "photos", "games", "mollab") or any(
+        k in low
+        for k in (
+            "baseball", "fantasy", "draft", "briefcase", "osint", "sitroom",
+            "conflict", "watchroom", "tv", "movie", "sports", "team", "essays",
+            "paper", "tripdesk", "trip", "flight", "hotel", "photos", "picture",
+            "album", "gameroom", "mollab",
+        )
+    ):
+        selected.add("query_suite_app")
+
+    if app_ctx == "sidequest" or any(
+        k in low
+        for k in ("sidequest", "quest", "map", "pin", "craft", "skill", "boss", "lore", "crimson", "bellwright", "dawnwalker", "spoiler")
+    ):
+        selected.add("sidequest_gaming_copilot")
+
+    if app_ctx == "chef" or any(
+        k in low
+        for k in ("chef", "dinner", "cook", "recipe", "pantry", "grocery", "meal", "ingredient", "kitchen", "calorie")
+    ):
+        selected.add("manage_chef_kitchen")
+
+    if has_active_game or any(
+        k in low for k in ("trivia", "riddle", "20 questions", "play a game", "arcade", "hint")
+    ):
+        selected.add("play_interactive_game")
+
+    if any(
+        k in low
+        for k in ("remember", "save", "memorize", "forget", "memory", "memories", "rule", "preference", "note", "update memory", "delete memory")
+    ):
+        selected.update({"remember_mentor_fact", "recall_mentor_memories", "manage_mentor_memory"})
+
+    if has_screen_image and not selected:
+        selected.update(
+            {
+                "navigate_credenza_ui",
+                "query_suite_app",
+                "query_alpha_and_endgame",
+                "sidequest_gaming_copilot",
+            }
+        )
+
+    if not selected:
+        return []
+
+    selected.update({"remember_mentor_fact", "recall_mentor_memories"})
+    return [t for t in METIS_TOOLS if t.get("name") in selected]
+
+
+def _slim_holding_row(h: Dict[str, Any]) -> Dict[str, Any]:
+    keys = (
+        "symbol", "shares", "price", "avg_cost", "market_value", "weight_pct",
+        "day_pnl", "total_pnl_pct", "composite_score", "signal_tier",
+        "model_base_target", "model_upside_pct", "model_pt_summary",
+        "knife_status", "bargain_score", "risk_flags",
+    )
+    return {k: h.get(k) for k in keys if h.get(k) is not None and h.get(k) != []}
+
+
+def _slim_prebuy_row(it: Dict[str, Any]) -> Dict[str, Any]:
+    keys = (
+        "symbol", "stage", "price", "target_entry", "pct_to_entry",
+        "in_buy_zone", "near_buy_zone", "stop_loss", "price_target",
+        "planned_amount", "knife_status", "bargain_score", "model_pt_summary", "notes",
+    )
+    out = {k: it.get(k) for k in keys if it.get(k) is not None and it.get(k) != ""}
+    if isinstance(out.get("notes"), str) and len(out["notes"]) > 140:
+        out["notes"] = out["notes"][:137] + "..."
+    return out
+
+
+def _shrink_obj_recursive(val: Any, depth: int = 0) -> Any:
+    if isinstance(val, str):
+        return val if len(val) <= 320 else val[:317] + "..."
+    if isinstance(val, list):
+        limit = 8 if depth <= 1 else 4
+        return [_shrink_obj_recursive(x, depth + 1) for x in val[:limit]]
+    if isinstance(val, dict):
+        return {k: _shrink_obj_recursive(v, depth + 1) for k, v in list(val.items())[:24]}
+    return val
+
+
+def _prune_tool_output_for_llm(
+    tool_name: str,
+    out_obj: Dict[str, Any],
+    max_chars: int = 6000,
+) -> Dict[str, Any]:
+    """Compact oversized tool payloads before appending them to LLM conversation history."""
+    if not isinstance(out_obj, dict):
+        return {"result": str(out_obj)[:max_chars]}
+
+    pruned: Dict[str, Any] = dict(out_obj)
+
+    if isinstance(pruned.get("portfolio"), dict):
+        p = dict(pruned["portfolio"])
+        holdings = p.get("holdings") or []
+        sectors = p.get("sector_weights") or []
+        p_slim = {
+            k: p.get(k)
+            for k in (
+                "cash", "equities_value", "total_value", "total_cost",
+                "day_pnl", "day_pnl_pct", "total_pnl", "total_pnl_pct",
+                "weighted_score", "portfolio_beta", "annual_income", "extended_session",
+                "extended_pnl",
+            )
+            if p.get(k) is not None
+        }
+        p_slim["sector_weights"] = [
+            {"sector": s.get("sector"), "weight_pct": s.get("weight_pct")}
+            for s in sectors[:6]
+            if isinstance(s, dict)
+        ]
+        p_slim["holdings"] = [_slim_holding_row(h) for h in holdings[:20] if isinstance(h, dict)]
+        if len(holdings) > 20:
+            p_slim["holdings_omitted"] = len(holdings) - 20
+        pruned["portfolio"] = p_slim
+
+    if isinstance(pruned.get("prebuy"), dict):
+        pb = dict(pruned["prebuy"])
+        items = pb.get("items") or []
+        disc = pb.get("discovery_candidates") or []
+        pb_slim = {
+            k: pb.get(k)
+            for k in (
+                "total_count", "in_buy_zone_count", "near_buy_zone_count",
+                "total_planned", "tactical_regime", "tactical_score",
+            )
+            if pb.get(k) is not None
+        }
+        pb_slim["items"] = [_slim_prebuy_row(it) for it in items[:15] if isinstance(it, dict)]
+        if disc:
+            pb_slim["discovery_candidates"] = [
+                {
+                    "symbol": d.get("symbol"),
+                    "bargain_score": d.get("bargain_score"),
+                    "knife_status": d.get("knife_status"),
+                    "headline_reason": d.get("headline_reason"),
+                }
+                for d in disc[:5]
+                if isinstance(d, dict)
+            ]
+        pruned["prebuy"] = pb_slim
+
+    if isinstance(pruned.get("markets"), dict):
+        mk = dict(pruned["markets"])
+        def _slim_quotes(arr: Any, cap: int) -> List[Dict[str, Any]]:
+            if not isinstance(arr, list):
+                return []
+            return [
+                {
+                    "symbol": q.get("display_symbol") or q.get("symbol"),
+                    "price": q.get("price"),
+                    "change_pct": q.get("change_pct"),
+                }
+                for q in arr[:cap]
+                if isinstance(q, dict)
+            ]
+
+        mk_slim: Dict[str, Any] = {
+            "sentiment": mk.get("sentiment"),
+            "opening_tape": mk.get("opening_tape"),
+        }
+        if isinstance(mk.get("tactical_outlook"), dict):
+            to = mk["tactical_outlook"]
+            mk_slim["tactical_outlook"] = {
+                "composite_score": to.get("composite_score"),
+                "regime": to.get("regime"),
+                "tone": to.get("tone"),
+                "tranche_label": to.get("tranche_label"),
+            }
+        for key_name, cap in (("futures", 4), ("indices", 6), ("commodities", 4), ("crypto", 3)):
+            if mk.get(key_name):
+                mk_slim[key_name] = _slim_quotes(mk[key_name], cap)
+        pruned["markets"] = mk_slim
+
+    if isinstance(pruned.get("bargains"), list):
+        pruned["bargains"] = [
+            {
+                "symbol": b.get("symbol"),
+                "price": b.get("price"),
+                "bargain_score": b.get("bargain_score"),
+                "knife_status": b.get("knife_status"),
+                "recommended_tranche_label": b.get("recommended_tranche_label"),
+                "summary": b.get("summary"),
+                "is_owned": b.get("is_owned"),
+                "in_prebuy": b.get("in_prebuy"),
+            }
+            for b in pruned["bargains"][:10]
+            if isinstance(b, dict)
+        ]
+
+    try:
+        encoded = json.dumps(pruned, default=str)
+    except Exception:
+        return {"summary": str(pruned)[:max_chars], "_truncated": True}
+
+    if len(encoded) <= max_chars:
+        return pruned
+
+    shrunk = _shrink_obj_recursive(pruned)
+    if isinstance(shrunk, dict):
+        shrunk["_truncated"] = True
+        return shrunk
+    return {"summary": str(shrunk)[:max_chars], "_truncated": True}
+
+
+def _can_parallelize_conn(conn: sqlite3.Connection) -> bool:
+    try:
+        db_row = conn.execute("PRAGMA database_list").fetchone()
+        if db_row and str(db_row["file"] or "").strip():
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def _execute_metis_tool_calls(
+    conn: sqlite3.Connection,
+    fcalls: List[Dict[str, Any]],
+    cards: Dict[str, Dict[str, Any]],
+    *,
+    channel: str,
+    pending_created: List[Dict[str, Any]],
+    ui_commands: List[Dict[str, Any]],
+) -> List[Tuple[Dict[str, Any], Dict[str, Any]]]:
+    """Execute one turn's tool calls (parallelizing read-only tools when safe) in order."""
+    can_parallel = (
+        len(fcalls) >= 2
+        and all(fc.get("name") in _PARALLEL_SAFE_METIS_TOOLS for fc in fcalls)
+        and _can_parallelize_conn(conn)
+    )
+    fast_cache_val = bool(_PREFER_FAST_CACHE.get())
+
+    if can_parallel:
+        def _worker(fc: Dict[str, Any]) -> Tuple[Dict[str, Any], Dict[str, Any], Dict[str, Dict[str, Any]]]:
+            fn = fc["name"]
+            fargs = fc.get("args") or {}
+            local_cards: Dict[str, Dict[str, Any]] = {}
+            wconn = database.get_connection()
+            tok = _PREFER_FAST_CACHE.set(fast_cache_val)
+            ch_tok = _ACTIVE_SOURCE_CHANNEL.set((channel or "web").strip().lower())
+            t0 = time.perf_counter()
+            try:
+                out_obj, sum_txt = execute_metis_tool(
+                    wconn,
+                    fn,
+                    fargs,
+                    local_cards,
+                    source_channel=channel,
+                )
+                elapsed = round((time.perf_counter() - t0) * 1000.0, 1)
+                return (
+                    {"tool": fn, "status": "ok", "summary": sum_txt, "duration_ms": elapsed},
+                    _prune_tool_output_for_llm(fn, out_obj),
+                    local_cards,
+                )
+            except Exception as exc:
+                elapsed = round((time.perf_counter() - t0) * 1000.0, 1)
+                return (
+                    {"tool": fn, "status": "error", "summary": f"Error: {exc}", "duration_ms": elapsed},
+                    {"error": str(exc)},
+                    local_cards,
+                )
+            finally:
+                _ACTIVE_SOURCE_CHANNEL.reset(ch_tok)
+                _PREFER_FAST_CACHE.reset(tok)
+                wconn.close()
+
+        with ThreadPoolExecutor(max_workers=min(4, len(fcalls))) as pool:
+            worker_results = list(pool.map(_worker, fcalls))
+
+        ordered: List[Tuple[Dict[str, Any], Dict[str, Any]]] = []
+        for step_meta, pruned_out, local_cards in worker_results:
+            for cid, cval in local_cards.items():
+                if len(cards) < MAX_ACTION_CARDS or cid in cards:
+                    cards[cid] = cval
+            ordered.append((step_meta, pruned_out))
+        return ordered
+
+    ordered_seq: List[Tuple[Dict[str, Any], Dict[str, Any]]] = []
+    for fc in fcalls:
+        fn = fc["name"]
+        fargs = fc.get("args") or {}
+        t0 = time.perf_counter()
+        try:
+            out_obj, sum_txt = execute_metis_tool(
+                conn,
+                fn,
+                fargs,
+                cards,
+                source_channel=channel,
+                pending_out=pending_created,
+                ui_cmds_out=ui_commands,
+            )
+            elapsed = round((time.perf_counter() - t0) * 1000.0, 1)
+            ordered_seq.append(
+                (
+                    {"tool": fn, "status": "ok", "summary": sum_txt, "duration_ms": elapsed},
+                    _prune_tool_output_for_llm(fn, out_obj),
+                )
+            )
+        except Exception as exc:
+            elapsed = round((time.perf_counter() - t0) * 1000.0, 1)
+            ordered_seq.append(
+                (
+                    {"tool": fn, "status": "error", "summary": f"Error: {exc}", "duration_ms": elapsed},
+                    {"error": str(exc)},
+                )
+            )
+    return ordered_seq
+
+
+def _wants_live_fetch(message: str) -> bool:
+    low = (message or "").lower()
+    return any(
+        k in low
+        for k in (
+            "extended", "premarket", "pre-market", "afterhours", "after-hours",
+            "overnight", "live", "catalyst", "news", "fresh", "refresh",
+        )
+    )
+
+
+def _status_label_for_tools(fcalls: List[Dict[str, Any]]) -> str:
+    if len(fcalls) == 1:
+        fn = str(fcalls[0].get("name") or "")
+        return _METIS_TOOL_STATUS_LABELS.get(fn, f"Running {fn}...")
+    names = [str(fc.get("name") or "") for fc in fcalls]
+    if all(n in _PARALLEL_SAFE_METIS_TOOLS for n in names):
+        return f"Running {len(names)} checks in parallel..."
+    return _METIS_TOOL_STATUS_LABELS.get(names[0], f"Running {len(names)} tools...")
+
+
+def _prepare_metis_turn(
+    conn: sqlite3.Connection,
+    clean_msg: str,
+    *,
+    thread_id: Optional[int],
+    channel: str,
+    active_context: Optional[Dict[str, Any]],
+    screen_image_b64: Optional[str],
+    speed_mode: str,
+) -> Dict[str, Any]:
+    now = datetime.now(timezone.utc).isoformat()
+    ctx_clean = active_context if isinstance(active_context, dict) else {}
+
+    if thread_id is None:
+        title = clean_msg[:64] + ("..." if len(clean_msg) > 64 else "")
+        cur = conn.execute(
+            "INSERT INTO core_agent_threads (app_id, title, context_json, created_at, updated_at) VALUES ('metis', ?, ?, ?, ?)",
+            (title, json.dumps(ctx_clean), now, now),
+        )
+        conn.commit()
+        tid = int(cur.lastrowid)
+        history_rows: List[sqlite3.Row] = []
+    else:
+        row = conn.execute(
+            "SELECT id FROM core_agent_threads WHERE id = ? AND app_id = 'metis'",
+            (thread_id,),
+        ).fetchone()
+        if not row:
+            raise ValueError("Metis conversation thread not found.")
+        tid = int(thread_id)
+        history_rows = conn.execute(
+            "SELECT * FROM core_agent_messages WHERE thread_id = ? ORDER BY id DESC LIMIT 12",
+            (tid,),
+        ).fetchall()
+        history_rows.reverse()
+
+    sys_inst = build_metis_system_instruction(conn, active_context=ctx_clean, voice_mode=False)
+
+    contents: List[Dict[str, Any]] = []
+    for hr in history_rows:
+        contents.append(
+            {
+                "role": "user" if hr["role"] == "user" else "model",
+                "parts": [{"text": str(hr["content"] or "")}],
+            }
+        )
+
+    user_msg_for_model = clean_msg
+    ritual_type = detect_briefing_phrase_trigger(clean_msg)
+    tool_steps: List[Dict[str, Any]] = []
+    cards: Dict[str, Dict[str, Any]] = {}
+    ui_commands: List[Dict[str, Any]] = []
+    pending_created: List[Dict[str, Any]] = []
+    ritual_tools_ms = 0.0
+
+    if ritual_type is not None:
+        t0 = time.perf_counter()
+        try:
+            rit_out, rit_sum = execute_metis_tool(
+                conn,
+                "deliver_proactive_briefing",
+                {"brief_type": ritual_type, "persist_nudge": True},
+                cards,
+                source_channel=channel,
+                pending_out=pending_created,
+                ui_cmds_out=ui_commands,
+            )
+            elapsed = round((time.perf_counter() - t0) * 1000.0, 1)
+            ritual_tools_ms += elapsed
+            tool_steps.append(
+                {"tool": "deliver_proactive_briefing", "status": "ok", "summary": rit_sum, "duration_ms": elapsed}
+            )
+            user_msg_for_model = (
+                f"{clean_msg}\n\n"
+                f"[SYSTEM BRIEFING DATA ALREADY LOADED FOR '{ritual_type.upper()}':\n"
+                f"{json.dumps({'title': rit_out.get('title'), 'body': rit_out.get('body'), 'portfolio': rit_out.get('portfolio'), 'tactical_2_5d': {'score': (rit_out.get('tactical_2_5d') or {}).get('composite_score'), 'regime': (rit_out.get('tactical_2_5d') or {}).get('regime')}, 'holding_flags': rit_out.get('holding_flags'), 'opportunities': rit_out.get('opportunities'), 'sports': rit_out.get('sports'), 'unread_emails': rit_out.get('unread_emails')})}\n"
+                f"Deliver a sharp, warm Chief-of-Staff briefing directly from these live numbers without calling deliver_proactive_briefing again.]"
+            )
+        except Exception:
+            pass
+
+    has_img = bool(screen_image_b64 and str(screen_image_b64).strip())
+    user_parts: List[Dict[str, Any]] = [{"text": user_msg_for_model}]
+    if has_img:
+        raw_b64 = str(screen_image_b64).strip()
+        if "," in raw_b64 and raw_b64.startswith("data:"):
+            raw_b64 = raw_b64.split(",", 1)[1]
+        user_parts.append({"inlineData": {"mimeType": "image/jpeg", "data": raw_b64}})
+    contents.append({"role": "user", "parts": user_parts})
+
+    eff_speed = "deep" if (speed_mode or "").strip().lower() == "deep" else "fast"
+    if ritual_type is not None:
+        active_tools: List[Dict[str, Any]] = []
+    else:
+        active_game = get_active_game_session(conn)
+        pending_now = list_pending_actions(conn, status="pending", limit=1)
+        active_tools = select_metis_tools(
+            clean_msg,
+            ctx_clean,
+            speed_mode=eff_speed,
+            has_active_game=bool(active_game),
+            has_pending_actions=bool(pending_now),
+            has_screen_image=has_img,
+        )
+
+    return {
+        "tid": tid,
+        "sys_inst": sys_inst,
+        "contents": contents,
+        "tool_steps": tool_steps,
+        "cards": cards,
+        "ui_commands": ui_commands,
+        "pending_created": pending_created,
+        "active_tools": active_tools,
+        "eff_speed": eff_speed,
+        "max_steps": 4 if eff_speed == "fast" else MAX_AGENT_STEPS,
+        "tool_thinking": "LOW" if eff_speed == "fast" else None,
+        "ritual_tools_ms": ritual_tools_ms,
+    }
+
+
+def _finalize_metis_turn(
+    conn: sqlite3.Connection,
+    *,
+    tid: int,
+    clean_msg: str,
+    final_text: str,
+    used_model: str,
+    tool_steps: List[Dict[str, Any]],
+    cards: Dict[str, Dict[str, Any]],
+    ui_commands: List[Dict[str, Any]],
+    pending_created: List[Dict[str, Any]],
+    timings: Dict[str, Any],
+) -> Dict[str, Any]:
+    if not used_model:
+        used_model = get_last_llm_model_used() or get_active_gemini_model()
+    card_list = list(cards.values())[:MAX_ACTION_CARDS]
+    ts = datetime.now(timezone.utc).isoformat()
+    conn.execute(
+        "INSERT INTO core_agent_messages (thread_id, role, content, tool_steps_json, cards_json, model, created_at) "
+        "VALUES (?, 'user', ?, '[]', '[]', '', ?)",
+        (tid, clean_msg, ts),
+    )
+    cur_asst = conn.execute(
+        "INSERT INTO core_agent_messages (thread_id, role, content, tool_steps_json, cards_json, model, created_at) "
+        "VALUES (?, 'assistant', ?, ?, ?, ?, ?)",
+        (tid, final_text, json.dumps(tool_steps), json.dumps(card_list), used_model, ts),
+    )
+    asst_id = int(cur_asst.lastrowid)
+    conn.execute("UPDATE core_agent_threads SET updated_at = ? WHERE id = ?", (ts, tid))
+    conn.commit()
+
+    detail = get_core_agent_thread(conn, "metis", tid)
+    asst_msg = dict(next((m for m in detail["messages"] if m["id"] == asst_id), detail["messages"][-1]))
+    asst_msg["timings"] = timings
+    return {
+        "reply": final_text,
+        "model": used_model,
+        "thread_id": tid,
+        "thread": detail["thread"],
+        "message": asst_msg,
+        "tool_steps": tool_steps,
+        "cards": card_list,
+        "ui_commands": ui_commands,
+        "pending_actions": pending_created,
+        "active_game": public_game_view(get_active_game_session(conn)),
+        "timings": timings,
+    }
+
+
 def run_metis_turn(
     conn: sqlite3.Connection,
     message: str,
@@ -2808,138 +3436,103 @@ def run_metis_turn(
     channel: str = "web",
     active_context: Optional[Dict[str, Any]] = None,
     screen_image_b64: Optional[str] = None,
+    speed_mode: str = "fast",
 ) -> Dict[str, Any]:
     """Execute one full multi-tool conversational turn for Metis and persist thread history."""
     clean_msg = (message or "").strip()
     if not clean_msg:
         raise ValueError("Message cannot be empty.")
 
+    eff_speed = "deep" if (speed_mode or "").strip().lower() == "deep" else "fast"
+    prefer_cache = eff_speed == "fast" and not _wants_live_fetch(clean_msg)
     app_tok = set_active_llm_app("metis")
     ch_tok = _ACTIVE_SOURCE_CHANNEL.set((channel or "web").strip().lower())
+    cache_tok = _PREFER_FAST_CACHE.set(prefer_cache)
+    t_turn0 = time.perf_counter()
     try:
         api_key = require_gemini_key(conn, app_id="metis")
-        now = datetime.now(timezone.utc).isoformat()
-        ctx_clean = active_context if isinstance(active_context, dict) else {}
-
-        if thread_id is None:
-            title = clean_msg[:64] + ("..." if len(clean_msg) > 64 else "")
-            cur = conn.execute(
-                "INSERT INTO core_agent_threads (app_id, title, context_json, created_at, updated_at) VALUES ('metis', ?, ?, ?, ?)",
-                (title, json.dumps(ctx_clean), now, now),
-            )
-            conn.commit()
-            tid = int(cur.lastrowid)
-            history_rows: List[sqlite3.Row] = []
-        else:
-            row = conn.execute(
-                "SELECT id FROM core_agent_threads WHERE id = ? AND app_id = 'metis'",
-                (thread_id,),
-            ).fetchone()
-            if not row:
-                raise ValueError("Metis conversation thread not found.")
-            tid = int(thread_id)
-            history_rows = conn.execute(
-                "SELECT * FROM core_agent_messages WHERE thread_id = ? ORDER BY id DESC LIMIT 12",
-                (tid,),
-            ).fetchall()
-            history_rows.reverse()
-
-        sys_inst = build_metis_system_instruction(conn, active_context=ctx_clean, voice_mode=False)
-
-        contents: List[Dict[str, Any]] = []
-        for hr in history_rows:
-            contents.append(
-                {
-                    "role": "user" if hr["role"] == "user" else "model",
-                    "parts": [{"text": str(hr["content"] or "")}],
-                }
-            )
-
-        user_msg_for_model = clean_msg
-        ritual_type = detect_briefing_phrase_trigger(clean_msg)
-        tool_steps: List[Dict[str, Any]] = []
-        cards: Dict[str, Dict[str, Any]] = {}
-        ui_commands: List[Dict[str, Any]] = []
-        pending_created: List[Dict[str, Any]] = []
-
-        if ritual_type is not None:
-            t0 = time.perf_counter()
-            try:
-                rit_out, rit_sum = execute_metis_tool(
-                    conn,
-                    "deliver_proactive_briefing",
-                    {"brief_type": ritual_type, "persist_nudge": True},
-                    cards,
-                    source_channel=channel,
-                    pending_out=pending_created,
-                    ui_cmds_out=ui_commands,
-                )
-                elapsed = round((time.perf_counter() - t0) * 1000.0, 1)
-                tool_steps.append(
-                    {"tool": "deliver_proactive_briefing", "status": "ok", "summary": rit_sum, "duration_ms": elapsed}
-                )
-                user_msg_for_model = (
-                    f"{clean_msg}\n\n"
-                    f"[SYSTEM BRIEFING DATA ALREADY LOADED FOR '{ritual_type.upper()}':\n"
-                    f"{json.dumps({'title': rit_out.get('title'), 'body': rit_out.get('body'), 'portfolio': rit_out.get('portfolio'), 'tactical_2_5d': {'score': (rit_out.get('tactical_2_5d') or {}).get('composite_score'), 'regime': (rit_out.get('tactical_2_5d') or {}).get('regime')}, 'holding_flags': rit_out.get('holding_flags'), 'opportunities': rit_out.get('opportunities'), 'sports': rit_out.get('sports'), 'unread_emails': rit_out.get('unread_emails')})}\n"
-                    f"Deliver a sharp, warm Chief-of-Staff briefing directly from these live numbers without calling deliver_proactive_briefing again.]"
-                )
-            except Exception:
-                pass
-
-        user_parts: List[Dict[str, Any]] = [{"text": user_msg_for_model}]
-        if screen_image_b64 and str(screen_image_b64).strip():
-            raw_b64 = str(screen_image_b64).strip()
-            if "," in raw_b64 and raw_b64.startswith("data:"):
-                raw_b64 = raw_b64.split(",", 1)[1]
-            user_parts.append({"inlineData": {"mimeType": "image/jpeg", "data": raw_b64}})
-        contents.append({"role": "user", "parts": user_parts})
+        prep = _prepare_metis_turn(
+            conn,
+            clean_msg,
+            thread_id=thread_id,
+            channel=channel,
+            active_context=active_context,
+            screen_image_b64=screen_image_b64,
+            speed_mode=eff_speed,
+        )
+        tid = prep["tid"]
+        sys_inst = prep["sys_inst"]
+        contents = prep["contents"]
+        tool_steps = prep["tool_steps"]
+        cards = prep["cards"]
+        ui_commands = prep["ui_commands"]
+        pending_created = prep["pending_created"]
+        active_tools = prep["active_tools"]
+        max_steps = prep["max_steps"]
+        tool_thinking = prep["tool_thinking"]
+        tools_ms = float(prep["ritual_tools_ms"])
+        llm_ms = 0.0
+        llm_calls = 0
 
         final_text = ""
         used_model = ""
 
-        for _ in range(MAX_AGENT_STEPS):
+        if not active_tools:
+            t_llm0 = time.perf_counter()
             turn = call_gemini_tool_turn(
                 api_key,
                 contents=contents,
-                function_declarations=METIS_TOOLS,
+                function_declarations=[],
                 system_instruction=sys_inst,
                 temperature=0.3,
                 timeout=65,
+                thinking_level=tool_thinking,
             )
+            llm_ms += (time.perf_counter() - t_llm0) * 1000.0
+            llm_calls += 1
             if turn.get("model"):
                 used_model = str(turn["model"])
-            fcalls = turn["function_calls"]
-            if not fcalls:
-                final_text = turn["text"] or "Done."
-                break
+            final_text = turn.get("text") or "Done."
+        else:
+            for _ in range(max_steps):
+                t_llm0 = time.perf_counter()
+                turn = call_gemini_tool_turn(
+                    api_key,
+                    contents=contents,
+                    function_declarations=active_tools,
+                    system_instruction=sys_inst,
+                    temperature=0.3,
+                    timeout=65,
+                    thinking_level=tool_thinking,
+                )
+                llm_ms += (time.perf_counter() - t_llm0) * 1000.0
+                llm_calls += 1
+                if turn.get("model"):
+                    used_model = str(turn["model"])
+                fcalls = turn["function_calls"]
+                if not fcalls:
+                    final_text = turn["text"] or "Done."
+                    break
 
-            contents.append(turn["content"])
-            resp_parts: List[Dict[str, Any]] = []
-            for fc in fcalls:
-                fn = fc["name"]
-                fargs = fc.get("args") or {}
-                t0 = time.perf_counter()
-                try:
-                    out_obj, sum_txt = execute_metis_tool(
-                        conn,
-                        fn,
-                        fargs,
-                        cards,
-                        source_channel=channel,
-                        pending_out=pending_created,
-                        ui_cmds_out=ui_commands,
-                    )
-                    elapsed = round((time.perf_counter() - t0) * 1000.0, 1)
-                    tool_steps.append({"tool": fn, "status": "ok", "summary": sum_txt, "duration_ms": elapsed})
-                    resp_parts.append({"functionResponse": {"name": fn, "response": out_obj}})
-                except Exception as exc:
-                    elapsed = round((time.perf_counter() - t0) * 1000.0, 1)
-                    tool_steps.append({"tool": fn, "status": "error", "summary": f"Error: {exc}", "duration_ms": elapsed})
-                    resp_parts.append({"functionResponse": {"name": fn, "response": {"error": str(exc)}}})
-            contents.append({"role": "user", "parts": resp_parts})
+                contents.append(turn["content"])
+                t_tools0 = time.perf_counter()
+                exec_out = _execute_metis_tool_calls(
+                    conn,
+                    fcalls,
+                    cards,
+                    channel=channel,
+                    pending_created=pending_created,
+                    ui_commands=ui_commands,
+                )
+                tools_ms += (time.perf_counter() - t_tools0) * 1000.0
+                resp_parts: List[Dict[str, Any]] = []
+                for fc, (step_meta, pruned_obj) in zip(fcalls, exec_out):
+                    tool_steps.append(step_meta)
+                    resp_parts.append({"functionResponse": {"name": fc["name"], "response": pruned_obj}})
+                contents.append({"role": "user", "parts": resp_parts})
 
         if not final_text:
+            t_llm0 = time.perf_counter()
             synth = call_gemini_tool_turn(
                 api_key,
                 contents=contents
@@ -2948,44 +3541,219 @@ def run_metis_turn(
                 system_instruction=sys_inst,
                 temperature=0.25,
                 timeout=45,
+                thinking_level=tool_thinking,
             )
+            llm_ms += (time.perf_counter() - t_llm0) * 1000.0
+            llm_calls += 1
             if synth.get("model"):
                 used_model = str(synth["model"])
             final_text = synth["text"] or "Completed workflow."
 
-        if not used_model:
-            used_model = get_last_llm_model_used() or get_active_gemini_model()
-        card_list = list(cards.values())[:MAX_ACTION_CARDS]
-        ts = datetime.now(timezone.utc).isoformat()
-        conn.execute(
-            "INSERT INTO core_agent_messages (thread_id, role, content, tool_steps_json, cards_json, model, created_at) "
-            "VALUES (?, 'user', ?, '[]', '[]', '', ?)",
-            (tid, clean_msg, ts),
-        )
-        cur_asst = conn.execute(
-            "INSERT INTO core_agent_messages (thread_id, role, content, tool_steps_json, cards_json, model, created_at) "
-            "VALUES (?, 'assistant', ?, ?, ?, ?, ?)",
-            (tid, final_text, json.dumps(tool_steps), json.dumps(card_list), used_model, ts),
-        )
-        asst_id = int(cur_asst.lastrowid)
-        conn.execute("UPDATE core_agent_threads SET updated_at = ? WHERE id = ?", (ts, tid))
-        conn.commit()
-
-        detail = get_core_agent_thread(conn, "metis", tid)
-        asst_msg = next((m for m in detail["messages"] if m["id"] == asst_id), detail["messages"][-1])
-        return {
-            "reply": final_text,
-            "model": used_model,
-            "thread_id": tid,
-            "thread": detail["thread"],
-            "message": asst_msg,
-            "tool_steps": tool_steps,
-            "cards": card_list,
-            "ui_commands": ui_commands,
-            "pending_actions": pending_created,
-            "active_game": public_game_view(get_active_game_session(conn)),
+        timings = {
+            "total_ms": round((time.perf_counter() - t_turn0) * 1000.0, 1),
+            "llm_ms": round(llm_ms, 1),
+            "tools_ms": round(tools_ms, 1),
+            "llm_calls": llm_calls,
+            "tools_count": len(tool_steps),
+            "tools_offered": len(active_tools),
+            "speed_mode": eff_speed,
+            "streamed": False,
         }
+        return _finalize_metis_turn(
+            conn,
+            tid=tid,
+            clean_msg=clean_msg,
+            final_text=final_text,
+            used_model=used_model,
+            tool_steps=tool_steps,
+            cards=cards,
+            ui_commands=ui_commands,
+            pending_created=pending_created,
+            timings=timings,
+        )
     finally:
+        _PREFER_FAST_CACHE.reset(cache_tok)
+        _ACTIVE_SOURCE_CHANNEL.reset(ch_tok)
+        reset_active_llm_app(app_tok)
+
+
+def run_metis_turn_stream(
+    conn: sqlite3.Connection,
+    message: str,
+    *,
+    thread_id: Optional[int] = None,
+    channel: str = "web",
+    active_context: Optional[Dict[str, Any]] = None,
+    screen_image_b64: Optional[str] = None,
+    speed_mode: str = "fast",
+) -> Iterator[Dict[str, Any]]:
+    """Streaming generator for a Metis turn yielding status, tool_done, delta, and done events."""
+    clean_msg = (message or "").strip()
+    if not clean_msg:
+        raise ValueError("Message cannot be empty.")
+
+    eff_speed = "deep" if (speed_mode or "").strip().lower() == "deep" else "fast"
+    prefer_cache = eff_speed == "fast" and not _wants_live_fetch(clean_msg)
+    app_tok = set_active_llm_app("metis")
+    ch_tok = _ACTIVE_SOURCE_CHANNEL.set((channel or "web").strip().lower())
+    cache_tok = _PREFER_FAST_CACHE.set(prefer_cache)
+    t_turn0 = time.perf_counter()
+    try:
+        api_key = require_gemini_key(conn, app_id="metis")
+        prep = _prepare_metis_turn(
+            conn,
+            clean_msg,
+            thread_id=thread_id,
+            channel=channel,
+            active_context=active_context,
+            screen_image_b64=screen_image_b64,
+            speed_mode=eff_speed,
+        )
+        tid = prep["tid"]
+        sys_inst = prep["sys_inst"]
+        contents = prep["contents"]
+        tool_steps = prep["tool_steps"]
+        cards = prep["cards"]
+        ui_commands = prep["ui_commands"]
+        pending_created = prep["pending_created"]
+        active_tools = prep["active_tools"]
+        max_steps = prep["max_steps"]
+        tool_thinking = prep["tool_thinking"]
+        tools_ms = float(prep["ritual_tools_ms"])
+        llm_ms = 0.0
+        llm_calls = 0
+
+        for step_meta in tool_steps:
+            yield {"event": "tool_done", "data": step_meta}
+
+        final_text = ""
+        used_model = ""
+        needs_streaming_synth = False
+
+        if not active_tools:
+            needs_streaming_synth = True
+        else:
+            for step_idx in range(max_steps):
+                yield {
+                    "event": "status",
+                    "data": {
+                        "phase": "routing",
+                        "label": "Routing query..." if step_idx == 0 else "Reviewing tool results...",
+                    },
+                }
+                t_llm0 = time.perf_counter()
+                turn = call_gemini_tool_turn(
+                    api_key,
+                    contents=contents,
+                    function_declarations=active_tools,
+                    system_instruction=sys_inst,
+                    temperature=0.3,
+                    timeout=65,
+                    thinking_level=tool_thinking,
+                )
+                llm_ms += (time.perf_counter() - t_llm0) * 1000.0
+                llm_calls += 1
+                if turn.get("model"):
+                    used_model = str(turn["model"])
+                fcalls = turn["function_calls"]
+                if not fcalls:
+                    final_text = turn["text"] or "Done."
+                    if final_text:
+                        yield {"event": "delta", "data": {"text": final_text}}
+                    break
+
+                yield {
+                    "event": "status",
+                    "data": {"phase": "tools", "label": _status_label_for_tools(fcalls)},
+                }
+                contents.append(turn["content"])
+                t_tools0 = time.perf_counter()
+                exec_out = _execute_metis_tool_calls(
+                    conn,
+                    fcalls,
+                    cards,
+                    channel=channel,
+                    pending_created=pending_created,
+                    ui_commands=ui_commands,
+                )
+                tools_ms += (time.perf_counter() - t_tools0) * 1000.0
+                resp_parts: List[Dict[str, Any]] = []
+                all_ok = True
+                for fc, (step_meta, pruned_obj) in zip(fcalls, exec_out):
+                    tool_steps.append(step_meta)
+                    yield {"event": "tool_done", "data": step_meta}
+                    if step_meta.get("status") != "ok":
+                        all_ok = False
+                    resp_parts.append({"functionResponse": {"name": fc["name"], "response": pruned_obj}})
+                contents.append({"role": "user", "parts": resp_parts})
+
+                ran_primary_domain = any(fc.get("name") in _DIRECT_STREAM_TOOLS_AFTER_STEP for fc in fcalls)
+                if eff_speed == "fast" and all_ok and ran_primary_domain:
+                    needs_streaming_synth = True
+                    break
+
+            if not final_text and not needs_streaming_synth:
+                needs_streaming_synth = True
+
+        if needs_streaming_synth and not final_text:
+            yield {"event": "status", "data": {"phase": "synthesizing", "label": "Drafting reply..."}}
+            synth_contents = list(contents)
+            if tool_steps:
+                synth_contents.append(
+                    {
+                        "role": "user",
+                        "parts": [
+                            {
+                                "text": "Respond clearly and concisely to the user's request above using the tool outputs gathered."
+                            }
+                        ],
+                    }
+                )
+            t_llm0 = time.perf_counter()
+            for sev in stream_gemini_text_turn(
+                api_key,
+                contents=synth_contents,
+                system_instruction=sys_inst,
+                temperature=0.3 if not tool_steps else 0.25,
+                timeout=65,
+                thinking_level=tool_thinking,
+            ):
+                if sev.get("type") == "delta" and sev.get("text"):
+                    yield {"event": "delta", "data": {"text": sev["text"]}}
+                elif sev.get("type") == "done":
+                    final_text = str(sev.get("text") or "").strip() or final_text
+                    if sev.get("model"):
+                        used_model = str(sev["model"])
+            llm_ms += (time.perf_counter() - t_llm0) * 1000.0
+            llm_calls += 1
+            if not final_text:
+                final_text = "Completed workflow." if tool_steps else "Done."
+
+        timings = {
+            "total_ms": round((time.perf_counter() - t_turn0) * 1000.0, 1),
+            "llm_ms": round(llm_ms, 1),
+            "tools_ms": round(tools_ms, 1),
+            "llm_calls": llm_calls,
+            "tools_count": len(tool_steps),
+            "tools_offered": len(active_tools),
+            "speed_mode": eff_speed,
+            "streamed": True,
+        }
+        result = _finalize_metis_turn(
+            conn,
+            tid=tid,
+            clean_msg=clean_msg,
+            final_text=final_text,
+            used_model=used_model,
+            tool_steps=tool_steps,
+            cards=cards,
+            ui_commands=ui_commands,
+            pending_created=pending_created,
+            timings=timings,
+        )
+        yield {"event": "done", "data": result}
+    finally:
+        _PREFER_FAST_CACHE.reset(cache_tok)
         _ACTIVE_SOURCE_CHANNEL.reset(ch_tok)
         reset_active_llm_app(app_tok)
 

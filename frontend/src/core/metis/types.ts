@@ -172,6 +172,24 @@ export interface MetisToolStep {
   duration_ms?: number;
 }
 
+export type MetisSpeedMode = "fast" | "deep";
+
+export interface MetisTurnTimings {
+  total_ms: number;
+  llm_ms: number;
+  tools_ms: number;
+  llm_calls: number;
+  tools_count: number;
+  tools_offered: number;
+  speed_mode: MetisSpeedMode | string;
+  streamed: boolean;
+}
+
+export interface MetisStreamEvent {
+  event: "status" | "tool_done" | "delta" | "done" | "error";
+  data: unknown;
+}
+
 export interface MetisThreadMessage {
   id: number;
   thread_id: number;
@@ -181,6 +199,7 @@ export interface MetisThreadMessage {
   cards: MetisActionCard[];
   model: string;
   created_at: string;
+  timings?: MetisTurnTimings;
 }
 
 export interface MetisThreadSummary {
@@ -217,6 +236,7 @@ export interface MetisChatResponse {
   ui_commands: MetisUiCommand[];
   pending_actions: MetisPendingAction[];
   active_game: MetisArcadeSession | null;
+  timings?: MetisTurnTimings;
 }
 
 export interface MetisArcadeResponse {

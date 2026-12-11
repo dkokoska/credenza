@@ -9,7 +9,7 @@ import re
 import sqlite3
 import threading
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 import requests
 
@@ -881,18 +881,10 @@ def _gemini_schema_to_openai(schema: Any) -> Any:
     return out
 
 
-def _call_local_llm_tool_turn(
-    base_url: str,
-    configured_model: str,
+def _contents_to_openai_messages(
     contents: List[Dict[str, Any]],
-    function_declarations: List[Dict[str, Any]],
     system_instruction: str = "",
-    temperature: float = 0.25,
-    timeout: int = 60,
-) -> Dict[str, Any]:
-    clean_url = validate_local_llm_url(base_url)
-    model_id, _ = _resolve_local_model_and_modalities(clean_url, configured_model, need_modalities=False)
-
+) -> List[Dict[str, Any]]:
     messages: List[Dict[str, Any]] = []
     if system_instruction.strip():
         messages.append({"role": "system", "content": system_instruction.strip()})
@@ -972,6 +964,21 @@ def _call_local_llm_tool_turn(
                     user_texts.append(str(p["text"]))
             if user_texts:
                 messages.append({"role": "user", "content": "\n".join(user_texts).strip()})
+    return messages
+
+
+def _call_local_llm_tool_turn(
+    base_url: str,
+    configured_model: str,
+    contents: List[Dict[str, Any]],
+    function_declarations: List[Dict[str, Any]],
+    system_instruction: str = "",
+    temperature: float = 0.25,
+    timeout: int = 60,
+) -> Dict[str, Any]:
+    clean_url = validate_local_llm_url(base_url)
+    model_id, _ = _resolve_local_model_and_modalities(clean_url, configured_model, need_modalities=False)
+    messages = _contents_to_openai_messages(contents, system_instruction)
 
     req_body: Dict[str, Any] = {
         "model": model_id,
@@ -1420,6 +1427,130 @@ def call_gemini_cloud_only_json(
     return _parse_gemini_json_text(raw_text), active_model
 
 
+def _resolve_gemini_thinking_level(active_model: str, thinking_level: Optional[str]) -> Optional[str]:
+    if not thinking_level:
+        return None
+    lvl = str(thinking_level).strip().upper()
+    if lvl not in ("MINIMAL", "LOW", "MEDIUM", "HIGH"):
+        return None
+    if lvl == "MINIMAL" and active_model in REASONING_GEMINI_MODELS:
+        return "LOW"
+    return lvl
+
+
+def _stream_local_llm_text_turn(
+    base_url: str,
+    configured_model: str,
+    contents: List[Dict[str, Any]],
+    system_instruction: str = "",
+    temperature: float = 0.3,
+    timeout: int = 65,
+) -> Iterator[Dict[str, Any]]:
+    clean_url = validate_local_llm_url(base_url)
+    model_id, _ = _resolve_local_model_and_modalities(clean_url, configured_model, need_modalities=False)
+    messages = _contents_to_openai_messages(contents, system_instruction)
+    req_body: Dict[str, Any] = {
+        "model": model_id,
+        "temperature": temperature,
+        "messages": messages,
+        "stream": True,
+    }
+    try:
+        with _track_local_llm_call():
+            resp = requests.post(
+                f"{clean_url}/v1/chat/completions",
+                json=req_body,
+                timeout=(10, max(int(timeout), 90)),
+                stream=True,
+            )
+            if resp.status_code != 200:
+                raise ValueError(f"Local LLM error ({resp.status_code}): {resp.text[:300]}")
+
+            in_think = False
+            pending = ""
+            full_parts: List[str] = []
+
+            def _drain(force: bool = False) -> Optional[str]:
+                nonlocal in_think, pending
+                emitted: List[str] = []
+                while pending:
+                    if in_think:
+                        end_idx = pending.find("</think>")
+                        if end_idx != -1:
+                            pending = pending[end_idx + 8 :]
+                            in_think = False
+                            continue
+                        if force:
+                            pending = ""
+                        elif len(pending) > 8:
+                            pending = pending[-8:]
+                        break
+                    start_idx = pending.find("<think>")
+                    if start_idx != -1:
+                        before = pending[:start_idx]
+                        if before:
+                            emitted.append(before)
+                        pending = pending[start_idx + 7 :]
+                        in_think = True
+                        continue
+                    if not force:
+                        # Keep trailing partial "<think" prefix until more chars arrive
+                        lt = pending.rfind("<")
+                        if lt != -1 and "<think>".startswith(pending[lt:]):
+                            head = pending[:lt]
+                            if head:
+                                emitted.append(head)
+                            pending = pending[lt:]
+                            break
+                    emitted.append(pending)
+                    pending = ""
+                out_str = "".join(emitted)
+                return out_str or None
+
+            for raw_line in resp.iter_lines(decode_unicode=True):
+                if not raw_line:
+                    continue
+                line = raw_line.strip()
+                if not line.startswith("data:"):
+                    continue
+                payload_str = line[5:].strip()
+                if payload_str == "[DONE]":
+                    break
+                try:
+                    ev = json.loads(payload_str)
+                except Exception:
+                    continue
+                choices = ev.get("choices") if isinstance(ev, dict) else None
+                if not isinstance(choices, list) or not choices:
+                    continue
+                delta = (choices[0] or {}).get("delta") or {}
+                txt = delta.get("content")
+                if not txt:
+                    continue
+                pending += str(txt)
+                chunk = _drain(force=False)
+                if chunk:
+                    full_parts.append(chunk)
+                    yield {"type": "delta", "text": chunk}
+
+            tail = _drain(force=True)
+            if tail:
+                full_parts.append(tail)
+                yield {"type": "delta", "text": tail}
+    except requests.exceptions.Timeout as exc:
+        raise ValueError(f"Local LLM network error: timed out (model={model_id}).") from exc
+    except requests.RequestException as exc:
+        raise ValueError(f"Local LLM network error: {exc}") from exc
+
+    model_label = f"local:{model_id}"
+    _LAST_LLM_MODEL_USED.set(model_label)
+    yield {
+        "type": "done",
+        "text": "".join(full_parts).strip(),
+        "model": model_label,
+    }
+
+
 def call_gemini_tool_turn(
     api_key: str,
     contents: List[Dict[str, Any]],
@@ -1427,6 +1558,7 @@ def call_gemini_tool_turn(
     system_instruction: str = "",
     temperature: float = 0.25,
     timeout: int = 60,
+    thinking_level: Optional[str] = None,
 ) -> Dict[str, Any]:
     route = _resolve_llm_route()
     if route["mode"] in ("hybrid", "local_only"):
@@ -1453,18 +1585,30 @@ def call_gemini_tool_turn(
                 exc,
             )
 
+    active_model = get_active_gemini_model()
+    gen_cfg: Dict[str, Any] = {"temperature": temperature}
+    eff_think = _resolve_gemini_thinking_level(active_model, thinking_level)
+    if eff_think:
+        gen_cfg["thinkingConfig"] = {"thinkingLevel": eff_think}
+
     payload_body: Dict[str, Any] = {
         "contents": contents,
-        "generationConfig": {
-            "temperature": temperature,
-        },
+        "generationConfig": gen_cfg,
     }
     if function_declarations:
         payload_body["tools"] = [{"functionDeclarations": function_declarations}]
     if system_instruction.strip():
         payload_body["systemInstruction"] = {"parts": [{"text": system_instruction.strip()}]}
 
-    body = _post_gemini_raw(api_key, payload_body, timeout=timeout)
+    try:
+        body = _post_gemini_raw(api_key, payload_body, timeout=timeout, model=active_model)
+    except ValueError as exc:
+        if "thinkingConfig" in gen_cfg and "(400)" in str(exc) and "thinking" in str(exc).lower():
+            gen_cfg.pop("thinkingConfig", None)
+            body = _post_gemini_raw(api_key, payload_body, timeout=timeout, model=active_model)
+        else:
+            raise
+
     cand = (body.get("candidates") or [{}])[0]
     content = cand.get("content") or {"role": "model", "parts": []}
     parts = content.get("parts") or []
@@ -1491,6 +1635,151 @@ def call_gemini_tool_turn(
         "content": {"role": str(content.get("role") or "model"), "parts": parts},
         "function_calls": function_calls,
         "text": "".join(text_chunks).strip(),
+        "model": get_last_llm_model_used() or active_model,
+    }
+
+
+def stream_gemini_text_turn(
+    api_key: str,
+    contents: List[Dict[str, Any]],
+    system_instruction: str = "",
+    temperature: float = 0.3,
+    timeout: int = 65,
+    thinking_level: Optional[str] = None,
+) -> Iterator[Dict[str, Any]]:
+    route = _resolve_llm_route()
+    if route["mode"] in ("hybrid", "local_only"):
+        emitted_any = False
+        try:
+            for ev in _stream_local_llm_text_turn(
+                route["url"],
+                route["model"],
+                contents=contents,
+                system_instruction=system_instruction,
+                temperature=temperature,
+                timeout=timeout,
+            ):
+                if ev.get("type") == "delta":
+                    emitted_any = True
+                yield ev
+            return
+        except Exception as exc:
+            if (
+                emitted_any
+                or route["mode"] == "local_only"
+                or not (api_key or "").strip()
+                or api_key == LOCAL_LLM_SENTINEL
+            ):
+                raise ValueError(f"Local LLM error: {exc}") from exc
+            logger.warning(
+                "Local LLM streaming failed for app=%s (%s); falling back to Gemini.",
+                route["app_id"],
+                exc,
+            )
+
+    if not (api_key or "").strip() or api_key == LOCAL_LLM_SENTINEL:
+        raise ValueError("Gemini API key not configured. Add it in System Settings -> AI Credentials (Gemini API).")
+
+    active_model = get_active_gemini_model()
+    effective_timeout = max(int(timeout), 150) if active_model in REASONING_GEMINI_MODELS else int(timeout)
+    gen_cfg: Dict[str, Any] = {"temperature": temperature}
+    eff_think = _resolve_gemini_thinking_level(active_model, thinking_level)
+    if eff_think:
+        gen_cfg["thinkingConfig"] = {"thinkingLevel": eff_think}
+
+    payload_body: Dict[str, Any] = {
+        "contents": contents,
+        "generationConfig": gen_cfg,
+    }
+    if system_instruction.strip():
+        payload_body["systemInstruction"] = {"parts": [{"text": system_instruction.strip()}]}
+
+    headers = {
+        "Content-Type": "application/json",
+        "x-goog-api-key": api_key,
+    }
+    ai_studio_url = f"https://generativelanguage.googleapis.com/v1beta/models/{active_model}:streamGenerateContent?alt=sse"
+    vertex_url = f"https://aiplatform.googleapis.com/v1/publishers/google/models/{active_model}:streamGenerateContent?alt=sse"
+    endpoints = [vertex_url, ai_studio_url] if api_key.startswith("AQ.") else [ai_studio_url]
+
+    def _open_stream(body_payload: Dict[str, Any]) -> requests.Response:
+        last_resp: Optional[requests.Response] = None
+        for idx, endpoint in enumerate(endpoints):
+            for attempt in range(2):
+                r = requests.post(
+                    endpoint,
+                    headers=headers,
+                    json=body_payload,
+                    timeout=(20, effective_timeout),
+                    stream=True,
+                )
+                last_resp = r
+                if r.status_code in (429, 500, 502, 503, 504) and attempt == 0:
+                    time.sleep(1.5)
+                    continue
+                break
+            if last_resp.status_code == 200:
+                return last_resp
+            if last_resp.status_code not in (400, 401, 403) or idx == len(endpoints) - 1:
+                return last_resp
+        assert last_resp is not None
+        return last_resp
+
+    try:
+        resp = _open_stream(payload_body)
+        if resp.status_code == 400 and "thinkingConfig" in gen_cfg and "thinking" in resp.text.lower():
+            gen_cfg.pop("thinkingConfig", None)
+            resp = _open_stream(payload_body)
+    except requests.exceptions.Timeout as exc:
+        raise ValueError(
+            f"Gemini API network error: timed out after {effective_timeout}s (model={active_model})."
+        ) from exc
+    except requests.RequestException as exc:
+        raise ValueError(f"Gemini API network error: {exc}") from exc
+
+    if resp.status_code != 200:
+        err_msg = ""
+        try:
+            err_json = resp.json()
+            if isinstance(err_json, dict):
+                err_msg = str((err_json.get("error") or {}).get("message") or "")
+        except Exception:
+            pass
+        detail = err_msg or resp.text[:300]
+        raise ValueError(f"Gemini API error ({resp.status_code}): {detail}")
+
+    full_parts: List[str] = []
+    for raw_line in resp.iter_lines(decode_unicode=True):
+        if not raw_line:
+            continue
+        line = raw_line.strip()
+        if not line.startswith("data:"):
+            continue
+        payload_str = line[5:].strip()
+        if not payload_str or payload_str == "[DONE]":
+            continue
+        try:
+            chunk_obj = json.loads(payload_str)
+        except Exception:
+            continue
+        cand = ((chunk_obj.get("candidates") or [{}])[0]) if isinstance(chunk_obj, dict) else {}
+        parts = ((cand.get("content") or {}).get("parts") or []) if isinstance(cand, dict) else []
+        for p in parts:
+            if not isinstance(p, dict):
+                continue
+            if p.get("thought"):
+                continue
+            txt = p.get("text")
+            if txt:
+                txt_str = str(txt)
+                full_parts.append(txt_str)
+                yield {"type": "delta", "text": txt_str}
+
+    _LAST_LLM_MODEL_USED.set(active_model)
+    yield {
+        "type": "done",
+        "text": "".join(full_parts).strip(),
+        "model": active_model,
     }
 
 

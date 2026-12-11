@@ -10,6 +10,7 @@ import type {
   MetisMemory,
   MetisNudge,
   MetisPendingAction,
+  MetisSpeedMode,
   MetisThreadMessage,
   MetisThreadSummary,
   MetisToolStep,
@@ -138,6 +139,24 @@ export function useMetisController({
   const [messages, setMessages] = useState<MetisThreadMessage[]>([]);
   const [chatLoading, setChatLoading] = useState(false);
   const [chatError, setChatError] = useState<string | null>(null);
+  const [speedMode, setSpeedModeState] = useState<MetisSpeedMode>(() => {
+    try {
+      return window.localStorage.getItem("credenza_metis_speed_mode") === "deep" ? "deep" : "fast";
+    } catch {
+      return "fast";
+    }
+  });
+  const setSpeedMode = useCallback((mode: MetisSpeedMode) => {
+    setSpeedModeState(mode);
+    try {
+      window.localStorage.setItem("credenza_metis_speed_mode", mode);
+    } catch {
+      // ignore storage failure
+    }
+  }, []);
+  const [streamStatus, setStreamStatus] = useState<string | null>(null);
+  const [streamText, setStreamText] = useState("");
+  const [streamTools, setStreamTools] = useState<MetisToolStep[]>([]);
 
   // Live Voice + Wake-word + Screen Peek state
   const [onDuty, setOnDuty] = useState(false);
@@ -1074,18 +1093,44 @@ export function useMetisController({
         setMessages((prev) => [...prev, optimisticUser]);
       }
       setChatLoading(true);
+      setStreamStatus("Thinking...");
+      setStreamText("");
+      setStreamTools([]);
+      let receivedStreamData = false;
       try {
         const snap = screenPeekActive ? captureScreenSnapshot() : null;
-        const res = await metisApi.chat({
+        const reqPayload = {
           message: clean,
           thread_id: targetThreadId,
           channel: surface === "companion" ? "companion" : "web",
           active_context: activeContextRef.current,
           screen_image_b64: snap,
           nudge_id: opts?.nudgeId ?? null,
-        });
+          speed_mode: speedMode,
+        };
+        let res;
+        try {
+          res = await metisApi.chatStream(reqPayload, (ev) => {
+            receivedStreamData = true;
+            if (ev.event === "status" && ev.data && typeof ev.data === "object") {
+              const lbl = (ev.data as { label?: string }).label;
+              if (lbl) setStreamStatus(lbl);
+            } else if (ev.event === "tool_done" && ev.data && typeof ev.data === "object") {
+              setStreamTools((prev) => [...prev, ev.data as MetisToolStep]);
+            } else if (ev.event === "delta" && ev.data && typeof ev.data === "object") {
+              const txt = (ev.data as { text?: string }).text;
+              if (txt) setStreamText((prev) => prev + txt);
+            }
+          });
+        } catch (streamErr) {
+          if (receivedStreamData) throw streamErr;
+          res = await metisApi.chat(reqPayload);
+        }
         setThreadId(res.thread_id);
-        setMessages((prev) => [...prev, res.message]);
+        const msgWithTimings: MetisThreadMessage = res.timings
+          ? { ...res.message, timings: res.timings }
+          : res.message;
+        setMessages((prev) => [...prev, msgWithTimings]);
         if (res.active_game !== undefined) setActiveGame(res.active_game);
         if (res.ui_commands && res.ui_commands.length > 0) {
           dispatchUiCommands(res.ui_commands);
@@ -1096,9 +1141,12 @@ export function useMetisController({
         setChatError(exc instanceof Error ? exc.message : "Failed to reach Metis");
       } finally {
         setChatLoading(false);
+        setStreamStatus(null);
+        setStreamText("");
+        setStreamTools([]);
       }
     },
-    [appendLiveTranscript, captureScreenSnapshot, chatLoading, dispatchUiCommands, refreshState, refreshThreads, screenPeekActive, surface, threadId]
+    [appendLiveTranscript, captureScreenSnapshot, chatLoading, dispatchUiCommands, refreshState, refreshThreads, screenPeekActive, speedMode, surface, threadId]
   );
 
   const resetChat = useCallback(() => {
@@ -1172,6 +1220,11 @@ export function useMetisController({
     messages,
     chatLoading,
     chatError,
+    speedMode,
+    setSpeedMode,
+    streamStatus,
+    streamText,
+    streamTools,
     onDuty,
     setOnDuty,
     wakeSupported,

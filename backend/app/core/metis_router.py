@@ -3,10 +3,11 @@ from __future__ import annotations
 import base64
 from datetime import datetime, timezone
 import html
+import json
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, HTTPException, Query, Request
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from .agent_runtime import delete_core_agent_thread, get_core_agent_thread, list_core_agent_threads
@@ -18,6 +19,7 @@ from .metis_agent import (
     run_metis_arcade_action,
     run_metis_proactive_pulse,
     run_metis_turn,
+    run_metis_turn_stream,
 )
 from .metis_db import (
     control_desk_timer,
@@ -95,6 +97,7 @@ class MetisChatRequest(BaseModel):
     active_context: Optional[Dict[str, Any]] = None
     screen_image_b64: Optional[str] = None
     nudge_id: Optional[int] = None
+    speed_mode: str = "fast"
 
 
 class MetisCaptureRequest(BaseModel):
@@ -287,6 +290,7 @@ def metis_chat(payload: MetisChatRequest):
             channel=payload.channel,
             active_context=payload.active_context,
             screen_image_b64=payload.screen_image_b64,
+            speed_mode=payload.speed_mode,
         )
         if payload.nudge_id is not None and isinstance(result, dict) and result.get("thread_id"):
             link_nudge_thread(conn, int(payload.nudge_id), int(result["thread_id"]), mark_read=True)
@@ -295,6 +299,41 @@ def metis_chat(payload: MetisChatRequest):
         raise HTTPException(status_code=400, detail=str(exc))
     finally:
         conn.close()
+
+
+@router.post("/chat/stream")
+def metis_chat_stream(payload: MetisChatRequest):
+    def _sse_gen():
+        conn = get_connection()
+        try:
+            for ev in run_metis_turn_stream(
+                conn,
+                payload.message,
+                thread_id=payload.thread_id,
+                channel=payload.channel,
+                active_context=payload.active_context,
+                screen_image_b64=payload.screen_image_b64,
+                speed_mode=payload.speed_mode,
+            ):
+                if ev.get("event") == "done":
+                    data = ev.get("data")
+                    if payload.nudge_id is not None and isinstance(data, dict) and data.get("thread_id"):
+                        link_nudge_thread(conn, int(payload.nudge_id), int(data["thread_id"]), mark_read=True)
+                yield f"event: {ev['event']}\ndata: {json.dumps(ev.get('data') or {})}\n\n"
+        except Exception as exc:
+            yield f"event: error\ndata: {json.dumps({'detail': str(exc)})}\n\n"
+        finally:
+            conn.close()
+
+    return StreamingResponse(
+        _sse_gen(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 @router.post("/capture")

@@ -1330,3 +1330,123 @@ def test_metis_nudge_thread_linking_and_response_capture(metis_client, monkeypat
         json={"target": "stock_notes", "symbol": "NOPE99", "content": "test"},
     )
     assert r_missing.status_code == 404
+
+
+def test_metis_tool_pruning_compact_outputs_thinking_timings_and_sse_stream(metis_client, monkeypatch):
+    core_db, _, client = metis_client
+    # 1. Dynamic tool pruning (pure chat vs Alpha vs Deep mode)
+    pure_chat = metis_agent.select_metis_tools("How are you doing today?", speed_mode="fast")
+    assert pure_chat == []
+
+    alpha_tools = metis_agent.select_metis_tools("Check NVDA and my portfolio bargains", speed_mode="fast")
+    alpha_names = {t["name"] for t in alpha_tools}
+    assert "query_alpha_and_endgame" in alpha_names
+    assert len(alpha_tools) < 8
+    assert "check_gmail_inbox" not in alpha_names
+    assert "manage_chef_kitchen" not in alpha_names
+    assert "sidequest_gaming_copilot" not in alpha_names
+    assert "play_interactive_game" not in alpha_names
+
+    deep_tools = metis_agent.select_metis_tools("How are you doing today?", speed_mode="deep")
+    assert len(deep_tools) == len(metis_agent.METIS_TOOLS) == 18
+
+    # 2. Compact tool payload pruning stays well under 6,000 char budget
+    huge_payload = {
+        "portfolio": {
+            "cash": 25000.0,
+            "total_value": 150000.0,
+            "sector_weights": [{"sector": f"Sec{i}", "weight_pct": 10.0, "extra": "x" * 200} for i in range(12)],
+            "holdings": [
+                {
+                    "symbol": f"T{i}",
+                    "shares": 10,
+                    "price": 100.0,
+                    "avg_cost": 90.0,
+                    "market_value": 1000.0,
+                    "weight_pct": 2.0,
+                    "notes": "Very long thesis " + ("z" * 400),
+                    "score_breakdown": [{"k": "a", "v": 1}] * 15,
+                }
+                for i in range(35)
+            ],
+        },
+        "prebuy": {
+            "total_count": 20,
+            "items": [
+                {"symbol": f"P{i}", "stage": "ready", "price": 50.0, "notes": "note " + ("y" * 300)}
+                for i in range(25)
+            ],
+        },
+    }
+    pruned = metis_agent._prune_tool_output_for_llm("query_alpha_and_endgame", huge_payload, max_chars=6000)
+    assert len(json.dumps(pruned)) <= 6000
+    assert len(pruned["portfolio"]["holdings"]) == 20
+    assert pruned["portfolio"]["holdings_omitted"] == 15
+
+    # 3. run_metis_turn returns timings and forwards thinking_level="LOW" in fast mode vs None in deep mode
+    conn = database.get_connection(core_db)
+    try:
+        database.save_core_settings(conn, {"gemini_api_key": "fake-key"})
+        seen_calls: List[Dict[str, Any]] = []
+
+        def fake_tool_turn(api_key, *, contents, function_declarations, **kw):
+            seen_calls.append(
+                {
+                    "tool_count": len(function_declarations),
+                    "thinking_level": kw.get("thinking_level"),
+                }
+            )
+            return {
+                "content": {"role": "model", "parts": [{"text": "Quick clear answer."}]},
+                "function_calls": [],
+                "text": "Quick clear answer.",
+                "model": "gemini-test-fast",
+            }
+
+        monkeypatch.setattr(metis_agent, "call_gemini_tool_turn", fake_tool_turn)
+
+        res_fast = metis_agent.run_metis_turn(conn, "What is a Sharpe ratio?", speed_mode="fast")
+        assert res_fast["timings"]["speed_mode"] == "fast"
+        assert res_fast["timings"]["tools_offered"] == 0
+        assert res_fast["timings"]["total_ms"] >= 0
+        assert res_fast["message"]["timings"]["speed_mode"] == "fast"
+        assert seen_calls[-1] == {"tool_count": 0, "thinking_level": "LOW"}
+
+        res_deep = metis_agent.run_metis_turn(conn, "What is a Sharpe ratio?", speed_mode="deep")
+        assert res_deep["timings"]["speed_mode"] == "deep"
+        assert res_deep["timings"]["tools_offered"] == 18
+        assert seen_calls[-1] == {"tool_count": 18, "thinking_level": None}
+
+        # 4. POST /api/metis/chat/stream emits status, delta, and done SSE events + persists thread
+        def fake_stream_turn(api_key, *, contents, **kw):
+            yield {"type": "delta", "text": "Hello "}
+            yield {"type": "delta", "text": "from stream."}
+            yield {"type": "done", "text": "Hello from stream.", "model": "gemini-stream-test"}
+
+        monkeypatch.setattr(metis_agent, "stream_gemini_text_turn", fake_stream_turn)
+        with client.stream(
+            "POST",
+            "/api/metis/chat/stream",
+            json={"message": "Explain beta simply.", "speed_mode": "fast"},
+        ) as resp:
+            assert resp.status_code == 200
+            raw_sse = "".join(resp.iter_text())
+
+        assert "event: status" in raw_sse
+        assert "event: delta" in raw_sse
+        assert "Hello from stream." in raw_sse
+        assert "event: done" in raw_sse
+
+        # Extract done payload and verify timings & persistence
+        done_blocks = [b for b in raw_sse.strip().split("\n\n") if "event: done" in b]
+        assert len(done_blocks) == 1
+        data_line = next(ln for ln in done_blocks[0].splitlines() if ln.startswith("data:"))
+        done_obj = json.loads(data_line[5:].strip())
+        assert done_obj["reply"] == "Hello from stream."
+        assert done_obj["timings"]["streamed"] is True
+        assert done_obj["timings"]["speed_mode"] == "fast"
+        tid = done_obj["thread_id"]
+        saved_thread = client.get(f"/api/metis/threads/{tid}").json()
+        assert any(m["content"] == "Hello from stream." for m in saved_thread["messages"])
+    finally:
+        conn.close()

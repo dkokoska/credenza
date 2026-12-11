@@ -36,6 +36,7 @@ import {
   Trophy,
   Volume2,
   X,
+  Zap,
 } from "lucide-react";
 import { metisApi } from "../metis/api";
 import type { MetisController } from "../metis/useMetisController";
@@ -317,7 +318,7 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [controller.messages.length, controller.liveTurns.length, controller.chatLoading]);
+  }, [controller.messages.length, controller.liveTurns.length, controller.chatLoading, controller.streamText, controller.streamTools.length]);
 
   const cls = {
     card: theme?.cardBg || "bg-[#0d1424]",
@@ -1100,6 +1101,32 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
                             <Download className="w-3.5 h-3.5" />
                             .md
                           </button>
+                          {(m.timings || m.model) && (
+                            <span
+                              className={`ml-auto tabular-nums ${cls.textMuted} ${isStage ? "text-xs" : "text-[10px]"}`}
+                              title={
+                                m.timings
+                                  ? `Total ${Math.round(m.timings.total_ms)}ms · LLM ${Math.round(m.timings.llm_ms)}ms (${m.timings.llm_calls} calls) · Tools ${Math.round(m.timings.tools_ms)}ms · Tools offered: ${m.timings.tools_offered} · Mode: ${m.timings.speed_mode}${m.timings.streamed ? " (streamed)" : ""}`
+                                  : m.model
+                              }
+                            >
+                              {m.timings ? (
+                                <>
+                                  {(m.timings.total_ms / 1000).toFixed(1)}s
+                                  {m.timings.tools_count > 0 &&
+                                    ` · ${m.timings.tools_count} tool${m.timings.tools_count > 1 ? "s" : ""} (${Math.round(m.timings.tools_ms)}ms)`}
+                                  {m.model ? ` · ${m.model}` : ""}
+                                </>
+                              ) : (
+                                <>
+                                  {m.tool_steps && m.tool_steps.length > 0
+                                    ? `${m.tool_steps.length} tool${m.tool_steps.length > 1 ? "s" : ""} · `
+                                    : ""}
+                                  {m.model}
+                                </>
+                              )}
+                            </span>
+                          )}
                         </div>
                       )}
                     </div>
@@ -1164,9 +1191,34 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
             )}
 
             {controller.chatLoading && (
-              <div className={`rounded-xl border ${cls.border} ${cls.sub} p-3 ${isStage ? "text-base" : "text-xs"} ${cls.accentText} flex items-center gap-2`}>
-                <Loader2 className={`${isStage ? "w-5 h-5" : "w-3.5 h-3.5"} animate-spin`} />
-                Metis is thinking...
+              <div className={`rounded-xl border ${cls.border} ${cls.sub} ${isStage ? "p-4 space-y-2.5" : "p-3 space-y-2"} mr-4`}>
+                <div className={`${isStage ? "text-base" : "text-xs"} ${cls.accentText} flex items-center gap-2 font-semibold`}>
+                  <Loader2 className={`${isStage ? "w-5 h-5" : "w-3.5 h-3.5"} animate-spin shrink-0`} />
+                  <span>{controller.streamStatus || "Metis is thinking..."}</span>
+                </div>
+                {controller.streamTools.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {controller.streamTools.map((st, idx) => (
+                      <span
+                        key={`${st.tool}-${idx}`}
+                        className={`rounded border ${isStage ? "px-2 py-0.5 text-xs" : "px-1.5 py-0.5 text-[10px]"} ${
+                          st.status === "error"
+                            ? "bg-rose-500/15 border-rose-500/35 text-rose-300"
+                            : `${cls.badge} ${cls.textMuted}`
+                        }`}
+                        title={st.summary}
+                      >
+                        {st.tool}
+                        {typeof st.duration_ms === "number" ? ` (${Math.round(st.duration_ms)}ms)` : ""}
+                      </span>
+                    ))}
+                  </div>
+                )}
+                {controller.streamText && (
+                  <div className={`leading-relaxed select-text ${isStage ? "text-xl" : "text-xs"} ${cls.textSecondary}`}>
+                    {renderFormattedText(controller.streamText, isStage)}
+                  </div>
+                )}
               </div>
             )}
             {controller.chatError && (
@@ -1209,12 +1261,54 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
             </div>
           )}
 
+          <div className={`shrink-0 flex items-center justify-between gap-2 pt-1.5 border-t ${cls.divider}`}>
+            <div className="inline-flex items-center gap-1 rounded-lg border border-slate-800 bg-slate-950/70 p-0.5">
+              <button
+                type="button"
+                onClick={() => controller.setSpeedMode("fast")}
+                disabled={controller.chatLoading}
+                title="Fast mode: dynamic tool pruning, cached data first, low thinking budget, and live streaming"
+                className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-semibold transition ${
+                  isStage ? "text-xs" : "text-[10.5px]"
+                } ${
+                  controller.speedMode === "fast"
+                    ? "bg-amber-500/20 border border-amber-500/45 text-amber-200"
+                    : `${cls.textMuted} border border-transparent hover:text-slate-200`
+                }`}
+              >
+                <Zap className="w-3 h-3" />
+                Fast
+              </button>
+              <button
+                type="button"
+                onClick={() => controller.setSpeedMode("deep")}
+                disabled={controller.chatLoading}
+                title="Deep mode: exposes all 18 Metis tools, live catalyst/extended quotes, and full reasoning budget"
+                className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-semibold transition ${
+                  isStage ? "text-xs" : "text-[10.5px]"
+                } ${
+                  controller.speedMode === "deep"
+                    ? "bg-violet-500/20 border border-violet-500/45 text-violet-200"
+                    : `${cls.textMuted} border border-transparent hover:text-slate-200`
+                }`}
+              >
+                <Sparkles className="w-3 h-3" />
+                Deep
+              </button>
+            </div>
+            <span className={`${isStage ? "text-xs" : "text-[10px]"} ${cls.textMuted}`}>
+              {controller.speedMode === "fast"
+                ? "Pruned tools · low thinking · streamed"
+                : "All 18 tools · full reasoning"}
+            </span>
+          </div>
+
           <form
             onSubmit={(e) => {
               e.preventDefault();
               void handleSendChat();
             }}
-            className={`shrink-0 flex items-end gap-1.5 pt-2 border-t ${cls.divider}`}
+            className="shrink-0 flex items-end gap-1.5 pt-1"
           >
             <textarea
               rows={2}
