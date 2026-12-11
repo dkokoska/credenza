@@ -449,90 +449,11 @@ export const PreBuyPage: React.FC<Props> = ({
         </div>
       </div>
 
-      {/* 4-Card KPI Strip */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-        <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-4 space-y-1">
-          <div className="text-[11px] uppercase tracking-wider text-slate-400 font-semibold">
-            Staged Candidates
-          </div>
-          <div className="text-2xl font-bold text-slate-100 tabular-nums">
-            {prebuy?.total_count ?? 0}
-          </div>
-          <div className="text-[11px] text-slate-400 tabular-nums">
-            <span className="text-emerald-300 font-semibold">{prebuy?.ready_count ?? 0} Ready</span> ·{" "}
-            <span className="text-amber-300 font-semibold">{prebuy?.pullback_count ?? 0} Pullback</span> ·{" "}
-            <span className="text-cyan-300 font-semibold">{prebuy?.researching_count ?? 0} Research</span>
-          </div>
+      {error && (
+        <div className="p-2.5 rounded-lg bg-rose-500/10 border border-rose-500/35 text-xs text-rose-300">
+          {error}
         </div>
-
-        <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-4 space-y-1">
-          <div className="text-[11px] uppercase tracking-wider text-slate-400 font-semibold">
-            In Buy Zone (Price ≤ Entry)
-          </div>
-          <div
-            className={`text-2xl font-bold tabular-nums ${
-              (prebuy?.in_buy_zone_count ?? 0) > 0 ? "text-emerald-400" : "text-slate-300"
-            }`}
-          >
-            {prebuy?.in_buy_zone_count ?? 0}
-          </div>
-          <div className="text-[11px] text-slate-500">
-            Live price at or below your staged entry
-            {(prebuy?.near_buy_zone_count ?? 0) > 0 && (
-              <span className="text-cyan-300 font-semibold">
-                {" "}
-                · {prebuy?.near_buy_zone_count} near (+2.5%)
-              </span>
-            )}
-          </div>
-          {((prebuy?.extended_in_buy_zone_count ?? 0) > 0 || (prebuy?.extended_near_buy_zone_count ?? 0) > 0) && (
-            <div className="text-[11px] text-amber-300 font-semibold tabular-nums">
-              {prebuy?.extended_session === "pre" ? "Pre-Mkt" : "After-Hrs"}:{" "}
-              {prebuy?.extended_in_buy_zone_count ?? 0} in zone
-              {(prebuy?.extended_near_buy_zone_count ?? 0) > 0
-                ? ` · ${prebuy?.extended_near_buy_zone_count} near`
-                : ""}
-            </div>
-          )}
-        </div>
-
-        <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-4 space-y-1">
-          <div className="flex items-center justify-between text-[11px] uppercase tracking-wider text-slate-400 font-semibold">
-            <span>Cash vs. Staged Capital</span>
-            <DollarSign className="w-3.5 h-3.5 text-cyan-400" />
-          </div>
-          <div className="text-lg font-bold text-slate-100 tabular-nums">
-            ${(prebuy?.total_planned_amount ?? 0).toLocaleString("en-US", { maximumFractionDigits: 0 })}{" "}
-            <span className="text-xs font-normal text-slate-400">
-              / ${(prebuy?.portfolio_cash ?? 0).toLocaleString("en-US", { maximumFractionDigits: 0 })} cash
-            </span>
-          </div>
-          <div
-            className={`text-[11px] font-semibold tabular-nums ${
-              (prebuy?.cash_remaining_after_plan ?? 0) < 0 ? "text-rose-400" : "text-emerald-400"
-            }`}
-          >
-            Remaining after plan: $
-            {(prebuy?.cash_remaining_after_plan ?? 0).toLocaleString("en-US", { maximumFractionDigits: 0 })}
-          </div>
-        </div>
-
-        <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-4 space-y-1">
-          <div className="text-[11px] uppercase tracking-wider text-slate-400 font-semibold">
-            Earnings Caution (&le; 7d)
-          </div>
-          <div
-            className={`text-2xl font-bold tabular-nums ${
-              (prebuy?.earnings_warning_count ?? 0) > 0 ? "text-amber-300" : "text-slate-300"
-            }`}
-          >
-            {prebuy?.earnings_warning_count ?? 0}
-          </div>
-          <div className="text-[11px] text-slate-500">
-            Staged names reporting within 7 days
-          </div>
-        </div>
-      </div>
+      )}
 
       {/* Execution Scorecard Drawer */}
       {scorecardOpen && (
@@ -624,97 +545,6 @@ export const PreBuyPage: React.FC<Props> = ({
           )}
         </div>
       )}
-
-      {/* Stage Stock Form */}
-      <form
-        onSubmit={(e) => void handleStageSubmit(e)}
-        className="bg-slate-900/70 border border-slate-800 rounded-xl p-4 space-y-3"
-      >
-        <div className="flex items-center justify-between">
-          <span className="text-xs font-bold uppercase tracking-wider text-cyan-300 flex items-center gap-1.5">
-            <Plus className="w-3.5 h-3.5" />
-            Stage New Candidate &amp; Trade Plan
-          </span>
-          <span className="text-[11px] text-slate-500">All fields except Ticker &amp; Stage are optional</span>
-        </div>
-
-        {error && (
-          <div className="p-2.5 rounded-lg bg-rose-500/10 border border-rose-500/35 text-xs text-rose-300">
-            {error}
-          </div>
-        )}
-
-        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2 text-xs">
-          <input
-            type="text"
-            required
-            value={symInput}
-            onChange={(e) => setSymInput(e.target.value.toUpperCase())}
-            placeholder="Ticker (AAPL)"
-            className="px-2.5 py-2 rounded-lg bg-slate-950 border border-slate-700 text-slate-100 placeholder:text-slate-500 uppercase focus:outline-none focus:border-cyan-400"
-          />
-          <select
-            value={stageInput}
-            onChange={(e) => setStageInput(e.target.value as PreBuyStage)}
-            className="px-2.5 py-2 rounded-lg bg-slate-950 border border-slate-700 text-slate-100"
-          >
-            <option value="ready">Ready to Buy</option>
-            <option value="pullback">Pullback Watch</option>
-            <option value="researching">Researching</option>
-          </select>
-          <input
-            type="number"
-            step="any"
-            min="0"
-            value={entryInput}
-            onChange={(e) => setEntryInput(e.target.value)}
-            placeholder="Target Entry $"
-            className="px-2.5 py-2 rounded-lg bg-slate-950 border border-slate-700 text-slate-100 placeholder:text-slate-500"
-          />
-          <input
-            type="number"
-            step="any"
-            min="0"
-            value={stopInput}
-            onChange={(e) => setStopInput(e.target.value)}
-            placeholder="Stop Loss $"
-            className="px-2.5 py-2 rounded-lg bg-slate-950 border border-slate-700 text-slate-100 placeholder:text-slate-500"
-          />
-          <input
-            type="number"
-            step="any"
-            min="0"
-            value={targetInput}
-            onChange={(e) => setTargetInput(e.target.value)}
-            placeholder="Price Target $"
-            className="px-2.5 py-2 rounded-lg bg-slate-950 border border-slate-700 text-slate-100 placeholder:text-slate-500"
-          />
-          <input
-            type="number"
-            step="any"
-            min="0"
-            value={plannedInput}
-            onChange={(e) => setPlannedInput(e.target.value)}
-            placeholder="Planned $"
-            className="px-2.5 py-2 rounded-lg bg-slate-950 border border-slate-700 text-slate-100 placeholder:text-slate-500"
-          />
-          <input
-            type="text"
-            value={notesInput}
-            onChange={(e) => setNotesInput(e.target.value)}
-            placeholder="Entry trigger / thesis"
-            className="px-2.5 py-2 rounded-lg bg-slate-950 border border-slate-700 text-slate-100 placeholder:text-slate-500"
-          />
-          <button
-            type="submit"
-            disabled={submitting || !symInput.trim()}
-            className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold disabled:opacity-50"
-          >
-            {submitting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Plus className="w-3.5 h-3.5" />}
-            Stage Stock
-          </button>
-        </div>
-      </form>
 
       {/* AI Pre-Buy Ranker Card */}
       <div className="bg-slate-900/70 border border-cyan-500/30 rounded-xl p-4 space-y-3">
@@ -944,6 +774,33 @@ export const PreBuyPage: React.FC<Props> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <span
+              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-800 text-[11px] tabular-nums ${
+                (prebuy?.cash_remaining_after_plan ?? 0) < 0 ? "text-rose-400" : "text-emerald-400"
+              }`}
+              title={`Remaining after plan: $${(prebuy?.cash_remaining_after_plan ?? 0).toLocaleString("en-US", {
+                maximumFractionDigits: 0,
+              })}`}
+            >
+              <DollarSign className="w-3 h-3 text-cyan-400" />
+              <span className="font-semibold">
+                ${(prebuy?.total_planned_amount ?? 0).toLocaleString("en-US", { maximumFractionDigits: 0 })}
+              </span>
+              <span className="text-slate-500">
+                / ${(prebuy?.portfolio_cash ?? 0).toLocaleString("en-US", { maximumFractionDigits: 0 })} cash
+              </span>
+            </span>
+
+            {(prebuy?.earnings_warning_count ?? 0) > 0 && (
+              <span
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-500/15 border border-amber-500/35 text-[11px] font-semibold text-amber-300 tabular-nums"
+                title="Staged names reporting earnings within 7 days"
+              >
+                <AlertTriangle className="w-3 h-3" />
+                {prebuy?.earnings_warning_count} Earnings &le;7d
+              </span>
+            )}
+
             <div className="relative">
               <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
               <input
@@ -1433,6 +1290,91 @@ export const PreBuyPage: React.FC<Props> = ({
           </table>
         </div>
       </div>
+
+      {/* Stage Stock Form */}
+      <form
+        onSubmit={(e) => void handleStageSubmit(e)}
+        className="bg-slate-900/70 border border-slate-800 rounded-xl p-4 space-y-3"
+      >
+        <div className="flex items-center justify-between">
+          <span className="text-xs font-bold uppercase tracking-wider text-cyan-300 flex items-center gap-1.5">
+            <Plus className="w-3.5 h-3.5" />
+            Stage New Candidate &amp; Trade Plan
+          </span>
+          <span className="text-[11px] text-slate-500">All fields except Ticker &amp; Stage are optional</span>
+        </div>
+
+        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2 text-xs">
+          <input
+            type="text"
+            required
+            value={symInput}
+            onChange={(e) => setSymInput(e.target.value.toUpperCase())}
+            placeholder="Ticker (AAPL)"
+            className="px-2.5 py-2 rounded-lg bg-slate-950 border border-slate-700 text-slate-100 placeholder:text-slate-500 uppercase focus:outline-none focus:border-cyan-400"
+          />
+          <select
+            value={stageInput}
+            onChange={(e) => setStageInput(e.target.value as PreBuyStage)}
+            className="px-2.5 py-2 rounded-lg bg-slate-950 border border-slate-700 text-slate-100"
+          >
+            <option value="ready">Ready to Buy</option>
+            <option value="pullback">Pullback Watch</option>
+            <option value="researching">Researching</option>
+          </select>
+          <input
+            type="number"
+            step="any"
+            min="0"
+            value={entryInput}
+            onChange={(e) => setEntryInput(e.target.value)}
+            placeholder="Target Entry $"
+            className="px-2.5 py-2 rounded-lg bg-slate-950 border border-slate-700 text-slate-100 placeholder:text-slate-500"
+          />
+          <input
+            type="number"
+            step="any"
+            min="0"
+            value={stopInput}
+            onChange={(e) => setStopInput(e.target.value)}
+            placeholder="Stop Loss $"
+            className="px-2.5 py-2 rounded-lg bg-slate-950 border border-slate-700 text-slate-100 placeholder:text-slate-500"
+          />
+          <input
+            type="number"
+            step="any"
+            min="0"
+            value={targetInput}
+            onChange={(e) => setTargetInput(e.target.value)}
+            placeholder="Price Target $"
+            className="px-2.5 py-2 rounded-lg bg-slate-950 border border-slate-700 text-slate-100 placeholder:text-slate-500"
+          />
+          <input
+            type="number"
+            step="any"
+            min="0"
+            value={plannedInput}
+            onChange={(e) => setPlannedInput(e.target.value)}
+            placeholder="Planned $"
+            className="px-2.5 py-2 rounded-lg bg-slate-950 border border-slate-700 text-slate-100 placeholder:text-slate-500"
+          />
+          <input
+            type="text"
+            value={notesInput}
+            onChange={(e) => setNotesInput(e.target.value)}
+            placeholder="Entry trigger / thesis"
+            className="px-2.5 py-2 rounded-lg bg-slate-950 border border-slate-700 text-slate-100 placeholder:text-slate-500"
+          />
+          <button
+            type="submit"
+            disabled={submitting || !symInput.trim()}
+            className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold disabled:opacity-50"
+          >
+            {submitting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Plus className="w-3.5 h-3.5" />}
+            Stage Stock
+          </button>
+        </div>
+      </form>
 
       <PromoteToPortfolioModal
         item={promoteItem}
