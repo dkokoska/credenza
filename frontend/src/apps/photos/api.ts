@@ -53,6 +53,7 @@ export interface PhotoQueryParams {
   album_id?: number | null;
   folder?: string | null;
   year_month?: string | null;
+  anchor_year_month?: string | null;
   on_this_day?: boolean;
   favorites_only?: boolean;
   min_rating?: number;
@@ -115,6 +116,7 @@ export const photosApi = {
     if (params.album_id != null) sp.set("album_id", String(params.album_id));
     if (params.folder != null && params.folder !== "") sp.set("folder", params.folder);
     if (params.year_month) sp.set("year_month", params.year_month);
+    if (params.anchor_year_month) sp.set("anchor_year_month", params.anchor_year_month);
     if (params.on_this_day) sp.set("on_this_day", "true");
     if (params.favorites_only) sp.set("favorites_only", "true");
     if (params.min_rating && params.min_rating > 0) sp.set("min_rating", String(params.min_rating));

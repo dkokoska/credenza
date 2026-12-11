@@ -1055,3 +1055,50 @@ def test_photos_vision_skips_placeholder_videos_clears_bogus_tags_and_uses_batch
     finally:
         pconn.close()
         core_conn.close()
+
+
+def test_timeline_anchor_year_month_bidirectional_window(photos_env):
+    client: TestClient = photos_env["client"]
+    uploads = [
+        ("m_apr_1.jpg", "2026:04:10 12:00:00"),
+        ("m_mar_2.jpg", "2026:03:20 12:00:00"),
+        ("m_mar_1.jpg", "2026:03:05 12:00:00"),
+        ("m_feb_1.jpg", "2026:02:15 12:00:00"),
+        ("m_jan_1.jpg", "2026:01:08 12:00:00"),
+    ]
+    r_up = client.post(
+        "/api/photos/upload",
+        files=[
+            ("files", (name, _make_jpeg_bytes(color=(40 + i * 25, 110, 170), dt_str=dt), "image/jpeg"))
+            for i, (name, dt) in enumerate(uploads)
+        ],
+    )
+    assert r_up.status_code == 200
+
+    # Jump to March (DESC): offset=1 (April precedes March), total stays 5 across all dates
+    r_jump = client.get("/api/photos/items", params={"anchor_year_month": "2026-03", "limit": 2})
+    assert r_jump.status_code == 200
+    d_jump = r_jump.json()
+    assert d_jump["total"] == 5
+    assert d_jump["offset"] == 1
+    assert d_jump["has_more"] is True
+    assert [it["filename"] for it in d_jump["items"]] == ["m_mar_2.jpg", "m_mar_1.jpg"]
+
+    # Scroll down into older months (February, January)
+    r_next = client.get("/api/photos/items", params={"offset": 3, "limit": 2})
+    assert [it["filename"] for it in r_next.json()["items"]] == ["m_feb_1.jpg", "m_jan_1.jpg"]
+    assert r_next.json()["has_more"] is False
+
+    # Scroll up into newer months (April)
+    r_prev = client.get("/api/photos/items", params={"offset": 0, "limit": 1})
+    assert [it["filename"] for it in r_prev.json()["items"]] == ["m_apr_1.jpg"]
+
+    # Also verify ASC order anchor offset (Jan -> Feb -> Mar -> Apr)
+    r_asc = client.get(
+        "/api/photos/items",
+        params={"anchor_year_month": "2026-03", "sort_dir": "asc", "limit": 2},
+    )
+    assert r_asc.status_code == 200
+    d_asc = r_asc.json()
+    assert d_asc["offset"] == 2
+    assert [it["filename"] for it in d_asc["items"]] == ["m_mar_1.jpg", "m_mar_2.jpg"]

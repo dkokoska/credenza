@@ -344,6 +344,7 @@ def list_photos_items(
     album_id: Optional[int] = Query(default=None),
     folder: Optional[str] = Query(default=None),
     year_month: Optional[str] = Query(default=None),
+    anchor_year_month: Optional[str] = Query(default=None),
     on_this_day: bool = Query(default=False),
     favorites_only: bool = Query(default=False),
     min_rating: int = Query(default=0, ge=0, le=5),
@@ -480,6 +481,18 @@ def list_photos_items(
         total = int(
             conn.execute(f"SELECT COUNT(DISTINCT p.id) FROM photos p {join_sql} WHERE {where_sql}", params).fetchone()[0]
         )
+        anchor_ym = (anchor_year_month or "").strip()
+        effective_offset = int(offset)
+        if anchor_ym and not (year_month and year_month.strip()) and effective_offset == 0 and total > 0:
+            cmp_op = "<" if direction == "ASC" else ">"
+            preceding = int(
+                conn.execute(
+                    f"SELECT COUNT(DISTINCT p.id) FROM photos p {join_sql} WHERE {where_sql} AND p.year_month {cmp_op} ?",
+                    [*params, anchor_ym],
+                ).fetchone()[0]
+            )
+            effective_offset = min(preceding, max(0, total - 1))
+
         rows = conn.execute(
             f"""
             SELECT DISTINCT p.*
@@ -488,15 +501,15 @@ def list_photos_items(
             ORDER BY {order_sql}
             LIMIT ? OFFSET ?
             """,
-            [*params, *order_params, limit, offset],
+            [*params, *order_params, limit, effective_offset],
         ).fetchall()
         items = [row_to_photo_item(r) for r in rows]
         return PhotoListResponse(
             items=items,
             total=total,
-            offset=offset,
+            offset=effective_offset,
             limit=limit,
-            has_more=(offset + len(items)) < total,
+            has_more=(effective_offset + len(items)) < total,
         )
     finally:
         conn.close()

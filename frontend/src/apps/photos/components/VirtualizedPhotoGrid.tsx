@@ -1,5 +1,5 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Check, CheckSquare, Film, Heart, Sliders, Sparkles, Star } from "lucide-react";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { ArrowUp, Check, CheckSquare, Film, Heart, Sliders, Sparkles, Star } from "lucide-react";
 import { photoThumbUrl } from "../api";
 import type { PhotoAspectMode, PhotoGroupBy, PhotoItem, TimelineBucket } from "../types";
 
@@ -8,6 +8,8 @@ interface Props {
   total: number;
   hasMore: boolean;
   loadingMore: boolean;
+  hasPrev?: boolean;
+  loadingPrev?: boolean;
   selectedIds: Set<number>;
   timelineBuckets: TimelineBucket[];
   activeYearMonth: string;
@@ -15,12 +17,16 @@ interface Props {
   aspectMode: PhotoAspectMode;
   groupBy: PhotoGroupBy;
   captionMode?: "hover" | "always";
+  scrollResetToken?: number;
+  prependDelta?: { seq: number; count: number };
   onSelectYearMonth: (ym: string) => void;
+  onVisibleYearMonthChange?: (ym: string) => void;
   onSelectItem: (id: number, index: number, shiftKey: boolean) => void;
   onSelectBatch: (ids: number[], select: boolean) => void;
   onOpenLightbox: (id: number) => void;
   onToggleFavorite: (item: PhotoItem) => void;
   onLoadMore: () => void;
+  onLoadPrev?: () => void;
 }
 
 const MONTH_SHORT: Record<string, string> = {
@@ -69,6 +75,8 @@ export const VirtualizedPhotoGrid: React.FC<Props> = ({
   total,
   hasMore,
   loadingMore,
+  hasPrev = false,
+  loadingPrev = false,
   selectedIds,
   timelineBuckets,
   activeYearMonth,
@@ -76,18 +84,25 @@ export const VirtualizedPhotoGrid: React.FC<Props> = ({
   aspectMode,
   groupBy,
   captionMode = "hover",
+  scrollResetToken = 0,
+  prependDelta,
   onSelectYearMonth,
+  onVisibleYearMonthChange,
   onSelectItem,
   onSelectBatch,
   onOpenLightbox,
   onToggleFavorite,
   onLoadMore,
+  onLoadPrev,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [cols, setCols] = useState(densityCols || 5);
   const [scrollTop, setScrollTop] = useState(0);
   const [viewportH, setViewportH] = useState(640);
   const [brokenIds, setBrokenIds] = useState<Set<number>>(new Set());
+  const prevTotalHeightRef = useRef(0);
+  const lastPrependSeqRef = useRef(0);
+  const lastReportedYmRef = useRef("");
 
   useEffect(() => {
     setBrokenIds(new Set());
@@ -116,7 +131,7 @@ export const VirtualizedPhotoGrid: React.FC<Props> = ({
   const { virtualRows, totalHeight, headerRows } = useMemo(() => {
     const rows: VirtualRow[] = [];
     const headers: Extract<VirtualRow, { kind: "header" }>[] = [];
-    let y = 0;
+    let y = hasPrev ? 40 : 0;
 
     if (groupBy === "none") {
       for (let i = 0; i < items.length; i += cols) {
@@ -172,7 +187,27 @@ export const VirtualizedPhotoGrid: React.FC<Props> = ({
     }
 
     return { virtualRows: rows, totalHeight: y, headerRows: headers };
-  }, [items, cols, groupBy, cardHeight]);
+  }, [items, cols, groupBy, cardHeight, hasPrev]);
+
+  useLayoutEffect(() => {
+    const el = containerRef.current;
+    if (prependDelta && prependDelta.seq !== lastPrependSeqRef.current) {
+      lastPrependSeqRef.current = prependDelta.seq;
+      const addedPx = totalHeight - prevTotalHeightRef.current;
+      if (el && addedPx > 0) {
+        el.scrollTop += addedPx;
+        setScrollTop(el.scrollTop);
+      }
+    }
+    prevTotalHeightRef.current = totalHeight;
+  }, [prependDelta, totalHeight]);
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    el.scrollTop = 0;
+    setScrollTop(0);
+  }, [scrollResetToken]);
 
   // O(log N) binary search for visible slice
   const visibleRows = useMemo(() => {
@@ -216,10 +251,34 @@ export const VirtualizedPhotoGrid: React.FC<Props> = ({
   const handleScroll = (e: React.UIEvent<HTMLDivElement>) => {
     const el = e.currentTarget;
     setScrollTop(el.scrollTop);
+    if (hasPrev && !loadingPrev && el.scrollTop < 320) {
+      onLoadPrev?.();
+    }
     if (hasMore && !loadingMore && el.scrollTop + el.clientHeight >= el.scrollHeight - 420) {
       onLoadMore();
     }
   };
+
+  const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+    if (!hasPrev || loadingPrev || e.deltaY >= 0) return;
+    const el = containerRef.current;
+    if (el && el.scrollTop < 120) {
+      onLoadPrev?.();
+    }
+  };
+
+  useEffect(() => {
+    if (!onVisibleYearMonthChange || visibleRows.length === 0) return;
+    const topCard = visibleRows.find(
+      (r): r is Extract<VirtualRow, { kind: "cards" }> =>
+        r.kind === "cards" && r.top + r.height > scrollTop + 20
+    );
+    const ym = topCard?.entries[0]?.item.year_month || "";
+    if (ym && ym !== lastReportedYmRef.current) {
+      lastReportedYmRef.current = ym;
+      onVisibleYearMonthChange(ym);
+    }
+  }, [visibleRows, scrollTop, onVisibleYearMonthChange]);
 
   // Group timeline buckets by year for ultra-clean scrubber pills
   const yearsList = useMemo(() => {
@@ -269,6 +328,7 @@ export const VirtualizedPhotoGrid: React.FC<Props> = ({
         <div
           ref={containerRef}
           onScroll={handleScroll}
+          onWheel={handleWheel}
           className="flex-1 min-h-0 overflow-y-auto p-3 relative"
         >
           {items.length === 0 ? (
@@ -280,6 +340,22 @@ export const VirtualizedPhotoGrid: React.FC<Props> = ({
             </div>
           ) : (
             <div style={{ height: totalHeight + 56, position: "relative" }}>
+              {hasPrev && (
+                <div
+                  style={{ position: "absolute", top: 0, left: 0, right: 0 }}
+                  className="flex justify-center pb-2"
+                >
+                  <button
+                    type="button"
+                    onClick={() => onLoadPrev?.()}
+                    disabled={loadingPrev}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1 rounded-lg border border-slate-700 bg-slate-900/90 text-[11px] font-semibold text-slate-200 hover:border-amber-500/50 disabled:opacity-60"
+                  >
+                    <ArrowUp className="w-3 h-3 text-amber-300" />
+                    {loadingPrev ? "Loading newer..." : "Scroll up or click to load newer"}
+                  </button>
+                </div>
+              )}
               {visibleRows.map((vRow) => {
                 if (vRow.kind === "header") {
                   return (
@@ -517,7 +593,7 @@ export const VirtualizedPhotoGrid: React.FC<Props> = ({
                   key={b.year_month}
                   type="button"
                   title={`${formatBucketMonth(b.month)} ${yr}: ${b.count.toLocaleString()} items`}
-                  onClick={() => onSelectYearMonth(activeYearMonth === b.year_month ? "" : b.year_month)}
+                  onClick={() => onSelectYearMonth(b.year_month)}
                   className={`w-full flex items-center justify-between px-1.5 py-0.5 rounded text-[10px] transition ${
                     activeYearMonth === b.year_month
                       ? "bg-amber-500/20 text-amber-200 font-bold"

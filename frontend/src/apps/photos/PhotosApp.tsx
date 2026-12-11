@@ -90,9 +90,17 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
   const [importProgress, setImportProgress] = useState<ImportProgressStatus | null>(null);
   const [scanNotice, setScanNotice] = useState<string | null>(null);
 
-  // Active filters
+  // Active filters & Timeline Jump Anchor
   const [searchQ, setSearchQ] = useState("");
-  const [activeYearMonth, setActiveYearMonth] = useState("");
+  const [jumpYearMonth, setJumpYearMonth] = useState("");
+  const [visibleYearMonth, setVisibleYearMonth] = useState("");
+  const [windowOffset, setWindowOffset] = useState(0);
+  const [loadingPrev, setLoadingPrev] = useState(false);
+  const [scrollResetToken, setScrollResetToken] = useState(0);
+  const [prependDelta, setPrependDelta] = useState<{ seq: number; count: number }>({
+    seq: 0,
+    count: 0,
+  });
   const [albumId, setAlbumId] = useState<number | null>(null);
   const [folderFilter, setFolderFilter] = useState<string | null>(null);
   const [mediaFilter, setMediaFilter] = useState<string>("");
@@ -205,46 +213,30 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
     }
   }, []);
 
-  const fetchItems = useCallback(
-    async (offsetVal = 0, append = false) => {
-      if (append) setLoadingMore(true);
-      else setLoading(true);
-      try {
-        const res = await photosApi.listItems({
-          q: searchQ.trim() || undefined,
-          year_month: activeYearMonth || undefined,
-          album_id: albumId,
-          folder: folderFilter,
-          media_type: mediaFilter || undefined,
-          favorites_only: favoritesOnly,
-          on_this_day: onThisDay,
-          has_edits: hasEditsOnly || undefined,
-          creations_only: creationsOnly || undefined,
-          min_rating: minRating,
-          flag: flagFilter || undefined,
-          hide_rejects: hideRejects || undefined,
-          camera_model: cameraFilter || undefined,
-          location_label: locationFilter || undefined,
-          has_gps: noGpsOnly ? false : undefined,
-          no_camera_exif: noCameraExif || undefined,
-          trashed: viewingTrash,
-          sort_by: sortBy,
-          sort_dir: sortDir,
-          random_seed: sortBy === "random" ? randomSeed : undefined,
-          limit: 120,
-          offset: offsetVal,
-        });
-        setItems((prev) => (append ? [...prev, ...res.items] : res.items));
-        setTotal(res.total);
-        setHasMore(res.has_more);
-      } finally {
-        setLoading(false);
-        setLoadingMore(false);
-      }
-    },
+  const buildQueryBase = useCallback(
+    () => ({
+      q: searchQ.trim() || undefined,
+      album_id: albumId,
+      folder: folderFilter,
+      media_type: mediaFilter || undefined,
+      favorites_only: favoritesOnly,
+      on_this_day: onThisDay,
+      has_edits: hasEditsOnly || undefined,
+      creations_only: creationsOnly || undefined,
+      min_rating: minRating,
+      flag: flagFilter || undefined,
+      hide_rejects: hideRejects || undefined,
+      camera_model: cameraFilter || undefined,
+      location_label: locationFilter || undefined,
+      has_gps: noGpsOnly ? false : undefined,
+      no_camera_exif: noCameraExif || undefined,
+      trashed: viewingTrash,
+      sort_by: sortBy,
+      sort_dir: sortDir,
+      random_seed: sortBy === "random" ? randomSeed : undefined,
+    }),
     [
       searchQ,
-      activeYearMonth,
       albumId,
       folderFilter,
       mediaFilter,
@@ -265,6 +257,62 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
       randomSeed,
     ]
   );
+
+  const fetchItems = useCallback(
+    async (offsetVal = 0, append = false) => {
+      if (append) setLoadingMore(true);
+      else setLoading(true);
+      try {
+        const res = await photosApi.listItems({
+          ...buildQueryBase(),
+          anchor_year_month: !append && jumpYearMonth ? jumpYearMonth : undefined,
+          limit: 120,
+          offset: offsetVal,
+        });
+        if (append) {
+          setItems((prev) => {
+            const seen = new Set(prev.map((x) => x.id));
+            return [...prev, ...res.items.filter((x) => !seen.has(x.id))];
+          });
+        } else {
+          setItems(res.items);
+          setWindowOffset(res.offset);
+          setVisibleYearMonth(jumpYearMonth || res.items[0]?.year_month || "");
+        }
+        setTotal(res.total);
+        setHasMore(res.has_more);
+      } finally {
+        setLoading(false);
+        setLoadingMore(false);
+      }
+    },
+    [buildQueryBase, jumpYearMonth]
+  );
+
+  const loadPrevItems = useCallback(async () => {
+    if (loadingPrev || windowOffset <= 0) return;
+    setLoadingPrev(true);
+    try {
+      const nextOffset = Math.max(0, windowOffset - 120);
+      const fetchLimit = windowOffset - nextOffset;
+      const res = await photosApi.listItems({
+        ...buildQueryBase(),
+        limit: fetchLimit,
+        offset: nextOffset,
+      });
+      setItems((prev) => {
+        const seen = new Set(prev.map((x) => x.id));
+        const fresh = res.items.filter((x) => !seen.has(x.id));
+        if (fresh.length === 0) return prev;
+        setPrependDelta((d) => ({ seq: d.seq + 1, count: fresh.length }));
+        return [...fresh, ...prev];
+      });
+      setWindowOffset(nextOffset);
+      setTotal(res.total);
+    } finally {
+      setLoadingPrev(false);
+    }
+  }, [buildQueryBase, loadingPrev, windowOffset]);
 
   useEffect(() => {
     void loadMetadata();
@@ -398,7 +446,9 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
 
   const resetFilters = () => {
     setSearchQ("");
-    setActiveYearMonth("");
+    setJumpYearMonth("");
+    setVisibleYearMonth("");
+    setScrollResetToken((t) => t + 1);
     setAlbumId(null);
     setFolderFilter(null);
     setMediaFilter("");
@@ -475,7 +525,6 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
 
   const hasAnyFilter = Boolean(
     searchQ ||
-      activeYearMonth ||
       albumId != null ||
       folderFilter ||
       mediaFilter ||
@@ -504,7 +553,6 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
     (noCameraExif ? 1 : 0) +
     (viewingTrash ? 1 : 0) +
     (folderFilter ? 1 : 0) +
-    (activeYearMonth ? 1 : 0) +
     (albumId != null ? 1 : 0) +
     (hasEditsOnly ? 1 : 0) +
     (creationsOnly ? 1 : 0);
@@ -560,13 +608,6 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
         onClear: () => setFolderFilter(null),
       });
     }
-    if (activeYearMonth) {
-      chips.push({
-        key: "ym",
-        label: activeYearMonth,
-        onClear: () => setActiveYearMonth(""),
-      });
-    }
     if (albumId != null) {
       const albName = albums.find((a) => a.id === albumId)?.name || `Album #${albumId}`;
       chips.push({
@@ -593,7 +634,6 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
     locationFilter,
     cameraFilter,
     folderFilter,
-    activeYearMonth,
     albumId,
     albums,
     noGpsOnly,
@@ -1252,7 +1292,7 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
                   setAiLabItem(it);
                   onNavigateHash("#/photos/ai-lab");
                 }}
-                onLoadMore={() => void fetchItems(items.length, true)}
+                onLoadMore={() => void fetchItems(windowOffset + items.length, true)}
               />
             ) : viewLayout === "table" ? (
               <PhotoMetadataTableView
@@ -1274,7 +1314,7 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
                 onSelectItem={handleSelectItem}
                 onOpenLightbox={(id) => setLightboxId(id)}
                 onUpdated={handleItemUpdated}
-                onLoadMore={() => void fetchItems(items.length, true)}
+                onLoadMore={() => void fetchItems(windowOffset + items.length, true)}
               />
             ) : (
               <VirtualizedPhotoGrid
@@ -1282,19 +1322,36 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
                 total={total}
                 hasMore={hasMore}
                 loadingMore={loadingMore}
+                hasPrev={windowOffset > 0}
+                loadingPrev={loadingPrev}
                 selectedIds={selectedIds}
                 timelineBuckets={buckets}
-                activeYearMonth={activeYearMonth}
+                activeYearMonth={visibleYearMonth}
                 densityCols={densityCols}
                 aspectMode={aspectMode}
                 groupBy={groupBy}
                 captionMode={captionMode}
-                onSelectYearMonth={(ym) => setActiveYearMonth(ym)}
+                scrollResetToken={scrollResetToken}
+                prependDelta={prependDelta}
+                onSelectYearMonth={(ym) => {
+                  if (!ym) {
+                    setJumpYearMonth("");
+                    setVisibleYearMonth("");
+                    setScrollResetToken((t) => t + 1);
+                    return;
+                  }
+                  if (sortBy !== "captured_at") setSortBy("captured_at");
+                  setJumpYearMonth(ym);
+                  setVisibleYearMonth(ym);
+                  setScrollResetToken((t) => t + 1);
+                }}
+                onVisibleYearMonthChange={setVisibleYearMonth}
                 onSelectItem={handleSelectItem}
                 onSelectBatch={handleSelectBatch}
                 onOpenLightbox={(id) => setLightboxId(id)}
                 onToggleFavorite={(it) => void handleToggleFav(it)}
-                onLoadMore={() => void fetchItems(items.length, true)}
+                onLoadMore={() => void fetchItems(windowOffset + items.length, true)}
+                onLoadPrev={() => void loadPrevItems()}
               />
             )}
           </div>
