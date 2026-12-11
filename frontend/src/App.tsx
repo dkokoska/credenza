@@ -174,6 +174,27 @@ export function App() {
     }
   }, [route.isSystem, navigateHash, lastNonSystemHash, sidebarApp.defaultHash]);
 
+  const [searchStr, setSearchStr] = useState<string>(() => window.location.search || "");
+  const isTvSearchView = useMemo(() => {
+    try {
+      return (new URLSearchParams(searchStr).get("view") || "").trim().toLowerCase() === "tv";
+    } catch {
+      return false;
+    }
+  }, [searchStr]);
+
+  const handleExitTv = useCallback(() => {
+    try {
+      if (window.location.search) {
+        window.history.replaceState({}, "", `${window.location.pathname}#/photos/timeline`);
+        setSearchStr("");
+      }
+    } catch {
+      // ignore history failures
+    }
+    navigateHash("#/photos/timeline");
+  }, [navigateHash]);
+
   const ActiveAppComponent = routeManifest.Component;
   const cleanStandaloneHash = hash.trim().toLowerCase().split("?")[0];
 
@@ -185,18 +206,10 @@ export function App() {
     );
   }
 
-  const activeAppIdFromSearch = useMemo(() => {
-    try {
-      return (new URLSearchParams(window.location.search).get("view") || "").trim().toLowerCase();
-    } catch {
-      return "";
-    }
-  }, []);
-
-  if (cleanStandaloneHash === "#/photos/tv" || activeAppIdFromSearch === "tv") {
+  if (cleanStandaloneHash === "#/photos/tv" || isTvSearchView) {
     return (
       <Suspense fallback={<div className="py-16 text-center text-sm text-slate-400">Loading TV Slideshow...</div>}>
-        <PhotoTvAmbientPage hash={hash} onNavigateHash={navigateHash} />
+        <PhotoTvAmbientPage hash={hash} onNavigateHash={navigateHash} onExit={handleExitTv} />
       </Suspense>
     );
   }

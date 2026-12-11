@@ -19,7 +19,8 @@ function readParam(hash: string, key: string): string {
 export const PhotoTvAmbientPage: React.FC<{
   hash: string;
   onNavigateHash: (hash: string) => void;
-}> = ({ hash, onNavigateHash }) => {
+  onExit?: () => void;
+}> = ({ hash, onNavigateHash, onExit }) => {
   const sessionId = useMemo(() => readParam(hash, "session"), [hash]);
   const source = useMemo(() => readParam(hash, "source") || "favorites", [hash]);
 
@@ -119,17 +120,23 @@ export const PhotoTvAmbientPage: React.FC<{
     }
   };
 
+  const handleExit = () => {
+    if (onExit) {
+      onExit();
+      return;
+    }
+    if (window.location.search.includes("view=tv")) {
+      window.history.replaceState({}, "", `${window.location.pathname}#/photos/timeline`);
+    }
+    onNavigateHash("#/photos/timeline");
+  };
+
   useEffect(() => {
     const onKey = (ev: KeyboardEvent) => {
       if (ev.key === "ArrowRight") stepNext();
       else if (ev.key === "ArrowLeft") stepPrev();
       else if (ev.key === " " || ev.key === "Enter") togglePlay();
-      else if (ev.key === "Escape") {
-        if (window.location.search.includes("view=tv")) {
-          window.history.replaceState({}, "", "/#/photos/timeline");
-        }
-        onNavigateHash("#/photos/timeline");
-      }
+      else if (ev.key === "Escape") handleExit();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -191,7 +198,7 @@ export const PhotoTvAmbientPage: React.FC<{
             </div>
           </div>
 
-          <div className="absolute bottom-6 right-8 z-20 flex items-center gap-2 opacity-60 hover:opacity-100 transition">
+          <div className="absolute bottom-6 right-8 z-30 flex items-center gap-2 opacity-75 hover:opacity-100 transition">
             <button
               type="button"
               onClick={stepPrev}
@@ -215,13 +222,10 @@ export const PhotoTvAmbientPage: React.FC<{
             </button>
             <button
               type="button"
-              onClick={() => {
-                if (window.location.search.includes("view=tv")) {
-                  window.history.replaceState({}, "", "/#/photos/timeline");
-                }
-                onNavigateHash("#/photos/timeline");
-              }}
-              className="p-2.5 rounded-full bg-black/70 border border-white/20"
+              onClick={handleExit}
+              aria-label="Exit TV viewer"
+              title="Exit TV viewer (Esc)"
+              className="p-2.5 rounded-full bg-black/70 border border-white/20 hover:bg-rose-600/80 hover:border-rose-400 transition"
             >
               <X className="w-5 h-5" />
             </button>
