@@ -671,3 +671,110 @@ def test_chef_kaggle_extended_64k_csv_and_credentials(chef_client, monkeypatch):
     assert r_csv_up.json()["total_in_dataset"] == 2
 
 
+def test_chef_dataset_hide_in_vault_and_over_500_batch_import(chef_client):
+    _, _, client = chef_client
+    dataset_import.clear_dataset_import_cache()
+
+    # 1. Upload 650 unique recipes via JSONL
+    lines = []
+    for idx in range(1, 651):
+        lines.append(
+            json.dumps(
+                {
+                    "title": f"Batch Test Dish #{idx:03d}",
+                    "cuisine": "French" if idx % 2 == 0 else "Italian",
+                    "category": "Dinner",
+                    "ingredients": ["1 lb chicken breast", "2 cloves garlic", "1 tbsp olive oil"],
+                    "directions": ["Cook for 15 minutes until tender."],
+                }
+            )
+        )
+    jsonl_650 = ("\n".join(lines) + "\n").encode("utf-8")
+    r_up = client.post(
+        "/api/chef/import/dataset/upload",
+        files={"file": ("batch_650.jsonl", jsonl_650, "application/x-ndjson")},
+    )
+    assert r_up.status_code == 200, r_up.text
+    up_body = r_up.json()
+    src_key = up_body["source_key"]
+    assert up_body["hide_in_vault"] is True
+    assert up_body["remaining_count"] == 650
+    assert up_body["already_in_vault_count"] == 0
+    assert len(up_body["items"]) == 60
+
+    # 2. Import first 300 recipes
+    r_imp1 = client.post(
+        "/api/chef/import/dataset/import",
+        json={"source": src_key, "branch": "upload", "limit": 300, "skip_duplicates": True},
+    )
+    assert r_imp1.status_code == 200, r_imp1.text
+    assert r_imp1.json()["imported_count"] == 300
+
+    # 3. Preview now hides the 300 loaded recipes and shows #301 first
+    r_prev_hidden = client.post(
+        "/api/chef/import/dataset/preview",
+        json={"source": src_key, "branch": "upload", "hide_in_vault": True},
+    )
+    assert r_prev_hidden.status_code == 200, r_prev_hidden.text
+    ph_body = r_prev_hidden.json()
+    assert ph_body["total_in_dataset"] == 650
+    assert ph_body["already_in_vault_count"] == 300
+    assert ph_body["remaining_count"] == 350
+    assert ph_body["items"][0]["title"] == "Batch Test Dish #301"
+    assert all(not item["already_in_vault"] for item in ph_body["items"])
+
+    # With hide_in_vault=False, already-loaded items stay visible with already_in_vault=True
+    r_prev_all = client.post(
+        "/api/chef/import/dataset/preview",
+        json={"source": src_key, "branch": "upload", "hide_in_vault": False},
+    )
+    assert r_prev_all.status_code == 200, r_prev_all.text
+    pa_body = r_prev_all.json()
+    assert pa_body["remaining_count"] == 350
+    assert pa_body["items"][0]["title"] == "Batch Test Dish #001"
+    assert pa_body["items"][0]["already_in_vault"] is True
+
+    # 4. Second batch with limit=0 (Import All Remaining) skips past first 300 and imports remaining 350
+    r_imp2 = client.post(
+        "/api/chef/import/dataset/import",
+        json={"source": src_key, "branch": "upload", "limit": 0, "skip_duplicates": True},
+    )
+    assert r_imp2.status_code == 200, r_imp2.text
+    imp2_body = r_imp2.json()
+    assert imp2_body["imported_count"] == 350
+    assert imp2_body["skipped_duplicates"] == 300
+
+    # 5. Fresh dataset of 600 recipes imported in a single call with limit=600 (verifies >500 cap works)
+    fresh_lines = [
+        json.dumps(
+            {
+                "title": f"Over500 Fresh Dish #{idx:03d}",
+                "cuisine": "Mexican",
+                "category": "Dinner",
+                "ingredients": ["2 tbsp olive oil", "1 cup black beans"],
+                "directions": ["Simmer 10 minutes."],
+            }
+        )
+        for idx in range(1, 601)
+    ]
+    r_fresh_up = client.post(
+        "/api/chef/import/dataset/upload",
+        files={"file": ("fresh_600.jsonl", ("\n".join(fresh_lines) + "\n").encode("utf-8"), "application/x-ndjson")},
+    )
+    assert r_fresh_up.status_code == 200, r_fresh_up.text
+    fresh_src = r_fresh_up.json()["source_key"]
+
+    r_fresh_imp = client.post(
+        "/api/chef/import/dataset/import",
+        json={"source": fresh_src, "branch": "upload", "limit": 600, "skip_duplicates": True},
+    )
+    assert r_fresh_imp.status_code == 200, r_fresh_imp.text
+    assert r_fresh_imp.json()["imported_count"] == 600
+
+    # Verify list_recipes SQL filtering + search over 1,250+ recipes returns accurate results
+    filtered_res = client.get("/api/chef/recipes?q=Over500+Fresh+Dish+%23599&category=Dinner&limit=50").json()
+    assert len(filtered_res) == 1
+    assert filtered_res[0]["title"] == "Over500 Fresh Dish #599"
+
+
+

@@ -137,6 +137,7 @@ export const chefApi = {
     language?: string;
     category?: string;
     cuisine?: string;
+    hide_in_vault?: boolean;
     limit?: number;
     offset?: number;
   }) =>
@@ -172,7 +173,7 @@ export const chefApi = {
     request<DatasetImportResponse>("/api/chef/import/dataset/import", {
       method: "POST",
       body: JSON.stringify(payload),
-      timeoutMs: 240_000,
+      timeoutMs: 600_000,
     }),
 
   scanFridgeIngredients: (file: File) => {

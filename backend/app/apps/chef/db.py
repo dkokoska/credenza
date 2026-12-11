@@ -117,6 +117,14 @@ _AISLE_KEYWORDS: List[Tuple[str, Tuple[str, ...]]] = [
     ),
 ]
 
+_AISLE_PATTERNS: List[Tuple[str, re.Pattern[str]]] = [
+    (
+        aisle,
+        re.compile(r"\b(?:" + "|".join(re.escape(kw) for kw in keywords) + r")", re.IGNORECASE),
+    )
+    for aisle, keywords in _AISLE_KEYWORDS
+]
+
 _DURATION_PART_RE = re.compile(
     r"(?:(\d+(?:\.\d+)?)\s*(?:-|to|–)?\s*)?(\d+(?:\.\d+)?)\s*"
     r"(hours?|hrs?|hr|minutes?|mins?|min|seconds?|secs?|sec)\b",
@@ -130,10 +138,9 @@ def classify_aisle(item_name: str, existing_aisle: Optional[str] = None) -> str:
     low = (item_name or "").strip().lower()
     if not low:
         return "Other"
-    for aisle, keywords in _AISLE_KEYWORDS:
-        for kw in keywords:
-            if re.search(rf"\b{re.escape(kw)}", low):
-                return aisle
+    for aisle, pat in _AISLE_PATTERNS:
+        if pat.search(low):
+            return aisle
     return "Other"
 
 
@@ -405,6 +412,7 @@ def init_chef_db(db_path: Optional[Path] = None) -> None:
                 );
 
                 CREATE INDEX IF NOT EXISTS idx_chef_recipes_cat ON chef_recipes(category, favorite DESC, updated_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_chef_recipes_order ON chef_recipes(favorite DESC, updated_at DESC, id DESC);
 
                 CREATE TABLE IF NOT EXISTS chef_cook_logs (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -754,6 +762,11 @@ def update_chef_settings(
     return get_chef_settings(conn)
 
 
+def _sql_like_pattern(text: str) -> str:
+    escaped = text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
+
+
 def list_recipes(
     conn: sqlite3.Connection,
     *,
@@ -765,41 +778,75 @@ def list_recipes(
     tag: str = "",
     limit: int = 500,
 ) -> List[Dict[str, Any]]:
-    rows = conn.execute(
-        "SELECT * FROM chef_recipes ORDER BY favorite DESC, updated_at DESC, id DESC"
-    ).fetchall()
     ql = (q or "").strip().lower()
     catl = (category or "").strip().lower()
     tagl = (tag or "").strip().lower()
+    safe_limit = max(1, int(limit))
 
+    where_clauses: List[str] = []
+    params: List[Any] = []
+    if favorite_only:
+        where_clauses.append("favorite = 1")
+    if catl and catl != "all":
+        where_clauses.append("LOWER(category) = ?")
+        params.append(catl)
+    if max_minutes is not None:
+        where_clauses.append("(prep_minutes + cook_minutes) <= ?")
+        params.append(int(max_minutes))
+    if max_calories is not None:
+        where_clauses.append("(calories IS NULL OR calories <= ?)")
+        params.append(int(max_calories))
+    if tagl:
+        where_clauses.append("LOWER(tags_json) LIKE ? ESCAPE '\\'")
+        params.append(_sql_like_pattern(tagl))
+    if ql:
+        pat = _sql_like_pattern(ql)
+        where_clauses.append(
+            "(LOWER(title) LIKE ? ESCAPE '\\' OR LOWER(subtitle) LIKE ? ESCAPE '\\' "
+            "OR LOWER(cuisine) LIKE ? ESCAPE '\\' OR LOWER(tags_json) LIKE ? ESCAPE '\\' "
+            "OR LOWER(ingredients_json) LIKE ? ESCAPE '\\')"
+        )
+        params.extend([pat, pat, pat, pat, pat])
+
+    sql = "SELECT * FROM chef_recipes"
+    if where_clauses:
+        sql += " WHERE " + " AND ".join(where_clauses)
+    sql += " ORDER BY favorite DESC, updated_at DESC, id DESC"
+
+    if not ql and not tagl:
+        sql += " LIMIT ?"
+        params.append(safe_limit)
+        rows = conn.execute(sql, params).fetchall()
+        return [_row_to_recipe(row) for row in rows]
+
+    cur = conn.execute(sql, params)
     results: List[Dict[str, Any]] = []
-    for row in rows:
-        rec = _row_to_recipe(row)
-        if favorite_only and not rec["favorite"]:
-            continue
-        if catl and catl != "all" and rec["category"].lower() != catl:
-            continue
-        if max_minutes is not None and rec["total_minutes"] > int(max_minutes):
-            continue
-        if max_calories is not None and rec["calories"] is not None and rec["calories"] > int(max_calories):
-            continue
-        if tagl and not any(tagl in t.lower() for t in rec["tags"]):
-            continue
-        if ql:
-            haystack = " ".join(
-                [
-                    rec["title"],
-                    rec["subtitle"],
-                    rec["cuisine"],
-                    " ".join(rec["tags"]),
-                    " ".join(ing["item"] for ing in rec["ingredients"]),
-                ]
-            ).lower()
-            if ql not in haystack:
-                continue
-        results.append(rec)
-        if len(results) >= limit:
-            break
+    try:
+        while len(results) < safe_limit:
+            batch = cur.fetchmany(256)
+            if not batch:
+                break
+            for row in batch:
+                rec = _row_to_recipe(row)
+                if tagl and not any(tagl in t.lower() for t in rec["tags"]):
+                    continue
+                if ql:
+                    haystack = " ".join(
+                        [
+                            rec["title"],
+                            rec["subtitle"],
+                            rec["cuisine"],
+                            " ".join(rec["tags"]),
+                            " ".join(ing["item"] for ing in rec["ingredients"]),
+                        ]
+                    ).lower()
+                    if ql not in haystack:
+                        continue
+                results.append(rec)
+                if len(results) >= safe_limit:
+                    break
+    finally:
+        cur.close()
     return results
 
 
@@ -914,7 +961,7 @@ def bulk_create_recipes(
     *,
     skip_duplicates: bool = True,
 ) -> Dict[str, Any]:
-    """Insert multiple recipe drafts in one SQLite transaction with URL & title deduplication."""
+    """Insert multiple recipe drafts in chunked SQLite executemany batches with URL & title deduplication."""
     existing_titles: set[str] = set()
     existing_urls: set[str] = set()
     if skip_duplicates:
@@ -924,10 +971,21 @@ def bulk_create_recipes(
             if row["source_url"]:
                 existing_urls.add(str(row["source_url"]).strip().lower())
 
+    insert_sql = """
+        INSERT INTO chef_recipes (
+            title, subtitle, description, cuisine, category, servings,
+            prep_minutes, cook_minutes, ingredients_json, steps_json,
+            tags_json, equipment_json, calories, protein_g, carbs_g, fat_g,
+            source_type, source_url, image_url, notes, favorite, rating,
+            cook_count, last_cooked_at, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, ?)
+    """
     now_iso = datetime.now(timezone.utc).isoformat()
-    imported_ids: List[int] = []
+    imported_count = 0
     sample_titles: List[str] = []
     skipped = 0
+    batch_rows: List[Tuple[Any, ...]] = []
+    batch_size = 2000
 
     for payload in drafts:
         title = str(payload.get("title") or "").strip()
@@ -945,17 +1003,13 @@ def bulk_create_recipes(
             if url_key:
                 existing_urls.add(url_key)
 
-        ings_clean, steps_clean = _normalize_recipe_ingredients_and_steps(payload)
-        cur = conn.execute(
-            """
-            INSERT INTO chef_recipes (
-                title, subtitle, description, cuisine, category, servings,
-                prep_minutes, cook_minutes, ingredients_json, steps_json,
-                tags_json, equipment_json, calories, protein_g, carbs_g, fat_g,
-                source_type, source_url, image_url, notes, favorite, rating,
-                cook_count, last_cooked_at, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, ?)
-            """,
+        if payload.get("_pre_normalized"):
+            ings_clean = payload.get("ingredients") or []
+            steps_clean = payload.get("steps") or []
+        else:
+            ings_clean, steps_clean = _normalize_recipe_ingredients_and_steps(payload)
+
+        batch_rows.append(
             (
                 title,
                 str(payload.get("subtitle") or "").strip(),
@@ -981,17 +1035,25 @@ def bulk_create_recipes(
                 int(payload["rating"]) if payload.get("rating") is not None else None,
                 now_iso,
                 now_iso,
-            ),
+            )
         )
-        imported_ids.append(int(cur.lastrowid))
+        imported_count += 1
         if len(sample_titles) < 8:
             sample_titles.append(title)
 
-    conn.commit()
+        if len(batch_rows) >= batch_size:
+            conn.executemany(insert_sql, batch_rows)
+            conn.commit()
+            batch_rows.clear()
+
+    if batch_rows:
+        conn.executemany(insert_sql, batch_rows)
+        conn.commit()
+
     return {
-        "imported_count": len(imported_ids),
+        "imported_count": imported_count,
         "skipped_duplicates": skipped,
-        "imported_ids": imported_ids,
+        "imported_ids": [],
         "sample_titles": sample_titles,
     }
 

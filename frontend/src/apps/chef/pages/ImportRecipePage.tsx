@@ -97,7 +97,10 @@ export const ImportRecipePage: React.FC<Props> = ({ onSaved, onOpenVault }) => {
   const [dsTag, setDsTag] = useState("");
   const [dsLanguage, setDsLanguage] = useState("");
   const [selectedKeys, setSelectedKeys] = useState<Set<string>>(new Set());
+  const [hideInVault, setHideInVault] = useState(true);
+  const [dsOffset, setDsOffset] = useState(0);
   const [dsBusy, setDsBusy] = useState<string | null>(null);
+  const [dsImportLabel, setDsImportLabel] = useState("");
   const [dsImportRes, setDsImportRes] = useState<DatasetImportResponse | null>(null);
 
   // Kaggle API credentials state
@@ -178,9 +181,15 @@ export const ImportRecipePage: React.FC<Props> = ({ onSaved, onOpenVault }) => {
     }
   };
 
-  const runDatasetPreview = async (overrideSource?: string, resetFilters = false) => {
+  const runDatasetPreview = async (
+    overrideSource?: string,
+    resetFilters = false,
+    overrideOffset = 0,
+    overrideHideInVault?: boolean
+  ) => {
     const src = (overrideSource ?? (datasetPreview?.source_key.startsWith("upload:") ? datasetPreview.source_key : datasetInput)).trim();
     if (!src) return;
+    const effectiveHide = overrideHideInVault ?? hideInVault;
     setDsBusy("preview");
     setError(null);
     setDsImportRes(null);
@@ -201,9 +210,12 @@ export const ImportRecipePage: React.FC<Props> = ({ onSaved, onOpenVault }) => {
         cuisine: resetFilters ? "" : dsCuisine,
         tag: resetFilters ? "" : dsTag,
         language: resetFilters ? "" : dsLanguage,
+        hide_in_vault: effectiveHide,
         limit: 60,
+        offset: overrideOffset,
       });
       setDatasetPreview(res);
+      setDsOffset(overrideOffset);
       setSelectedKeys(new Set());
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed scanning repository/dataset");
@@ -241,6 +253,7 @@ export const ImportRecipePage: React.FC<Props> = ({ onSaved, onOpenVault }) => {
       const res = await chefApi.uploadDatasetFile(file);
       setDatasetPreview(res);
       setDatasetInput(file.name);
+      setDsOffset(0);
       setSelectedKeys(new Set());
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed reading dataset file");
@@ -252,6 +265,13 @@ export const ImportRecipePage: React.FC<Props> = ({ onSaved, onOpenVault }) => {
   const handleBulkImportDataset = async (limit: number, onlySelected = false) => {
     if (!datasetPreview) return;
     setDsBusy("import");
+    setDsImportLabel(
+      onlySelected
+        ? `Importing ${selectedKeys.size.toLocaleString()} selected recipes...`
+        : limit === 0
+        ? "Importing all remaining recipes..."
+        : `Importing next ${limit.toLocaleString()} recipes...`
+    );
     setError(null);
     setDsImportRes(null);
     try {
@@ -270,7 +290,7 @@ export const ImportRecipePage: React.FC<Props> = ({ onSaved, onOpenVault }) => {
       });
       setDsImportRes(res);
       setSelectedKeys(new Set());
-      // Refresh preview so already_in_vault pills update
+      // Refresh preview so loaded recipes drop off immediately and next batch slides to the top
       const refreshed = await chefApi.previewDataset({
         source: datasetPreview.source_key,
         branch: datasetPreview.branch,
@@ -280,13 +300,17 @@ export const ImportRecipePage: React.FC<Props> = ({ onSaved, onOpenVault }) => {
         cuisine: dsCuisine,
         tag: dsTag,
         language: dsLanguage,
+        hide_in_vault: hideInVault,
         limit: 60,
+        offset: 0,
       });
       setDatasetPreview(refreshed);
+      setDsOffset(0);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Bulk import failed");
     } finally {
       setDsBusy(null);
+      setDsImportLabel("");
     }
   };
 
@@ -571,15 +595,35 @@ export const ImportRecipePage: React.FC<Props> = ({ onSaved, onOpenVault }) => {
             )}
 
             {/* Preview & Filter Workbench */}
-            {datasetPreview && (
+            {datasetPreview && (() => {
+              const remainingCount = datasetPreview.remaining_count ?? datasetPreview.filtered_count;
+              const inVaultCount = datasetPreview.already_in_vault_count ?? 0;
+              const activePoolCount = hideInVault ? remainingCount : datasetPreview.filtered_count;
+              return (
               <div className="space-y-3 border-t border-slate-800 pt-4">
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                   <div className="text-slate-300">
                     <span className="font-bold text-orange-300">{datasetPreview.source_label}</span>{" "}
                     <span className="text-slate-500">({datasetPreview.branch})</span> ·{" "}
                     <strong>{datasetPreview.total_in_dataset.toLocaleString()}</strong> total ·{" "}
-                    <strong>{datasetPreview.filtered_count.toLocaleString()}</strong> matching filters
+                    <strong>{remainingCount.toLocaleString()}</strong> remaining to import
+                    {inVaultCount > 0 && (
+                      <span className="text-emerald-300/90"> ({inVaultCount.toLocaleString()} already in Vault)</span>
+                    )}
                   </div>
+                  <label className="inline-flex items-center gap-1.5 text-slate-300 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={hideInVault}
+                      onChange={(e) => {
+                        const nextVal = e.target.checked;
+                        setHideInVault(nextVal);
+                        runDatasetPreview(undefined, false, 0, nextVal);
+                      }}
+                      className="rounded border-slate-600 bg-slate-900 text-orange-500"
+                    />
+                    <span>Hide already in Vault</span>
+                  </label>
                 </div>
 
                 {/* Filters */}
@@ -653,7 +697,7 @@ export const ImportRecipePage: React.FC<Props> = ({ onSaved, onOpenVault }) => {
                   </select>
                   <button
                     type="button"
-                    onClick={() => runDatasetPreview(undefined, false)}
+                    onClick={() => runDatasetPreview(undefined, false, 0)}
                     disabled={Boolean(dsBusy)}
                     className="sm:col-span-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-orange-300"
                   >
@@ -676,76 +720,126 @@ export const ImportRecipePage: React.FC<Props> = ({ onSaved, onOpenVault }) => {
                   )}
                   <button
                     type="button"
-                    onClick={() => handleBulkImportDataset(25, false)}
-                    disabled={dsBusy === "import" || datasetPreview.filtered_count === 0}
-                    className="px-3 py-1.5 rounded-lg bg-orange-500/15 hover:bg-orange-500/25 border border-orange-500/40 text-orange-200 text-xs font-semibold"
-                  >
-                    Import Top 25
-                  </button>
-                  <button
-                    type="button"
                     onClick={() => handleBulkImportDataset(100, false)}
-                    disabled={dsBusy === "import" || datasetPreview.filtered_count === 0}
-                    className="px-3 py-1.5 rounded-lg bg-orange-500/15 hover:bg-orange-500/25 border border-orange-500/40 text-orange-200 text-xs font-semibold"
+                    disabled={dsBusy === "import" || remainingCount === 0}
+                    className="px-3 py-1.5 rounded-lg bg-orange-500/15 hover:bg-orange-500/25 disabled:opacity-40 border border-orange-500/40 text-orange-200 text-xs font-semibold"
                   >
-                    Import Top 100
+                    Import Next 100
                   </button>
                   <button
                     type="button"
                     onClick={() => handleBulkImportDataset(500, false)}
-                    disabled={dsBusy === "import" || datasetPreview.filtered_count === 0}
-                    className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-semibold"
+                    disabled={dsBusy === "import" || remainingCount === 0}
+                    className="px-3 py-1.5 rounded-lg bg-orange-500/15 hover:bg-orange-500/25 disabled:opacity-40 border border-orange-500/40 text-orange-200 text-xs font-semibold"
                   >
-                    Import All Matching (up to 500)
+                    Import Next 500
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => handleBulkImportDataset(2000, false)}
+                    disabled={dsBusy === "import" || remainingCount === 0}
+                    className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 border border-slate-700 text-slate-200 text-xs font-semibold"
+                  >
+                    Import Next 2,000
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleBulkImportDataset(0, false)}
+                    disabled={dsBusy === "import" || remainingCount === 0}
+                    className="px-3 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 disabled:opacity-40 border border-emerald-500/40 text-emerald-200 text-xs font-bold"
+                  >
+                    Import All Remaining ({remainingCount.toLocaleString()})
+                  </button>
+                  {dsBusy === "import" && (
+                    <span className="inline-flex items-center gap-1.5 text-xs text-orange-300 ml-1">
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      {dsImportLabel || "Importing recipes..."}
+                    </span>
+                  )}
                 </div>
 
                 {/* Preview List */}
                 <div className="max-h-96 overflow-y-auto divide-y divide-slate-800/80 border border-slate-800 rounded-xl bg-slate-950/60">
-                  {datasetPreview.items.map((item) => {
-                    const checked = selectedKeys.has(item.id_key);
-                    return (
-                      <label
-                        key={item.id_key}
-                        className="px-3.5 py-2.5 flex items-center justify-between gap-3 hover:bg-slate-900/50 cursor-pointer text-xs"
-                      >
-                        <div className="flex items-center gap-3 min-w-0">
-                          <input
-                            type="checkbox"
-                            checked={checked}
-                            onChange={() => {
-                              setSelectedKeys((prev) => {
-                                const next = new Set(prev);
-                                if (next.has(item.id_key)) next.delete(item.id_key);
-                                else next.add(item.id_key);
-                                return next;
-                              });
-                            }}
-                            className="rounded border-slate-600 bg-slate-900 text-orange-500"
-                          />
-                          <div className="min-w-0">
-                            <div className="font-semibold text-slate-100 truncate">{item.title}</div>
-                            <div className="text-[11px] text-slate-400 flex flex-wrap items-center gap-2">
-                              {item.source && <span className="text-orange-300/90">{item.source}</span>}
-                              {item.cuisine && <span className="text-cyan-300/90">{item.cuisine}</span>}
-                              <span>{item.category}</span>
-                              <span>{item.ingredient_count} ing</span>
-                              <span>{item.step_count} steps</span>
-                              {item.language && <span className="text-slate-500">{item.language}</span>}
+                  {datasetPreview.items.length === 0 ? (
+                    <div className="px-4 py-6 text-center text-xs text-slate-400">
+                      {inVaultCount > 0 && hideInVault
+                        ? "All matching recipes are already in your Vault! Clear filters or uncheck 'Hide already in Vault' to view them."
+                        : "No recipes match the current filters."}
+                    </div>
+                  ) : (
+                    datasetPreview.items.map((item) => {
+                      const checked = selectedKeys.has(item.id_key);
+                      return (
+                        <label
+                          key={item.id_key}
+                          className="px-3.5 py-2.5 flex items-center justify-between gap-3 hover:bg-slate-900/50 cursor-pointer text-xs"
+                        >
+                          <div className="flex items-center gap-3 min-w-0">
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => {
+                                setSelectedKeys((prev) => {
+                                  const next = new Set(prev);
+                                  if (next.has(item.id_key)) next.delete(item.id_key);
+                                  else next.add(item.id_key);
+                                  return next;
+                                });
+                              }}
+                              className="rounded border-slate-600 bg-slate-900 text-orange-500"
+                            />
+                            <div className="min-w-0">
+                              <div className="font-semibold text-slate-100 truncate">{item.title}</div>
+                              <div className="text-[11px] text-slate-400 flex flex-wrap items-center gap-2">
+                                {item.source && <span className="text-orange-300/90">{item.source}</span>}
+                                {item.cuisine && <span className="text-cyan-300/90">{item.cuisine}</span>}
+                                <span>{item.category}</span>
+                                <span>{item.ingredient_count} ing</span>
+                                <span>{item.step_count} steps</span>
+                                {item.language && <span className="text-slate-500">{item.language}</span>}
+                              </div>
                             </div>
                           </div>
-                        </div>
-                        {item.already_in_vault && (
-                          <span className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 text-[10px] shrink-0">
-                            In Vault
-                          </span>
-                        )}
-                      </label>
-                    );
-                  })}
+                          {item.already_in_vault && (
+                            <span className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 text-[10px] shrink-0">
+                              In Vault
+                            </span>
+                          )}
+                        </label>
+                      );
+                    })
+                  )}
                 </div>
+
+                {/* Pagination */}
+                {activePoolCount > 60 && (
+                  <div className="flex items-center justify-between text-xs text-slate-400 pt-1">
+                    <button
+                      type="button"
+                      disabled={dsOffset === 0 || Boolean(dsBusy)}
+                      onClick={() => runDatasetPreview(undefined, false, Math.max(0, dsOffset - 60))}
+                      className="px-3 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-200"
+                    >
+                      Prev 60
+                    </button>
+                    <span>
+                      Showing {(dsOffset + 1).toLocaleString()}–
+                      {Math.min(dsOffset + datasetPreview.items.length, activePoolCount).toLocaleString()} of{" "}
+                      {activePoolCount.toLocaleString()}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={dsOffset + 60 >= activePoolCount || Boolean(dsBusy)}
+                      onClick={() => runDatasetPreview(undefined, false, dsOffset + 60)}
+                      className="px-3 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-200"
+                    >
+                      Next 60
+                    </button>
+                  </div>
+                )}
               </div>
-            )}
+              );
+            })()}
           </div>
         )}
 

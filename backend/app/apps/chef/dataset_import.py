@@ -643,6 +643,7 @@ def _materialize_recipe_draft(entry: Dict[str, Any]) -> Dict[str, Any]:
         "source_url": raw["source_url"],
         "image_url": raw["image_url"],
         "notes": f"Author: {author}" if author else "",
+        "_pre_normalized": True,
     }
 
 
@@ -990,6 +991,26 @@ def _filter_catalog_entries(
     return out
 
 
+def _get_existing_vault_keys(chef_conn: sqlite3.Connection) -> Tuple[set[str], set[str]]:
+    existing_titles = {
+        str(r["t"])
+        for r in chef_conn.execute("SELECT LOWER(TRIM(title)) AS t FROM chef_recipes").fetchall()
+        if r["t"]
+    }
+    existing_urls = {
+        str(r["source_url"]).strip().lower()
+        for r in chef_conn.execute("SELECT source_url FROM chef_recipes WHERE source_url != ''").fetchall()
+        if r["source_url"]
+    }
+    return existing_titles, existing_urls
+
+
+def _is_entry_in_vault(entry: Dict[str, Any], existing_titles: set[str], existing_urls: set[str]) -> bool:
+    t_low = entry["title"].strip().lower()
+    u_low = (entry.get("source_url") or "").strip().lower()
+    return bool(t_low in existing_titles or (u_low and u_low in existing_urls))
+
+
 def _build_preview_payload(
     chef_conn: sqlite3.Connection,
     *,
@@ -1003,6 +1024,7 @@ def _build_preview_payload(
     language: str = "",
     category: str = "",
     cuisine: str = "",
+    hide_in_vault: bool = True,
     limit: int = 60,
     offset: int = 0,
 ) -> Dict[str, Any]:
@@ -1025,25 +1047,29 @@ def _build_preview_payload(
         cuisine=cuisine,
     )
 
-    existing_titles = {
-        str(r["t"])
-        for r in chef_conn.execute("SELECT LOWER(TRIM(title)) AS t FROM chef_recipes").fetchall()
-        if r["t"]
-    }
-    existing_urls = {
-        str(r["source_url"]).strip().lower()
-        for r in chef_conn.execute("SELECT source_url FROM chef_recipes WHERE source_url != ''").fetchall()
-        if r["source_url"]
-    }
+    existing_titles, existing_urls = _get_existing_vault_keys(chef_conn)
+    already_in_vault_count = 0
+    if hide_in_vault:
+        display_pool: List[Dict[str, Any]] = []
+        for e in filtered:
+            if _is_entry_in_vault(e, existing_titles, existing_urls):
+                already_in_vault_count += 1
+            else:
+                display_pool.append(e)
+    else:
+        for e in filtered:
+            if _is_entry_in_vault(e, existing_titles, existing_urls):
+                already_in_vault_count += 1
+        display_pool = filtered
+    remaining_count = len(filtered) - already_in_vault_count
 
     safe_offset = max(0, int(offset))
     safe_limit = max(1, min(200, int(limit)))
-    page = filtered[safe_offset : safe_offset + safe_limit]
+    page = display_pool[safe_offset : safe_offset + safe_limit]
 
     items = []
     for e in page:
-        t_low = e["title"].strip().lower()
-        u_low = (e["source_url"] or "").strip().lower()
+        in_vault = False if hide_in_vault else _is_entry_in_vault(e, existing_titles, existing_urls)
         items.append(
             {
                 "id_key": e["id_key"],
@@ -1058,7 +1084,7 @@ def _build_preview_payload(
                 "step_count": e["step_count"],
                 "total_minutes": e["total_minutes"],
                 "source_url": e["source_url"],
-                "already_in_vault": bool(t_low in existing_titles or (u_low and u_low in existing_urls)),
+                "already_in_vault": in_vault,
             }
         )
 
@@ -1068,6 +1094,9 @@ def _build_preview_payload(
         "branch": branch,
         "total_in_dataset": len(entries),
         "filtered_count": len(filtered),
+        "already_in_vault_count": already_in_vault_count,
+        "remaining_count": remaining_count,
+        "hide_in_vault": bool(hide_in_vault),
         "languages": [{"value": k, "count": v} for k, v in lang_counts.most_common(20)],
         "top_sources": [{"value": k, "count": v} for k, v in src_counts.most_common(25)],
         "categories": [{"value": k, "count": v} for k, v in cat_counts.most_common(12)],
@@ -1088,6 +1117,7 @@ def preview_dataset_source(
     language: str = "",
     category: str = "",
     cuisine: str = "",
+    hide_in_vault: bool = True,
     limit: int = 60,
     offset: int = 0,
 ) -> Dict[str, Any]:
@@ -1104,6 +1134,7 @@ def preview_dataset_source(
         language=language,
         category=category,
         cuisine=cuisine,
+        hide_in_vault=hide_in_vault,
         limit=limit,
         offset=offset,
     )
@@ -1114,6 +1145,7 @@ def preview_uploaded_dataset(
     *,
     filename: str,
     raw_bytes: Union[bytes, BinaryIO],
+    hide_in_vault: bool = True,
     limit: int = 60,
 ) -> Dict[str, Any]:
     if isinstance(raw_bytes, (bytes, bytearray)):
@@ -1167,6 +1199,7 @@ def preview_uploaded_dataset(
         label=clean_name,
         branch="upload",
         entries=entries,
+        hide_in_vault=hide_in_vault,
         limit=limit,
     )
 
@@ -1187,9 +1220,16 @@ def import_dataset_source(
     skip_duplicates: bool = True,
 ) -> Dict[str, Any]:
     label, used_branch, entries = _load_or_fetch_catalog(chef_conn, source, branch=branch)
+    pre_skipped = 0
     if id_keys:
         wanted = set(id_keys)
         selected = [e for e in entries if e["id_key"] in wanted]
+        drafts = [_materialize_recipe_draft(e) for e in selected]
+        res = bulk_create_recipes(
+            chef_conn,
+            drafts,
+            skip_duplicates=skip_duplicates,
+        )
     else:
         filtered = _filter_catalog_entries(
             entries,
@@ -1200,19 +1240,44 @@ def import_dataset_source(
             category=category,
             cuisine=cuisine,
         )
-        selected = filtered[: max(1, min(1000, int(limit)))]
+        max_limit = 100_000 if int(limit) <= 0 else min(100_000, int(limit))
+        if skip_duplicates:
+            existing_titles, existing_urls = _get_existing_vault_keys(chef_conn)
+            seen_titles = set(existing_titles)
+            seen_urls = set(existing_urls)
+            selected = []
+            for e in filtered:
+                t_low = e["title"].strip().lower()
+                u_low = (e.get("source_url") or "").strip().lower()
+                if t_low in seen_titles or (u_low and u_low in seen_urls):
+                    pre_skipped += 1
+                    continue
+                seen_titles.add(t_low)
+                if u_low:
+                    seen_urls.add(u_low)
+                selected.append(e)
+                if len(selected) >= max_limit:
+                    break
+            drafts = [_materialize_recipe_draft(e) for e in selected]
+            res = bulk_create_recipes(
+                chef_conn,
+                drafts,
+                skip_duplicates=False,
+            )
+        else:
+            selected = filtered[:max_limit]
+            drafts = [_materialize_recipe_draft(e) for e in selected]
+            res = bulk_create_recipes(
+                chef_conn,
+                drafts,
+                skip_duplicates=False,
+            )
 
-    drafts = [_materialize_recipe_draft(e) for e in selected]
-    res = bulk_create_recipes(
-        chef_conn,
-        drafts,
-        skip_duplicates=skip_duplicates,
-    )
     return {
         "source_label": label,
         "branch": used_branch,
         "total_matched": len(selected),
         "imported_count": res["imported_count"],
-        "skipped_duplicates": res["skipped_duplicates"],
+        "skipped_duplicates": pre_skipped + res["skipped_duplicates"],
         "sample_titles": res["sample_titles"],
     }

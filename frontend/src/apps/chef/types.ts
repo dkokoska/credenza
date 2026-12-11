@@ -189,6 +189,9 @@ export interface DatasetPreviewResponse {
   branch: string;
   total_in_dataset: number;
   filtered_count: number;
+  already_in_vault_count?: number;
+  remaining_count?: number;
+  hide_in_vault?: boolean;
   languages: DatasetFacetCount[];
   top_sources: DatasetFacetCount[];
   categories: DatasetFacetCount[];

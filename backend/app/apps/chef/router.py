@@ -425,6 +425,7 @@ def preview_dataset_endpoint(payload: DatasetPreviewRequest):
             language=payload.language,
             category=payload.category,
             cuisine=payload.cuisine,
+            hide_in_vault=payload.hide_in_vault,
             limit=payload.limit,
             offset=payload.offset,
         )
