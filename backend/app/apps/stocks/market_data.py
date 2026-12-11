@@ -37,6 +37,19 @@ _EXT_QUOTE_CACHE: Dict[str, Tuple[float, Dict[str, Any]]] = {}
 _EXT_QUOTE_LOCK = threading.Lock()
 _EXT_QUOTE_TTL_SECONDS = 60.0
 
+UNIVERSE_PULSE_INTERVAL_SEC = 300.0
+PORTFOLIO_SNAPSHOT_INTERVAL_SEC = 300.0
+SMALL_WATCHLIST_FULL_THRESHOLD = 40
+_LAST_UNIVERSE_PULSE_MONO: Optional[float] = None
+_LAST_PORTFOLIO_SNAPSHOT_MONO: Optional[float] = None
+
+
+def reset_price_pulse_state() -> None:
+    """Reset in-memory pulse tier and snapshot cadence timers (used by tests)."""
+    global _LAST_UNIVERSE_PULSE_MONO, _LAST_PORTFOLIO_SNAPSHOT_MONO
+    _LAST_UNIVERSE_PULSE_MONO = None
+    _LAST_PORTFOLIO_SNAPSHOT_MONO = None
+
 
 def clear_extended_quote_cache() -> None:
     """Clear cached extended-hours / 23x5 quotes (used by tests and manual resets)."""
@@ -321,9 +334,12 @@ def _download_chunk_frames(
     period: str,
     chunk_size: int = 80,
 ) -> Dict[str, Any]:
-    frames_by_sym: Dict[str, Any] = {}
-    for i in range(0, len(targets), chunk_size):
-        chunk = targets[i : i + chunk_size]
+    if not targets:
+        return {}
+    chunks = [targets[i : i + chunk_size] for i in range(0, len(targets), chunk_size)]
+
+    def _download_one(chunk: List[Tuple[str, str]]) -> Dict[str, Any]:
+        out: Dict[str, Any] = {}
         ysym_to_sym = {ysym: sym for sym, ysym in chunk}
         ysyms = [ysym for _, ysym in chunk]
         try:
@@ -336,20 +352,33 @@ def _download_chunk_frames(
                 progress=False,
             )
             if raw is None or raw.empty:
-                continue
+                return out
             if hasattr(raw.columns, "levels") and raw.columns.nlevels > 1:
                 lvl0 = set(raw.columns.get_level_values(0))
                 for ysym, sym in ysym_to_sym.items():
                     if ysym in lvl0:
                         df = raw[ysym].dropna(how="all")
                         if not df.empty:
-                            frames_by_sym[sym] = df
+                            out[sym] = df
             elif len(chunk) == 1:
                 df = raw.dropna(how="all")
                 if not df.empty:
-                    frames_by_sym[chunk[0][0]] = df
+                    out[chunk[0][0]] = df
         except Exception:
-            continue
+            pass
+        return out
+
+    if len(chunks) == 1:
+        return _download_one(chunks[0])
+
+    frames_by_sym: Dict[str, Any] = {}
+    with ThreadPoolExecutor(max_workers=min(3, len(chunks))) as pool:
+        futs = [pool.submit(_download_one, ch) for ch in chunks]
+        for fut in as_completed(futs):
+            try:
+                frames_by_sym.update(fut.result())
+            except Exception:
+                continue
     return frames_by_sym
 
 
@@ -490,13 +519,28 @@ def _apply_5d_price_frames(
     conn: sqlite3.Connection,
     targets: List[Tuple[str, str]],
 ) -> Tuple[List[str], List[str]]:
-    """Fetch 5d daily frames for targets and update lightweight OHLCV/price columns."""
+    """Fetch 5d daily frames for targets and bulk-update lightweight OHLCV/price columns."""
     if not targets:
         return [], []
-    frames_by_sym = _download_chunk_frames(targets, period="5d", chunk_size=100)
+    frames_by_sym = _download_chunk_frames(targets, period="5d", chunk_size=180)
+    existing_by_sym: Dict[str, sqlite3.Row] = {}
+    sym_list = [sym for sym, _ in targets]
+    for idx in range(0, len(sym_list), 400):
+        sub = sym_list[idx : idx + 400]
+        ph = ",".join("?" for _ in sub)
+        for r in conn.execute(
+            f"""
+            SELECT symbol, prev_close, open_price, day_high, day_low, volume, week52_high, week52_low
+            FROM stocks WHERE symbol IN ({ph})
+            """,
+            sub,
+        ).fetchall():
+            existing_by_sym[str(r["symbol"])] = r
+
     now = datetime.now(timezone.utc).isoformat()
     refreshed: List[str] = []
     failed: List[str] = []
+    update_rows: List[Tuple[Any, ...]] = []
 
     for sym, _ in targets:
         df = frames_by_sym.get(sym)
@@ -509,13 +553,7 @@ def _apply_5d_price_frames(
             failed.append(sym)
             continue
 
-        row = conn.execute(
-            """
-            SELECT prev_close, open_price, day_high, day_low, volume, week52_high, week52_low
-            FROM stocks WHERE symbol = ?
-            """,
-            (sym,),
-        ).fetchone()
+        row = existing_by_sym.get(sym)
         if not row:
             continue
 
@@ -549,7 +587,26 @@ def _apply_5d_price_frames(
         w52_high = max(existing_w52_high, hi_probe) if existing_w52_high is not None else hi_probe
         w52_low = min(existing_w52_low, lo_probe) if existing_w52_low is not None else lo_probe
 
-        conn.execute(
+        update_rows.append(
+            (
+                price,
+                prev_close,
+                change,
+                change_pct,
+                open_price,
+                day_high,
+                day_low,
+                volume,
+                w52_high,
+                w52_low,
+                now,
+                sym,
+            )
+        )
+        refreshed.append(sym)
+
+    if update_rows:
+        conn.executemany(
             """
             UPDATE stocks
             SET price = ?,
@@ -565,54 +622,96 @@ def _apply_5d_price_frames(
                 last_updated = ?
             WHERE symbol = ?
             """,
-            (
-                price,
-                prev_close,
-                change,
-                change_pct,
-                open_price,
-                day_high,
-                day_low,
-                volume,
-                w52_high,
-                w52_low,
-                now,
-                sym,
-            ),
+            update_rows,
         )
-        refreshed.append(sym)
-
     conn.commit()
     return refreshed, failed
 
 
-def refresh_watchlist_prices(conn: sqlite3.Connection) -> Dict[str, Any]:
-    """Lightweight price-only refresh using 5d daily bars without full technicals or scoring."""
+def refresh_watchlist_prices(conn: sqlite3.Connection, *, force_full: bool = False) -> Dict[str, Any]:
+    """Lightweight two-tier price refresh (60s active positions/candidates vs 5m broad universe)."""
     with _REFRESH_LOCK:
-        return _refresh_watchlist_prices_impl(conn)
+        return _refresh_watchlist_prices_impl(conn, force_full=force_full)
 
 
-def _refresh_watchlist_prices_impl(conn: sqlite3.Connection) -> Dict[str, Any]:
-    rows = conn.execute(
-        """
+def _refresh_watchlist_prices_impl(conn: sqlite3.Connection, *, force_full: bool = False) -> Dict[str, Any]:
+    global _LAST_UNIVERSE_PULSE_MONO, _LAST_PORTFOLIO_SNAPSHOT_MONO
+
+    full_sql = """
         SELECT symbol, yahoo_symbol FROM stocks
         WHERE in_watchlist = 1 OR is_benchmark = 1
            OR symbol IN (SELECT symbol FROM portfolio_holdings)
            OR symbol IN (SELECT symbol FROM prebuy_items)
-        """
-    ).fetchall()
+    """
+    active_sql = """
+        SELECT symbol, yahoo_symbol FROM stocks
+        WHERE is_benchmark = 1
+           OR symbol IN (SELECT symbol FROM portfolio_holdings)
+           OR symbol IN (SELECT symbol FROM prebuy_items)
+           OR symbol LIKE '%-USD'
+           OR yahoo_symbol LIKE '%-USD'
+    """
+
+    total_eligible = int(
+        conn.execute(
+            """
+            SELECT COUNT(*) FROM stocks
+            WHERE in_watchlist = 1 OR is_benchmark = 1
+               OR symbol IN (SELECT symbol FROM portfolio_holdings)
+               OR symbol IN (SELECT symbol FROM prebuy_items)
+            """
+        ).fetchone()[0]
+    )
+    if total_eligible <= 0:
+        return {"refreshed": 0, "failed": 0, "symbols": [], "mode": "prices_only", "tier": "full"}
+
+    now_mono = time.monotonic()
+    run_full = (
+        force_full
+        or total_eligible <= SMALL_WATCHLIST_FULL_THRESHOLD
+        or _LAST_UNIVERSE_PULSE_MONO is None
+        or (now_mono - _LAST_UNIVERSE_PULSE_MONO) >= UNIVERSE_PULSE_INTERVAL_SEC
+    )
+    rows = conn.execute(full_sql if run_full else active_sql).fetchall()
+    if not rows and not run_full:
+        run_full = True
+        rows = conn.execute(full_sql).fetchall()
+
     targets = [(r["symbol"], r["yahoo_symbol"] or r["symbol"]) for r in rows]
     if not targets:
-        return {"refreshed": 0, "failed": 0, "symbols": [], "mode": "prices_only"}
+        return {
+            "refreshed": 0,
+            "failed": 0,
+            "symbols": [],
+            "mode": "prices_only",
+            "tier": "full" if run_full else "active",
+        }
 
     refreshed, failed = _apply_5d_price_frames(conn, targets)
-    try:
-        from .portfolio import record_portfolio_snapshot
+    if run_full:
+        _LAST_UNIVERSE_PULSE_MONO = now_mono
 
-        record_portfolio_snapshot(conn, commit=True)
-    except Exception:
-        pass
-    return {"refreshed": len(refreshed), "failed": len(failed), "symbols": refreshed, "mode": "prices_only"}
+    need_snapshot = (
+        run_full
+        or _LAST_PORTFOLIO_SNAPSHOT_MONO is None
+        or (now_mono - _LAST_PORTFOLIO_SNAPSHOT_MONO) >= PORTFOLIO_SNAPSHOT_INTERVAL_SEC
+    )
+    if need_snapshot:
+        try:
+            from .portfolio import record_portfolio_snapshot
+
+            record_portfolio_snapshot(conn, commit=True)
+            _LAST_PORTFOLIO_SNAPSHOT_MONO = now_mono
+        except Exception:
+            pass
+
+    return {
+        "refreshed": len(refreshed),
+        "failed": len(failed),
+        "symbols": refreshed,
+        "mode": "prices_only",
+        "tier": "full" if run_full else "active",
+    }
 
 
 def refresh_23x5_and_crypto_prices(conn: sqlite3.Connection) -> Dict[str, Any]:

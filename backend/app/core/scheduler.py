@@ -1,4 +1,5 @@
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 import logging
 import sqlite3
@@ -488,7 +489,6 @@ def _execute_job_handler(
         from ..apps.stocks.market_data import refresh_23x5_and_crypto_prices, refresh_watchlist_prices
 
         if manual or plan.get("execution_mode") == "full_prices":
-            res = refresh_watchlist_prices(conn)
             ts = stocks_markets._CACHE.get("ts")
             fresh_cutoff = max(25, int(plan.get("effective_interval_sec") or 60) - 5)
             need_overview = (
@@ -497,8 +497,14 @@ def _execute_job_handler(
                 or (datetime.now(timezone.utc) - ts).total_seconds() >= fresh_cutoff
             )
             if need_overview:
-                stocks_markets.get_markets_overview(force_refresh=True)
-            msg = f"{res.get('refreshed', 0)} tickers + market tape refreshed"
+                with ThreadPoolExecutor(max_workers=1) as pool:
+                    overview_fut = pool.submit(stocks_markets.get_markets_overview, True)
+                    res = refresh_watchlist_prices(conn)
+                    overview_fut.result()
+            else:
+                res = refresh_watchlist_prices(conn)
+            tier_lbl = "active tickers" if res.get("tier") == "active" else "tickers"
+            msg = f"{res.get('refreshed', 0)} {tier_lbl} + market tape refreshed"
             if res.get("failed"):
                 msg += f" ({res['failed']} failed)"
             return msg

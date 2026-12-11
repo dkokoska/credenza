@@ -4039,6 +4039,203 @@ def test_alpha_local_video_auto_analyze_news_pulse_flip_and_signals(temp_db, mon
         conn.close()
 
 
+def test_alpha_ticker_pulse_optimizations(temp_db, monkeypatch):
+    from datetime import datetime, timezone
+    import threading
+    from app.apps.stocks import market_data, markets, portfolio
+    from app.core import scheduler
+
+    conn = database.get_connection(temp_db)
+    now_iso = datetime.now(timezone.utc).isoformat()
+    market_data.reset_price_pulse_state()
+    with markets._MARKETS_LOCK:
+        markets._CACHE.update({"ts": None, "baseline_ts": None, "data": None, "frames": None})
+
+    try:
+        # 1. Seed 50 watchlist stocks + 2 portfolio holdings + 1 prebuy + 1 benchmark + 1 crypto pair
+        for idx in range(50):
+            sym = f"STK{idx:02d}-USD" if idx == 4 else f"STK{idx:02d}"
+            conn.execute(
+                """
+                INSERT INTO stocks (symbol, yahoo_symbol, name, sector, in_watchlist, is_benchmark, price, prev_close, last_updated)
+                VALUES (?, ?, ?, 'Technology', 1, ?, 100.0, 99.0, ?)
+                """,
+                (sym, sym, f"Stock {idx}", 1 if sym == "STK00" else 0, now_iso),
+            )
+        conn.execute(
+            "INSERT INTO portfolio_holdings (symbol, shares, avg_cost, notes, updated_at) VALUES ('STK01', 10, 95.0, '', ?)",
+            (now_iso,),
+        )
+        conn.execute(
+            "INSERT INTO portfolio_holdings (symbol, shares, avg_cost, notes, updated_at) VALUES ('STK02', 5, 98.0, '', ?)",
+            (now_iso,),
+        )
+        conn.execute(
+            "INSERT INTO prebuy_items (symbol, stage, target_entry, planned_amount, notes, added_at, updated_at) VALUES ('STK03', 'Ready', 96.0, 400.0, '', ?, ?)",
+            (now_iso, now_iso),
+        )
+        conn.commit()
+
+        dl_calls: list[tuple[list[str], str]] = []
+        snap_calls: list[str] = []
+        mono_clock = {"t": 1000.0}
+
+        monkeypatch.setattr(market_data.time, "monotonic", lambda: mono_clock["t"])
+
+        def _fake_download_chunks(targets, period, chunk_size=80):
+            syms = [s for s, _ in targets]
+            dl_calls.append((syms, period))
+            dates = pd.date_range("2026-12-09", periods=2, freq="B")
+            price_val = 105.0 if len(dl_calls) == 1 else (106.5 if len(dl_calls) == 2 else 108.0)
+            return {
+                s: pd.DataFrame(
+                    {
+                        "Open": [100.0, price_val - 0.5],
+                        "High": [101.0, price_val + 1.0],
+                        "Low": [99.0, price_val - 1.0],
+                        "Close": [100.0, price_val],
+                        "Volume": [1_000_000.0, 1_200_000.0],
+                    },
+                    index=dates,
+                )
+                for s in syms
+            }
+
+        monkeypatch.setattr(market_data, "_download_chunk_frames", _fake_download_chunks)
+        monkeypatch.setattr(portfolio, "record_portfolio_snapshot", lambda _c, commit=True: snap_calls.append("snap"))
+
+        # First call -> full tier (50 stocks) + snapshot recorded
+        res1 = market_data.refresh_watchlist_prices(conn)
+        assert res1["tier"] == "full"
+        assert res1["refreshed"] == 50
+        assert len(dl_calls[0][0]) == 50
+        assert len(snap_calls) == 1
+        assert conn.execute("SELECT price FROM stocks WHERE symbol = 'STK10'").fetchone()[0] == pytest.approx(105.0)
+
+        # Second call 60s later (< 300s) -> active tier ONLY (benchmark STK00, holdings STK01/02, prebuy STK03, crypto STK04-USD) & snapshot throttled
+        mono_clock["t"] = 1060.0
+        res2 = market_data.refresh_watchlist_prices(conn)
+        assert res2["tier"] == "active"
+        assert set(dl_calls[1][0]) == {"STK00", "STK01", "STK02", "STK03", "STK04-USD"}
+        assert res2["refreshed"] == 5
+        assert len(snap_calls) == 1  # Throttled!
+        assert conn.execute("SELECT price FROM stocks WHERE symbol = 'STK01'").fetchone()[0] == pytest.approx(106.5)
+        assert conn.execute("SELECT price FROM stocks WHERE symbol = 'STK10'").fetchone()[0] == pytest.approx(105.0)
+
+        # Third call >= 300s later -> back to full tier + snapshot recorded
+        mono_clock["t"] = 1365.0
+        res3 = market_data.refresh_watchlist_prices(conn)
+        assert res3["tier"] == "full"
+        assert res3["refreshed"] == 50
+        assert len(dl_calls[2][0]) == 50
+        assert len(snap_calls) == 2
+
+        # 2. Markets overview delta 5d patching, incremental sentiment, and RTH futures skip
+        all_mkt_syms = list(
+            dict.fromkeys(
+                [s[0] for s in markets.US_FUTURES]
+                + [s[0] for s in markets.INDICES]
+                + [s[0] for s in markets.EUROPEAN_INDICES]
+                + [s[0] for s in markets.ASIAN_INDICES]
+                + [s[0] for s in markets.FX_RATES]
+                + [s[0] for s in markets.CRYPTO]
+                + [s[0] for s in markets.COMMODITIES]
+                + markets.SECTOR_ETFS
+                + markets.MACRO_PROXIES
+                + ["SPY"]
+            )
+        )
+
+        def _make_frames(symbols, periods, last_bump=0.0):
+            idx = pd.date_range("2026-10-01", periods=periods, freq="B")
+            out = {}
+            for i, sym in enumerate(symbols):
+                base = np.linspace(100.0 + i, 105.0 + i, periods)
+                close = base.copy()
+                close[-1] = close[-1] + last_bump
+                out[sym] = pd.DataFrame(
+                    {
+                        "Open": close - 0.5,
+                        "High": close + 1.0,
+                        "Low": close - 1.0,
+                        "Close": close,
+                        "Volume": np.full(periods, 2_000_000.0),
+                    },
+                    index=idx,
+                )
+            return out
+
+        mkt_dl_periods: list[str] = []
+        ext_calls: list[list[str]] = []
+        session_state = {"key": "regular", "label": "Regular Session"}
+        day_sent_calls: list[pd.Timestamp] = []
+
+        orig_compute_day = markets._compute_day_sentiment
+
+        def _spy_compute_day(dt, frames):
+            day_sent_calls.append(dt)
+            return orig_compute_day(dt, frames)
+
+        monkeypatch.setattr(markets, "_compute_day_sentiment", _spy_compute_day)
+        monkeypatch.setattr(markets, "get_us_market_session", lambda _now=None: (session_state["key"], session_state["label"]))
+        monkeypatch.setattr(
+            markets,
+            "_download_frames",
+            lambda syms, period="1y": mkt_dl_periods.append(period)
+            or (_make_frames(syms, 50) if period == "1y" else _make_frames(syms, 5, last_bump=3.5)),
+        )
+        monkeypatch.setattr(
+            markets,
+            "fetch_extended_quotes",
+            lambda syms, force_refresh=False: ext_calls.append(list(syms))
+            or {"ES=F": {"regular_price": 6012.5, "regular_change": 12.5, "regular_change_pct": 0.0021}},
+        )
+
+        ov1 = markets.get_markets_overview(force_refresh=True)
+        assert mkt_dl_periods == ["1y"]
+        assert ext_calls == []  # Skipped during regular RTH when batch bars are populated
+        assert len(day_sent_calls) == 30
+        assert len(ov1["sentiment"]["history"]) == 30
+
+        # Second call within 20m -> delta 5d frames + 1-day incremental sentiment update + still skips RTH ext quotes
+        day_sent_calls.clear()
+        ov2 = markets.get_markets_overview(force_refresh=True)
+        assert mkt_dl_periods == ["1y", "5d"]
+        assert ext_calls == []
+        assert len(day_sent_calls) == 1
+        assert len(ov2["sentiment"]["history"]) == 30
+        assert len(markets._CACHE["frames"]["^GSPC"]) == 50
+
+        # Third call in premarket DOES fetch live extended futures quotes
+        session_state.update({"key": "premarket", "label": "Pre-Market (23×5)"})
+        ov3 = markets.get_markets_overview(force_refresh=True)
+        assert mkt_dl_periods == ["1y", "5d", "5d"]
+        assert len(ext_calls) == 1
+        assert next(f for f in ov3["futures"] if f["symbol"] == "ES=F")["price"] == pytest.approx(6012.5)
+
+        # 3. Verify scheduler stocks_ticker_pulse executes price pulse & market overview concurrently
+        barrier = threading.Barrier(2, timeout=2.5)
+
+        def _parallel_prices(_c):
+            barrier.wait()
+            return {"refreshed": 5, "failed": 0, "symbols": [], "mode": "prices_only", "tier": "active"}
+
+        def _parallel_overview(force_refresh=False):
+            barrier.wait()
+            return {"updated_at": now_iso}
+
+        monkeypatch.setattr(market_data, "refresh_watchlist_prices", _parallel_prices)
+        monkeypatch.setattr(markets, "get_markets_overview", _parallel_overview)
+        res_job = scheduler.execute_job_sync("stocks_ticker_pulse", manual=True, conn_override=conn)
+        assert res_job["status"] == "ok"
+        assert res_job["telemetry"]["last_summary"] == "5 active tickers + market tape refreshed"
+    finally:
+        market_data.reset_price_pulse_state()
+        with markets._MARKETS_LOCK:
+            markets._CACHE.update({"ts": None, "baseline_ts": None, "data": None, "frames": None})
+        conn.close()
+
+
 
 
 

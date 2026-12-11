@@ -94,8 +94,9 @@ SECTOR_NAMES: Dict[str, str] = {
 MACRO_PROXIES: List[str] = ["^IRX", "HYG", "IEF", "DX-Y.NYB", "^VIX3M", "RSP"]
 
 CACHE_TTL_SECONDS = 300
+_BASELINE_TTL_SECONDS = 1200  # 20m full 1y baseline frames; 1m pulse fetches 5d deltas
 _MARKETS_LOCK = threading.Lock()
-_CACHE: Dict[str, Any] = {"ts": None, "data": None, "frames": None}
+_CACHE: Dict[str, Any] = {"ts": None, "baseline_ts": None, "data": None, "frames": None}
 
 
 def get_cached_markets_state() -> Tuple[Optional[Dict[str, Any]], Dict[str, pd.DataFrame]]:
@@ -337,32 +338,58 @@ def _compute_day_sentiment(
     }
 
 
-def compute_sentiment_from_frames(frames: Dict[str, pd.DataFrame]) -> Dict[str, Any]:
-    ref_df = None
+_SENTIMENT_INDICATOR_DEFS: List[Tuple[str, str, int, str]] = [
+    ("breadth", "Market Breadth", 20, "Advance/decline ratio across indices & sectors"),
+    ("highs_lows", "52-Week Highs vs Lows", 15, "Average proximity to 52-week highs vs lows"),
+    ("volume", "Volume Trend", 10, "SPY current volume vs 20-day average volume"),
+    ("price_strength", "Price Strength", 15, "Share of markets & sectors above 52W midpoint"),
+    ("momentum", "Market Momentum", 15, "S&P 500 daily momentum & trend vs 50D MA"),
+    ("sector_breadth", "Sector Breadth", 10, "S&P sectors with positive daily change"),
+    ("volatility", "Volatility", 15, "Low VIX = greed, high VIX = fear"),
+]
+
+
+def _pick_sentiment_reference_df(frames: Dict[str, pd.DataFrame]) -> Optional[pd.DataFrame]:
     for candidate in ("^GSPC", "SPY", "XLK"):
         df = frames.get(candidate)
         if df is not None and not df.empty:
-            ref_df = df
-            break
+            return df
+    non_empty = [f for f in frames.values() if f is not None and not f.empty]
+    return max(non_empty, key=len) if non_empty else None
+
+
+def _build_sentiment_indicators(metrics: Dict[str, int]) -> List[Dict[str, Any]]:
+    indicators = []
+    for key, name, weight, desc in _SENTIMENT_INDICATOR_DEFS:
+        sc = metrics.get(key, 50)
+        indicators.append({
+            "key": key,
+            "name": name,
+            "weight": weight,
+            "score": sc,
+            "sentiment": classify_sentiment(sc),
+            "description": desc,
+        })
+    return indicators
+
+
+def _empty_sentiment() -> Dict[str, Any]:
+    return {
+        "score": 50,
+        "sentiment": "Neutral",
+        "indicators": [],
+        "history": [],
+    }
+
+
+def compute_sentiment_from_frames(frames: Dict[str, pd.DataFrame]) -> Dict[str, Any]:
+    ref_df = _pick_sentiment_reference_df(frames)
     if ref_df is None:
-        non_empty = [f for f in frames.values() if f is not None and not f.empty]
-        if not non_empty:
-            return {
-                "score": 50,
-                "sentiment": "Neutral",
-                "indicators": [],
-                "history": [],
-            }
-        ref_df = max(non_empty, key=len)
+        return _empty_sentiment()
 
     dates = list(ref_df.index[-30:])
     if not dates:
-        return {
-            "score": 50,
-            "sentiment": "Neutral",
-            "indicators": [],
-            "history": [],
-        }
+        return _empty_sentiment()
 
     history: List[Dict[str, Any]] = []
     latest_metrics: Dict[str, int] = {}
@@ -381,46 +408,82 @@ def compute_sentiment_from_frames(frames: Dict[str, pd.DataFrame]) -> Dict[str, 
         })
 
     history.reverse()  # newest first
-
-    indicator_defs = [
-        ("breadth", "Market Breadth", 20, "Advance/decline ratio across indices & sectors"),
-        ("highs_lows", "52-Week Highs vs Lows", 15, "Average proximity to 52-week highs vs lows"),
-        ("volume", "Volume Trend", 10, "SPY current volume vs 20-day average volume"),
-        ("price_strength", "Price Strength", 15, "Share of markets & sectors above 52W midpoint"),
-        ("momentum", "Market Momentum", 15, "S&P 500 daily momentum & trend vs 50D MA"),
-        ("sector_breadth", "Sector Breadth", 10, "S&P sectors with positive daily change"),
-        ("volatility", "Volatility", 15, "Low VIX = greed, high VIX = fear"),
-    ]
-
-    indicators = []
-    for key, name, weight, desc in indicator_defs:
-        sc = latest_metrics.get(key, 50)
-        indicators.append({
-            "key": key,
-            "name": name,
-            "weight": weight,
-            "score": sc,
-            "sentiment": classify_sentiment(sc),
-            "description": desc,
-        })
-
     overall = latest_metrics.get("score", 50)
     return {
         "score": overall,
         "sentiment": classify_sentiment(overall),
-        "indicators": indicators,
+        "indicators": _build_sentiment_indicators(latest_metrics),
         "history": history,
     }
 
 
-def _download_frames(symbols: List[str]) -> Dict[str, pd.DataFrame]:
+def _update_sentiment_latest_day(
+    prev_sentiment: Optional[Dict[str, Any]],
+    frames: Dict[str, pd.DataFrame],
+) -> Dict[str, Any]:
+    """Recompute only the latest trading day on cached 30-day sentiment history."""
+    if not isinstance(prev_sentiment, dict) or len(prev_sentiment.get("history") or []) < 2:
+        return compute_sentiment_from_frames(frames)
+
+    ref_df = _pick_sentiment_reference_df(frames)
+    if ref_df is None or ref_df.empty:
+        return compute_sentiment_from_frames(frames)
+
+    latest_dt = ref_df.index[-1]
+    m = _compute_day_sentiment(latest_dt, frames)
+    latest_label = latest_dt.strftime("%b %d").replace(" 0", " ")
+    entry = {
+        "date": latest_label,
+        "score": m["score"],
+        "sentiment": classify_sentiment(m["score"]),
+        "breadth": m["breadth"],
+        "highs_lows": m["highs_lows"],
+        "momentum": m["momentum"],
+        "volatility": m["volatility"],
+    }
+    history = list(prev_sentiment["history"])
+    if history and history[0].get("date") == latest_label:
+        history[0] = entry
+    else:
+        history = [entry] + history[:29]
+
+    overall = m.get("score", 50)
+    return {
+        "score": overall,
+        "sentiment": classify_sentiment(overall),
+        "indicators": _build_sentiment_indicators(m),
+        "history": history,
+    }
+
+
+def _merge_delta_frames(
+    baseline_frames: Dict[str, pd.DataFrame],
+    delta_frames: Dict[str, pd.DataFrame],
+) -> Dict[str, pd.DataFrame]:
+    """Patch fresh short-window OHLCV bars onto cached 1y baseline frames."""
+    merged: Dict[str, pd.DataFrame] = {}
+    for sym in set(baseline_frames) | set(delta_frames):
+        base = baseline_frames.get(sym)
+        delta = delta_frames.get(sym)
+        if base is None or base.empty:
+            merged[sym] = delta if delta is not None else pd.DataFrame()
+        elif delta is None or delta.empty:
+            merged[sym] = base
+        else:
+            combined = pd.concat([base, delta])
+            combined = combined[~combined.index.duplicated(keep="last")].sort_index()
+            merged[sym] = combined.tail(270)
+    return merged
+
+
+def _download_frames(symbols: List[str], *, period: str = "1y") -> Dict[str, pd.DataFrame]:
     frames: Dict[str, pd.DataFrame] = {}
     if not symbols:
         return frames
     try:
         raw = yf.download(
             symbols,
-            period="1y",
+            period=period,
             interval="1d",
             group_by="ticker",
             threads=True,
@@ -692,13 +755,19 @@ def refresh_23x5_futures_tape(force_refresh: bool = True) -> int:
 def get_markets_overview(force_refresh: bool = False) -> Dict[str, Any]:
     now = datetime.now(timezone.utc)
     effective_ttl = get_effective_markets_cache_ttl_sec()
+    with _MARKETS_LOCK:
+        cached_ts = _CACHE.get("ts")
+        cached_baseline_ts = _CACHE.get("baseline_ts")
+        cached_data = _CACHE.get("data")
+        cached_frames = _CACHE.get("frames")
+
     if (
         not force_refresh
-        and _CACHE["data"] is not None
-        and _CACHE["ts"] is not None
-        and (now - _CACHE["ts"]).total_seconds() < effective_ttl
+        and cached_data is not None
+        and cached_ts is not None
+        and (now - cached_ts).total_seconds() < effective_ttl
     ):
-        return _CACHE["data"]
+        return cached_data
 
     all_symbols = (
         [s[0] for s in US_FUTURES]
@@ -713,25 +782,39 @@ def get_markets_overview(force_refresh: bool = False) -> Dict[str, Any]:
         + ["SPY"]
     )
     dedup_symbols = list(dict.fromkeys(all_symbols))
-    frames = _download_frames(dedup_symbols)
+
+    use_delta = bool(
+        cached_frames
+        and cached_baseline_ts is not None
+        and (now - cached_baseline_ts).total_seconds() < _BASELINE_TTL_SECONDS
+    )
+    if use_delta:
+        delta_frames = _download_frames(dedup_symbols, period="5d")
+        frames = _merge_delta_frames(cached_frames, delta_frames)
+        next_baseline_ts = cached_baseline_ts
+    else:
+        frames = _download_frames(dedup_symbols, period="1y")
+        next_baseline_ts = now
 
     futures = [_build_asset_item(sym, disp, name, "futures", frames.get(sym)) for sym, disp, name in US_FUTURES]
-    live_fut = fetch_extended_quotes([s[0] for s in US_FUTURES], force_refresh=force_refresh)
-    for item in futures:
-        live = live_fut.get(item["symbol"])
-        if not live:
-            continue
-        reg_p = live.get("regular_price")
-        if reg_p is not None and reg_p > 0:
-            item["price"] = round(float(reg_p), 4)
-            if live.get("regular_change") is not None:
-                item["change"] = round(float(live["regular_change"]), 4)
-            if live.get("regular_change_pct") is not None:
-                item["change_pct"] = round(float(live["regular_change_pct"]), 6)
-            spark = list(item.get("sparkline") or [])
-            if not spark or abs(float(spark[-1]) - float(reg_p)) > 1e-6:
-                spark.append(round(float(reg_p), 4))
-                item["sparkline"] = spark[-30:]
+    session_key, _ = get_us_market_session(now)
+    if session_key != "regular" or any(item.get("price") is None for item in futures):
+        live_fut = fetch_extended_quotes([s[0] for s in US_FUTURES], force_refresh=force_refresh)
+        for item in futures:
+            live = live_fut.get(item["symbol"])
+            if not live:
+                continue
+            reg_p = live.get("regular_price")
+            if reg_p is not None and reg_p > 0:
+                item["price"] = round(float(reg_p), 4)
+                if live.get("regular_change") is not None:
+                    item["change"] = round(float(live["regular_change"]), 4)
+                if live.get("regular_change_pct") is not None:
+                    item["change_pct"] = round(float(live["regular_change_pct"]), 6)
+                spark = list(item.get("sparkline") or [])
+                if not spark or abs(float(spark[-1]) - float(reg_p)) > 1e-6:
+                    spark.append(round(float(reg_p), 4))
+                    item["sparkline"] = spark[-30:]
 
     indices = [_build_asset_item(sym, disp, name, "indices", frames.get(sym)) for sym, disp, name in INDICES]
     europe = [_build_asset_item(sym, disp, name, "europe", frames.get(sym)) for sym, disp, name in EUROPEAN_INDICES]
@@ -741,7 +824,10 @@ def get_markets_overview(force_refresh: bool = False) -> Dict[str, Any]:
     commodities = [_build_asset_item(sym, disp, name, "commodities", frames.get(sym)) for sym, disp, name in COMMODITIES]
     sectors = [_build_asset_item(sym, sym, SECTOR_NAMES[sym], "sectors", frames.get(sym)) for sym in SECTOR_ETFS]
     macro_signals = compute_macro_signals(frames)
-    sentiment = compute_sentiment_from_frames(frames)
+    if use_delta and isinstance(cached_data, dict) and cached_data.get("sentiment"):
+        sentiment = _update_sentiment_latest_day(cached_data["sentiment"], frames)
+    else:
+        sentiment = compute_sentiment_from_frames(frames)
     opening_tape = compute_opening_tape(
         futures=futures,
         europe=europe,
@@ -779,6 +865,7 @@ def get_markets_overview(force_refresh: bool = False) -> Dict[str, Any]:
     if has_live_price:
         with _MARKETS_LOCK:
             _CACHE["ts"] = now
+            _CACHE["baseline_ts"] = next_baseline_ts
             _CACHE["data"] = payload
             _CACHE["frames"] = frames
     return payload
