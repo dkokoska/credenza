@@ -1,4 +1,4 @@
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 import json
 import sqlite3
 from typing import Any, Dict, List, Optional, Set
@@ -281,6 +281,79 @@ def get_stock_alerts(conn: sqlite3.Connection) -> Dict[str, Any]:
             f"+{d7:.1f} 7D",
             "detail",
         )
+
+    # 10. Recent AI News Pulse Tone Flip (within 24h)
+    now_utc = datetime.now(timezone.utc)
+    cutoff_24h = now_utc - timedelta(hours=24)
+    flip_row = conn.execute(
+        "SELECT payload_json FROM ai_cache WHERE cache_key = 'news_pulse_flip_latest'"
+    ).fetchone()
+    if flip_row and flip_row["payload_json"]:
+        try:
+            flip_data = json.loads(flip_row["payload_json"])
+            flipped_raw = str(flip_data.get("flipped_at") or "").strip()
+            if flipped_raw:
+                flipped_dt = datetime.fromisoformat(flipped_raw.replace("Z", "+00:00"))
+                if flipped_dt.tzinfo is None:
+                    flipped_dt = flipped_dt.replace(tzinfo=timezone.utc)
+                if flipped_dt >= cutoff_24h:
+                    prev_t = str(flip_data.get("previous_tone") or "Mixed")
+                    new_t = str(flip_data.get("tone") or "Mixed")
+                    sev = "warning" if new_t == "Bearish" else "opportunity"
+                    _push(
+                        f"NEWS_PULSE_FLIP:{prev_t}->{new_t}:{flipped_raw[:10]}",
+                        "MACRO",
+                        "NEWS_PULSE_FLIP",
+                        sev,
+                        f"News Pulse flipped {prev_t} → {new_t}",
+                        str(flip_data.get("summary") or f"Headline narrative shifted from {prev_t} to {new_t}."),
+                        f"Pulse: {new_t}",
+                        "news",
+                    )
+        except Exception:
+            pass
+
+    # 11. Recent Portfolio Holding Video Signals (within 24h, cap 3)
+    if held_syms:
+        held_set = {str(s).upper() for s in held_syms}
+        yt_rows = conn.execute(
+            """
+            SELECT video_id, title, channel_name, stance, summary, tickers_json, analyzed_at
+            FROM youtube_analyses
+            WHERE analyzed_at >= ? AND stance IN ('Bullish', 'Bearish')
+            ORDER BY analyzed_at DESC
+            LIMIT 25
+            """,
+            (cutoff_24h.isoformat(),),
+        ).fetchall()
+        yt_pushed = 0
+        for yr in yt_rows:
+            if yt_pushed >= 3:
+                break
+            try:
+                v_tickers = {str(t).upper() for t in json.loads(yr["tickers_json"] or "[]")}
+            except Exception:
+                v_tickers = set()
+            matched_syms = sorted(v_tickers & held_set)
+            if not matched_syms:
+                continue
+            sym = matched_syms[0]
+            stance = str(yr["stance"] or "Neutral")
+            ch_name = str(yr["channel_name"] or "YouTube")
+            v_title = str(yr["title"] or yr["video_id"])
+            v_sum = str(yr["summary"] or "").strip()
+            detail = f"{v_title} — {v_sum}".strip(" —")[:240]
+            _push(
+                f"VIDEO_SIGNAL:{sym}:{yr['video_id']}",
+                sym,
+                "VIDEO_SIGNAL",
+                "warning" if stance == "Bearish" else "opportunity",
+                f"{sym} {stance} video ({ch_name})",
+                detail,
+                f"YT {stance}",
+                "detail",
+            )
+            yt_pushed += 1
 
     alerts.sort(key=lambda a: (_SEV_ORDER.get(a["severity"], 9), a["symbol"], a["id"]))
     crit = sum(1 for a in alerts if a["severity"] == "critical")

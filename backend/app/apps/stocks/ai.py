@@ -1,10 +1,12 @@
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+import hashlib
 import json
 import re
 import sqlite3
 import statistics
 from typing import Any, Dict, List, Optional
+from zoneinfo import ZoneInfo
 
 from ...core.llm import (
     DEFAULT_GEMINI_MODEL,
@@ -15,6 +17,8 @@ from ...core.llm import (
     call_local_loaded_json,
     get_last_llm_model_used,
 )
+from ...core.metis_db import add_nudge_if_new, get_metis_config, is_in_quiet_hours
+from ...core.metis_telegram import send_telegram_push
 from .insider import INSIDER_FEED_CACHE_KEY
 from .schema import (
     compute_live_model_metrics,
@@ -828,6 +832,15 @@ def ask_copilot(
 
 
 NEWS_DIGEST_CACHE_KEY = "news_digest"
+NEWS_PULSE_FLIP_CACHE_KEY = "news_pulse_flip_latest"
+
+
+def _news_feed_signature(articles: List[Dict[str, Any]]) -> str:
+    h = hashlib.sha256()
+    for art in articles[:20]:
+        line = f"{art.get('title') or ''}|{art.get('link') or ''}\n"
+        h.update(line.encode("utf-8", errors="ignore"))
+    return h.hexdigest()
 
 
 def get_cached_news_digest(conn: sqlite3.Connection) -> Optional[Dict[str, Any]]:
@@ -838,18 +851,27 @@ def generate_news_digest(
     conn: sqlite3.Connection,
     force_refresh: bool = False,
     local_only: bool = False,
+    refresh_feed: bool = False,
 ) -> Dict[str, Any]:
     if not force_refresh:
         cached = _get_cached_ai(conn, NEWS_DIGEST_CACHE_KEY)
         if cached:
             return cached
 
+    prev_cached = _get_cached_ai(conn, NEWS_DIGEST_CACHE_KEY)
+    prev_tone = (
+        str(prev_cached.get("tone") or "").strip().title()
+        if isinstance(prev_cached, dict) and prev_cached.get("tone")
+        else None
+    )
+
     api_key = "" if local_only else _require_gemini_key(conn)
-    feed = get_wsj_news(conn=conn, force_refresh=False)
+    feed = get_wsj_news(conn=conn, force_refresh=refresh_feed)
     articles = feed.get("articles", [])[:30]
     if not articles:
         raise ValueError("No news articles available to summarize.")
 
+    sig = _news_feed_signature(articles)
     digest_input = [
         {
             "source": a.get("publisher"),
@@ -884,15 +906,89 @@ def generate_news_digest(
     now_iso = datetime.now(timezone.utc).isoformat()
     result = {
         "tone": tone,
+        "previous_tone": prev_tone,
         "summary": str(parsed.get("summary") or "").strip(),
         "top_stories": _str_list(parsed.get("top_stories"), 4),
         "catalyst_highlights": _str_list(parsed.get("catalyst_highlights"), 4),
         "tickers": _clean_tickers(parsed.get("tickers"), 8),
+        "feed_signature": sig,
         "model_used": actual_model,
         "generated_at": now_iso,
     }
     _save_cached_ai(conn, NEWS_DIGEST_CACHE_KEY, result, actual_model)
+
+    if prev_tone and prev_tone != tone:
+        _save_cached_ai(
+            conn,
+            NEWS_PULSE_FLIP_CACHE_KEY,
+            {
+                "previous_tone": prev_tone,
+                "tone": tone,
+                "summary": result["summary"],
+                "tickers": result["tickers"],
+                "flipped_at": now_iso,
+            },
+            actual_model,
+        )
     return result
+
+
+def refresh_local_news_pulse(
+    conn: sqlite3.Connection,
+    *,
+    force: bool = False,
+    min_refresh_age_sec: int = 1500,
+) -> Dict[str, Any]:
+    """Refresh market RSS feeds and regenerate AI News Pulse locally when headlines change or cache ages out."""
+    feed = get_wsj_news(conn=conn, force_refresh=True)
+    cached = _get_cached_ai(conn, NEWS_DIGEST_CACHE_KEY)
+    articles = feed.get("articles") or []
+    prev_tone = (
+        str(cached.get("tone") or "").strip().title()
+        if isinstance(cached, dict) and cached.get("tone")
+        else None
+    )
+
+    if not articles:
+        return {
+            "refreshed": False,
+            "skipped_reason": "no_articles",
+            "digest": cached,
+            "tone_flipped": False,
+            "previous_tone": prev_tone,
+            "tone": prev_tone,
+        }
+
+    sig = _news_feed_signature(articles[:30])
+    if not force and isinstance(cached, dict) and cached.get("feed_signature") == sig:
+        gen_raw = cached.get("generated_at")
+        if gen_raw:
+            try:
+                gen_dt = datetime.fromisoformat(str(gen_raw).replace("Z", "+00:00"))
+                if gen_dt.tzinfo is None:
+                    gen_dt = gen_dt.replace(tzinfo=timezone.utc)
+                if (datetime.now(timezone.utc) - gen_dt).total_seconds() < min_refresh_age_sec:
+                    return {
+                        "refreshed": False,
+                        "skipped_reason": "unchanged_headlines",
+                        "digest": cached,
+                        "tone_flipped": False,
+                        "previous_tone": prev_tone,
+                        "tone": prev_tone,
+                    }
+            except Exception:
+                pass
+
+    digest = generate_news_digest(conn, force_refresh=True, local_only=True, refresh_feed=False)
+    new_tone = digest.get("tone")
+    tone_flipped = bool(prev_tone and new_tone and prev_tone != new_tone)
+    return {
+        "refreshed": True,
+        "digest": digest,
+        "previous_tone": prev_tone,
+        "tone": new_tone,
+        "tone_flipped": tone_flipped,
+    }
 
 
 def _normalize_compare_symbols(symbols: List[str]) -> List[str]:
@@ -1198,11 +1294,49 @@ def generate_local_watchlist_digest(
     except Exception:
         opening_tape_ctx = {}
 
+    pulse_ctx: Optional[Dict[str, Any]] = None
+    try:
+        cached_pulse = get_cached_news_digest(conn)
+        if isinstance(cached_pulse, dict) and cached_pulse.get("summary"):
+            pulse_ctx = {
+                "tone": cached_pulse.get("tone"),
+                "previous_tone": cached_pulse.get("previous_tone"),
+                "summary": cached_pulse.get("summary"),
+                "catalyst_highlights": (cached_pulse.get("catalyst_highlights") or [])[:3],
+                "tickers": (cached_pulse.get("tickers") or [])[:8],
+            }
+    except Exception:
+        pulse_ctx = None
+
+    yt_ctx: List[Dict[str, Any]] = []
+    try:
+        yt_rows = conn.execute(
+            "SELECT title, channel_name, stance, summary, tickers_json FROM youtube_analyses ORDER BY analyzed_at DESC LIMIT 6"
+        ).fetchall()
+        for r in yt_rows:
+            try:
+                t_list = json.loads(r["tickers_json"] or "[]")
+            except Exception:
+                t_list = []
+            yt_ctx.append(
+                {
+                    "channel": r["channel_name"],
+                    "title": r["title"],
+                    "stance": r["stance"],
+                    "summary": (r["summary"] or "")[:240],
+                    "tickers": t_list[:6] if isinstance(t_list, list) else [],
+                }
+            )
+    except Exception:
+        yt_ctx = []
+
     prompt = (
         "You are a quantitative equity research assistant scanning a user's watchlist locally.\n"
-        "Summarize the top catalysts, technical setups, earnings/SEC notes, and risks across the watchlist below, factoring in the current 23x5 opening tape regime when provided.\n\n"
+        "Summarize the top catalysts, technical setups, earnings/SEC notes, AI News Pulse narrative, recent YouTube commentary, and risks across the watchlist below, factoring in the current 23x5 opening tape regime when provided.\n\n"
         f"Watchlist Stocks ({len(ticker_ctx)}):\n{json.dumps(ticker_ctx, default=str)[:9500]}\n\n"
         + (f"Opening Tape (23x5 Futures): {json.dumps(opening_tape_ctx, default=str)}\n\n" if opening_tape_ctx else "")
+        + (f"AI News Pulse: {json.dumps(pulse_ctx, default=str)}\n\n" if pulse_ctx else "")
+        + (f"Recent Analyzed YouTube Videos: {json.dumps(yt_ctx, default=str)[:2500]}\n\n" if yt_ctx else "")
         + "Recent Market Headlines:\n"
         + ("\n".join(news_lines) if news_lines else "- None cached.")
         + "\n\nReturn a valid JSON object with these exact keys:\n"
@@ -1248,3 +1382,147 @@ def generate_local_watchlist_digest(
     }
     _save_cached_ai(conn, LOCAL_WATCHLIST_DIGEST_CACHE_KEY, result, model_used)
     return result
+
+
+def _emit_alpha_signal_nudges(
+    conn: sqlite3.Connection,
+    pulse_res: Dict[str, Any],
+    yt_res: Dict[str, Any],
+) -> List[Dict[str, Any]]:
+    cfg = get_metis_config(conn)
+    if not cfg.get("enabled", True):
+        return []
+
+    now_utc = datetime.now(timezone.utc)
+    try:
+        today_et = now_utc.astimezone(ZoneInfo("America/New_York")).strftime("%Y-%m-%d")
+    except Exception:
+        today_et = now_utc.strftime("%Y-%m-%d")
+    quiet = is_in_quiet_hours(cfg, now_utc=now_utc)
+    created: List[Dict[str, Any]] = []
+
+    if pulse_res.get("tone_flipped"):
+        prev_t = str(pulse_res.get("previous_tone") or "Mixed")
+        new_t = str(pulse_res.get("tone") or "Mixed")
+        digest = pulse_res.get("digest") or {}
+        severity = "high" if (new_t == "Bearish" or {prev_t, new_t} == {"Bullish", "Bearish"}) else "info"
+        summary = str(digest.get("summary") or "").strip() or f"Headlines shifted from {prev_t} to {new_t}."
+        nudge = add_nudge_if_new(
+            conn,
+            dedup_key=f"news_pulse_flip:{today_et}:{prev_t}->{new_t}",
+            category="news_pulse",
+            severity=severity,
+            title=f"Alpha News Pulse Flipped: {prev_t} → {new_t}",
+            body=summary,
+            action_hash="#/news",
+        )
+        if nudge:
+            created.append(nudge)
+
+    if cfg.get("proactive_holding_alerts", True) and yt_res.get("analyzed"):
+        held_syms = {
+            str(r["symbol"]).upper()
+            for r in conn.execute("SELECT symbol FROM portfolio_holdings WHERE shares > 0").fetchall()
+        }
+        if held_syms:
+            for video in yt_res.get("analyzed") or []:
+                stance = str(video.get("stance") or "Neutral")
+                if stance not in ("Bullish", "Bearish"):
+                    continue
+                matched = sorted({str(t).upper() for t in (video.get("tickers") or [])} & held_syms)
+                if not matched:
+                    continue
+                severity = "high" if stance == "Bearish" else "info"
+                vid = str(video.get("video_id") or "")
+                ch_name = str(video.get("channel_name") or "YouTube")
+                v_title = str(video.get("title") or vid)
+                v_sum = str(video.get("summary") or "").strip()
+                nudge = add_nudge_if_new(
+                    conn,
+                    dedup_key=f"yt_holding_signal:{vid}",
+                    category="holding_video",
+                    severity=severity,
+                    title=f"Video {stance} Signal: {', '.join(matched[:3])}",
+                    body=f"{ch_name} — {v_title}: {v_sum}".strip(": "),
+                    action_hash=f"#/stock/{matched[0]}",
+                )
+                if nudge:
+                    created.append(nudge)
+
+    if created and cfg.get("telegram_enabled"):
+        tg_filter = str(cfg.get("telegram_nudge_filter") or "all").strip().lower()
+        if tg_filter == "off":
+            tg_nudges: List[Dict[str, Any]] = []
+        elif tg_filter == "high_and_briefs":
+            tg_nudges = [n for n in created if n.get("severity") == "high"]
+        else:
+            tg_nudges = list(created)
+
+        if len(tg_nudges) == 1:
+            n = tg_nudges[0]
+            try:
+                send_telegram_push(
+                    conn,
+                    f"[{n['category']}] {n['title']}\n{n['body']}",
+                    silent=quiet,
+                )
+            except Exception:
+                pass
+        elif len(tg_nudges) >= 2:
+            bundle_lines = [f"⚡ Metis Alpha Signal ({len(tg_nudges)} updates)", ""]
+            for idx, n in enumerate(tg_nudges, 1):
+                bundle_lines.append(f"{idx}. [{n['category']}] {n['title']}\n{n['body']}")
+            try:
+                send_telegram_push(conn, "\n".join(bundle_lines), silent=quiet)
+            except Exception:
+                pass
+
+    return created
+
+
+def run_stocks_local_intelligence_sweep(
+    conn: sqlite3.Connection,
+    *,
+    force_refresh: bool = True,
+    force_news_pulse: bool = False,
+    max_videos: int = 3,
+    max_video_age_hours: int = 72,
+) -> Dict[str, Any]:
+    """Run local News Pulse refresh, incoming YouTube auto-analysis, proactive nudges, and watchlist digest."""
+    try:
+        pulse_res = refresh_local_news_pulse(conn, force=force_news_pulse)
+    except Exception as exc:
+        pulse_res = {
+            "refreshed": False,
+            "tone_flipped": False,
+            "error": str(exc),
+        }
+
+    try:
+        from .youtube import auto_analyze_new_youtube_videos
+
+        yt_res = auto_analyze_new_youtube_videos(
+            conn,
+            max_videos=max_videos,
+            max_age_hours=max_video_age_hours,
+            force_feed_refresh=True,
+        )
+    except Exception as exc:
+        yt_res = {"analyzed": [], "skipped_no_transcript": 0, "errors": [str(exc)]}
+
+    try:
+        nudges = _emit_alpha_signal_nudges(conn, pulse_res, yt_res)
+    except Exception:
+        nudges = []
+
+    generate_local_watchlist_digest(conn, force_refresh=force_refresh)
+
+    return {
+        "news_pulse_refreshed": bool(pulse_res.get("refreshed")),
+        "news_tone": pulse_res.get("tone"),
+        "tone_flipped": bool(pulse_res.get("tone_flipped")),
+        "videos_analyzed": len(yt_res.get("analyzed") or []),
+        "videos_skipped_no_transcript": int(yt_res.get("skipped_no_transcript") or 0),
+        "nudges_created": len(nudges),
+        "digest_updated": True,
+    }

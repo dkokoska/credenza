@@ -309,7 +309,12 @@ export const HomePage: React.FC<Props> = ({
                 <button
                   type="button"
                   onClick={() => {
-                    if (a.action_tab === "portfolio" || a.action_tab === "prebuy") {
+                    if (
+                      a.action_tab === "portfolio" ||
+                      a.action_tab === "prebuy" ||
+                      a.action_tab === "news" ||
+                      a.action_tab === "youtube"
+                    ) {
                       onNavigate(a.action_tab);
                     } else {
                       onSelectStock(a.symbol);

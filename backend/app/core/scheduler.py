@@ -378,11 +378,27 @@ def _execute_job_handler(
         return "Briefcase OSINT & conflict caches warmed"
 
     if job_id == "stocks_local_digest":
-        from ..apps.stocks.ai import generate_local_watchlist_digest
+        from ..apps.stocks.ai import run_stocks_local_intelligence_sweep
 
         with background_local_llm_scope():
-            generate_local_watchlist_digest(conn, force_refresh=True)
-        return "Local watchlist digest updated"
+            res = run_stocks_local_intelligence_sweep(
+                conn,
+                force_refresh=True,
+                force_news_pulse=manual,
+            )
+        parts: List[str] = []
+        if res.get("news_pulse_refreshed"):
+            tone = res.get("news_tone") or "Mixed"
+            flip_txt = " (flipped)" if res.get("tone_flipped") else ""
+            parts.append(f"News Pulse ({tone}{flip_txt})")
+        vid_cnt = int(res.get("videos_analyzed") or 0)
+        if vid_cnt > 0:
+            parts.append(f"{vid_cnt} video(s)")
+        nudge_cnt = int(res.get("nudges_created") or 0)
+        if nudge_cnt > 0:
+            parts.append(f"{nudge_cnt} signal nudge(s)")
+        parts.append("watchlist digest updated")
+        return " + ".join(parts)
 
     if job_id == "sitroom_local_triage":
         from ..apps.sitroom.ai_brief import run_local_triage_and_sitreps

@@ -84,7 +84,12 @@ def delete_youtube_channel(channel_id: str):
 def analyze_video(payload: YouTubeAnalyzeRequest):
     conn = get_connection()
     try:
-        return analyze_youtube_video(conn, payload.url, force_refresh=payload.force_refresh)
+        return analyze_youtube_video(
+            conn,
+            payload.url,
+            force_refresh=payload.force_refresh,
+            local_only=payload.local_only,
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     finally:

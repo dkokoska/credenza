@@ -1,6 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import html
+import inspect
 import json
 import os
 import re
@@ -12,7 +13,12 @@ import xml.etree.ElementTree as ET
 import requests
 from youtube_transcript_api import YouTubeTranscriptApi
 
-from ...core.llm import get_effective_input_char_budget, get_last_llm_model_used, require_gemini_key
+from ...core.llm import (
+    call_local_loaded_json,
+    get_effective_input_char_budget,
+    get_last_llm_model_used,
+    require_gemini_key,
+)
 from ...core.url_safety import validate_outbound_url
 from .ai import DEFAULT_GEMINI_MODEL, call_gemini_json
 from .schema import get_settings
@@ -397,17 +403,20 @@ def _fetch_video_oembed(video_id: str) -> Dict[str, Any]:
     }
 
 
-def _call_gemini_analysis(
-    api_key: str,
+YOUTUBE_AUTO_SKIP_CACHE_KEY = "youtube_auto_skip_map"
+_YT_AUTO_SKIP_TTL_SECONDS = 86400
+
+
+def _build_youtube_analysis_prompt(
     title: str,
     channel_name: str,
     transcript: str,
     max_chars: int = 28000,
-) -> Dict[str, Any]:
+) -> str:
     clipped = transcript[:max_chars]
-    prompt = (
+    return (
         "You are an institutional equity and macro research analyst.\n"
-        f"Analyze the following YouTube video transcript.\n"
+        "Analyze the following YouTube video transcript.\n"
         f"Title: {title}\n"
         f"Channel: {channel_name}\n\n"
         "Return a valid JSON object with these exact keys:\n"
@@ -420,7 +429,8 @@ def _call_gemini_analysis(
         f"Transcript:\n{clipped}"
     )
 
-    parsed = call_gemini_json(api_key, prompt, temperature=0.2, timeout=45)
+
+def _normalize_youtube_analysis_payload(parsed: Dict[str, Any]) -> Dict[str, Any]:
     stance = str(parsed.get("stance") or "Neutral").strip().title()
     if stance not in ("Bullish", "Neutral", "Bearish"):
         stance = "Neutral"
@@ -443,10 +453,54 @@ def _call_gemini_analysis(
     }
 
 
+def _call_gemini_analysis(
+    api_key: str,
+    title: str,
+    channel_name: str,
+    transcript: str,
+    max_chars: int = 28000,
+) -> Dict[str, Any]:
+    prompt = _build_youtube_analysis_prompt(title, channel_name, transcript, max_chars=max_chars)
+    parsed = call_gemini_json(api_key, prompt, temperature=0.2, timeout=45)
+    return _normalize_youtube_analysis_payload(parsed)
+
+
+def _call_local_analysis(
+    conn: sqlite3.Connection,
+    title: str,
+    channel_name: str,
+    transcript: str,
+    max_chars: int = 28000,
+) -> Tuple[Dict[str, Any], str]:
+    prompt = _build_youtube_analysis_prompt(title, channel_name, transcript, max_chars=max_chars)
+    parsed, actual_model = call_local_loaded_json(conn, prompt, temperature=0.2, timeout=90)
+    return _normalize_youtube_analysis_payload(parsed), actual_model
+
+
+def _invoke_gemini_analysis_compat(
+    api_key: str,
+    title: str,
+    channel_name: str,
+    transcript: str,
+    yt_budget: int,
+) -> Dict[str, Any]:
+    try:
+        sig = inspect.signature(_call_gemini_analysis)
+        accepts_max_chars = "max_chars" in sig.parameters or any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+        )
+    except (TypeError, ValueError):
+        accepts_max_chars = True
+    if accepts_max_chars:
+        return _call_gemini_analysis(api_key, title, channel_name, transcript, max_chars=yt_budget)
+    return _call_gemini_analysis(api_key, title, channel_name, transcript)
+
+
 def analyze_youtube_video(
     conn: sqlite3.Connection,
     url_or_id: str,
     force_refresh: bool = False,
+    local_only: bool = False,
 ) -> Dict[str, Any]:
     video_id = extract_video_id(url_or_id)
     if not video_id:
@@ -490,33 +544,40 @@ def analyze_youtube_video(
     fallback_tickers = matched_stub[0].get("tickers", [])
 
     now_iso = datetime.now(timezone.utc).isoformat()
-    api_key = _get_gemini_api_key(conn)
-    if not api_key:
-        # Return transcript-only preview without caching so adding a key later runs Gemini
-        return {
-            "video_id": video_id,
-            "title": title,
-            "channel_name": channel_name,
-            "published_at": published_at,
-            "thumbnail_url": thumbnail_url,
-            "video_url": video_url,
-            "stance": "Neutral",
-            "summary": "Add your Gemini API key in Scoring Settings to generate an AI thesis, risk breakdown, and valuation summary from this transcript.",
-            "thesis": [],
-            "risks": [],
-            "valuation_notes": [],
-            "tickers": fallback_tickers,
-            "transcript_excerpt": excerpt,
-            "model_used": "transcript-only",
-            "analyzed_at": now_iso,
-        }
-
     yt_budget = get_effective_input_char_budget(
         conn, "stocks", cloud_chars=32000, local_min_chars=18000, local_max_chars=96000
     )
-    ai_result = _call_gemini_analysis(api_key, title, channel_name, transcript, max_chars=yt_budget)
+
+    if local_only:
+        ai_result, actual_model = _call_local_analysis(
+            conn, title, channel_name, transcript, max_chars=yt_budget
+        )
+    else:
+        api_key = _get_gemini_api_key(conn)
+        if not api_key:
+            # Return transcript-only preview without caching so adding a key later runs Gemini
+            return {
+                "video_id": video_id,
+                "title": title,
+                "channel_name": channel_name,
+                "published_at": published_at,
+                "thumbnail_url": thumbnail_url,
+                "video_url": video_url,
+                "stance": "Neutral",
+                "summary": "Add your Gemini API key in Scoring Settings to generate an AI thesis, risk breakdown, and valuation summary from this transcript.",
+                "thesis": [],
+                "risks": [],
+                "valuation_notes": [],
+                "tickers": fallback_tickers,
+                "transcript_excerpt": excerpt,
+                "model_used": "transcript-only",
+                "analyzed_at": now_iso,
+            }
+
+        ai_result = _invoke_gemini_analysis_compat(api_key, title, channel_name, transcript, yt_budget)
+        actual_model = get_last_llm_model_used() or DEFAULT_GEMINI_MODEL
+
     merged_tickers = sorted(set(ai_result["tickers"]) | set(fallback_tickers))[:8]
-    actual_model = get_last_llm_model_used() or DEFAULT_GEMINI_MODEL
 
     conn.execute(
         """
@@ -562,3 +623,139 @@ def analyze_youtube_video(
     conn.commit()
     row = conn.execute("SELECT * FROM youtube_analyses WHERE video_id = ?", (video_id,)).fetchone()
     return _row_to_analysis(row)
+
+
+def _load_youtube_skip_map(conn: sqlite3.Connection) -> Dict[str, str]:
+    row = conn.execute(
+        "SELECT payload_json FROM ai_cache WHERE cache_key = ?",
+        (YOUTUBE_AUTO_SKIP_CACHE_KEY,),
+    ).fetchone()
+    if not row or not row["payload_json"]:
+        return {}
+    try:
+        raw = json.loads(row["payload_json"])
+    except Exception:
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    cutoff = datetime.now(timezone.utc) - timedelta(seconds=_YT_AUTO_SKIP_TTL_SECONDS)
+    active: Dict[str, str] = {}
+    for vid, ts_str in raw.items():
+        try:
+            dt = datetime.fromisoformat(str(ts_str).replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            if dt >= cutoff:
+                active[str(vid)] = dt.isoformat()
+        except Exception:
+            continue
+    return active
+
+
+def _save_youtube_skip_map(conn: sqlite3.Connection, skip_map: Dict[str, str]) -> None:
+    now_iso = datetime.now(timezone.utc).isoformat()
+    conn.execute(
+        """
+        INSERT INTO ai_cache (cache_key, payload_json, model_used, created_at)
+        VALUES (?, ?, 'system', ?)
+        ON CONFLICT(cache_key) DO UPDATE SET
+            payload_json = excluded.payload_json,
+            created_at = excluded.created_at
+        """,
+        (YOUTUBE_AUTO_SKIP_CACHE_KEY, json.dumps(skip_map), now_iso),
+    )
+    conn.commit()
+
+
+def auto_analyze_new_youtube_videos(
+    conn: sqlite3.Connection,
+    *,
+    max_videos: int = 3,
+    max_age_hours: int = 72,
+    force_feed_refresh: bool = True,
+) -> Dict[str, Any]:
+    """Locally analyze newly published YouTube videos using Gemma/loaded local LLM with guardrails."""
+    feed = get_youtube_feed(conn, force_refresh=force_feed_refresh)
+    analyzed_ids = {
+        str(r["video_id"])
+        for r in conn.execute("SELECT video_id FROM youtube_analyses").fetchall()
+    }
+    held_syms = {
+        str(r["symbol"]).upper()
+        for r in conn.execute("SELECT symbol FROM portfolio_holdings WHERE shares > 0").fetchall()
+    }
+    watchlist_syms = {
+        str(r["symbol"]).upper()
+        for r in conn.execute(
+            "SELECT symbol FROM stocks WHERE is_benchmark = 0 AND in_watchlist = 1"
+        ).fetchall()
+    }
+
+    skip_map = _load_youtube_skip_map(conn)
+    skip_modified = False
+    now_utc = datetime.now(timezone.utc)
+    cutoff_dt = now_utc - timedelta(hours=max(1, int(max_age_hours)))
+
+    candidates: List[Dict[str, Any]] = []
+    for vid_item in feed.get("videos", []):
+        vid = str(vid_item.get("video_id") or "").strip()
+        if not vid or vid in analyzed_ids or vid in skip_map:
+            continue
+        pub_raw = vid_item.get("published_at")
+        if not pub_raw:
+            continue
+        try:
+            pub_dt = datetime.fromisoformat(str(pub_raw).replace("Z", "+00:00"))
+            if pub_dt.tzinfo is None:
+                pub_dt = pub_dt.replace(tzinfo=timezone.utc)
+        except Exception:
+            continue
+        if pub_dt < cutoff_dt:
+            continue
+        candidates.append(vid_item)
+
+    def _priority_key(item: Dict[str, Any]) -> Tuple[int, int, str]:
+        tickers = {str(t).upper() for t in (item.get("tickers") or [])}
+        return (
+            1 if (tickers & held_syms) else 0,
+            1 if (tickers & watchlist_syms) else 0,
+            str(item.get("published_at") or ""),
+        )
+
+    candidates.sort(key=_priority_key, reverse=True)
+
+    cap = max(1, int(max_videos))
+    max_attempts = max(cap * 3, cap)
+    analyzed: List[Dict[str, Any]] = []
+    skipped_no_transcript = 0
+    errors: List[str] = []
+
+    for item in candidates[:max_attempts]:
+        if len(analyzed) >= cap:
+            break
+        vid = str(item["video_id"])
+        try:
+            res = analyze_youtube_video(conn, vid, force_refresh=False, local_only=True)
+            analyzed.append(res)
+        except ValueError as exc:
+            msg = str(exc)
+            if "captions" in msg.lower() or "transcript" in msg.lower():
+                skip_map[vid] = now_utc.isoformat()
+                skip_modified = True
+                skipped_no_transcript += 1
+                continue
+            errors.append(msg)
+            break
+        except Exception as exc:
+            errors.append(str(exc))
+            break
+
+    if skip_modified:
+        _save_youtube_skip_map(conn, skip_map)
+
+    return {
+        "analyzed": analyzed,
+        "skipped_no_transcript": skipped_no_transcript,
+        "candidates_found": len(candidates),
+        "errors": errors,
+    }

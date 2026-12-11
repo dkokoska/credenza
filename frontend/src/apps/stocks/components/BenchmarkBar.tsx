@@ -387,7 +387,12 @@ export const BenchmarkBar: React.FC<Props> = ({
                         type="button"
                         onClick={() => {
                           setAlertsOpen(false);
-                          if (a.action_tab === "portfolio" || a.action_tab === "prebuy") {
+                          if (
+                            a.action_tab === "portfolio" ||
+                            a.action_tab === "prebuy" ||
+                            a.action_tab === "news" ||
+                            a.action_tab === "youtube"
+                          ) {
                             onNavigateTab?.(a.action_tab);
                           } else {
                             onSearchTicker(a.symbol);

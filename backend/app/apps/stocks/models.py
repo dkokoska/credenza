@@ -600,6 +600,7 @@ class YouTubeFeedResponse(BaseModel):
 class YouTubeAnalyzeRequest(BaseModel):
     url: str
     force_refresh: bool = False
+    local_only: bool = False
 
 
 class AiBriefRequest(BaseModel):
@@ -882,6 +883,7 @@ class PortfolioAiReviewResponse(BaseModel):
 
 class NewsDigestResponse(BaseModel):
     tone: str = "Mixed"
+    previous_tone: Optional[str] = None
     summary: str
     top_stories: List[str] = Field(default_factory=list)
     catalyst_highlights: List[str] = Field(default_factory=list)

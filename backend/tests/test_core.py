@@ -3669,6 +3669,252 @@ def test_portfolio_day_pnl_intraday_vs_overnight_lots(temp_db):
         assert summary["equities_day_pnl_pct"] > summary["day_pnl_pct"]
 
 
+def test_alpha_local_video_auto_analyze_news_pulse_flip_and_signals(temp_db, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    from app.apps.stocks import ai as ai_mod, alerts as alerts_mod, youtube as yt_mod
+    from app.core import metis_db
+
+    async def noop_loop():
+        return
+
+    monkeypatch.setattr(main, "_background_refresh_loop", noop_loop)
+    yt_mod.invalidate_youtube_cache()
+
+    now = datetime.now(timezone.utc)
+    recent_1h = (now - timedelta(hours=1)).isoformat()
+    recent_3h = (now - timedelta(hours=3)).isoformat()
+    recent_30m = (now - timedelta(minutes=30)).isoformat()
+    stale_10d = (now - timedelta(days=10)).isoformat()
+
+    conn = database.get_connection(temp_db)
+    try:
+        # Ensure watchlist & portfolio holding exist (no Gemini API key set!)
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO stocks (symbol, name, sector, price, in_watchlist, is_benchmark, last_updated)
+            VALUES ('AAPL', 'Apple Inc.', 'Technology', 200.0, 1, 0, ?),
+                   ('MSFT', 'Microsoft Corp.', 'Technology', 410.0, 1, 0, ?)
+            """,
+            (now.isoformat(), now.isoformat()),
+        )
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO portfolio_holdings (symbol, shares, avg_cost, notes, updated_at)
+            VALUES ('AAPL', 10.0, 180.0, '', ?)
+            """,
+            (now.isoformat(),),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    # 1. Endpoint test: /api/youtube/analyze with local_only=True succeeds without Gemini key
+    monkeypatch.setattr(
+        yt_mod,
+        "_fetch_video_oembed",
+        lambda vid: {
+            "title": f"Local Video {vid}",
+            "channel_name": "Macro Desk",
+            "thumbnail_url": f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg",
+        },
+    )
+
+    transcript_calls = []
+
+    def fake_transcript(vid: str) -> str:
+        transcript_calls.append(vid)
+        if vid == "noCapVid222":
+            raise ValueError("TranscriptsDisabled: Subtitles are disabled")
+        return f"Transcript discussing AAPL and MSFT outlook for {vid}."
+
+    monkeypatch.setattr(yt_mod, "_fetch_transcript_text", fake_transcript)
+    monkeypatch.setattr(
+        yt_mod,
+        "call_local_loaded_json",
+        lambda conn, prompt, temperature=0.2, timeout=90: (
+            {
+                "stance": "Bearish" if "heldVid3333" in prompt else "Bullish",
+                "summary": f"Local Gemma thesis for {prompt[:40]}",
+                "thesis": ["Margin pressure ahead"],
+                "risks": ["Multiple compression"],
+                "valuation_notes": ["25x fwd P/E"],
+                "tickers": ["AAPL"] if "heldVid3333" in prompt or "vidLocal111" in prompt else ["MSFT"],
+            },
+            "local:gemma4:e4b",
+        ),
+    )
+
+    with TestClient(main.app) as client:
+        r_loc = client.post(
+            "/api/youtube/analyze",
+            json={"url": "https://www.youtube.com/watch?v=vidLocal111", "local_only": True},
+        )
+        assert r_loc.status_code == 200, r_loc.text
+        b_loc = r_loc.json()
+        assert b_loc["model_used"] == "local:gemma4:e4b"
+        assert "AAPL" in b_loc["tickers"]
+
+    # 2. Auto-analyze sweep: age filter, held-stock prioritization, cap, and transcript skip cache
+    mock_feed_videos = [
+        {
+            "video_id": "oldVideo111",
+            "title": "Stale MSFT Macro Review",
+            "channel_name": "Old Ch",
+            "category": "Macro",
+            "published_at": stale_10d,
+            "thumbnail_url": "https://i.ytimg.com/vi/oldVideo111/hqdefault.jpg",
+            "video_url": "https://www.youtube.com/watch?v=oldVideo111",
+            "tickers": ["MSFT"],
+        },
+        {
+            "video_id": "noCapVid222",
+            "title": "AAPL Live Stream (no captions)",
+            "channel_name": "Stream Ch",
+            "category": "Macro",
+            "published_at": recent_1h,
+            "thumbnail_url": "https://i.ytimg.com/vi/noCapVid222/hqdefault.jpg",
+            "video_url": "https://www.youtube.com/watch?v=noCapVid222",
+            "tickers": ["AAPL"],
+        },
+        {
+            "video_id": "heldVid3333",
+            "title": "AAPL Supply Chain Deep Dive",
+            "channel_name": "Supply Ch",
+            "category": "Equities",
+            "published_at": recent_3h,
+            "thumbnail_url": "https://i.ytimg.com/vi/heldVid3333/hqdefault.jpg",
+            "video_url": "https://www.youtube.com/watch?v=heldVid3333",
+            "tickers": ["AAPL"],
+        },
+        {
+            "video_id": "watchVid444",
+            "title": "MSFT Cloud Growth Setup",
+            "channel_name": "Tech Ch",
+            "category": "Tech",
+            "published_at": recent_30m,
+            "thumbnail_url": "https://i.ytimg.com/vi/watchVid444/hqdefault.jpg",
+            "video_url": "https://www.youtube.com/watch?v=watchVid444",
+            "tickers": ["MSFT"],
+        },
+    ]
+    monkeypatch.setattr(
+        yt_mod,
+        "get_youtube_feed",
+        lambda conn, force_refresh=True: {"channels": [], "videos": mock_feed_videos, "updated_at": now.isoformat(), "has_gemini_key": False},
+    )
+
+    transcript_calls.clear()
+    conn = database.get_connection(temp_db)
+    try:
+        conn.execute("DELETE FROM youtube_analyses WHERE video_id != 'vidLocal111'")
+        conn.commit()
+
+        res_yt1 = yt_mod.auto_analyze_new_youtube_videos(conn, max_videos=1, max_age_hours=72, force_feed_refresh=True)
+        assert [v["video_id"] for v in res_yt1["analyzed"]] == ["heldVid3333"]
+        assert res_yt1["skipped_no_transcript"] == 1
+        assert "noCapVid222" in transcript_calls
+        assert "oldVideo111" not in transcript_calls
+        assert "watchVid444" not in transcript_calls  # capped at 1
+
+        # Second run must NOT re-attempt noCapVid222 thanks to 24h skip cache
+        transcript_calls.clear()
+        res_yt2 = yt_mod.auto_analyze_new_youtube_videos(conn, max_videos=2, max_age_hours=72, force_feed_refresh=True)
+        assert [v["video_id"] for v in res_yt2["analyzed"]] == ["watchVid444"]
+        assert "noCapVid222" not in transcript_calls
+        assert "oldVideo111" not in transcript_calls
+
+        # 3. Smart News Pulse local refresh + tone flip detection
+        feed_state = {
+            "articles": [
+                {"publisher": "WSJ", "category": "Markets", "title": "Stocks Rally on Soft CPI", "link": "https://example.com/a1", "summary": "Broad gains", "tickers": ["AAPL"]}
+            ],
+            "tone": "Bullish",
+        }
+        monkeypatch.setattr(
+            ai_mod,
+            "get_wsj_news",
+            lambda conn=None, force_refresh=False: {"articles": feed_state["articles"]},
+        )
+
+        pulse_llm_calls = {"digest": 0, "watchlist": 0, "last_watchlist_prompt": ""}
+
+        def fake_ai_local_json(conn, prompt, temperature=0.25, timeout=75):
+            if "Write a crisp News Pulse" in prompt or "financial news editor" in prompt:
+                pulse_llm_calls["digest"] += 1
+                return (
+                    {
+                        "tone": feed_state["tone"],
+                        "summary": f"Market tone is {feed_state['tone']}.",
+                        "top_stories": ["Macro story"],
+                        "catalyst_highlights": ["AAPL catalyst"],
+                        "tickers": ["AAPL"],
+                    },
+                    "local:gemma4:e4b",
+                )
+            pulse_llm_calls["watchlist"] += 1
+            pulse_llm_calls["last_watchlist_prompt"] = prompt
+            return (
+                {
+                    "headline": "Watchlist tracks defensive tone shift",
+                    "ticker_signals": [
+                        {"symbol": "AAPL", "stance": "Bearish", "catalyst": "Supply risk", "risk_flag": "Tone flip", "summary": "Monitor stop closely."}
+                    ],
+                    "top_action_items": ["Review AAPL stop level"],
+                },
+                "local:gemma4:e4b",
+            )
+
+        monkeypatch.setattr(ai_mod, "call_local_loaded_json", fake_ai_local_json)
+
+        p1 = ai_mod.refresh_local_news_pulse(conn)
+        assert p1["refreshed"] is True
+        assert p1["tone"] == "Bullish"
+        assert p1["tone_flipped"] is False
+        assert pulse_llm_calls["digest"] == 1
+
+        # Unchanged headlines -> skipped cleanly
+        p2 = ai_mod.refresh_local_news_pulse(conn)
+        assert p2["refreshed"] is False
+        assert p2["skipped_reason"] == "unchanged_headlines"
+        assert pulse_llm_calls["digest"] == 1
+
+        # New headlines flipping tone -> Bearish + end-to-end intelligence sweep + nudges + alerts
+        feed_state["articles"] = [
+            {"publisher": "CNBC", "category": "Markets", "title": "Tariff Shock Hits AAPL Supply Chain", "link": "https://example.com/a2", "summary": "Sharp selloff risk", "tickers": ["AAPL"]}
+        ]
+        feed_state["tone"] = "Bearish"
+
+        # Reset heldVid3333 so sweep re-discovers it and emits holding_video nudge cleanly
+        conn.execute("DELETE FROM youtube_analyses WHERE video_id = 'heldVid3333'")
+        conn.commit()
+
+        sweep_res = ai_mod.run_stocks_local_intelligence_sweep(conn, force_refresh=True, force_news_pulse=False, max_videos=2)
+        assert sweep_res["news_pulse_refreshed"] is True
+        assert sweep_res["news_tone"] == "Bearish"
+        assert sweep_res["tone_flipped"] is True
+        assert sweep_res["videos_analyzed"] == 1
+        assert sweep_res["nudges_created"] == 2
+        assert sweep_res["digest_updated"] is True
+
+        # Watchlist digest prompt must include both AI News Pulse & YouTube sections
+        assert "AI News Pulse:" in pulse_llm_calls["last_watchlist_prompt"]
+        assert "Recent Analyzed YouTube Videos:" in pulse_llm_calls["last_watchlist_prompt"]
+
+        nudges = metis_db.list_nudges(conn, limit=20)
+        cats = {n["category"] for n in nudges}
+        assert {"news_pulse", "holding_video"}.issubset(cats)
+
+        stock_alerts = alerts_mod.get_stock_alerts(conn)
+        alert_cats = {a["category"]: a for a in stock_alerts["alerts"]}
+        assert "NEWS_PULSE_FLIP" in alert_cats
+        assert alert_cats["NEWS_PULSE_FLIP"]["action_tab"] == "news"
+        assert "VIDEO_SIGNAL" in alert_cats
+        assert alert_cats["VIDEO_SIGNAL"]["symbol"] == "AAPL"
+    finally:
+        conn.close()
+
+
+
 
 
 
