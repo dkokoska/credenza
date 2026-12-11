@@ -142,9 +142,9 @@ export const FinancialsTrendCard: React.FC<Props> = ({
                   }}
                 />
                 <Legend wrapperStyle={{ fontSize: "11px" }} />
-                <Bar dataKey="revenue" name="Revenue" fill="#38bdf8" radius={[3, 3, 0, 0]} />
-                <Bar dataKey="net_income" name="Net Income" fill="#10b981" radius={[3, 3, 0, 0]} />
-                <Bar dataKey="free_cashflow" name="Free Cash Flow" fill="#a855f7" radius={[3, 3, 0, 0]} />
+                <Bar dataKey="revenue" name="Revenue" fill="#38bdf8" radius={[3, 3, 0, 0]} isAnimationActive={false} />
+                <Bar dataKey="net_income" name="Net Income" fill="#10b981" radius={[3, 3, 0, 0]} isAnimationActive={false} />
+                <Bar dataKey="free_cashflow" name="Free Cash Flow" fill="#a855f7" radius={[3, 3, 0, 0]} isAnimationActive={false} />
               </BarChart>
             </ResponsiveContainer>
           </div>

@@ -635,10 +635,17 @@ export const StockDetailPage: React.FC<Props> = ({
   );
 
   return (
-    <div className="space-y-5">
-      {/* Sticky Mini-Header on Scroll */}
-      {showStickyBar && (
-        <div className="sticky top-14 z-20 bg-[#0d1424]/95 backdrop-blur border border-slate-700/80 rounded-xl px-4 py-2 shadow-xl shadow-black/50 flex flex-wrap items-center justify-between gap-3">
+    <div className="relative">
+      {/* Zero-flow-shift Sticky Mini-Header on Scroll */}
+      <div className="sticky top-14 z-30 h-0 overflow-visible pointer-events-none">
+        <div
+          className={`transition-[opacity,transform] duration-150 ease-out bg-[#0d1424]/95 border border-slate-700/80 rounded-xl px-4 py-2 shadow-xl shadow-black/50 flex flex-wrap items-center justify-between gap-3 ${
+            showStickyBar
+              ? "opacity-100 translate-y-0 pointer-events-auto"
+              : "opacity-0 -translate-y-2 pointer-events-none"
+          }`}
+          aria-hidden={!showStickyBar}
+        >
           <div className="flex flex-wrap items-center gap-2.5">
             <button
               type="button"
@@ -711,9 +718,10 @@ export const StockDetailPage: React.FC<Props> = ({
             </button>
           </div>
         </div>
-      )}
+      </div>
 
-      {/* Header + Integrated Sub-Navigation */}
+      <div className="space-y-5">
+        {/* Header + Integrated Sub-Navigation */}
       <div ref={headerRef} className="bg-slate-900/70 border border-slate-800 rounded-xl">
         <div className="p-5 pb-4 space-y-3.5">
           {/* Top Utility Bar: Back Navigation + Watchouts (left/center) + Action Buttons (right) */}
@@ -1355,6 +1363,10 @@ export const StockDetailPage: React.FC<Props> = ({
                   }
                 : null
             }
+            avgCostPrice={holding?.avg_cost ?? null}
+            hasModelTargets={Boolean(durability?.price_target)}
+            showModelTargets={plotModelTargets}
+            onToggleModelTargets={() => setPlotModelTargets((v) => !v)}
             prebuyItem={prebuyItem}
             supportResistance={detail.technical_overview?.support_resistance}
             earningsHistory={catalysts?.earnings_history}
@@ -1565,6 +1577,10 @@ export const StockDetailPage: React.FC<Props> = ({
                   }
                 : null
             }
+            avgCostPrice={holding?.avg_cost ?? null}
+            hasModelTargets={Boolean(durability?.price_target)}
+            showModelTargets={plotModelTargets}
+            onToggleModelTargets={() => setPlotModelTargets((v) => !v)}
             prebuyItem={prebuyItem}
             supportResistance={detail.technical_overview?.support_resistance}
             earningsHistory={catalysts?.earnings_history}
@@ -1710,6 +1726,7 @@ export const StockDetailPage: React.FC<Props> = ({
           }}
         />
       )}
+      </div>
     </div>
   );
 };

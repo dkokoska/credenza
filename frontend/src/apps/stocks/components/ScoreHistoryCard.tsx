@@ -91,6 +91,7 @@ export const ScoreHistoryCard: React.FC<Props> = ({ history }) => {
                 stroke="#22d3ee"
                 strokeWidth={2}
                 dot={{ r: 3 }}
+                isAnimationActive={false}
               />
               <Line
                 yAxisId="price"
@@ -100,6 +101,7 @@ export const ScoreHistoryCard: React.FC<Props> = ({ history }) => {
                 stroke="#10b981"
                 strokeWidth={2}
                 dot={{ r: 3 }}
+                isAnimationActive={false}
               />
             </LineChart>
           </ResponsiveContainer>
