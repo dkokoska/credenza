@@ -125,7 +125,19 @@ APP_DEFINITIONS: List[AppDefinition] = [
         subtitle="AI Kitchen, Meal Plan & Cook Mode",
         description="Ingredient-first dinner matcher, URL/photo/YouTube recipe importer, weekly meal planner, aisle-grouped grocery list with Telegram push, calorie tracking, and tablet-first hands-free Cook Mode.",
         default_enabled=True,
-        background_jobs=[],
+        background_jobs=[
+            BackgroundJobDefinition(
+                id="chef_local_photo_painter",
+                app_id="chef",
+                name="Chef Local FLUX Dish Photo Painter",
+                description="Paints missing dish photos for Favorites, Cookbook, Meal Plan & Editorial Classics locally on your GPU via FLUX.1-schnell (zero cloud cost).",
+                default_enabled=False,
+                requires_local_llm=True,
+                default_interval_sec=1800,
+                min_interval_sec=180,
+                max_interval_sec=14400,
+            ),
+        ],
     ),
     AppDefinition(
         id="photos",

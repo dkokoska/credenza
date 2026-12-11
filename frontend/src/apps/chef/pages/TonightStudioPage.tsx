@@ -75,6 +75,7 @@ export const TonightStudioPage: React.FC<Props> = ({
   const [modelUsed, setModelUsed] = useState<string | null>(null);
   const [aiError, setAiError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [aiLoading, setAiLoading] = useState(false);
   const [scanningPhoto, setScanningPhoto] = useState(false);
   const [buildingTitle, setBuildingTitle] = useState<string | null>(null);
   const [generatingPhotoId, setGeneratingPhotoId] = useState<number | null>(null);
@@ -166,31 +167,60 @@ export const TonightStudioPage: React.FC<Props> = ({
 
   const handleFindDinner = async (includeAi = true, overrideFavorite?: boolean) => {
     const favVal = overrideFavorite ?? favoriteOnly;
+    const basePayload = {
+      ingredients,
+      mood,
+      cuisine: cuisine.trim(),
+      max_minutes: maxMinutes ? Number(maxMinutes) : null,
+      max_calories: maxCalories ? Number(maxCalories) : null,
+      min_protein: minProtein ? Number(minProtein) : null,
+      favorite_only: favVal,
+      use_pantry: usePantry,
+    };
+
     setLoading(true);
     setAiError(null);
     setNotice(null);
-    try {
-      const res = await chefApi.matchTonight({
-        ingredients,
-        mood,
-        cuisine: cuisine.trim(),
-        max_minutes: maxMinutes ? Number(maxMinutes) : null,
-        max_calories: maxCalories ? Number(maxCalories) : null,
-        min_protein: minProtein ? Number(minProtein) : null,
-        favorite_only: favVal,
-        use_pantry: usePantry,
-        include_ai: includeAi,
-      });
-      setVaultMatches(res.vault_matches);
-      if (res.searched_count) setSearchedCount(res.searched_count);
-      setAiSuggestions(res.ai_suggestions);
-      setModelUsed(res.model_used || null);
-      if (res.ai_error) setAiError(res.ai_error);
-    } catch (err) {
-      setAiError(err instanceof Error ? err.message : "Failed to match recipes");
-    } finally {
-      setLoading(false);
+
+    if (!includeAi) {
+      try {
+        const res = await chefApi.matchTonight({ ...basePayload, include_ai: false });
+        setVaultMatches(res.vault_matches);
+        if (res.searched_count) setSearchedCount(res.searched_count);
+      } catch (err) {
+        setAiError(err instanceof Error ? err.message : "Failed to match recipes");
+      } finally {
+        setLoading(false);
+      }
+      return;
     }
+
+    // Parallel execution: 83k library matches render immediately (~0.3s) while AI pitches run concurrently (~2s)
+    setAiLoading(true);
+    const vaultPromise = chefApi
+      .matchTonight({ ...basePayload, include_ai: false })
+      .then((res) => {
+        setVaultMatches(res.vault_matches);
+        if (res.searched_count) setSearchedCount(res.searched_count);
+      })
+      .catch((err) => {
+        setAiError(err instanceof Error ? err.message : "Failed to match recipes");
+      })
+      .finally(() => setLoading(false));
+
+    const aiPromise = chefApi
+      .matchTonight({ ...basePayload, include_ai: true, skip_vault: true })
+      .then((res) => {
+        setAiSuggestions(res.ai_suggestions);
+        setModelUsed(res.model_used || null);
+        if (res.ai_error) setAiError(res.ai_error);
+      })
+      .catch((err) => {
+        setAiError(err instanceof Error ? err.message : "AI dinner pitch failed");
+      })
+      .finally(() => setAiLoading(false));
+
+    await Promise.all([vaultPromise, aiPromise]);
   };
 
   const updateRecipeAcrossSections = (updated: RecipeItem) => {
@@ -288,7 +318,7 @@ export const TonightStudioPage: React.FC<Props> = ({
         max_calories: maxCalories ? Number(maxCalories) : sug.est_calories ?? null,
       });
       const saved = await chefApi.createRecipe(draft);
-      setNotice(`Saved "${saved.title}" to Vault!`);
+      setNotice(`Saved "${saved.title}" to Vault — painting dish photo in background...`);
       setVaultMatches((prev) => [
         {
           recipe: saved,
@@ -299,6 +329,14 @@ export const TonightStudioPage: React.FC<Props> = ({
         },
         ...prev,
       ]);
+      // Fire background dish photo painting without blocking Save button
+      chefApi
+        .generateRecipePhoto(saved.id, "auto")
+        .then((withPhoto) => {
+          updateRecipeAcrossSections(withPhoto);
+          setNotice(`Saved "${withPhoto.title}" with AI dish photo!`);
+        })
+        .catch(() => {});
     } catch (err) {
       setAiError(err instanceof Error ? err.message : "Failed to build full recipe");
     } finally {
@@ -666,11 +704,11 @@ export const TonightStudioPage: React.FC<Props> = ({
           <button
             type="button"
             onClick={() => handleFindDinner(true)}
-            disabled={loading}
+            disabled={loading || aiLoading}
             className="sm:col-span-2 px-4 py-2 rounded-xl bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-400 hover:to-amber-400 text-slate-950 font-bold text-sm flex items-center justify-center gap-1.5 transition disabled:opacity-60"
           >
-            {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
-            {loading ? "Thinking..." : "Pitch Dinners"}
+            {aiLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
+            {aiLoading ? "Pitching..." : "Pitch Dinners"}
           </button>
         </div>
 
@@ -743,6 +781,22 @@ export const TonightStudioPage: React.FC<Props> = ({
       </div>
 
       {/* AI Chef Suggestions */}
+      {aiLoading && aiSuggestions.length === 0 && (
+        <div className="space-y-3">
+          <div className="flex items-center gap-2 text-sm text-orange-300">
+            <Loader2 className="w-4 h-4 animate-spin" />
+            <span>Chef AI is pitching 3 dinner ideas via local model...</span>
+          </div>
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+            {[0, 1, 2].map((idx) => (
+              <div
+                key={idx}
+                className="h-44 rounded-2xl bg-[#0d1424] border border-orange-500/20 animate-pulse p-4"
+              />
+            ))}
+          </div>
+        </div>
+      )}
       {aiSuggestions.length > 0 && (
         <div className="space-y-3">
           <div className="flex items-center justify-between">

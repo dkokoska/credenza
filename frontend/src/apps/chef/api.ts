@@ -3,6 +3,7 @@ import type {
   ChefEnrichResult,
   ChefLibraryStats,
   ChefOverview,
+  ChefPhotoBatchStatus,
   ChefSettings,
   CollectionItem,
   CookLogItem,
@@ -93,10 +94,26 @@ export const chefApi = {
       body: JSON.stringify(payload || {}),
     }),
 
-  generateRecipePhoto: (recipeId: number) =>
-    request<RecipeItem>(`/api/chef/recipes/${recipeId}/generate-photo`, {
+  generateRecipePhoto: (recipeId: number, provider = "auto") =>
+    request<RecipeItem>(
+      `/api/chef/recipes/${recipeId}/generate-photo?provider=${encodeURIComponent(provider)}`,
+      {
+        method: "POST",
+        timeoutMs: 120_000,
+      }
+    ),
+
+  getPhotoBatchStatus: () => request<ChefPhotoBatchStatus>("/api/chef/photos/status"),
+
+  startPhotoBatch: (limit: number, tier = "priority") =>
+    request<ChefPhotoBatchStatus>("/api/chef/photos/batch/start", {
       method: "POST",
-      timeoutMs: 120_000,
+      body: JSON.stringify({ limit, tier }),
+    }),
+
+  stopPhotoBatch: () =>
+    request<ChefPhotoBatchStatus>("/api/chef/photos/batch/stop", {
+      method: "POST",
     }),
 
   polishRecipe: (recipeId: number) =>
@@ -285,6 +302,7 @@ export const chefApi = {
     favorite_only?: boolean;
     use_pantry?: boolean;
     include_ai?: boolean;
+    skip_vault?: boolean;
   }) =>
     request<TonightMatchResponse>("/api/chef/tonight", {
       method: "POST",

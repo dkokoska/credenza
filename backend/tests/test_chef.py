@@ -1117,11 +1117,118 @@ def test_chef_tonight_quick_add_favorites_diversity_and_ai_photo(chef_client, mo
     monkeypatch.setattr(ai_chef, "require_gemini_key", lambda conn, app_id="chef": "fake-gemini-key")
     monkeypatch.setattr(ai_chef.requests, "post", lambda url, headers=None, json=None, timeout=90: FakeResp())
 
-    r_gen = client.post(f"/api/chef/recipes/{fav_target_id}/generate-photo")
+    r_gen = client.post(f"/api/chef/recipes/{fav_target_id}/generate-photo?provider=gemini")
     assert r_gen.status_code == 200, r_gen.text
     img_url = r_gen.json()["image_url"]
     assert img_url.startswith("/api/chef/media/recipe_")
     assert client.get(img_url).status_code == 200
+
+
+def test_chef_fast_lane_local_llm_and_flux_batch_painter(chef_client, monkeypatch):
+    from app.apps.chef import photo_painter
+
+    core_db, c_db, client = chef_client
+    core_conn = database.get_connection(core_db)
+    try:
+        # 1. Fast-lane routes Chef LLM to loaded local model first instead of gemini-4-carbon
+        database.save_core_settings(
+            core_conn,
+            {
+                "gemini_api_key": "fake-key",
+                "gemini_model": "gemini-4-carbon",
+                "local_llm_enabled": True,
+                "local_llm_mode": "hybrid",
+            },
+        )
+        local_calls = []
+        cloud_calls = []
+
+        def fake_local(conn_arg, prompt, **kw):
+            local_calls.append(prompt)
+            return {"suggestions": [{"title": "Local Speed Chicken", "tagline": "Crisp & fast", "cuisine": "French", "est_minutes": 25, "est_calories": 480, "gear_used": ["Cast Iron Skillet"], "missing_ingredients": [], "why_it_works": "Rendered crisp"}]}, "gemma4:e4b"
+
+        def fake_cloud(api_key, prompt, **kw):
+            cloud_calls.append((kw.get("model"), kw.get("thinking_level")))
+            return {"suggestions": [{"title": "Cloud Flash Duck", "tagline": "Minimal think", "cuisine": "French", "est_minutes": 30, "est_calories": 550, "gear_used": ["Cast Iron Skillet"], "missing_ingredients": [], "why_it_works": "Fast"}]}
+
+        monkeypatch.setattr(ai_chef, "call_local_loaded_json", fake_local)
+        monkeypatch.setattr(ai_chef, "call_gemini_json", fake_cloud)
+
+        r_fast = client.post(
+            "/api/chef/tonight",
+            json={"ingredients": ["chicken thighs"], "skip_vault": True, "include_ai": True},
+        )
+        assert r_fast.status_code == 200, r_fast.text
+        fb = r_fast.json()
+        assert fb["vault_matches"] == []
+        assert fb["searched_count"] == 0
+        assert fb["model_used"] == "gemma4:e4b"
+        assert len(local_calls) == 1
+        assert len(cloud_calls) == 0
+
+        # When local LLM is disabled, fast_lane uses DEFAULT_GEMINI_MODEL + thinking_level="minimal"
+        database.save_core_settings(core_conn, {"local_llm_enabled": False})
+        r_cloud_fast = client.post(
+            "/api/chef/tonight",
+            json={"ingredients": ["duck"], "skip_vault": True, "include_ai": True},
+        )
+        assert r_cloud_fast.status_code == 200, r_cloud_fast.text
+        assert cloud_calls[0] == (ai_chef.DEFAULT_GEMINI_MODEL, "minimal")
+    finally:
+        core_conn.close()
+
+    # 2. Priority selection puts Cookbook/Favorite/Meal Plan ahead of Editorial ahead of general Library
+    conn = chef_db.get_chef_connection(c_db)
+    try:
+        now_iso = datetime.now(timezone.utc).isoformat()
+        for idx, (title_v, stype, sdom) in enumerate(
+            [
+                ("General Library Pasta", "github", "allrecipes.com"),
+                ("Serious Eats Pork Chop", "github", "seriouseats.com"),
+            ],
+            1,
+        ):
+            conn.execute(
+                """
+                INSERT INTO chef_recipes (
+                    title, subtitle, description, cuisine, category, servings,
+                    prep_minutes, cook_minutes, ingredients_json, steps_json,
+                    tags_json, equipment_json, source_type, source_url, source_domain,
+                    image_url, notes, favorite, cook_count, created_at, updated_at
+                ) VALUES (?, '', '', 'American', 'Dinner', 4, 10, 20, '[]', '[]', '[]', '[]', ?, '', ?, '', '', 0, 0, ?, ?)
+                """,
+                (title_v, stype, sdom, now_iso, now_iso),
+            )
+        conn.commit()
+        se_id = int(conn.execute("SELECT id FROM chef_recipes WHERE title = 'Serious Eats Pork Chop'").fetchone()[0])
+        gen_id = int(conn.execute("SELECT id FROM chef_recipes WHERE title = 'General Library Pasta'").fetchone()[0])
+
+        cands = photo_painter.select_priority_photo_candidates(conn, tier="priority", limit=10)
+        # Starter seed recipes (1..4) are cookbook priority -> appear before Serious Eats (editorial) -> before Allrecipes (general)
+        assert cands.index(1) < cands.index(se_id) < cands.index(gen_id)
+
+        # 3. Mock _render_flux_pil_image to run local batch painter -> writes WebP + updates image_url + status
+        monkeypatch.setattr(photo_painter, "_render_flux_pil_image", lambda prompt: Image.new("RGB", (64, 64), color=(180, 90, 30)))
+        monkeypatch.setattr(photo_painter, "unload_flux_pipeline", lambda: None)
+
+        batch_res = photo_painter.run_local_flux_photo_batch(conn, limit=3, tier="cookbook", respect_contention=False)
+        assert batch_res["completed"] == 3
+        assert batch_res["failed"] == 0
+
+        rec1 = chef_db.get_recipe(conn, 1)
+        assert rec1 is not None and rec1["image_url"].endswith(".webp")
+        r_media = client.get(rec1["image_url"])
+        assert r_media.status_code == 200
+        assert r_media.headers["content-type"].startswith("image/webp")
+
+        r_stat = client.get("/api/chef/photos/status")
+        assert r_stat.status_code == 200, r_stat.text
+        st_body = r_stat.json()
+        assert st_body["total_with_photos_count"] >= 3
+        assert st_body["completed"] == 3
+    finally:
+        conn.close()
+
 
 
 

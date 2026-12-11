@@ -90,6 +90,7 @@ from .models import (
     MealPlanEntryUpdate,
     MealPlanToGroceriesRequest,
     NutritionInfo,
+    PhotoBatchStartRequest,
     RecipeCreate,
     RecipeItem,
     RecipeUpdate,
@@ -99,6 +100,11 @@ from .models import (
     ZeroWastePlanRequest,
 )
 from .nutrition_engine import run_vault_enrichment
+from .photo_painter import (
+    get_photo_batch_status,
+    start_background_photo_batch,
+    stop_background_photo_batch,
+)
 from .search_engine import (
     build_zero_waste_week_plan,
     get_discovery_shelves,
@@ -405,16 +411,43 @@ async def upload_recipe_photo(recipe_id: int, file: UploadFile = File(...)):
 
 
 @router.post("/recipes/{recipe_id}/generate-photo", response_model=RecipeItem)
-def generate_recipe_photo_endpoint(recipe_id: int):
+def generate_recipe_photo_endpoint(
+    recipe_id: int,
+    provider: str = Query(default="auto"),
+):
     chef_conn = get_chef_connection()
     core_conn = get_connection()
     try:
-        return generate_recipe_dish_photo(chef_conn, core_conn, recipe_id=recipe_id)
+        return generate_recipe_dish_photo(
+            chef_conn, core_conn, recipe_id=recipe_id, provider=provider
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     finally:
         chef_conn.close()
         core_conn.close()
+
+
+@router.get("/photos/status")
+def read_photo_batch_status():
+    conn = get_chef_connection()
+    try:
+        return get_photo_batch_status(conn)
+    finally:
+        conn.close()
+
+
+@router.post("/photos/batch/start")
+def start_photo_batch_endpoint(payload: PhotoBatchStartRequest = PhotoBatchStartRequest()):
+    try:
+        return start_background_photo_batch(limit=payload.limit, tier=payload.tier)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/photos/batch/stop")
+def stop_photo_batch_endpoint():
+    return stop_background_photo_batch()
 
 
 @router.get("/media/{filename}")
@@ -426,7 +459,14 @@ def serve_chef_media(filename: str):
     target = (media_root / clean).resolve()
     if not target.is_relative_to(media_root) or not target.is_file():
         raise HTTPException(status_code=404, detail="Media file not found")
-    return FileResponse(target, media_type="image/jpeg")
+    low = clean.lower()
+    if low.endswith(".webp"):
+        media_type = "image/webp"
+    elif low.endswith(".png"):
+        media_type = "image/png"
+    else:
+        media_type = "image/jpeg"
+    return FileResponse(target, media_type=media_type)
 
 
 @router.post("/recipes/{recipe_id}/logs", response_model=CookLogItem)
@@ -697,6 +737,7 @@ def tonight_match_endpoint(payload: TonightMatchRequest):
             favorite_only=payload.favorite_only,
             use_pantry=payload.use_pantry,
             include_ai=payload.include_ai,
+            skip_vault=payload.skip_vault,
         )
     finally:
         chef_conn.close()

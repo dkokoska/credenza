@@ -25,6 +25,7 @@ import { RecipeVisualHeader } from "../components/RecipeVisualHeader";
 import type {
   ChefEnrichResult,
   ChefLibraryStats,
+  ChefPhotoBatchStatus,
   CollectionItem,
   PolishRecipeDraft,
   RecipeDraft,
@@ -69,12 +70,14 @@ export const RecipeVaultPage: React.FC<Props> = ({
   const [maxCalories, setMaxCalories] = useState("");
   const [minProtein, setMinProtein] = useState("");
 
-  // Stats, Enrichment & Collections
+  // Stats, Enrichment, FLUX Batch & Collections
   const [libraryStats, setLibraryStats] = useState<ChefLibraryStats | null>(null);
   const [healthOpen, setHealthOpen] = useState(false);
   const [enrichBusy, setEnrichBusy] = useState(false);
   const [dedupeCheck, setDedupeCheck] = useState(false);
   const [enrichRes, setEnrichRes] = useState<ChefEnrichResult | null>(null);
+  const [photoStatus, setPhotoStatus] = useState<ChefPhotoBatchStatus | null>(null);
+  const [photoTier, setPhotoTier] = useState("priority");
   const [collections, setCollections] = useState<CollectionItem[]>([]);
   const [activeCollectionId, setActiveCollectionId] = useState<number | null>(null);
   const [newCollectionName, setNewCollectionName] = useState("");
@@ -104,12 +107,14 @@ export const RecipeVaultPage: React.FC<Props> = ({
 
   const loadMeta = useCallback(async () => {
     try {
-      const [stats, colls] = await Promise.all([
+      const [stats, colls, pStat] = await Promise.all([
         chefApi.getLibraryStats(),
         chefApi.listCollections(),
+        chefApi.getPhotoBatchStatus().catch(() => null),
       ]);
       setLibraryStats(stats);
       setCollections(colls);
+      if (pStat) setPhotoStatus(pStat);
     } catch {
       // ignore initial metadata errors
     }
@@ -177,6 +182,23 @@ export const RecipeVaultPage: React.FC<Props> = ({
   useEffect(() => {
     loadRecipes();
   }, [loadRecipes]);
+
+  useEffect(() => {
+    if (!photoStatus?.running) return;
+    const id = setInterval(async () => {
+      try {
+        const next = await chefApi.getPhotoBatchStatus();
+        setPhotoStatus(next);
+        if (!next.running) {
+          loadMeta();
+          loadRecipes();
+        }
+      } catch {
+        // ignore transient poll error
+      }
+    }, 2000);
+    return () => clearInterval(id);
+  }, [photoStatus?.running, loadMeta, loadRecipes]);
 
   const openDetail = useCallback(async (id: number) => {
     setDetailNotice(null);
@@ -484,6 +506,114 @@ export const RecipeVaultPage: React.FC<Props> = ({
               {enrichRes.taxonomy_cleaned.toLocaleString()} taxonomy/source fields
               {enrichRes.duplicates_removed > 0 ? `, merged ${enrichRes.duplicates_removed.toLocaleString()} duplicates` : ""},
               and indexed {enrichRes.indexed_recipes.toLocaleString()} entries.
+            </div>
+          )}
+
+          {/* Local FLUX.1-schnell Batch Dish Photo Studio */}
+          {photoStatus && (
+            <div className="border-t border-slate-800 pt-3 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <span className="font-bold text-orange-300">Local FLUX.1-schnell Photo Studio</span>
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[11px] font-medium ${
+                      photoStatus.ready
+                        ? "bg-emerald-500/15 border border-emerald-500/35 text-emerald-300"
+                        : "bg-slate-800 border border-slate-700 text-slate-400"
+                    }`}
+                  >
+                    {photoStatus.ready
+                      ? `${photoStatus.gpu_name || "CUDA GPU"} · ${photoStatus.vram_free_gb} GB free`
+                      : "CUDA FLUX unavailable"}
+                  </span>
+                  <span className="text-slate-400">
+                    Missing Cookbook: <strong className="text-slate-200">{photoStatus.missing_cookbook_count}</strong> ·
+                    Editorial: <strong className="text-slate-200">{photoStatus.missing_editorial_count.toLocaleString()}</strong>
+                  </span>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <select
+                    value={photoTier}
+                    onChange={(e) => setPhotoTier(e.target.value)}
+                    disabled={photoStatus.running}
+                    className="px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-700 text-xs text-slate-200"
+                  >
+                    <option value="priority">Priority (Cookbook → Editorial)</option>
+                    <option value="cookbook">Cookbook &amp; Favorites Only</option>
+                    <option value="editorial">Editorial Classics</option>
+                  </select>
+                  {photoStatus.running ? (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const s = await chefApi.stopPhotoBatch();
+                        setPhotoStatus(s);
+                      }}
+                      className="px-3 py-1 rounded-lg bg-rose-500 hover:bg-rose-400 text-slate-950 font-bold text-xs"
+                    >
+                      Stop Batch
+                    </button>
+                  ) : (
+                    <>
+                      {[10, 25, 100].map((n) => (
+                        <button
+                          key={n}
+                          type="button"
+                          disabled={!photoStatus.ready}
+                          onClick={async () => {
+                            const s = await chefApi.startPhotoBatch(n, photoTier);
+                            setPhotoStatus(s);
+                          }}
+                          className="px-2.5 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 disabled:opacity-40 border border-amber-500/35 text-amber-200 font-semibold text-xs"
+                        >
+                          Paint {n}
+                        </button>
+                      ))}
+                    </>
+                  )}
+                </div>
+              </div>
+
+              {(photoStatus.running || photoStatus.completed > 0) && (
+                <div className="bg-slate-950/70 border border-slate-800 rounded-xl p-2.5 flex items-center gap-3 text-xs">
+                  {photoStatus.last_image_url && (
+                    <img
+                      src={photoStatus.last_image_url}
+                      alt="Latest FLUX dish"
+                      className="w-16 h-10 rounded-lg object-cover shrink-0 border border-slate-700"
+                    />
+                  )}
+                  <div className="flex-1 min-w-0 space-y-1">
+                    <div className="flex items-center justify-between gap-2 text-slate-300">
+                      <span className="truncate">
+                        {photoStatus.running
+                          ? `Painting: ${photoStatus.current_title || "starting..."}`
+                          : "Batch finished"}
+                      </span>
+                      <span className="font-mono text-orange-300 shrink-0">
+                        {photoStatus.completed} / {photoStatus.total_target}
+                        {photoStatus.avg_sec_per_image > 0 ? ` · ${photoStatus.avg_sec_per_image}s/img` : ""}
+                      </span>
+                    </div>
+                    <div className="h-1.5 w-full rounded-full bg-slate-800 overflow-hidden">
+                      <div
+                        className="h-full bg-gradient-to-r from-orange-500 to-amber-400 transition-all duration-300"
+                        style={{
+                          width: `${
+                            photoStatus.total_target > 0
+                              ? Math.min(100, Math.round((photoStatus.completed / photoStatus.total_target) * 100))
+                              : 0
+                          }%`,
+                        }}
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
+              {photoStatus.error && (
+                <div className="text-[11px] text-rose-300">{photoStatus.error}</div>
+              )}
             </div>
           )}
         </div>

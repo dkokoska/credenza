@@ -239,6 +239,33 @@ export interface PolishRecipeDraft extends RecipeDraft {
   pairing_note?: string;
 }
 
+export interface ChefPhotoBatchStatus {
+  ready: boolean;
+  diffusers_installed: boolean;
+  cuda_available: boolean;
+  gpu_name: string;
+  vram_total_gb: number;
+  vram_free_gb: number;
+  model_id: string;
+  model_cached: boolean;
+  pipeline_loaded: boolean;
+  running: boolean;
+  tier: string;
+  total_target: number;
+  completed: number;
+  failed: number;
+  current_title: string;
+  last_image_url: string;
+  started_at: string;
+  finished_at: string;
+  avg_sec_per_image: number;
+  error: string;
+  stop_requested: boolean;
+  missing_cookbook_count: number;
+  missing_editorial_count: number;
+  total_with_photos_count: number;
+}
+
 export interface DatasetFacetCount {
   value: string;
   count: number;

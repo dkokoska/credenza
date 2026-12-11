@@ -51,6 +51,7 @@ def test_system_settings_defaults_and_updates(system_client):
         "baseball_local_scout",
         "photos_library_scan",
         "photos_local_vision",
+        "chef_local_photo_painter",
         "metis_proactive_pulse",
     }
     assert body["background_jobs"]["stocks_local_digest"] is False

@@ -38,6 +38,7 @@ def _call_chef_llm_json(
     *,
     temperature: float = 0.3,
     timeout: int = 75,
+    fast_lane: bool = True,
 ) -> Tuple[Dict[str, Any], str]:
     core_cfg = get_core_settings(core_conn)
     local_enabled = bool(core_cfg.get("local_llm_enabled", False))
@@ -49,11 +50,26 @@ def _call_chef_llm_json(
     except ValueError:
         api_key = ""
 
-    if local_enabled and (local_mode == "local_only" or not api_key):
-        return call_local_loaded_json(core_conn, prompt, temperature=temperature, timeout=timeout)
+    # Fast-lane creative calls go straight to loaded local model (e.g. gemma4:e4b @ ~192 tok/s) first
+    if local_enabled and (local_mode == "local_only" or not api_key or (fast_lane and local_mode != "cloud")):
+        try:
+            return call_local_loaded_json(core_conn, prompt, temperature=temperature, timeout=timeout)
+        except Exception:
+            if local_mode == "local_only" or not api_key:
+                raise
 
     if api_key:
-        parsed = call_gemini_json(api_key, prompt, temperature=temperature, timeout=timeout)
+        if fast_lane:
+            parsed = call_gemini_json(
+                api_key,
+                prompt,
+                temperature=temperature,
+                timeout=timeout,
+                model=DEFAULT_GEMINI_MODEL,
+                thinking_level="minimal",
+            )
+        else:
+            parsed = call_gemini_json(api_key, prompt, temperature=temperature, timeout=timeout)
         used = get_last_llm_model_used() or DEFAULT_GEMINI_MODEL
         return parsed, used
 
@@ -228,23 +244,27 @@ def match_and_suggest_tonight(
     favorite_only: bool = False,
     use_pantry: bool = True,
     include_ai: bool = True,
+    skip_vault: bool = False,
 ) -> Dict[str, Any]:
     from .search_engine import match_vault_recipes_indexed
 
     settings = get_chef_settings(chef_conn)
-    indexed_res = match_vault_recipes_indexed(
-        chef_conn,
-        ingredients=ingredients,
-        mood=mood,
-        max_minutes=max_minutes,
-        max_calories=max_calories,
-        min_protein=min_protein,
-        cuisine=cuisine,
-        scope=scope,
-        favorite_only=favorite_only,
-        use_pantry=use_pantry,
-        limit=12,
-    )
+    if skip_vault:
+        indexed_res = {"matches": [], "searched_count": 0, "pantry_used": bool(use_pantry)}
+    else:
+        indexed_res = match_vault_recipes_indexed(
+            chef_conn,
+            ingredients=ingredients,
+            mood=mood,
+            max_minutes=max_minutes,
+            max_calories=max_calories,
+            min_protein=min_protein,
+            cuisine=cuisine,
+            scope=scope,
+            favorite_only=favorite_only,
+            use_pantry=use_pantry,
+            limit=12,
+        )
     vault_matches = indexed_res["matches"]
 
     ai_suggestions: List[Dict[str, Any]] = []
@@ -268,7 +288,7 @@ def match_and_suggest_tonight(
             '"est_calories": integer, "gear_used": [string], "missing_ingredients": [string], "why_it_works": string}'
         )
         try:
-            parsed, model_used = _call_chef_llm_json(core_conn, prompt, temperature=0.45, timeout=75)
+            parsed, model_used = _call_chef_llm_json(core_conn, prompt, temperature=0.45, timeout=45)
             raw_sugs = parsed.get("suggestions") or []
             if isinstance(raw_sugs, list):
                 for s in raw_sugs[:4]:
@@ -622,16 +642,32 @@ def generate_recipe_dish_photo(
     core_conn: sqlite3.Connection,
     *,
     recipe_id: int,
+    provider: str = "auto",
 ) -> Dict[str, Any]:
     from .ingest import _image_bytes_to_jpeg
+    from .photo_painter import generate_dish_photo_local_flux, is_local_flux_available
 
     rec = get_recipe(chef_conn, recipe_id)
     if rec is None:
         raise ValueError(f"Recipe #{recipe_id} not found.")
 
+    prov = (provider or "auto").strip().lower()
+    if prov == "local":
+        return generate_dish_photo_local_flux(chef_conn, recipe_id, unload_after=False)
+
+    if prov == "auto":
+        flux_info = is_local_flux_available()
+        if flux_info.get("ready"):
+            try:
+                return generate_dish_photo_local_flux(chef_conn, recipe_id, unload_after=False)
+            except Exception:
+                pass
+
     try:
         api_key = require_gemini_key(core_conn, app_id="chef")
     except ValueError as exc:
+        if prov == "auto":
+            return generate_dish_photo_local_flux(chef_conn, recipe_id, unload_after=False)
         raise ValueError("Gemini API key is required for AI Dish Photo generation.") from exc
 
     cuisine_or_cat = rec.get("cuisine") or rec.get("category") or "artisan home-cooked"

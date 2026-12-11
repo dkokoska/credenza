@@ -28,6 +28,7 @@ _STARTUP_DELAYS_SEC: Dict[str, float] = {
     "stocks_local_digest": 75.0,
     "baseball_local_scout": 90.0,
     "photos_local_vision": 105.0,
+    "chef_local_photo_painter": 120.0,
 }
 
 _TELEMETRY_LOCK = threading.Lock()
@@ -434,6 +435,21 @@ def _execute_job_handler(
 
         with background_local_llm_scope():
             return run_background_local_vision_sweep(conn, limit=8)
+
+    if job_id == "chef_local_photo_painter":
+        from ..apps.chef.db import get_chef_connection, init_chef_db
+        from ..apps.chef.photo_painter import run_local_flux_photo_batch
+
+        init_chef_db()
+        cconn = get_chef_connection()
+        try:
+            with background_local_llm_scope():
+                res = run_local_flux_photo_batch(
+                    cconn, limit=8, tier="priority", respect_contention=True
+                )
+            return f"Painted {res['completed']}/{res['total_target']} dish photo(s) locally via FLUX.1-schnell"
+        finally:
+            cconn.close()
 
     raise ValueError(f"Unknown background job '{job_id}'.")
 

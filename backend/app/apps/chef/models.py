@@ -245,6 +245,12 @@ class TonightMatchRequest(BaseModel):
     favorite_only: bool = False
     use_pantry: bool = True
     include_ai: bool = True
+    skip_vault: bool = False
+
+
+class PhotoBatchStartRequest(BaseModel):
+    limit: int = Field(default=25, ge=1, le=500)
+    tier: str = "priority"
 
 
 class LibraryEnrichRequest(BaseModel):
