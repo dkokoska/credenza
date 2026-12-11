@@ -2464,11 +2464,207 @@ def _exec_photos_tool(
         pconn.close()
 
 
+CHEF_TOOLS: List[Dict[str, Any]] = [
+    {
+        "name": "search_chef_recipes",
+        "description": "Search saved recipes in the Chef vault by keyword, ingredient, max minutes, or max calories.",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "query": {"type": "STRING", "description": "Optional search keyword or ingredient."},
+                "max_minutes": {"type": "INTEGER", "description": "Optional max total minutes."},
+                "max_calories": {"type": "INTEGER", "description": "Optional max calories per serving."},
+                "favorite_only": {"type": "BOOLEAN", "description": "Only return favorite recipes."},
+            },
+        },
+    },
+    {
+        "name": "get_chef_meal_plan",
+        "description": "List planned meals and prep/thaw reminders in Chef for the upcoming days.",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "start_date": {"type": "STRING", "description": "Optional YYYY-MM-DD start date."},
+                "end_date": {"type": "STRING", "description": "Optional YYYY-MM-DD end date."},
+            },
+        },
+    },
+    {
+        "name": "manage_chef_groceries",
+        "description": "Read or add items to Chef's aisle-grouped grocery list (with automatic unit & aisle normalization).",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "action": {"type": "STRING", "description": "'list' or 'add'."},
+                "items": {
+                    "type": "ARRAY",
+                    "items": {"type": "STRING"},
+                    "description": "Grocery item names to add when action='add'.",
+                },
+            },
+            "required": ["action"],
+        },
+    },
+    {
+        "name": "send_grocery_list_telegram",
+        "description": "Send the current unchecked aisle-grouped Chef grocery list directly to Telegram via Metis.",
+        "parameters": {"type": "OBJECT", "properties": {}},
+    },
+]
+
+CHEF_PROMPTS: List[SamplePromptSpec] = [
+    SamplePromptSpec(
+        id="chef_weeknight",
+        tag="What's For Dinner",
+        level="4 Servings",
+        title="Fast 30-Minute High-Protein Dinners",
+        what_you_learn="Searches Vault recipes under 30 min using your high-end kitchen gear.",
+        prompt="Find dinner recipes under 35 minutes and list any missing groceries I should add.",
+    ),
+    SamplePromptSpec(
+        id="chef_grocery_sync",
+        tag="Groceries",
+        level="Telegram",
+        title="Audit Week's Meal Plan & Grocery List",
+        what_you_learn="Reviews planned dinners and formats unchecked items by grocery aisle.",
+        prompt="Show what's on this week's meal plan and summarize what's still unchecked on my grocery list.",
+    ),
+]
+
+
+def _exec_chef_tool(
+    conn: sqlite3.Connection,
+    fn: str,
+    args: Dict[str, Any],
+    cards: List[Dict[str, Any]],
+) -> Tuple[Dict[str, Any], str]:
+    from ..apps.chef.db import (
+        add_or_merge_grocery_item,
+        format_grocery_list_for_telegram,
+        get_chef_connection,
+        init_chef_db,
+        list_grocery_items,
+        list_meal_plan,
+        list_recipes,
+    )
+    from .metis_telegram import send_telegram_push
+
+    init_chef_db()
+    cconn = get_chef_connection()
+    try:
+        if fn == "search_chef_recipes":
+            recs = list_recipes(
+                cconn,
+                q=str(args.get("query") or ""),
+                favorite_only=bool(args.get("favorite_only", False)),
+                max_minutes=int(args["max_minutes"]) if args.get("max_minutes") is not None else None,
+                max_calories=int(args["max_calories"]) if args.get("max_calories") is not None else None,
+                limit=15,
+            )
+            for r in recs[:3]:
+                add_action_card(
+                    cards,
+                    {
+                        "id": f"chef-recipe-{r['id']}",
+                        "title": r["title"],
+                        "subtitle": f"{r['total_minutes']} min · {r['calories'] or '—'} kcal/srv · {r['cuisine'] or r['category']}",
+                        "badge": "Cook Mode",
+                        "action_hash": f"#/chef/cook/{r['id']}",
+                    },
+                )
+            compact = [
+                {
+                    "id": r["id"],
+                    "title": r["title"],
+                    "cuisine": r["cuisine"],
+                    "total_minutes": r["total_minutes"],
+                    "calories": r["calories"],
+                    "servings": r["servings"],
+                    "ingredients": [ing["item"] for ing in r["ingredients"][:12]],
+                }
+                for r in recs
+            ]
+            return {"count": len(compact), "recipes": compact}, f"Found {len(compact)} recipe(s)"
+
+        if fn == "get_chef_meal_plan":
+            plan = list_meal_plan(
+                cconn,
+                start_date=args.get("start_date"),
+                end_date=args.get("end_date"),
+            )
+            add_action_card(
+                cards,
+                {
+                    "id": "chef-plan",
+                    "title": f"Chef Meal Plan ({len(plan)} scheduled)",
+                    "subtitle": "Open weekly calendar & prep reminders",
+                    "badge": "Meal Plan",
+                    "action_hash": "#/chef/plan",
+                },
+            )
+            return {"count": len(plan), "entries": plan[:20]}, f"Loaded {len(plan)} meal plan entry(s)"
+
+        if fn == "manage_chef_groceries":
+            act = str(args.get("action") or "list").strip().lower()
+            added: List[Dict[str, Any]] = []
+            if act == "add":
+                for raw_item in args.get("items") or []:
+                    s = str(raw_item).strip()
+                    if s:
+                        added.append(add_or_merge_grocery_item(cconn, item_name=s))
+            items = list_grocery_items(cconn)
+            unchecked = [it for it in items if not it["checked"]]
+            add_action_card(
+                cards,
+                {
+                    "id": "chef-groceries",
+                    "title": f"Grocery List ({len(unchecked)} unchecked)",
+                    "subtitle": "Grouped by grocery aisle",
+                    "badge": "Groceries",
+                    "action_hash": "#/chef/groceries",
+                },
+            )
+            return {
+                "added": added,
+                "unchecked_count": len(unchecked),
+                "items": unchecked[:40],
+            }, (f"Added {len(added)} grocery item(s); {len(unchecked)} unchecked total" if act == "add" else f"{len(unchecked)} unchecked grocery item(s)")
+
+        if fn == "send_grocery_list_telegram":
+            msg = format_grocery_list_for_telegram(cconn)
+            res = send_telegram_push(conn, msg)
+            if not res.get("ok"):
+                raise ValueError(str(res.get("error") or "Telegram send failed"))
+            return {"ok": True, "message": msg}, "Sent grocery list to Telegram"
+
+        raise ValueError(f"Unknown Chef tool '{fn}'")
+    finally:
+        cconn.close()
+
+
 def register_builtin_app_agents() -> None:
     global _INITIALIZED
     if _INITIALIZED:
         return
     _INITIALIZED = True
+
+    register_app_agent(
+        AppAgentSpec(
+            app_id="chef",
+            title="Chef Culinary & Kitchen Agent",
+            subtitle="Tool-grounded across Recipe Vault, Tonight's Dinner Plan, Aisle Grocery List & Telegram Push",
+            accent="orange",
+            system_instruction=(
+                "You are Chef, Credenza's hands-on culinary and kitchen agent.\n"
+                "Default household batch size is 4 servings with high-end kitchen equipment (cast iron, Dutch oven, convection oven, stand mixer, food processor, high-speed blender, instant-read thermometer).\n"
+                "Always query live Chef tools before quoting recipes, calories, meal plans, or grocery items."
+            ),
+            tools=CHEF_TOOLS,
+            mutating_tools={"manage_chef_groceries", "send_grocery_list_telegram"},
+            sample_prompts=CHEF_PROMPTS,
+            execute_tool=_exec_chef_tool,
+        )
+    )
 
     register_app_agent(
         AppAgentSpec(

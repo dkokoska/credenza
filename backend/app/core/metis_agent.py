@@ -174,6 +174,16 @@ _SCREEN_HASH_MAP: Dict[str, str] = {
     "photos_import": "#/photos/import",
     "photos_tv": "#/photos/tv",
     "photos_agent": "#/photos/agent",
+    "chef": "#/chef/tonight",
+    "chef_tonight": "#/chef/tonight",
+    "chef_plan": "#/chef/plan",
+    "chef_groceries": "#/chef/groceries",
+    "chef_vault": "#/chef/vault",
+    "chef_import": "#/chef/import",
+    "chef_agent": "#/chef/agent",
+    "dinner": "#/chef/tonight",
+    "groceries": "#/chef/groceries",
+    "recipes": "#/chef/vault",
     "system": "#/system",
     "settings": "#/system",
 }
@@ -454,6 +464,7 @@ METIS_TOOLS: List[Dict[str, Any]] = [
         "description": (
             "Read data from any other Credenza app: 'watchroom'/'tube' (streaming queue, live sports, TV devices), "
             "'sitroom' (OSINT/theaters/Polymarket/impact), 'baseball'/'bullpen' (valuations, Statcast breakouts, exposure, scratchpad), "
+            "'chef' (tonight's dinner plan, saved recipes, calorie/macro info, aisle grocery list), "
             "'photos'/'darkroom' (photo library overview, FTS search, On This Day, burst stacks), "
             "'trips'/'wayfinder' (trips, itineraries, expenses, packing), 'essays'/'inkwell' (rubrics, assignments, insights), "
             "or 'games'/'parlor' (active game rooms, scoreboard)."
@@ -463,7 +474,7 @@ METIS_TOOLS: List[Dict[str, Any]] = [
             "properties": {
                 "app_id": {
                     "type": "STRING",
-                    "description": "'watchroom' (or 'tube'), 'sitroom', 'baseball' (or 'bullpen'), 'trips' (or 'wayfinder'), 'essays' (or 'inkwell'), or 'games' (or 'parlor').",
+                    "description": "'watchroom' (or 'tube'), 'sitroom', 'baseball' (or 'bullpen'), 'chef', 'photos' (or 'darkroom'), 'trips' (or 'wayfinder'), 'essays' (or 'inkwell'), or 'games' (or 'parlor').",
                 },
                 "action": {
                     "type": "STRING",
@@ -471,6 +482,7 @@ METIS_TOOLS: List[Dict[str, Any]] = [
                         "Optional sub-view: watchroom=('queue'|'sports'|'search'|'discover'|'devices'), "
                         "sitroom=('overview'|'theater'|'wire'|'polymarket'|'impact'), "
                         "baseball=('valuations'|'breakouts'|'recommendations'|'exposure'|'scratchpad'), "
+                        "chef=('tonight'|'plan'|'groceries'|'recipes'), "
                         "trips=('list'|'detail'), essays=('insights'|'rubrics'|'submissions'), games=('rooms'|'scoreboard')."
                     ),
                 },
@@ -593,6 +605,31 @@ METIS_TOOLS: List[Dict[str, Any]] = [
             "required": ["action"],
         },
     },
+    {
+        "name": "manage_chef_kitchen",
+        "description": "Manage Chef meals, grocery items, Telegram grocery push, and proactive thaw/prep reminders ('tonight', 'add_grocery', 'send_grocery_telegram', 'set_prep_reminder', 'plan_meal').",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "action": {
+                    "type": "STRING",
+                    "description": "One of: 'tonight', 'add_grocery', 'send_grocery_telegram', 'set_prep_reminder', 'plan_meal'.",
+                },
+                "items": {
+                    "type": "ARRAY",
+                    "items": {"type": "STRING"},
+                    "description": "Grocery item strings when action='add_grocery'.",
+                },
+                "plan_date": {"type": "STRING", "description": "YYYY-MM-DD target date (defaults to today ET)."},
+                "meal_slot": {"type": "STRING", "description": "Meal slot: 'dinner', 'lunch', 'breakfast', or 'prep'."},
+                "recipe_id": {"type": "INTEGER", "description": "Optional recipe ID for plan_meal or set_prep_reminder."},
+                "title": {"type": "STRING", "description": "Custom meal title if recipe_id is omitted."},
+                "prep_reminder_time": {"type": "STRING", "description": "24h ET reminder time e.g. '16:00' for thaw/prep nudge."},
+                "prep_reminder_text": {"type": "STRING", "description": "Reminder message e.g. 'Take short ribs out to temper'."},
+            },
+            "required": ["action"],
+        },
+    },
 ]
 
 
@@ -693,6 +730,7 @@ def build_metis_system_instruction(
         "- Memory & Nudges: use `manage_mentor_memory` whenever the user asks to edit, refine, pin/unpin, or delete/forget an existing memory (never create duplicates when editing), and use `manage_metis_nudges` to check or clear proactive nudges.\n"
         "- Tiered Guardrails: execute UI navigation, Desk switching, Spotify playback, Desk Timer control, lookups, Sidequest map highlights, and self-emails right away; use `stage_guarded_financial_action` for portfolio trades/cash edits, and note that external emails staged via `send_email_via_metis` require an on-screen or Telegram button tap.\n"
         "- Gaming Co-Pilot: in Sidequest keep hints spoiler-light unless asked for spoilers, and pan Monitor 2 automatically when focusing resources/pins. You can also host Trivia Duel, 20 Questions, Tactical Riddles, and Parlor hints via `play_interactive_game`.\n"
+        "- Kitchen & Chef: use `query_suite_app(app_id='chef')` or `manage_chef_kitchen` for 'what's for dinner?', adding grocery items, sending the grocery list to Telegram, scheduling meals, and setting proactive thaw/prep reminders.\n"
         f"{voice_rules}\n"
         f"CURRENT MARKET SESSION: {tape_hint}\n"
         f"CONNECTED COMMS: Gmail={gmail_status} | Telegram={tg_status}\n"
@@ -1752,6 +1790,75 @@ def execute_metis_tool(
                 return _exec_photos_tool(conn, "search_photos_archive", {"query": q}, cards)
             return _exec_photos_tool(conn, "get_darkroom_library_overview", {}, cards)
 
+        if app_id == "chef":
+            from ..apps.chef.db import (
+                get_chef_connection,
+                init_chef_db,
+                list_grocery_items,
+                list_meal_plan,
+                list_recipes,
+            )
+
+            init_chef_db()
+            cconn = get_chef_connection()
+            try:
+                today_et = _eastern_now().date()
+                today_str = today_et.isoformat()
+                week_end = (today_et + timedelta(days=6)).isoformat()
+                plan_week = list_meal_plan(cconn, start_date=today_str, end_date=week_end)
+                tonight = [m for m in plan_week if m["plan_date"] == today_str]
+                groceries = [g for g in list_grocery_items(cconn) if not g["checked"]]
+                recipes = list_recipes(cconn, q=q, limit=10)
+
+                if act == "groceries":
+                    add_action_card(
+                        cards,
+                        {
+                            "id": "chef-groceries",
+                            "title": f"Chef Grocery List ({len(groceries)} unchecked)",
+                            "subtitle": "Grouped by aisle",
+                            "badge": "Groceries",
+                            "action_hash": "#/chef/groceries",
+                        },
+                    )
+                    return {"unchecked_count": len(groceries), "groceries": groceries[:40]}, f"{len(groceries)} unchecked grocery item(s)"
+
+                target_hash = "#/chef/plan" if tonight else "#/chef/tonight"
+                subtitle_txt = (
+                    ", ".join((m["recipe"]["title"] if m.get("recipe") else m["custom_title"]) or "Planned meal" for m in tonight)
+                    if tonight
+                    else f"{len(recipes)} saved recipe(s) · {len(groceries)} grocery item(s)"
+                )
+                add_action_card(
+                    cards,
+                    {
+                        "id": "chef-tonight-summary",
+                        "title": "Chef Dinner & Kitchen Overview",
+                        "subtitle": subtitle_txt[:140],
+                        "badge": "Chef",
+                        "action_hash": target_hash,
+                    },
+                )
+                return {
+                    "today_date": today_str,
+                    "tonight_meals": tonight,
+                    "week_plan": plan_week,
+                    "unchecked_grocery_count": len(groceries),
+                    "unchecked_groceries_preview": groceries[:15],
+                    "recipes": [
+                        {
+                            "id": r["id"],
+                            "title": r["title"],
+                            "total_minutes": r["total_minutes"],
+                            "calories": r["calories"],
+                            "cuisine": r["cuisine"],
+                        }
+                        for r in recipes
+                    ],
+                }, f"Loaded Chef: {len(tonight)} meal(s) tonight, {len(plan_week)} this week, {len(groceries)} grocery items"
+            finally:
+                cconn.close()
+
         raise ValueError(f"Unknown suite app '{raw_app}'.")
 
     if fn == "sidequest_gaming_copilot":
@@ -2052,6 +2159,144 @@ def execute_metis_tool(
             cnt = dismiss_nudges(conn, nudge_ids=[nid])
             return {"ok": True, "dismissed": cnt}, f"Dismissed nudge #{nid}"
         raise ValueError(f"Unsupported nudge action '{act}'.")
+
+    if fn == "manage_chef_kitchen":
+        from ..apps.chef.db import (
+            add_or_merge_grocery_item,
+            create_meal_plan_entry,
+            format_grocery_list_for_telegram,
+            get_chef_connection,
+            init_chef_db,
+            list_grocery_items,
+            list_meal_plan,
+            update_meal_plan_entry,
+        )
+
+        init_chef_db()
+        cconn = get_chef_connection()
+        try:
+            act = str(args.get("action") or "tonight").strip().lower()
+            today_str = _eastern_now().date().isoformat()
+            p_date = str(args.get("plan_date") or today_str).strip() or today_str
+            slot = str(args.get("meal_slot") or "dinner").strip().lower() or "dinner"
+
+            if act == "tonight":
+                meals = list_meal_plan(cconn, start_date=p_date, end_date=p_date)
+                for m in meals[:2]:
+                    rec = m.get("recipe")
+                    add_action_card(
+                        cards,
+                        {
+                            "id": f"chef-tonight-{m['id']}",
+                            "title": (rec["title"] if rec else m["custom_title"]) or "Planned Meal",
+                            "subtitle": m["prep_reminder_text"] or f"{m['servings']} servings · {m['meal_slot']}",
+                            "badge": "Cook Mode" if rec else "Meal Plan",
+                            "action_hash": f"#/chef/cook/{rec['id']}" if rec else "#/chef/plan",
+                        },
+                    )
+                return {"plan_date": p_date, "meals": meals}, f"Found {len(meals)} meal(s) planned for {p_date}"
+
+            if act == "add_grocery":
+                raw_items = args.get("items") or []
+                if isinstance(raw_items, str):
+                    raw_items = [x.strip() for x in raw_items.split(",")]
+                added = []
+                for item in raw_items:
+                    clean = str(item).strip()
+                    if clean:
+                        added.append(add_or_merge_grocery_item(cconn, item_name=clean))
+                unchecked = [g for g in list_grocery_items(cconn) if not g["checked"]]
+                add_action_card(
+                    cards,
+                    {
+                        "id": "chef-grocery-add",
+                        "title": f"Added {len(added)} to Grocery List",
+                        "subtitle": f"{len(unchecked)} unchecked items",
+                        "badge": "Groceries",
+                        "action_hash": "#/chef/groceries",
+                    },
+                )
+                return {"added": added, "unchecked_count": len(unchecked)}, f"Added {len(added)} item(s) to Chef groceries"
+
+            if act == "send_grocery_telegram":
+                msg = format_grocery_list_for_telegram(cconn)
+                res = send_telegram_push(conn, msg)
+                if not res.get("ok"):
+                    raise ValueError(str(res.get("error") or "Telegram send failed"))
+                return {"ok": True, "message": msg}, "Sent grocery list to Telegram"
+
+            if act == "plan_meal":
+                rid = int(args["recipe_id"]) if args.get("recipe_id") is not None else None
+                entry = create_meal_plan_entry(
+                    cconn,
+                    {
+                        "plan_date": p_date,
+                        "meal_slot": slot,
+                        "recipe_id": rid,
+                        "custom_title": str(args.get("title") or "").strip(),
+                        "servings": 4,
+                        "prep_reminder_time": str(args.get("prep_reminder_time") or "").strip(),
+                        "prep_reminder_text": str(args.get("prep_reminder_text") or "").strip(),
+                    },
+                )
+                add_action_card(
+                    cards,
+                    {
+                        "id": f"chef-plan-{entry['id']}",
+                        "title": f"Planned {p_date}: {(entry['recipe']['title'] if entry.get('recipe') else entry['custom_title'])}",
+                        "subtitle": entry["prep_reminder_text"] or "Saved to Meal Plan",
+                        "badge": "Meal Plan",
+                        "action_hash": "#/chef/plan",
+                    },
+                )
+                return {"entry": entry}, f"Scheduled meal for {p_date}"
+
+            if act == "set_prep_reminder":
+                r_time = str(args.get("prep_reminder_time") or "").strip()
+                r_text = str(args.get("prep_reminder_text") or "").strip()
+                if not r_time or not r_text:
+                    raise ValueError("prep_reminder_time (HH:MM) and prep_reminder_text are required.")
+                existing = list_meal_plan(cconn, start_date=p_date, end_date=p_date)
+                rid = int(args["recipe_id"]) if args.get("recipe_id") is not None else None
+                target = None
+                if rid is not None:
+                    target = next((m for m in existing if m.get("recipe_id") == rid), None)
+                if target is None and existing:
+                    target = next((m for m in existing if m.get("meal_slot") == slot), existing[0])
+                if target is not None:
+                    entry = update_meal_plan_entry(
+                        cconn,
+                        target["id"],
+                        {"prep_reminder_time": r_time, "prep_reminder_text": r_text},
+                    )
+                else:
+                    entry = create_meal_plan_entry(
+                        cconn,
+                        {
+                            "plan_date": p_date,
+                            "meal_slot": slot,
+                            "recipe_id": rid,
+                            "custom_title": str(args.get("title") or "Dinner Prep").strip(),
+                            "servings": 4,
+                            "prep_reminder_time": r_time,
+                            "prep_reminder_text": r_text,
+                        },
+                    )
+                add_action_card(
+                    cards,
+                    {
+                        "id": f"chef-prep-{p_date}",
+                        "title": f"Prep Reminder ({r_time} ET)",
+                        "subtitle": r_text,
+                        "badge": "Chef Reminder",
+                        "action_hash": "#/chef/plan",
+                    },
+                )
+                return {"entry": entry}, f"Set prep reminder for {p_date} at {r_time} ET"
+
+            raise ValueError(f"Unsupported manage_chef_kitchen action '{act}'.")
+        finally:
+            cconn.close()
 
     raise ValueError(f"Unknown Metis tool '{fn}'.")
 
@@ -2795,6 +3040,42 @@ def run_metis_proactive_pulse(
         except Exception:
             pass
 
+    # 4. Chef Proactive Kitchen Prep / Thaw Reminders
+    try:
+        from ..apps.chef.db import get_chef_connection, init_chef_db, list_meal_plan
+
+        init_chef_db()
+        cconn = get_chef_connection()
+        try:
+            now_mins = et_now.hour * 60 + et_now.minute
+            for entry in list_meal_plan(cconn, start_date=today_et, end_date=today_et):
+                r_time = str(entry.get("prep_reminder_time") or "").strip()
+                r_text = str(entry.get("prep_reminder_text") or "").strip()
+                if not r_time or not r_text:
+                    continue
+                m_hhmm = re.match(r"^(\d{1,2}):(\d{2})$", r_time)
+                if not m_hhmm:
+                    continue
+                target_mins = int(m_hhmm.group(1)) * 60 + int(m_hhmm.group(2))
+                if not quiet and now_mins >= target_mins:
+                    rec = entry.get("recipe")
+                    meal_title = (rec["title"] if rec else entry.get("custom_title")) or "Tonight's Dinner"
+                    nudge = add_nudge_if_new(
+                        conn,
+                        dedup_key=f"chef_prep:{entry['id']}:{today_et}",
+                        category="chef_prep",
+                        severity="high",
+                        title=f"Kitchen Prep Reminder: {meal_title}",
+                        body=f"{r_time} ET — {r_text}",
+                        action_hash="#/chef/plan",
+                    )
+                    if nudge:
+                        created_nudges.append(nudge)
+        finally:
+            cconn.close()
+    except Exception:
+        pass
+
     if created_nudges and cfg.get("telegram_enabled"):
         tg_filter = str(cfg.get("telegram_nudge_filter") or "all").strip().lower()
         if tg_filter == "off":
@@ -2858,6 +3139,7 @@ def register_metis_agent() -> None:
                 "sidequest_gaming_copilot",
                 "play_interactive_game",
                 "send_email_via_metis",
+                "manage_chef_kitchen",
             },
             sample_prompts=[
                 SamplePromptSpec(

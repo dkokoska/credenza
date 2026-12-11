@@ -8,6 +8,7 @@
 *.xlsx
 .run/
 photos_vault/
+chef_media/
 sidequest_maps/
 sidequest_icons/
 tools/sidequest-ue-extract/bin/

@@ -2,11 +2,13 @@ import React from "react";
 import {
   Activity,
   BarChart3,
+  BookOpen,
   Bookmark,
   Bot,
   Briefcase,
   Calendar,
   Camera,
+  ChefHat,
   ClipboardCheck,
   ClipboardList,
   Compass,
@@ -36,12 +38,14 @@ import {
   MapPin,
   Newspaper,
   Plane,
+  PlusCircle,
   Puzzle,
   Radar,
   Receipt,
   Search,
   Settings,
   ShieldAlert,
+  ShoppingCart,
   Sliders,
   Sparkles,
   Ticket,
@@ -50,6 +54,7 @@ import {
   Type,
   Upload,
   Users,
+  UtensilsCrossed,
   Youtube,
 } from "lucide-react";
 import type { AppId, AppManifest } from "./types";
@@ -62,6 +67,9 @@ const EssaysApp = React.lazy(() =>
 );
 const BaseballApp = React.lazy(() =>
   import("../apps/baseball/BaseballApp").then((m) => ({ default: m.BaseballApp }))
+);
+const ChefApp = React.lazy(() =>
+  import("../apps/chef/ChefApp").then((m) => ({ default: m.ChefApp }))
 );
 const SitRoomApp = React.lazy(() =>
   import("../apps/sitroom/SitRoomApp").then((m) => ({ default: m.SitRoomApp }))
@@ -118,6 +126,15 @@ const BASEBALL_NAV_ITEMS = [
   { id: "baseball_portfolio", label: "DC Portfolio", hash: "#/baseball/portfolio", icon: <Briefcase className="w-4 h-4" /> },
   { id: "baseball_settings", label: "League & Data Hub", hash: "#/baseball/settings", icon: <Database className="w-4 h-4" /> },
   { id: "baseball_agent", label: "Draft Agent", hash: "#/baseball/agent", icon: <Bot className="w-4 h-4" /> },
+];
+
+const CHEF_NAV_ITEMS = [
+  { id: "chef_tonight", label: "What's For Dinner?", hash: "#/chef/tonight", icon: <Sparkles className="w-4 h-4" /> },
+  { id: "chef_plan", label: "Meal Plan", hash: "#/chef/plan", icon: <Calendar className="w-4 h-4" /> },
+  { id: "chef_groceries", label: "Grocery List", hash: "#/chef/groceries", icon: <ShoppingCart className="w-4 h-4" /> },
+  { id: "chef_vault", label: "Recipe Vault", hash: "#/chef/vault", icon: <BookOpen className="w-4 h-4" /> },
+  { id: "chef_import", label: "Add / Import", hash: "#/chef/import", icon: <PlusCircle className="w-4 h-4" /> },
+  { id: "chef_agent", label: "Chef Agent", hash: "#/chef/agent", icon: <Bot className="w-4 h-4" /> },
 ];
 
 const SITROOM_NAV_ITEMS = [
@@ -240,6 +257,25 @@ export const APP_REGISTRY: AppManifest[] = [
       return found ? found.id : null;
     },
     Component: BaseballApp,
+  },
+  {
+    id: "chef",
+    name: "Chef",
+    subtitle: "AI Kitchen, Plan & Cook Mode",
+    pageTitle: "Chef — AI Kitchen, Meal Planner & Cook Mode",
+    badgeCls: "from-orange-400 to-amber-500 text-slate-950",
+    activeNavCls: "bg-orange-500/15 text-orange-300 border border-orange-500/30",
+    icon: <ChefHat className="w-4 h-4" />,
+    defaultTab: "chef_tonight",
+    defaultHash: "#/chef/tonight",
+    navItems: CHEF_NAV_ITEMS,
+    matchHash: (cleanHash: string) => {
+      if (cleanHash === "#/chef") return "chef_tonight";
+      if (/^#\/chef\/cook\/\d+$/i.test(cleanHash)) return "chef_cook";
+      const found = CHEF_NAV_ITEMS.find((n) => n.hash === cleanHash);
+      return found ? found.id : null;
+    },
+    Component: ChefApp,
   },
   {
     id: "photos",

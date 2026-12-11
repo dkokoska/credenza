@@ -120,6 +120,14 @@ APP_DEFINITIONS: List[AppDefinition] = [
         ],
     ),
     AppDefinition(
+        id="chef",
+        name="Chef",
+        subtitle="AI Kitchen, Meal Plan & Cook Mode",
+        description="Ingredient-first dinner matcher, URL/photo/YouTube recipe importer, weekly meal planner, aisle-grouped grocery list with Telegram push, calorie tracking, and tablet-first hands-free Cook Mode.",
+        default_enabled=True,
+        background_jobs=[],
+    ),
+    AppDefinition(
         id="photos",
         name="Darkroom",
         subtitle="Photo Archive & AI Studio",

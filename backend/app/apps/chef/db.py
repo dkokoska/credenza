@@ -1,0 +1,1363 @@
+from __future__ import annotations
+
+from datetime import datetime, timezone
+import json
+from pathlib import Path
+import re
+import sqlite3
+import threading
+from typing import Any, Dict, List, Optional, Tuple
+
+from ...core.database import get_connection
+
+CHEF_DB_PATH = Path(__file__).resolve().parent.parent.parent.parent / "chef.db"
+CHEF_MEDIA_DIR = Path(__file__).resolve().parent.parent.parent.parent / "chef_media"
+
+_CHEF_SCHEMA_LOCK = threading.Lock()
+_CHEF_INITIALIZED_PATHS: set[str] = set()
+
+VALID_AISLES: List[str] = [
+    "Produce",
+    "Meat & Seafood",
+    "Dairy & Eggs",
+    "Bakery",
+    "Pantry & Dry Goods",
+    "Spices & Oils",
+    "Frozen",
+    "Other",
+]
+
+DEFAULT_EQUIPMENT: List[str] = [
+    "Gas / Induction Range",
+    "Convection Oven",
+    "Cast Iron Skillet",
+    "Enameled Dutch Oven",
+    "Stainless Sauté Pan",
+    "Half-Sheet Pans",
+    "Stand Mixer",
+    "Food Processor",
+    "High-Speed Blender",
+    "Instant-Read Thermometer",
+    "Chef's Knives",
+]
+
+_AISLE_KEYWORDS: List[Tuple[str, Tuple[str, ...]]] = [
+    (
+        "Meat & Seafood",
+        (
+            "chicken", "beef", "steak", "short rib", "ribeye", "sirloin", "tenderloin",
+            "pork", "bacon", "pancetta", "prosciutto", "sausage", "lamb", "turkey",
+            "duck", "salmon", "shrimp", "prawn", "cod", "halibut", "scallop", "tuna",
+            "crab", "lobster", "anchov", "ground chuck", "brisket", "chop", "thigh",
+            "breast", "fillet",
+        ),
+    ),
+    (
+        "Produce",
+        (
+            "onion", "shallot", "garlic", "scallion", "green onion", "chive", "leek",
+            "carrot", "celery", "potato", "sweet potato", "tomato", "broccoli",
+            "broccolini", "cauliflower", "spinach", "kale", "arugula", "lettuce",
+            "cabbage", "mushroom", "pepper", "jalapeno", "zucchini", "squash",
+            "eggplant", "asparagus", "green bean", "avocado", "lemon", "lime",
+            "orange", "apple", "berry", "ginger", "parsley", "cilantro", "basil",
+            "thyme", "rosemary", "sage", "dill", "mint", "tarragon", "corn", "pea",
+            "radish", "cucumber", "fennel",
+        ),
+    ),
+    (
+        "Dairy & Eggs",
+        (
+            "butter", "cream", "heavy cream", "half and half", "milk", "buttermilk",
+            "yogurt", "sour cream", "creme fraiche", "cheese", "parmesan",
+            "parmigiano", "pecorino", "mozzarella", "cheddar", "gruyere", "feta",
+            "ricotta", "goat cheese", "mascarpone", "egg",
+        ),
+    ),
+    (
+        "Bakery",
+        (
+            "bread", "baguette", "sourdough", "brioche", "ciabatta", "roll",
+            "bun", "tortilla", "pita", "naan", "croissant", "focaccia", "breadcrumbs",
+            "panko",
+        ),
+    ),
+    (
+        "Frozen",
+        (
+            "frozen", "ice cream", "sorbet", "puff pastry", "edamame",
+        ),
+    ),
+    (
+        "Spices & Oils",
+        (
+            "olive oil", "avocado oil", "vegetable oil", "canola oil", "sesame oil",
+            "oil", "vinegar", "salt", "kosher salt", "peppercorn", "black pepper",
+            "paprika", "cumin", "coriander", "oregano", "chili flake", "red pepper",
+            "cayenne", "turmeric", "cinnamon", "nutmeg", "clove", "bay leaf",
+            "garlic powder", "onion powder", "seasoning", "curry", "cardamom",
+            "mustard seed", "calabrian chili", "mirin", "soy sauce", "tamari",
+            "fish sauce", "worcestershire", "dijon", "miso", "hot sauce", "honey",
+            "maple syrup", "vanilla",
+        ),
+    ),
+    (
+        "Pantry & Dry Goods",
+        (
+            "pasta", "spaghetti", "bucatini", "pappardelle", "rigatoni", "penne",
+            "noodle", "rice", "risotto", "arborio", "farro", "quinoa", "flour",
+            "sugar", "brown sugar", "powdered sugar", "cornstarch", "baking powder",
+            "baking soda", "yeast", "broth", "stock", "tomato paste", "crushed tomato",
+            "diced tomato", "san marzano", "coconut milk", "bean", "chickpea", "lentil",
+            "oat", "nut", "almond", "walnut", "pecan", "pine nut", "sesame seed",
+            "wine", "cabernet", "sauvignon", "sherry", "cognac", "brandy", "chocolate",
+            "caper", "olive",
+        ),
+    ),
+]
+
+_DURATION_PART_RE = re.compile(
+    r"(?:(\d+(?:\.\d+)?)\s*(?:-|to|–)?\s*)?(\d+(?:\.\d+)?)\s*"
+    r"(hours?|hrs?|hr|minutes?|mins?|min|seconds?|secs?|sec)\b",
+    re.IGNORECASE,
+)
+
+
+def classify_aisle(item_name: str, existing_aisle: Optional[str] = None) -> str:
+    if existing_aisle and existing_aisle in VALID_AISLES and existing_aisle != "Other":
+        return existing_aisle
+    low = (item_name or "").strip().lower()
+    if not low:
+        return "Other"
+    for aisle, keywords in _AISLE_KEYWORDS:
+        for kw in keywords:
+            if re.search(rf"\b{re.escape(kw)}", low):
+                return aisle
+    return "Other"
+
+
+def parse_step_duration_seconds(text: str) -> Optional[int]:
+    """Extract primary cooking timer duration in seconds from an instruction step."""
+    if not text or not text.strip():
+        return None
+    matches = list(_DURATION_PART_RE.finditer(text))
+    if not matches:
+        return None
+    # Check for compound '1 hour 15 minutes' or pick longest duration mentioned
+    total_combo = 0
+    has_hour = False
+    has_min = False
+    best_single = 0
+    for m in matches:
+        val = float(m.group(2))
+        unit = m.group(3).lower()
+        if unit.startswith(("hour", "hr")):
+            secs = int(round(val * 3600))
+            has_hour = True
+            total_combo += secs
+        elif unit.startswith("min"):
+            secs = int(round(val * 60))
+            has_min = True
+            total_combo += secs
+        else:
+            secs = int(round(val))
+        if secs > best_single:
+            best_single = secs
+    if has_hour and has_min and total_combo <= 12 * 3600:
+        return total_combo
+    return best_single if best_single >= 10 else None
+
+
+def _normalize_item_key(name: str, unit: str) -> Tuple[str, str]:
+    clean_name = re.sub(r"\s+", " ", (name or "").strip().lower())
+    clean_unit = re.sub(r"\s+", " ", (unit or "").strip().lower()).rstrip(".")
+    unit_aliases = {
+        "tbsps": "tbsp",
+        "tablespoons": "tbsp",
+        "tablespoon": "tbsp",
+        "tsps": "tsp",
+        "teaspoons": "tsp",
+        "teaspoon": "tsp",
+        "cups": "cup",
+        "ounces": "oz",
+        "ounce": "oz",
+        "pounds": "lb",
+        "pound": "lb",
+        "lbs": "lb",
+        "cloves": "clove",
+        "grams": "g",
+        "gram": "g",
+        "kilograms": "kg",
+        "kilogram": "kg",
+        "liters": "l",
+        "liter": "l",
+        "milliliters": "ml",
+        "milliliter": "ml",
+    }
+    clean_unit = unit_aliases.get(clean_unit, clean_unit)
+    return clean_name, clean_unit
+
+
+def _starter_recipes() -> List[Dict[str, Any]]:
+    return [
+        {
+            "title": "Cast-Iron Pan-Seared Chicken Thighs with Shallot Dijon Sauce",
+            "subtitle": "Crispy-skin weeknight skillet dinner with white wine pan jus",
+            "description": "Bone-in, skin-on thighs rendered crisp in cast iron and finished with shallots, garlic, thyme, dry white wine, and whole-grain Dijon.",
+            "cuisine": "French-American",
+            "category": "Dinner",
+            "servings": 4,
+            "prep_minutes": 10,
+            "cook_minutes": 25,
+            "calories": 540,
+            "protein_g": 38,
+            "carbs_g": 6,
+            "fat_g": 36,
+            "tags": ["weeknight", "cast-iron", "high-protein", "one-pan"],
+            "equipment": ["Cast Iron Skillet", "Instant-Read Thermometer"],
+            "source_type": "seed",
+            "notes": "Start thighs skin-side down in a cold or barely warm cast-iron pan for maximum fat rendering.",
+            "ingredients": [
+                {"amount": 2.0, "unit": "lb", "item": "bone-in skin-on chicken thighs", "prep": "patted very dry", "aisle": "Meat & Seafood"},
+                {"amount": 1.5, "unit": "tsp", "item": "kosher salt", "prep": "", "aisle": "Spices & Oils"},
+                {"amount": 0.5, "unit": "tsp", "item": "black pepper", "prep": "freshly cracked", "aisle": "Spices & Oils"},
+                {"amount": 1.0, "unit": "tbsp", "item": "olive oil", "prep": "", "aisle": "Spices & Oils"},
+                {"amount": 3.0, "unit": "", "item": "shallots", "prep": "thinly sliced", "aisle": "Produce"},
+                {"amount": 3.0, "unit": "clove", "item": "garlic", "prep": "smashed", "aisle": "Produce"},
+                {"amount": 0.5, "unit": "cup", "item": "dry white wine", "prep": "Sauvignon Blanc or Pinot Grigio", "aisle": "Pantry & Dry Goods"},
+                {"amount": 0.75, "unit": "cup", "item": "chicken stock", "prep": "low-sodium", "aisle": "Pantry & Dry Goods"},
+                {"amount": 1.5, "unit": "tbsp", "item": "Dijon mustard", "prep": "", "aisle": "Spices & Oils"},
+                {"amount": 2.0, "unit": "tbsp", "item": "unsalted butter", "prep": "cold, cubed", "aisle": "Dairy & Eggs"},
+                {"amount": 4.0, "unit": "sprig", "item": "fresh thyme", "prep": "", "aisle": "Produce"},
+            ],
+            "steps": [
+                {"step_num": 1, "instruction": "Pat chicken thighs completely dry with paper towels and season all over with kosher salt and black pepper.", "duration_sec": None, "tip": "Dry skin is the secret to shatteringly crisp sear."},
+                {"step_num": 2, "instruction": "Place thighs skin-side down in a 12-inch cast-iron skillet with olive oil over medium heat. Sear undisturbed for 11 minutes until golden brown and crisp.", "duration_sec": 660, "tip": "Press gently with a spatula if skin curls."},
+                {"step_num": 3, "instruction": "Flip chicken and cook for 8 minutes until an instant-read thermometer in the thickest part reads 170°F. Transfer chicken to a warm plate.", "duration_sec": 480, "tip": "Thighs stay juicier when pulled around 170-175°F."},
+                {"step_num": 4, "instruction": "Pour off excess fat leaving 1 tbsp. Sauté sliced shallots, garlic, and thyme over medium-low heat for 3 minutes until softened.", "duration_sec": 180, "tip": ""},
+                {"step_num": 5, "instruction": "Deglaze with dry white wine, scraping up browned fond, and simmer for 3 minutes until reduced by half. Stir in chicken stock and Dijon mustard, then boil 3 minutes to thicken slightly.", "duration_sec": 360, "tip": ""},
+                {"step_num": 6, "instruction": "Remove from heat and swirl in cold cubed butter until glossy. Spoon sauce around (not over) the crispy chicken skin and serve.", "duration_sec": None, "tip": ""},
+            ],
+        },
+        {
+            "title": "Dutch Oven Red Wine Short Rib Ragù with Pappardelle",
+            "subtitle": "Deeply caramelized beef short ribs braised in Cabernet & San Marzano tomatoes",
+            "description": "Weekend showstopper braised low and slow in an enameled Dutch oven until fork-tender, tossed with wide pappardelle and aged Parmigiano.",
+            "cuisine": "Italian",
+            "category": "Dinner",
+            "servings": 4,
+            "prep_minutes": 25,
+            "cook_minutes": 150,
+            "calories": 760,
+            "protein_g": 44,
+            "carbs_g": 52,
+            "fat_g": 38,
+            "tags": ["weekend", "dutch-oven", "comfort", "braise"],
+            "equipment": ["Enameled Dutch Oven", "Convection Oven", "Chef's Knives"],
+            "source_type": "seed",
+            "notes": "Even better the next day — skim chilled fat from the surface before reheating.",
+            "ingredients": [
+                {"amount": 3.0, "unit": "lb", "item": "bone-in beef short ribs", "prep": "trimmed", "aisle": "Meat & Seafood"},
+                {"amount": 1.0, "unit": "tbsp", "item": "olive oil", "prep": "", "aisle": "Spices & Oils"},
+                {"amount": 1.0, "unit": "", "item": "yellow onion", "prep": "finely diced", "aisle": "Produce"},
+                {"amount": 2.0, "unit": "", "item": "carrots", "prep": "finely diced", "aisle": "Produce"},
+                {"amount": 2.0, "unit": "stalk", "item": "celery", "prep": "finely diced", "aisle": "Produce"},
+                {"amount": 4.0, "unit": "clove", "item": "garlic", "prep": "minced", "aisle": "Produce"},
+                {"amount": 2.0, "unit": "tbsp", "item": "tomato paste", "prep": "", "aisle": "Pantry & Dry Goods"},
+                {"amount": 1.0, "unit": "cup", "item": "dry red wine", "prep": "Cabernet or Chianti", "aisle": "Pantry & Dry Goods"},
+                {"amount": 14.0, "unit": "oz", "item": "crushed San Marzano tomatoes", "prep": "1 can", "aisle": "Pantry & Dry Goods"},
+                {"amount": 1.5, "unit": "cup", "item": "beef broth", "prep": "", "aisle": "Pantry & Dry Goods"},
+                {"amount": 12.0, "unit": "oz", "item": "pappardelle pasta", "prep": "", "aisle": "Pantry & Dry Goods"},
+                {"amount": 0.5, "unit": "cup", "item": "Parmigiano-Reggiano", "prep": "freshly grated", "aisle": "Dairy & Eggs"},
+            ],
+            "steps": [
+                {"step_num": 1, "instruction": "Preheat convection oven to 325°F. Season short ribs liberally with salt and pepper and sear in olive oil in an enameled Dutch oven in batches for 8 minutes until deeply browned on all sides.", "duration_sec": 480, "tip": "Don't crowd the pot or the beef will steam instead of crusting."},
+                {"step_num": 2, "instruction": "Sauté onion, carrot, and celery in the rendered fat for 7 minutes until lightly caramelized. Add garlic and tomato paste and stir 2 minutes.", "duration_sec": 540, "tip": ""},
+                {"step_num": 3, "instruction": "Pour in red wine and simmer for 5 minutes to burn off alcohol. Stir in crushed tomatoes, beef broth, and nestle ribs back in.", "duration_sec": 300, "tip": ""},
+                {"step_num": 4, "instruction": "Cover with lid and transfer to oven for 2 hours 15 minutes until beef shreds effortlessly with a fork.", "duration_sec": 8100, "tip": "Check liquid level halfway through."},
+                {"step_num": 5, "instruction": "Shred meat discarding bones and excess fat, fold back into sauce. Boil pappardelle in salted water for 8 minutes until al dente, then toss with ragù, pasta water, and Parmigiano.", "duration_sec": 480, "tip": ""},
+            ],
+        },
+        {
+            "title": "Sheet-Pan Miso-Glazed Salmon & Charred Broccolini",
+            "subtitle": "Caramelized white miso, mirin, and ginger salmon in 25 minutes",
+            "description": "High-heat convection sheet-pan dinner pairing sweet-savory white miso salmon fillets with blistered sesame broccolini.",
+            "cuisine": "Japanese-Inspired",
+            "category": "Dinner",
+            "servings": 4,
+            "prep_minutes": 10,
+            "cook_minutes": 15,
+            "calories": 520,
+            "protein_g": 41,
+            "carbs_g": 24,
+            "fat_g": 27,
+            "tags": ["weeknight", "sheet-pan", "healthy", "30-minute"],
+            "equipment": ["Convection Oven", "Half-Sheet Pans", "Instant-Read Thermometer"],
+            "source_type": "seed",
+            "notes": "Watch closely under the broiler in the final 2 minutes — miso sugars caramelize fast.",
+            "ingredients": [
+                {"amount": 4.0, "unit": "", "item": "salmon fillets", "prep": "6 oz each, patted dry", "aisle": "Meat & Seafood"},
+                {"amount": 3.0, "unit": "tbsp", "item": "white miso paste", "prep": "", "aisle": "Spices & Oils"},
+                {"amount": 2.0, "unit": "tbsp", "item": "mirin", "prep": "", "aisle": "Spices & Oils"},
+                {"amount": 1.0, "unit": "tbsp", "item": "soy sauce", "prep": "", "aisle": "Spices & Oils"},
+                {"amount": 1.0, "unit": "tbsp", "item": "honey", "prep": "", "aisle": "Spices & Oils"},
+                {"amount": 1.0, "unit": "tbsp", "item": "fresh ginger", "prep": "finely grated", "aisle": "Produce"},
+                {"amount": 1.5, "unit": "lb", "item": "broccolini", "prep": "trimmed", "aisle": "Produce"},
+                {"amount": 1.5, "unit": "tbsp", "item": "olive oil", "prep": "", "aisle": "Spices & Oils"},
+                {"amount": 1.0, "unit": "tsp", "item": "sesame oil", "prep": "toasted", "aisle": "Spices & Oils"},
+                {"amount": 2.0, "unit": "", "item": "scallions", "prep": "thinly sliced", "aisle": "Produce"},
+            ],
+            "steps": [
+                {"step_num": 1, "instruction": "Preheat convection oven to 425°F and line a half-sheet pan with foil or parchment. Whisk together white miso, mirin, soy sauce, honey, and grated ginger.", "duration_sec": None, "tip": ""},
+                {"step_num": 2, "instruction": "Toss broccolini with olive oil, salt, and pepper on the sheet pan and roast for 5 minutes to get a head start.", "duration_sec": 300, "tip": ""},
+                {"step_num": 3, "instruction": "Nestle salmon fillets onto the pan, brush generously with miso glaze, and roast for 10 minutes until salmon hits 125-130°F internally.", "duration_sec": 600, "tip": ""},
+                {"step_num": 4, "instruction": "Switch oven to Broil High for 2 minutes to blister the glaze and char broccolini tips. Drizzle broccolini with toasted sesame oil and scatter scallions.", "duration_sec": 120, "tip": "Keep the oven door slightly ajar and watch continuously."},
+            ],
+        },
+        {
+            "title": "25-Minute Spicy Garlic Shrimp & Calabrian Chili Bucatini",
+            "subtitle": "Fast pantry-friendly pasta with lemon, white wine, and crispy garlic",
+            "description": "Sweet wild shrimp sautéed briefly in garlic oil, Calabrian chili paste, white wine, and bright lemon zest tossed with glossy bucatini.",
+            "cuisine": "Italian",
+            "category": "Dinner",
+            "servings": 4,
+            "prep_minutes": 10,
+            "cook_minutes": 15,
+            "calories": 580,
+            "protein_g": 34,
+            "carbs_g": 64,
+            "fat_g": 18,
+            "tags": ["weeknight", "30-minute", "pasta", "seafood"],
+            "equipment": ["Stainless Sauté Pan"],
+            "source_type": "seed",
+            "notes": "Pull shrimp off heat the moment they curl into C-shapes so they stay snappy.",
+            "ingredients": [
+                {"amount": 12.0, "unit": "oz", "item": "bucatini pasta", "prep": "", "aisle": "Pantry & Dry Goods"},
+                {"amount": 1.25, "unit": "lb", "item": "large shrimp", "prep": "peeled & deveined", "aisle": "Meat & Seafood"},
+                {"amount": 3.0, "unit": "tbsp", "item": "olive oil", "prep": "", "aisle": "Spices & Oils"},
+                {"amount": 6.0, "unit": "clove", "item": "garlic", "prep": "thinly sliced", "aisle": "Produce"},
+                {"amount": 1.5, "unit": "tbsp", "item": "Calabrian chili paste", "prep": "or 1 tsp red pepper flakes", "aisle": "Spices & Oils"},
+                {"amount": 0.5, "unit": "cup", "item": "dry white wine", "prep": "", "aisle": "Pantry & Dry Goods"},
+                {"amount": 2.0, "unit": "tbsp", "item": "unsalted butter", "prep": "", "aisle": "Dairy & Eggs"},
+                {"amount": 1.0, "unit": "", "item": "lemon", "prep": "zested & juiced", "aisle": "Produce"},
+                {"amount": 0.33, "unit": "cup", "item": "fresh parsley", "prep": "finely chopped", "aisle": "Produce"},
+            ],
+            "steps": [
+                {"step_num": 1, "instruction": "Boil bucatini in generously salted water for 9 minutes until just shy of al dente; reserve 1 cup pasta water before draining.", "duration_sec": 540, "tip": ""},
+                {"step_num": 2, "instruction": "While pasta cooks, sear seasoned shrimp in olive oil in a wide stainless sauté pan for 2 minutes until pink on one side, then transfer to a bowl.", "duration_sec": 120, "tip": ""},
+                {"step_num": 3, "instruction": "Gently sauté sliced garlic and Calabrian chili paste over medium-low heat for 2 minutes until fragrant without browning.", "duration_sec": 120, "tip": ""},
+                {"step_num": 4, "instruction": "Add white wine and simmer 2 minutes, then toss in bucatini, butter, 1/3 cup pasta water, lemon zest, lemon juice, shrimp, and parsley for 1 minute until silky.", "duration_sec": 120, "tip": ""},
+            ],
+        },
+    ]
+
+
+def get_chef_connection(db_path: Optional[Path] = None) -> sqlite3.Connection:
+    target = db_path or CHEF_DB_PATH
+    resolved = str(Path(target).resolve())
+    if resolved not in _CHEF_INITIALIZED_PATHS:
+        init_chef_db(target)
+    return get_connection(target)
+
+
+def init_chef_db(db_path: Optional[Path] = None) -> None:
+    target = db_path or CHEF_DB_PATH
+    resolved = str(Path(target).resolve())
+    with _CHEF_SCHEMA_LOCK:
+        conn = get_connection(target)
+        try:
+            conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS chef_settings (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS chef_recipes (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    title TEXT NOT NULL,
+                    subtitle TEXT NOT NULL DEFAULT '',
+                    description TEXT NOT NULL DEFAULT '',
+                    cuisine TEXT NOT NULL DEFAULT '',
+                    category TEXT NOT NULL DEFAULT 'Dinner',
+                    servings INTEGER NOT NULL DEFAULT 4,
+                    prep_minutes INTEGER NOT NULL DEFAULT 15,
+                    cook_minutes INTEGER NOT NULL DEFAULT 25,
+                    ingredients_json TEXT NOT NULL DEFAULT '[]',
+                    steps_json TEXT NOT NULL DEFAULT '[]',
+                    tags_json TEXT NOT NULL DEFAULT '[]',
+                    equipment_json TEXT NOT NULL DEFAULT '[]',
+                    calories INTEGER,
+                    protein_g INTEGER,
+                    carbs_g INTEGER,
+                    fat_g INTEGER,
+                    source_type TEXT NOT NULL DEFAULT 'manual',
+                    source_url TEXT NOT NULL DEFAULT '',
+                    image_url TEXT NOT NULL DEFAULT '',
+                    notes TEXT NOT NULL DEFAULT '',
+                    favorite INTEGER NOT NULL DEFAULT 0,
+                    rating INTEGER,
+                    cook_count INTEGER NOT NULL DEFAULT 0,
+                    last_cooked_at TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_chef_recipes_cat ON chef_recipes(category, favorite DESC, updated_at DESC);
+
+                CREATE TABLE IF NOT EXISTS chef_cook_logs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    recipe_id INTEGER NOT NULL,
+                    cooked_at TEXT NOT NULL,
+                    rating INTEGER,
+                    notes TEXT NOT NULL DEFAULT '',
+                    tweaks TEXT NOT NULL DEFAULT '',
+                    photo_url TEXT NOT NULL DEFAULT '',
+                    FOREIGN KEY (recipe_id) REFERENCES chef_recipes(id) ON DELETE CASCADE
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_chef_logs_recipe ON chef_cook_logs(recipe_id, cooked_at DESC);
+
+                CREATE TABLE IF NOT EXISTS chef_meal_plan (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    plan_date TEXT NOT NULL,
+                    meal_slot TEXT NOT NULL DEFAULT 'dinner',
+                    recipe_id INTEGER,
+                    custom_title TEXT NOT NULL DEFAULT '',
+                    servings INTEGER NOT NULL DEFAULT 4,
+                    prep_reminder_time TEXT NOT NULL DEFAULT '',
+                    prep_reminder_text TEXT NOT NULL DEFAULT '',
+                    notes TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    FOREIGN KEY (recipe_id) REFERENCES chef_recipes(id) ON DELETE SET NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_chef_plan_date ON chef_meal_plan(plan_date, meal_slot);
+
+                CREATE TABLE IF NOT EXISTS chef_grocery_items (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    item_name TEXT NOT NULL,
+                    amount REAL,
+                    unit TEXT NOT NULL DEFAULT '',
+                    aisle TEXT NOT NULL DEFAULT 'Other',
+                    checked INTEGER NOT NULL DEFAULT 0,
+                    source_recipe_ids_json TEXT NOT NULL DEFAULT '[]',
+                    notes TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                """
+            )
+
+            conn.execute(
+                "INSERT OR IGNORE INTO chef_settings (key, value) VALUES ('default_servings', '4')"
+            )
+            conn.execute(
+                "INSERT OR IGNORE INTO chef_settings (key, value) VALUES ('dietary_notes', '')"
+            )
+            conn.execute(
+                "INSERT OR IGNORE INTO chef_settings (key, value) VALUES ('equipment', ?)",
+                (json.dumps(DEFAULT_EQUIPMENT),),
+            )
+
+            seeded_row = conn.execute(
+                "SELECT value FROM chef_settings WHERE key = 'chef_seeded'"
+            ).fetchone()
+            if seeded_row is None:
+                existing_cnt = conn.execute("SELECT COUNT(*) AS cnt FROM chef_recipes").fetchone()["cnt"]
+                if existing_cnt == 0:
+                    now_iso = datetime.now(timezone.utc).isoformat()
+                    for rec in _starter_recipes():
+                        conn.execute(
+                            """
+                            INSERT INTO chef_recipes (
+                                title, subtitle, description, cuisine, category, servings,
+                                prep_minutes, cook_minutes, ingredients_json, steps_json,
+                                tags_json, equipment_json, calories, protein_g, carbs_g, fat_g,
+                                source_type, source_url, image_url, notes, favorite, rating,
+                                cook_count, last_cooked_at, created_at, updated_at
+                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '', ?, 0, NULL, 0, NULL, ?, ?)
+                            """,
+                            (
+                                rec["title"],
+                                rec["subtitle"],
+                                rec["description"],
+                                rec["cuisine"],
+                                rec["category"],
+                                rec["servings"],
+                                rec["prep_minutes"],
+                                rec["cook_minutes"],
+                                json.dumps(rec["ingredients"]),
+                                json.dumps(rec["steps"]),
+                                json.dumps(rec["tags"]),
+                                json.dumps(rec["equipment"]),
+                                rec["calories"],
+                                rec["protein_g"],
+                                rec["carbs_g"],
+                                rec["fat_g"],
+                                rec["source_type"],
+                                rec["notes"],
+                                now_iso,
+                                now_iso,
+                            ),
+                        )
+                conn.execute(
+                    "INSERT OR IGNORE INTO chef_settings (key, value) VALUES ('chef_seeded', 'true')"
+                )
+
+            conn.commit()
+            _CHEF_INITIALIZED_PATHS.add(resolved)
+        finally:
+            conn.close()
+
+
+def _loads_json_list(raw: Optional[str]) -> List[Any]:
+    if not raw:
+        return []
+    try:
+        parsed = json.loads(raw)
+        return parsed if isinstance(parsed, list) else []
+    except Exception:
+        return []
+
+
+def _row_to_recipe(row: sqlite3.Row, logs: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
+    raw_ings = _loads_json_list(row["ingredients_json"])
+    ingredients: List[Dict[str, Any]] = []
+    for ing in raw_ings:
+        if isinstance(ing, dict) and ing.get("item"):
+            item_name = str(ing["item"]).strip()
+            ingredients.append(
+                {
+                    "amount": float(ing["amount"]) if ing.get("amount") is not None else None,
+                    "unit": str(ing.get("unit") or "").strip(),
+                    "item": item_name,
+                    "prep": str(ing.get("prep") or "").strip(),
+                    "aisle": classify_aisle(item_name, str(ing.get("aisle") or "Other")),
+                    "optional": bool(ing.get("optional", False)),
+                }
+            )
+        elif isinstance(ing, str) and ing.strip():
+            ingredients.append(
+                {
+                    "amount": None,
+                    "unit": "",
+                    "item": ing.strip(),
+                    "prep": "",
+                    "aisle": classify_aisle(ing.strip()),
+                    "optional": False,
+                }
+            )
+
+    raw_steps = _loads_json_list(row["steps_json"])
+    steps: List[Dict[str, Any]] = []
+    for idx, st in enumerate(raw_steps, 1):
+        if isinstance(st, dict) and st.get("instruction"):
+            inst = str(st["instruction"]).strip()
+            dur = st.get("duration_sec")
+            if dur is None:
+                dur = parse_step_duration_seconds(inst)
+            else:
+                dur = int(dur)
+            steps.append(
+                {
+                    "step_num": int(st.get("step_num") or idx),
+                    "instruction": inst,
+                    "duration_sec": dur,
+                    "tip": str(st.get("tip") or "").strip(),
+                }
+            )
+        elif isinstance(st, str) and st.strip():
+            inst = st.strip()
+            steps.append(
+                {
+                    "step_num": idx,
+                    "instruction": inst,
+                    "duration_sec": parse_step_duration_seconds(inst),
+                    "tip": "",
+                }
+            )
+
+    prep_min = int(row["prep_minutes"] or 0)
+    cook_min = int(row["cook_minutes"] or 0)
+    return {
+        "id": int(row["id"]),
+        "title": str(row["title"]),
+        "subtitle": str(row["subtitle"] or ""),
+        "description": str(row["description"] or ""),
+        "cuisine": str(row["cuisine"] or ""),
+        "category": str(row["category"] or "Dinner"),
+        "servings": int(row["servings"] or 4),
+        "prep_minutes": prep_min,
+        "cook_minutes": cook_min,
+        "total_minutes": prep_min + cook_min,
+        "ingredients": ingredients,
+        "steps": steps,
+        "tags": [str(x) for x in _loads_json_list(row["tags_json"]) if str(x).strip()],
+        "equipment": [str(x) for x in _loads_json_list(row["equipment_json"]) if str(x).strip()],
+        "calories": int(row["calories"]) if row["calories"] is not None else None,
+        "protein_g": int(row["protein_g"]) if row["protein_g"] is not None else None,
+        "carbs_g": int(row["carbs_g"]) if row["carbs_g"] is not None else None,
+        "fat_g": int(row["fat_g"]) if row["fat_g"] is not None else None,
+        "source_type": str(row["source_type"] or "manual"),
+        "source_url": str(row["source_url"] or ""),
+        "image_url": str(row["image_url"] or ""),
+        "notes": str(row["notes"] or ""),
+        "favorite": bool(row["favorite"]),
+        "rating": int(row["rating"]) if row["rating"] is not None else None,
+        "cook_count": int(row["cook_count"] or 0),
+        "last_cooked_at": row["last_cooked_at"],
+        "created_at": str(row["created_at"]),
+        "updated_at": str(row["updated_at"]),
+        "logs": logs if logs is not None else [],
+    }
+
+
+def _row_to_cook_log(row: sqlite3.Row) -> Dict[str, Any]:
+    return {
+        "id": int(row["id"]),
+        "recipe_id": int(row["recipe_id"]),
+        "cooked_at": str(row["cooked_at"]),
+        "rating": int(row["rating"]) if row["rating"] is not None else None,
+        "notes": str(row["notes"] or ""),
+        "tweaks": str(row["tweaks"] or ""),
+        "photo_url": str(row["photo_url"] or ""),
+    }
+
+
+def _row_to_grocery(row: sqlite3.Row) -> Dict[str, Any]:
+    raw_src = _loads_json_list(row["source_recipe_ids_json"])
+    src_ids: List[int] = []
+    for x in raw_src:
+        try:
+            src_ids.append(int(x))
+        except (TypeError, ValueError):
+            continue
+    return {
+        "id": int(row["id"]),
+        "item_name": str(row["item_name"]),
+        "amount": float(row["amount"]) if row["amount"] is not None else None,
+        "unit": str(row["unit"] or ""),
+        "aisle": classify_aisle(str(row["item_name"]), str(row["aisle"] or "Other")),
+        "checked": bool(row["checked"]),
+        "source_recipe_ids": src_ids,
+        "notes": str(row["notes"] or ""),
+        "created_at": str(row["created_at"]),
+        "updated_at": str(row["updated_at"]),
+    }
+
+
+def get_chef_settings(conn: sqlite3.Connection) -> Dict[str, Any]:
+    rows = conn.execute("SELECT key, value FROM chef_settings").fetchall()
+    kv = {str(r["key"]): str(r["value"]) for r in rows}
+    try:
+        servings = max(1, min(24, int(kv.get("default_servings", "4"))))
+    except ValueError:
+        servings = 4
+    dietary_notes = kv.get("dietary_notes", "")
+    eq = list(DEFAULT_EQUIPMENT)
+    if kv.get("equipment"):
+        try:
+            parsed = json.loads(kv["equipment"])
+            if isinstance(parsed, list):
+                eq = [str(x).strip() for x in parsed if str(x).strip()]
+        except Exception:
+            pass
+    return {
+        "default_servings": servings,
+        "dietary_notes": dietary_notes,
+        "equipment": eq,
+    }
+
+
+def update_chef_settings(
+    conn: sqlite3.Connection,
+    *,
+    default_servings: Optional[int] = None,
+    dietary_notes: Optional[str] = None,
+    equipment: Optional[List[str]] = None,
+) -> Dict[str, Any]:
+    if default_servings is not None:
+        val = str(max(1, min(24, int(default_servings))))
+        conn.execute(
+            "INSERT OR REPLACE INTO chef_settings (key, value) VALUES ('default_servings', ?)",
+            (val,),
+        )
+    if dietary_notes is not None:
+        conn.execute(
+            "INSERT OR REPLACE INTO chef_settings (key, value) VALUES ('dietary_notes', ?)",
+            (str(dietary_notes).strip(),),
+        )
+    if equipment is not None:
+        clean_eq = [str(x).strip() for x in equipment if str(x).strip()]
+        conn.execute(
+            "INSERT OR REPLACE INTO chef_settings (key, value) VALUES ('equipment', ?)",
+            (json.dumps(clean_eq),),
+        )
+    conn.commit()
+    return get_chef_settings(conn)
+
+
+def list_recipes(
+    conn: sqlite3.Connection,
+    *,
+    q: str = "",
+    category: str = "",
+    favorite_only: bool = False,
+    max_minutes: Optional[int] = None,
+    max_calories: Optional[int] = None,
+    tag: str = "",
+    limit: int = 200,
+) -> List[Dict[str, Any]]:
+    rows = conn.execute(
+        "SELECT * FROM chef_recipes ORDER BY favorite DESC, updated_at DESC, id DESC"
+    ).fetchall()
+    ql = (q or "").strip().lower()
+    catl = (category or "").strip().lower()
+    tagl = (tag or "").strip().lower()
+
+    results: List[Dict[str, Any]] = []
+    for row in rows:
+        rec = _row_to_recipe(row)
+        if favorite_only and not rec["favorite"]:
+            continue
+        if catl and catl != "all" and rec["category"].lower() != catl:
+            continue
+        if max_minutes is not None and rec["total_minutes"] > int(max_minutes):
+            continue
+        if max_calories is not None and rec["calories"] is not None and rec["calories"] > int(max_calories):
+            continue
+        if tagl and not any(tagl in t.lower() for t in rec["tags"]):
+            continue
+        if ql:
+            haystack = " ".join(
+                [
+                    rec["title"],
+                    rec["subtitle"],
+                    rec["cuisine"],
+                    " ".join(rec["tags"]),
+                    " ".join(ing["item"] for ing in rec["ingredients"]),
+                ]
+            ).lower()
+            if ql not in haystack:
+                continue
+        results.append(rec)
+        if len(results) >= limit:
+            break
+    return results
+
+
+def get_recipe(conn: sqlite3.Connection, recipe_id: int) -> Optional[Dict[str, Any]]:
+    row = conn.execute("SELECT * FROM chef_recipes WHERE id = ?", (recipe_id,)).fetchone()
+    if row is None:
+        return None
+    log_rows = conn.execute(
+        "SELECT * FROM chef_cook_logs WHERE recipe_id = ? ORDER BY cooked_at DESC, id DESC",
+        (recipe_id,),
+    ).fetchall()
+    logs = [_row_to_cook_log(r) for r in log_rows]
+    return _row_to_recipe(row, logs=logs)
+
+
+def create_recipe(conn: sqlite3.Connection, payload: Dict[str, Any]) -> Dict[str, Any]:
+    now_iso = datetime.now(timezone.utc).isoformat()
+    title = str(payload.get("title") or "").strip()
+    if not title:
+        raise ValueError("Recipe title is required.")
+
+    ings_clean = []
+    for ing in payload.get("ingredients") or []:
+        if not isinstance(ing, dict):
+            continue
+        name = str(ing.get("item") or "").strip()
+        if not name:
+            continue
+        ings_clean.append(
+            {
+                "amount": float(ing["amount"]) if ing.get("amount") is not None else None,
+                "unit": str(ing.get("unit") or "").strip(),
+                "item": name,
+                "prep": str(ing.get("prep") or "").strip(),
+                "aisle": classify_aisle(name, str(ing.get("aisle") or "Other")),
+                "optional": bool(ing.get("optional", False)),
+            }
+        )
+
+    steps_clean = []
+    for idx, st in enumerate(payload.get("steps") or [], 1):
+        if not isinstance(st, dict):
+            continue
+        inst = str(st.get("instruction") or "").strip()
+        if not inst:
+            continue
+        dur = st.get("duration_sec")
+        if dur is None:
+            dur = parse_step_duration_seconds(inst)
+        else:
+            dur = int(dur)
+        steps_clean.append(
+            {
+                "step_num": idx,
+                "instruction": inst,
+                "duration_sec": dur,
+                "tip": str(st.get("tip") or "").strip(),
+            }
+        )
+
+    cur = conn.execute(
+        """
+        INSERT INTO chef_recipes (
+            title, subtitle, description, cuisine, category, servings,
+            prep_minutes, cook_minutes, ingredients_json, steps_json,
+            tags_json, equipment_json, calories, protein_g, carbs_g, fat_g,
+            source_type, source_url, image_url, notes, favorite, rating,
+            cook_count, last_cooked_at, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, ?)
+        """,
+        (
+            title,
+            str(payload.get("subtitle") or "").strip(),
+            str(payload.get("description") or "").strip(),
+            str(payload.get("cuisine") or "").strip(),
+            str(payload.get("category") or "Dinner").strip() or "Dinner",
+            max(1, int(payload.get("servings") or 4)),
+            max(0, int(payload.get("prep_minutes") if payload.get("prep_minutes") is not None else 15)),
+            max(0, int(payload.get("cook_minutes") if payload.get("cook_minutes") is not None else 25)),
+            json.dumps(ings_clean),
+            json.dumps(steps_clean),
+            json.dumps([str(t).strip() for t in (payload.get("tags") or []) if str(t).strip()]),
+            json.dumps([str(e).strip() for e in (payload.get("equipment") or []) if str(e).strip()]),
+            int(payload["calories"]) if payload.get("calories") is not None else None,
+            int(payload["protein_g"]) if payload.get("protein_g") is not None else None,
+            int(payload["carbs_g"]) if payload.get("carbs_g") is not None else None,
+            int(payload["fat_g"]) if payload.get("fat_g") is not None else None,
+            str(payload.get("source_type") or "manual").strip() or "manual",
+            str(payload.get("source_url") or "").strip(),
+            str(payload.get("image_url") or "").strip(),
+            str(payload.get("notes") or "").strip(),
+            1 if payload.get("favorite") else 0,
+            int(payload["rating"]) if payload.get("rating") is not None else None,
+            now_iso,
+            now_iso,
+        ),
+    )
+    conn.commit()
+    return get_recipe(conn, int(cur.lastrowid))  # type: ignore[return-value]
+
+
+def update_recipe(conn: sqlite3.Connection, recipe_id: int, updates: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    existing = get_recipe(conn, recipe_id)
+    if existing is None:
+        return None
+    now_iso = datetime.now(timezone.utc).isoformat()
+    merged = {**existing}
+    for k, v in updates.items():
+        if v is not None:
+            merged[k] = v
+
+    ings_clean = []
+    for ing in merged.get("ingredients") or []:
+        if not isinstance(ing, dict):
+            continue
+        name = str(ing.get("item") or "").strip()
+        if not name:
+            continue
+        ings_clean.append(
+            {
+                "amount": float(ing["amount"]) if ing.get("amount") is not None else None,
+                "unit": str(ing.get("unit") or "").strip(),
+                "item": name,
+                "prep": str(ing.get("prep") or "").strip(),
+                "aisle": classify_aisle(name, str(ing.get("aisle") or "Other")),
+                "optional": bool(ing.get("optional", False)),
+            }
+        )
+
+    steps_clean = []
+    for idx, st in enumerate(merged.get("steps") or [], 1):
+        if not isinstance(st, dict):
+            continue
+        inst = str(st.get("instruction") or "").strip()
+        if not inst:
+            continue
+        dur = st.get("duration_sec")
+        if dur is None:
+            dur = parse_step_duration_seconds(inst)
+        else:
+            dur = int(dur)
+        steps_clean.append(
+            {
+                "step_num": idx,
+                "instruction": inst,
+                "duration_sec": dur,
+                "tip": str(st.get("tip") or "").strip(),
+            }
+        )
+
+    conn.execute(
+        """
+        UPDATE chef_recipes SET
+            title = ?, subtitle = ?, description = ?, cuisine = ?, category = ?,
+            servings = ?, prep_minutes = ?, cook_minutes = ?,
+            ingredients_json = ?, steps_json = ?, tags_json = ?, equipment_json = ?,
+            calories = ?, protein_g = ?, carbs_g = ?, fat_g = ?,
+            source_type = ?, source_url = ?, image_url = ?, notes = ?,
+            favorite = ?, rating = ?, updated_at = ?
+        WHERE id = ?
+        """,
+        (
+            str(merged.get("title") or "").strip() or existing["title"],
+            str(merged.get("subtitle") or "").strip(),
+            str(merged.get("description") or "").strip(),
+            str(merged.get("cuisine") or "").strip(),
+            str(merged.get("category") or "Dinner").strip() or "Dinner",
+            max(1, int(merged.get("servings") or 4)),
+            max(0, int(merged.get("prep_minutes") if merged.get("prep_minutes") is not None else 15)),
+            max(0, int(merged.get("cook_minutes") if merged.get("cook_minutes") is not None else 25)),
+            json.dumps(ings_clean),
+            json.dumps(steps_clean),
+            json.dumps([str(t).strip() for t in (merged.get("tags") or []) if str(t).strip()]),
+            json.dumps([str(e).strip() for e in (merged.get("equipment") or []) if str(e).strip()]),
+            int(merged["calories"]) if merged.get("calories") is not None else None,
+            int(merged["protein_g"]) if merged.get("protein_g") is not None else None,
+            int(merged["carbs_g"]) if merged.get("carbs_g") is not None else None,
+            int(merged["fat_g"]) if merged.get("fat_g") is not None else None,
+            str(merged.get("source_type") or "manual").strip(),
+            str(merged.get("source_url") or "").strip(),
+            str(merged.get("image_url") or "").strip(),
+            str(merged.get("notes") or "").strip(),
+            1 if merged.get("favorite") else 0,
+            int(merged["rating"]) if merged.get("rating") is not None else None,
+            now_iso,
+            recipe_id,
+        ),
+    )
+    conn.commit()
+    return get_recipe(conn, recipe_id)
+
+
+def delete_recipe(conn: sqlite3.Connection, recipe_id: int) -> bool:
+    cur = conn.execute("DELETE FROM chef_recipes WHERE id = ?", (recipe_id,))
+    conn.commit()
+    return cur.rowcount > 0
+
+
+def toggle_favorite(conn: sqlite3.Connection, recipe_id: int) -> Optional[Dict[str, Any]]:
+    row = conn.execute("SELECT favorite FROM chef_recipes WHERE id = ?", (recipe_id,)).fetchone()
+    if row is None:
+        return None
+    new_fav = 0 if int(row["favorite"] or 0) else 1
+    now_iso = datetime.now(timezone.utc).isoformat()
+    conn.execute(
+        "UPDATE chef_recipes SET favorite = ?, updated_at = ? WHERE id = ?",
+        (new_fav, now_iso, recipe_id),
+    )
+    conn.commit()
+    return get_recipe(conn, recipe_id)
+
+
+def add_cook_log(
+    conn: sqlite3.Connection,
+    recipe_id: int,
+    *,
+    rating: Optional[int] = None,
+    notes: str = "",
+    tweaks: str = "",
+    photo_url: str = "",
+) -> Optional[Dict[str, Any]]:
+    rec = conn.execute("SELECT id, cook_count FROM chef_recipes WHERE id = ?", (recipe_id,)).fetchone()
+    if rec is None:
+        return None
+    now_iso = datetime.now(timezone.utc).isoformat()
+    cur = conn.execute(
+        """
+        INSERT INTO chef_cook_logs (recipe_id, cooked_at, rating, notes, tweaks, photo_url)
+        VALUES (?, ?, ?, ?, ?, ?)
+        """,
+        (recipe_id, now_iso, rating, notes.strip(), tweaks.strip(), photo_url.strip()),
+    )
+    if rating is not None:
+        conn.execute(
+            """
+            UPDATE chef_recipes
+            SET cook_count = COALESCE(cook_count, 0) + 1,
+                last_cooked_at = ?,
+                rating = ?,
+                updated_at = ?
+            WHERE id = ?
+            """,
+            (now_iso, int(rating), now_iso, recipe_id),
+        )
+    else:
+        conn.execute(
+            """
+            UPDATE chef_recipes
+            SET cook_count = COALESCE(cook_count, 0) + 1,
+                last_cooked_at = ?,
+                updated_at = ?
+            WHERE id = ?
+            """,
+            (now_iso, now_iso, recipe_id),
+        )
+    conn.commit()
+    row = conn.execute("SELECT * FROM chef_cook_logs WHERE id = ?", (cur.lastrowid,)).fetchone()
+    return _row_to_cook_log(row)
+
+
+def delete_cook_log(conn: sqlite3.Connection, recipe_id: int, log_id: int) -> bool:
+    cur = conn.execute(
+        "DELETE FROM chef_cook_logs WHERE id = ? AND recipe_id = ?",
+        (log_id, recipe_id),
+    )
+    conn.commit()
+    return cur.rowcount > 0
+
+
+def list_meal_plan(
+    conn: sqlite3.Connection,
+    *,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+) -> List[Dict[str, Any]]:
+    params: List[Any] = []
+    clauses: List[str] = []
+    if start_date:
+        clauses.append("plan_date >= ?")
+        params.append(start_date)
+    if end_date:
+        clauses.append("plan_date <= ?")
+        params.append(end_date)
+    where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    rows = conn.execute(
+        f"SELECT * FROM chef_meal_plan {where} ORDER BY plan_date ASC, id ASC",
+        params,
+    ).fetchall()
+
+    recipe_ids = {int(r["recipe_id"]) for r in rows if r["recipe_id"] is not None}
+    recipe_map: Dict[int, Dict[str, Any]] = {}
+    if recipe_ids:
+        placeholders = ",".join("?" for _ in recipe_ids)
+        for rr in conn.execute(
+            f"SELECT * FROM chef_recipes WHERE id IN ({placeholders})",
+            sorted(recipe_ids),
+        ).fetchall():
+            recipe_map[int(rr["id"])] = _row_to_recipe(rr)
+
+    out: List[Dict[str, Any]] = []
+    for r in rows:
+        rid = int(r["recipe_id"]) if r["recipe_id"] is not None else None
+        out.append(
+            {
+                "id": int(r["id"]),
+                "plan_date": str(r["plan_date"]),
+                "meal_slot": str(r["meal_slot"] or "dinner"),
+                "recipe_id": rid,
+                "custom_title": str(r["custom_title"] or ""),
+                "servings": int(r["servings"] or 4),
+                "prep_reminder_time": str(r["prep_reminder_time"] or ""),
+                "prep_reminder_text": str(r["prep_reminder_text"] or ""),
+                "notes": str(r["notes"] or ""),
+                "created_at": str(r["created_at"]),
+                "updated_at": str(r["updated_at"]),
+                "recipe": recipe_map.get(rid) if rid is not None else None,
+            }
+        )
+    return out
+
+
+def create_meal_plan_entry(conn: sqlite3.Connection, payload: Dict[str, Any]) -> Dict[str, Any]:
+    now_iso = datetime.now(timezone.utc).isoformat()
+    plan_date = str(payload.get("plan_date") or "").strip()
+    if not plan_date:
+        raise ValueError("plan_date is required (YYYY-MM-DD).")
+    rid = payload.get("recipe_id")
+    if rid is not None:
+        if conn.execute("SELECT 1 FROM chef_recipes WHERE id = ?", (int(rid),)).fetchone() is None:
+            raise ValueError(f"Recipe #{rid} not found.")
+    cur = conn.execute(
+        """
+        INSERT INTO chef_meal_plan (
+            plan_date, meal_slot, recipe_id, custom_title, servings,
+            prep_reminder_time, prep_reminder_text, notes, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            plan_date,
+            str(payload.get("meal_slot") or "dinner").strip().lower() or "dinner",
+            int(rid) if rid is not None else None,
+            str(payload.get("custom_title") or "").strip(),
+            max(1, int(payload.get("servings") or 4)),
+            str(payload.get("prep_reminder_time") or "").strip(),
+            str(payload.get("prep_reminder_text") or "").strip(),
+            str(payload.get("notes") or "").strip(),
+            now_iso,
+            now_iso,
+        ),
+    )
+    conn.commit()
+    rows = list_meal_plan(conn)
+    for item in rows:
+        if item["id"] == int(cur.lastrowid):
+            return item
+    raise RuntimeError("Inserted meal plan entry not found")
+
+
+def update_meal_plan_entry(conn: sqlite3.Connection, entry_id: int, updates: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    row = conn.execute("SELECT * FROM chef_meal_plan WHERE id = ?", (entry_id,)).fetchone()
+    if row is None:
+        return None
+    merged = dict(row)
+    for k, v in updates.items():
+        if v is not None:
+            merged[k] = v
+    now_iso = datetime.now(timezone.utc).isoformat()
+    conn.execute(
+        """
+        UPDATE chef_meal_plan SET
+            plan_date = ?, meal_slot = ?, recipe_id = ?, custom_title = ?,
+            servings = ?, prep_reminder_time = ?, prep_reminder_text = ?,
+            notes = ?, updated_at = ?
+        WHERE id = ?
+        """,
+        (
+            str(merged["plan_date"]),
+            str(merged.get("meal_slot") or "dinner").strip().lower(),
+            int(merged["recipe_id"]) if merged.get("recipe_id") is not None else None,
+            str(merged.get("custom_title") or "").strip(),
+            max(1, int(merged.get("servings") or 4)),
+            str(merged.get("prep_reminder_time") or "").strip(),
+            str(merged.get("prep_reminder_text") or "").strip(),
+            str(merged.get("notes") or "").strip(),
+            now_iso,
+            entry_id,
+        ),
+    )
+    conn.commit()
+    for item in list_meal_plan(conn):
+        if item["id"] == entry_id:
+            return item
+    return None
+
+
+def delete_meal_plan_entry(conn: sqlite3.Connection, entry_id: int) -> bool:
+    cur = conn.execute("DELETE FROM chef_meal_plan WHERE id = ?", (entry_id,))
+    conn.commit()
+    return cur.rowcount > 0
+
+
+def list_grocery_items(conn: sqlite3.Connection) -> List[Dict[str, Any]]:
+    rows = conn.execute(
+        "SELECT * FROM chef_grocery_items ORDER BY checked ASC, aisle ASC, item_name ASC, id ASC"
+    ).fetchall()
+    return [_row_to_grocery(r) for r in rows]
+
+
+def add_or_merge_grocery_item(
+    conn: sqlite3.Connection,
+    *,
+    item_name: str,
+    amount: Optional[float] = None,
+    unit: str = "",
+    aisle: Optional[str] = None,
+    source_recipe_id: Optional[int] = None,
+    notes: str = "",
+) -> Dict[str, Any]:
+    clean_name = re.sub(r"\s+", " ", (item_name or "").strip())
+    if not clean_name:
+        raise ValueError("Grocery item name is required.")
+    norm_name, norm_unit = _normalize_item_key(clean_name, unit)
+    target_aisle = classify_aisle(clean_name, aisle)
+    now_iso = datetime.now(timezone.utc).isoformat()
+
+    unchecked_rows = conn.execute(
+        "SELECT * FROM chef_grocery_items WHERE checked = 0"
+    ).fetchall()
+    for row in unchecked_rows:
+        r_name, r_unit = _normalize_item_key(row["item_name"], row["unit"])
+        if r_name == norm_name and r_unit == norm_unit:
+            existing_amt = float(row["amount"]) if row["amount"] is not None else None
+            if existing_amt is not None and amount is not None:
+                new_amt: Optional[float] = round(existing_amt + float(amount), 3)
+            elif amount is not None:
+                new_amt = round(float(amount), 3)
+            else:
+                new_amt = existing_amt
+            src_ids = _loads_json_list(row["source_recipe_ids_json"])
+            src_set = []
+            for x in src_ids:
+                try:
+                    ix = int(x)
+                    if ix not in src_set:
+                        src_set.append(ix)
+                except (TypeError, ValueError):
+                    pass
+            if source_recipe_id is not None and int(source_recipe_id) not in src_set:
+                src_set.append(int(source_recipe_id))
+            merged_notes = str(row["notes"] or "").strip()
+            if notes.strip() and notes.strip() not in merged_notes:
+                merged_notes = f"{merged_notes}; {notes.strip()}".strip("; ")
+            conn.execute(
+                """
+                UPDATE chef_grocery_items
+                SET amount = ?, source_recipe_ids_json = ?, notes = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (new_amt, json.dumps(src_set), merged_notes, now_iso, row["id"]),
+            )
+            conn.commit()
+            updated = conn.execute(
+                "SELECT * FROM chef_grocery_items WHERE id = ?", (row["id"],)
+            ).fetchone()
+            return _row_to_grocery(updated)
+
+    src_list = [int(source_recipe_id)] if source_recipe_id is not None else []
+    amt_val = round(float(amount), 3) if amount is not None else None
+    cur = conn.execute(
+        """
+        INSERT INTO chef_grocery_items (
+            item_name, amount, unit, aisle, checked, source_recipe_ids_json, notes, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?)
+        """,
+        (clean_name, amt_val, norm_unit, target_aisle, json.dumps(src_list), notes.strip(), now_iso, now_iso),
+    )
+    conn.commit()
+    row = conn.execute("SELECT * FROM chef_grocery_items WHERE id = ?", (cur.lastrowid,)).fetchone()
+    return _row_to_grocery(row)
+
+
+def update_grocery_item(conn: sqlite3.Connection, item_id: int, updates: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    row = conn.execute("SELECT * FROM chef_grocery_items WHERE id = ?", (item_id,)).fetchone()
+    if row is None:
+        return None
+    merged = dict(row)
+    for k, v in updates.items():
+        if v is not None:
+            merged[k] = v
+    now_iso = datetime.now(timezone.utc).isoformat()
+    clean_name = str(merged["item_name"]).strip() or str(row["item_name"])
+    target_aisle = classify_aisle(clean_name, str(merged.get("aisle") or "Other"))
+    conn.execute(
+        """
+        UPDATE chef_grocery_items
+        SET item_name = ?, amount = ?, unit = ?, aisle = ?, checked = ?, notes = ?, updated_at = ?
+        WHERE id = ?
+        """,
+        (
+            clean_name,
+            float(merged["amount"]) if merged.get("amount") is not None else None,
+            str(merged.get("unit") or "").strip(),
+            target_aisle,
+            1 if merged.get("checked") else 0,
+            str(merged.get("notes") or "").strip(),
+            now_iso,
+            item_id,
+        ),
+    )
+    conn.commit()
+    updated = conn.execute("SELECT * FROM chef_grocery_items WHERE id = ?", (item_id,)).fetchone()
+    return _row_to_grocery(updated)
+
+
+def delete_grocery_item(conn: sqlite3.Connection, item_id: int) -> bool:
+    cur = conn.execute("DELETE FROM chef_grocery_items WHERE id = ?", (item_id,))
+    conn.commit()
+    return cur.rowcount > 0
+
+
+def clear_checked_groceries(conn: sqlite3.Connection) -> int:
+    cur = conn.execute("DELETE FROM chef_grocery_items WHERE checked = 1")
+    conn.commit()
+    return int(cur.rowcount or 0)
+
+
+def add_recipe_to_grocery_list(
+    conn: sqlite3.Connection,
+    recipe_id: int,
+    *,
+    target_servings: Optional[int] = None,
+) -> Dict[str, Any]:
+    rec = get_recipe(conn, recipe_id)
+    if rec is None:
+        raise ValueError(f"Recipe #{recipe_id} not found.")
+    base_servings = max(1, int(rec["servings"] or 4))
+    desired = max(1, int(target_servings or base_servings))
+    scale = desired / base_servings
+
+    added = 0
+    for ing in rec["ingredients"]:
+        amt = ing.get("amount")
+        scaled_amt = round(float(amt) * scale, 2) if amt is not None else None
+        add_or_merge_grocery_item(
+            conn,
+            item_name=ing["item"],
+            amount=scaled_amt,
+            unit=ing.get("unit") or "",
+            aisle=ing.get("aisle"),
+            source_recipe_id=recipe_id,
+        )
+        added += 1
+    return {
+        "added_count": added,
+        "recipe_id": recipe_id,
+        "recipe_title": rec["title"],
+        "servings": desired,
+        "items": list_grocery_items(conn),
+    }
+
+
+def sync_meal_plan_to_grocery_list(
+    conn: sqlite3.Connection,
+    *,
+    start_date: str,
+    end_date: str,
+    clear_checked_first: bool = False,
+) -> Dict[str, Any]:
+    if clear_checked_first:
+        clear_checked_groceries(conn)
+    entries = list_meal_plan(conn, start_date=start_date, end_date=end_date)
+    recipes_processed = 0
+    ingredients_added = 0
+    for entry in entries:
+        rid = entry.get("recipe_id")
+        if rid is None or entry.get("recipe") is None:
+            continue
+        res = add_recipe_to_grocery_list(
+            conn,
+            int(rid),
+            target_servings=int(entry.get("servings") or 4),
+        )
+        recipes_processed += 1
+        ingredients_added += int(res["added_count"])
+    return {
+        "recipes_processed": recipes_processed,
+        "ingredients_added": ingredients_added,
+        "items": list_grocery_items(conn),
+    }
+
+
+def format_grocery_list_for_telegram(conn: sqlite3.Connection) -> str:
+    items = [it for it in list_grocery_items(conn) if not it["checked"]]
+    if not items:
+        return "🛒 Chef Grocery List is empty (nothing unchecked)."
+    grouped: Dict[str, List[Dict[str, Any]]] = {}
+    for it in items:
+        grouped.setdefault(it["aisle"] or "Other", []).append(it)
+
+    lines = [f"🛒 Chef Grocery List ({len(items)} items)", ""]
+    for aisle in VALID_AISLES:
+        bucket = grouped.get(aisle)
+        if not bucket:
+            continue
+        lines.append(f"• {aisle}")
+        for it in bucket:
+            qty_parts = []
+            if it["amount"] is not None:
+                amt = it["amount"]
+                qty_parts.append(str(int(amt)) if float(amt).is_integer() else f"{amt:g}")
+            if it["unit"]:
+                qty_parts.append(it["unit"])
+            prefix = f"{' '.join(qty_parts)} " if qty_parts else ""
+            lines.append(f"  [ ] {prefix}{it['item_name']}")
+        lines.append("")
+    return "\n".join(lines).strip()

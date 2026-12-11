@@ -10,6 +10,8 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from .apps.baseball.router import router as baseball_router
+from .apps.chef.db import init_chef_db
+from .apps.chef.router import router as chef_router
 from .apps.essays.router import router as essays_router
 from .apps.sitroom.router import router as sitroom_router
 from .apps.watchroom.firetv import clear_firetv_sessions
@@ -78,6 +80,7 @@ async def _background_refresh_loop():
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     init_db()
+    init_chef_db()
     init_trips_db()
     init_games_db()
     init_sidequest_db()
@@ -129,6 +132,7 @@ _PATH_APP_PREFIXES = (
     ("/api/metis/", "metis"),
     ("/api/essays/", "essays"),
     ("/api/baseball/", "baseball"),
+    ("/api/chef/", "chef"),
     ("/api/sitroom/", "sitroom"),
     ("/api/watchroom/", "watchroom"),
     ("/api/trips/", "trips"),
@@ -193,6 +197,7 @@ app.include_router(stocks.router)
 app.include_router(insider.router)
 app.include_router(essays_router)
 app.include_router(baseball_router)
+app.include_router(chef_router)
 app.include_router(sitroom_router)
 app.include_router(watchroom_router)
 app.include_router(trips_router)

@@ -1,0 +1,265 @@
+from __future__ import annotations
+
+from typing import Any, Dict, List, Optional
+
+from pydantic import BaseModel, Field
+
+
+class IngredientItem(BaseModel):
+    amount: Optional[float] = None
+    unit: str = ""
+    item: str
+    prep: str = ""
+    aisle: str = "Other"
+    optional: bool = False
+
+
+class StepItem(BaseModel):
+    step_num: int = 1
+    instruction: str
+    duration_sec: Optional[int] = None
+    tip: str = ""
+
+
+class NutritionInfo(BaseModel):
+    calories: Optional[int] = None
+    protein_g: Optional[int] = None
+    carbs_g: Optional[int] = None
+    fat_g: Optional[int] = None
+
+
+class CookLogCreate(BaseModel):
+    rating: Optional[int] = Field(default=None, ge=1, le=5)
+    notes: str = ""
+    tweaks: str = ""
+    photo_url: str = ""
+
+
+class CookLogItem(BaseModel):
+    id: int
+    recipe_id: int
+    cooked_at: str
+    rating: Optional[int] = None
+    notes: str = ""
+    tweaks: str = ""
+    photo_url: str = ""
+
+
+class RecipeCreate(BaseModel):
+    title: str
+    subtitle: str = ""
+    description: str = ""
+    cuisine: str = ""
+    category: str = "Dinner"
+    servings: int = Field(default=4, ge=1, le=48)
+    prep_minutes: int = Field(default=15, ge=0, le=1440)
+    cook_minutes: int = Field(default=25, ge=0, le=1440)
+    ingredients: List[IngredientItem] = Field(default_factory=list)
+    steps: List[StepItem] = Field(default_factory=list)
+    tags: List[str] = Field(default_factory=list)
+    equipment: List[str] = Field(default_factory=list)
+    calories: Optional[int] = None
+    protein_g: Optional[int] = None
+    carbs_g: Optional[int] = None
+    fat_g: Optional[int] = None
+    source_type: str = "manual"
+    source_url: str = ""
+    image_url: str = ""
+    notes: str = ""
+    favorite: bool = False
+    rating: Optional[int] = Field(default=None, ge=1, le=5)
+
+
+class RecipeUpdate(BaseModel):
+    title: Optional[str] = None
+    subtitle: Optional[str] = None
+    description: Optional[str] = None
+    cuisine: Optional[str] = None
+    category: Optional[str] = None
+    servings: Optional[int] = Field(default=None, ge=1, le=48)
+    prep_minutes: Optional[int] = Field(default=None, ge=0, le=1440)
+    cook_minutes: Optional[int] = Field(default=None, ge=0, le=1440)
+    ingredients: Optional[List[IngredientItem]] = None
+    steps: Optional[List[StepItem]] = None
+    tags: Optional[List[str]] = None
+    equipment: Optional[List[str]] = None
+    calories: Optional[int] = None
+    protein_g: Optional[int] = None
+    carbs_g: Optional[int] = None
+    fat_g: Optional[int] = None
+    source_type: Optional[str] = None
+    source_url: Optional[str] = None
+    image_url: Optional[str] = None
+    notes: Optional[str] = None
+    favorite: Optional[bool] = None
+    rating: Optional[int] = Field(default=None, ge=1, le=5)
+
+
+class RecipeItem(BaseModel):
+    id: int
+    title: str
+    subtitle: str = ""
+    description: str = ""
+    cuisine: str = ""
+    category: str = "Dinner"
+    servings: int = 4
+    prep_minutes: int = 15
+    cook_minutes: int = 25
+    total_minutes: int = 40
+    ingredients: List[IngredientItem] = Field(default_factory=list)
+    steps: List[StepItem] = Field(default_factory=list)
+    tags: List[str] = Field(default_factory=list)
+    equipment: List[str] = Field(default_factory=list)
+    calories: Optional[int] = None
+    protein_g: Optional[int] = None
+    carbs_g: Optional[int] = None
+    fat_g: Optional[int] = None
+    source_type: str = "manual"
+    source_url: str = ""
+    image_url: str = ""
+    notes: str = ""
+    favorite: bool = False
+    rating: Optional[int] = None
+    cook_count: int = 0
+    last_cooked_at: Optional[str] = None
+    created_at: str
+    updated_at: str
+    logs: List[CookLogItem] = Field(default_factory=list)
+
+
+class MealPlanEntryCreate(BaseModel):
+    plan_date: str
+    meal_slot: str = "dinner"
+    recipe_id: Optional[int] = None
+    custom_title: str = ""
+    servings: int = Field(default=4, ge=1, le=48)
+    prep_reminder_time: str = ""
+    prep_reminder_text: str = ""
+    notes: str = ""
+
+
+class MealPlanEntryUpdate(BaseModel):
+    plan_date: Optional[str] = None
+    meal_slot: Optional[str] = None
+    recipe_id: Optional[int] = None
+    custom_title: Optional[str] = None
+    servings: Optional[int] = Field(default=None, ge=1, le=48)
+    prep_reminder_time: Optional[str] = None
+    prep_reminder_text: Optional[str] = None
+    notes: Optional[str] = None
+
+
+class MealPlanEntryItem(BaseModel):
+    id: int
+    plan_date: str
+    meal_slot: str = "dinner"
+    recipe_id: Optional[int] = None
+    custom_title: str = ""
+    servings: int = 4
+    prep_reminder_time: str = ""
+    prep_reminder_text: str = ""
+    notes: str = ""
+    created_at: str
+    updated_at: str
+    recipe: Optional[RecipeItem] = None
+
+
+class GroceryItemCreate(BaseModel):
+    item_name: str
+    amount: Optional[float] = None
+    unit: str = ""
+    aisle: Optional[str] = None
+    notes: str = ""
+
+
+class GroceryItemUpdate(BaseModel):
+    item_name: Optional[str] = None
+    amount: Optional[float] = None
+    unit: Optional[str] = None
+    aisle: Optional[str] = None
+    checked: Optional[bool] = None
+    notes: Optional[str] = None
+
+
+class GroceryItem(BaseModel):
+    id: int
+    item_name: str
+    amount: Optional[float] = None
+    unit: str = ""
+    aisle: str = "Other"
+    checked: bool = False
+    source_recipe_ids: List[int] = Field(default_factory=list)
+    notes: str = ""
+    created_at: str
+    updated_at: str
+
+
+class ChefSettingsUpdate(BaseModel):
+    default_servings: Optional[int] = Field(default=None, ge=1, le=24)
+    dietary_notes: Optional[str] = None
+    equipment: Optional[List[str]] = None
+
+
+class ChefSettingsResponse(BaseModel):
+    default_servings: int = 4
+    dietary_notes: str = ""
+    equipment: List[str] = Field(default_factory=list)
+
+
+class ChefOverviewResponse(BaseModel):
+    recipe_count: int = 0
+    favorite_count: int = 0
+    planned_this_week_count: int = 0
+    unchecked_grocery_count: int = 0
+    settings: ChefSettingsResponse
+    tonight_meals: List[MealPlanEntryItem] = Field(default_factory=list)
+    recent_recipes: List[RecipeItem] = Field(default_factory=list)
+
+
+class ImportUrlRequest(BaseModel):
+    url: str
+
+
+class ImportYouTubeRequest(BaseModel):
+    url: str
+
+
+class TonightMatchRequest(BaseModel):
+    ingredients: List[str] = Field(default_factory=list)
+    mood: str = ""
+    max_minutes: Optional[int] = None
+    max_calories: Optional[int] = None
+    include_ai: bool = True
+
+
+class AiGenerateRecipeRequest(BaseModel):
+    prompt: str
+    servings: Optional[int] = Field(default=None, ge=1, le=24)
+    ingredients: List[str] = Field(default_factory=list)
+    max_minutes: Optional[int] = None
+    max_calories: Optional[int] = None
+
+
+class RemixRecipeRequest(BaseModel):
+    instruction: str
+
+
+class AskChefRequest(BaseModel):
+    question: str
+    current_step: Optional[int] = None
+
+
+class AutofillMealPlanRequest(BaseModel):
+    start_date: str
+    days: int = Field(default=5, ge=1, le=14)
+    preferences: str = ""
+
+
+class MealPlanToGroceriesRequest(BaseModel):
+    start_date: str
+    end_date: str
+    clear_checked_first: bool = False
+
+
+class AddRecipeGroceriesRequest(BaseModel):
+    servings: Optional[int] = Field(default=None, ge=1, le=48)

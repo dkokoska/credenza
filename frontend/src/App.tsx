@@ -15,6 +15,9 @@ const PhoneWifiDropPage = React.lazy(() =>
 const PhotoTvAmbientPage = React.lazy(() =>
   import("./apps/photos/pages/PhotoTvAmbientPage").then((m) => ({ default: m.PhotoTvAmbientPage }))
 );
+const CookModePage = React.lazy(() =>
+  import("./apps/chef/pages/CookModePage").then((m) => ({ default: m.CookModePage }))
+);
 
 export function App() {
   const [hash, setHash] = useState<string>(() => window.location.hash || "");
@@ -173,6 +176,20 @@ export function App() {
     return (
       <Suspense fallback={<div className="py-16 text-center text-sm text-slate-400">Loading TV Slideshow...</div>}>
         <PhotoTvAmbientPage hash={hash} onNavigateHash={navigateHash} />
+      </Suspense>
+    );
+  }
+
+  const cookMatch = cleanStandaloneHash.match(/^#\/chef\/cook\/(\d+)$/i);
+  if (cookMatch) {
+    const recipeId = Number(cookMatch[1]);
+    return (
+      <Suspense fallback={<div className="py-16 text-center text-sm text-slate-400">Loading Chef Cook Mode...</div>}>
+        <CookModePage
+          recipeId={recipeId}
+          onExit={() => navigateHash("#/chef/vault")}
+          onNavigateHash={navigateHash}
+        />
       </Suspense>
     );
   }

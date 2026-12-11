@@ -1,0 +1,624 @@
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+import re
+from typing import Any, Dict, List, Optional
+import uuid
+from zoneinfo import ZoneInfo
+
+from fastapi import APIRouter, File, HTTPException, Query, UploadFile
+from fastapi.responses import FileResponse
+
+from ...core.database import get_connection
+from ...core.metis_telegram import send_telegram_push
+from .ai_chef import (
+    ask_chef_in_kitchen,
+    autofill_meal_plan,
+    estimate_recipe_nutrition,
+    generate_full_recipe,
+    match_and_suggest_tonight,
+    remix_recipe,
+)
+from .db import (
+    CHEF_MEDIA_DIR,
+    add_cook_log,
+    add_or_merge_grocery_item,
+    add_recipe_to_grocery_list,
+    clear_checked_groceries,
+    create_meal_plan_entry,
+    create_recipe,
+    delete_cook_log,
+    delete_grocery_item,
+    delete_meal_plan_entry,
+    delete_recipe,
+    format_grocery_list_for_telegram,
+    get_chef_connection,
+    get_chef_settings,
+    get_recipe,
+    list_grocery_items,
+    list_meal_plan,
+    list_recipes,
+    sync_meal_plan_to_grocery_list,
+    toggle_favorite,
+    update_chef_settings,
+    update_grocery_item,
+    update_meal_plan_entry,
+    update_recipe,
+)
+from .ingest import (
+    _image_bytes_to_jpeg,
+    extract_ingredients_from_photo,
+    extract_recipe_from_photo,
+    import_recipe_from_youtube,
+    scrape_recipe_from_url,
+)
+from .models import (
+    AddRecipeGroceriesRequest,
+    AiGenerateRecipeRequest,
+    AskChefRequest,
+    AutofillMealPlanRequest,
+    ChefOverviewResponse,
+    ChefSettingsResponse,
+    ChefSettingsUpdate,
+    CookLogCreate,
+    CookLogItem,
+    GroceryItem,
+    GroceryItemCreate,
+    GroceryItemUpdate,
+    ImportUrlRequest,
+    ImportYouTubeRequest,
+    MealPlanEntryCreate,
+    MealPlanEntryItem,
+    MealPlanEntryUpdate,
+    MealPlanToGroceriesRequest,
+    NutritionInfo,
+    RecipeCreate,
+    RecipeItem,
+    RecipeUpdate,
+    RemixRecipeRequest,
+    TonightMatchRequest,
+)
+
+router = APIRouter(prefix="/api/chef", tags=["chef"])
+
+_SAFE_MEDIA_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+
+
+def _today_et_date() -> datetime:
+    try:
+        return datetime.now(ZoneInfo("America/New_York"))
+    except Exception:
+        return datetime.utcnow()
+
+
+@router.get("/overview", response_model=ChefOverviewResponse)
+def get_overview():
+    conn = get_chef_connection()
+    try:
+        now_et = _today_et_date().date()
+        today_str = now_et.isoformat()
+        week_end = (now_et + timedelta(days=6)).isoformat()
+
+        rec_cnt = conn.execute("SELECT COUNT(*) AS c FROM chef_recipes").fetchone()["c"]
+        fav_cnt = conn.execute("SELECT COUNT(*) AS c FROM chef_recipes WHERE favorite = 1").fetchone()["c"]
+        plan_week = list_meal_plan(conn, start_date=today_str, end_date=week_end)
+        tonight = [m for m in plan_week if m["plan_date"] == today_str]
+        unchecked_cnt = conn.execute(
+            "SELECT COUNT(*) AS c FROM chef_grocery_items WHERE checked = 0"
+        ).fetchone()["c"]
+        settings = get_chef_settings(conn)
+        recent = list_recipes(conn, limit=6)
+        return {
+            "recipe_count": int(rec_cnt),
+            "favorite_count": int(fav_cnt),
+            "planned_this_week_count": len(plan_week),
+            "unchecked_grocery_count": int(unchecked_cnt),
+            "settings": settings,
+            "tonight_meals": tonight,
+            "recent_recipes": recent,
+        }
+    finally:
+        conn.close()
+
+
+@router.get("/settings", response_model=ChefSettingsResponse)
+def read_chef_settings():
+    conn = get_chef_connection()
+    try:
+        return get_chef_settings(conn)
+    finally:
+        conn.close()
+
+
+@router.put("/settings", response_model=ChefSettingsResponse)
+def save_chef_settings(payload: ChefSettingsUpdate):
+    conn = get_chef_connection()
+    try:
+        return update_chef_settings(
+            conn,
+            default_servings=payload.default_servings,
+            dietary_notes=payload.dietary_notes,
+            equipment=payload.equipment,
+        )
+    finally:
+        conn.close()
+
+
+@router.get("/recipes", response_model=List[RecipeItem])
+def read_recipes(
+    q: str = Query(default=""),
+    category: str = Query(default=""),
+    favorite_only: bool = Query(default=False),
+    max_minutes: Optional[int] = Query(default=None, ge=1),
+    max_calories: Optional[int] = Query(default=None, ge=1),
+    tag: str = Query(default=""),
+):
+    conn = get_chef_connection()
+    try:
+        return list_recipes(
+            conn,
+            q=q,
+            category=category,
+            favorite_only=favorite_only,
+            max_minutes=max_minutes,
+            max_calories=max_calories,
+            tag=tag,
+        )
+    finally:
+        conn.close()
+
+
+@router.post("/recipes", response_model=RecipeItem)
+def create_recipe_endpoint(payload: RecipeCreate):
+    conn = get_chef_connection()
+    try:
+        return create_recipe(conn, payload.model_dump())
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.get("/recipes/{recipe_id}", response_model=RecipeItem)
+def read_recipe_detail(recipe_id: int):
+    conn = get_chef_connection()
+    try:
+        rec = get_recipe(conn, recipe_id)
+        if rec is None:
+            raise HTTPException(status_code=404, detail=f"Recipe #{recipe_id} not found")
+        return rec
+    finally:
+        conn.close()
+
+
+@router.put("/recipes/{recipe_id}", response_model=RecipeItem)
+def update_recipe_endpoint(recipe_id: int, payload: RecipeUpdate):
+    conn = get_chef_connection()
+    try:
+        updated = update_recipe(conn, recipe_id, payload.model_dump(exclude_unset=True))
+        if updated is None:
+            raise HTTPException(status_code=404, detail=f"Recipe #{recipe_id} not found")
+        return updated
+    finally:
+        conn.close()
+
+
+@router.delete("/recipes/{recipe_id}")
+def delete_recipe_endpoint(recipe_id: int):
+    conn = get_chef_connection()
+    try:
+        if not delete_recipe(conn, recipe_id):
+            raise HTTPException(status_code=404, detail=f"Recipe #{recipe_id} not found")
+        return {"deleted": recipe_id}
+    finally:
+        conn.close()
+
+
+@router.post("/recipes/{recipe_id}/favorite", response_model=RecipeItem)
+def toggle_favorite_endpoint(recipe_id: int):
+    conn = get_chef_connection()
+    try:
+        rec = toggle_favorite(conn, recipe_id)
+        if rec is None:
+            raise HTTPException(status_code=404, detail=f"Recipe #{recipe_id} not found")
+        return rec
+    finally:
+        conn.close()
+
+
+@router.post("/recipes/{recipe_id}/photo", response_model=RecipeItem)
+async def upload_recipe_photo(recipe_id: int, file: UploadFile = File(...)):
+    raw = await file.read()
+    try:
+        jpeg_bytes = _image_bytes_to_jpeg(raw, max_dim=1400)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    conn = get_chef_connection()
+    try:
+        if get_recipe(conn, recipe_id) is None:
+            raise HTTPException(status_code=404, detail=f"Recipe #{recipe_id} not found")
+        CHEF_MEDIA_DIR.mkdir(parents=True, exist_ok=True)
+        fname = f"recipe_{recipe_id}_{uuid.uuid4().hex[:10]}.jpg"
+        out_path = CHEF_MEDIA_DIR / fname
+        out_path.write_bytes(jpeg_bytes)
+        updated = update_recipe(conn, recipe_id, {"image_url": f"/api/chef/media/{fname}"})
+        return updated  # type: ignore[return-value]
+    finally:
+        conn.close()
+
+
+@router.get("/media/{filename}")
+def serve_chef_media(filename: str):
+    clean = (filename or "").strip()
+    if not clean or not _SAFE_MEDIA_RE.match(clean):
+        raise HTTPException(status_code=400, detail="Invalid filename")
+    media_root = CHEF_MEDIA_DIR.resolve()
+    target = (media_root / clean).resolve()
+    if not target.is_relative_to(media_root) or not target.is_file():
+        raise HTTPException(status_code=404, detail="Media file not found")
+    return FileResponse(target, media_type="image/jpeg")
+
+
+@router.post("/recipes/{recipe_id}/logs", response_model=CookLogItem)
+def create_cook_log_endpoint(recipe_id: int, payload: CookLogCreate):
+    conn = get_chef_connection()
+    try:
+        item = add_cook_log(
+            conn,
+            recipe_id,
+            rating=payload.rating,
+            notes=payload.notes,
+            tweaks=payload.tweaks,
+            photo_url=payload.photo_url,
+        )
+        if item is None:
+            raise HTTPException(status_code=404, detail=f"Recipe #{recipe_id} not found")
+        return item
+    finally:
+        conn.close()
+
+
+@router.delete("/recipes/{recipe_id}/logs/{log_id}")
+def delete_cook_log_endpoint(recipe_id: int, log_id: int):
+    conn = get_chef_connection()
+    try:
+        if not delete_cook_log(conn, recipe_id, log_id):
+            raise HTTPException(status_code=404, detail="Cook log not found")
+        return {"deleted": log_id}
+    finally:
+        conn.close()
+
+
+@router.post("/recipes/{recipe_id}/estimate-nutrition", response_model=RecipeItem)
+def estimate_nutrition_endpoint(recipe_id: int):
+    chef_conn = get_chef_connection()
+    core_conn = get_connection()
+    try:
+        rec = get_recipe(chef_conn, recipe_id)
+        if rec is None:
+            raise HTTPException(status_code=404, detail=f"Recipe #{recipe_id} not found")
+        est = estimate_recipe_nutrition(
+            core_conn,
+            title=rec["title"],
+            servings=rec["servings"],
+            ingredients=rec["ingredients"],
+        )
+        updated = update_recipe(
+            chef_conn,
+            recipe_id,
+            {
+                "calories": est.get("calories"),
+                "protein_g": est.get("protein_g"),
+                "carbs_g": est.get("carbs_g"),
+                "fat_g": est.get("fat_g"),
+            },
+        )
+        return updated  # type: ignore[return-value]
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        chef_conn.close()
+        core_conn.close()
+
+
+@router.post("/recipes/{recipe_id}/remix")
+def remix_recipe_endpoint(recipe_id: int, payload: RemixRecipeRequest):
+    if not payload.instruction.strip():
+        raise HTTPException(status_code=400, detail="Remix instruction is required")
+    chef_conn = get_chef_connection()
+    core_conn = get_connection()
+    try:
+        return remix_recipe(chef_conn, core_conn, recipe_id=recipe_id, instruction=payload.instruction)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        chef_conn.close()
+        core_conn.close()
+
+
+@router.post("/recipes/{recipe_id}/ask")
+def ask_chef_endpoint(recipe_id: int, payload: AskChefRequest):
+    if not payload.question.strip():
+        raise HTTPException(status_code=400, detail="Question is required")
+    chef_conn = get_chef_connection()
+    core_conn = get_connection()
+    try:
+        rid = recipe_id if recipe_id > 0 else None
+        return ask_chef_in_kitchen(
+            chef_conn,
+            core_conn,
+            recipe_id=rid,
+            question=payload.question,
+            current_step=payload.current_step,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        chef_conn.close()
+        core_conn.close()
+
+
+@router.post("/import/url")
+def import_url_endpoint(payload: ImportUrlRequest):
+    chef_conn = get_chef_connection()
+    core_conn = get_connection()
+    try:
+        return scrape_recipe_from_url(core_conn, chef_conn, payload.url)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        chef_conn.close()
+        core_conn.close()
+
+
+@router.post("/import/youtube")
+def import_youtube_endpoint(payload: ImportYouTubeRequest):
+    chef_conn = get_chef_connection()
+    core_conn = get_connection()
+    try:
+        return import_recipe_from_youtube(core_conn, chef_conn, payload.url)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        chef_conn.close()
+        core_conn.close()
+
+
+@router.post("/import/photo")
+async def import_photo_endpoint(file: UploadFile = File(...)):
+    raw = await file.read()
+    chef_conn = get_chef_connection()
+    core_conn = get_connection()
+    try:
+        return extract_recipe_from_photo(core_conn, chef_conn, raw)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        chef_conn.close()
+        core_conn.close()
+
+
+@router.post("/vision/ingredients")
+async def vision_ingredients_endpoint(file: UploadFile = File(...)):
+    raw = await file.read()
+    core_conn = get_connection()
+    try:
+        return extract_ingredients_from_photo(core_conn, raw)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        core_conn.close()
+
+
+@router.post("/tonight")
+def tonight_match_endpoint(payload: TonightMatchRequest):
+    chef_conn = get_chef_connection()
+    core_conn = get_connection()
+    try:
+        return match_and_suggest_tonight(
+            chef_conn,
+            core_conn,
+            ingredients=payload.ingredients,
+            mood=payload.mood,
+            max_minutes=payload.max_minutes,
+            max_calories=payload.max_calories,
+            include_ai=payload.include_ai,
+        )
+    finally:
+        chef_conn.close()
+        core_conn.close()
+
+
+@router.post("/ai/generate")
+def ai_generate_endpoint(payload: AiGenerateRecipeRequest):
+    if not payload.prompt.strip():
+        raise HTTPException(status_code=400, detail="Recipe prompt is required")
+    chef_conn = get_chef_connection()
+    core_conn = get_connection()
+    try:
+        return generate_full_recipe(
+            chef_conn,
+            core_conn,
+            prompt_text=payload.prompt,
+            servings=payload.servings,
+            ingredients=payload.ingredients,
+            max_minutes=payload.max_minutes,
+            max_calories=payload.max_calories,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        chef_conn.close()
+        core_conn.close()
+
+
+@router.get("/meal-plan", response_model=List[MealPlanEntryItem])
+def read_meal_plan(
+    start_date: Optional[str] = Query(default=None),
+    end_date: Optional[str] = Query(default=None),
+):
+    conn = get_chef_connection()
+    try:
+        return list_meal_plan(conn, start_date=start_date, end_date=end_date)
+    finally:
+        conn.close()
+
+
+@router.post("/meal-plan", response_model=MealPlanEntryItem)
+def create_meal_plan_endpoint(payload: MealPlanEntryCreate):
+    conn = get_chef_connection()
+    try:
+        return create_meal_plan_entry(conn, payload.model_dump())
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.put("/meal-plan/{entry_id}", response_model=MealPlanEntryItem)
+def update_meal_plan_endpoint(entry_id: int, payload: MealPlanEntryUpdate):
+    conn = get_chef_connection()
+    try:
+        updated = update_meal_plan_entry(conn, entry_id, payload.model_dump(exclude_unset=True))
+        if updated is None:
+            raise HTTPException(status_code=404, detail=f"Meal plan entry #{entry_id} not found")
+        return updated
+    finally:
+        conn.close()
+
+
+@router.delete("/meal-plan/{entry_id}")
+def delete_meal_plan_endpoint(entry_id: int):
+    conn = get_chef_connection()
+    try:
+        if not delete_meal_plan_entry(conn, entry_id):
+            raise HTTPException(status_code=404, detail=f"Meal plan entry #{entry_id} not found")
+        return {"deleted": entry_id}
+    finally:
+        conn.close()
+
+
+@router.post("/meal-plan/autofill")
+def autofill_meal_plan_endpoint(payload: AutofillMealPlanRequest):
+    chef_conn = get_chef_connection()
+    core_conn = get_connection()
+    try:
+        return autofill_meal_plan(
+            chef_conn,
+            core_conn,
+            start_date=payload.start_date,
+            days=payload.days,
+            preferences=payload.preferences,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        chef_conn.close()
+        core_conn.close()
+
+
+@router.post("/meal-plan/to-groceries")
+def meal_plan_to_groceries_endpoint(payload: MealPlanToGroceriesRequest):
+    conn = get_chef_connection()
+    try:
+        return sync_meal_plan_to_grocery_list(
+            conn,
+            start_date=payload.start_date,
+            end_date=payload.end_date,
+            clear_checked_first=payload.clear_checked_first,
+        )
+    finally:
+        conn.close()
+
+
+@router.get("/groceries", response_model=List[GroceryItem])
+def read_groceries():
+    conn = get_chef_connection()
+    try:
+        return list_grocery_items(conn)
+    finally:
+        conn.close()
+
+
+@router.post("/groceries", response_model=GroceryItem)
+def create_grocery_endpoint(payload: GroceryItemCreate):
+    conn = get_chef_connection()
+    try:
+        return add_or_merge_grocery_item(
+            conn,
+            item_name=payload.item_name,
+            amount=payload.amount,
+            unit=payload.unit,
+            aisle=payload.aisle,
+            notes=payload.notes,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.put("/groceries/{item_id}", response_model=GroceryItem)
+def update_grocery_endpoint(item_id: int, payload: GroceryItemUpdate):
+    conn = get_chef_connection()
+    try:
+        updated = update_grocery_item(conn, item_id, payload.model_dump(exclude_unset=True))
+        if updated is None:
+            raise HTTPException(status_code=404, detail=f"Grocery item #{item_id} not found")
+        return updated
+    finally:
+        conn.close()
+
+
+@router.delete("/groceries/{item_id}")
+def delete_grocery_endpoint(item_id: int):
+    conn = get_chef_connection()
+    try:
+        if not delete_grocery_item(conn, item_id):
+            raise HTTPException(status_code=404, detail=f"Grocery item #{item_id} not found")
+        return {"deleted": item_id}
+    finally:
+        conn.close()
+
+
+@router.post("/groceries/from-recipe/{recipe_id}")
+def add_recipe_groceries_endpoint(
+    recipe_id: int,
+    payload: AddRecipeGroceriesRequest = AddRecipeGroceriesRequest(),
+):
+    conn = get_chef_connection()
+    try:
+        return add_recipe_to_grocery_list(conn, recipe_id, target_servings=payload.servings)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.post("/groceries/clear-checked")
+def clear_checked_groceries_endpoint():
+    conn = get_chef_connection()
+    try:
+        removed = clear_checked_groceries(conn)
+        return {"removed": removed, "items": list_grocery_items(conn)}
+    finally:
+        conn.close()
+
+
+@router.post("/groceries/send-telegram")
+def send_groceries_telegram_endpoint():
+    chef_conn = get_chef_connection()
+    core_conn = get_connection()
+    try:
+        msg = format_grocery_list_for_telegram(chef_conn)
+        res = send_telegram_push(core_conn, msg)
+        if not res.get("ok"):
+            raise HTTPException(
+                status_code=400,
+                detail=str(res.get("error") or "Telegram is not configured or failed to send."),
+            )
+        return {"ok": True, "message": msg}
+    finally:
+        chef_conn.close()
+        core_conn.close()
