@@ -35,6 +35,10 @@ export const PromoteToPortfolioModal: React.FC<Props> = ({
   const [keepInPreBuy, setKeepInPreBuy] = useState(false);
   const [nextStepPct, setNextStepPct] = useState("3");
   const keepTouchedRef = useRef(false);
+  const existingHoldingRef = useRef(existingHolding);
+  existingHoldingRef.current = existingHolding;
+  const itemRef = useRef(item);
+  itemRef.current = item;
   const [entryGuard, setEntryGuard] = useState<SymbolEntryGuard | null>(null);
   const [tradeImpact, setTradeImpact] = useState<PreBuyTradeImpactResponse | null>(null);
   const [impactLoading, setImpactLoading] = useState(false);
@@ -42,22 +46,24 @@ export const PromoteToPortfolioModal: React.FC<Props> = ({
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!item) return;
-    const defaultCost = item.price ?? item.target_entry ?? 0;
+    const curItem = itemRef.current;
+    const curHolding = existingHoldingRef.current;
+    if (!curItem) return;
+    const defaultCost = curItem.price ?? curItem.target_entry ?? 0;
     const defaultSharesNum =
-      item.est_shares && item.est_shares > 0
-        ? item.est_shares
-        : item.planned_amount && defaultCost > 0
-        ? Math.round((item.planned_amount / defaultCost) * 10000) / 10000
+      curItem.est_shares && curItem.est_shares > 0
+        ? curItem.est_shares
+        : curItem.planned_amount && defaultCost > 0
+        ? Math.round((curItem.planned_amount / defaultCost) * 10000) / 10000
         : 0;
     setAvgCost(defaultCost > 0 ? String(Number(defaultCost.toFixed(2))) : "");
     setShares(defaultSharesNum > 0 ? String(defaultSharesNum) : "");
     setBaseShares(defaultSharesNum > 0 ? defaultSharesNum : 0);
-    const sl = item.stop_loss ?? existingHolding?.stop_loss;
-    const pt = item.price_target ?? existingHolding?.price_target ?? item.model_base_target;
+    const sl = curItem.stop_loss ?? curHolding?.stop_loss;
+    const pt = curItem.price_target ?? curHolding?.price_target ?? curItem.model_base_target;
     setStopLoss(sl != null && sl > 0 ? String(Number(sl.toFixed(2))) : "");
     setPriceTarget(pt != null && pt > 0 ? String(Number(pt.toFixed(2))) : "");
-    setNotes(item.notes || "");
+    setNotes(curItem.notes || "");
     setDeductCash(true);
     setKeepInPreBuy(false);
     setNextStepPct("3");
@@ -68,7 +74,7 @@ export const PromoteToPortfolioModal: React.FC<Props> = ({
 
     let active = true;
     api
-      .getTacticalSignals({ symbol: item.symbol, limit: 1 })
+      .getTacticalSignals({ symbol: curItem.symbol, limit: 1 })
       .then((res) => {
         if (!active) return;
         setEntryGuard(res.symbol_guard ?? null);
@@ -79,7 +85,7 @@ export const PromoteToPortfolioModal: React.FC<Props> = ({
     return () => {
       active = false;
     };
-  }, [item, existingHolding]);
+  }, [item?.symbol]);
 
   const sharesNumVal = Number(shares);
   const costNumVal = Number(avgCost);

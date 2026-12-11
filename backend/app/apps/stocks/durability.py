@@ -954,7 +954,7 @@ def refresh_valuations_batch(
     return {"refreshed": len(ok), "failed": len(failed), "symbols": ok}
 
 
-_VALUATION_JOB_LOCK = threading.Lock()
+_VALUATION_JOB_LOCK = threading.RLock()
 _VALUATION_CANCEL_EVENT = threading.Event()
 _VALUATION_JOB_STATE: Dict[str, Any] = {
     "running": False,

@@ -378,7 +378,7 @@ export const PreBuyPage: React.FC<Props> = ({
     setError(null);
     try {
       await api.refreshValuations(syms, false);
-      const updated = await api.getPreBuy();
+      const updated = await api.getPreBuy(true);
       onPreBuyUpdated(updated);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to refresh model price targets");

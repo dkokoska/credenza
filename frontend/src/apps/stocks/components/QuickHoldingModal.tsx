@@ -68,6 +68,9 @@ export const QuickHoldingModal: React.FC<Props> = ({
         await api.updatePortfolioHolding(symbol, {
           shares: sharesNum,
           avg_cost: avgCostNum,
+          stop_loss: holding.stop_loss ?? null,
+          price_target: holding.price_target ?? null,
+          target_weight_pct: holding.target_weight_pct ?? null,
           adjust_cash: adjustCash,
           notes: notes.trim(),
         });

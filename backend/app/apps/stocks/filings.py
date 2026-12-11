@@ -655,7 +655,12 @@ def analyze_earnings_call(
         vid = extract_video_id(raw_yt)
         if not vid:
             raise ValueError("Could not parse a valid YouTube video URL or ID.")
-        text = _fetch_transcript_text(vid)
+        try:
+            text = _fetch_transcript_text(vid)
+        except Exception as exc:
+            raise ValueError(f"Could not fetch captions for YouTube video {vid}: {exc}") from exc
+        if len((text or "").strip()) < 100:
+            raise ValueError("Transcript for this earnings call video was empty or too short.")
         source_type = "youtube"
         source_url = f"https://www.youtube.com/watch?v={vid}"
     else:

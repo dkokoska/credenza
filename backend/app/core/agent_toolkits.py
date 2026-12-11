@@ -148,7 +148,7 @@ STOCKS_TOOLS: List[Dict[str, Any]] = [
             "type": "OBJECT",
             "properties": {
                 "symbol": {"type": "STRING", "description": "Ticker symbol e.g. 'NVDA'."},
-                "stage": {"type": "STRING", "description": "'watching', 'ready', or 'researching'."},
+                "stage": {"type": "STRING", "description": "'ready', 'pullback', or 'researching'."},
                 "target_entry": {"type": "NUMBER"},
                 "stop_loss": {"type": "NUMBER"},
                 "price_target": {"type": "NUMBER"},
@@ -320,12 +320,13 @@ def _exec_stocks_tool(
         except Exception:
             pre = get_prebuy_summary(conn, include_extended=False)
         for h in (port.get("holdings") or [])[:4]:
+            pnl_pct = float(h.get("total_pnl_pct") or 0.0) * 100.0
             add_action_card(
                 cards,
                 {
                     "id": f"port-{h['symbol']}",
                     "title": f"{h['symbol']} (Holding)",
-                    "subtitle": f"Weight {h.get('weight_pct', 0):.1f}% · P&L {h.get('gain_loss_pct', 0):.1f}%",
+                    "subtitle": f"Weight {h.get('weight_pct', 0):.1f}% · P&L {pnl_pct:+.1f}%",
                     "badge": "Portfolio",
                     "meta": f"${h.get('market_value', 0):.0f}",
                     "action_hash": f"#/stock/{h['symbol']}",
@@ -344,8 +345,10 @@ def _exec_stocks_tool(
                 out["markets_error"] = str(exc)
         if args.get("include_insiders", True):
             try:
-                feed = get_insider_feed(conn, filter_type="purchases", refresh=False)
-                out["insider_purchases"] = (feed.get("items") or feed.get("transactions") or [])[:12]
+                feed = get_insider_feed(conn, force_refresh=False)
+                txs = feed.get("items") or feed.get("transactions") or []
+                buys = [tx for tx in txs if str(tx.get("action") or "").strip().lower() == "buy"]
+                out["insider_purchases"] = (buys or txs)[:12]
             except Exception as exc:
                 out["insiders_error"] = str(exc)
         return out, "Fetched market sentiment & Form 4 insider activity"
@@ -396,28 +399,34 @@ def _exec_stocks_tool(
         sym = str(args.get("symbol") or "").strip().upper()
         if not sym:
             raise ValueError("symbol is required.")
-        item = upsert_prebuy_item(
+        raw_stage = str(args.get("stage") or "pullback").strip().lower()
+        if raw_stage == "watching":
+            raw_stage = "pullback"
+        if raw_stage not in ("ready", "pullback", "researching"):
+            raw_stage = "pullback"
+        summary = upsert_prebuy_item(
             conn,
             symbol=sym,
-            stage=str(args.get("stage") or "watching"),
+            stage=raw_stage,
             target_entry=args.get("target_entry"),
             stop_loss=args.get("stop_loss"),
             price_target=args.get("price_target"),
             planned_amount=args.get("planned_amount"),
             notes=args.get("notes") or "",
         )
+        matched = next((it for it in (summary.get("items") or []) if str(it.get("symbol") or "").upper() == sym), {})
         add_action_card(
             cards,
             {
                 "id": f"pre-{sym}",
                 "title": f"{sym} Staged in Pre-Buy",
-                "subtitle": f"Entry {item.get('target_entry') or '—'} · Stop {item.get('stop_loss') or '—'}",
+                "subtitle": f"Entry {matched.get('target_entry') or '—'} · Stop {matched.get('stop_loss') or '—'}",
                 "badge": "Pre-Buy",
-                "meta": str(item.get("stage") or "watching"),
+                "meta": str(matched.get("stage") or raw_stage),
                 "action_hash": "#/prebuy",
             },
         )
-        return {"prebuy_item": item}, f"Staged {sym} in Pre-Buy Pad"
+        return {"prebuy_item": matched or summary}, f"Staged {sym} in Pre-Buy Pad"
 
     if fn == "save_stock_research_note":
         sym = str(args.get("symbol") or "").strip().upper()

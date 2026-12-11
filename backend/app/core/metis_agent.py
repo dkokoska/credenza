@@ -876,7 +876,7 @@ def _exec_socratic_stress_test(
             proj = run_endgame_projection(conn, plan)
             facts["endgame_summary"] = {
                 "success_rate_pct": proj.monte_carlo.success_rate_pct,
-                "current_net_worth": proj.current_net_worth,
+                "current_net_worth": proj.summary.current_net_worth,
                 "retire_age": plan.primary_retire_age,
                 "cash_buffer_years": getattr(plan, "cash_buffer_years", None),
             }
@@ -1471,18 +1471,18 @@ def execute_metis_tool(
                 {
                     "id": "metis-endgame",
                     "title": f"Endgame: {proj.monte_carlo.success_rate_pct:.1f}% Success",
-                    "subtitle": f"Net worth ${proj.current_net_worth:,.0f} · Retire age {plan.primary_retire_age}",
+                    "subtitle": f"Net worth ${proj.summary.current_net_worth:,.0f} · Retire age {plan.primary_retire_age}",
                     "badge": "Endgame",
                     "action_hash": "#/endgame",
                 },
             )
             return {
-                "current_net_worth": proj.current_net_worth,
+                "current_net_worth": proj.summary.current_net_worth,
                 "success_rate_pct": proj.monte_carlo.success_rate_pct,
                 "median_ending_real": proj.monte_carlo.median_ending_real,
                 "primary_retire_age": plan.primary_retire_age,
-                "pension_annual": getattr(plan, "primary_pension_annual", 0.0) + getattr(plan, "spouse_pension_annual", 0.0),
-                "first_years": [r.model_dump() for r in proj.years[:5]],
+                "pension_annual": float(proj.summary.primary_pension_annual or 0.0) + float(proj.summary.spouse_pension_annual or 0.0),
+                "first_years": [r.model_dump() for r in proj.yearly[:5]],
             }, f"Checked Endgame ({proj.monte_carlo.success_rate_pct:.1f}% Monte Carlo success)"
 
         from .agent_toolkits import _exec_stocks_tool

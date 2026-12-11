@@ -159,6 +159,8 @@ export const NewsPage: React.FC<Props> = ({
   useEffect(() => {
     if (initialView === "form4") {
       setScoopTab("form4");
+    } else if (initialView === "news") {
+      setScoopTab("news");
     }
   }, [initialView]);
 

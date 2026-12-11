@@ -132,7 +132,8 @@ export const StocksApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
   }, []);
 
   const selectedSymbol = useMemo(() => {
-    const m = (hash || "").trim().match(/^#\/stock\/([^/?#]+)$/i);
+    const clean = (hash || "").trim().split("?")[0].replace(/\/+$/, "");
+    const m = clean.match(/^#\/stock\/([^/?#]+)$/i);
     if (!m) return null;
     try {
       return decodeURIComponent(m[1]).trim().toUpperCase() || null;
@@ -401,6 +402,15 @@ export const StocksApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
     [prebuyMap, loadAlerts]
   );
 
+  const handlePreBuyUpdated = useCallback(
+    (next: PreBuySummaryResponse) => {
+      mutationSeqRef.current += 1;
+      setPrebuy(next);
+      void loadAlerts();
+    },
+    [loadAlerts]
+  );
+
   const handlePortfolioChanged = useCallback(async () => {
     mutationSeqRef.current += 1;
     await Promise.all([loadPortfolioMap(), loadPreBuy(), loadAlerts()]);
@@ -538,7 +548,7 @@ export const StocksApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
                 ownedMap={ownedMap}
                 onSelectStock={openStockDetail}
                 onCompareSymbols={openCompareWith}
-                onPreBuyUpdated={setPrebuy}
+                onPreBuyUpdated={handlePreBuyUpdated}
                 onPromoted={handlePromoted}
               />
             </div>
@@ -571,7 +581,7 @@ export const StocksApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
                 ownedSymbols={ownedSymbols}
                 prebuyMap={prebuyMap}
                 refreshVersion={refreshVersion}
-                initialView={hash.startsWith("#/insider") ? "form4" : undefined}
+                initialView={/^#\/insider/i.test((hash || "").trim().split("?")[0]) ? "form4" : "news"}
                 onStagePreBuy={handleStagePreBuy}
                 onRemovePreBuy={handleRemovePreBuy}
                 onSelectStock={openStockDetail}
@@ -659,7 +669,7 @@ export const StocksApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
           setPrebuyOpen(false);
           onNavigateHash("#/prebuy");
         }}
-        onPreBuyUpdated={setPrebuy}
+        onPreBuyUpdated={handlePreBuyUpdated}
         onPromoted={handlePromoted}
       />
     </>
