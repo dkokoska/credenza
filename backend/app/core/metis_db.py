@@ -173,6 +173,7 @@ def init_metis_schema(conn: sqlite3.Connection) -> None:
             spoken INTEGER NOT NULL DEFAULT 0,
             delivered_channels TEXT NOT NULL DEFAULT 'ui',
             dismissed INTEGER NOT NULL DEFAULT 0,
+            thread_id INTEGER,
             created_at TEXT NOT NULL
         );
 
@@ -224,6 +225,8 @@ def init_metis_schema(conn: sqlite3.Connection) -> None:
     nudge_cols = {r["name"] for r in conn.execute("PRAGMA table_info(metis_nudges)").fetchall()}
     if "dismissed" not in nudge_cols:
         conn.execute("ALTER TABLE metis_nudges ADD COLUMN dismissed INTEGER NOT NULL DEFAULT 0")
+    if "thread_id" not in nudge_cols:
+        conn.execute("ALTER TABLE metis_nudges ADD COLUMN thread_id INTEGER")
     cutoff = (datetime.now(timezone.utc) - timedelta(days=14)).isoformat()
     conn.execute("DELETE FROM metis_nudges WHERE dismissed = 1 AND created_at < ?", (cutoff,))
 
@@ -714,6 +717,7 @@ def _row_to_nudge(r: sqlite3.Row) -> Dict[str, Any]:
         "read": bool(r["read"]),
         "spoken": bool(r["spoken"]),
         "dismissed": bool(r["dismissed"]) if "dismissed" in keys else False,
+        "thread_id": int(r["thread_id"]) if ("thread_id" in keys and r["thread_id"] is not None) else None,
         "delivered_channels": str(r["delivered_channels"] or "ui"),
         "created_at": str(r["created_at"]),
     }
@@ -834,6 +838,26 @@ def dismiss_nudges(
         cur = conn.execute("UPDATE metis_nudges SET dismissed = 1, read = 1 WHERE dismissed = 0")
     conn.commit()
     return cur.rowcount
+
+
+def link_nudge_thread(
+    conn: sqlite3.Connection,
+    nudge_id: int,
+    thread_id: int,
+    *,
+    mark_read: bool = True,
+) -> bool:
+    """Associate a nudge with the Metis thread where it was analyzed."""
+    cur = conn.execute(
+        """
+        UPDATE metis_nudges
+        SET thread_id = ?, read = CASE WHEN ? THEN 1 ELSE read END
+        WHERE id = ?
+        """,
+        (int(thread_id), 1 if mark_read else 0, int(nudge_id)),
+    )
+    conn.commit()
+    return cur.rowcount > 0
 
 
 # ── Game Sessions CRUD ────────────────────────────────────────────────────────

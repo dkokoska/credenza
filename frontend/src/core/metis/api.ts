@@ -2,6 +2,7 @@ import { request } from "../http";
 import type {
   MetisActionCard,
   MetisArcadeResponse,
+  MetisCaptureResponse,
   MetisChatResponse,
   MetisConfig,
   MetisConfigUpdate,
@@ -33,11 +34,24 @@ export const metisApi = {
     channel?: string;
     active_context?: Record<string, unknown>;
     screen_image_b64?: string | null;
+    nudge_id?: number | null;
   }) =>
     request<MetisChatResponse>("/api/metis/chat", {
       method: "POST",
       body: JSON.stringify(payload),
       timeoutMs: 90_000,
+    }),
+
+  capture: (payload: {
+    target: "memory" | "stock_notes";
+    content: string;
+    title?: string;
+    category?: string;
+    symbol?: string;
+  }) =>
+    request<MetisCaptureResponse>("/api/metis/capture", {
+      method: "POST",
+      body: JSON.stringify(payload),
     }),
 
   sendLocalAudio: (payload: {

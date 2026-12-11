@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { Bell, ChevronDown, RefreshCw, Search, Sparkles, TrendingDown, TrendingUp, X, Zap } from "lucide-react";
+import { Bell, ChevronDown, RefreshCw, Search, TrendingDown, TrendingUp, X, Zap } from "lucide-react";
 import type { StockTab } from "../StocksApp";
 import type { OpeningTapeSignal, StockAlertsResponse, StockSummary } from "../types";
 import { fmtIndex, fmtPct, fmtPrice } from "../utils/format";
@@ -17,7 +17,6 @@ interface Props {
   onSearchTicker: (symbol: string) => void;
   onDismissAlert?: (alertId: string) => void;
   onNavigateTab?: (tab: StockTab) => void;
-  onOpenCopilot: () => void;
   onOpenMarkets?: () => void;
 }
 
@@ -57,7 +56,6 @@ export const BenchmarkBar: React.FC<Props> = ({
   onSearchTicker,
   onDismissAlert,
   onNavigateTab,
-  onOpenCopilot,
   onOpenMarkets,
 }) => {
   const [query, setQuery] = useState("");
@@ -422,15 +420,6 @@ export const BenchmarkBar: React.FC<Props> = ({
             </div>
           )}
         </div>
-
-        <button
-          onClick={onOpenCopilot}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-cyan-500/35 text-cyan-300 text-xs font-medium transition"
-          title="Ask Alpha AI Copilot"
-        >
-          <Sparkles className="w-3.5 h-3.5 text-cyan-400" />
-          <span className="hidden sm:inline">Ask AI</span>
-        </button>
 
         <div ref={menuRef} className="relative inline-flex items-stretch">
           <div className="inline-flex items-stretch rounded-lg border border-cyan-500/30 bg-cyan-500/15 overflow-hidden">

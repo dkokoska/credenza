@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+from datetime import datetime, timezone
 import html
 from typing import Any, Dict, List, Optional
 
@@ -28,6 +29,7 @@ from .metis_db import (
     get_metis_config,
     get_ui_commands_since,
     is_in_quiet_hours,
+    link_nudge_thread,
     list_memories,
     list_nudges,
     list_pending_actions,
@@ -92,6 +94,15 @@ class MetisChatRequest(BaseModel):
     channel: str = "web"
     active_context: Optional[Dict[str, Any]] = None
     screen_image_b64: Optional[str] = None
+    nudge_id: Optional[int] = None
+
+
+class MetisCaptureRequest(BaseModel):
+    target: str  # "memory" | "stock_notes"
+    content: str
+    title: Optional[str] = None
+    category: Optional[str] = None
+    symbol: Optional[str] = None
 
 
 class MetisLocalAudioRequest(BaseModel):
@@ -269,7 +280,7 @@ def update_metis_config(payload: MetisConfigUpdate):
 def metis_chat(payload: MetisChatRequest):
     conn = get_connection()
     try:
-        return run_metis_turn(
+        result = run_metis_turn(
             conn,
             payload.message,
             thread_id=payload.thread_id,
@@ -277,8 +288,65 @@ def metis_chat(payload: MetisChatRequest):
             active_context=payload.active_context,
             screen_image_b64=payload.screen_image_b64,
         )
+        if payload.nudge_id is not None and isinstance(result, dict) and result.get("thread_id"):
+            link_nudge_thread(conn, int(payload.nudge_id), int(result["thread_id"]), mark_read=True)
+        return result
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.post("/capture")
+def metis_capture_response(payload: MetisCaptureRequest):
+    """Capture a Metis response into Long-Term Mentor Memory or append it to an Alpha stock's Notes."""
+    target = (payload.target or "").strip().lower()
+    if target not in ("memory", "stock_notes"):
+        raise HTTPException(status_code=400, detail="target must be 'memory' or 'stock_notes'.")
+
+    content = (payload.content or "").strip()
+    if not content:
+        raise HTTPException(status_code=400, detail="content is required.")
+
+    conn = get_connection()
+    try:
+        if target == "memory":
+            title = (payload.title or "Metis Captured Note").strip()[:120] or "Metis Captured Note"
+            cat = (payload.category or "note").strip().lower()[:40] or "note"
+            mem = create_memory(
+                conn,
+                category=cat,
+                title=title,
+                content=content[:2000],
+                importance=4,
+                pinned=True,
+                source="captured",
+            )
+            return {"ok": True, "target": "memory", "memory": mem}
+
+        sym = (payload.symbol or "").strip().upper()
+        if not sym:
+            raise HTTPException(status_code=400, detail="symbol is required when saving to stock_notes.")
+        row = conn.execute(
+            "SELECT symbol, COALESCE(notes, '') AS notes FROM stocks WHERE UPPER(symbol) = ?",
+            (sym,),
+        ).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail=f"Stock ticker '{sym}' not found in Alpha database.")
+
+        existing_notes = str(row["notes"] or "").strip()
+        stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        heading = (payload.title or f"Metis Note ({sym})").strip()
+        entry = f"[Metis · {stamp}] {heading}\n{content}"
+        combined = f"{existing_notes}\n\n{entry}".strip() if existing_notes else entry
+        if len(combined) > 16000:
+            combined = combined[-16000:]
+
+        conn.execute("UPDATE stocks SET notes = ? WHERE UPPER(symbol) = ?", (combined, sym))
+        conn.commit()
+        return {"ok": True, "target": "stock_notes", "symbol": str(row["symbol"]), "notes": combined}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     finally:
         conn.close()
 

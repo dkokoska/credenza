@@ -1229,3 +1229,104 @@ def test_metis_local_audio_voice_memo_and_chat(metis_client, monkeypatch):
     assert chat_body["transcript"] == "What did my last note say?"
     assert captured_turns == ["What did my last note say?"]
     assert "NVDA under 10%" in chat_body["chat"]["reply"]
+
+
+def test_metis_nudge_thread_linking_and_response_capture(metis_client, monkeypatch):
+    from app.core import metis_router
+
+    core_db, _, client = metis_client
+    conn = database.get_connection(core_db)
+    try:
+        conn.execute(
+            "INSERT INTO stocks (symbol, name, price, notes) VALUES ('CRM', 'Salesforce', 174.77, 'Existing thesis: enterprise AI seat expansion.')"
+        )
+        nudge = metis_db.add_nudge_if_new(
+            conn,
+            dedup_key="hold_sharp_drop:CRM:2026-12-11",
+            category="holding_guard",
+            severity="high",
+            title="Holding Drop Alert: CRM (-4.7%)",
+            body="CRM slid -4.7% today to $174.77.",
+            action_hash="#/stock/CRM",
+        )
+        assert nudge is not None
+        assert nudge["thread_id"] is None
+        nid = nudge["id"]
+    finally:
+        conn.close()
+
+    monkeypatch.setattr(
+        metis_router,
+        "run_metis_turn",
+        lambda _conn, msg, **_kw: {
+            "reply": "CRM pulled back on software multiple compression; hold above stop.",
+            "model": "gemini-test",
+            "thread_id": 42,
+            "thread": {"id": 42, "app_id": "metis", "title": "CRM Alert", "message_count": 2, "created_at": "", "updated_at": ""},
+            "message": {
+                "id": 201,
+                "thread_id": 42,
+                "role": "assistant",
+                "content": "CRM pulled back on software multiple compression; hold above stop.",
+                "tool_steps": [],
+                "cards": [],
+                "model": "gemini-test",
+                "created_at": "",
+            },
+            "tool_steps": [],
+            "cards": [],
+            "ui_commands": [],
+            "pending_actions": [],
+            "active_game": None,
+        },
+    )
+
+    r_chat = client.post(
+        "/api/metis/chat",
+        json={"message": "Walk me through CRM", "nudge_id": nid},
+    )
+    assert r_chat.status_code == 200
+    assert r_chat.json()["thread_id"] == 42
+
+    # Nudge is now read and linked to thread 42
+    st = client.get("/api/metis/state").json()
+    matched = next(n for n in st["nudges"] if n["id"] == nid)
+    assert matched["read"] is True
+    assert matched["thread_id"] == 42
+
+    # Capture response to Metis Memory
+    r_mem = client.post(
+        "/api/metis/capture",
+        json={
+            "target": "memory",
+            "title": "CRM Nudge Takeaway",
+            "content": "Hold CRM unless $168 stop breaches.",
+            "category": "investing_rule",
+        },
+    )
+    assert r_mem.status_code == 200, r_mem.text
+    assert r_mem.json()["memory"]["source"] == "captured"
+    assert r_mem.json()["memory"]["title"] == "CRM Nudge Takeaway"
+
+    # Capture response to CRM Stock Notes in Alpha (preserves existing thesis)
+    r_stk = client.post(
+        "/api/metis/capture",
+        json={
+            "target": "stock_notes",
+            "symbol": "crm",
+            "title": "Metis CRM Walkthrough",
+            "content": "CRM pulled back on software multiple compression; hold above stop.",
+        },
+    )
+    assert r_stk.status_code == 200, r_stk.text
+    notes_txt = r_stk.json()["notes"]
+    assert "Existing thesis: enterprise AI seat expansion." in notes_txt
+    assert "Metis CRM Walkthrough" in notes_txt
+    assert "hold above stop." in notes_txt
+
+    # Unknown ticker -> 404
+    r_missing = client.post(
+        "/api/metis/capture",
+        json={"target": "stock_notes", "symbol": "NOPE99", "content": "test"},
+    )
+    assert r_missing.status_code == 404

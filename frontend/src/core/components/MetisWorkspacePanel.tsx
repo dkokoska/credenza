@@ -4,9 +4,15 @@ import {
   BookmarkPlus,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Compass,
+  Copy,
+  Download,
+  ExternalLink,
   Eye,
   EyeOff,
+  FileText,
   Gamepad2,
   HelpCircle,
   Loader2,
@@ -33,7 +39,114 @@ import {
 } from "lucide-react";
 import { metisApi } from "../metis/api";
 import type { MetisController } from "../metis/useMetisController";
-import type { MetisActionCard, MetisMemory, MetisNudge } from "../metis/types";
+import type { MetisActionCard, MetisMemory, MetisNudge, MetisThreadMessage } from "../metis/types";
+
+function renderInlineMarkdown(text: string): React.ReactNode[] {
+  const parts = text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
+  return parts.map((part, idx) => {
+    if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
+      return (
+        <strong key={idx} className="font-bold">
+          {part.slice(2, -2)}
+        </strong>
+      );
+    }
+    if (part.startsWith("`") && part.endsWith("`") && part.length > 2) {
+      return (
+        <code key={idx} className="px-1 py-0.5 rounded bg-slate-950/65 font-mono text-[0.9em]">
+          {part.slice(1, -1)}
+        </code>
+      );
+    }
+    return <React.Fragment key={idx}>{part}</React.Fragment>;
+  });
+}
+
+function renderFormattedText(rawText: string, isStage: boolean): React.ReactNode {
+  const lines = (rawText || "").split(/\r?\n/);
+  return (
+    <div className={isStage ? "space-y-1.5" : "space-y-1"}>
+      {lines.map((line, i) => {
+        const trimmed = line.trim();
+        if (!trimmed) {
+          return <div key={i} className="h-1.5" />;
+        }
+        if (/^-{3,}$/.test(trimmed)) {
+          return <hr key={i} className="border-slate-700/60 my-1.5" />;
+        }
+        const headingMatch = trimmed.match(/^(#{1,3})\s+(.+)$/);
+        if (headingMatch) {
+          return (
+            <div
+              key={i}
+              className={`font-bold tracking-tight pt-1 ${isStage ? "text-2xl" : "text-sm"}`}
+            >
+              {renderInlineMarkdown(headingMatch[2])}
+            </div>
+          );
+        }
+        const bulletMatch = trimmed.match(/^[-*•]\s+(.+)$/);
+        if (bulletMatch) {
+          return (
+            <div key={i} className="flex items-start gap-2 pl-1">
+              <span className="opacity-70 select-none">•</span>
+              <span className="flex-1 min-w-0">{renderInlineMarkdown(bulletMatch[1])}</span>
+            </div>
+          );
+        }
+        const numMatch = trimmed.match(/^(\d+[.)])\s+(.+)$/);
+        if (numMatch) {
+          return (
+            <div key={i} className="flex items-start gap-2 pl-1">
+              <span className="font-semibold opacity-80 shrink-0">{numMatch[1]}</span>
+              <span className="flex-1 min-w-0">{renderInlineMarkdown(numMatch[2])}</span>
+            </div>
+          );
+        }
+        return <div key={i}>{renderInlineMarkdown(line)}</div>;
+      })}
+    </div>
+  );
+}
+
+function inferTickerFromMessage(
+  msg: MetisThreadMessage,
+  prevMsg?: MetisThreadMessage
+): string | null {
+  for (const c of msg.cards || []) {
+    const m = (c.action_hash || "").match(/#\/stock\/([A-Z0-9.-]+)/i);
+    if (m) return m[1].toUpperCase();
+  }
+  const msgHash = (msg.content || "").match(/#\/stock\/([A-Z0-9.-]+)/i);
+  if (msgHash) return msgHash[1].toUpperCase();
+  const prevHash = (prevMsg?.content || "").match(/#\/stock\/([A-Z0-9.-]+)/i);
+  if (prevHash) return prevHash[1].toUpperCase();
+  const nudgeMatch = (prevMsg?.content || "").match(
+    /(?:Holding Drop Alert|Stop-Loss (?:Hit|Test)|Target Reached|200-DMA Floor Test|Pre-Buy Zone Trigger|Earnings in \d+d):\s*([A-Z]{1,6})\b/i
+  );
+  if (nudgeMatch) return nudgeMatch[1].toUpperCase();
+  const titleMatch = (msg.content || "").match(
+    /(?:Alert|Breakdown|Review|Position|Stock):\s*`?([A-Z]{1,5})\b/
+  );
+  if (titleMatch) return titleMatch[1].toUpperCase();
+  return null;
+}
+
+function inferCaptureTitle(
+  msg: MetisThreadMessage,
+  prevMsg?: MetisThreadMessage,
+  symbol?: string | null
+): string {
+  if (symbol) return `Metis ${symbol} Walkthrough`;
+  const headingLine = (msg.content || "")
+    .split(/\r?\n/)
+    .map((l) => l.replace(/^#+\s*/, "").replace(/\*\*/g, "").trim())
+    .find((l) => l.length >= 6);
+  if (headingLine) return headingLine.slice(0, 80);
+  const prevClean = (prevMsg?.content || "").trim();
+  if (prevClean) return prevClean.slice(0, 80);
+  return "Metis Captured Response";
+}
 
 function fmtNudgeAgo(iso?: string): string {
   if (!iso) return "";
@@ -112,13 +225,16 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
   const [arcadeMsg, setArcadeMsg] = useState<string | null>(null);
   const [sidequestQuery, setSidequestQuery] = useState("");
 
-  // Memory local state
+  // Memory & capture local state
   const [editingMemId, setEditingMemId] = useState<number | null>(null);
   const [memCat, setMemCat] = useState("investing_rule");
   const [memTitle, setMemTitle] = useState("");
   const [memContent, setMemContent] = useState("");
   const [memBusy, setMemBusy] = useState(false);
   const [briefingBusy, setBriefingBusy] = useState<"morning" | "day_wrap" | null>(null);
+  const [expandedNudgeIds, setExpandedNudgeIds] = useState<Record<number, boolean>>({});
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [capturingKey, setCapturingKey] = useState<string | null>(null);
 
   // Comms / Config form state
   const cfg = controller.config;
@@ -307,8 +423,109 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
 
   const handleAskAboutNudge = async (n: MetisNudge) => {
     setActiveTab("chat");
+    await controller.sendChat(
+      `Walk me through this Metis nudge and recommend any action: "${n.title}" — ${n.body}`,
+      { newThread: true, nudgeId: n.id }
+    );
+  };
+
+  const handleOpenNudgeThread = async (n: MetisNudge) => {
+    if (!n.thread_id) {
+      await handleAskAboutNudge(n);
+      return;
+    }
+    setActiveTab("chat");
     void controller.markNudgeRead(n.id);
-    await handleSendChat(`Walk me through this Metis nudge and recommend any action: "${n.title}" — ${n.body}`);
+    await controller.selectThread(n.thread_id);
+  };
+
+  const handleCopyText = async (key: string, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedKey(key);
+      window.setTimeout(() => {
+        setCopiedKey((cur) => (cur === key ? null : cur));
+      }, 2000);
+    } catch {
+      setStatusNotice({ ok: false, text: "Clipboard copy was blocked by the browser." });
+    }
+  };
+
+  const handleCaptureMemory = async (
+    key: string,
+    title: string,
+    content: string,
+    category = "note"
+  ) => {
+    setCapturingKey(key);
+    setStatusNotice(null);
+    try {
+      const res = await metisApi.capture({
+        target: "memory",
+        title,
+        content,
+        category,
+      });
+      await controller.refreshState();
+      setStatusNotice({
+        ok: true,
+        text: `Saved to Metis Memory: "${res.memory?.title || title}"`,
+      });
+    } catch (err) {
+      setStatusNotice({
+        ok: false,
+        text: err instanceof Error ? err.message : "Failed to save to Memory",
+      });
+    } finally {
+      setCapturingKey(null);
+    }
+  };
+
+  const handleCaptureStockNotes = async (
+    key: string,
+    symbol: string,
+    title: string,
+    content: string
+  ) => {
+    setCapturingKey(key);
+    setStatusNotice(null);
+    try {
+      const res = await metisApi.capture({
+        target: "stock_notes",
+        symbol,
+        title,
+        content,
+      });
+      setStatusNotice({
+        ok: true,
+        text: `Appended Metis response to ${res.symbol || symbol} Notes in Alpha.`,
+      });
+    } catch (err) {
+      setStatusNotice({
+        ok: false,
+        text: err instanceof Error ? err.message : `Failed to save to ${symbol} Notes`,
+      });
+    } finally {
+      setCapturingKey(null);
+    }
+  };
+
+  const handleDownloadMarkdown = (title: string, content: string) => {
+    const slug = (title || "metis-note")
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-|-$/g, "")
+      .slice(0, 48);
+    const day = new Date().toISOString().slice(0, 10);
+    const blob = new Blob([`# ${title}\n\n${content}\n`], { type: "text/markdown;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${slug || "metis-note"}-${day}.md`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
   };
 
   const handleTogglePinMemory = async (m: MetisMemory) => {
@@ -382,7 +599,7 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
           {c.title}
         </span>
         {c.badge && (
-          <span className={`px-1.5 py-0.5 rounded border text-[10px] font-bold shrink-0 ${cls.accentSoft}`}>
+          <span className={`px-1.5 py-0.5 rounded border ${isStage ? "text-xs" : "text-[10px]"} font-bold shrink-0 ${cls.accentSoft}`}>
             {c.badge}
           </span>
         )}
@@ -402,11 +619,11 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
       {/* Header Bar: Identity + Wake Word + Live Talk + Screen Peek */}
       <div className={`flex flex-wrap items-center justify-between gap-2 pb-2 border-b ${cls.divider} shrink-0`}>
         <div className="flex items-center gap-2 min-w-0">
-          <div className={`inline-flex items-center gap-1.5 font-bold uppercase tracking-wider ${isStage ? "text-lg" : "text-sm"} ${cls.accentText}`}>
-            <Sparkles className={isStage ? "w-5 h-5" : "w-4 h-4"} />
+          <div className={`inline-flex items-center gap-1.5 font-bold uppercase tracking-wider ${isStage ? "text-2xl" : "text-sm"} ${cls.accentText}`}>
+            <Sparkles className={isStage ? "w-6 h-6" : "w-4 h-4"} />
             Metis
           </div>
-          <span className={`px-2 py-0.5 rounded-full border text-[10.5px] font-semibold ${
+          <span className={`rounded-full border font-semibold ${isStage ? "px-2.5 py-1 text-xs" : "px-2 py-0.5 text-[10.5px]"} ${
             liveActive
               ? "bg-emerald-500/20 border-emerald-500/45 text-emerald-300 animate-pulse"
               : controller.wakeListening
@@ -424,7 +641,7 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
               : "Standby"}
           </span>
           {controller.inQuietHours && (
-            <span className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-[10px] text-slate-400">
+            <span className={`px-2 py-0.5 rounded bg-slate-800 border border-slate-700 ${isStage ? "text-xs" : "text-[10px]"} text-slate-400`}>
               Quiet Hours
             </span>
           )}
@@ -436,13 +653,15 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
               type="button"
               onClick={() => controller.setOnDuty(!controller.onDuty)}
               title='Listen locally for "Metis" wake phrase (0 cloud tokens until triggered)'
-              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-xs font-semibold transition ${
+              className={`inline-flex items-center gap-1 rounded-lg border font-semibold transition ${
+                isStage ? "px-3 py-1.5 text-sm" : "px-2.5 py-1 text-xs"
+              } ${
                 controller.onDuty
                   ? "bg-cyan-500/20 border-cyan-500/45 text-cyan-200"
                   : `${cls.badge} ${cls.textMuted}`
               }`}
             >
-              <Radio className="w-3.5 h-3.5" />
+              <Radio className={isStage ? "w-4 h-4" : "w-3.5 h-3.5"} />
               On Duty
             </button>
           )}
@@ -451,13 +670,15 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
             type="button"
             onClick={controller.toggleLiveVoice}
             title="Start or end Gemini Live voice call (Ctrl+Space)"
-            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-bold transition ${
+            className={`inline-flex items-center gap-1 rounded-lg font-bold transition ${
+              isStage ? "px-3 py-1.5 text-sm" : "px-2.5 py-1 text-xs"
+            } ${
               liveActive
                 ? "bg-rose-500 hover:bg-rose-400 text-slate-950"
                 : cls.accentBtn
             }`}
           >
-            {liveActive ? <PhoneOff className="w-3.5 h-3.5" /> : <PhoneCall className="w-3.5 h-3.5" />}
+            {liveActive ? <PhoneOff className={isStage ? "w-4 h-4" : "w-3.5 h-3.5"} /> : <PhoneCall className={isStage ? "w-4 h-4" : "w-3.5 h-3.5"} />}
             {liveActive ? "Sleep" : "Talk"}
           </button>
 
@@ -472,7 +693,7 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
                   : `${cls.badge} ${cls.textSecondary}`
               }`}
             >
-              {controller.liveMuted ? <MicOff className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5" />}
+              {controller.liveMuted ? <MicOff className={isStage ? "w-4 h-4" : "w-3.5 h-3.5"} /> : <Mic className={isStage ? "w-4 h-4" : "w-3.5 h-3.5"} />}
             </button>
           )}
 
@@ -483,13 +704,15 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
               else void controller.startScreenPeek();
             }}
             title="Share screen snapshot / live frames so Metis can see your game or workspace"
-            className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-xs font-semibold transition ${
+            className={`inline-flex items-center gap-1 rounded-lg border font-semibold transition ${
+              isStage ? "px-3 py-1.5 text-sm" : "px-2 py-1 text-xs"
+            } ${
               controller.screenPeekActive
                 ? "bg-emerald-500/20 border-emerald-500/45 text-emerald-200"
                 : `${cls.badge} ${cls.textMuted}`
             }`}
           >
-            {controller.screenPeekActive ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+            {controller.screenPeekActive ? <Eye className={isStage ? "w-4 h-4" : "w-3.5 h-3.5"} /> : <EyeOff className={isStage ? "w-4 h-4" : "w-3.5 h-3.5"} />}
             Peek
           </button>
         </div>
@@ -497,7 +720,7 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
 
       {/* Sub-Tabs */}
       <div className="flex flex-wrap items-center justify-between gap-2 shrink-0">
-        <div className={`inline-flex rounded-lg border p-0.5 ${cls.sub} ${cls.border} text-xs font-semibold`}>
+        <div className={`inline-flex rounded-lg border p-0.5 ${cls.sub} ${cls.border} ${isStage ? "text-sm" : "text-xs"} font-semibold`}>
           {(
             [
               { id: "chat", label: "Live & Chat", icon: MessageSquare },
@@ -517,11 +740,11 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
                 key={t.id}
                 type="button"
                 onClick={() => setActiveTab(t.id)}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md transition ${
+                className={`inline-flex items-center gap-1.5 ${isStage ? "px-3 py-1.5" : "px-2.5 py-1"} rounded-md transition ${
                   active ? `border ${cls.accentSoft}` : `${cls.textMuted} hover:opacity-100`
                 }`}
               >
-                <Icon className="w-3.5 h-3.5" />
+                <Icon className={isStage ? "w-4 h-4" : "w-3.5 h-3.5"} />
                 {t.label}
               </button>
             );
@@ -539,7 +762,7 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
                 else controller.resetChat();
               }}
               title="Switch Metis conversation thread"
-              className={`max-w-[165px] truncate px-2 py-1 rounded-md border text-[11px] ${cls.input}`}
+              className={`truncate rounded-md border ${isStage ? "max-w-[260px] px-2.5 py-1.5 text-sm" : "max-w-[165px] px-2 py-1 text-[11px]"} ${cls.input}`}
             >
               <option value="">New Thread</option>
               {controller.threads.map((th) => (
@@ -552,7 +775,7 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
               <button
                 type="button"
                 onClick={controller.resetChat}
-                className={`text-xs px-1.5 py-0.5 rounded border ${cls.badge} ${cls.textMuted} hover:text-cyan-300`}
+                className={`${isStage ? "text-sm px-2.5 py-1" : "text-xs px-1.5 py-0.5"} rounded border ${cls.badge} ${cls.textMuted} hover:text-cyan-300`}
               >
                 New
               </button>
@@ -566,7 +789,7 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
                 title="Delete current thread"
                 className={`p-1 rounded ${cls.textMuted} hover:text-rose-400`}
               >
-                <Trash2 className="w-3.5 h-3.5" />
+                <Trash2 className={isStage ? "w-4 h-4" : "w-3.5 h-3.5"} />
               </button>
             )}
           </div>
@@ -575,7 +798,7 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
 
       {statusNotice && (
         <div
-          className={`px-3 py-1.5 rounded-lg border text-xs shrink-0 flex items-center justify-between ${
+          className={`px-3 py-2 rounded-lg border ${isStage ? "text-sm" : "text-xs"} shrink-0 flex items-center justify-between ${
             statusNotice.ok
               ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-200"
               : "bg-rose-500/15 border-rose-500/40 text-rose-200"
@@ -664,13 +887,13 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
             const unread = controller.nudges.filter((n) => !n.read);
             if (unread.length === 0) return null;
             return (
-              <div className="rounded-xl border border-cyan-500/35 bg-cyan-950/20 px-2.5 py-2 space-y-1.5 shrink-0">
-                <div className="flex items-center justify-between gap-2 text-[11px]">
+              <div className="rounded-xl border border-cyan-500/35 bg-cyan-950/20 px-3 py-2 space-y-1.5 shrink-0">
+                <div className={`flex items-center justify-between gap-2 ${isStage ? "text-sm" : "text-[11px]"}`}>
                   <span className="font-bold text-cyan-300 inline-flex items-center gap-1.5">
-                    <Bell className="w-3 h-3" />
+                    <Bell className={isStage ? "w-4 h-4" : "w-3 h-3"} />
                     Unread Nudges ({unread.length})
                   </span>
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-2.5">
                     <button
                       type="button"
                       onClick={() => setActiveTab("memory")}
@@ -687,57 +910,80 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
                     </button>
                   </div>
                 </div>
-                {unread.slice(0, 2).map((n) => (
-                  <div
-                    key={n.id}
-                    className="flex items-start justify-between gap-2 rounded-lg bg-slate-950/65 border border-cyan-500/25 px-2 py-1.5 text-[11px]"
-                  >
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5">
-                        <span className="font-semibold text-slate-100 truncate">{n.title}</span>
-                        <span className="text-[10px] text-slate-500 shrink-0">{fmtNudgeAgo(n.created_at)}</span>
-                      </div>
-                      <div className="text-[10.5px] text-slate-400 line-clamp-1">{n.body}</div>
-                    </div>
-                    <div className="flex items-center gap-1.5 shrink-0">
+                {unread.slice(0, 3).map((n) => {
+                  const isExpanded = Boolean(expandedNudgeIds[n.id]);
+                  return (
+                    <div
+                      key={n.id}
+                      className={`flex items-start justify-between gap-2 rounded-lg bg-slate-950/65 border border-cyan-500/25 px-2.5 py-2 ${isStage ? "text-sm" : "text-[11px]"}`}
+                    >
                       <button
                         type="button"
-                        onClick={() => void handleAskAboutNudge(n)}
-                        className="px-1.5 py-0.5 rounded bg-violet-500/20 border border-violet-500/40 text-violet-200 text-[10px] font-semibold"
+                        onClick={() =>
+                          setExpandedNudgeIds((prev) => ({ ...prev, [n.id]: !prev[n.id] }))
+                        }
+                        className="min-w-0 flex-1 text-left"
+                        title={isExpanded ? "Collapse nudge" : "Expand full nudge"}
                       >
-                        Ask
+                        <div className="flex items-center gap-1.5">
+                          <span className="font-semibold text-slate-100 truncate">{n.title}</span>
+                          <span className={`${isStage ? "text-xs" : "text-[10px]"} text-slate-500 shrink-0`}>
+                            {fmtNudgeAgo(n.created_at)}
+                          </span>
+                          {isExpanded ? (
+                            <ChevronUp className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                          ) : (
+                            <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                          )}
+                        </div>
+                        <div className={`${isStage ? "text-sm" : "text-[10.5px]"} text-slate-300 ${isExpanded ? "whitespace-pre-wrap mt-1" : "line-clamp-2"}`}>
+                          {n.body}
+                        </div>
                       </button>
-                      {n.action_hash && onNavigateMain && (
+                      <div className="flex items-center gap-1.5 shrink-0">
                         <button
                           type="button"
-                          onClick={() => {
-                            void controller.markNudgeRead(n.id);
-                            onNavigateMain(n.action_hash);
-                          }}
-                          className="text-[10px] text-cyan-300 underline"
+                          onClick={() =>
+                            void (n.thread_id ? handleOpenNudgeThread(n) : handleAskAboutNudge(n))
+                          }
+                          className={`rounded bg-violet-500/25 border border-violet-500/45 text-violet-100 font-semibold ${
+                            isStage ? "px-2.5 py-1 text-xs" : "px-1.5 py-0.5 text-[10px]"
+                          }`}
                         >
-                          Open
+                          {n.thread_id ? "View" : "Ask"}
                         </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => void controller.dismissNudge(n.id)}
-                        title="Dismiss nudge"
-                        className="p-0.5 text-slate-500 hover:text-rose-300"
-                      >
-                        <X className="w-3 h-3" />
-                      </button>
+                        {n.action_hash && onNavigateMain && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void controller.markNudgeRead(n.id);
+                              onNavigateMain(n.action_hash);
+                            }}
+                            className={`${isStage ? "text-xs" : "text-[10px]"} text-cyan-300 underline`}
+                          >
+                            Open
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => void controller.dismissNudge(n.id)}
+                          title="Dismiss nudge"
+                          className="p-0.5 text-slate-500 hover:text-rose-300"
+                        >
+                          <X className={isStage ? "w-4 h-4" : "w-3 h-3"} />
+                        </button>
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             );
           })()}
 
-          <div className="flex-1 min-h-0 overflow-y-auto space-y-2 pr-1">
+          <div className="flex-1 min-h-0 overflow-y-auto space-y-2.5 pr-1">
             {controller.messages.length === 0 && controller.liveTurns.length === 0 ? (
               <div className={`h-full flex flex-col items-center justify-center text-center gap-3 px-4`}>
-                <p className={`${isStage ? "text-xl" : "text-sm"} ${cls.textSecondary}`}>
+                <p className={`${isStage ? "text-2xl" : "text-sm"} ${cls.textSecondary}`}>
                   Ask Metis to brief your morning, wrap up the day, stress-test a trade, triage Gmail, control Monitor 2, guide Sidequest, or start a game.
                 </p>
                 <div className="flex flex-wrap items-center justify-center gap-2">
@@ -751,7 +997,7 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
                       key={prompt}
                       type="button"
                       onClick={() => void handleSendChat(prompt)}
-                      className={`px-3 py-1.5 rounded-lg border ${cls.border} ${cls.sub} ${isStage ? "text-sm" : "text-xs"} ${cls.textSecondary} hover:brightness-125 transition`}
+                      className={`px-3.5 py-2 rounded-lg border ${cls.border} ${cls.sub} ${isStage ? "text-base" : "text-xs"} ${cls.textSecondary} hover:brightness-125 transition`}
                     >
                       {prompt}
                     </button>
@@ -760,52 +1006,148 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
               </div>
             ) : (
               <>
-                {controller.messages.map((m) => (
-                  <div
-                    key={m.id}
-                    className={`rounded-xl border p-3 space-y-2 ${
-                      m.role === "user" ? `${cls.userBubble} ml-8` : `${cls.aiBubble} mr-6`
-                    }`}
-                  >
-                    <div className={`whitespace-pre-wrap leading-relaxed select-text ${isStage ? "text-lg" : "text-xs"}`}>
-                      {m.content}
-                    </div>
-                    {m.tool_steps && m.tool_steps.length > 0 && (
-                      <div className="flex flex-wrap gap-1">
-                        {m.tool_steps.map((st, idx) => (
-                          <span
-                            key={`${st.tool}-${idx}`}
-                            className={`px-1.5 py-0.5 rounded border text-[10px] ${
-                              st.status === "error"
-                                ? "bg-rose-500/15 border-rose-500/35 text-rose-300"
-                                : `${cls.badge} ${cls.textMuted}`
-                            }`}
-                            title={st.summary}
+                {controller.messages.map((m, mIdx) => {
+                  const isAssistant = m.role === "assistant";
+                  const prevMsg = mIdx > 0 ? controller.messages[mIdx - 1] : undefined;
+                  const detectedSym = isAssistant ? inferTickerFromMessage(m, prevMsg) : null;
+                  const captureTitle = isAssistant ? inferCaptureTitle(m, prevMsg, detectedSym) : "";
+                  const msgKey = `msg-${m.id}`;
+
+                  return (
+                    <div
+                      key={m.id}
+                      className={`rounded-xl border ${isStage ? "p-4 space-y-2.5" : "p-3 space-y-2"} ${
+                        m.role === "user" ? `${cls.userBubble} ml-8` : `${cls.aiBubble} mr-4`
+                      }`}
+                    >
+                      <div className={`leading-relaxed select-text ${isStage ? "text-xl" : "text-xs"}`}>
+                        {isAssistant ? renderFormattedText(m.content, isStage) : (
+                          <div className="whitespace-pre-wrap">{m.content}</div>
+                        )}
+                      </div>
+                      {m.tool_steps && m.tool_steps.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5">
+                          {m.tool_steps.map((st, idx) => (
+                            <span
+                              key={`${st.tool}-${idx}`}
+                              className={`rounded border ${isStage ? "px-2 py-0.5 text-xs" : "px-1.5 py-0.5 text-[10px]"} ${
+                                st.status === "error"
+                                  ? "bg-rose-500/15 border-rose-500/35 text-rose-300"
+                                  : `${cls.badge} ${cls.textMuted}`
+                              }`}
+                              title={st.summary}
+                            >
+                              {st.tool}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                      {m.cards && m.cards.length > 0 && (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 pt-1">
+                          {m.cards.map(renderCard)}
+                        </div>
+                      )}
+                      {isAssistant && m.content.trim() && (
+                        <div className={`flex flex-wrap items-center gap-1.5 pt-1.5 border-t border-slate-800/60 ${isStage ? "text-xs" : "text-[10.5px]"}`}>
+                          <button
+                            type="button"
+                            onClick={() => void handleCopyText(msgKey, m.content)}
+                            className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border ${cls.badge} ${cls.textSecondary} hover:brightness-125 transition`}
                           >
-                            {st.tool}
-                          </span>
-                        ))}
-                      </div>
-                    )}
-                    {m.cards && m.cards.length > 0 && (
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 pt-1">
-                        {m.cards.map(renderCard)}
-                      </div>
-                    )}
-                  </div>
-                ))}
+                            {copiedKey === msgKey ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                            {copiedKey === msgKey ? "Copied" : "Copy"}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={capturingKey === `${msgKey}-mem`}
+                            onClick={() =>
+                              void handleCaptureMemory(
+                                `${msgKey}-mem`,
+                                captureTitle,
+                                m.content,
+                                detectedSym ? "investing_rule" : "note"
+                              )
+                            }
+                            className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border ${cls.badge} ${cls.textSecondary} hover:border-violet-400/60 hover:text-violet-200 transition disabled:opacity-50`}
+                          >
+                            <BookmarkPlus className="w-3.5 h-3.5 text-violet-400" />
+                            Save to Memory
+                          </button>
+                          {detectedSym && (
+                            <button
+                              type="button"
+                              disabled={capturingKey === `${msgKey}-stk`}
+                              onClick={() =>
+                                void handleCaptureStockNotes(
+                                  `${msgKey}-stk`,
+                                  detectedSym,
+                                  captureTitle,
+                                  m.content
+                                )
+                              }
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-cyan-500/40 bg-cyan-500/15 text-cyan-200 font-semibold hover:bg-cyan-500/25 transition disabled:opacity-50"
+                            >
+                              <FileText className="w-3.5 h-3.5" />
+                              Save to {detectedSym} Notes
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => handleDownloadMarkdown(captureTitle, m.content)}
+                            className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border ${cls.badge} ${cls.textMuted} hover:text-slate-100 transition`}
+                            title="Download response as Markdown (.md)"
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                            .md
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
 
                 {controller.liveTurns.length > 0 && (
-                  <div className="space-y-1.5 pt-1 border-t border-slate-800/80">
-                    <div className="text-[10.5px] uppercase tracking-wider text-emerald-400 font-bold">
-                      Live Voice Transcript
+                  <div className="space-y-1.5 pt-2 border-t border-slate-800/80">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className={`${isStage ? "text-xs" : "text-[10.5px]"} uppercase tracking-wider text-emerald-400 font-bold`}>
+                        Live Voice Transcript
+                      </span>
+                      <div className={`flex items-center gap-1.5 ${isStage ? "text-xs" : "text-[10.5px]"}`}>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const txt = controller.liveTurns
+                              .map((t) => `${t.role === "user" ? "You" : "Metis"}: ${t.text}`)
+                              .join("\n\n");
+                            void handleCopyText("live-transcript", txt);
+                          }}
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border ${cls.badge} ${cls.textSecondary}`}
+                        >
+                          {copiedKey === "live-transcript" ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+                          {copiedKey === "live-transcript" ? "Copied" : "Copy"}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={capturingKey === "live-mem"}
+                          onClick={() => {
+                            const txt = controller.liveTurns
+                              .map((t) => `${t.role === "user" ? "You" : "Metis"}: ${t.text}`)
+                              .join("\n\n");
+                            void handleCaptureMemory("live-mem", "Metis Live Voice Note", txt, "note");
+                          }}
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border ${cls.badge} ${cls.textSecondary}`}
+                        >
+                          <BookmarkPlus className="w-3 h-3 text-violet-400" />
+                          Save Transcript
+                        </button>
+                      </div>
                     </div>
                     {controller.liveTurns.map((t) => (
                       <div
                         key={t.id}
-                        className={`rounded-lg border px-2.5 py-1.5 ${
-                          t.role === "user" ? `${cls.userBubble} ml-8` : `${cls.aiBubble} mr-6`
-                        } ${isStage ? "text-base" : "text-xs"}`}
+                        className={`rounded-lg border px-3 py-2 ${
+                          t.role === "user" ? `${cls.userBubble} ml-8` : `${cls.aiBubble} mr-4`
+                        } ${isStage ? "text-lg" : "text-xs"}`}
                       >
                         <span className="font-bold mr-1.5">{t.role === "user" ? "You:" : "Metis:"}</span>
                         {t.text}
@@ -822,13 +1164,13 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
             )}
 
             {controller.chatLoading && (
-              <div className={`rounded-xl border ${cls.border} ${cls.sub} p-3 text-xs ${cls.accentText} flex items-center gap-2`}>
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              <div className={`rounded-xl border ${cls.border} ${cls.sub} p-3 ${isStage ? "text-base" : "text-xs"} ${cls.accentText} flex items-center gap-2`}>
+                <Loader2 className={`${isStage ? "w-5 h-5" : "w-3.5 h-3.5"} animate-spin`} />
                 Metis is thinking...
               </div>
             )}
             {controller.chatError && (
-              <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-2.5 text-xs text-rose-300">
+              <div className={`rounded-xl border border-rose-500/40 bg-rose-500/10 p-3 ${isStage ? "text-base" : "text-xs"} text-rose-300`}>
                 {controller.chatError}
               </div>
             )}
@@ -837,7 +1179,7 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
 
           {(controller.localAudioState !== "idle" || controller.localAudioError) && (
             <div
-              className={`shrink-0 flex items-center justify-between gap-2 rounded-xl border px-2.5 py-1.5 text-xs ${
+              className={`shrink-0 flex items-center justify-between gap-2 rounded-xl border px-3 py-2 ${isStage ? "text-sm" : "text-xs"} ${
                 controller.localAudioError
                   ? "border-rose-500/40 bg-rose-500/10 text-rose-200"
                   : controller.localAudioState === "recording_memo"
@@ -956,14 +1298,14 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <Trophy className="w-4 h-4 text-amber-400" />
-                <span className={`font-bold ${cls.textPrimary} ${isStage ? "text-base" : "text-xs"}`}>
+                <span className={`font-bold ${cls.textPrimary} ${isStage ? "text-lg" : "text-xs"}`}>
                   Metis Interactive Arcade
                 </span>
               </div>
               <select
                 value={arcadeTopic}
                 onChange={(e) => setArcadeTopic(e.target.value)}
-                className={`px-2 py-1 rounded-lg border text-xs ${cls.input}`}
+                className={`px-2.5 py-1.5 rounded-lg border ${isStage ? "text-sm" : "text-xs"} ${cls.input}`}
               >
                 {["General", "Markets", "Sports", "Gaming", "Science", "History"].map((t) => (
                   <option key={t} value={t}>
@@ -987,7 +1329,7 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
                   type="button"
                   disabled={arcadeBusy}
                   onClick={() => void handleArcadeCall("start", m.mode)}
-                  className={`px-2.5 py-2 rounded-lg border text-xs font-semibold transition ${
+                  className={`px-3 py-2 rounded-lg border ${isStage ? "text-sm" : "text-xs"} font-semibold transition ${
                     controller.activeGame?.mode === m.mode
                       ? cls.accentSoft
                       : `${cls.badge} ${cls.textSecondary} hover:brightness-125`
@@ -1000,7 +1342,7 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
 
             {controller.activeGame ? (
               <div className={`rounded-lg border ${cls.border} bg-slate-950/60 p-3 space-y-2.5`}>
-                <div className="flex items-center justify-between text-xs">
+                <div className={`flex items-center justify-between ${isStage ? "text-sm" : "text-xs"}`}>
                   <span className="font-bold text-amber-300 uppercase">
                     {controller.activeGame.mode.replace("_", " ")} · Round {controller.activeGame.round_num}
                   </span>
@@ -1009,9 +1351,9 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
                   </span>
                 </div>
                 {controller.activeGame.last_feedback && (
-                  <div className="text-xs text-emerald-300">{controller.activeGame.last_feedback}</div>
+                  <div className={`${isStage ? "text-sm" : "text-xs"} text-emerald-300`}>{controller.activeGame.last_feedback}</div>
                 )}
-                <div className={`${isStage ? "text-base" : "text-sm"} font-medium ${cls.textPrimary}`}>
+                <div className={`${isStage ? "text-lg" : "text-sm"} font-medium ${cls.textPrimary}`}>
                   {controller.activeGame.prompt_text}
                 </div>
                 <form
@@ -1026,12 +1368,12 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
                     value={arcadeInput}
                     onChange={(e) => setArcadeInput(e.target.value)}
                     placeholder="Your answer or guess..."
-                    className={`flex-1 min-w-[160px] px-3 py-1.5 rounded-lg border text-xs select-text ${cls.input}`}
+                    className={`flex-1 min-w-[160px] px-3 py-2 rounded-lg border ${isStage ? "text-base" : "text-xs"} select-text ${cls.input}`}
                   />
                   <button
                     type="submit"
                     disabled={arcadeBusy || !arcadeInput.trim()}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-bold disabled:opacity-50 ${cls.accentBtn}`}
+                    className={`px-3.5 py-2 rounded-lg ${isStage ? "text-sm" : "text-xs"} font-bold disabled:opacity-50 ${cls.accentBtn}`}
                   >
                     Submit
                   </button>
@@ -1039,7 +1381,7 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
                     type="button"
                     disabled={arcadeBusy}
                     onClick={() => void handleArcadeCall("hint")}
-                    className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs ${cls.badge}`}
+                    className={`inline-flex items-center gap-1 px-2.5 py-2 rounded-lg border ${isStage ? "text-sm" : "text-xs"} ${cls.badge}`}
                   >
                     <HelpCircle className="w-3.5 h-3.5" /> Hint
                   </button>
@@ -1047,19 +1389,19 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
                     type="button"
                     disabled={arcadeBusy}
                     onClick={() => void handleArcadeCall("end")}
-                    className="px-2.5 py-1.5 rounded-lg border border-rose-500/40 bg-rose-500/15 text-rose-200 text-xs"
+                    className={`px-2.5 py-2 rounded-lg border border-rose-500/40 bg-rose-500/15 text-rose-200 ${isStage ? "text-sm" : "text-xs"}`}
                   >
                     End
                   </button>
                 </form>
               </div>
             ) : (
-              <div className="text-xs text-slate-400">
+              <div className={`${isStage ? "text-sm" : "text-xs"} text-slate-400`}>
                 Pick a game above or say &ldquo;Metis, let&apos;s play Trivia Duel&rdquo;.
               </div>
             )}
 
-            {arcadeMsg && <div className="text-xs text-cyan-300">{arcadeMsg}</div>}
+            {arcadeMsg && <div className={`${isStage ? "text-sm" : "text-xs"} text-cyan-300`}>{arcadeMsg}</div>}
           </div>
 
           {/* Hands-Free Sidequest Co-Pilot */}
@@ -1067,7 +1409,7 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <Compass className="w-4 h-4 text-amber-400" />
-                <span className={`font-bold ${cls.textPrimary} ${isStage ? "text-base" : "text-xs"}`}>
+                <span className={`font-bold ${cls.textPrimary} ${isStage ? "text-lg" : "text-xs"}`}>
                   Sidequest Hands-Free Co-Pilot
                 </span>
               </div>
@@ -1077,7 +1419,7 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
                   if (controller.screenPeekActive) controller.stopScreenPeek();
                   else void controller.startScreenPeek();
                 }}
-                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-xs font-semibold ${
+                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border ${isStage ? "text-sm" : "text-xs"} font-semibold ${
                   controller.screenPeekActive
                     ? "bg-emerald-500/20 border-emerald-500/40 text-emerald-200"
                     : cls.badge
@@ -1087,7 +1429,7 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
                 {controller.screenPeekActive ? "Screen Peek ON" : "Share Game Screen"}
               </button>
             </div>
-            <p className="text-xs text-slate-400">
+            <p className={`${isStage ? "text-sm" : "text-xs"} text-slate-400`}>
               While gaming on Monitor 1, say &ldquo;Metis, find nearest copper ore on Sidequest&rdquo; or ask right here to focus pins on Monitor 2.
             </p>
             <form
@@ -1108,9 +1450,9 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
                 value={sidequestQuery}
                 onChange={(e) => setSidequestQuery(e.target.value)}
                 placeholder="Search Sidequest resource, quest, or crafting recipe..."
-                className={`flex-1 px-3 py-1.5 rounded-lg border text-xs select-text ${cls.input}`}
+                className={`flex-1 px-3 py-2 rounded-lg border ${isStage ? "text-base" : "text-xs"} select-text ${cls.input}`}
               />
-              <button type="submit" className={`px-3 py-1.5 rounded-lg text-xs font-bold ${cls.accentBtn}`}>
+              <button type="submit" className={`px-3.5 py-2 rounded-lg ${isStage ? "text-sm" : "text-xs"} font-bold ${cls.accentBtn}`}>
                 Ask &amp; Focus
               </button>
             </form>
@@ -1122,10 +1464,10 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
       {activeTab === "memory" && (
         <div className="flex-1 min-h-0 overflow-y-auto space-y-3 pr-1">
           {/* Proactive Nudges */}
-          <div className={`rounded-xl border ${cls.border} ${cls.sub} p-3 space-y-2`}>
+          <div className={`rounded-xl border ${cls.border} ${cls.sub} p-3.5 space-y-2.5`}>
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-xs font-bold text-slate-100 flex items-center gap-1.5">
-                <Bell className="w-3.5 h-3.5 text-cyan-400" />
+              <span className={`${isStage ? "text-base" : "text-xs"} font-bold text-slate-100 flex items-center gap-1.5`}>
+                <Bell className={`${isStage ? "w-4 h-4" : "w-3.5 h-3.5"} text-cyan-400`} />
                 Proactive Briefings &amp; Nudges ({controller.nudges.length})
               </span>
               <div className="flex flex-wrap items-center gap-1.5">
@@ -1141,9 +1483,9 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
                       setBriefingBusy(null);
                     }
                   }}
-                  className={`inline-flex items-center gap-1 px-2 py-1 rounded border text-[11px] font-semibold ${cls.badge}`}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded border ${isStage ? "text-xs" : "text-[11px]"} font-semibold ${cls.badge}`}
                 >
-                  <Sun className={`w-3 h-3 text-amber-300 ${briefingBusy === "morning" ? "animate-spin" : ""}`} />
+                  <Sun className={`w-3.5 h-3.5 text-amber-300 ${briefingBusy === "morning" ? "animate-spin" : ""}`} />
                   Morning Brief
                 </button>
                 <button
@@ -1158,25 +1500,25 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
                       setBriefingBusy(null);
                     }
                   }}
-                  className={`inline-flex items-center gap-1 px-2 py-1 rounded border text-[11px] font-semibold ${cls.badge}`}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded border ${isStage ? "text-xs" : "text-[11px]"} font-semibold ${cls.badge}`}
                 >
-                  <Moon className={`w-3 h-3 text-cyan-300 ${briefingBusy === "day_wrap" ? "animate-spin" : ""}`} />
+                  <Moon className={`w-3.5 h-3.5 text-cyan-300 ${briefingBusy === "day_wrap" ? "animate-spin" : ""}`} />
                   Day Wrap
                 </button>
                 {controller.unreadNudgeCount > 0 && (
                   <button
                     type="button"
                     onClick={() => void controller.markAllNudgesRead()}
-                    className="inline-flex items-center gap-1 px-2 py-1 rounded border border-emerald-500/40 bg-emerald-500/15 text-emerald-200 text-[11px]"
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded border border-emerald-500/40 bg-emerald-500/15 text-emerald-200 ${isStage ? "text-xs" : "text-[11px]"}`}
                   >
-                    <Check className="w-3 h-3" /> Read All
+                    <Check className="w-3.5 h-3.5" /> Read All
                   </button>
                 )}
                 {controller.nudges.some((n) => n.read) && (
                   <button
                     type="button"
                     onClick={() => void controller.clearReadNudges()}
-                    className="inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-700 bg-slate-900/70 text-slate-300 hover:text-white text-[11px]"
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded border border-slate-700 bg-slate-900/70 text-slate-300 hover:text-white ${isStage ? "text-xs" : "text-[11px]"}`}
                   >
                     Clear Read
                   </button>
@@ -1185,24 +1527,24 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
                   <button
                     type="button"
                     onClick={() => void controller.clearAllNudges()}
-                    className="inline-flex items-center gap-1 px-2 py-1 rounded border border-rose-500/35 bg-rose-500/10 text-rose-200 hover:bg-rose-500/20 text-[11px]"
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded border border-rose-500/35 bg-rose-500/10 text-rose-200 hover:bg-rose-500/20 ${isStage ? "text-xs" : "text-[11px]"}`}
                   >
-                    <Trash2 className="w-3 h-3" /> Clear All
+                    <Trash2 className="w-3.5 h-3.5" /> Clear All
                   </button>
                 )}
               </div>
             </div>
 
             {controller.nudges.length === 0 ? (
-              <div className="text-xs text-slate-400">
+              <div className={`${isStage ? "text-sm" : "text-xs"} text-slate-400`}>
                 No active nudges. Trigger Morning Brief or Day Wrap above, or say &ldquo;Good morning, Metis&rdquo; / &ldquo;How was our day, Metis?&rdquo;.
               </div>
             ) : (
-              <div className="space-y-1.5 max-h-56 overflow-y-auto pr-1">
+              <div className={`space-y-2 ${isStage ? "max-h-80" : "max-h-56"} overflow-y-auto pr-1`}>
                 {controller.nudges.map((n) => (
                   <div
                     key={n.id}
-                    className={`rounded-lg border px-2.5 py-2 text-xs ${
+                    className={`rounded-lg border px-3 py-2.5 ${isStage ? "text-sm" : "text-xs"} ${
                       n.read
                         ? "border-slate-800 bg-slate-950/40 text-slate-300"
                         : n.severity === "high"
@@ -1210,23 +1552,41 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
                         : "border-cyan-500/40 bg-cyan-950/25 text-slate-100"
                     }`}
                   >
-                    <div className="flex items-start justify-between gap-2">
+                    <div className="flex flex-wrap items-start justify-between gap-2">
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-[10px] font-semibold text-slate-300">
+                          <span className={`px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 ${isStage ? "text-xs" : "text-[10px]"} font-semibold text-slate-300`}>
                             {NUDGE_CAT_LABELS[n.category] || n.category}
                           </span>
-                          <span className="font-semibold">{n.title}</span>
-                          <span className="text-[10px] text-slate-500">{fmtNudgeAgo(n.created_at)}</span>
+                          <span className={`font-semibold ${isStage ? "text-base" : "text-xs"}`}>{n.title}</span>
+                          <span className={`${isStage ? "text-xs" : "text-[10px]"} text-slate-500`}>{fmtNudgeAgo(n.created_at)}</span>
                         </div>
                       </div>
-                      <div className="flex items-center gap-1.5 shrink-0">
+                      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                        {n.thread_id && (
+                          <button
+                            type="button"
+                            onClick={() => void handleOpenNudgeThread(n)}
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/45 text-emerald-200 ${isStage ? "text-xs" : "text-[10.5px]"} font-semibold`}
+                          >
+                            <ExternalLink className="w-3 h-3" />
+                            View Analysis
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => void handleAskAboutNudge(n)}
-                          className="px-1.5 py-0.5 rounded bg-violet-500/20 border border-violet-500/40 text-violet-200 text-[10.5px] font-semibold"
+                          className={`px-2 py-0.5 rounded bg-violet-500/20 border border-violet-500/40 text-violet-200 ${isStage ? "text-xs" : "text-[10.5px]"} font-semibold`}
                         >
-                          Ask Metis
+                          {n.thread_id ? "Re-Ask" : "Ask Metis"}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleCopyText(`nudge-${n.id}`, `${n.title}\n${n.body}`)}
+                          title="Copy nudge text"
+                          className={`p-1 rounded border ${cls.badge} ${cls.textMuted} hover:text-slate-100`}
+                        >
+                          {copiedKey === `nudge-${n.id}` ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
                         </button>
                         {n.action_hash && onNavigateMain && (
                           <button
@@ -1235,7 +1595,7 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
                               void controller.markNudgeRead(n.id);
                               onNavigateMain(n.action_hash);
                             }}
-                            className="text-[10.5px] text-cyan-300 underline"
+                            className={`${isStage ? "text-xs" : "text-[10.5px]"} text-cyan-300 underline`}
                           >
                             Open
                           </button>
@@ -1246,11 +1606,11 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
                           title="Dismiss nudge"
                           className="p-0.5 text-slate-500 hover:text-rose-400"
                         >
-                          <X className="w-3.5 h-3.5" />
+                          <X className={isStage ? "w-4 h-4" : "w-3.5 h-3.5"} />
                         </button>
                       </div>
                     </div>
-                    <div className="text-[11px] text-slate-400 mt-1">{n.body}</div>
+                    <div className={`${isStage ? "text-sm" : "text-[11px]"} text-slate-300 mt-1.5`}>{n.body}</div>
                   </div>
                 ))}
               </div>
@@ -1258,10 +1618,10 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
           </div>
 
           {/* Long-Term Mentor Memory */}
-          <div className={`rounded-xl border ${cls.border} ${cls.sub} p-3 space-y-2.5`}>
+          <div className={`rounded-xl border ${cls.border} ${cls.sub} p-3.5 space-y-2.5`}>
             <div className="flex items-center justify-between gap-2">
-              <div className="text-xs font-bold text-slate-100 flex items-center gap-1.5">
-                <BookmarkPlus className="w-3.5 h-3.5 text-violet-400" />
+              <div className={`${isStage ? "text-base" : "text-xs"} font-bold text-slate-100 flex items-center gap-1.5`}>
+                <BookmarkPlus className={`${isStage ? "w-4 h-4" : "w-3.5 h-3.5"} text-violet-400`} />
                 Mentor Long-Term Memory ({controller.memories.length})
               </div>
               {editingMemId !== null && (
@@ -1272,17 +1632,17 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
                     setMemTitle("");
                     setMemContent("");
                   }}
-                  className="text-[11px] text-slate-400 hover:text-slate-200"
+                  className={`${isStage ? "text-xs" : "text-[11px]"} text-slate-400 hover:text-slate-200`}
                 >
                   Cancel Edit
                 </button>
               )}
             </div>
-            <form onSubmit={handleSaveMemory} className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
+            <form onSubmit={handleSaveMemory} className={`grid grid-cols-1 sm:grid-cols-3 gap-2 ${isStage ? "text-sm" : "text-xs"}`}>
               <select
                 value={memCat}
                 onChange={(e) => setMemCat(e.target.value)}
-                className={`px-2 py-1.5 rounded-lg border ${cls.input}`}
+                className={`px-2.5 py-1.5 rounded-lg border ${cls.input}`}
               >
                 {MEMORY_CATEGORIES.map((c) => (
                   <option key={c.value} value={c.value}>
@@ -1318,17 +1678,17 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
               {controller.memories.map((m) => (
                 <div
                   key={m.id}
-                  className="flex items-start justify-between gap-2 rounded-lg border border-slate-800 bg-slate-950/55 px-2.5 py-2 text-xs"
+                  className={`flex items-start justify-between gap-2 rounded-lg border border-slate-800 bg-slate-950/55 px-3 py-2.5 ${isStage ? "text-sm" : "text-xs"}`}
                 >
                   <div className="min-w-0">
-                    <div className="flex items-center gap-1.5">
-                      <span className="text-[10px] font-mono text-slate-500">#{m.id}</span>
-                      <span className="px-1.5 py-0.5 rounded bg-violet-500/15 border border-violet-500/35 text-violet-200 text-[10px] font-semibold">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className={`${isStage ? "text-xs" : "text-[10px]"} font-mono text-slate-500`}>#{m.id}</span>
+                      <span className={`px-1.5 py-0.5 rounded bg-violet-500/15 border border-violet-500/35 text-violet-200 ${isStage ? "text-xs" : "text-[10px]"} font-semibold`}>
                         {m.category}
                       </span>
-                      <span className="font-semibold text-slate-100 truncate">{m.title}</span>
+                      <span className={`font-semibold text-slate-100 truncate ${isStage ? "text-base" : "text-xs"}`}>{m.title}</span>
                     </div>
-                    <div className="text-[11px] text-slate-400 mt-0.5">{m.content}</div>
+                    <div className={`${isStage ? "text-sm" : "text-[11px]"} text-slate-300 mt-1 whitespace-pre-wrap`}>{m.content}</div>
                   </div>
                   <div className="flex items-center gap-1 shrink-0">
                     <button
@@ -1342,7 +1702,7 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
                     <button
                       type="button"
                       onClick={() => void handleTogglePinMemory(m)}
-                      className={`px-1.5 py-0.5 rounded border text-[10px] ${
+                      className={`px-2 py-0.5 rounded border ${isStage ? "text-xs" : "text-[10px]"} ${
                         m.pinned ? "border-cyan-500/40 text-cyan-300" : "border-slate-700 text-slate-500"
                       }`}
                     >
@@ -1366,7 +1726,7 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
 
       {/* TAB 4: COMMS & RULES */}
       {activeTab === "comms" && (
-        <div className="flex-1 min-h-0 overflow-y-auto space-y-3 pr-1 text-xs">
+        <div className={`flex-1 min-h-0 overflow-y-auto space-y-3 pr-1 ${isStage ? "text-sm" : "text-xs"}`}>
           {/* Voice & Alerts */}
           <div className={`rounded-xl border ${cls.border} ${cls.sub} p-3 space-y-2.5`}>
             <div className="font-bold text-slate-100 flex items-center gap-1.5">

@@ -4,7 +4,6 @@ import { coreApi } from "../../core/api";
 import type { AppShellProps } from "../../core/types";
 import { StandardAgentWorkspace } from "../../core/components/StandardAgentWorkspace";
 import { api } from "./api";
-import { AiCopilotDrawer } from "./components/AiCopilotDrawer";
 import { BenchmarkBar } from "./components/BenchmarkBar";
 import { PreBuyDrawer } from "./components/PreBuyDrawer";
 import { DashboardPage } from "./pages/DashboardPage";
@@ -117,7 +116,6 @@ export const StocksApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
   const [prebuyOpen, setPrebuyOpen] = useState(false);
   const [refreshMode, setRefreshMode] = useState<"prices" | "full" | null>(null);
   const [refreshToast, setRefreshToast] = useState<{ tone: "ok" | "err"; message: string } | null>(null);
-  const [copilotOpen, setCopilotOpen] = useState(false);
   const [compareSeed, setCompareSeed] = useState<string[] | null>(null);
   const [refreshVersion, setRefreshVersion] = useState(0);
   const [priceRefreshVersion, setPriceRefreshVersion] = useState(0);
@@ -439,7 +437,6 @@ export const StocksApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
         onSearchTicker={openStockDetail}
         onDismissAlert={handleDismissAlert}
         onNavigateTab={navigateStockTab}
-        onOpenCopilot={() => setCopilotOpen(true)}
         onOpenMarkets={() => navigateStockTab("markets")}
       />
 
@@ -664,14 +661,6 @@ export const StocksApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
         }}
         onPreBuyUpdated={setPrebuy}
         onPromoted={handlePromoted}
-      />
-
-      <AiCopilotDrawer
-        open={copilotOpen}
-        watchlistCount={stocks.length}
-        activeSymbol={activeTab === "detail" ? selectedSymbol : null}
-        onClose={() => setCopilotOpen(false)}
-        onSelectStock={openStockDetail}
       />
     </>
   );

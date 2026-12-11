@@ -1035,22 +1035,31 @@ export function useMetisController({
   );
 
   const sendChat = useCallback(
-    async (text: string) => {
+    async (
+      text: string,
+      opts?: { newThread?: boolean; nudgeId?: number | null }
+    ) => {
       const clean = text.trim();
       if (!clean || chatLoading) return;
       setChatError(null);
 
-      // If Live Voice WS is actively connected, forward text note straight into live call too
-      if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN && liveStatusRef.current !== "idle") {
+      // If Live Voice WS is actively connected (and not opening a dedicated nudge walkthrough), forward text straight into live call
+      if (
+        !opts?.newThread &&
+        wsRef.current &&
+        wsRef.current.readyState === WebSocket.OPEN &&
+        liveStatusRef.current !== "idle"
+      ) {
         lastActivityRef.current = Date.now();
         appendLiveTranscript("user", clean);
         wsRef.current.send(JSON.stringify({ type: "text", text: clean }));
         return;
       }
 
+      const targetThreadId = opts?.newThread ? null : threadId;
       const optimisticUser: MetisThreadMessage = {
         id: Date.now(),
-        thread_id: threadId ?? 0,
+        thread_id: targetThreadId ?? 0,
         role: "user",
         content: clean,
         tool_steps: [],
@@ -1058,16 +1067,22 @@ export function useMetisController({
         model: "",
         created_at: new Date().toISOString(),
       };
-      setMessages((prev) => [...prev, optimisticUser]);
+      if (opts?.newThread) {
+        setThreadId(null);
+        setMessages([optimisticUser]);
+      } else {
+        setMessages((prev) => [...prev, optimisticUser]);
+      }
       setChatLoading(true);
       try {
         const snap = screenPeekActive ? captureScreenSnapshot() : null;
         const res = await metisApi.chat({
           message: clean,
-          thread_id: threadId,
+          thread_id: targetThreadId,
           channel: surface === "companion" ? "companion" : "web",
           active_context: activeContextRef.current,
           screen_image_b64: snap,
+          nudge_id: opts?.nudgeId ?? null,
         });
         setThreadId(res.thread_id);
         setMessages((prev) => [...prev, res.message]);

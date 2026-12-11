@@ -103,6 +103,7 @@ export interface MetisNudge {
   read: boolean;
   spoken: boolean;
   dismissed?: boolean;
+  thread_id?: number | null;
   delivered_channels: string;
   created_at: string;
 }
@@ -231,4 +232,12 @@ export interface MetisLocalAudioResponse {
   audio_model: string;
   chat?: MetisChatResponse;
   memory?: MetisMemory;
+}
+
+export interface MetisCaptureResponse {
+  ok: boolean;
+  target: "memory" | "stock_notes";
+  memory?: MetisMemory;
+  symbol?: string;
+  notes?: string;
 }
