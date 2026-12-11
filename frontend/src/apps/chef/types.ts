@@ -251,6 +251,9 @@ export interface ChefPhotoBatchStatus {
   pipeline_loaded: boolean;
   running: boolean;
   tier: string;
+  execution_mode?: string;
+  gpu_batch_size?: number;
+  scheduled_batch_size?: number;
   total_target: number;
   completed: number;
   failed: number;

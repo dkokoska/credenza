@@ -105,10 +105,14 @@ export const chefApi = {
 
   getPhotoBatchStatus: () => request<ChefPhotoBatchStatus>("/api/chef/photos/status"),
 
-  startPhotoBatch: (limit: number, tier = "priority") =>
+  startPhotoBatch: (limit: number, tier = "priority", gpuBatchSize?: number) =>
     request<ChefPhotoBatchStatus>("/api/chef/photos/batch/start", {
       method: "POST",
-      body: JSON.stringify({ limit, tier }),
+      body: JSON.stringify({
+        limit,
+        tier,
+        ...(gpuBatchSize !== undefined ? { gpu_batch_size: gpuBatchSize } : {}),
+      }),
     }),
 
   stopPhotoBatch: () =>

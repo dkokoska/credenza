@@ -11,9 +11,13 @@ from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 
 from .database import (
+    DEFAULT_CHEF_FLUX_BATCH_SIZE,
+    DEFAULT_CHEF_FLUX_GPU_BATCH_SIZE,
     DEFAULT_MARKET_REFRESH_SCHEDULE,
     get_connection,
     get_core_settings,
+    normalize_chef_flux_batch_size,
+    normalize_chef_flux_gpu_batch_size,
     normalize_job_intervals_sec,
     normalize_market_refresh_schedule,
     save_core_settings,
@@ -188,6 +192,8 @@ class SystemSettingsResponse(BaseModel):
     enabled_apps: Dict[str, bool]
     background_jobs: Dict[str, bool]
     job_intervals_sec: Dict[str, int] = {}
+    chef_flux_batch_size: int = DEFAULT_CHEF_FLUX_BATCH_SIZE
+    chef_flux_gpu_batch_size: int = DEFAULT_CHEF_FLUX_GPU_BATCH_SIZE
     market_refresh_schedule: MarketRefreshScheduleConfig = MarketRefreshScheduleConfig()
     registered_apps: List[RegisteredAppMeta]
     registered_jobs: List[RegisteredJobMeta]
@@ -215,6 +221,8 @@ class SystemSettingsUpdate(BaseModel):
     enabled_apps: Optional[Dict[str, bool]] = None
     background_jobs: Optional[Dict[str, bool]] = None
     job_intervals_sec: Optional[Dict[str, int]] = None
+    chef_flux_batch_size: Optional[int] = None
+    chef_flux_gpu_batch_size: Optional[int] = None
     market_refresh_schedule: Optional[MarketRefreshScheduleUpdate] = None
 
 
@@ -269,6 +277,8 @@ def _build_response(cfg: Dict, conn=None) -> SystemSettingsResponse:
         enabled_apps=dict(cfg.get("enabled_apps") or {}),
         background_jobs=dict(cfg.get("background_jobs") or {}),
         job_intervals_sec=intervals,
+        chef_flux_batch_size=normalize_chef_flux_batch_size(cfg.get("chef_flux_batch_size")),
+        chef_flux_gpu_batch_size=normalize_chef_flux_gpu_batch_size(cfg.get("chef_flux_gpu_batch_size")),
         market_refresh_schedule=MarketRefreshScheduleConfig(**sched),
         registered_apps=[
             RegisteredAppMeta(
@@ -410,6 +420,13 @@ def update_system_settings(payload: SystemSettingsUpdate):
                 if job_id in valid_job_ids:
                     merged_intervals[job_id] = val
             update_dict["job_intervals_sec"] = normalize_job_intervals_sec(merged_intervals)
+
+        if payload.chef_flux_batch_size is not None:
+            update_dict["chef_flux_batch_size"] = normalize_chef_flux_batch_size(payload.chef_flux_batch_size)
+        if payload.chef_flux_gpu_batch_size is not None:
+            update_dict["chef_flux_gpu_batch_size"] = normalize_chef_flux_gpu_batch_size(
+                payload.chef_flux_gpu_batch_size
+            )
 
         if payload.market_refresh_schedule is not None:
             sched_patch = payload.market_refresh_schedule.model_dump(exclude_none=True)

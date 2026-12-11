@@ -249,8 +249,9 @@ class TonightMatchRequest(BaseModel):
 
 
 class PhotoBatchStartRequest(BaseModel):
-    limit: int = Field(default=25, ge=1, le=500)
+    limit: int = Field(default=24, ge=1, le=500)
     tier: str = "priority"
+    gpu_batch_size: Optional[int] = Field(default=None, ge=1, le=4)
 
 
 class LibraryEnrichRequest(BaseModel):

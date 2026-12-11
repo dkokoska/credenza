@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 from fastapi import APIRouter, File, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse
 
-from ...core.database import get_connection
+from ...core.database import get_connection, get_core_settings
 from ...core.metis_telegram import send_telegram_push
 from .ai_chef import (
     ask_chef_in_kitchen,
@@ -27,8 +27,8 @@ from .dataset_import import (
     preview_dataset_source,
     preview_uploaded_dataset,
 )
+from . import db as chef_db
 from .db import (
-    CHEF_MEDIA_DIR,
     add_cook_log,
     add_or_merge_grocery_item,
     add_recipe_to_collection,
@@ -400,9 +400,9 @@ async def upload_recipe_photo(recipe_id: int, file: UploadFile = File(...)):
     try:
         if get_recipe(conn, recipe_id) is None:
             raise HTTPException(status_code=404, detail=f"Recipe #{recipe_id} not found")
-        CHEF_MEDIA_DIR.mkdir(parents=True, exist_ok=True)
+        chef_db.CHEF_MEDIA_DIR.mkdir(parents=True, exist_ok=True)
         fname = f"recipe_{recipe_id}_{uuid.uuid4().hex[:10]}.jpg"
-        out_path = CHEF_MEDIA_DIR / fname
+        out_path = chef_db.CHEF_MEDIA_DIR / fname
         out_path.write_bytes(jpeg_bytes)
         updated = update_recipe(conn, recipe_id, {"image_url": f"/api/chef/media/{fname}"})
         return updated  # type: ignore[return-value]
@@ -431,16 +431,37 @@ def generate_recipe_photo_endpoint(
 @router.get("/photos/status")
 def read_photo_batch_status():
     conn = get_chef_connection()
+    core_conn = get_connection()
     try:
-        return get_photo_batch_status(conn)
+        core_cfg = get_core_settings(core_conn)
+        return get_photo_batch_status(
+            conn,
+            scheduled_batch_size=int(core_cfg.get("chef_flux_batch_size") or 24),
+            default_gpu_batch_size=int(core_cfg.get("chef_flux_gpu_batch_size") or 2),
+        )
     finally:
+        core_conn.close()
         conn.close()
 
 
 @router.post("/photos/batch/start")
 def start_photo_batch_endpoint(payload: PhotoBatchStartRequest = PhotoBatchStartRequest()):
+    core_conn = get_connection()
     try:
-        return start_background_photo_batch(limit=payload.limit, tier=payload.tier)
+        core_cfg = get_core_settings(core_conn)
+        gpu_bs = (
+            payload.gpu_batch_size
+            if payload.gpu_batch_size is not None
+            else int(core_cfg.get("chef_flux_gpu_batch_size") or 2)
+        )
+    finally:
+        core_conn.close()
+    try:
+        return start_background_photo_batch(
+            limit=payload.limit,
+            tier=payload.tier,
+            gpu_batch_size=gpu_bs,
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
@@ -455,7 +476,7 @@ def serve_chef_media(filename: str):
     clean = (filename or "").strip()
     if not clean or not _SAFE_MEDIA_RE.match(clean):
         raise HTTPException(status_code=400, detail="Invalid filename")
-    media_root = CHEF_MEDIA_DIR.resolve()
+    media_root = chef_db.CHEF_MEDIA_DIR.resolve()
     target = (media_root / clean).resolve()
     if not target.is_relative_to(media_root) or not target.is_file():
         raise HTTPException(status_code=404, detail="Media file not found")

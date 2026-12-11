@@ -162,6 +162,8 @@ export interface SystemSettingsResponse {
   enabled_apps: Record<string, boolean>;
   background_jobs: Record<string, boolean>;
   job_intervals_sec?: Record<string, number>;
+  chef_flux_batch_size?: number;
+  chef_flux_gpu_batch_size?: number;
   market_refresh_schedule?: MarketRefreshScheduleConfig;
   registered_apps: RegisteredAppMeta[];
   registered_jobs: RegisteredJobMeta[];
@@ -189,6 +191,8 @@ export interface SystemSettingsUpdate {
   enabled_apps?: Record<string, boolean>;
   background_jobs?: Record<string, boolean>;
   job_intervals_sec?: Record<string, number>;
+  chef_flux_batch_size?: number;
+  chef_flux_gpu_batch_size?: number;
   market_refresh_schedule?: Partial<MarketRefreshScheduleConfig>;
 }
 

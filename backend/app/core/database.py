@@ -87,6 +87,26 @@ def normalize_market_refresh_schedule(raw: Any) -> Dict[str, Any]:
     return merged
 
 
+DEFAULT_CHEF_FLUX_BATCH_SIZE = 24
+DEFAULT_CHEF_FLUX_GPU_BATCH_SIZE = 2
+
+
+def normalize_chef_flux_batch_size(raw: Any) -> int:
+    try:
+        val = int(raw)
+    except (TypeError, ValueError):
+        return DEFAULT_CHEF_FLUX_BATCH_SIZE
+    return max(1, min(200, val))
+
+
+def normalize_chef_flux_gpu_batch_size(raw: Any) -> int:
+    try:
+        val = int(raw)
+    except (TypeError, ValueError):
+        return DEFAULT_CHEF_FLUX_GPU_BATCH_SIZE
+    return max(1, min(4, val))
+
+
 def normalize_job_intervals_sec(raw: Any) -> Dict[str, int]:
     defaults = get_default_job_intervals_sec()
     if not isinstance(raw, dict):
@@ -169,6 +189,8 @@ def _default_core_settings() -> Dict[str, Any]:
         "background_jobs": get_default_background_jobs(),
         "job_intervals_sec": get_default_job_intervals_sec(),
         "market_refresh_schedule": dict(DEFAULT_MARKET_REFRESH_SCHEDULE),
+        "chef_flux_batch_size": DEFAULT_CHEF_FLUX_BATCH_SIZE,
+        "chef_flux_gpu_batch_size": DEFAULT_CHEF_FLUX_GPU_BATCH_SIZE,
     }
 
 
@@ -281,6 +303,8 @@ def get_core_settings(conn: sqlite3.Connection) -> Dict[str, Any]:
         "background_jobs": dict(defaults["background_jobs"]),
         "job_intervals_sec": dict(defaults["job_intervals_sec"]),
         "market_refresh_schedule": dict(defaults["market_refresh_schedule"]),
+        "chef_flux_batch_size": defaults["chef_flux_batch_size"],
+        "chef_flux_gpu_batch_size": defaults["chef_flux_gpu_batch_size"],
     }
     for row in rows:
         key = row["key"]
@@ -297,6 +321,10 @@ def get_core_settings(conn: sqlite3.Connection) -> Dict[str, Any]:
             result[key] = normalize_job_intervals_sec(parsed)
         elif key == "market_refresh_schedule":
             result[key] = normalize_market_refresh_schedule(parsed)
+        elif key == "chef_flux_batch_size":
+            result[key] = normalize_chef_flux_batch_size(parsed)
+        elif key == "chef_flux_gpu_batch_size":
+            result[key] = normalize_chef_flux_gpu_batch_size(parsed)
         elif key == "local_llm_app_routes" and isinstance(parsed, dict):
             result[key] = {str(k): str(v) for k, v in parsed.items()}
         elif key == "local_llm_enabled":
@@ -330,6 +358,11 @@ def save_core_settings(conn: sqlite3.Connection, payload: Dict[str, Any]) -> Dic
             to_save["job_intervals_sec"] = merged_intervals
         to_save["market_refresh_schedule"] = merged_schedule
 
+    if "chef_flux_batch_size" in to_save and to_save["chef_flux_batch_size"] is not None:
+        to_save["chef_flux_batch_size"] = normalize_chef_flux_batch_size(to_save["chef_flux_batch_size"])
+    if "chef_flux_gpu_batch_size" in to_save and to_save["chef_flux_gpu_batch_size"] is not None:
+        to_save["chef_flux_gpu_batch_size"] = normalize_chef_flux_gpu_batch_size(to_save["chef_flux_gpu_batch_size"])
+
     for key in (
         "gemini_api_key",
         "gemini_model",
@@ -348,6 +381,8 @@ def save_core_settings(conn: sqlite3.Connection, payload: Dict[str, Any]) -> Dic
         "background_jobs",
         "job_intervals_sec",
         "market_refresh_schedule",
+        "chef_flux_batch_size",
+        "chef_flux_gpu_batch_size",
     ):
         if key in to_save and to_save[key] is not None:
             conn.execute(

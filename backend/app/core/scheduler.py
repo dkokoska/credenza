@@ -440,20 +440,33 @@ def _execute_job_handler(
         from ..apps.chef.db import get_chef_connection, init_chef_db
         from ..apps.chef.photo_painter import run_local_flux_photo_batch
 
+        core_cfg = get_core_settings(conn)
+        batch_limit = int(core_cfg.get("chef_flux_batch_size") or 24)
+        gpu_bs = int(core_cfg.get("chef_flux_gpu_batch_size") or 2)
+
         init_chef_db()
         cconn = get_chef_connection()
         try:
             with background_local_llm_scope():
                 res = run_local_flux_photo_batch(
-                    cconn, limit=8, tier="priority", respect_contention=True
+                    cconn,
+                    limit=batch_limit,
+                    tier="priority",
+                    gpu_batch_size=gpu_bs,
+                    respect_contention=True,
                 )
             if res["total_target"] > 0 and res["completed"] == 0 and res["failed"] > 0:
                 raise RuntimeError(
                     res.get("error") or f"Local FLUX.1-schnell failed on {res['failed']} recipe(s)."
                 )
+            avg_s = res.get("avg_sec_per_image")
+            speed_note = f" ({avg_s}s/img)" if avg_s and float(avg_s) > 0 else ""
             if res["completed"] > 0 and res["failed"] > 0:
-                return f"Painted {res['completed']}/{res['total_target']} dish photo(s) ({res['failed']} failed) locally via FLUX.1-schnell"
-            return f"Painted {res['completed']}/{res['total_target']} dish photo(s) locally via FLUX.1-schnell"
+                return (
+                    f"Painted {res['completed']}/{res['total_target']} dish photo(s) "
+                    f"({res['failed']} failed) locally via FLUX.1-schnell{speed_note}"
+                )
+            return f"Painted {res['completed']}/{res['total_target']} dish photo(s) locally via FLUX.1-schnell{speed_note}"
         finally:
             cconn.close()
 

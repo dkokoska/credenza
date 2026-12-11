@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   BookOpen,
   Calendar,
@@ -78,6 +78,9 @@ export const RecipeVaultPage: React.FC<Props> = ({
   const [enrichRes, setEnrichRes] = useState<ChefEnrichResult | null>(null);
   const [photoStatus, setPhotoStatus] = useState<ChefPhotoBatchStatus | null>(null);
   const [photoTier, setPhotoTier] = useState("priority");
+  const [photoBatchLimit, setPhotoBatchLimit] = useState<number>(24);
+  const [photoGpuBatch, setPhotoGpuBatch] = useState<number>(2);
+  const photoDefaultsHydratedRef = useRef(false);
   const [collections, setCollections] = useState<CollectionItem[]>([]);
   const [activeCollectionId, setActiveCollectionId] = useState<number | null>(null);
   const [newCollectionName, setNewCollectionName] = useState("");
@@ -114,7 +117,18 @@ export const RecipeVaultPage: React.FC<Props> = ({
       ]);
       setLibraryStats(stats);
       setCollections(colls);
-      if (pStat) setPhotoStatus(pStat);
+      if (pStat) {
+        setPhotoStatus(pStat);
+        if (!photoDefaultsHydratedRef.current) {
+          if (typeof pStat.scheduled_batch_size === "number" && pStat.scheduled_batch_size > 0) {
+            setPhotoBatchLimit(pStat.scheduled_batch_size);
+          }
+          if (typeof pStat.gpu_batch_size === "number" && pStat.gpu_batch_size >= 1) {
+            setPhotoGpuBatch(pStat.gpu_batch_size);
+          }
+          photoDefaultsHydratedRef.current = true;
+        }
+      }
     } catch {
       // ignore initial metadata errors
     }
@@ -556,20 +570,44 @@ export const RecipeVaultPage: React.FC<Props> = ({
                     </button>
                   ) : (
                     <>
-                      {[10, 25, 100].map((n) => (
-                        <button
-                          key={n}
-                          type="button"
-                          disabled={!photoStatus.ready}
-                          onClick={async () => {
-                            const s = await chefApi.startPhotoBatch(n, photoTier);
-                            setPhotoStatus(s);
-                          }}
-                          className="px-2.5 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 disabled:opacity-40 border border-amber-500/35 text-amber-200 font-semibold text-xs"
-                        >
-                          Paint {n}
-                        </button>
-                      ))}
+                      <select
+                        aria-label="FLUX manual batch size"
+                        value={photoBatchLimit}
+                        onChange={(e) => setPhotoBatchLimit(Number(e.target.value))}
+                        className="px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-700 text-xs text-slate-200"
+                      >
+                        {![10, 24, 50, 100, 250].includes(photoBatchLimit) && (
+                          <option value={photoBatchLimit}>{photoBatchLimit} dishes</option>
+                        )}
+                        {[10, 24, 50, 100, 250].map((n) => (
+                          <option key={n} value={n}>
+                            {n} dishes
+                          </option>
+                        ))}
+                      </select>
+                      <select
+                        aria-label="FLUX GPU micro-batch"
+                        value={photoGpuBatch}
+                        onChange={(e) => setPhotoGpuBatch(Number(e.target.value))}
+                        className="px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 text-xs text-slate-200"
+                      >
+                        {[1, 2, 3, 4].map((g) => (
+                          <option key={g} value={g}>
+                            {g}× GPU
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        disabled={!photoStatus.ready}
+                        onClick={async () => {
+                          const s = await chefApi.startPhotoBatch(photoBatchLimit, photoTier, photoGpuBatch);
+                          setPhotoStatus(s);
+                        }}
+                        className="px-3 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-slate-950 font-bold text-xs"
+                      >
+                        Paint {photoBatchLimit}
+                      </button>
                     </>
                   )}
                 </div>
@@ -593,6 +631,11 @@ export const RecipeVaultPage: React.FC<Props> = ({
                       </span>
                       <span className="font-mono text-orange-300 shrink-0">
                         {photoStatus.completed} / {photoStatus.total_target}
+                        {photoStatus.execution_mode === "gpu_pinned"
+                          ? ` · GPU-pinned${photoStatus.gpu_batch_size && photoStatus.gpu_batch_size > 1 ? ` ${photoStatus.gpu_batch_size}×` : ""}`
+                          : photoStatus.execution_mode === "cpu_offload"
+                          ? " · CPU-offload"
+                          : ""}
                         {photoStatus.avg_sec_per_image > 0 ? ` · ${photoStatus.avg_sec_per_image}s/img` : ""}
                       </span>
                     </div>

@@ -152,6 +152,8 @@ export const SystemSettingsPage: React.FC<Props> = ({ onSettingsSaved, onExit })
   const [localLlmRouting, setLocalLlmRouting] = useState("hybrid");
   const [localLlmAppRoutes, setLocalLlmAppRoutes] = useState<Record<string, string>>({});
   const [jobIntervalsSec, setJobIntervalsSec] = useState<Record<string, number>>({});
+  const [chefFluxBatchSize, setChefFluxBatchSize] = useState<number>(24);
+  const [chefFluxGpuBatchSize, setChefFluxGpuBatchSize] = useState<number>(2);
   const [marketSchedule, setMarketSchedule] = useState<MarketRefreshScheduleConfig>(DEFAULT_MARKET_SCHEDULE);
   const [jobsSnapshot, setJobsSnapshot] = useState<BackgroundJobsStatusResponse | null>(null);
   const [runningJobs, setRunningJobs] = useState<Record<string, boolean>>({});
@@ -188,6 +190,8 @@ export const SystemSettingsPage: React.FC<Props> = ({ onSettingsSaved, onExit })
         setLocalLlmRouting(res.local_llm_routing || "hybrid");
         setLocalLlmAppRoutes(res.local_llm_app_routes || {});
         setJobIntervalsSec(res.job_intervals_sec || {});
+        setChefFluxBatchSize(res.chef_flux_batch_size ?? 24);
+        setChefFluxGpuBatchSize(res.chef_flux_gpu_batch_size ?? 2);
         setMarketSchedule(res.market_refresh_schedule || DEFAULT_MARKET_SCHEDULE);
         refreshJobsTelemetry();
       })
@@ -309,6 +313,8 @@ export const SystemSettingsPage: React.FC<Props> = ({ onSettingsSaved, onExit })
         enabled_apps: settings.enabled_apps,
         background_jobs: settings.background_jobs,
         job_intervals_sec: jobIntervalsSec,
+        chef_flux_batch_size: chefFluxBatchSize,
+        chef_flux_gpu_batch_size: chefFluxGpuBatchSize,
         market_refresh_schedule: marketSchedule,
       });
       setSettings(updated);
@@ -318,6 +324,8 @@ export const SystemSettingsPage: React.FC<Props> = ({ onSettingsSaved, onExit })
       setLocalLlmRouting(updated.local_llm_routing || "hybrid");
       setLocalLlmAppRoutes(updated.local_llm_app_routes || {});
       setJobIntervalsSec(updated.job_intervals_sec || jobIntervalsSec);
+      setChefFluxBatchSize(updated.chef_flux_batch_size ?? chefFluxBatchSize);
+      setChefFluxGpuBatchSize(updated.chef_flux_gpu_batch_size ?? chefFluxGpuBatchSize);
       setMarketSchedule(updated.market_refresh_schedule || marketSchedule);
       refreshJobsTelemetry();
       setNewGeminiKey("");
@@ -1334,7 +1342,40 @@ export const SystemSettingsPage: React.FC<Props> = ({ onSettingsSaved, onExit })
                   </div>
                 </div>
 
-                <div className="flex items-center gap-2.5 shrink-0">
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  {job.id === "chef_local_photo_painter" && (
+                    <>
+                      <select
+                        aria-label="FLUX dishes per run"
+                        value={chefFluxBatchSize}
+                        onChange={(e) => setChefFluxBatchSize(Number(e.target.value))}
+                        title="Scheduled dishes painted per run"
+                        className="px-2 py-1 rounded-lg bg-slate-950 border border-slate-700 text-[11px] text-slate-200 focus:outline-none focus:border-cyan-500"
+                      >
+                        {![8, 16, 24, 32, 50, 100].includes(chefFluxBatchSize) && (
+                          <option value={chefFluxBatchSize}>{chefFluxBatchSize} dishes</option>
+                        )}
+                        {[8, 16, 24, 32, 50, 100].map((n) => (
+                          <option key={n} value={n}>
+                            {n} dishes/run
+                          </option>
+                        ))}
+                      </select>
+                      <select
+                        aria-label="FLUX GPU micro-batch size"
+                        value={chefFluxGpuBatchSize}
+                        onChange={(e) => setChefFluxGpuBatchSize(Number(e.target.value))}
+                        title="Images generated simultaneously per GPU pass"
+                        className="px-2 py-1 rounded-lg bg-slate-950 border border-slate-700 text-[11px] text-slate-200 focus:outline-none focus:border-cyan-500"
+                      >
+                        {[1, 2, 3, 4].map((g) => (
+                          <option key={g} value={g}>
+                            {g}× GPU
+                          </option>
+                        ))}
+                      </select>
+                    </>
+                  )}
                   <select
                     aria-label={`${job.name} interval`}
                     value={configuredSec}

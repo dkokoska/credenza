@@ -20,8 +20,8 @@ from ...core.llm import (
     get_last_llm_model_used,
     require_gemini_key,
 )
+from . import db as chef_db
 from .db import (
-    CHEF_MEDIA_DIR,
     VALID_AISLES,
     classify_aisle,
     get_chef_settings,
@@ -721,9 +721,9 @@ def generate_recipe_dish_photo(
 
     raw_bytes = base64.b64decode(img_b64)
     jpeg_bytes = _image_bytes_to_jpeg(raw_bytes, max_dim=1400)
-    CHEF_MEDIA_DIR.mkdir(parents=True, exist_ok=True)
+    chef_db.CHEF_MEDIA_DIR.mkdir(parents=True, exist_ok=True)
     fname = f"recipe_{recipe_id}_ai_{uuid.uuid4().hex[:8]}.jpg"
-    (CHEF_MEDIA_DIR / fname).write_bytes(jpeg_bytes)
+    (chef_db.CHEF_MEDIA_DIR / fname).write_bytes(jpeg_bytes)
 
     updated = update_recipe(chef_conn, recipe_id, {"image_url": f"/api/chef/media/{fname}"})
     if updated is None:

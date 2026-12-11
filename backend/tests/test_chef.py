@@ -1217,9 +1217,12 @@ def test_chef_fast_lane_local_llm_and_flux_batch_painter(chef_client, monkeypatc
         batch_res = photo_painter.run_local_flux_photo_batch(conn, limit=3, tier="cookbook", respect_contention=False)
         assert batch_res["completed"] == 3
         assert batch_res["failed"] == 0
+        assert batch_res["avg_sec_per_image"] > 0
 
         rec1 = chef_db.get_recipe(conn, 1)
         assert rec1 is not None and rec1["image_url"].endswith(".webp")
+        fname1 = rec1["image_url"].rsplit("/", 1)[-1]
+        assert (chef_db.CHEF_MEDIA_DIR / fname1).exists()
         r_media = client.get(rec1["image_url"])
         assert r_media.status_code == 200
         assert r_media.headers["content-type"].startswith("image/webp")
@@ -1229,6 +1232,8 @@ def test_chef_fast_lane_local_llm_and_flux_batch_painter(chef_client, monkeypatc
         st_body = r_stat.json()
         assert st_body["total_with_photos_count"] >= 3
         assert st_body["completed"] == 3
+        assert st_body["scheduled_batch_size"] == 24
+        assert st_body["gpu_batch_size"] == 2
 
         # 4. Fatal gated-repo / auth errors abort immediately on attempt #1 and surface in scheduler telemetry
         render_attempts = []
@@ -1257,6 +1262,94 @@ def test_chef_fast_lane_local_llm_and_flux_batch_painter(chef_client, monkeypatc
         finally:
             job_conn.close()
     finally:
+        conn.close()
+
+
+def test_chef_two_phase_gpu_pinned_batch_oom_fallback_and_scheduler_batch_size(chef_client, monkeypatch):
+    from types import SimpleNamespace
+    import torch
+    from app.apps.chef import photo_painter
+    from app.core import scheduler
+
+    core_db, c_db, client = chef_client
+    moves = []
+    encode_calls = []
+    call_batches = []
+    raised_oom = {"done": False}
+
+    class _FakeMod:
+        def __init__(self, tag):
+            self.tag = tag
+            self.device = torch.device("cpu")
+
+        def to(self, dev):
+            moves.append((self.tag, str(dev)))
+            return self
+
+    class _FakeFluxPipe:
+        def __init__(self):
+            self.text_encoder = _FakeMod("text_encoder")
+            self.text_encoder_2 = _FakeMod("text_encoder_2")
+            self.transformer = _FakeMod("transformer")
+            self.vae = _FakeMod("vae")
+            self.device = torch.device("cpu")
+
+        def encode_prompt(self, prompt, prompt_2=None, device=None, max_sequence_length=256):
+            encode_calls.append(list(prompt))
+            bs = len(prompt)
+            return torch.ones((bs, 4, 8)), torch.ones((bs, 8)), torch.zeros((4, 3))
+
+        def enable_model_cpu_offload(self):
+            moves.append(("offload", "enabled"))
+
+        def __call__(self, prompt_embeds=None, pooled_prompt_embeds=None, width=896, height=512, **kw):
+            assert width == photo_painter.FLUX_IMAGE_WIDTH
+            assert height == photo_painter.FLUX_IMAGE_HEIGHT
+            bs = int(prompt_embeds.shape[0])
+            call_batches.append(bs)
+            if bs > 1 and not raised_oom["done"]:
+                raised_oom["done"] = True
+                raise RuntimeError("CUDA out of memory. Tried to allocate 2.00 GiB")
+            return SimpleNamespace(
+                images=[Image.new("RGB", (64, 64), color=(140, 95, 45)) for _ in range(bs)]
+            )
+
+    fake_pipe = _FakeFluxPipe()
+    monkeypatch.setattr(photo_painter, "_get_free_vram_gb", lambda: 29.5)
+    monkeypatch.setattr(photo_painter, "_load_raw_flux_pipeline", lambda **kw: fake_pipe)
+    monkeypatch.setattr(photo_painter, "_clear_cuda_cache", lambda: None)
+
+    conn = chef_db.get_chef_connection(c_db)
+    core_conn = database.get_connection(core_db)
+    try:
+        conn.execute("UPDATE chef_recipes SET image_url = '' WHERE id IN (1, 2, 3)")
+        conn.commit()
+        database.save_core_settings(
+            core_conn,
+            {
+                "local_llm_enabled": True,
+                "chef_flux_batch_size": 3,
+                "chef_flux_gpu_batch_size": 2,
+            },
+        )
+        res = scheduler.execute_job_sync("chef_local_photo_painter", manual=True, conn_override=core_conn)
+        assert res["status"] == "ok", res
+        assert "Painted 3/3 dish photo(s)" in res["telemetry"]["last_summary"]
+        assert "s/img)" in res["telemetry"]["last_summary"]
+
+        assert len(encode_calls) == 1 and len(encode_calls[0]) == 3
+        assert fake_pipe.text_encoder is None and fake_pipe.text_encoder_2 is None
+        assert ("transformer", "cuda") in moves
+        assert ("vae", "cuda") in moves
+        assert call_batches == [2, 1, 1, 1]
+
+        st = client.get("/api/chef/photos/status").json()
+        assert st["execution_mode"] == "gpu_pinned"
+        assert st["scheduled_batch_size"] == 3
+        assert st["gpu_batch_size"] == 2
+        assert st["completed"] == 3
+    finally:
+        core_conn.close()
         conn.close()
 
 
