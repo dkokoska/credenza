@@ -55,6 +55,12 @@ _BATCH_STATE: Dict[str, Any] = {
 }
 
 
+def is_flux_painter_busy() -> bool:
+    """Return True while the local FLUX batch painter holds GPU VRAM."""
+    with _BATCH_LOCK:
+        return bool(_BATCH_STATE.get("running"))
+
+
 def is_local_flux_available() -> Dict[str, Any]:
     diffusers_ok = (
         bool(importlib.util.find_spec("diffusers"))

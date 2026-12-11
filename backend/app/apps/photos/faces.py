@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import concurrent.futures
 from datetime import datetime, timezone
+import gc
 import importlib.util
 import json
+import os
 from pathlib import Path
 import sqlite3
 import threading
@@ -34,6 +37,7 @@ _FACE_SCAN_PROGRESS: Dict[str, Any] = {
     "faces_found": 0,
     "new_people": 0,
     "remaining": 0,
+    "photos_per_sec": 0.0,
     "eta_sec": None,
     "started_at": None,
     "finished_at": None,
@@ -67,10 +71,42 @@ def _get_face_models() -> Tuple[Any, Any, str]:
         from facenet_pytorch import InceptionResnetV1, MTCNN
 
         device = "cuda" if torch.cuda.is_available() else "cpu"
-        mtcnn = MTCNN(keep_all=True, device=device, thresholds=[0.6, 0.7, 0.75], min_face_size=28)
+        mtcnn = MTCNN(
+            keep_all=True,
+            device=device,
+            thresholds=[0.7, 0.8, 0.85],
+            min_face_size=36,
+            factor=0.709,
+        ).eval()
         resnet = InceptionResnetV1(pretrained="vggface2").eval().to(device)
         _FACE_MODELS = (mtcnn, resnet, device)
         return _FACE_MODELS
+
+
+def unload_face_models() -> None:
+    """Release cached MTCNN + InceptionResnetV1 models and free CUDA VRAM."""
+    global _FACE_MODELS
+    with _FACE_MODEL_LOCK:
+        if _FACE_MODELS is None:
+            return
+        _FACE_MODELS = None
+    gc.collect()
+    try:
+        import torch
+
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    except Exception:
+        pass
+
+
+def _is_gpu_contended() -> bool:
+    try:
+        from ..chef.photo_painter import is_flux_painter_busy
+
+        return bool(is_flux_painter_busy())
+    except Exception:
+        return False
 
 
 def _crop_face_square(
@@ -94,36 +130,173 @@ def _crop_face_square(
     right = min(w, int(round(cx + half)))
     bottom = min(h, int(round(cy + half)))
     if right <= left + 4 or bottom <= top + 4:
-        return img.resize((size, size), Image.Resampling.LANCZOS)
+        return img.resize((size, size), Image.Resampling.BILINEAR)
     cropped = img.crop((left, top, right, bottom))
-    return cropped.resize((size, size), Image.Resampling.LANCZOS)
+    return cropped.resize((size, size), Image.Resampling.BILINEAR)
 
 
-def detect_and_embed_faces(image_path: Path) -> List[Dict[str, Any]]:
-    """Run offline MTCNN face detection + InceptionResnetV1 512-d embeddings on one image."""
+def _fast_detect_boxes(det_img: Image.Image, mtcnn: Any, device: str) -> Tuple[Optional[np.ndarray], Optional[np.ndarray]]:
+    """Vectorized GPU MTCNN detector using torchvision roi_align & Stage-1 proposal capping."""
+    import torch
+    from torchvision.ops import batched_nms, roi_align
+    from facenet_pytorch.models.utils.detect_face import (
+        bbreg,
+        fixed_batch_process,
+        generateBoundingBox,
+        imresample,
+        rerec,
+    )
+
+    try:
+        arr = np.asarray(det_img, dtype=np.uint8)
+        imgs_raw = torch.as_tensor(arr.copy(), device=device).permute(2, 0, 1).unsqueeze(0).float()
+        imgs_norm = (imgs_raw - 127.5) * 0.0078125
+        _, _, h, w = imgs_raw.shape
+
+        minsize = float(mtcnn.min_face_size)
+        factor = float(mtcnn.factor)
+        thresh = mtcnn.thresholds
+        m = 12.0 / minsize
+        minl = min(h, w) * m
+        scales: List[float] = []
+        scale_i = m
+        while minl >= 12:
+            scales.append(scale_i)
+            scale_i *= factor
+            minl *= factor
+        if not scales:
+            return None, None
+
+        stage1_boxes: List[torch.Tensor] = []
+        stage1_inds: List[torch.Tensor] = []
+        for sc in scales:
+            nh = max(12, int(h * sc + 1))
+            nw = max(12, int(w * sc + 1))
+            im_data = (imresample(imgs_raw, (nh, nw)) - 127.5) * 0.0078125
+            reg, probs = mtcnn.pnet(im_data)
+            b_sc, i_sc = generateBoundingBox(reg, probs[:, 1], sc, thresh[0])
+            if b_sc.numel() == 0:
+                continue
+            keep = batched_nms(b_sc[:, :4], b_sc[:, 4], i_sc, 0.5)
+            stage1_boxes.append(b_sc[keep])
+            stage1_inds.append(i_sc[keep])
+
+        if not stage1_boxes:
+            return None, None
+
+        boxes = torch.cat(stage1_boxes, dim=0)
+        image_inds = torch.cat(stage1_inds, dim=0)
+        keep = batched_nms(boxes[:, :4], boxes[:, 4], image_inds, 0.7)
+        boxes = boxes[keep]
+        image_inds = image_inds[keep]
+        if boxes.numel() == 0:
+            return None, None
+
+        # Cap P-Net proposals so dense textures never cause GPU/Python stalls
+        if boxes.shape[0] > 256:
+            top_idx = torch.topk(boxes[:, 4], 256).indices
+            boxes = boxes[top_idx]
+            image_inds = image_inds[top_idx]
+
+        regw = boxes[:, 2] - boxes[:, 0]
+        regh = boxes[:, 3] - boxes[:, 1]
+        qq1 = boxes[:, 0] + boxes[:, 5] * regw
+        qq2 = boxes[:, 1] + boxes[:, 6] * regh
+        qq3 = boxes[:, 2] + boxes[:, 7] * regw
+        qq4 = boxes[:, 3] + boxes[:, 8] * regh
+        boxes = rerec(torch.stack([qq1, qq2, qq3, qq4, boxes[:, 4]], dim=1))
+
+        # Clamp Stage-1 boxes and batch Stage-2 R-Net via roi_align
+        rois = boxes[:, :4].clone()
+        rois[:, 0].clamp_(0, max(1, w - 1))
+        rois[:, 1].clamp_(0, max(1, h - 1))
+        rois[:, 2].clamp_(0, max(1, w))
+        rois[:, 3].clamp_(0, max(1, h))
+        valid = (rois[:, 2] > rois[:, 0] + 1) & (rois[:, 3] > rois[:, 1] + 1)
+        boxes = boxes[valid]
+        rois = rois[valid]
+        image_inds = image_inds[valid]
+        if boxes.numel() == 0:
+            return None, None
+
+        crops24 = roi_align(imgs_norm, [rois], output_size=(24, 24), spatial_scale=1.0, sampling_ratio=2, aligned=True)
+        out2 = fixed_batch_process(crops24, mtcnn.rnet)
+        out0 = out2[0].permute(1, 0)
+        out1 = out2[1].permute(1, 0)
+        score = out1[1, :]
+        ipass = score > thresh[1]
+        if not bool(ipass.any()):
+            return None, None
+        boxes = torch.cat((boxes[ipass, :4], score[ipass].unsqueeze(1)), dim=1)
+        image_inds = image_inds[ipass]
+        mv = out0[:, ipass].permute(1, 0)
+
+        keep = batched_nms(boxes[:, :4], boxes[:, 4], image_inds, 0.7)
+        boxes = rerec(bbreg(boxes[keep], mv[keep]))
+
+        # Stage-3 O-Net via roi_align
+        rois3 = boxes[:, :4].clone()
+        rois3[:, 0].clamp_(0, max(1, w - 1))
+        rois3[:, 1].clamp_(0, max(1, h - 1))
+        rois3[:, 2].clamp_(0, max(1, w))
+        rois3[:, 3].clamp_(0, max(1, h))
+        valid3 = (rois3[:, 2] > rois3[:, 0] + 1) & (rois3[:, 3] > rois3[:, 1] + 1)
+        boxes = boxes[valid3]
+        rois3 = rois3[valid3]
+        if boxes.numel() == 0:
+            return None, None
+
+        crops48 = roi_align(imgs_norm, [rois3], output_size=(48, 48), spatial_scale=1.0, sampling_ratio=2, aligned=True)
+        out3 = fixed_batch_process(crops48, mtcnn.onet)
+        out3_0 = out3[0].permute(1, 0)
+        out3_2 = out3[2].permute(1, 0)
+        score3 = out3_2[1, :]
+        ipass3 = score3 > thresh[2]
+        if not bool(ipass3.any()):
+            return None, None
+        boxes3 = torch.cat((boxes[ipass3, :4], score3[ipass3].unsqueeze(1)), dim=1)
+        mv3 = out3_0[:, ipass3].permute(1, 0)
+        boxes3 = bbreg(boxes3, mv3)
+        inds3 = torch.zeros(boxes3.shape[0], dtype=torch.int64, device=device)
+        keep3 = batched_nms(boxes3[:, :4], boxes3[:, 4], inds3, 0.65)
+        boxes3 = boxes3[keep3]
+        if boxes3.numel() == 0:
+            return None, None
+        return (
+            boxes3[:, :4].detach().cpu().numpy(),
+            boxes3[:, 4].detach().cpu().numpy(),
+        )
+    except Exception:
+        return mtcnn.detect(det_img)
+
+
+def _load_detection_image(image_path: Path, max_side: int = 960) -> Optional[Image.Image]:
     if not image_path.exists():
-        return []
+        return None
+    try:
+        with Image.open(image_path) as raw_im:
+            img = ImageOps.exif_transpose(raw_im).convert("RGB")
+            ow, oh = img.size
+            if ow < 32 or oh < 32:
+                return None
+            if max(ow, oh) > max_side:
+                scale = max_side / float(max(ow, oh))
+                return img.resize(
+                    (max(1, int(round(ow * scale))), max(1, int(round(oh * scale)))),
+                    Image.Resampling.BILINEAR,
+                )
+            return img
+    except Exception:
+        return None
 
+
+def _detect_and_embed_loaded(det_img: Image.Image) -> List[Dict[str, Any]]:
     import torch
 
     mtcnn, resnet, device = _get_face_models()
-    with Image.open(image_path) as raw_im:
-        img = ImageOps.exif_transpose(raw_im).convert("RGB")
-        ow, oh = img.size
-        if ow < 32 or oh < 32:
-            return []
-        max_side = 1600
-        if max(ow, oh) > max_side:
-            scale = max_side / float(max(ow, oh))
-            det_img = img.resize(
-                (max(1, int(round(ow * scale))), max(1, int(round(oh * scale)))),
-                Image.Resampling.LANCZOS,
-            )
-        else:
-            det_img = img
-
     dw, dh = det_img.size
-    boxes, probs = mtcnn.detect(det_img)
+    with torch.inference_mode():
+        boxes, probs = _fast_detect_boxes(det_img, mtcnn, device)
     if boxes is None or probs is None:
         return []
 
@@ -156,7 +329,7 @@ def detect_and_embed_faces(image_path: Path) -> List[Dict[str, Any]]:
         return []
 
     batch = torch.from_numpy(np.stack(face_tensors, axis=0)).to(device)
-    with torch.no_grad():
+    with torch.inference_mode():
         embs = resnet(batch).detach().cpu().numpy().astype(np.float32)
 
     for (bbox, conf, avatar), emb in zip(pending_meta, embs):
@@ -173,6 +346,14 @@ def detect_and_embed_faces(image_path: Path) -> List[Dict[str, Any]]:
             }
         )
     return results
+
+
+def detect_and_embed_faces(image_path: Path) -> List[Dict[str, Any]]:
+    """Run offline vectorized MTCNN face detection + InceptionResnetV1 512-d embeddings on one image."""
+    det_img = _load_detection_image(image_path, max_side=960)
+    if det_img is None:
+        return []
+    return _detect_and_embed_loaded(det_img)
 
 
 def _normalize_vec(raw: Any) -> Optional[np.ndarray]:
@@ -200,15 +381,20 @@ def cluster_unassigned_faces(
     *,
     threshold: float = 0.62,
 ) -> Dict[str, int]:
-    """Assign unassigned face embeddings to existing people or new clusters via cosine similarity."""
+    """Assign unassigned face embeddings to existing people or new clusters via vectorized cosine similarity."""
     now_iso = datetime.now(timezone.utc).isoformat()
+    named_pids = {
+        int(r["id"])
+        for r in pconn.execute(
+            "SELECT id FROM photo_people WHERE hidden = 0 AND TRIM(name) != ''"
+        ).fetchall()
+    }
     rows = pconn.execute(
         "SELECT id, photo_id, person_id, embedding_blob, confidence FROM photo_faces ORDER BY id ASC"
     ).fetchall()
 
     # Build running unit centroids per existing person_id
     person_sums: Dict[int, np.ndarray] = {}
-    person_centroids: Dict[int, np.ndarray] = {}
     unassigned: List[Tuple[int, int, np.ndarray, float]] = []
 
     for r in rows:
@@ -226,67 +412,69 @@ def cluster_unassigned_faces(
         else:
             unassigned.append((fid, int(r["photo_id"]), vec, conf))
 
+    existing_pids: List[int] = []
+    centroid_vecs: List[np.ndarray] = []
     for pid, svec in person_sums.items():
         nrm = float(np.linalg.norm(svec))
-        if nrm > 1e-8:
-            person_centroids[pid] = (svec / nrm).astype(np.float32)
+        if nrm > 1e-8 and svec.shape == (512,):
+            existing_pids.append(pid)
+            centroid_vecs.append((svec / nrm).astype(np.float32))
 
     assigned = 0
     new_people = 0
-    touched_photos: set[int] = set()
+    touched_named_photos: set[int] = set()
 
-    # Pass 1: match against existing people centroids
+    # Vectorized Pass 1: match all unassigned faces against existing centroids via single matrix multiply
     still_unassigned: List[Tuple[int, int, np.ndarray, float]] = []
-    for fid, photo_id, vec, conf in unassigned:
-        best_pid: Optional[int] = None
-        best_sim = -1.0
-        for pid, centroid in person_centroids.items():
-            if centroid.shape != vec.shape:
-                continue
-            sim = float(np.dot(vec, centroid))
-            if sim > best_sim:
-                best_sim = sim
-                best_pid = pid
-        if best_pid is not None and best_sim >= threshold:
-            pconn.execute("UPDATE photo_faces SET person_id = ? WHERE id = ?", (best_pid, fid))
-            person_sums[best_pid] = person_sums[best_pid] + vec
-            nrm = float(np.linalg.norm(person_sums[best_pid]))
-            if nrm > 1e-8:
-                person_centroids[best_pid] = (person_sums[best_pid] / nrm).astype(np.float32)
-            assigned += 1
-            touched_photos.add(photo_id)
-        else:
-            still_unassigned.append((fid, photo_id, vec, conf))
+    if unassigned and centroid_vecs:
+        centroid_mat = np.stack(centroid_vecs, axis=0)
+        valid_u = [u for u in unassigned if u[2].shape == (512,)]
+        other_u = [u for u in unassigned if u[2].shape != (512,)]
+        if valid_u:
+            u_mat = np.stack([u[2] for u in valid_u], axis=0)
+            sims = u_mat @ centroid_mat.T
+            best_cols = np.argmax(sims, axis=1)
+            best_vals = sims[np.arange(len(valid_u)), best_cols]
+            updates_p1: List[Tuple[int, int]] = []
+            for idx_u, (fid, photo_id, vec, conf) in enumerate(valid_u):
+                sim_val = float(best_vals[idx_u])
+                if sim_val >= threshold:
+                    best_pid = existing_pids[int(best_cols[idx_u])]
+                    updates_p1.append((best_pid, int(fid)))
+                    assigned += 1
+                    if best_pid in named_pids:
+                        touched_named_photos.add(int(photo_id))
+                else:
+                    still_unassigned.append((fid, photo_id, vec, conf))
+            if updates_p1:
+                pconn.executemany("UPDATE photo_faces SET person_id = ? WHERE id = ?", updates_p1)
+        still_unassigned.extend(other_u)
+    else:
+        still_unassigned = unassigned
 
-    # Pass 2: greedily form new clusters for remaining faces
+    # Vectorized Pass 2: greedily form new clusters with vector dot products
     clusters: List[Dict[str, Any]] = []
+    cluster_centroids: List[np.ndarray] = []
     for fid, photo_id, vec, conf in still_unassigned:
         best_idx: Optional[int] = None
         best_sim = -1.0
-        for idx, cl in enumerate(clusters):
-            centroid = cl["centroid"]
-            if centroid.shape != vec.shape:
-                continue
-            sim = float(np.dot(vec, centroid))
-            if sim > best_sim:
-                best_sim = sim
-                best_idx = idx
+        if cluster_centroids and vec.shape == (512,):
+            c_mat = np.stack(cluster_centroids, axis=0)
+            sims = c_mat @ vec
+            best_idx = int(np.argmax(sims))
+            best_sim = float(sims[best_idx])
         if best_idx is not None and best_sim >= threshold:
             cl = clusters[best_idx]
             cl["members"].append((fid, photo_id, conf))
             cl["sum"] = cl["sum"] + vec
             nrm = float(np.linalg.norm(cl["sum"]))
             if nrm > 1e-8:
-                cl["centroid"] = (cl["sum"] / nrm).astype(np.float32)
+                cluster_centroids[best_idx] = (cl["sum"] / nrm).astype(np.float32)
         else:
-            clusters.append(
-                {
-                    "sum": vec.copy(),
-                    "centroid": vec.copy(),
-                    "members": [(fid, photo_id, conf)],
-                }
-            )
+            clusters.append({"sum": vec.copy(), "members": [(fid, photo_id, conf)]})
+            cluster_centroids.append(vec.copy())
 
+    updates_p2: List[Tuple[int, int]] = []
     for cl in clusters:
         members = cl["members"]
         cover_fid = max(members, key=lambda m: (m[2], -m[0]))[0]
@@ -299,10 +487,12 @@ def cluster_unassigned_faces(
         )
         new_pid = int(cur.lastrowid)
         new_people += 1
-        for fid, photo_id, _ in members:
-            pconn.execute("UPDATE photo_faces SET person_id = ? WHERE id = ?", (new_pid, int(fid)))
+        for fid, _photo_id, _ in members:
+            updates_p2.append((new_pid, int(fid)))
             assigned += 1
-            touched_photos.add(int(photo_id))
+
+    if updates_p2:
+        pconn.executemany("UPDATE photo_faces SET person_id = ? WHERE id = ?", updates_p2)
 
     # Cleanup orphaned empty unnamed people & backfill missing cover_face_id
     pconn.execute(
@@ -328,11 +518,58 @@ def cluster_unassigned_faces(
             (int(best_fid) if best_fid is not None else None, now_iso, int(mc["id"])),
         )
 
-    for photo_id in touched_photos:
+    for photo_id in touched_named_photos:
         sync_photo_fts(pconn, int(photo_id))
 
     pconn.commit()
     return {"assigned": assigned, "new_people": new_people}
+
+
+def _store_face_detections(
+    pconn: sqlite3.Connection,
+    faces_dir: Path,
+    pid: int,
+    detections: List[Dict[str, Any]],
+    now_iso: str,
+    *,
+    delete_existing: bool,
+) -> int:
+    if delete_existing:
+        old_fids = [
+            int(r["id"])
+            for r in pconn.execute("SELECT id FROM photo_faces WHERE photo_id = ?", (pid,)).fetchall()
+        ]
+        for ofid in old_fids:
+            try:
+                (faces_dir / f"{ofid}.webp").unlink(missing_ok=True)
+            except OSError:
+                pass
+        pconn.execute("DELETE FROM photo_faces WHERE photo_id = ?", (pid,))
+
+    found = 0
+    for d in detections:
+        bbox = d.get("bbox") or []
+        conf = float(d.get("confidence") or 0.0)
+        vec = _normalize_vec(d.get("embedding"))
+        emb_blob = vec.tobytes() if vec is not None else None
+        cur = pconn.execute(
+            """
+            INSERT INTO photo_faces (photo_id, person_id, bbox_json, embedding_blob, confidence, created_at)
+            VALUES (?, NULL, ?, ?, ?, ?)
+            """,
+            (pid, json.dumps(bbox), emb_blob, conf, now_iso),
+        )
+        fid = int(cur.lastrowid)
+        found += 1
+        avatar = d.get("avatar")
+        if avatar is not None:
+            try:
+                avatar.save(faces_dir / f"{fid}.webp", format="WEBP", quality=82, method=0)
+            except Exception:
+                pass
+
+    pconn.execute("UPDATE photos SET faces_scanned_at = ? WHERE id = ?", (now_iso, pid))
+    return found
 
 
 def scan_faces_batch(
@@ -358,6 +595,7 @@ def scan_faces_batch(
                 faces_found=0,
                 new_people=0,
                 remaining=0,
+                photos_per_sec=0.0,
                 eta_sec=None,
                 started_at=datetime.now(timezone.utc).isoformat(),
                 finished_at=None,
@@ -398,66 +636,83 @@ def scan_faces_batch(
             total_cand = len(candidates)
             _update_face_scan_progress(total_candidates=total_cand, phase="scanning")
 
-            for idx, row in enumerate(candidates, start=1):
-                pid = int(row["id"])
-                lg_thumb = thumbs_dir / "lg" / f"{pid}.webp"
-                src_path = lg_thumb if lg_thumb.exists() else (active_root / str(row["rel_path"]))
-                now_iso = datetime.now(timezone.utc).isoformat()
-
-                detections: List[Dict[str, Any]] = []
-                if src_path.exists():
-                    try:
-                        detections = det_fn(src_path) or []
-                    except Exception:
-                        detections = []
-
-                # Remove old faces + avatar files for this photo before writing fresh ones
-                old_fids = [
-                    int(r["id"])
-                    for r in pconn.execute("SELECT id FROM photo_faces WHERE photo_id = ?", (pid,)).fetchall()
-                ]
-                for ofid in old_fids:
-                    try:
-                        (faces_dir / f"{ofid}.webp").unlink(missing_ok=True)
-                    except OSError:
-                        pass
-                pconn.execute("DELETE FROM photo_faces WHERE photo_id = ?", (pid,))
-
-                for d in detections:
-                    bbox = d.get("bbox") or []
-                    conf = float(d.get("confidence") or 0.0)
-                    vec = _normalize_vec(d.get("embedding"))
-                    emb_blob = vec.tobytes() if vec is not None else None
-                    cur = pconn.execute(
-                        """
-                        INSERT INTO photo_faces (photo_id, person_id, bbox_json, embedding_blob, confidence, created_at)
-                        VALUES (?, NULL, ?, ?, ?, ?)
-                        """,
-                        (pid, json.dumps(bbox), emb_blob, conf, now_iso),
-                    )
-                    fid = int(cur.lastrowid)
-                    faces_found += 1
-                    avatar = d.get("avatar")
-                    if avatar is not None:
+            if detector is not None:
+                # Deterministic custom-detector path (unit tests & custom hooks)
+                for idx, row in enumerate(candidates, start=1):
+                    pid = int(row["id"])
+                    lg_thumb = thumbs_dir / "lg" / f"{pid}.webp"
+                    src_path = lg_thumb if lg_thumb.exists() else (active_root / str(row["rel_path"]))
+                    now_iso = datetime.now(timezone.utc).isoformat()
+                    detections: List[Dict[str, Any]] = []
+                    if src_path.exists():
                         try:
-                            avatar.save(faces_dir / f"{fid}.webp", format="WEBP", quality=86, method=4)
+                            detections = det_fn(src_path) or []
                         except Exception:
-                            pass
+                            detections = []
+                    faces_found += _store_face_detections(
+                        pconn, faces_dir, pid, detections, now_iso, delete_existing=True
+                    )
+                    scanned += 1
+                    if scanned % 25 == 0:
+                        pconn.commit()
+                    elapsed = max(0.05, time.monotonic() - t0)
+                    rate = idx / elapsed
+                    eta = round((total_cand - idx) / rate, 1) if rate > 0 and idx < total_cand else 0.0
+                    _update_face_scan_progress(
+                        processed=idx,
+                        scanned=scanned,
+                        faces_found=faces_found,
+                        photos_per_sec=round(rate, 1),
+                        eta_sec=eta,
+                    )
+            else:
+                # Production pipelined path: multi-threaded CPU decode + GPU vectorized detection + FLUX contention yield
+                decode_workers = min(6, max(2, os.cpu_count() or 4))
 
-                pconn.execute("UPDATE photos SET faces_scanned_at = ? WHERE id = ?", (now_iso, pid))
-                scanned += 1
-                if scanned % 20 == 0:
-                    pconn.commit()
+                def _prefetch_item(row_item: sqlite3.Row) -> Tuple[int, Optional[Image.Image]]:
+                    r_pid = int(row_item["id"])
+                    lg_thumb = thumbs_dir / "lg" / f"{r_pid}.webp"
+                    src = lg_thumb if lg_thumb.exists() else (active_root / str(row_item["rel_path"]))
+                    return r_pid, _load_detection_image(src, max_side=960)
 
-                elapsed = max(0.05, time.monotonic() - t0)
-                rate = idx / elapsed
-                eta = round((total_cand - idx) / rate, 1) if rate > 0 and idx < total_cand else 0.0
-                _update_face_scan_progress(
-                    processed=idx,
-                    scanned=scanned,
-                    faces_found=faces_found,
-                    eta_sec=eta,
-                )
+                processed_idx = 0
+                with concurrent.futures.ThreadPoolExecutor(max_workers=decode_workers) as pool:
+                    for chunk_start in range(0, total_cand, 32):
+                        # Yield briefly if Chef's FLUX.1-schnell painter holds GPU VRAM
+                        wait_ticks = 0
+                        while _is_gpu_contended() and wait_ticks < 30:
+                            _update_face_scan_progress(phase="waiting_gpu")
+                            time.sleep(1.0)
+                            wait_ticks += 1
+                        _update_face_scan_progress(phase="scanning")
+
+                        chunk = candidates[chunk_start : chunk_start + 32]
+                        decoded_pairs = list(pool.map(_prefetch_item, chunk))
+                        for pid, det_img in decoded_pairs:
+                            processed_idx += 1
+                            now_iso = datetime.now(timezone.utc).isoformat()
+                            detections = []
+                            if det_img is not None:
+                                try:
+                                    detections = _detect_and_embed_loaded(det_img)
+                                except Exception:
+                                    detections = []
+                            faces_found += _store_face_detections(
+                                pconn, faces_dir, pid, detections, now_iso, delete_existing=rescan
+                            )
+                            scanned += 1
+                            if scanned % 50 == 0:
+                                pconn.commit()
+                            elapsed = max(0.05, time.monotonic() - t0)
+                            rate = processed_idx / elapsed
+                            eta = round((total_cand - processed_idx) / rate, 1) if rate > 0 and processed_idx < total_cand else 0.0
+                            _update_face_scan_progress(
+                                processed=processed_idx,
+                                scanned=scanned,
+                                faces_found=faces_found,
+                                photos_per_sec=round(rate, 1),
+                                eta_sec=eta,
+                            )
 
             pconn.commit()
             _update_face_scan_progress(phase="clustering", eta_sec=0.0)
@@ -473,6 +728,7 @@ def scan_faces_batch(
                     """
                 ).fetchone()[0]
             )
+            final_elapsed = max(0.05, time.monotonic() - t0)
             _update_face_scan_progress(
                 running=False,
                 phase="done",
@@ -481,6 +737,7 @@ def scan_faces_batch(
                 faces_found=faces_found,
                 new_people=new_people,
                 remaining=remaining,
+                photos_per_sec=round(scanned / final_elapsed, 1),
                 eta_sec=0.0,
                 finished_at=datetime.now(timezone.utc).isoformat(),
             )
@@ -499,6 +756,8 @@ def scan_faces_batch(
             )
             raise
         finally:
+            if detector is None:
+                unload_face_models()
             pconn.close()
 
 
@@ -522,6 +781,7 @@ def start_background_face_scan(
                 "faces_found": 0,
                 "new_people": 0,
                 "remaining": 0,
+                "photos_per_sec": 0.0,
                 "eta_sec": None,
                 "started_at": datetime.now(timezone.utc).isoformat(),
                 "finished_at": None,

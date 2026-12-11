@@ -148,7 +148,7 @@ export const PhotoExploreView: React.FC<Props> = ({
   const handleStartFaceScan = async () => {
     setNotice(null);
     try {
-      const st = await photosApi.scanFaces({ limit: 500, rescan: false, background: true });
+      const st = await photosApi.scanFaces({ limit: 1000, rescan: false, background: true });
       setScanStatus(st);
     } catch (err) {
       setNotice(err instanceof Error ? err.message : "Could not start face scan");
@@ -420,12 +420,18 @@ export const PhotoExploreView: React.FC<Props> = ({
             <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-2.5 text-xs space-y-1.5">
               <div className="flex items-center justify-between text-amber-100">
                 <span className="font-semibold">
-                  {scanStatus.phase === "clustering"
+                  {scanStatus.phase === "waiting_gpu"
+                    ? "Waiting for GPU (FLUX painter active)..."
+                    : scanStatus.phase === "clustering"
                     ? "Clustering face embeddings..."
                     : `Detecting faces (${scanStatus.processed} / ${scanStatus.total_candidates})`}
                 </span>
                 <span className="tabular-nums text-[11px]">
-                  {scanStatus.faces_found} faces found · {scanPct}%
+                  {scanStatus.faces_found} faces found
+                  {scanStatus.photos_per_sec && scanStatus.photos_per_sec > 0
+                    ? ` · ${scanStatus.photos_per_sec}/s`
+                    : ""}
+                  {` · ${scanPct}%`}
                   {scanStatus.eta_sec != null && scanStatus.eta_sec > 0
                     ? ` · ~${Math.round(scanStatus.eta_sec)}s left`
                     : ""}

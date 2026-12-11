@@ -345,6 +345,7 @@ export interface FaceScanProgressStatus {
   faces_found: number;
   new_people: number;
   remaining: number;
+  photos_per_sec?: number;
   eta_sec: number | null;
   started_at?: string | null;
   finished_at?: string | null;
