@@ -73,8 +73,16 @@ export const photosApi = {
 
   scanLibrary: (
     forceRehash = false
-  ): Promise<{ ok: boolean; scanned: number; added: number; updated: number; removed: number; total: number }> =>
-    apiFetch(`/api/photos/scan?force_rehash=${forceRehash ? "true" : "false"}`, { method: "POST" }),
+  ): Promise<{
+    ok: boolean;
+    scanned: number;
+    added: number;
+    updated: number;
+    unchanged?: number;
+    removed: number;
+    orphan_thumbs_removed?: number;
+    total: number;
+  }> => apiFetch(`/api/photos/scan?force_rehash=${forceRehash ? "true" : "false"}`, { method: "POST" }),
 
   getTimelineBuckets: (params?: { media_type?: string; favorites_only?: boolean }): Promise<TimelineBucket[]> => {
     const sp = new URLSearchParams();

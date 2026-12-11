@@ -84,7 +84,10 @@ def _index_single_file(
     file_size = int(stat.st_size)
     file_mtime = round(float(stat.st_mtime), 2)
 
-    existing = conn.execute("SELECT * FROM photos WHERE rel_path = ?", (rel,)).fetchone()
+    existing = conn.execute(
+        "SELECT * FROM photos WHERE rel_path = ? COLLATE NOCASE" if os.name == "nt" else "SELECT * FROM photos WHERE rel_path = ?",
+        (rel,),
+    ).fetchone()
     if (
         existing is not None
         and not force_rehash
@@ -171,7 +174,7 @@ def _index_single_file(
         conn.execute(
             """
             UPDATE photos SET
-                filename = ?, ext = ?, media_type = ?, folder_rel = ?, sha256 = ?,
+                rel_path = ?, filename = ?, ext = ?, media_type = ?, folder_rel = ?, sha256 = ?,
                 file_size = ?, file_mtime = ?, captured_at = ?, captured_date = ?, year_month = ?, month_day = ?,
                 camera_make = COALESCE(NULLIF(?, ''), camera_make),
                 camera_model = COALESCE(NULLIF(?, ''), camera_model),
@@ -188,6 +191,7 @@ def _index_single_file(
             WHERE id = ?
             """,
             (
+                rel,
                 file_path.name,
                 ext,
                 media_type,
@@ -234,17 +238,48 @@ def _index_single_file(
     return photo_id, status
 
 
+def _purge_photo_index_and_thumbs(
+    conn: sqlite3.Connection,
+    thumbs_dir: Path,
+    photo_id: int,
+) -> None:
+    """Remove DB index, FTS entry, album references, and cached WebP thumbnails for a deleted source file."""
+    for sub in ("sm", "lg"):
+        tp = thumbs_dir / sub / f"{photo_id}.webp"
+        try:
+            tp.unlink(missing_ok=True)
+        except OSError:
+            pass
+    conn.execute("DELETE FROM photo_album_items WHERE photo_id = ?", (photo_id,))
+    conn.execute("UPDATE photo_albums SET cover_photo_id = NULL WHERE cover_photo_id = ?", (photo_id,))
+    conn.execute("UPDATE photos SET parent_id = NULL WHERE parent_id = ?", (photo_id,))
+    conn.execute("DELETE FROM photos_fts WHERE rowid = ?", (photo_id,))
+    conn.execute("DELETE FROM photos WHERE id = ?", (photo_id,))
+
+
 def scan_photos_library(root: Optional[Path] = None, force_rehash: bool = False) -> Dict[str, int]:
     """Incrementally walk the active photos vault, skipping .credenza and hidden folders."""
     active_root = root if root is not None else init_photos_db()
     conn = get_photos_connection(active_root)
+    thumbs_dir = photos_thumbs_dir(active_root)
+    is_nt = os.name == "nt"
     scanned = 0
     added = 0
     updated = 0
+    unchanged = 0
     removed = 0
-    seen_rels: set[str] = set()
+    orphan_thumbs_removed = 0
+    seen_ids: set[int] = set()
 
     try:
+        pre_rows = conn.execute(
+            "SELECT id, rel_path, file_size, file_mtime, trashed FROM photos"
+        ).fetchall()
+        existing_by_norm: Dict[str, sqlite3.Row] = {
+            (str(r["rel_path"]).lower() if is_nt else str(r["rel_path"])): r
+            for r in pre_rows
+        }
+
         for dirpath, dirnames, filenames in os.walk(active_root):
             # Prune .credenza and hidden directories cleanly
             dirnames[:] = [
@@ -259,25 +294,74 @@ def scan_photos_library(root: Optional[Path] = None, force_rehash: bool = False)
                 if classify_media_type(fpath.suffix.lower()) is None:
                     continue
                 rel = fpath.relative_to(active_root).as_posix()
-                seen_rels.add(rel)
+                norm_rel = rel.lower() if is_nt else rel
                 scanned += 1
+
+                if not force_rehash and norm_rel in existing_by_norm:
+                    ex = existing_by_norm[norm_rel]
+                    eid = int(ex["id"])
+                    try:
+                        st_stat = fpath.stat()
+                        if (
+                            int(ex["trashed"] or 0) == 0
+                            and int(ex["file_size"] or 0) == int(st_stat.st_size)
+                            and abs(float(ex["file_mtime"] or 0.0) - round(float(st_stat.st_mtime), 2)) < 0.05
+                            and (thumbs_dir / "sm" / f"{eid}.webp").exists()
+                        ):
+                            seen_ids.add(eid)
+                            unchanged += 1
+                            if str(ex["rel_path"]) != rel:
+                                parent_rel = Path(rel).parent.as_posix()
+                                folder_rel = "" if parent_rel in (".", "") else parent_rel
+                                conn.execute(
+                                    "UPDATE photos SET rel_path = ?, filename = ?, folder_rel = ? WHERE id = ?",
+                                    (rel, fpath.name, folder_rel, eid),
+                                )
+                                sync_photo_fts(conn, eid)
+                            continue
+                    except OSError:
+                        continue
+
                 try:
-                    _, st = _index_single_file(conn, active_root, fpath, rel_path=rel, force_rehash=force_rehash)
+                    pid, st = _index_single_file(conn, active_root, fpath, rel_path=rel, force_rehash=force_rehash)
+                    seen_ids.add(pid)
                     if st == "added":
                         added += 1
                     elif st == "updated":
                         updated += 1
+                    else:
+                        unchanged += 1
+                    if (added + updated) > 0 and (added + updated) % 150 == 0:
+                        conn.commit()
                 except Exception:
                     continue
 
-        # Remove index rows whose on-disk non-trashed files disappeared
-        db_rows = conn.execute("SELECT id, rel_path FROM photos WHERE trashed = 0").fetchall()
-        for r in db_rows:
-            if str(r["rel_path"]) not in seen_rels:
-                pid = int(r["id"])
-                conn.execute("DELETE FROM photos_fts WHERE rowid = ?", (pid,))
-                conn.execute("DELETE FROM photos WHERE id = ?", (pid,))
-                removed += 1
+        # Purge rows whose on-disk source (or .trash archive file) no longer exists
+        for r in pre_rows:
+            pid = int(r["id"])
+            is_trashed = int(r["trashed"] or 0) == 1
+            if not is_trashed:
+                if pid not in seen_ids:
+                    _purge_photo_index_and_thumbs(conn, thumbs_dir, pid)
+                    removed += 1
+            else:
+                trash_path = active_root / str(r["rel_path"])
+                if not trash_path.exists():
+                    _purge_photo_index_and_thumbs(conn, thumbs_dir, pid)
+                    removed += 1
+
+        # Sweep orphan .webp thumbnails that no longer map to any DB row
+        valid_ids = {int(r[0]) for r in conn.execute("SELECT id FROM photos").fetchall()}
+        for sub in ("sm", "lg"):
+            sub_dir = thumbs_dir / sub
+            if sub_dir.exists():
+                for wp in sub_dir.glob("*.webp"):
+                    if wp.stem.isdigit() and int(wp.stem) not in valid_ids:
+                        try:
+                            wp.unlink(missing_ok=True)
+                            orphan_thumbs_removed += 1
+                        except OSError:
+                            pass
 
         conn.commit()
         total = int(conn.execute("SELECT COUNT(*) FROM photos WHERE trashed = 0").fetchone()[0])
@@ -285,7 +369,9 @@ def scan_photos_library(root: Optional[Path] = None, force_rehash: bool = False)
             "scanned": scanned,
             "added": added,
             "updated": updated,
+            "unchanged": unchanged,
             "removed": removed,
+            "orphan_thumbs_removed": orphan_thumbs_removed,
             "total": total,
         }
     finally:

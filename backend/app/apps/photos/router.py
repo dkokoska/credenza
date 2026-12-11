@@ -155,6 +155,7 @@ def update_photos_settings(payload: PhotosSettingsUpdate):
 
 
 @router.post("/scan")
+@router.post("/update-vault")
 def trigger_photos_scan(force_rehash: bool = Query(default=False)):
     _, active_root, _ = _vault_ctx()
     res = scan_photos_library(active_root, force_rehash=force_rehash)
@@ -573,15 +574,23 @@ def read_photo_thumb(photo_id: int, size: str = Query(default="sm")):
     thumbs_dir = photos_thumbs_dir(active_root)
     thumb_path = thumbs_dir / sz / f"{int(photo_id)}.webp"
 
-    if not thumb_path.exists():
-        conn = get_photos_connection(active_root)
-        try:
-            row = conn.execute("SELECT * FROM photos WHERE id = ?", (int(photo_id),)).fetchone()
-            if row is None:
-                raise HTTPException(status_code=404, detail="Photo not found.")
-            src = active_root / str(row["rel_path"])
-            if not src.exists():
-                raise HTTPException(status_code=404, detail="Source media missing.")
+    conn = get_photos_connection(active_root)
+    try:
+        row = conn.execute(
+            "SELECT id, rel_path, media_type, edit_recipe_json FROM photos WHERE id = ?",
+            (int(photo_id),),
+        ).fetchone()
+        if row is None:
+            for sub in ("sm", "lg"):
+                try:
+                    (thumbs_dir / sub / f"{int(photo_id)}.webp").unlink(missing_ok=True)
+                except OSError:
+                    pass
+            raise HTTPException(status_code=404, detail="Photo not found.")
+        src = active_root / str(row["rel_path"])
+        if not src.exists():
+            raise HTTPException(status_code=404, detail="Source media missing on disk.")
+        if not thumb_path.exists():
             recipe = json.loads(str(row["edit_recipe_json"] or "{}"))
             generate_thumbnails(
                 src,
@@ -590,13 +599,13 @@ def read_photo_thumb(photo_id: int, size: str = Query(default="sm")):
                 int(photo_id),
                 recipe=recipe if recipe else None,
             )
-        finally:
-            conn.close()
+    finally:
+        conn.close()
 
     return FileResponse(
         path=str(thumb_path),
         media_type="image/webp",
-        headers={"Cache-Control": "public, max-age=86400"},
+        headers={"Cache-Control": "private, no-cache"},
     )
 
 

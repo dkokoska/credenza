@@ -580,3 +580,65 @@ def test_cross_suite_integrations_wayfinder_parlor_tube_agent_and_metis(photos_e
     brief = metis_agent.compose_executive_briefing(cconn, brief_type="morning", now_utc=ref_now)
     assert "On This Day" in brief["body"]
     cconn.close()
+
+
+def test_update_vault_prunes_deleted_files_and_orphan_thumbs(photos_env):
+    vault: Path = photos_env["vault_root"]
+    client: TestClient = photos_env["client"]
+
+    sub = vault / "Keep_And_Delete"
+    sub.mkdir(parents=True, exist_ok=True)
+    keep_path = sub / "keep_sunset.jpg"
+    del_path = sub / "delete_me_later.jpg"
+    keep_path.write_bytes(_make_jpeg_bytes(color=(30, 90, 190), dt_str="2025:07:14 18:45:00"))
+    del_path.write_bytes(_make_jpeg_bytes(color=(210, 60, 80), dt_str="2025:07:15 09:30:00"))
+
+    r_init = client.post("/api/photos/scan")
+    assert r_init.status_code == 200
+    assert r_init.json()["total"] == 2
+
+    items = client.get("/api/photos/items").json()["items"]
+    by_name = {it["filename"]: it for it in items}
+    del_id = by_name["delete_me_later.jpg"]["id"]
+    keep_id = by_name["keep_sunset.jpg"]["id"]
+
+    thumbs_dir = vault / ".credenza" / "thumbs"
+    assert (thumbs_dir / "sm" / f"{del_id}.webp").exists()
+    assert (thumbs_dir / "lg" / f"{del_id}.webp").exists()
+
+    # Create an album referencing the soon-to-be-deleted photo as cover
+    r_alb = client.post(
+        "/api/photos/albums",
+        json={"name": "Prune Check Album", "description": "test", "photo_ids": [del_id]},
+    )
+    assert r_alb.status_code == 200
+    alb_id = r_alb.json()["id"]
+    client.patch(f"/api/photos/albums/{alb_id}", json={"cover_photo_id": del_id})
+
+    # Delete the file directly on disk and leave an orphan thumbnail file
+    del_path.unlink()
+    orphan_wp = thumbs_dir / "sm" / "999999.webp"
+    orphan_wp.write_bytes(b"stale")
+
+    # Even before rescanning, /thumb immediately returns 404 when the source file is missing
+    assert client.get(f"/api/photos/items/{del_id}/thumb?size=sm").status_code == 404
+
+    # /update-vault reconciles DB, FTS, albums, and cached thumbnails
+    r_upd = client.post("/api/photos/update-vault")
+    assert r_upd.status_code == 200
+    upd = r_upd.json()
+    assert upd["removed"] == 1
+    assert upd["unchanged"] >= 1
+    assert upd["orphan_thumbs_removed"] >= 1
+    assert upd["total"] == 1
+
+    assert not (thumbs_dir / "sm" / f"{del_id}.webp").exists()
+    assert not (thumbs_dir / "lg" / f"{del_id}.webp").exists()
+    assert not orphan_wp.exists()
+    assert (thumbs_dir / "sm" / f"{keep_id}.webp").exists()
+
+    assert client.get("/api/photos/items", params={"q": "delete_me_later"}).json()["items"] == []
+    albums = client.get("/api/photos/albums").json()
+    prune_alb = next(a for a in albums if a["id"] == alb_id)
+    assert prune_alb["item_count"] == 0
+    assert prune_alb["cover_photo_id"] is None

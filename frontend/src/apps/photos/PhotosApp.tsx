@@ -43,6 +43,7 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [scanning, setScanning] = useState(false);
+  const [scanNotice, setScanNotice] = useState<string | null>(null);
 
   // Active filters
   const [searchQ, setSearchQ] = useState("");
@@ -142,8 +143,33 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
   const handleScan = async () => {
     setScanning(true);
     try {
-      await photosApi.scanLibrary(false);
+      const res = await photosApi.scanLibrary(false);
+      if (
+        res.added > 0 ||
+        res.updated > 0 ||
+        res.removed > 0 ||
+        (res.orphan_thumbs_removed ?? 0) > 0
+      ) {
+        setScanNotice(
+          `Vault updated: ${res.scanned.toLocaleString()} checked · +${res.added} added · ${res.updated} updated · ${res.removed} missing removed · ${res.total.toLocaleString()} active`
+        );
+      } else {
+        setScanNotice(
+          `Vault up to date: ${res.total.toLocaleString()} items verified on disk (0 missing).`
+        );
+      }
+      setSelectedIds(new Set());
       await Promise.all([loadMetadata(), fetchItems(0, false)]);
+
+      if (lightboxId != null) {
+        photosApi.getItem(lightboxId).catch(() => setLightboxId(null));
+      }
+      if (studioItem) {
+        photosApi.getItem(studioItem.id).catch(() => setStudioItem(null));
+      }
+      if (aiLabItem) {
+        photosApi.getItem(aiLabItem.id).catch(() => setAiLabItem(null));
+      }
     } finally {
       setScanning(false);
     }
@@ -252,10 +278,11 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
             type="button"
             onClick={() => void handleScan()}
             disabled={scanning}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-700 bg-slate-900 hover:border-amber-500/45 text-slate-200 font-semibold"
+            title="Rescan source folders, add new files, and remove deleted items & cached thumbnails"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-700 bg-slate-900 hover:border-amber-500/45 text-slate-200 font-semibold disabled:opacity-60"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${scanning ? "animate-spin" : ""}`} />
-            {scanning ? "Scanning..." : "Scan Vault"}
+            {scanning ? "Updating Vault..." : "Update Vault"}
           </button>
 
           <button
@@ -268,6 +295,20 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
           </button>
         </div>
       </header>
+
+      {scanNotice && (
+        <div className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-1.5 text-xs text-emerald-200 flex items-center justify-between gap-2 shrink-0">
+          <span>{scanNotice}</span>
+          <button
+            type="button"
+            onClick={() => setScanNotice(null)}
+            className="p-0.5 rounded hover:bg-emerald-500/20 text-emerald-300"
+            title="Dismiss"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
 
       {/* Route Views */}
       {tab === "photos_timeline" && (

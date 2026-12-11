@@ -12,6 +12,7 @@ interface Props {
 export const PhotoImportDropView: React.FC<Props> = ({ stats, albums, onImported }) => {
   const [rootInput, setRootInput] = useState(stats?.configured_root || "D:\\credpic");
   const [savingRoot, setSavingRoot] = useState(false);
+  const [scanningVault, setScanningVault] = useState(false);
   const [targetAlbumId, setTargetAlbumId] = useState<string>("");
   const [uploading, setUploading] = useState(false);
   const [takeoutDir, setTakeoutDir] = useState("");
@@ -146,11 +147,27 @@ export const PhotoImportDropView: React.FC<Props> = ({ stats, albums, onImported
           </button>
           <button
             type="button"
-            onClick={() => void photosApi.scanLibrary(false).then(onImported)}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-700 bg-slate-900 text-slate-200 font-semibold"
+            disabled={scanningVault}
+            onClick={() => {
+              setScanningVault(true);
+              setErrMsg(null);
+              void photosApi
+                .scanLibrary(false)
+                .then((res) => {
+                  setStatusMsg(
+                    `Update Vault complete: +${res.added} added, ${res.removed} missing removed, ${res.total.toLocaleString()} active.`
+                  );
+                  onImported();
+                })
+                .catch((err) => {
+                  setErrMsg(err instanceof Error ? err.message : "Failed to update vault");
+                })
+                .finally(() => setScanningVault(false));
+            }}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-700 bg-slate-900 hover:border-amber-500/45 text-slate-200 font-semibold disabled:opacity-60"
           >
-            <RefreshCw className="w-3.5 h-3.5" />
-            Scan Now
+            <RefreshCw className={`w-3.5 h-3.5 ${scanningVault ? "animate-spin" : ""}`} />
+            {scanningVault ? "Updating Vault..." : "Update Vault & Prune Missing"}
           </button>
         </div>
       </form>

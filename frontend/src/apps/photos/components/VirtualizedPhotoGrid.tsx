@@ -39,6 +39,11 @@ export const VirtualizedPhotoGrid: React.FC<Props> = ({
   const [cols, setCols] = useState(5);
   const [scrollTop, setScrollTop] = useState(0);
   const [viewportH, setViewportH] = useState(640);
+  const [brokenIds, setBrokenIds] = useState<Set<number>>(new Set());
+
+  useEffect(() => {
+    setBrokenIds(new Set());
+  }, [items]);
 
   const measure = useCallback(() => {
     const el = containerRef.current;
@@ -136,12 +141,26 @@ export const VirtualizedPhotoGrid: React.FC<Props> = ({
                           : "border-slate-800/90 hover:border-amber-500/45"
                       }`}
                     >
-                      <img
-                        src={photoThumbUrl(item.id, "sm", item.thumb_version)}
-                        alt={item.filename}
-                        loading="lazy"
-                        className="w-full h-full object-cover transition duration-300 group-hover:scale-[1.03]"
-                      />
+                      {brokenIds.has(item.id) ? (
+                        <div className="w-full h-full flex flex-col items-center justify-center bg-slate-900/90 text-slate-500 text-[10px] px-2 text-center gap-1">
+                          <span className="font-semibold text-slate-400">Missing on disk</span>
+                          <span>Click Update Vault</span>
+                        </div>
+                      ) : (
+                        <img
+                          src={photoThumbUrl(item.id, "sm", item.thumb_version)}
+                          alt={item.filename}
+                          loading="lazy"
+                          onError={() =>
+                            setBrokenIds((prev) => {
+                              const next = new Set(prev);
+                              next.add(item.id);
+                              return next;
+                            })
+                          }
+                          className="w-full h-full object-cover transition duration-300 group-hover:scale-[1.03]"
+                        />
+                      )}
 
                       {/* Gradient scrim */}
                       <div className="pointer-events-none absolute inset-x-0 bottom-0 h-16 bg-gradient-to-t from-slate-950/95 via-slate-950/55 to-transparent" />
