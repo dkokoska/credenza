@@ -1114,7 +1114,10 @@ export const PreBuyPage: React.FC<Props> = ({
                         </td>
                         <td className="py-2.5 px-2 text-right tabular-nums text-[11px]">
                           {it.model_base_target != null ? (
-                            <div className="inline-flex flex-col items-end gap-0.5">
+                            <div
+                              className="inline-flex flex-col items-end gap-0.5"
+                              title={it.model_pt_summary ?? undefined}
+                            >
                               <div className="font-semibold text-slate-100">
                                 {fmtPrice(it.model_base_target)}
                               </div>
@@ -1223,16 +1226,33 @@ export const PreBuyPage: React.FC<Props> = ({
                             </div>
                           )}
                         </td>
-                        <td className="py-2.5 px-2 max-w-[220px]">
+                        <td className="py-2.5 px-2 max-w-[280px]">
                           {it.earnings_soon && (
                             <span className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded bg-amber-500/20 border border-amber-500/40 text-[10px] font-semibold text-amber-200 mb-0.5">
                               <AlertTriangle className="w-2.5 h-2.5" />
                               Earnings in {it.earnings_days}d
                             </span>
                           )}
-                          <div className="text-[11px] text-slate-300 truncate" title={it.notes}>
-                            {it.notes || <span className="text-slate-600">—</span>}
-                          </div>
+                          {it.notes && (
+                            <div className="text-[11px] text-slate-300 truncate" title={it.notes}>
+                              {it.notes}
+                            </div>
+                          )}
+                          {it.model_pt_summary && !it.notes?.includes("Model PT (") && (
+                            <div
+                              className={`text-[10.5px] truncate ${
+                                it.in_buy_zone || it.near_buy_zone
+                                  ? "text-emerald-200/90 font-medium"
+                                  : "text-slate-300"
+                              }`}
+                              title={it.model_pt_summary}
+                            >
+                              {it.model_pt_summary}
+                            </div>
+                          )}
+                          {!it.notes && !it.model_pt_summary && (
+                            <div className="text-[11px] text-slate-600">—</div>
+                          )}
                         </td>
                         <td className="py-2.5 px-3 text-right" onClick={(e) => e.stopPropagation()}>
                           <div className="inline-flex items-center gap-1">

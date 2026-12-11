@@ -230,15 +230,20 @@ def get_stock_alerts(conn: sqlite3.Connection) -> Dict[str, Any]:
         sym = it["symbol"]
         if it.get("in_buy_zone") and it.get("price") is not None and it.get("target_entry") is not None:
             pct = it.get("pct_to_entry")
+            base_detail = (
+                f"Live ${it['price']:.2f} vs entry ${it['target_entry']:.2f} ({pct:+.1f}%)."
+                if pct is not None
+                else f"Live ${it['price']:.2f} at/below target entry ${it['target_entry']:.2f}."
+            )
+            pt_sum = str(it.get("model_pt_summary") or "").strip()
+            detail = f"{base_detail} · {pt_sum}" if pt_sum else base_detail
             _push(
                 f"BUY_ZONE_HIT:{sym}",
                 sym,
                 "BUY_ZONE_HIT",
                 "opportunity",
                 f"{sym} entered Pre-Buy zone",
-                f"Live ${it['price']:.2f} vs entry ${it['target_entry']:.2f} ({pct:+.1f}%)."
-                if pct is not None
-                else f"Live ${it['price']:.2f} at/below target entry ${it['target_entry']:.2f}.",
+                detail,
                 f"Entry ${it['target_entry']:.2f}",
                 "prebuy",
             )

@@ -17,6 +17,7 @@ from .ai import (
 )
 from .schema import (
     compute_live_model_metrics,
+    format_model_pt_summary,
     get_cached_memo_ratings,
     get_score_deltas_7d,
     get_settings,
@@ -555,6 +556,7 @@ def get_portfolio_summary(
             "recommended_tranche_label": tac.get("recommended_tranche_label"),
             "tactical_top_trigger": tac.get("tactical_top_trigger"),
             "tactical_triggers": list(tac.get("tactical_triggers") or []),
+            "model_pt_summary": format_model_pt_summary(r["cycle_risk_level"], m_bear, m_base, m_bull),
             "change": round(chg, 4) if chg is not None else None,
             "change_pct": round(chg_pct, 6) if chg_pct is not None else None,
             "market_value": round(market_value, 2),

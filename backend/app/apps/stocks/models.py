@@ -774,6 +774,7 @@ class PortfolioHoldingItem(BaseModel):
     recommended_tranche_label: Optional[str] = None
     tactical_top_trigger: Optional[str] = None
     tactical_triggers: List[str] = Field(default_factory=list)
+    model_pt_summary: Optional[str] = None
     cost_basis: float
     total_pnl: float
     total_pnl_pct: Optional[float] = None
@@ -803,12 +804,7 @@ class PortfolioHoldingItem(BaseModel):
     cycle_risk_level: Optional[str] = None
     durability_score: Optional[int] = None
     model_updated_at: Optional[str] = None
-    bargain_score: Optional[int] = None
-    knife_status: Optional[str] = None
-    knife_label: Optional[str] = None
-    recommended_tranche_label: Optional[str] = None
-    tactical_top_trigger: Optional[str] = None
-    tactical_triggers: List[str] = Field(default_factory=list)
+    model_pt_summary: Optional[str] = None
     market_state: Optional[str] = None
     ext_session: Optional[str] = None
     ext_price: Optional[float] = None
@@ -1086,12 +1082,7 @@ class PreBuyItemView(BaseModel):
     cycle_risk_level: Optional[str] = None
     durability_score: Optional[int] = None
     model_updated_at: Optional[str] = None
-    bargain_score: Optional[int] = None
-    knife_status: Optional[str] = None
-    knife_label: Optional[str] = None
-    recommended_tranche_label: Optional[str] = None
-    tactical_top_trigger: Optional[str] = None
-    tactical_triggers: List[str] = Field(default_factory=list)
+    model_pt_summary: Optional[str] = None
     market_state: Optional[str] = None
     ext_session: Optional[str] = None
     ext_price: Optional[float] = None

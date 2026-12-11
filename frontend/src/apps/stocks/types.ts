@@ -771,6 +771,7 @@ export interface PortfolioHoldingItem {
   cycle_risk_level?: string | null;
   durability_score?: number | null;
   model_updated_at?: string | null;
+  model_pt_summary?: string | null;
   market_state?: string | null;
   ext_session?: "pre" | "post" | string | null;
   ext_price?: number | null;
@@ -972,6 +973,7 @@ export interface PreBuyItem {
   cycle_risk_level?: string | null;
   durability_score?: number | null;
   model_updated_at?: string | null;
+  model_pt_summary?: string | null;
   market_state?: string | null;
   ext_session?: "pre" | "post" | string | null;
   ext_price?: number | null;

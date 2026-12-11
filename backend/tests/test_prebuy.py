@@ -385,3 +385,71 @@ def test_prebuy_multitranche_autoplan_impact_scorecard_and_local_ranker(prebuy_c
     r_local = prebuy_client.post("/api/prebuy/ai-rank", json={"force_refresh": True, "local_only": True})
     assert r_local.status_code == 200, r_local.text
     assert r_local.json()["model_used"] == "gemma4:e4b"
+
+
+def test_prebuy_and_portfolio_model_pt_summary_propagation_and_alerts(prebuy_client):
+    _seed_sample_stocks()
+    with database.get_connection() as conn:
+        conn.execute(
+            """
+            UPDATE stocks
+            SET price = 12.50,
+                cycle_risk_level = 'Moderate',
+                model_bear_target = 10.64,
+                model_base_target = 13.30,
+                model_bull_target = 16.11
+            WHERE symbol = 'UNH'
+            """
+        )
+        conn.execute(
+            """
+            UPDATE stocks
+            SET cycle_risk_level = 'Low',
+                model_bear_target = 120.00,
+                model_base_target = 160.00,
+                model_bull_target = 195.00
+            WHERE symbol = 'NVDA'
+            """
+        )
+        conn.commit()
+
+    assert prebuy_client.put("/api/portfolio/cash", json={"cash": 10000.0}).status_code == 200
+
+    # 1. Stage UNH with blank notes -> auto-populates canonical Model PT (Balanced) note & live model_pt_summary
+    r_unh = prebuy_client.post(
+        "/api/prebuy",
+        json={"symbol": "UNH", "stage": "ready", "target_entry": 12.80, "planned_amount": 1250.0, "notes": ""},
+    )
+    assert r_unh.status_code == 200, r_unh.text
+    unh_item = next(i for i in r_unh.json()["items"] if i["symbol"] == "UNH")
+    expected_unh = "Model PT (Balanced): Bear $10.64 / Base $13.30 / Bull $16.11"
+    assert unh_item["in_buy_zone"] is True
+    assert unh_item["notes"] == expected_unh
+    assert unh_item["model_pt_summary"] == expected_unh
+
+    # 2. Custom user note is preserved while live model_pt_summary stays populated
+    r_nvda = prebuy_client.post(
+        "/api/prebuy",
+        json={"symbol": "NVDA", "stage": "pullback", "target_entry": 125.0, "notes": "Wait for 125 support"},
+    )
+    assert r_nvda.status_code == 200, r_nvda.text
+    nvda_item = next(i for i in r_nvda.json()["items"] if i["symbol"] == "NVDA")
+    assert nvda_item["notes"] == "Wait for 125 support"
+    assert nvda_item["model_pt_summary"] == "Model PT (Growth-Led): Bear $120.00 / Base $160.00 / Bull $195.00"
+
+    # 3. BUY_ZONE_HIT alert detail carries the Model PT band
+    alerts_resp = prebuy_client.get("/api/stocks/alerts")
+    assert alerts_resp.status_code == 200, alerts_resp.text
+    unh_alerts = [a for a in alerts_resp.json()["alerts"] if a["id"] == "BUY_ZONE_HIT:UNH"]
+    assert len(unh_alerts) == 1
+    assert expected_unh in unh_alerts[0]["detail"]
+
+    # 4. Promote UNH to Portfolio -> carries note & exposes model_pt_summary on holding
+    r_prom = prebuy_client.post(
+        "/api/prebuy/UNH/promote",
+        json={"shares": 100.0, "avg_cost": 12.50, "deduct_cash": True},
+    )
+    assert r_prom.status_code == 200, r_prom.text
+    unh_hold = next(h for h in r_prom.json()["portfolio"]["holdings"] if h["symbol"] == "UNH")
+    assert unh_hold["notes"] == expected_unh
+    assert unh_hold["model_pt_summary"] == expected_unh

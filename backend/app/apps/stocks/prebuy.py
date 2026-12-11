@@ -26,6 +26,7 @@ from .portfolio import (
 )
 from .schema import (
     compute_live_model_metrics,
+    format_model_pt_summary,
     get_cached_memo_ratings,
     get_score_deltas_7d,
     get_settings,
@@ -317,6 +318,12 @@ def get_prebuy_summary(
                 "cycle_risk_level": r["cycle_risk_level"],
                 "durability_score": int(r["durability_score"]) if r["durability_score"] is not None else None,
                 "model_updated_at": r["model_updated_at"],
+                "model_pt_summary": format_model_pt_summary(
+                    r["cycle_risk_level"],
+                    r["model_bear_target"],
+                    r["model_base_target"],
+                    r["model_bull_target"],
+                ),
                 "market_state": None,
                 "ext_session": None,
                 "ext_price": None,
@@ -501,6 +508,33 @@ def upsert_prebuy_item(
     p_amt = _validate_non_negative_opt(planned_amount, "Planned amount")
 
     _ensure_stock_row(conn, sym)
+    clean_notes = (notes or "").strip()
+    if not clean_notes:
+        existing_pb = conn.execute(
+            "SELECT notes FROM prebuy_items WHERE symbol = ?",
+            (sym,),
+        ).fetchone()
+        existing_notes = str(existing_pb["notes"] or "").strip() if existing_pb else ""
+        if existing_notes:
+            clean_notes = existing_notes
+        else:
+            st_row = conn.execute(
+                """
+                SELECT cycle_risk_level, model_bear_target, model_base_target, model_bull_target
+                FROM stocks WHERE symbol = ?
+                """,
+                (sym,),
+            ).fetchone()
+            if st_row:
+                clean_notes = (
+                    format_model_pt_summary(
+                        st_row["cycle_risk_level"],
+                        st_row["model_bear_target"],
+                        st_row["model_base_target"],
+                        st_row["model_bull_target"],
+                    )
+                    or ""
+                )
     now_iso = datetime.now(timezone.utc).isoformat()
     conn.execute(
         """
@@ -518,7 +552,7 @@ def upsert_prebuy_item(
             notes = excluded.notes,
             updated_at = excluded.updated_at
         """,
-        (sym, norm_stage, t_entry, s_loss, p_target, p_amt, (notes or "").strip(), p_amt, now_iso, now_iso),
+        (sym, norm_stage, t_entry, s_loss, p_target, p_amt, clean_notes, p_amt, now_iso, now_iso),
     )
     _invalidate_prebuy_ranker(conn)
     conn.commit()
@@ -588,7 +622,8 @@ def auto_plan_prebuy_items(
     sql = """
         SELECT p.symbol, p.stage, p.target_entry, p.stop_loss, p.price_target,
                p.planned_amount, p.initial_planned_amount, p.notes,
-               s.price, s.sma_50, s.sma_200, s.model_bear_target, s.model_base_target
+               s.price, s.sma_50, s.sma_200,
+               s.model_bear_target, s.model_base_target, s.model_bull_target, s.cycle_risk_level
         FROM prebuy_items p
         LEFT JOIN stocks s ON s.symbol = p.symbol
     """
@@ -666,15 +701,25 @@ def auto_plan_prebuy_items(
             next_stage = "pullback" if (px is not None and px > eff_entry) else "ready"
 
         init_plan = _to_float_opt(row["initial_planned_amount"]) or eff_planned
+        default_notes = (
+            format_model_pt_summary(
+                row["cycle_risk_level"],
+                m_bear,
+                m_base,
+                _to_float_opt(row["model_bull_target"]),
+            )
+            or ""
+        )
         conn.execute(
             """
             UPDATE prebuy_items
             SET stage = ?, target_entry = ?, stop_loss = ?, price_target = ?,
                 planned_amount = ?, initial_planned_amount = COALESCE(initial_planned_amount, ?),
+                notes = CASE WHEN TRIM(COALESCE(notes, '')) = '' THEN ? ELSE notes END,
                 updated_at = ?
             WHERE symbol = ?
             """,
-            (next_stage, eff_entry, eff_stop, eff_target, eff_planned, init_plan, now_iso, sym),
+            (next_stage, eff_entry, eff_stop, eff_target, eff_planned, init_plan, default_notes, now_iso, sym),
         )
 
     _invalidate_prebuy_ranker(conn)
@@ -724,6 +769,24 @@ def promote_prebuy_to_portfolio(
         raise ValueError(f"{sym} is not staged in the Pre-Buy Pad.")
     prebuy_notes = str(prebuy_row["notes"] or "").strip()
     chosen_notes = (notes or "").strip() or prebuy_notes
+    if not chosen_notes:
+        st_row = conn.execute(
+            """
+            SELECT cycle_risk_level, model_bear_target, model_base_target, model_bull_target
+            FROM stocks WHERE symbol = ?
+            """,
+            (sym,),
+        ).fetchone()
+        if st_row:
+            chosen_notes = (
+                format_model_pt_summary(
+                    st_row["cycle_risk_level"],
+                    st_row["model_bear_target"],
+                    st_row["model_base_target"],
+                    st_row["model_bull_target"],
+                )
+                or ""
+            )
     prebuy_stop = _to_float_opt(prebuy_row["stop_loss"])
     prebuy_target = _to_float_opt(prebuy_row["price_target"])
     staged_entry = _to_float_opt(prebuy_row["target_entry"])

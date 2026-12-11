@@ -446,6 +446,17 @@ export const PreBuyDrawer: React.FC<Props> = ({
                   {it.notes && !isEditing && (
                     <div className="text-[11px] text-slate-400 italic line-clamp-2">{it.notes}</div>
                   )}
+                  {!isEditing && it.model_pt_summary && !it.notes?.includes("Model PT (") && (
+                    <div
+                      className={`text-[10.5px] ${
+                        it.in_buy_zone || it.near_buy_zone
+                          ? "text-emerald-300/90 font-medium"
+                          : "text-slate-400"
+                      }`}
+                    >
+                      {it.model_pt_summary}
+                    </div>
+                  )}
 
                   {/* Actions */}
                   <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-800/70">

@@ -31,6 +31,37 @@ def compute_live_model_metrics(
             rr = round((base - px) / (px - bear), 2)
     return upside, rr
 
+
+def format_model_pt_summary(
+    cycle_risk_level: Optional[str],
+    bear: Any,
+    base: Any,
+    bull: Any,
+) -> Optional[str]:
+    """Format canonical Model PT summary string, e.g. 'Model PT (Balanced): Bear $10.64 / Base $13.30 / Bull $16.11'."""
+    def _f(v: Any) -> Optional[float]:
+        if v is None:
+            return None
+        try:
+            n = float(v)
+            return n if n > 0 else None
+        except (TypeError, ValueError):
+            return None
+
+    b_bear, b_base, b_bull = _f(bear), _f(base), _f(bull)
+    if b_bear is None and b_base is None and b_bull is None:
+        return None
+    risk = (cycle_risk_level or "").strip()
+    if risk == "Low":
+        regime = "Growth-Led"
+    elif risk in ("Elevated", "High"):
+        regime = "Mid-Cycle Heavy"
+    else:
+        regime = "Balanced"
+    fmt = lambda x: f"${x:,.2f}" if x is not None else "—"
+    return f"Model PT ({regime}): Bear {fmt(b_bear)} / Base {fmt(b_base)} / Bull {fmt(b_bull)}"
+
+
 DEFAULT_SETTINGS: Dict[str, Any] = {
     "weights": {
         "valuation": 30,

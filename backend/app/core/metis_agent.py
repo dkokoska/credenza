@@ -3112,13 +3112,15 @@ def run_metis_proactive_pulse(
             in_zone = [it for it in (pb.get("items") or []) if it.get("in_buy_zone")]
             for it in in_zone[:5]:
                 sym = str(it["symbol"]).upper()
+                pt_sum = str(it.get("model_pt_summary") or "").strip()
+                pt_suffix = f" {pt_sum}." if pt_sum else ""
                 nudge = add_nudge_if_new(
                     conn,
                     dedup_key=f"prebuy:{sym}:{today_et}",
                     category="prebuy",
                     severity="high",
                     title=f"Pre-Buy Zone Trigger: {sym}",
-                    body=f"{sym} is at ${float(it.get('price') or 0):.2f} vs entry target ${float(it.get('target_entry') or 0):.2f}.",
+                    body=f"{sym} is at ${float(it.get('price') or 0):.2f} vs entry target ${float(it.get('target_entry') or 0):.2f}.{pt_suffix}",
                     action_hash="#/prebuy",
                 )
                 if nudge:
@@ -3130,13 +3132,15 @@ def run_metis_proactive_pulse(
             for it in near_zone[:5]:
                 sym = str(it["symbol"]).upper()
                 gap_v = float(it.get("pct_to_entry") or 0.0)
+                pt_sum = str(it.get("model_pt_summary") or "").strip()
+                pt_suffix = f" {pt_sum}." if pt_sum else ""
                 nudge = add_nudge_if_new(
                     conn,
                     dedup_key=f"prebuy_near:{sym}:{today_et}",
                     category="prebuy",
                     severity="medium",
                     title=f"Pre-Buy Near Entry: {sym} (+{gap_v:.1f}%)",
-                    body=f"{sym} is ${float(it.get('price') or 0):.2f}, within +{gap_v:.1f}% of your ${float(it.get('target_entry') or 0):.2f} target entry.",
+                    body=f"{sym} is ${float(it.get('price') or 0):.2f}, within +{gap_v:.1f}% of your ${float(it.get('target_entry') or 0):.2f} target entry.{pt_suffix}",
                     action_hash="#/prebuy",
                 )
                 if nudge:

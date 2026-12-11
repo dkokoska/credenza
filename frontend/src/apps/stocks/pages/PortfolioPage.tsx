@@ -1395,7 +1395,10 @@ export const PortfolioPage: React.FC<Props> = ({
 
                     <td className="py-3 px-3 text-right tabular-nums">
                       {h.model_base_target != null ? (
-                        <div className="inline-flex flex-col items-end gap-0.5">
+                        <div
+                          className="inline-flex flex-col items-end gap-0.5"
+                          title={h.model_pt_summary ?? undefined}
+                        >
                           <div className="font-semibold text-slate-100">
                             {fmtPrice(h.model_base_target)}
                           </div>
@@ -1442,6 +1445,20 @@ export const PortfolioPage: React.FC<Props> = ({
                                 Trim Watch
                               </span>
                             )}
+                          {(h.model_bear_target != null || h.model_bull_target != null) && (
+                            <span
+                              className={`text-[9.5px] tabular-nums ${
+                                h.model_pt_summary &&
+                                h.knife_status === "stabilized" &&
+                                (h.bargain_score ?? 0) >= 40
+                                  ? "text-emerald-300/90 font-medium"
+                                  : "text-slate-400"
+                              }`}
+                              title={h.model_pt_summary ?? undefined}
+                            >
+                              Bear {fmtPrice(h.model_bear_target)} · Bull {fmtPrice(h.model_bull_target)}
+                            </span>
+                          )}
                           {h.knife_status === "stabilized" && (h.bargain_score ?? 0) >= 40 && (
                             <span
                               title={`${h.tactical_top_trigger || h.knife_label || "Stabilized"} · ${
