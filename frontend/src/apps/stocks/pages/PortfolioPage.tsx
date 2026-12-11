@@ -76,6 +76,60 @@ function fmtMoney(val: number): string {
   })}`;
 }
 
+function formatNextDivDate(
+  exDivDate?: string | null,
+  payoutDate?: string | null,
+  freq?: string | null
+): { label: string; tone: "amber" | "cyan" | "emerald" | "muted"; title: string } | null {
+  const parseLocal = (raw?: string | null): Date | null => {
+    if (!raw) return null;
+    const iso = String(raw).trim().slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(iso)) return null;
+    const d = new Date(`${iso}T00:00:00`);
+    return Number.isNaN(d.getTime()) ? null : d;
+  };
+  const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const daysUntil = (d: Date) => Math.round((d.getTime() - today.getTime()) / 86_400_000);
+  const shortFmt = (d: Date) =>
+    d.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+
+  const exD = parseLocal(exDivDate);
+  const payD = parseLocal(payoutDate);
+  if (!exD && !payD) return null;
+
+  const metaParts: string[] = [];
+  if (exDivDate) metaParts.push(`Ex-Div: ${String(exDivDate).slice(0, 10)}`);
+  if (payoutDate) metaParts.push(`Pay Date: ${String(payoutDate).slice(0, 10)}`);
+  if (freq) metaParts.push(`Frequency: ${freq}`);
+  const title = metaParts.join(" · ");
+
+  const daysEx = exD ? daysUntil(exD) : null;
+  const daysPay = payD ? daysUntil(payD) : null;
+
+  if (exD && daysEx !== null && daysEx >= 0) {
+    return {
+      label: daysEx <= 14 ? `Ex ${shortFmt(exD)} · ${daysEx}d` : `Ex ${shortFmt(exD)}`,
+      tone: daysEx <= 14 ? "amber" : "cyan",
+      title,
+    };
+  }
+  if (payD && daysPay !== null && daysPay >= 0) {
+    return {
+      label: `Pay ${shortFmt(payD)}`,
+      tone: "emerald",
+      title,
+    };
+  }
+  if (exD) {
+    return { label: `Ex ${shortFmt(exD)}`, tone: "muted", title };
+  }
+  if (payD) {
+    return { label: `Pay ${shortFmt(payD)}`, tone: "muted", title };
+  }
+  return null;
+}
+
 function gradeBadgeStyle(grade: string): string {
   if (grade.startsWith("A")) return "bg-emerald-500/15 border-emerald-500/40 text-emerald-300";
   if (grade.startsWith("B")) return "bg-cyan-500/15 border-cyan-500/40 text-cyan-300";
@@ -1347,7 +1401,37 @@ export const PortfolioPage: React.FC<Props> = ({
                     </td>
 
                     <td className="py-3 px-3 text-right tabular-nums text-slate-300">
-                      {h.annual_dividend > 0 ? fmtMoney(h.annual_dividend) : "—"}
+                      {(() => {
+                        const nextDiv = formatNextDivDate(
+                          h.ex_div_date,
+                          h.payout_date,
+                          h.div_frequency
+                        );
+                        if (h.annual_dividend <= 0 && !nextDiv) {
+                          return <span className="text-slate-500">—</span>;
+                        }
+                        const toneCls =
+                          nextDiv?.tone === "amber"
+                            ? "text-amber-300 font-semibold"
+                            : nextDiv?.tone === "emerald"
+                            ? "text-emerald-300"
+                            : nextDiv?.tone === "cyan"
+                            ? "text-cyan-300/90"
+                            : "text-slate-500";
+                        return (
+                          <div className="inline-flex flex-col items-end gap-0.5">
+                            <span>{h.annual_dividend > 0 ? fmtMoney(h.annual_dividend) : "—"}</span>
+                            {nextDiv && (
+                              <span
+                                className={`text-[10px] whitespace-nowrap ${toneCls}`}
+                                title={nextDiv.title}
+                              >
+                                {nextDiv.label}
+                              </span>
+                            )}
+                          </div>
+                        );
+                      })()}
                     </td>
 
                     <td className="py-3 px-3 text-right">
