@@ -565,7 +565,13 @@ export const StocksApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
 
           {visitedTabs.has("markets") && (
             <div className={activeTab === "markets" ? "block" : "hidden"}>
-              <MarketsPage refreshVersion={refreshVersion} />
+              <MarketsPage
+                refreshVersion={refreshVersion}
+                stocks={stocks}
+                ownedSymbols={ownedSymbols}
+                prebuyMap={prebuyMap}
+                onSelectStock={openStockDetail}
+              />
             </div>
           )}
 

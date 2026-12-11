@@ -5,6 +5,7 @@ import {
   ArrowUpDown,
   BarChart3,
   Globe,
+  LayoutGrid,
   RefreshCw,
   X,
 } from "lucide-react";
@@ -21,12 +22,15 @@ import {
 } from "recharts";
 import { api } from "../api";
 import { CandlestickChart } from "../components/CandlestickChart";
+import { MarketHeatmap } from "../components/MarketHeatmap";
 import { PerformanceStrip } from "../components/PerformanceStrip";
 import { TacticalHorizonCard } from "../components/TacticalSignalsPanel";
 import type {
   MarketAssetItem,
   MarketChartResponse,
   MarketsOverviewResponse,
+  PreBuyItem,
+  StockSummary,
 } from "../types";
 import { fmtPct } from "../utils/format";
 
@@ -292,9 +296,20 @@ const AssetTableCard: React.FC<{
 
 interface MarketsProps {
   refreshVersion?: number;
+  stocks?: StockSummary[];
+  ownedSymbols?: Set<string>;
+  prebuyMap?: Record<string, PreBuyItem>;
+  onSelectStock?: (symbol: string) => void;
 }
 
-export const MarketsPage: React.FC<MarketsProps> = ({ refreshVersion = 0 }) => {
+export const MarketsPage: React.FC<MarketsProps> = ({
+  refreshVersion = 0,
+  stocks = [],
+  ownedSymbols,
+  prebuyMap,
+  onSelectStock,
+}) => {
+  const [viewTab, setViewTab] = useState<"overview" | "heatmap">("overview");
   const [data, setData] = useState<MarketsOverviewResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -467,35 +482,62 @@ export const MarketsPage: React.FC<MarketsProps> = ({ refreshVersion = 0 }) => {
       .sort((a, b) => b.pct - a.pct);
   }, [data, crossWindow]);
 
-  if (loading && !data) {
-    return (
-      <div className="py-16 text-center text-sm text-slate-400">
-        Fetching US, European, Asian indices, FX/rates, crypto, and commodities...
-      </div>
-    );
-  }
-
-  if (error && !data) {
-    return (
-      <div className="p-6 rounded-xl bg-rose-500/10 border border-rose-500/30 text-sm text-rose-300">
-        {error}
-      </div>
-    );
-  }
-
-  if (!data) return null;
+  const equityCount = useMemo(
+    () => stocks.filter((s) => s.is_benchmark === 0).length,
+    [stocks]
+  );
 
   return (
     <div className="space-y-6">
       {/* Header & Session Clocks */}
       <div className="flex flex-wrap items-center justify-between gap-4">
-        <div className="flex items-center gap-2.5">
-          <Globe className="w-5 h-5 text-cyan-400" />
-          <div>
-            <h1 className="text-xl font-bold text-slate-100">Global Markets</h1>
-            <p className="text-xs text-slate-400">
-              US, European, and Asian indices, FX, Treasury yields, crypto, and commodities
-            </p>
+        <div className="flex flex-wrap items-center gap-4">
+          <div className="flex items-center gap-2.5">
+            <Globe className="w-5 h-5 text-cyan-400" />
+            <div>
+              <h1 className="text-xl font-bold text-slate-100">Global Markets</h1>
+              <p className="text-xs text-slate-400">
+                US, European, and Asian indices, FX, Treasury yields, crypto, commodities &amp; S&amp;P heatmap
+              </p>
+            </div>
+          </div>
+
+          <div className="inline-flex items-center rounded-lg border border-slate-800 bg-slate-950 p-0.5">
+            <button
+              type="button"
+              onClick={() => setViewTab("overview")}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition ${
+                viewTab === "overview"
+                  ? "bg-cyan-500 text-slate-950"
+                  : "text-slate-400 hover:text-slate-200"
+              }`}
+            >
+              <Globe className="w-3.5 h-3.5" />
+              Overview
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewTab("heatmap")}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition ${
+                viewTab === "heatmap"
+                  ? "bg-cyan-500 text-slate-950"
+                  : "text-slate-400 hover:text-slate-200"
+              }`}
+            >
+              <LayoutGrid className="w-3.5 h-3.5" />
+              S&amp;P 500 Heatmap
+              {equityCount > 0 && (
+                <span
+                  className={`px-1.5 py-0.2 rounded-full text-[10px] tabular-nums ${
+                    viewTab === "heatmap"
+                      ? "bg-slate-950/20 text-slate-950"
+                      : "bg-slate-800 text-slate-400"
+                  }`}
+                >
+                  {equityCount}
+                </span>
+              )}
+            </button>
           </div>
         </div>
 
@@ -518,9 +560,11 @@ export const MarketsPage: React.FC<MarketsProps> = ({ refreshVersion = 0 }) => {
             </div>
           ))}
 
-          <span className="text-[11px] text-slate-500">
-            Updated: {new Date(data.updated_at).toLocaleTimeString()}
-          </span>
+          {data?.updated_at && (
+            <span className="text-[11px] text-slate-500">
+              Updated: {new Date(data.updated_at).toLocaleTimeString()}
+            </span>
+          )}
           <button
             onClick={() => loadData(true)}
             disabled={refreshing}
@@ -531,6 +575,24 @@ export const MarketsPage: React.FC<MarketsProps> = ({ refreshVersion = 0 }) => {
           </button>
         </div>
       </div>
+
+      {viewTab === "heatmap" ? (
+        <MarketHeatmap
+          stocks={stocks}
+          ownedSymbols={ownedSymbols}
+          prebuyMap={prebuyMap}
+          onSelectStock={onSelectStock}
+        />
+      ) : loading && !data ? (
+        <div className="py-16 text-center text-sm text-slate-400">
+          Fetching US, European, Asian indices, FX/rates, crypto, and commodities...
+        </div>
+      ) : error && !data ? (
+        <div className="p-6 rounded-xl bg-rose-500/10 border border-rose-500/30 text-sm text-rose-300">
+          {error}
+        </div>
+      ) : data ? (
+        <>
 
       {/* 23×5 Opening Tape & US Equity Futures Strip */}
       {(data.opening_tape || (data.futures && data.futures.length > 0)) && (
@@ -969,6 +1031,8 @@ export const MarketsPage: React.FC<MarketsProps> = ({ refreshVersion = 0 }) => {
           </div>
         </div>
       )}
+        </>
+      ) : null}
     </div>
   );
 };
