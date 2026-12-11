@@ -1340,13 +1340,6 @@ export const StockDetailPage: React.FC<Props> = ({
             loading={catalystsLoading}
           />
 
-          <SectorPeersCard
-            currentStock={s}
-            peers={peerStocks}
-            onSelectStock={(sym) => onSelectStock?.(sym)}
-            onCompareSymbols={onCompareSymbols}
-          />
-
           <CandlestickChart
             symbol={s.symbol}
             chart={detail.chart}
@@ -1373,6 +1366,13 @@ export const StockDetailPage: React.FC<Props> = ({
             dividendEvents={catalysts?.dividend_events}
             refreshVersion={refreshVersion}
             defaultShowSubCharts={false}
+          />
+
+          <SectorPeersCard
+            currentStock={s}
+            peers={peerStocks}
+            onSelectStock={(sym) => onSelectStock?.(sym)}
+            onCompareSymbols={onCompareSymbols}
           />
 
           <div id="ai-stock-memo">
