@@ -469,6 +469,19 @@ export const MealPlanPage: React.FC<Props> = ({ onOpenCook, onNavigateHash }) =>
                                 <Trash2 className="w-3.5 h-3.5" />
                               </button>
                             </div>
+                            {item.recipe?.image_url && !item.recipe.image_url.toLowerCase().includes("og-default") && (
+                              <div className="-mx-2.5 -mt-1 mb-1 h-20 overflow-hidden rounded-lg bg-slate-950 relative">
+                                <img
+                                  src={item.recipe.image_url}
+                                  alt={title}
+                                  loading="lazy"
+                                  onError={(e) => {
+                                    (e.currentTarget.parentElement as HTMLElement | null)?.classList.add("hidden");
+                                  }}
+                                  className="w-full h-full object-cover"
+                                />
+                              </div>
+                            )}
                             <div className="text-xs font-semibold text-slate-100 leading-snug">
                               {title}
                             </div>

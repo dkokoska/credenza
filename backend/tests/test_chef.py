@@ -1037,5 +1037,93 @@ def test_chef_83k_engine_nutrition_fts_pantry_collections_zerowaste_polish_metis
         core_conn.close()
 
 
+def test_chef_tonight_quick_add_favorites_diversity_and_ai_photo(chef_client, monkeypatch):
+    import base64
+
+    core_db, _, client = chef_client
+
+    # 1. Editable quick_add_ingredients saves & persists in chef_settings
+    custom_quick = ["ribeye", "chanterelles", "truffle butter", "shallots"]
+    r_set = client.put("/api/chef/settings", json={"quick_add_ingredients": custom_quick})
+    assert r_set.status_code == 200, r_set.text
+    assert r_set.json()["quick_add_ingredients"] == custom_quick
+    r_get = client.get("/api/chef/settings")
+    assert r_get.status_code == 200
+    assert r_get.json()["quick_add_ingredients"] == custom_quick
+
+    # 2. Insert 10 Zucchini recipes with highest IDs alongside diverse dishes
+    for i in range(1, 11):
+        client.post(
+            "/api/chef/recipes",
+            json={
+                "title": f"Zucchini Skillet Variation #{i}",
+                "cuisine": "American",
+                "category": "Dinner",
+                "ingredients": [{"amount": 2, "unit": "", "item": "zucchini"}],
+                "steps": [{"step_num": 1, "instruction": "Saute zucchini 5 minutes."}],
+            },
+        )
+    for title_val, cuis_val in (
+        ("Spicy Tuna Crispy Rice", "Japanese"),
+        ("Cacio e Pepe", "Italian"),
+        ("Birria Short Rib Tacos", "Mexican"),
+        ("Roasted Cauliflower Shawarma", "Middle Eastern"),
+        ("Braised Lamb Shanks", "Mediterranean"),
+        ("Pad Kra Pao Chicken", "Thai"),
+        ("Seared Scallops with Corn Puree", "American"),
+        ("Miso Caramel Pork Belly", "Asian"),
+    ):
+        client.post(
+            "/api/chef/recipes",
+            json={
+                "title": title_val,
+                "cuisine": cuis_val,
+                "category": "Dinner",
+                "ingredients": [{"amount": 1, "unit": "tbsp", "item": "olive oil"}],
+                "steps": [{"step_num": 1, "instruction": "Cook 15 minutes."}],
+            },
+        )
+
+    # Default Tonight showcase avoids all-Zucchini domination (at most 1 "zucchini..." title)
+    r_def = client.post("/api/chef/tonight", json={"ingredients": [], "include_ai": False})
+    assert r_def.status_code == 200, r_def.text
+    titles = [m["recipe"]["title"] for m in r_def.json()["vault_matches"]]
+    zuc_count = sum(1 for t in titles if t.lower().startswith("zucchini"))
+    assert zuc_count <= 1, f"Expected diverse showcase, got: {titles}"
+
+    # 3. Favorites filter in Tonight Studio returns only favorited recipes
+    fav_target_id = r_def.json()["vault_matches"][0]["recipe"]["id"]
+    client.post(f"/api/chef/recipes/{fav_target_id}/favorite")
+    r_fav = client.post(
+        "/api/chef/tonight",
+        json={"ingredients": [], "favorite_only": True, "include_ai": False},
+    )
+    assert r_fav.status_code == 200, r_fav.text
+    fav_matches = r_fav.json()["vault_matches"]
+    assert len(fav_matches) >= 1
+    assert all(m["recipe"]["favorite"] is True for m in fav_matches)
+
+    # 4. On-demand AI Dish Photo generation via Gemini Nano Banana Interactions API
+    tiny_b64 = base64.b64encode(_tiny_jpeg_bytes()).decode("ascii")
+
+    class FakeResp:
+        status_code = 200
+        text = "ok"
+
+        @staticmethod
+        def json():
+            return {"output_image": {"type": "image", "data": tiny_b64}}
+
+    monkeypatch.setattr(ai_chef, "require_gemini_key", lambda conn, app_id="chef": "fake-gemini-key")
+    monkeypatch.setattr(ai_chef.requests, "post", lambda url, headers=None, json=None, timeout=90: FakeResp())
+
+    r_gen = client.post(f"/api/chef/recipes/{fav_target_id}/generate-photo")
+    assert r_gen.status_code == 200, r_gen.text
+    img_url = r_gen.json()["image_url"]
+    assert img_url.startswith("/api/chef/media/recipe_")
+    assert client.get(img_url).status_code == 200
+
+
+
 
 

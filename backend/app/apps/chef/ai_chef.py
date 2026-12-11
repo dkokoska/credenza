@@ -1,27 +1,34 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta
+import base64
 import json
 import re
 import sqlite3
 from typing import Any, Dict, List, Optional, Tuple
+import uuid
 from zoneinfo import ZoneInfo
+
+import requests
 
 from ...core.database import get_core_settings
 from ...core.llm import (
     DEFAULT_GEMINI_MODEL,
+    INTERACTIONS_API_REVISION,
     call_gemini_json,
     call_local_loaded_json,
     get_last_llm_model_used,
     require_gemini_key,
 )
 from .db import (
+    CHEF_MEDIA_DIR,
     VALID_AISLES,
     classify_aisle,
     get_chef_settings,
     get_recipe,
     list_recipes,
     parse_step_duration_seconds,
+    update_recipe,
 )
 
 
@@ -218,6 +225,7 @@ def match_and_suggest_tonight(
     min_protein: Optional[int] = None,
     cuisine: str = "",
     scope: str = "all",
+    favorite_only: bool = False,
     use_pantry: bool = True,
     include_ai: bool = True,
 ) -> Dict[str, Any]:
@@ -233,6 +241,7 @@ def match_and_suggest_tonight(
         min_protein=min_protein,
         cuisine=cuisine,
         scope=scope,
+        favorite_only=favorite_only,
         use_pantry=use_pantry,
         limit=12,
     )
@@ -590,3 +599,97 @@ def autofill_meal_plan(
                 }
             )
     return {"entries": entries, "model_used": model_used}
+
+
+def _extract_gemini_image_b64(body: Dict[str, Any]) -> str:
+    out_img = body.get("output_image")
+    if isinstance(out_img, dict) and out_img.get("data"):
+        return str(out_img["data"])
+    for blk in reversed(body.get("outputs") or []):
+        if isinstance(blk, dict) and blk.get("type") == "image" and blk.get("data"):
+            return str(blk["data"])
+    for step in reversed(body.get("steps") or []):
+        if not isinstance(step, dict) or step.get("type") != "model_output":
+            continue
+        for blk in step.get("content") or []:
+            if isinstance(blk, dict) and blk.get("type") == "image" and blk.get("data"):
+                return str(blk["data"])
+    return ""
+
+
+def generate_recipe_dish_photo(
+    chef_conn: sqlite3.Connection,
+    core_conn: sqlite3.Connection,
+    *,
+    recipe_id: int,
+) -> Dict[str, Any]:
+    from .ingest import _image_bytes_to_jpeg
+
+    rec = get_recipe(chef_conn, recipe_id)
+    if rec is None:
+        raise ValueError(f"Recipe #{recipe_id} not found.")
+
+    try:
+        api_key = require_gemini_key(core_conn, app_id="chef")
+    except ValueError as exc:
+        raise ValueError("Gemini API key is required for AI Dish Photo generation.") from exc
+
+    cuisine_or_cat = rec.get("cuisine") or rec.get("category") or "artisan home-cooked"
+    top_ings = ", ".join(str(ing.get("item") or "").strip() for ing in (rec.get("ingredients") or [])[:6] if ing.get("item"))
+    ing_clause = f"featuring {top_ings}, " if top_ings else ""
+    prompt = (
+        f"Editorial overhead 45-degree food photography of {rec['title']} ({cuisine_or_cat}), "
+        f"freshly cooked and beautifully plated in warm natural kitchen lighting, {ing_clause}"
+        "appetizing texture, shallow depth of field, magazine-quality culinary styling, "
+        "no text, no labels, no watermark."
+    )
+
+    url = "https://generativelanguage.googleapis.com/v1beta/interactions"
+    headers = {
+        "Content-Type": "application/json",
+        "x-goog-api-key": api_key,
+        "Api-Revision": INTERACTIONS_API_REVISION,
+    }
+    resp_format = {"type": "image", "mime_type": "image/jpeg", "aspect_ratio": "16:9"}
+
+    img_b64 = ""
+    last_err = ""
+    for model_name in ("gemini-nano-banana-2.1", "gemini-3.1-flash-lite-image"):
+        req_body = {
+            "model": model_name,
+            "input": prompt,
+            "response_format": resp_format,
+        }
+        try:
+            resp = requests.post(url, headers=headers, json=req_body, timeout=90)
+        except Exception as exc:
+            last_err = str(exc)
+            continue
+        if resp.status_code != 200:
+            detail = resp.text[:250]
+            try:
+                err_j = resp.json()
+                if isinstance(err_j, dict) and isinstance(err_j.get("error"), dict):
+                    detail = str(err_j["error"].get("message") or detail)
+            except Exception:
+                pass
+            last_err = f"Gemini Image API ({resp.status_code}): {detail}"
+            continue
+        img_b64 = _extract_gemini_image_b64(resp.json())
+        if img_b64:
+            break
+        last_err = f"Gemini Image API ({model_name}) returned no image bytes."
+
+    if not img_b64:
+        raise ValueError(last_err or "Gemini Image API failed to generate a dish photo.")
+
+    raw_bytes = base64.b64decode(img_b64)
+    jpeg_bytes = _image_bytes_to_jpeg(raw_bytes, max_dim=1400)
+    CHEF_MEDIA_DIR.mkdir(parents=True, exist_ok=True)
+    fname = f"recipe_{recipe_id}_ai_{uuid.uuid4().hex[:8]}.jpg"
+    (CHEF_MEDIA_DIR / fname).write_bytes(jpeg_bytes)
+
+    updated = update_recipe(chef_conn, recipe_id, {"image_url": f"/api/chef/media/{fname}"})
+    if updated is None:
+        raise ValueError(f"Recipe #{recipe_id} not found after photo save.")
+    return updated

@@ -93,6 +93,12 @@ export const chefApi = {
       body: JSON.stringify(payload || {}),
     }),
 
+  generateRecipePhoto: (recipeId: number) =>
+    request<RecipeItem>(`/api/chef/recipes/${recipeId}/generate-photo`, {
+      method: "POST",
+      timeoutMs: 120_000,
+    }),
+
   polishRecipe: (recipeId: number) =>
     request<PolishRecipeDraft>(`/api/chef/recipes/${recipeId}/polish`, {
       method: "POST",
@@ -276,6 +282,7 @@ export const chefApi = {
     min_protein?: number | null;
     cuisine?: string;
     scope?: string;
+    favorite_only?: boolean;
     use_pantry?: boolean;
     include_ai?: boolean;
   }) =>

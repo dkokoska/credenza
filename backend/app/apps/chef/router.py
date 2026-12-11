@@ -17,6 +17,7 @@ from .ai_chef import (
     autofill_meal_plan,
     estimate_recipe_nutrition,
     generate_full_recipe,
+    generate_recipe_dish_photo,
     match_and_suggest_tonight,
     polish_recipe_with_ai,
     remix_recipe,
@@ -167,6 +168,7 @@ def save_chef_settings(payload: ChefSettingsUpdate):
             dietary_notes=payload.dietary_notes,
             equipment=payload.equipment,
             pantry_staples=payload.pantry_staples,
+            quick_add_ingredients=payload.quick_add_ingredients,
             kaggle_username=payload.kaggle_username,
             kaggle_key=payload.kaggle_key,
         )
@@ -400,6 +402,19 @@ async def upload_recipe_photo(recipe_id: int, file: UploadFile = File(...)):
         return updated  # type: ignore[return-value]
     finally:
         conn.close()
+
+
+@router.post("/recipes/{recipe_id}/generate-photo", response_model=RecipeItem)
+def generate_recipe_photo_endpoint(recipe_id: int):
+    chef_conn = get_chef_connection()
+    core_conn = get_connection()
+    try:
+        return generate_recipe_dish_photo(chef_conn, core_conn, recipe_id=recipe_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        chef_conn.close()
+        core_conn.close()
 
 
 @router.get("/media/{filename}")
@@ -679,6 +694,7 @@ def tonight_match_endpoint(payload: TonightMatchRequest):
             min_protein=payload.min_protein,
             cuisine=payload.cuisine,
             scope=payload.scope,
+            favorite_only=payload.favorite_only,
             use_pantry=payload.use_pantry,
             include_ai=payload.include_ai,
         )

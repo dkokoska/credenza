@@ -21,6 +21,7 @@ import {
   X,
 } from "lucide-react";
 import { chefApi } from "../api";
+import { RecipeVisualHeader } from "../components/RecipeVisualHeader";
 import type {
   ChefEnrichResult,
   ChefLibraryStats,
@@ -86,6 +87,7 @@ export const RecipeVaultPage: React.FC<Props> = ({
   const [remixPrompt, setRemixPrompt] = useState("");
   const [remixDraft, setRemixDraft] = useState<RecipeDraft | null>(null);
   const [polishDraft, setPolishDraft] = useState<PolishRecipeDraft | null>(null);
+  const [generatingPhotoId, setGeneratingPhotoId] = useState<number | null>(null);
   const [busyDetail, setBusyDetail] = useState<string | null>(null);
   const [detailNotice, setDetailNotice] = useState<string | null>(null);
   const [detailError, setDetailError] = useState<string | null>(null);
@@ -284,6 +286,24 @@ export const RecipeVaultPage: React.FC<Props> = ({
     const updated = await chefApi.toggleFavorite(id);
     setRecipes((prev) => prev.map((r) => (r.id === id ? updated : r)));
     if (activeRecipe?.id === id) setActiveRecipe({ ...updated, logs: activeRecipe.logs });
+  };
+
+  const handleGeneratePhoto = async (id: number, ev?: React.MouseEvent) => {
+    ev?.stopPropagation();
+    setGeneratingPhotoId(id);
+    setDetailError(null);
+    try {
+      const updated = await chefApi.generateRecipePhoto(id);
+      setRecipes((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));
+      if (activeRecipe?.id === updated.id) {
+        setActiveRecipe({ ...updated, logs: activeRecipe.logs });
+        setDetailNotice("Generated AI dish photo.");
+      }
+    } catch (err) {
+      setDetailError(err instanceof Error ? err.message : "AI photo generation failed");
+    } finally {
+      setGeneratingPhotoId(null);
+    }
   };
 
   const handleUploadPhoto = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -612,29 +632,41 @@ export const RecipeVaultPage: React.FC<Props> = ({
             ))}
           </select>
 
-          <input
-            type="number"
-            placeholder="Max min"
+          <select
             value={maxMinutes}
             onChange={(e) => setMaxMinutes(e.target.value)}
-            className="w-24 px-2.5 py-1.5 rounded-xl bg-slate-900 border border-slate-800 text-xs text-slate-100"
-          />
-          <input
-            type="number"
-            step={50}
-            placeholder="Max kcal"
+            className="px-2.5 py-1.5 rounded-xl bg-slate-900 border border-slate-800 text-xs text-slate-200"
+          >
+            <option value="">Any Time</option>
+            <option value="20">≤ 20 min</option>
+            <option value="30">≤ 30 min</option>
+            <option value="45">≤ 45 min</option>
+            <option value="60">≤ 60 min</option>
+            <option value="90">≤ 90 min</option>
+          </select>
+          <select
             value={maxCalories}
             onChange={(e) => setMaxCalories(e.target.value)}
-            className="w-24 px-2.5 py-1.5 rounded-xl bg-slate-900 border border-slate-800 text-xs text-slate-100"
-          />
-          <input
-            type="number"
-            step={5}
-            placeholder="Min g prot"
+            className="px-2.5 py-1.5 rounded-xl bg-slate-900 border border-slate-800 text-xs text-slate-200"
+          >
+            <option value="">Any Calories</option>
+            <option value="400">≤ 400 kcal</option>
+            <option value="500">≤ 500 kcal</option>
+            <option value="600">≤ 600 kcal</option>
+            <option value="750">≤ 750 kcal</option>
+            <option value="900">≤ 900 kcal</option>
+          </select>
+          <select
             value={minProtein}
             onChange={(e) => setMinProtein(e.target.value)}
-            className="w-24 px-2.5 py-1.5 rounded-xl bg-slate-900 border border-slate-800 text-xs text-slate-100"
-          />
+            className="px-2.5 py-1.5 rounded-xl bg-slate-900 border border-slate-800 text-xs text-slate-200"
+          >
+            <option value="">Any Protein</option>
+            <option value="20">20g+ Protein</option>
+            <option value="30">30g+ Protein</option>
+            <option value="40">40g+ Protein</option>
+            <option value="50">50g+ Protein</option>
+          </select>
         </div>
       </div>
 
@@ -655,33 +687,20 @@ export const RecipeVaultPage: React.FC<Props> = ({
               className="bg-[#0d1424] border border-slate-800 hover:border-orange-500/45 rounded-2xl overflow-hidden cursor-pointer flex flex-col justify-between transition group"
             >
               <div>
-                {r.image_url ? (
-                  <div className="aspect-[16/9] bg-slate-950 overflow-hidden relative">
-                    <img
-                      src={r.image_url}
-                      alt={r.title}
-                      className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                    />
-                  </div>
-                ) : (
-                  <div className="h-2 bg-gradient-to-r from-orange-500/70 to-amber-500/70" />
-                )}
+                <RecipeVisualHeader
+                  recipe={r}
+                  heightClass="h-40"
+                  onToggleFavorite={handleToggleFav}
+                  onGeneratePhoto={handleGeneratePhoto}
+                  generatingPhoto={generatingPhotoId === r.id}
+                />
 
                 <div className="p-4 space-y-2">
-                  <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <h3 className="text-base font-bold text-slate-100 group-hover:text-orange-300 transition leading-snug">
-                        {r.title}
-                      </h3>
-                      {r.subtitle && <p className="text-xs text-slate-400 mt-0.5 line-clamp-2">{r.subtitle}</p>}
-                    </div>
-                    <button
-                      type="button"
-                      onClick={(e) => handleToggleFav(r.id, e)}
-                      className="p-1 text-slate-400 hover:text-rose-400 shrink-0"
-                    >
-                      <Heart className={`w-4 h-4 ${r.favorite ? "fill-rose-400 text-rose-400" : ""}`} />
-                    </button>
+                  <div>
+                    <h3 className="text-base font-bold text-slate-100 group-hover:text-orange-300 transition leading-snug">
+                      {r.title}
+                    </h3>
+                    {r.subtitle && <p className="text-xs text-slate-400 mt-0.5 line-clamp-2">{r.subtitle}</p>}
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2.5 text-xs text-slate-400">
@@ -794,15 +813,15 @@ export const RecipeVaultPage: React.FC<Props> = ({
               </div>
             </div>
 
-            {activeRecipe.image_url && (
-              <div className="rounded-xl overflow-hidden max-h-64 bg-slate-950">
-                <img
-                  src={activeRecipe.image_url}
-                  alt={activeRecipe.title}
-                  className="w-full h-64 object-cover"
-                />
-              </div>
-            )}
+            <div className="rounded-xl overflow-hidden">
+              <RecipeVisualHeader
+                recipe={activeRecipe}
+                heightClass="h-56"
+                onToggleFavorite={handleToggleFav}
+                onGeneratePhoto={handleGeneratePhoto}
+                generatingPhoto={generatingPhotoId === activeRecipe.id}
+              />
+            </div>
 
             {/* Collections Toggle Bar */}
             {collections.length > 0 && (
@@ -892,9 +911,22 @@ export const RecipeVaultPage: React.FC<Props> = ({
                 </button>
                 <label className="cursor-pointer px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 flex items-center gap-1">
                   <Camera className="w-3.5 h-3.5 text-cyan-400" />
-                  {busyDetail === "photo" ? "Uploading..." : "Dish Photo"}
+                  {busyDetail === "photo" ? "Uploading..." : "Upload Photo"}
                   <input type="file" accept="image/*" onChange={handleUploadPhoto} className="hidden" />
                 </label>
+                <button
+                  type="button"
+                  onClick={(e) => handleGeneratePhoto(activeRecipe.id, e)}
+                  disabled={generatingPhotoId === activeRecipe.id}
+                  className="px-3 py-1.5 rounded-lg bg-orange-500/15 hover:bg-orange-500/25 border border-orange-500/35 text-xs text-orange-200 flex items-center gap-1"
+                >
+                  {generatingPhotoId === activeRecipe.id ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Sparkles className="w-3.5 h-3.5" />
+                  )}
+                  {generatingPhotoId === activeRecipe.id ? "Generating..." : "AI Dish Photo"}
+                </button>
                 <button
                   type="button"
                   onClick={handleDeleteRecipe}

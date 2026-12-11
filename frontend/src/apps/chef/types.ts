@@ -124,6 +124,7 @@ export interface ChefSettings {
   dietary_notes: string;
   equipment: string[];
   pantry_staples?: string[];
+  quick_add_ingredients?: string[];
   kaggle_username?: string;
   kaggle_key_configured?: boolean;
 }

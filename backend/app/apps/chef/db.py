@@ -65,6 +65,24 @@ DEFAULT_PANTRY_STAPLES: List[str] = [
     "paprika",
 ]
 
+DEFAULT_QUICK_ADD_INGREDIENTS: List[str] = [
+    "chicken thighs",
+    "salmon",
+    "shrimp",
+    "beef short ribs",
+    "garlic",
+    "shallots",
+    "lemon",
+    "butter",
+    "parmesan",
+    "pasta",
+    "heavy cream",
+    "white wine",
+    "broccolini",
+    "mushrooms",
+    "spinach",
+]
+
 _AISLE_KEYWORDS: List[Tuple[str, Tuple[str, ...]]] = [
     (
         "Meat & Seafood",
@@ -548,6 +566,10 @@ def init_chef_db(db_path: Optional[Path] = None) -> None:
                 "INSERT OR IGNORE INTO chef_settings (key, value) VALUES ('pantry_staples', ?)",
                 (json.dumps(DEFAULT_PANTRY_STAPLES),),
             )
+            conn.execute(
+                "INSERT OR IGNORE INTO chef_settings (key, value) VALUES ('quick_add_ingredients', ?)",
+                (json.dumps(DEFAULT_QUICK_ADD_INGREDIENTS),),
+            )
 
             coll_seeded = conn.execute(
                 "SELECT value FROM chef_settings WHERE key = 'chef_collections_seeded'"
@@ -814,12 +836,21 @@ def get_chef_settings(conn: sqlite3.Connection) -> Dict[str, Any]:
                 pantry = [str(x).strip().lower() for x in parsed_p if str(x).strip()]
         except Exception:
             pass
+    quick_add = list(DEFAULT_QUICK_ADD_INGREDIENTS)
+    if kv.get("quick_add_ingredients"):
+        try:
+            parsed_q = json.loads(kv["quick_add_ingredients"])
+            if isinstance(parsed_q, list):
+                quick_add = [str(x).strip().lower() for x in parsed_q if str(x).strip()]
+        except Exception:
+            pass
     k_user, k_key = get_kaggle_credentials(conn)
     return {
         "default_servings": servings,
         "dietary_notes": dietary_notes,
         "equipment": eq,
         "pantry_staples": pantry,
+        "quick_add_ingredients": quick_add,
         "kaggle_username": k_user,
         "kaggle_key_configured": bool(k_user and k_key),
     }
@@ -832,6 +863,7 @@ def update_chef_settings(
     dietary_notes: Optional[str] = None,
     equipment: Optional[List[str]] = None,
     pantry_staples: Optional[List[str]] = None,
+    quick_add_ingredients: Optional[List[str]] = None,
     kaggle_username: Optional[str] = None,
     kaggle_key: Optional[str] = None,
 ) -> Dict[str, Any]:
@@ -863,6 +895,18 @@ def update_chef_settings(
         conn.execute(
             "INSERT OR REPLACE INTO chef_settings (key, value) VALUES ('pantry_staples', ?)",
             (json.dumps(clean_pantry),),
+        )
+    if quick_add_ingredients is not None:
+        clean_quick: List[str] = []
+        seen_q: set[str] = set()
+        for x in quick_add_ingredients:
+            sx = str(x).strip().lower()
+            if sx and sx not in seen_q:
+                seen_q.add(sx)
+                clean_quick.append(sx)
+        conn.execute(
+            "INSERT OR REPLACE INTO chef_settings (key, value) VALUES ('quick_add_ingredients', ?)",
+            (json.dumps(clean_quick),),
         )
     if kaggle_username is not None:
         conn.execute(

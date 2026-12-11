@@ -201,6 +201,7 @@ class ChefSettingsUpdate(BaseModel):
     dietary_notes: Optional[str] = None
     equipment: Optional[List[str]] = None
     pantry_staples: Optional[List[str]] = None
+    quick_add_ingredients: Optional[List[str]] = None
     kaggle_username: Optional[str] = None
     kaggle_key: Optional[str] = None
 
@@ -210,6 +211,7 @@ class ChefSettingsResponse(BaseModel):
     dietary_notes: str = ""
     equipment: List[str] = Field(default_factory=list)
     pantry_staples: List[str] = Field(default_factory=list)
+    quick_add_ingredients: List[str] = Field(default_factory=list)
     kaggle_username: str = ""
     kaggle_key_configured: bool = False
 
@@ -240,6 +242,7 @@ class TonightMatchRequest(BaseModel):
     min_protein: Optional[int] = None
     cuisine: str = ""
     scope: str = "all"
+    favorite_only: bool = False
     use_pantry: bool = True
     include_ai: bool = True
 

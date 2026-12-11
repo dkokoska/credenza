@@ -9,15 +9,19 @@ import {
   Flame,
   Heart,
   Loader2,
+  Pencil,
   Plus,
   Settings2,
+  Shuffle,
   Sparkles,
   UtensilsCrossed,
   X,
 } from "lucide-react";
 import { chefApi } from "../api";
+import { RecipeVisualHeader } from "../components/RecipeVisualHeader";
 import type {
   ChefSettings,
+  DatasetFacetCount,
   DiscoveryShelf,
   RecipeItem,
   TonightAiSuggestion,
@@ -62,7 +66,9 @@ export const TonightStudioPage: React.FC<Props> = ({
   const [maxMinutes, setMaxMinutes] = useState<string>("");
   const [maxCalories, setMaxCalories] = useState<string>("");
   const [minProtein, setMinProtein] = useState<string>("");
+  const [favoriteOnly, setFavoriteOnly] = useState(false);
   const [usePantry, setUsePantry] = useState(true);
+  const [topCuisines, setTopCuisines] = useState<DatasetFacetCount[]>([]);
   const [searchedCount, setSearchedCount] = useState<number>(0);
   const [vaultMatches, setVaultMatches] = useState<TonightVaultMatch[]>([]);
   const [aiSuggestions, setAiSuggestions] = useState<TonightAiSuggestion[]>([]);
@@ -71,7 +77,11 @@ export const TonightStudioPage: React.FC<Props> = ({
   const [loading, setLoading] = useState(false);
   const [scanningPhoto, setScanningPhoto] = useState(false);
   const [buildingTitle, setBuildingTitle] = useState<string | null>(null);
+  const [generatingPhotoId, setGeneratingPhotoId] = useState<number | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+
+  const [editingQuickAdd, setEditingQuickAdd] = useState(false);
+  const [quickAddInput, setQuickAddInput] = useState("");
 
   const [shelves, setShelves] = useState<DiscoveryShelf[]>([]);
   const [activeShelfId, setActiveShelfId] = useState<string>("weeknight_30");
@@ -84,6 +94,7 @@ export const TonightStudioPage: React.FC<Props> = ({
     dietary_notes: "",
     equipment: [],
     pantry_staples: [],
+    quick_add_ingredients: [],
   });
   const [gearInput, setGearInput] = useState("");
   const [pantryInput, setPantryInput] = useState("");
@@ -93,6 +104,10 @@ export const TonightStudioPage: React.FC<Props> = ({
     chefApi
       .getSettings()
       .then(setSettings)
+      .catch(() => {});
+    chefApi
+      .getLibraryStats()
+      .then((st) => setTopCuisines(st.top_cuisines || []))
       .catch(() => {});
     chefApi
       .matchTonight({ ingredients: [], use_pantry: true, include_ai: false })
@@ -120,7 +135,37 @@ export const TonightStudioPage: React.FC<Props> = ({
     setIngredients((prev) => prev.filter((x) => x !== target));
   };
 
-  const handleFindDinner = async (includeAi = true) => {
+  const quickAddChips =
+    settings.quick_add_ingredients && settings.quick_add_ingredients.length > 0
+      ? settings.quick_add_ingredients
+      : STAPLE_CHIPS;
+
+  const saveQuickAddList = async (nextList: string[]) => {
+    setSettings((s) => ({ ...s, quick_add_ingredients: nextList }));
+    try {
+      const updated = await chefApi.updateSettings({ quick_add_ingredients: nextList });
+      setSettings(updated);
+    } catch (err) {
+      setAiError(err instanceof Error ? err.message : "Failed saving Quick Add list");
+    }
+  };
+
+  const handleAddQuickChip = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const clean = quickAddInput.trim().toLowerCase();
+    if (!clean) return;
+    setQuickAddInput("");
+    if (quickAddChips.includes(clean)) return;
+    await saveQuickAddList([...quickAddChips, clean]);
+  };
+
+  const handleRemoveQuickChip = async (target: string) => {
+    const nextList = quickAddChips.filter((x) => x !== target);
+    await saveQuickAddList(nextList);
+  };
+
+  const handleFindDinner = async (includeAi = true, overrideFavorite?: boolean) => {
+    const favVal = overrideFavorite ?? favoriteOnly;
     setLoading(true);
     setAiError(null);
     setNotice(null);
@@ -132,6 +177,7 @@ export const TonightStudioPage: React.FC<Props> = ({
         max_minutes: maxMinutes ? Number(maxMinutes) : null,
         max_calories: maxCalories ? Number(maxCalories) : null,
         min_protein: minProtein ? Number(minProtein) : null,
+        favorite_only: favVal,
         use_pantry: usePantry,
         include_ai: includeAi,
       });
@@ -144,6 +190,44 @@ export const TonightStudioPage: React.FC<Props> = ({
       setAiError(err instanceof Error ? err.message : "Failed to match recipes");
     } finally {
       setLoading(false);
+    }
+  };
+
+  const updateRecipeAcrossSections = (updated: RecipeItem) => {
+    setVaultMatches((prev) =>
+      prev.map((m) => (m.recipe.id === updated.id ? { ...m, recipe: updated } : m))
+    );
+    setRoulettePicks((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));
+    setShelves((prev) =>
+      prev.map((sh) => ({
+        ...sh,
+        recipes: sh.recipes.map((r) => (r.id === updated.id ? updated : r)),
+      }))
+    );
+  };
+
+  const handleToggleFavorite = async (recipeId: number, e?: React.MouseEvent) => {
+    e?.stopPropagation();
+    try {
+      const updated = await chefApi.toggleFavorite(recipeId);
+      updateRecipeAcrossSections(updated);
+    } catch (err) {
+      setAiError(err instanceof Error ? err.message : "Failed toggling favorite");
+    }
+  };
+
+  const handleGeneratePhoto = async (recipeId: number, e?: React.MouseEvent) => {
+    e?.stopPropagation();
+    setGeneratingPhotoId(recipeId);
+    setAiError(null);
+    try {
+      const updated = await chefApi.generateRecipePhoto(recipeId);
+      updateRecipeAcrossSections(updated);
+      setNotice(`Generated dish photo for "${updated.title}".`);
+    } catch (err) {
+      setAiError(err instanceof Error ? err.message : "Failed generating AI dish photo");
+    } finally {
+      setGeneratingPhotoId(null);
     }
   };
 
@@ -457,26 +541,70 @@ export const TonightStudioPage: React.FC<Props> = ({
           />
         </div>
 
-        {/* Quick staple chips */}
-        <div className="flex flex-wrap items-center gap-1.5">
-          <span className="text-[11px] text-slate-500 mr-1">Quick add:</span>
-          {STAPLE_CHIPS.map((s) => {
-            const active = ingredients.includes(s);
-            return (
+        {/* Quick staple chips (Editable) */}
+        <div className="space-y-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-[11px] text-slate-500 mr-1">Quick add:</span>
+            {quickAddChips.map((s) => {
+              const active = ingredients.includes(s);
+              return (
+                <span key={s} className="inline-flex items-center">
+                  <button
+                    type="button"
+                    onClick={() => (editingQuickAdd ? handleRemoveQuickChip(s) : active ? removeChip(s) : addChip(s))}
+                    className={`px-2 py-0.5 rounded-md text-[11px] border transition flex items-center gap-1 ${
+                      editingQuickAdd
+                        ? "bg-rose-500/10 border-rose-500/35 text-rose-200 hover:bg-rose-500/20"
+                        : active
+                        ? "bg-orange-500/20 border-orange-500/40 text-orange-200"
+                        : "bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200 hover:border-slate-700"
+                    }`}
+                  >
+                    {editingQuickAdd ? (
+                      <>
+                        <span>{s}</span>
+                        <X className="w-3 h-3 text-rose-400" />
+                      </>
+                    ) : active ? (
+                      `✓ ${s}`
+                    ) : (
+                      `+ ${s}`
+                    )}
+                  </button>
+                </span>
+              );
+            })}
+            <button
+              type="button"
+              onClick={() => setEditingQuickAdd((v) => !v)}
+              className={`ml-1 px-2 py-0.5 rounded-md text-[11px] border flex items-center gap-1 transition ${
+                editingQuickAdd
+                  ? "bg-orange-500 text-slate-950 border-orange-400 font-bold"
+                  : "bg-slate-900 border-slate-700 text-slate-400 hover:text-orange-300"
+              }`}
+            >
+              <Pencil className="w-2.5 h-2.5" />
+              {editingQuickAdd ? "Done" : "Edit"}
+            </button>
+          </div>
+
+          {editingQuickAdd && (
+            <form onSubmit={handleAddQuickChip} className="flex items-center gap-2 max-w-sm">
+              <input
+                type="text"
+                placeholder="Add new quick-add ingredient..."
+                value={quickAddInput}
+                onChange={(e) => setQuickAddInput(e.target.value)}
+                className="flex-1 px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-700 text-xs text-slate-100"
+              />
               <button
-                key={s}
-                type="button"
-                onClick={() => (active ? removeChip(s) : addChip(s))}
-                className={`px-2 py-0.5 rounded-md text-[11px] border transition ${
-                  active
-                    ? "bg-orange-500/20 border-orange-500/40 text-orange-200"
-                    : "bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200 hover:border-slate-700"
-                }`}
+                type="submit"
+                className="px-2.5 py-1 rounded-lg bg-orange-500 hover:bg-orange-400 text-slate-950 font-bold text-xs flex items-center gap-1"
               >
-                {active ? `✓ ${s}` : `+ ${s}`}
+                <Plus className="w-3 h-3" /> Add
               </button>
-            );
-          })}
+            </form>
+          )}
         </div>
 
         {/* Craving / Constraints & Actions */}
@@ -488,39 +616,53 @@ export const TonightStudioPage: React.FC<Props> = ({
             onChange={(e) => setMood(e.target.value)}
             className="sm:col-span-4 px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-sm text-slate-100 placeholder-slate-500"
           />
-          <input
-            type="text"
-            placeholder="Cuisine (Italian, Asian...)"
+          <select
             value={cuisine}
             onChange={(e) => setCuisine(e.target.value)}
-            className="sm:col-span-2 px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-sm text-slate-100 placeholder-slate-500"
-          />
-          <input
-            type="number"
-            min={5}
-            placeholder="Max min"
+            className="sm:col-span-2 px-2.5 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs text-slate-200"
+          >
+            <option value="">All Cuisines</option>
+            {topCuisines.map((c) => (
+              <option key={c.value} value={c.value}>
+                {c.value}
+              </option>
+            ))}
+          </select>
+          <select
             value={maxMinutes}
             onChange={(e) => setMaxMinutes(e.target.value)}
-            className="sm:col-span-1 px-2.5 py-2 rounded-xl bg-slate-900 border border-slate-800 text-sm text-slate-100 placeholder-slate-500"
-          />
-          <input
-            type="number"
-            min={100}
-            step={50}
-            placeholder="Max kcal"
+            className="sm:col-span-1 px-2 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs text-slate-200"
+          >
+            <option value="">Any Time</option>
+            <option value="20">≤ 20m</option>
+            <option value="30">≤ 30m</option>
+            <option value="45">≤ 45m</option>
+            <option value="60">≤ 60m</option>
+            <option value="90">≤ 90m</option>
+          </select>
+          <select
             value={maxCalories}
             onChange={(e) => setMaxCalories(e.target.value)}
-            className="sm:col-span-1 px-2.5 py-2 rounded-xl bg-slate-900 border border-slate-800 text-sm text-slate-100 placeholder-slate-500"
-          />
-          <input
-            type="number"
-            min={5}
-            step={5}
-            placeholder="Min g prot"
+            className="sm:col-span-1 px-2 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs text-slate-200"
+          >
+            <option value="">Any Kcal</option>
+            <option value="400">≤ 400</option>
+            <option value="500">≤ 500</option>
+            <option value="600">≤ 600</option>
+            <option value="750">≤ 750</option>
+            <option value="900">≤ 900</option>
+          </select>
+          <select
             value={minProtein}
             onChange={(e) => setMinProtein(e.target.value)}
-            className="sm:col-span-2 px-2.5 py-2 rounded-xl bg-slate-900 border border-slate-800 text-sm text-slate-100 placeholder-slate-500"
-          />
+            className="sm:col-span-2 px-2.5 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs text-slate-200"
+          >
+            <option value="">Any Protein</option>
+            <option value="20">20g+ Protein</option>
+            <option value="30">30g+ Protein</option>
+            <option value="40">40g+ Protein</option>
+            <option value="50">50g+ Protein</option>
+          </select>
           <button
             type="button"
             onClick={() => handleFindDinner(true)}
@@ -544,12 +686,37 @@ export const TonightStudioPage: React.FC<Props> = ({
             </button>
             <button
               type="button"
+              onClick={() => handleFindDinner(false)}
+              disabled={loading}
+              className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-orange-200 font-medium flex items-center gap-1.5"
+            >
+              <Shuffle className="w-3.5 h-3.5 text-orange-400" />
+              Shuffle Ideas
+            </button>
+            <button
+              type="button"
               onClick={handleSpinRoulette}
               disabled={rouletteBusy}
               className="px-3 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-amber-200 font-semibold flex items-center gap-1.5"
             >
               {rouletteBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Dices className="w-3.5 h-3.5" />}
               Spin the Wheel
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const nextFav = !favoriteOnly;
+                setFavoriteOnly(nextFav);
+                handleFindDinner(false, nextFav);
+              }}
+              className={`px-3 py-1.5 rounded-lg border font-medium flex items-center gap-1.5 transition ${
+                favoriteOnly
+                  ? "bg-rose-500/15 border-rose-500/45 text-rose-300"
+                  : "bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200"
+              }`}
+            >
+              <Heart className={`w-3.5 h-3.5 ${favoriteOnly ? "fill-rose-400" : ""}`} />
+              Favorites Only
             </button>
           </div>
           <label className="inline-flex items-center gap-1.5 text-slate-300 cursor-pointer select-none">
@@ -666,34 +833,45 @@ export const TonightStudioPage: React.FC<Props> = ({
             {roulettePicks.map((r) => (
               <div
                 key={r.id}
-                className="bg-[#0d1424] border border-amber-500/30 rounded-2xl p-4 flex flex-col justify-between space-y-3"
+                onClick={() => onOpenRecipe(r.id)}
+                className="bg-[#0d1424] border border-amber-500/30 hover:border-amber-400/60 rounded-2xl overflow-hidden cursor-pointer flex flex-col justify-between transition group"
               >
-                <div className="space-y-1.5">
-                  <button
-                    type="button"
-                    onClick={() => onOpenRecipe(r.id)}
-                    className="text-left font-bold text-sm text-slate-100 hover:text-amber-300 leading-snug"
-                  >
-                    {r.title}
-                  </button>
-                  <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
-                    {r.cuisine && <span className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300">{r.cuisine}</span>}
-                    <span>{r.total_minutes}m</span>
-                    {r.calories != null && <span>{r.calories} kcal</span>}
-                    {r.protein_g != null && <span className="text-emerald-300">{r.protein_g}g P</span>}
+                <div>
+                  <RecipeVisualHeader
+                    recipe={r}
+                    heightClass="h-32"
+                    onToggleFavorite={handleToggleFavorite}
+                    onGeneratePhoto={handleGeneratePhoto}
+                    generatingPhoto={generatingPhotoId === r.id}
+                  />
+                  <div className="p-4 space-y-1.5">
+                    <div className="font-bold text-sm text-slate-100 group-hover:text-amber-300 leading-snug">
+                      {r.title}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
+                      <span>{r.total_minutes}m</span>
+                      {r.calories != null && <span>{r.calories} kcal</span>}
+                      {r.protein_g != null && <span className="text-emerald-300">{r.protein_g}g P</span>}
+                    </div>
                   </div>
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="px-4 pb-4 flex items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => onOpenCook(r.id)}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onOpenCook(r.id);
+                    }}
                     className="flex-1 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs"
                   >
                     Cook This
                   </button>
                   <button
                     type="button"
-                    onClick={() => handlePlanTonight(r.id, r.title)}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handlePlanTonight(r.id, r.title);
+                    }}
                     className="px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs"
                   >
                     <Calendar className="w-3.5 h-3.5" />
@@ -745,74 +923,78 @@ export const TonightStudioPage: React.FC<Props> = ({
             {vaultMatches.map(({ recipe, match_pct, matched_ingredients, pantry_matched, missing_ingredients, missing_count }) => (
               <div
                 key={recipe.id}
-                className="bg-[#0d1424] border border-slate-800 hover:border-orange-500/40 rounded-2xl p-4 flex flex-col justify-between space-y-3 transition"
+                onClick={() => onOpenRecipe(recipe.id)}
+                className="bg-[#0d1424] border border-slate-800 hover:border-orange-500/40 rounded-2xl overflow-hidden cursor-pointer flex flex-col justify-between transition group"
               >
-                <div className="space-y-2">
-                  <div className="flex items-start justify-between gap-2">
-                    <button
-                      type="button"
-                      onClick={() => onOpenRecipe(recipe.id)}
-                      className="text-left font-bold text-sm text-slate-100 hover:text-orange-300 leading-snug"
-                    >
+                <div>
+                  <RecipeVisualHeader
+                    recipe={recipe}
+                    heightClass="h-32"
+                    badgeText={ingredients.length > 0 ? `${match_pct}% match` : undefined}
+                    onToggleFavorite={handleToggleFavorite}
+                    onGeneratePhoto={handleGeneratePhoto}
+                    generatingPhoto={generatingPhotoId === recipe.id}
+                  />
+                  <div className="p-4 space-y-2">
+                    <div className="font-bold text-sm text-slate-100 group-hover:text-orange-300 leading-snug line-clamp-2">
                       {recipe.title}
-                    </button>
-                    {recipe.favorite && <Heart className="w-4 h-4 text-rose-400 fill-rose-400 shrink-0" />}
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
-                    {ingredients.length > 0 && (
-                      <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 font-semibold">
-                        {match_pct}% match
-                      </span>
-                    )}
-                    {recipe.cuisine && <span className="text-cyan-300/90">{recipe.cuisine}</span>}
-                    <span className="inline-flex items-center gap-1">
-                      <Clock className="w-3.5 h-3.5 text-amber-400" />
-                      {recipe.total_minutes}m
-                    </span>
-                    {recipe.calories != null && (
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
                       <span className="inline-flex items-center gap-1">
-                        <Flame className="w-3.5 h-3.5 text-rose-400" />
-                        {recipe.calories} kcal
+                        <Clock className="w-3.5 h-3.5 text-amber-400" />
+                        {recipe.total_minutes}m
                       </span>
+                      {recipe.calories != null && (
+                        <span className="inline-flex items-center gap-1">
+                          <Flame className="w-3.5 h-3.5 text-rose-400" />
+                          {recipe.calories} kcal
+                        </span>
+                      )}
+                      {recipe.protein_g != null && recipe.protein_g > 0 && (
+                        <span className="text-emerald-300/90">{recipe.protein_g}g P</span>
+                      )}
+                    </div>
+                    {matched_ingredients.length > 0 && (
+                      <div className="text-[11px] text-emerald-300/90">
+                        Have: {matched_ingredients.slice(0, 4).join(", ")}
+                      </div>
                     )}
-                    {recipe.protein_g != null && recipe.protein_g > 0 && (
-                      <span className="text-emerald-300/90">{recipe.protein_g}g P</span>
+                    {pantry_matched && pantry_matched.length > 0 && (
+                      <div className="text-[11px] text-slate-400">
+                        Pantry: {pantry_matched.slice(0, 3).join(", ")}
+                        {pantry_matched.length > 3 ? ` +${pantry_matched.length - 3}` : ""}
+                      </div>
+                    )}
+                    {ingredients.length > 0 && (
+                      missing_ingredients.length > 0 ? (
+                        <div className="text-[11px] text-amber-300/90">
+                          Missing {missing_count ?? missing_ingredients.length}: {missing_ingredients.slice(0, 4).join(", ")}
+                          {missing_ingredients.length > 4 ? ` +${missing_ingredients.length - 4}` : ""}
+                        </div>
+                      ) : (
+                        <div className="text-[11px] text-emerald-400 font-medium">All ingredients covered ✓</div>
+                      )
                     )}
                   </div>
-                  {matched_ingredients.length > 0 && (
-                    <div className="text-[11px] text-emerald-300/90">
-                      Have: {matched_ingredients.slice(0, 4).join(", ")}
-                    </div>
-                  )}
-                  {pantry_matched && pantry_matched.length > 0 && (
-                    <div className="text-[11px] text-slate-400">
-                      Pantry: {pantry_matched.slice(0, 3).join(", ")}
-                      {pantry_matched.length > 3 ? ` +${pantry_matched.length - 3}` : ""}
-                    </div>
-                  )}
-                  {ingredients.length > 0 && (
-                    missing_ingredients.length > 0 ? (
-                      <div className="text-[11px] text-amber-300/90">
-                        Missing {missing_count ?? missing_ingredients.length}: {missing_ingredients.slice(0, 4).join(", ")}
-                        {missing_ingredients.length > 4 ? ` +${missing_ingredients.length - 4}` : ""}
-                      </div>
-                    ) : (
-                      <div className="text-[11px] text-emerald-400 font-medium">All ingredients covered ✓</div>
-                    )
-                  )}
                 </div>
 
-                <div className="flex items-center gap-2 pt-1">
+                <div className="px-4 pb-4 flex items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => onOpenCook(recipe.id)}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onOpenCook(recipe.id);
+                    }}
                     className="flex-1 py-2 rounded-xl bg-orange-500 hover:bg-orange-400 text-slate-950 font-bold text-xs transition"
                   >
                     Cook Now
                   </button>
                   <button
                     type="button"
-                    onClick={() => handlePlanTonight(recipe.id, recipe.title)}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handlePlanTonight(recipe.id, recipe.title);
+                    }}
                     className="px-2.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs transition"
                     title="Plan for tonight"
                   >
@@ -857,35 +1039,46 @@ export const TonightStudioPage: React.FC<Props> = ({
               {activeShelf.recipes.map((r) => (
                 <div
                   key={r.id}
-                  className="bg-[#0d1424] border border-slate-800 hover:border-orange-500/35 rounded-xl p-3.5 flex flex-col justify-between space-y-2.5"
+                  onClick={() => onOpenRecipe(r.id)}
+                  className="bg-[#0d1424] border border-slate-800 hover:border-orange-500/35 rounded-xl overflow-hidden cursor-pointer flex flex-col justify-between transition group"
                 >
-                  <div className="space-y-1">
-                    <button
-                      type="button"
-                      onClick={() => onOpenRecipe(r.id)}
-                      className="text-left font-semibold text-sm text-slate-100 hover:text-orange-300 leading-snug line-clamp-2"
-                    >
-                      {r.title}
-                    </button>
-                    <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-400">
-                      {r.source_domain && <span className="text-orange-300/90">{r.source_domain}</span>}
-                      {r.cuisine && <span className="text-cyan-300/90">{r.cuisine}</span>}
-                      <span>{r.total_minutes}m</span>
-                      {r.calories != null && <span>{r.calories} kcal</span>}
-                      {r.protein_g != null && <span className="text-emerald-300">{r.protein_g}g P</span>}
+                  <div>
+                    <RecipeVisualHeader
+                      recipe={r}
+                      heightClass="h-28"
+                      onToggleFavorite={handleToggleFavorite}
+                      onGeneratePhoto={handleGeneratePhoto}
+                      generatingPhoto={generatingPhotoId === r.id}
+                    />
+                    <div className="p-3.5 space-y-1">
+                      <div className="font-semibold text-sm text-slate-100 group-hover:text-orange-300 leading-snug line-clamp-2">
+                        {r.title}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-400">
+                        {r.source_domain && <span className="text-orange-300/90">{r.source_domain}</span>}
+                        <span>{r.total_minutes}m</span>
+                        {r.calories != null && <span>{r.calories} kcal</span>}
+                        {r.protein_g != null && <span className="text-emerald-300">{r.protein_g}g P</span>}
+                      </div>
                     </div>
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="px-3.5 pb-3.5 flex items-center gap-2">
                     <button
                       type="button"
-                      onClick={() => onOpenCook(r.id)}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onOpenCook(r.id);
+                      }}
                       className="flex-1 py-1.5 rounded-lg bg-orange-500/15 hover:bg-orange-500/25 border border-orange-500/35 text-orange-200 text-xs font-semibold"
                     >
                       Cook Now
                     </button>
                     <button
                       type="button"
-                      onClick={() => handlePlanTonight(r.id, r.title)}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handlePlanTonight(r.id, r.title);
+                      }}
                       className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs"
                       title="Plan for tonight"
                     >

@@ -554,6 +554,62 @@ def _score_ingredient_line(
     return "missing"
 
 
+def _diversify_recipe_list(recipes: List[Dict[str, Any]], *, limit: int) -> List[Dict[str, Any]]:
+    """Select recipes spread across distinct starting title words and cuisines so results feel varied."""
+    picked: List[Dict[str, Any]] = []
+    used_ids: set[int] = set()
+    used_first_words: set[str] = set()
+    cuisine_counts: Counter[str] = Counter()
+
+    # Pass 1: unique starting word and <=2 per cuisine
+    for rec in recipes:
+        if len(picked) >= limit:
+            break
+        rid = int(rec["id"])
+        if rid in used_ids:
+            continue
+        words = _ALPHA_WORD_RE.findall((rec.get("title") or "").lower())
+        first_w = words[0] if words else str(rid)
+        c_key = (rec.get("cuisine") or "").strip().lower()
+        if first_w in used_first_words:
+            continue
+        if c_key and cuisine_counts[c_key] >= 2:
+            continue
+        used_ids.add(rid)
+        used_first_words.add(first_w)
+        if c_key:
+            cuisine_counts[c_key] += 1
+        picked.append(rec)
+
+    # Pass 2: relax cuisine limit, keep unique starting word
+    if len(picked) < limit:
+        for rec in recipes:
+            if len(picked) >= limit:
+                break
+            rid = int(rec["id"])
+            if rid in used_ids:
+                continue
+            words = _ALPHA_WORD_RE.findall((rec.get("title") or "").lower())
+            first_w = words[0] if words else str(rid)
+            if first_w in used_first_words:
+                continue
+            used_ids.add(rid)
+            used_first_words.add(first_w)
+            picked.append(rec)
+
+    # Pass 3: fill any remainder if corpus is tiny
+    if len(picked) < limit:
+        for rec in recipes:
+            if len(picked) >= limit:
+                break
+            rid = int(rec["id"])
+            if rid not in used_ids:
+                used_ids.add(rid)
+                picked.append(rec)
+
+    return picked
+
+
 def match_vault_recipes_indexed(
     chef_conn: sqlite3.Connection,
     *,
@@ -564,6 +620,7 @@ def match_vault_recipes_indexed(
     min_protein: Optional[int] = None,
     cuisine: str = "",
     scope: str = "all",
+    favorite_only: bool = False,
     use_pantry: bool = True,
     limit: int = 12,
 ) -> Dict[str, Any]:
@@ -595,6 +652,7 @@ def match_vault_recipes_indexed(
             alias="r",
             scope=scope,
             cuisine=cuisine,
+            favorite_only=favorite_only,
             max_minutes=max_minutes,
             max_calories=max_calories,
             min_protein=min_protein,
@@ -612,12 +670,55 @@ def match_vault_recipes_indexed(
         )
         rows = chef_conn.execute(sql, [*sorted(user_tokens), *params]).fetchall()
         candidates = [_row_to_recipe(r) for r in rows]
+    elif not clean_ings and not mood.strip():
+        where_f: List[str] = []
+        params_f: List[Any] = []
+        _append_common_filters(
+            where_f,
+            params_f,
+            alias="r",
+            scope=scope,
+            cuisine=cuisine,
+            favorite_only=favorite_only,
+            max_minutes=max_minutes,
+            max_calories=max_calories,
+            min_protein=min_protein,
+        )
+        pool: List[Dict[str, Any]] = []
+        p_ph = ",".join("?" for _ in PERSONAL_SOURCE_TYPES)
+        fav_where = list(where_f)
+        fav_params = list(params_f)
+        if not favorite_only:
+            fav_where.append(f"(r.favorite = 1 OR r.source_type IN ({p_ph}))")
+            fav_params.extend(sorted(PERSONAL_SOURCE_TYPES))
+        fav_sql = (
+            "SELECT r.* FROM chef_recipes r"
+            + (" WHERE " + " AND ".join(fav_where) if fav_where else "")
+            + " ORDER BY r.favorite DESC, r.updated_at DESC, r.id DESC LIMIT 6"
+        )
+        pool.extend(_row_to_recipe(r) for r in chef_conn.execute(fav_sql, fav_params).fetchall())
+
+        ed_ph = ",".join("?" for _ in EDITORIAL_DOMAINS)
+        div_where = list(where_f)
+        div_params = list(params_f)
+        if not cuisine and not favorite_only:
+            div_where.append("r.category = 'Dinner'")
+        div_sql = (
+            "SELECT r.* FROM chef_recipes r"
+            + (" WHERE " + " AND ".join(div_where) if div_where else "")
+            + f" ORDER BY CASE WHEN LENGTH(r.image_url) > 0 AND LOWER(r.image_url) NOT LIKE '%og-default%' THEN 0 ELSE 1 END, "
+            f"CASE WHEN LOWER(r.source_domain) IN ({ed_ph}) THEN 0 ELSE 1 END, RANDOM() LIMIT 80"
+        )
+        div_rows = chef_conn.execute(div_sql, [*div_params, *sorted(EDITORIAL_DOMAINS)]).fetchall()
+        pool.extend(_row_to_recipe(r) for r in div_rows)
+        candidates = _diversify_recipe_list(pool, limit=max(12, int(limit)))
     elif not clean_ings:
         candidates = search_recipes_indexed(
             chef_conn,
             q=mood.strip(),
             scope=scope,
             cuisine=cuisine,
+            favorite_only=favorite_only,
             max_minutes=max_minutes,
             max_calories=max_calories,
             min_protein=min_protein,
@@ -630,6 +731,8 @@ def match_vault_recipes_indexed(
     vault_matches: List[Dict[str, Any]] = []
 
     for rec in candidates:
+        if favorite_only and not rec["favorite"]:
+            continue
         if max_minutes is not None and rec["total_minutes"] > int(max_minutes):
             continue
         if max_calories is not None and (rec["calories"] is None or rec["calories"] > int(max_calories)):
@@ -690,6 +793,7 @@ def match_vault_recipes_indexed(
             -m["missing_count"],
             m["_mood_bonus"],
             1 if m["recipe"].get("favorite") else 0,
+            1 if (m["recipe"].get("image_url") and "og-default" not in str(m["recipe"].get("image_url")).lower()) else 0,
             1 if m["recipe"].get("source_domain") in EDITORIAL_DOMAINS else 0,
             m["recipe"].get("rating") or 0,
         ),
@@ -984,31 +1088,53 @@ def get_library_stats(conn: sqlite3.Connection) -> Dict[str, Any]:
     }
 
 
-def get_discovery_shelves(conn: sqlite3.Connection) -> Dict[str, Any]:
-    weeknight_30 = search_recipes_indexed(
-        conn, category="Dinner", max_minutes=30, limit=8
-    )
-    high_protein = search_recipes_indexed(
-        conn, category="Dinner", max_calories=600, min_protein=30, limit=8
-    )
-    editorial_picks = search_recipes_indexed(
-        conn, quality_tier="editorial", limit=8
-    )
-    one_pan_rows = conn.execute(
-        """
-        SELECT * FROM chef_recipes
-        WHERE LOWER(title) LIKE '%skillet%'
-           OR LOWER(title) LIKE '%dutch oven%'
-           OR LOWER(title) LIKE '%sheet pan%'
-           OR LOWER(title) LIKE '%cast iron%'
-           OR LOWER(title) LIKE '%cast-iron%'
-           OR LOWER(tags_json) LIKE '%one-pan%'
-           OR LOWER(tags_json) LIKE '%cast-iron%'
-        ORDER BY favorite DESC, updated_at DESC, id DESC
-        LIMIT 8
-        """
+def _query_diverse_shelf(
+    conn: sqlite3.Connection,
+    where_clauses: List[str],
+    params: List[Any],
+    *,
+    limit: int = 8,
+) -> List[Dict[str, Any]]:
+    ed_ph = ",".join("?" for _ in EDITORIAL_DOMAINS)
+    where_sql = (" WHERE " + " AND ".join(where_clauses)) if where_clauses else ""
+    rows = conn.execute(
+        f"""
+        SELECT r.* FROM chef_recipes r
+        {where_sql}
+        ORDER BY r.favorite DESC,
+                 CASE WHEN LENGTH(r.image_url) > 0 AND LOWER(r.image_url) NOT LIKE '%og-default%' THEN 0 ELSE 1 END,
+                 CASE WHEN LOWER(r.source_domain) IN ({ed_ph}) THEN 0 ELSE 1 END,
+                 RANDOM()
+        LIMIT 120
+        """,
+        [*params, *sorted(EDITORIAL_DOMAINS)],
     ).fetchall()
-    one_pan = [_row_to_recipe(r) for r in one_pan_rows]
+    return _diversify_recipe_list([_row_to_recipe(r) for r in rows], limit=limit)
+
+
+def get_discovery_shelves(conn: sqlite3.Connection) -> Dict[str, Any]:
+    weeknight_30 = _query_diverse_shelf(
+        conn, ["r.category = 'Dinner'", "(r.prep_minutes + r.cook_minutes) <= 30"], []
+    )
+    high_protein = _query_diverse_shelf(
+        conn,
+        ["r.category = 'Dinner'", "r.calories IS NOT NULL", "r.calories <= 600", "r.protein_g IS NOT NULL", "r.protein_g >= 30"],
+        [],
+    )
+    ed_ph = ",".join("?" for _ in EDITORIAL_DOMAINS)
+    editorial_picks = _query_diverse_shelf(
+        conn, [f"LOWER(r.source_domain) IN ({ed_ph})"], sorted(EDITORIAL_DOMAINS)
+    )
+    one_pan = _query_diverse_shelf(
+        conn,
+        [
+            "(LOWER(r.title) LIKE '%skillet%' OR LOWER(r.title) LIKE '%dutch oven%' "
+            "OR LOWER(r.title) LIKE '%sheet pan%' OR LOWER(r.title) LIKE '%cast iron%' "
+            "OR LOWER(r.title) LIKE '%cast-iron%' OR LOWER(r.tags_json) LIKE '%one-pan%' "
+            "OR LOWER(r.tags_json) LIKE '%cast-iron%')"
+        ],
+        [],
+    )
     cookbook = search_recipes_indexed(conn, scope="cookbook", limit=8)
 
     shelves = [
