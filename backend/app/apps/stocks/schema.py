@@ -193,8 +193,25 @@ def init_schema(conn: sqlite3.Connection) -> None:
             composite_score REAL NOT NULL,
             price REAL,
             signal_tier TEXT,
+            model_base_target REAL,
             PRIMARY KEY (symbol, date)
         );
+
+        CREATE TABLE IF NOT EXISTS price_target_history (
+            symbol TEXT NOT NULL,
+            date TEXT NOT NULL,
+            price REAL,
+            bear_target REAL,
+            base_target REAL,
+            bull_target REAL,
+            weighting_regime TEXT,
+            confidence TEXT,
+            discount_rate REAL,
+            signal_alignment TEXT,
+            recorded_at TEXT NOT NULL,
+            PRIMARY KEY (symbol, date)
+        );
+        CREATE INDEX IF NOT EXISTS idx_pt_history_symbol_date ON price_target_history(symbol, date);
 
         CREATE TABLE IF NOT EXISTS youtube_channels (
             channel_id TEXT PRIMARY KEY,
@@ -316,6 +333,10 @@ def init_schema(conn: sqlite3.Connection) -> None:
         CREATE INDEX IF NOT EXISTS idx_score_history_symbol_date ON score_history(symbol, date);
         """
     )
+
+    sh_cols = {r["name"] for r in conn.execute("PRAGMA table_info(score_history)").fetchall()}
+    if "model_base_target" not in sh_cols:
+        conn.execute("ALTER TABLE score_history ADD COLUMN model_base_target REAL")
 
     cols = {r["name"] for r in conn.execute("PRAGMA table_info(stocks)").fetchall()}
     if "next_earnings_date" not in cols:
@@ -456,20 +477,33 @@ def record_score_snapshot(
     price: Optional[float],
     signal_tier: Optional[str],
     snapshot_date: Optional[str] = None,
+    model_base_target: Optional[float] = None,
 ) -> None:
     if composite_score is None:
         return
+    sym = symbol.upper()
     snap_date = snapshot_date or datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    if model_base_target is None:
+        try:
+            row = conn.execute(
+                "SELECT model_base_target FROM stocks WHERE symbol = ?",
+                (sym,),
+            ).fetchone()
+            if row and row["model_base_target"] is not None:
+                model_base_target = float(row["model_base_target"])
+        except Exception:
+            model_base_target = None
     conn.execute(
         """
-        INSERT INTO score_history (symbol, date, composite_score, price, signal_tier)
-        VALUES (?, ?, ?, ?, ?)
+        INSERT INTO score_history (symbol, date, composite_score, price, signal_tier, model_base_target)
+        VALUES (?, ?, ?, ?, ?, ?)
         ON CONFLICT(symbol, date) DO UPDATE SET
             composite_score = excluded.composite_score,
             price = excluded.price,
-            signal_tier = excluded.signal_tier
+            signal_tier = excluded.signal_tier,
+            model_base_target = COALESCE(excluded.model_base_target, score_history.model_base_target)
         """,
-        (symbol.upper(), snap_date, float(composite_score), price, signal_tier),
+        (sym, snap_date, float(composite_score), price, signal_tier, model_base_target),
     )
 
 
@@ -480,7 +514,7 @@ def get_score_history(
 ) -> List[Dict[str, Any]]:
     rows = conn.execute(
         """
-        SELECT date, composite_score, price, signal_tier
+        SELECT date, composite_score, price, signal_tier, model_base_target
         FROM score_history
         WHERE symbol = ?
         ORDER BY date DESC
@@ -489,6 +523,181 @@ def get_score_history(
         (symbol.upper(), limit),
     ).fetchall()
     return [dict(r) for r in reversed(rows)]
+
+
+def record_price_target_snapshot(
+    conn: sqlite3.Connection,
+    symbol: str,
+    price_target: Optional[Dict[str, Any]],
+    snapshot_date: Optional[str] = None,
+) -> None:
+    if not price_target:
+        return
+    sym = symbol.strip().upper()
+    if not sym:
+        return
+    base = price_target.get("base_target")
+    if base is None:
+        return
+    now_iso = datetime.now(timezone.utc).isoformat()
+    snap_date = snapshot_date or now_iso[:10]
+    try:
+        conn.execute(
+            """
+            INSERT INTO price_target_history (
+                symbol, date, price, bear_target, base_target, bull_target,
+                weighting_regime, confidence, discount_rate, signal_alignment, recorded_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(symbol, date) DO UPDATE SET
+                price = excluded.price,
+                bear_target = excluded.bear_target,
+                base_target = excluded.base_target,
+                bull_target = excluded.bull_target,
+                weighting_regime = excluded.weighting_regime,
+                confidence = excluded.confidence,
+                discount_rate = excluded.discount_rate,
+                signal_alignment = excluded.signal_alignment,
+                recorded_at = excluded.recorded_at
+            """,
+            (
+                sym,
+                snap_date,
+                price_target.get("current_price"),
+                price_target.get("bear_target"),
+                base,
+                price_target.get("bull_target"),
+                price_target.get("weighting_regime"),
+                price_target.get("confidence"),
+                price_target.get("discount_rate"),
+                price_target.get("signal_alignment"),
+                now_iso,
+            ),
+        )
+        conn.execute(
+            """
+            UPDATE score_history
+            SET model_base_target = ?
+            WHERE symbol = ? AND date = ?
+            """,
+            (base, sym, snap_date),
+        )
+    except Exception:
+        pass
+
+
+def get_price_target_history(
+    conn: sqlite3.Connection,
+    symbol: str,
+    limit: int = 60,
+) -> List[Dict[str, Any]]:
+    try:
+        rows = conn.execute(
+            """
+            SELECT date, price, bear_target, base_target, bull_target,
+                   weighting_regime, confidence, discount_rate, signal_alignment
+            FROM price_target_history
+            WHERE symbol = ?
+            ORDER BY date DESC
+            LIMIT ?
+            """,
+            (symbol.strip().upper(), limit),
+        ).fetchall()
+        return [dict(r) for r in reversed(rows)]
+    except Exception:
+        return []
+
+
+def get_price_target_calibration(
+    conn: sqlite3.Connection,
+    min_age_days: int = 30,
+) -> Dict[str, Any]:
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=max(1, int(min_age_days)))).strftime("%Y-%m-%d")
+    empty = {
+        "min_age_days": max(1, int(min_age_days)),
+        "cutoff_date": cutoff,
+        "evaluated_count": 0,
+        "within_band_pct": None,
+        "hit_base_pct": None,
+        "avg_implied_upside_pct": None,
+        "avg_realized_return_pct": None,
+        "by_regime": [],
+    }
+    try:
+        rows = conn.execute(
+            """
+            SELECT h.symbol, h.date, h.price AS start_price,
+                   h.bear_target, h.base_target, h.bull_target,
+                   h.weighting_regime, s.price AS current_price
+            FROM price_target_history h
+            JOIN stocks s ON s.symbol = h.symbol
+            WHERE h.date <= ?
+              AND h.price IS NOT NULL AND h.price > 0
+              AND h.base_target IS NOT NULL AND h.base_target > 0
+              AND s.price IS NOT NULL AND s.price > 0
+            ORDER BY h.symbol ASC, h.date DESC
+            """,
+            (cutoff,),
+        ).fetchall()
+    except Exception:
+        return empty
+
+    seen_syms = set()
+    evaluated: List[Dict[str, Any]] = []
+    for r in rows:
+        sym = str(r["symbol"]).upper()
+        if sym in seen_syms:
+            continue
+        seen_syms.add(sym)
+        start_px = float(r["start_price"])
+        cur_px = float(r["current_price"])
+        base = float(r["base_target"])
+        bear = float(r["bear_target"]) if r["bear_target"] is not None else base * 0.8
+        bull = float(r["bull_target"]) if r["bull_target"] is not None else base * 1.2
+        implied = (base - start_px) / start_px
+        realized = (cur_px - start_px) / start_px
+        in_band = bear <= cur_px <= bull
+        if implied >= 0:
+            hit_base = cur_px >= base * 0.95 or realized >= implied * 0.75
+        else:
+            hit_base = cur_px <= base * 1.05
+        evaluated.append({
+            "regime": str(r["weighting_regime"] or "Balanced"),
+            "implied": implied,
+            "realized": realized,
+            "in_band": in_band,
+            "hit_base": hit_base,
+        })
+
+    n = len(evaluated)
+    if n == 0:
+        return empty
+
+    regime_buckets: Dict[str, List[Dict[str, Any]]] = {}
+    for item in evaluated:
+        regime_buckets.setdefault(item["regime"], []).append(item)
+
+    by_regime = []
+    for reg, items in sorted(regime_buckets.items()):
+        rn = len(items)
+        by_regime.append({
+            "regime": reg,
+            "count": rn,
+            "within_band_pct": round(sum(1 for x in items if x["in_band"]) / rn, 4),
+            "hit_base_pct": round(sum(1 for x in items if x["hit_base"]) / rn, 4),
+            "avg_implied_upside_pct": round(sum(x["implied"] for x in items) / rn, 4),
+            "avg_realized_return_pct": round(sum(x["realized"] for x in items) / rn, 4),
+        })
+
+    return {
+        "min_age_days": max(1, int(min_age_days)),
+        "cutoff_date": cutoff,
+        "evaluated_count": n,
+        "within_band_pct": round(sum(1 for x in evaluated if x["in_band"]) / n, 4),
+        "hit_base_pct": round(sum(1 for x in evaluated if x["hit_base"]) / n, 4),
+        "avg_implied_upside_pct": round(sum(x["implied"] for x in evaluated) / n, 4),
+        "avg_realized_return_pct": round(sum(x["realized"] for x in evaluated) / n, 4),
+        "by_regime": by_regime,
+    }
 
 
 def get_score_deltas_7d(conn: sqlite3.Connection) -> Dict[str, float]:

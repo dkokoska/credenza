@@ -26,9 +26,11 @@ from .price_target import (
     _compute_price_target,
     _get_cached_filing_diff_drift,
     _get_sector_peer_median_pe,
+    _peek_cached_wall_street_details,
     _peek_cached_wall_street_target,
     backfill_baseline_price_targets,
 )
+from .schema import get_price_target_history, record_price_target_snapshot
 
 _DURABILITY_TTL_SECONDS = 900
 _XBRL_TTL_SECONDS = 86400
@@ -746,7 +748,9 @@ def get_stock_durability(
 
     row = conn.execute(
         """
-        SELECT symbol, yahoo_symbol, sector, industry, market_cap, pe_fwd, price, beta_24m, eps_growth_fwd, total_cash
+        SELECT symbol, yahoo_symbol, sector, industry, market_cap, pe_fwd, price, beta_24m, eps_growth_fwd, total_cash,
+               price_to_cf, debt_to_fcf, lt_debt_to_cap, yield_fwd, payout_ratio, div_growth_5y,
+               week52_low, week52_high, sma_200, eps_actual, eps_estimate, short_interest
         FROM stocks WHERE symbol = ?
         """,
         (sym,),
@@ -760,12 +764,38 @@ def get_stock_durability(
     beta = _safe_float(row["beta_24m"]) if row else None
     eps_growth_fwd = _safe_float(row["eps_growth_fwd"]) if row else None
     total_cash = _safe_float(row["total_cash"]) if row else None
-    wall_street_target = _peek_cached_wall_street_target(sym)
-    if wall_street_target is None and yahoo_sym != sym:
-        wall_street_target = _peek_cached_wall_street_target(yahoo_sym)
+    stock_metrics: Dict[str, Any] = {
+        "price_to_cf": _safe_float(row["price_to_cf"]) if row else None,
+        "debt_to_fcf": _safe_float(row["debt_to_fcf"]) if row else None,
+        "lt_debt_to_cap": _safe_float(row["lt_debt_to_cap"]) if row else None,
+        "yield_fwd": _safe_float(row["yield_fwd"]) if row else None,
+        "payout_ratio": _safe_float(row["payout_ratio"]) if row else None,
+        "div_growth_5y": _safe_float(row["div_growth_5y"]) if row else None,
+        "week52_low": _safe_float(row["week52_low"]) if row else None,
+        "week52_high": _safe_float(row["week52_high"]) if row else None,
+        "sma_200": _safe_float(row["sma_200"]) if row else None,
+        "eps_actual": _safe_float(row["eps_actual"]) if row else None,
+        "eps_estimate": _safe_float(row["eps_estimate"]) if row else None,
+        "short_interest": _safe_float(row["short_interest"]) if row else None,
+    }
+
+    ws_details = _peek_cached_wall_street_details(sym)
+    if ws_details.get("target_mean") is None and yahoo_sym != sym:
+        ws_details = _peek_cached_wall_street_details(yahoo_sym)
+    wall_street_target = ws_details.get("target_mean")
+    wall_street_low = ws_details.get("target_low")
+    wall_street_high = ws_details.get("target_high")
+    wall_street_analysts = ws_details.get("analyst_count")
 
     ticker = yf.Ticker(yahoo_sym)
-    if not sector or not industry or market_cap is None or current_price is None or wall_street_target is None:
+    if (
+        not sector
+        or not industry
+        or market_cap is None
+        or current_price is None
+        or wall_street_target is None
+        or stock_metrics["week52_low"] is None
+    ):
         try:
             info = ticker.info or {}
             sector = sector or info.get("sector")
@@ -780,6 +810,22 @@ def get_stock_durability(
                 beta = _safe_float(info.get("beta"))
             if wall_street_target is None:
                 wall_street_target = _safe_float(info.get("targetMeanPrice"))
+            if wall_street_low is None:
+                wall_street_low = _safe_float(info.get("targetLowPrice"))
+            if wall_street_high is None:
+                wall_street_high = _safe_float(info.get("targetHighPrice"))
+            if wall_street_analysts is None:
+                wall_street_analysts = _safe_int(info.get("numberOfAnalystOpinions"))
+            if stock_metrics["week52_low"] is None:
+                stock_metrics["week52_low"] = _safe_float(info.get("fiftyTwoWeekLow"))
+            if stock_metrics["week52_high"] is None:
+                stock_metrics["week52_high"] = _safe_float(info.get("fiftyTwoWeekHigh"))
+            if stock_metrics["sma_200"] is None:
+                stock_metrics["sma_200"] = _safe_float(info.get("twoHundredDayAverage"))
+            if stock_metrics["short_interest"] is None:
+                stock_metrics["short_interest"] = _safe_float(info.get("shortPercentOfFloat"))
+            if stock_metrics["yield_fwd"] is None:
+                stock_metrics["yield_fwd"] = _safe_float(info.get("dividendYield"))
         except Exception:
             pass
 
@@ -812,14 +858,29 @@ def get_stock_durability(
         forward_pe=forward_pe,
         eps_growth_fwd=eps_growth_fwd,
         sector=sector,
+        industry=industry,
         wall_street_target=wall_street_target,
+        wall_street_low=wall_street_low,
+        wall_street_high=wall_street_high,
+        wall_street_analysts=wall_street_analysts,
         consensus=consensus,
         cycle_val=cycle_val,
         bs=bs,
         eco=eco,
         cycle_risk_level=risk,
+        stock_metrics=stock_metrics,
     )
 
+    has_signal = (
+        cycle_val.get("years_analyzed", 0) > 0
+        or consensus.get("revision_trend") != "Unavailable"
+        or bool(bs.get("rev_yoy_trajectory"))
+        or price_target is not None
+    )
+    if has_signal:
+        _persist_durability_snapshot(conn, sym, score, risk, price_target, now.isoformat())
+
+    target_history = get_price_target_history(conn, sym)
     payload: Dict[str, Any] = {
         "symbol": sym,
         "durability_score": score,
@@ -831,17 +892,11 @@ def get_stock_durability(
         "balance_sheet": bs,
         "ecosystem_capex": eco,
         "price_target": price_target,
+        "target_history": target_history,
         "updated_at": now.isoformat(),
     }
 
-    has_signal = (
-        cycle_val.get("years_analyzed", 0) > 0
-        or consensus.get("revision_trend") != "Unavailable"
-        or bool(bs.get("rev_yoy_trajectory"))
-        or price_target is not None
-    )
     if has_signal:
-        _persist_durability_snapshot(conn, sym, score, risk, price_target, now.isoformat())
         with _DURABILITY_LOCK:
             expired = [
                 k for k, (ts, _) in _DURABILITY_CACHE.items()
@@ -890,6 +945,7 @@ def _persist_durability_snapshot(
                     sym,
                 ),
             )
+            record_price_target_snapshot(conn, sym, price_target)
         else:
             conn.execute(
                 """

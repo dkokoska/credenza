@@ -207,6 +207,7 @@ export interface ScoreHistoryPoint {
   composite_score: number;
   price?: number | null;
   signal_tier?: string | null;
+  model_base_target?: number | null;
 }
 
 export interface StockDetailResponse {
@@ -1248,6 +1249,18 @@ export interface PriceTargetAnchor {
   summary: string;
 }
 
+export interface PriceTargetHistoryPoint {
+  date: string;
+  price?: number | null;
+  bear_target?: number | null;
+  base_target?: number | null;
+  bull_target?: number | null;
+  weighting_regime?: string | null;
+  confidence?: string | null;
+  discount_rate?: number | null;
+  signal_alignment?: string | null;
+}
+
 export interface PriceTargetModel {
   current_price: number;
   bear_target: number;
@@ -1259,8 +1272,20 @@ export interface PriceTargetModel {
   asymmetry_rr?: number | null;
   wall_street_target?: number | null;
   vs_wall_street_pct?: number | null;
+  wall_street_low?: number | null;
+  wall_street_high?: number | null;
+  ws_dispersion_pct?: number | null;
   peer_median_pe: number;
+  peer_median_pcf?: number | null;
+  peer_group_scope?: string;
   discount_rate: number;
+  risk_free_rate?: number | null;
+  macro_rate_source?: string | null;
+  volatility_band_scale?: number | null;
+  technical_bear_note?: string | null;
+  signal_alignment?: "Supportive" | "Mixed" | "Cautious" | "Neutral" | string;
+  conviction_score?: number;
+  signal_notes?: string[];
   confidence: "High" | "Medium" | "Low" | string;
   weighting_regime: "Growth-Led" | "Balanced" | "Mid-Cycle Heavy" | string;
   methodology_summary: string;
@@ -1278,6 +1303,7 @@ export interface StockDurabilityResponse {
   balance_sheet: BalanceSheetSignals;
   ecosystem_capex?: EcosystemCapexContext | null;
   price_target?: PriceTargetModel | null;
+  target_history?: PriceTargetHistoryPoint[];
   updated_at: string;
 }
 

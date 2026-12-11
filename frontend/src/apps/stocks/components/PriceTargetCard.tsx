@@ -1,11 +1,12 @@
 import React, { useMemo, useState } from "react";
 import { BookmarkPlus, Check, LineChart, Target } from "lucide-react";
-import type { PriceTargetModel } from "../types";
+import type { PriceTargetHistoryPoint, PriceTargetModel } from "../types";
 import { fmtPct, fmtPrice } from "../utils/format";
 
 interface Props {
   symbol: string;
   priceTarget?: PriceTargetModel | null;
+  targetHistory?: PriceTargetHistoryPoint[];
   loading?: boolean;
   wallStreetTargetFallback?: number | null;
   plottedOnChart?: boolean;
@@ -41,9 +42,23 @@ function confidenceStyle(conf: string): string {
   }
 }
 
+function alignmentStyle(alignment?: string): string {
+  switch (alignment) {
+    case "Supportive":
+      return "bg-emerald-500/15 border-emerald-500/40 text-emerald-300";
+    case "Cautious":
+      return "bg-rose-500/15 border-rose-500/40 text-rose-300";
+    case "Mixed":
+      return "bg-amber-500/15 border-amber-500/40 text-amber-300";
+    default:
+      return "bg-slate-800 border-slate-700 text-slate-400";
+  }
+}
+
 export const PriceTargetCard: React.FC<Props> = ({
   symbol,
   priceTarget,
+  targetHistory,
   loading = false,
   wallStreetTargetFallback,
   plottedOnChart = false,
@@ -158,10 +173,20 @@ export const PriceTargetCard: React.FC<Props> = ({
             className={`px-2 py-0.5 rounded border text-[11px] font-semibold ${confidenceStyle(
               priceTarget.confidence
             )}`}
-            title="Confidence reflects anchor availability, XBRL history depth, and consensus coverage"
+            title="Confidence reflects anchor availability, XBRL history depth, consensus coverage, and target dispersion"
           >
             {priceTarget.confidence} Confidence
           </span>
+          {priceTarget.signal_alignment && priceTarget.signal_alignment !== "Neutral" && (
+            <span
+              className={`px-2 py-0.5 rounded border text-[11px] font-semibold ${alignmentStyle(
+                priceTarget.signal_alignment
+              )}`}
+              title="Catalyst & alternative-signal conviction score (Form 4 insiders, EPS surprises, capex cycle, AI memo, video mentions)"
+            >
+              Signals: {priceTarget.signal_alignment} ({priceTarget.conviction_score ?? 50})
+            </span>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -283,16 +308,23 @@ export const PriceTargetCard: React.FC<Props> = ({
           </div>
           <div className="text-[11px] tabular-nums text-slate-400">
             {effectiveWs != null && vsWsPct != null ? (
-              <>
-                Street {fmtPrice(effectiveWs)}{" "}
-                <span
-                  className={
-                    vsWsPct >= 0 ? "text-emerald-400 font-semibold" : "text-amber-300 font-semibold"
-                  }
-                >
-                  ({fmtPct(vsWsPct, true)})
-                </span>
-              </>
+              <div className="space-y-0.5">
+                <div>
+                  Street {fmtPrice(effectiveWs)}{" "}
+                  <span
+                    className={
+                      vsWsPct >= 0 ? "text-emerald-400 font-semibold" : "text-amber-300 font-semibold"
+                    }
+                  >
+                    ({fmtPct(vsWsPct, true)})
+                  </span>
+                </div>
+                {priceTarget.wall_street_low != null && priceTarget.wall_street_high != null && (
+                  <div className="text-[10px] text-slate-500">
+                    Range {fmtPrice(priceTarget.wall_street_low)}–{fmtPrice(priceTarget.wall_street_high)}
+                  </div>
+                )}
+              </div>
             ) : (
               <>Peer P/E {priceTarget.peer_median_pe.toFixed(1)}x · r {(priceTarget.discount_rate * 100).toFixed(1)}%</>
             )}
@@ -387,7 +419,52 @@ export const PriceTargetCard: React.FC<Props> = ({
         </div>
       </div>
 
-      {/* 3-Anchor Breakdown Table */}
+      {/* Model Inputs & Signal Drivers */}
+      {(priceTarget.risk_free_rate != null ||
+        priceTarget.technical_bear_note ||
+        (priceTarget.signal_notes && priceTarget.signal_notes.length > 0) ||
+        (targetHistory && targetHistory.length >= 2)) && (
+        <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+          {priceTarget.peer_group_scope && (
+            <span className="px-2 py-0.5 rounded bg-slate-950 border border-slate-800 text-slate-300 tabular-nums">
+              Peers ({priceTarget.peer_group_scope}): {priceTarget.peer_median_pe.toFixed(1)}x P/E
+              {priceTarget.peer_median_pcf != null ? ` · ${priceTarget.peer_median_pcf.toFixed(1)}x P/CF` : ""}
+            </span>
+          )}
+          {priceTarget.risk_free_rate != null && (
+            <span className="px-2 py-0.5 rounded bg-slate-950 border border-slate-800 text-slate-300 tabular-nums">
+              Hurdle {(priceTarget.discount_rate * 100).toFixed(1)}% ({(priceTarget.risk_free_rate * 100).toFixed(2)}% 10Y
+              {priceTarget.macro_rate_source === "live_tnx" ? " live" : ""})
+            </span>
+          )}
+          {priceTarget.technical_bear_note && (
+            <span className="px-2 py-0.5 rounded bg-amber-500/10 border border-amber-500/30 text-amber-300">
+              Tech Check: {priceTarget.technical_bear_note}
+            </span>
+          )}
+          {targetHistory && targetHistory.length >= 2 && (() => {
+            const firstBase = targetHistory[0]?.base_target;
+            const lastBase = targetHistory[targetHistory.length - 1]?.base_target;
+            if (!firstBase || !lastBase) return null;
+            const driftPct = (lastBase - firstBase) / firstBase;
+            return (
+              <span className="px-2 py-0.5 rounded bg-indigo-500/10 border border-indigo-500/30 text-indigo-300 tabular-nums">
+                Target Drift ({targetHistory.length}d): {fmtPct(driftPct, true)}
+              </span>
+            );
+          })()}
+          {priceTarget.signal_notes?.map((note, idx) => (
+            <span
+              key={idx}
+              className="px-2 py-0.5 rounded bg-slate-950 border border-slate-800 text-slate-400"
+            >
+              {note}
+            </span>
+          ))}
+        </div>
+      )}
+
+      {/* Anchor Breakdown Table */}
       <div className="overflow-x-auto rounded-lg border border-slate-800/80 bg-slate-950/50">
         <table className="w-full text-xs">
           <thead className="bg-slate-950/90 text-[10px] uppercase tracking-wider text-slate-400 border-b border-slate-800/80">

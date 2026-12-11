@@ -1598,6 +1598,7 @@ export const StockDetailPage: React.FC<Props> = ({
             <PriceTargetCard
               symbol={s.symbol}
               priceTarget={durability?.price_target}
+              targetHistory={durability?.target_history}
               loading={durabilityLoading}
               wallStreetTargetFallback={catalysts?.analyst_targets?.target_mean}
               plottedOnChart={plotModelTargets}

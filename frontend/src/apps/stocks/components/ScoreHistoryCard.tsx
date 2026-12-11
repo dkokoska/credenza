@@ -21,6 +21,7 @@ export const ScoreHistoryCard: React.FC<Props> = ({ history }) => {
   const latest = history.length > 0 ? history[history.length - 1] : null;
   const first = history.length > 1 ? history[0] : null;
   const delta = latest && first ? Number((latest.composite_score - first.composite_score).toFixed(1)) : null;
+  const hasModelTargets = history.some((h) => h.model_base_target != null && h.model_base_target > 0);
 
   return (
     <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-4 space-y-3">
@@ -103,6 +104,20 @@ export const ScoreHistoryCard: React.FC<Props> = ({ history }) => {
                 dot={{ r: 3 }}
                 isAnimationActive={false}
               />
+              {hasModelTargets && (
+                <Line
+                  yAxisId="price"
+                  type="monotone"
+                  dataKey="model_base_target"
+                  name="Model Base ($)"
+                  stroke="#818cf8"
+                  strokeDasharray="4 4"
+                  strokeWidth={1.5}
+                  dot={false}
+                  connectNulls
+                  isAnimationActive={false}
+                />
+              )}
             </LineChart>
           </ResponsiveContainer>
         </div>

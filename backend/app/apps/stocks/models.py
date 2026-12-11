@@ -201,6 +201,7 @@ class ScoreHistoryPoint(BaseModel):
     composite_score: float
     price: Optional[float] = None
     signal_tier: Optional[str] = None
+    model_base_target: Optional[float] = None
 
 
 class StockDetailResponse(BaseModel):
@@ -1373,6 +1374,18 @@ class PriceTargetAnchor(BaseModel):
     summary: str
 
 
+class PriceTargetHistoryPoint(BaseModel):
+    date: str
+    price: Optional[float] = None
+    bear_target: Optional[float] = None
+    base_target: Optional[float] = None
+    bull_target: Optional[float] = None
+    weighting_regime: Optional[str] = None
+    confidence: Optional[str] = None
+    discount_rate: Optional[float] = None
+    signal_alignment: Optional[str] = None
+
+
 class PriceTargetModel(BaseModel):
     current_price: float
     bear_target: float
@@ -1384,8 +1397,20 @@ class PriceTargetModel(BaseModel):
     asymmetry_rr: Optional[float] = None
     wall_street_target: Optional[float] = None
     vs_wall_street_pct: Optional[float] = None
+    wall_street_low: Optional[float] = None
+    wall_street_high: Optional[float] = None
+    ws_dispersion_pct: Optional[float] = None
     peer_median_pe: float
+    peer_median_pcf: Optional[float] = None
+    peer_group_scope: str = "Sector"
     discount_rate: float
+    risk_free_rate: Optional[float] = None
+    macro_rate_source: Optional[str] = None
+    volatility_band_scale: Optional[float] = None
+    technical_bear_note: Optional[str] = None
+    signal_alignment: str = "Neutral"
+    conviction_score: int = 50
+    signal_notes: List[str] = Field(default_factory=list)
     confidence: str = "Medium"
     weighting_regime: str = "Balanced"
     methodology_summary: str = ""
@@ -1434,6 +1459,7 @@ class StockDurabilityResponse(BaseModel):
     balance_sheet: BalanceSheetSignals
     ecosystem_capex: Optional[EcosystemCapexContext] = None
     price_target: Optional[PriceTargetModel] = None
+    target_history: List[PriceTargetHistoryPoint] = Field(default_factory=list)
     updated_at: str
 
 

@@ -28,6 +28,7 @@ from ..filings import (
 from ..schema import (
     compute_live_model_metrics,
     get_cached_memo_ratings,
+    get_price_target_calibration,
     get_score_deltas_7d,
     get_score_history,
     get_settings,
@@ -382,6 +383,15 @@ def seed_universe_pack_endpoint(pack_id: str):
         return seed_universe_pack(conn, pack_id, fetch_live=True)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.get("/stocks/valuation/calibration")
+def get_valuation_calibration(min_age_days: int = Query(default=30, ge=1, le=365)):
+    conn = get_connection()
+    try:
+        return get_price_target_calibration(conn, min_age_days=min_age_days)
     finally:
         conn.close()
 
