@@ -37,6 +37,7 @@ from .ai_chef import (
     normalize_recipe_draft,
 )
 from .db import classify_aisle, get_chef_settings, parse_step_duration_seconds
+from .nutrition_engine import clean_image_url
 
 _HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
 _JSONLD_SCRIPT_RE = re.compile(
@@ -195,11 +196,11 @@ def _find_recipe_jsonld(node: Any) -> Optional[Dict[str, Any]]:
 
 def _extract_image_url(val: Any) -> str:
     if isinstance(val, str):
-        return val.strip()
+        return clean_image_url(val)
     if isinstance(val, list) and val:
         return _extract_image_url(val[0])
     if isinstance(val, dict):
-        return str(val.get("url") or val.get("contentUrl") or "").strip()
+        return clean_image_url(str(val.get("url") or val.get("contentUrl") or ""))
     return ""
 
 

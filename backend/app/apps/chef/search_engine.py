@@ -356,6 +356,54 @@ def rebuild_search_indexes(conn: sqlite3.Connection) -> int:
     return total
 
 
+def rebuild_fts_index_only(conn: sqlite3.Connection) -> int:
+    """Clear and repopulate chef_recipes_fts in chunks without touching chef_recipe_ingredients."""
+    conn.execute("DELETE FROM chef_recipes_fts")
+    conn.commit()
+
+    last_id = 0
+    total = 0
+    chunk_size = 4000
+    while True:
+        rows = conn.execute(
+            """
+            SELECT id, title, subtitle, cuisine, category, source_domain, tags_json, ingredients_json
+            FROM chef_recipes
+            WHERE id > ?
+            ORDER BY id ASC
+            LIMIT ?
+            """,
+            (last_id, chunk_size),
+        ).fetchall()
+        if not rows:
+            break
+        fts_batch: List[Tuple[Any, ...]] = []
+        for row in rows:
+            last_id = int(row["id"])
+            fts_row, _ = _extract_index_rows_from_record(
+                last_id,
+                str(row["title"] or ""),
+                str(row["subtitle"] or ""),
+                str(row["cuisine"] or ""),
+                str(row["category"] or ""),
+                str(row["source_domain"] or ""),
+                str(row["tags_json"] or "[]"),
+                str(row["ingredients_json"] or "[]"),
+            )
+            fts_batch.append(fts_row)
+            total += 1
+        conn.executemany(
+            """
+            INSERT INTO chef_recipes_fts
+                (recipe_id, title, subtitle, cuisine, category, source_domain, tags_text, ingredients_text)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            fts_batch,
+        )
+        conn.commit()
+    return total
+
+
 def ensure_index_ready(conn: sqlite3.Connection) -> bool:
     fts_cnt = int(conn.execute("SELECT COUNT(*) FROM chef_recipes_fts").fetchone()[0])
     if fts_cnt > 0:
@@ -1045,7 +1093,11 @@ def get_library_stats(conn: sqlite3.Connection) -> Dict[str, Any]:
         ).fetchone()[0]
     )
     with_cal = int(conn.execute("SELECT COUNT(*) FROM chef_recipes WHERE calories IS NOT NULL").fetchone()[0])
-    with_img = int(conn.execute("SELECT COUNT(*) FROM chef_recipes WHERE LENGTH(image_url) > 0").fetchone()[0])
+    with_img = int(
+        conn.execute(
+            "SELECT COUNT(*) FROM chef_recipes WHERE LENGTH(image_url) > 0 AND LOWER(image_url) NOT LIKE '%og-default%'"
+        ).fetchone()[0]
+    )
     fts_cnt = int(conn.execute("SELECT COUNT(*) FROM chef_recipes_fts").fetchone()[0])
     ri_cnt = int(conn.execute("SELECT COUNT(*) FROM chef_recipe_ingredients").fetchone()[0])
     ed_ph = ",".join("?" for _ in EDITORIAL_DOMAINS)

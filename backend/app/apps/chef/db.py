@@ -7,12 +7,17 @@ from pathlib import Path
 import re
 import sqlite3
 import threading
+import time
 from typing import Any, Dict, List, Optional, Tuple
 
 from ...core.database import get_connection
 
 CHEF_DB_PATH = Path(__file__).resolve().parent.parent.parent.parent / "chef.db"
 CHEF_MEDIA_DIR = Path(__file__).resolve().parent.parent.parent.parent / "chef_media"
+
+_LOCAL_MEDIA_PREFIX = "/api/chef/media/"
+_SAFE_MEDIA_FILENAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+_IMAGE_EXTS: set[str] = {".webp", ".jpg", ".jpeg", ".png"}
 
 _CHEF_SCHEMA_LOCK = threading.Lock()
 _CHEF_INITIALIZED_PATHS: set[str] = set()
@@ -1071,7 +1076,12 @@ def _normalize_recipe_ingredients_and_steps(
 
 
 def create_recipe(conn: sqlite3.Connection, payload: Dict[str, Any]) -> Dict[str, Any]:
-    from .nutrition_engine import estimate_nutrition_offline, extract_source_domain
+    from .nutrition_engine import (
+        clean_image_url,
+        estimate_nutrition_offline,
+        extract_source_domain,
+        normalize_cuisine,
+    )
     from .search_engine import index_single_recipe
 
     now_iso = datetime.now(timezone.utc).isoformat()
@@ -1084,6 +1094,15 @@ def create_recipe(conn: sqlite3.Connection, payload: Dict[str, Any]) -> Dict[str
     subtitle_val = str(payload.get("subtitle") or "").strip()
     src_url = str(payload.get("source_url") or "").strip()
     src_domain = str(payload.get("source_domain") or "").strip().lower() or extract_source_domain(src_url, subtitle_val)
+    tags_clean = [str(t).strip() for t in (payload.get("tags") or []) if str(t).strip()]
+    cuisine_val = normalize_cuisine(
+        str(payload.get("cuisine") or "").strip(),
+        title,
+        tags_clean,
+        ingredients=ings_clean,
+        source_domain=src_domain,
+    )
+    image_val = clean_image_url(str(payload.get("image_url") or ""))
 
     cal_val = int(payload["calories"]) if payload.get("calories") is not None else None
     prot_val = int(payload["protein_g"]) if payload.get("protein_g") is not None else None
@@ -1114,14 +1133,14 @@ def create_recipe(conn: sqlite3.Connection, payload: Dict[str, Any]) -> Dict[str
             title,
             subtitle_val,
             str(payload.get("description") or "").strip(),
-            str(payload.get("cuisine") or "").strip(),
+            cuisine_val,
             str(payload.get("category") or "Dinner").strip() or "Dinner",
             servings_val,
             max(0, int(payload.get("prep_minutes") if payload.get("prep_minutes") is not None else 15)),
             max(0, int(payload.get("cook_minutes") if payload.get("cook_minutes") is not None else 25)),
             json.dumps(ings_clean),
             json.dumps(steps_clean),
-            json.dumps([str(t).strip() for t in (payload.get("tags") or []) if str(t).strip()]),
+            json.dumps(tags_clean),
             json.dumps([str(e).strip() for e in (payload.get("equipment") or []) if str(e).strip()]),
             cal_val,
             prot_val,
@@ -1130,7 +1149,7 @@ def create_recipe(conn: sqlite3.Connection, payload: Dict[str, Any]) -> Dict[str
             str(payload.get("source_type") or "manual").strip() or "manual",
             src_url,
             src_domain,
-            str(payload.get("image_url") or "").strip(),
+            image_val,
             str(payload.get("notes") or "").strip(),
             1 if payload.get("favorite") else 0,
             int(payload["rating"]) if payload.get("rating") is not None else None,
@@ -1154,7 +1173,12 @@ def bulk_create_recipes(
     skip_duplicates: bool = True,
 ) -> Dict[str, Any]:
     """Insert multiple recipe drafts in chunked SQLite executemany batches with URL & title deduplication."""
-    from .nutrition_engine import estimate_nutrition_offline, extract_source_domain
+    from .nutrition_engine import (
+        clean_image_url,
+        estimate_nutrition_offline,
+        extract_source_domain,
+        normalize_cuisine,
+    )
     from .search_engine import index_recipe_ids
 
     existing_titles: set[str] = set()
@@ -1226,19 +1250,29 @@ def bulk_create_recipes(
                 if fat_val is None:
                     fat_val = est["fat_g"]
 
+        tags_clean = [str(t).strip() for t in (payload.get("tags") or []) if str(t).strip()]
+        cuisine_val = normalize_cuisine(
+            str(payload.get("cuisine") or "").strip(),
+            title,
+            tags_clean,
+            ingredients=ings_clean,
+            source_domain=src_domain,
+        )
+        image_val = clean_image_url(str(payload.get("image_url") or ""))
+
         batch_rows.append(
             (
                 title,
                 subtitle_val,
                 str(payload.get("description") or "").strip(),
-                str(payload.get("cuisine") or "").strip(),
+                cuisine_val,
                 str(payload.get("category") or "Dinner").strip() or "Dinner",
                 servings_val,
                 max(0, int(payload.get("prep_minutes") if payload.get("prep_minutes") is not None else 15)),
                 max(0, int(payload.get("cook_minutes") if payload.get("cook_minutes") is not None else 25)),
                 json.dumps(ings_clean),
                 json.dumps(steps_clean),
-                json.dumps([str(t).strip() for t in (payload.get("tags") or []) if str(t).strip()]),
+                json.dumps(tags_clean),
                 json.dumps([str(e).strip() for e in (payload.get("equipment") or []) if str(e).strip()]),
                 cal_val,
                 prot_val,
@@ -1247,7 +1281,7 @@ def bulk_create_recipes(
                 str(payload.get("source_type") or "dataset").strip() or "dataset",
                 src_url,
                 src_domain,
-                str(payload.get("image_url") or "").strip(),
+                image_val,
                 str(payload.get("notes") or "").strip(),
                 1 if payload.get("favorite") else 0,
                 int(payload["rating"]) if payload.get("rating") is not None else None,
@@ -1337,12 +1371,14 @@ def update_recipe(conn: sqlite3.Connection, recipe_id: int, updates: Dict[str, A
             }
         )
 
-    from .nutrition_engine import extract_source_domain
+    from .nutrition_engine import clean_image_url, extract_source_domain
     from .search_engine import index_single_recipe
 
     subtitle_val = str(merged.get("subtitle") or "").strip()
     src_url = str(merged.get("source_url") or "").strip()
     src_domain = str(merged.get("source_domain") or "").strip().lower() or extract_source_domain(src_url, subtitle_val)
+    old_image_url = str(existing.get("image_url") or "").strip()
+    new_image_url = clean_image_url(str(merged.get("image_url") or ""))
 
     conn.execute(
         """
@@ -1375,7 +1411,7 @@ def update_recipe(conn: sqlite3.Connection, recipe_id: int, updates: Dict[str, A
             str(merged.get("source_type") or "manual").strip(),
             src_url,
             src_domain,
-            str(merged.get("image_url") or "").strip(),
+            new_image_url,
             str(merged.get("notes") or "").strip(),
             1 if merged.get("favorite") else 0,
             int(merged["rating"]) if merged.get("rating") is not None else None,
@@ -1384,6 +1420,8 @@ def update_recipe(conn: sqlite3.Connection, recipe_id: int, updates: Dict[str, A
         ),
     )
     conn.commit()
+    if old_image_url.startswith(_LOCAL_MEDIA_PREFIX) and old_image_url != new_image_url:
+        _maybe_remove_local_media_file(conn, old_image_url)
     try:
         index_single_recipe(conn, recipe_id)
     except Exception:
@@ -1391,12 +1429,121 @@ def update_recipe(conn: sqlite3.Connection, recipe_id: int, updates: Dict[str, A
     return get_recipe(conn, recipe_id)
 
 
+def _maybe_remove_local_media_file(
+    conn: sqlite3.Connection,
+    image_url: str,
+    *,
+    media_dir: Optional[Path] = None,
+) -> bool:
+    """Delete a local Chef media file only when no recipe or cook log references it."""
+    url = (image_url or "").strip()
+    if not url.startswith(_LOCAL_MEDIA_PREFIX):
+        return False
+    fname = url[len(_LOCAL_MEDIA_PREFIX) :].strip()
+    if not fname or "/" in fname or "\\" in fname or not _SAFE_MEDIA_FILENAME_RE.match(fname):
+        return False
+    ref_recipe = conn.execute(
+        "SELECT 1 FROM chef_recipes WHERE image_url = ? LIMIT 1", (url,)
+    ).fetchone()
+    if ref_recipe is not None:
+        return False
+    ref_log = conn.execute(
+        "SELECT 1 FROM chef_cook_logs WHERE photo_url = ? LIMIT 1", (url,)
+    ).fetchone()
+    if ref_log is not None:
+        return False
+    target_root = (media_dir or CHEF_MEDIA_DIR).resolve()
+    target = (target_root / fname).resolve()
+    if not target.is_relative_to(target_root) or not target.is_file():
+        return False
+    try:
+        target.unlink()
+        return True
+    except OSError:
+        return False
+
+
+def prune_orphan_chef_media(
+    conn: sqlite3.Connection,
+    *,
+    media_dir: Optional[Path] = None,
+    min_age_seconds: float = 120.0,
+    dry_run: bool = False,
+) -> Dict[str, Any]:
+    """Remove stale files under CHEF_MEDIA_DIR that are no longer referenced by recipes or cook logs."""
+    target_dir = media_dir or CHEF_MEDIA_DIR
+    if not target_dir.is_dir():
+        return {
+            "scanned": 0,
+            "referenced": 0,
+            "pruned_count": 0,
+            "freed_bytes": 0,
+            "pruned_files": [],
+        }
+
+    referenced: set[str] = set()
+    for row in conn.execute(
+        "SELECT image_url FROM chef_recipes WHERE image_url LIKE ?",
+        (f"{_LOCAL_MEDIA_PREFIX}%",),
+    ).fetchall():
+        fname = str(row[0] or "")[len(_LOCAL_MEDIA_PREFIX) :].strip()
+        if fname:
+            referenced.add(fname)
+    for row in conn.execute(
+        "SELECT photo_url FROM chef_cook_logs WHERE photo_url LIKE ?",
+        (f"{_LOCAL_MEDIA_PREFIX}%",),
+    ).fetchall():
+        fname = str(row[0] or "")[len(_LOCAL_MEDIA_PREFIX) :].strip()
+        if fname:
+            referenced.add(fname)
+
+    now = time.time()
+    scanned = 0
+    pruned_files: List[str] = []
+    freed_bytes = 0
+
+    for entry in sorted(target_dir.iterdir(), key=lambda p: p.name):
+        if not entry.is_file() or entry.suffix.lower() not in _IMAGE_EXTS:
+            continue
+        scanned += 1
+        if entry.name in referenced:
+            continue
+        try:
+            st = entry.stat()
+        except OSError:
+            continue
+        if min_age_seconds > 0 and (now - st.st_mtime) < min_age_seconds:
+            continue
+        size = int(st.st_size)
+        if not dry_run:
+            try:
+                entry.unlink()
+            except OSError:
+                continue
+        pruned_files.append(entry.name)
+        freed_bytes += size
+
+    return {
+        "scanned": scanned,
+        "referenced": len(referenced),
+        "pruned_count": len(pruned_files),
+        "freed_bytes": freed_bytes,
+        "pruned_files": pruned_files,
+    }
+
+
 def delete_recipe(conn: sqlite3.Connection, recipe_id: int) -> bool:
     from .search_engine import remove_recipe_from_index
 
+    row = conn.execute(
+        "SELECT image_url FROM chef_recipes WHERE id = ?", (recipe_id,)
+    ).fetchone()
+    old_image_url = str(row["image_url"] or "").strip() if row is not None else ""
     cur = conn.execute("DELETE FROM chef_recipes WHERE id = ?", (recipe_id,))
     conn.commit()
     if cur.rowcount > 0:
+        if old_image_url.startswith(_LOCAL_MEDIA_PREFIX):
+            _maybe_remove_local_media_file(conn, old_image_url)
         try:
             remove_recipe_from_index(conn, recipe_id)
         except Exception:

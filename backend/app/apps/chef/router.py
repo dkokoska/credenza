@@ -51,6 +51,7 @@ from .db import (
     list_grocery_items,
     list_meal_plan,
     list_recipes,
+    prune_orphan_chef_media,
     remove_recipe_from_collection,
     sync_meal_plan_to_grocery_list,
     toggle_favorite,
@@ -488,6 +489,15 @@ def serve_chef_media(filename: str):
     else:
         media_type = "image/jpeg"
     return FileResponse(target, media_type=media_type)
+
+
+@router.post("/media/prune")
+def prune_orphan_media_endpoint(dry_run: bool = Query(default=False)):
+    conn = get_chef_connection()
+    try:
+        return prune_orphan_chef_media(conn, dry_run=dry_run)
+    finally:
+        conn.close()
 
 
 @router.post("/recipes/{recipe_id}/logs", response_model=CookLogItem)

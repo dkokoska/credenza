@@ -343,20 +343,120 @@ _IGNORE_NUTRITION_TERMS: set[str] = {
 
 _WORD_TOKEN_RE = re.compile(r"[a-z]+")
 _NUTRITION_KEYS_SORTED: List[str] = sorted(_NUTRITION_TABLE.keys(), key=len, reverse=True)
-_CUISINE_KEYWORDS: List[Tuple[str, Tuple[str, ...]]] = [
-    ("Italian", ("pasta", "risotto", "ragu", "parmigiano", "parmigiana", "lasagna", "gnocchi", "pesto", "tiramisu", "bolognese", "carbonara", "bruschetta")),
-    ("Mexican", ("taco", "tacos", "enchilada", "quesadilla", "burrito", "guacamole", "salsa verde", "fajita", "tamale", "pozole", "carnitas")),
-    ("French", ("beurre", "bouillabaisse", "coq au vin", "ratatouille", "crepes", "quiche", "bourguignon", "gratin", "souffle", "nicoise", "brioche")),
-    ("Japanese", ("teriyaki", "miso", "ramen", "udon", "sushi", "tempura", "katsu", "yakitori", "okonomiyaki", "matcha", "ponzu")),
-    ("Chinese", ("stir-fry", "stir fry", "kung pao", "szechuan", "lo mein", "chow mein", "dim sum", "wonton", "dumpling", "mapo")),
-    ("Thai", ("pad thai", "panang", "massaman", "tom yum", "thai curry", "larb", "satay")),
-    ("Indian", ("masala", "tikka", "biryani", "curry", "dal", "vindaloo", "korma", "tandoori", "naan", "paneer", "chutney")),
-    ("Greek", ("tzatziki", "spanakopita", "moussaka", "souvlaki", "gyro", "greek salad", "feta")),
-    ("Spanish", ("paella", "gazpacho", "tapas", "sangria", "zarzuela", "patatas bravas", "patatas")),
-    ("Korean", ("kimchi", "bulgogi", "bibimbap", "gochujang", "japchae", "korean")),
-    ("Vietnamese", ("pho", "banh mi", "bun cha", "nuoc cham", "vietnamese")),
-    ("Cajun", ("gumbo", "jambalaya", "etouffee", "cajun", "creole")),
+
+_PLACEHOLDER_IMAGE_PATTERNS: Tuple[str, ...] = (
+    "og-default",
+    "allrecipes.com/img/misc/",
+    "no-image",
+    "no_image",
+    "nophoto",
+    "placeholder-recipe",
+    "default-recipe",
+    "default_recipe",
+)
+
+
+def is_placeholder_image_url(url: str) -> bool:
+    """Return True when an image URL is a known generic fallback/placeholder asset."""
+    low = (url or "").strip().lower()
+    if not low:
+        return False
+    return any(pat in low for pat in _PLACEHOLDER_IMAGE_PATTERNS)
+
+
+def clean_image_url(url: str) -> str:
+    """Return empty string for blank or generic placeholder image URLs."""
+    cleaned = (url or "").strip()
+    if not cleaned or is_placeholder_image_url(cleaned):
+        return ""
+    return cleaned
+
+
+_CUISINE_TITLE_RULES: List[Tuple[str, str]] = [
+    ("Italian", r"\b(?:italian|tuscan|sicilian|neapolitan|milanese|venetian|pasta|spaghetti|penne|rigatoni|fettuccine|linguine|tagliatelle|pappardelle|bucatini|ziti|ravioli|tortellini|manicotti|orzo|lasagn[ae]|gnocchi|risotto|rag[uù]|bolognese|carbonara|alfredo|marinara|arrabbiata|puttanesca|pesto|parmigian[ao]|cacciatore|marsala|piccata|saltimbocca|osso\s+buco|scaloppine|minestrone|ribollita|bruschetta|caprese|focaccia|ciabatta|stromboli|calzone|pizza|panini|panzanella|antipasto|carpaccio|tiramisu|panna\s+cotta|cannoli|biscotti|gelato|granita|affogato|zeppole|zabaglione|polenta|frittata|prosciutto|pancetta|mascarpone|ricotta|cacio\s+e\s+pepe|aglio\s+e\s+olio|amaretti|cioppino|florentine|fra\s+diavolo|primavera|scampi|tetrazzini)\b"),
+    ("Mexican", r"\b(?:mexican|tex-?mex|oaxacan|yucatan|baja|tacos?|enchiladas?|quesadillas?|burritos?|chimichangas?|fajitas?|tamales?|tostadas?|gorditas?|sopes?|flautas?|taquitos?|nachos|guacamole|pico\s+de\s+gallo|salsa\s+verde|pozole|menudo|carnitas|carne\s+asada|barbacoa|al\s+pastor|birria|chilaquiles|huevos\s+rancheros|elote|esquites|ceviche|chiles?\s+rellenos?|chili\s+con\s+carne|tres\s+leches|churros?|sopaipillas?|horchata|margarita|queso|mole\s+(?:poblano|negro|sauce|chicken)|migas|tinga|cochinita|aguachile)\b"),
+    ("French", r"\b(?:french|proven[cç]al|lyonnaise|normandy|alsatian|bourguignon|coq\s+au\s+vin|bouillabaisse|ratatouille|cassoulet|blanquette|pot-au-feu|confit|beurre\s+blanc|b[eé]arnaise|hollandaise|bordelaise|velout[eé]|demi-glace|gratin|dauphinoise|tartiflette|quiche|galette|cr[eê]pes?|souffl[eé]s?|ni[cç]oise|vichyssoise|french\s+onion|croque\s+(?:monsieur|madame)|tartine|brioche|croissants?|baguette|goug[eè]res|clafoutis|tarte\s+tatin|cr[eè]me\s+br[uû]l[eé]e|profiteroles?|[eé]clairs?|macarons?|madeleines?|financier|mille-?feuille|petits?\s+fours|terrine|rillettes?|p[aâ]t[eé]|meuni[eè]re|cordon\s+bleu|au\s+poivre|pistou|pissaladi[eè]re|brandade|b[eé]chamel|mousse\s+au\s+chocolat|chocolate\s+mousse)\b"),
+    ("Japanese", r"\b(?:japanese|teriyaki|miso|ramen|udon|soba|sushi|sashimi|maki|nigiri|onigiri|tempura|tonkatsu|katsu|katsudon|oyakodon|gyudon|donburi|yakitori|okonomiyaki|takoyaki|gyoza|edamame|sukiyaki|shabu-?shabu|nikujaga|karaage|tataki|ponzu|yuzu|matcha|mochi|dorayaki|dashi|furikake|unagi|hibachi|teppanyaki|bento|wasabi|nori|tamago|chawanmushi)\b"),
+    ("Chinese", r"\b(?:chinese|cantonese|szechuan|sichuan|hunan|shanghai|peking|mandarin|stir-?fry|kung\s+pao|general\s+tso|orange\s+chicken|sweet\s+and\s+sour|sesame\s+chicken|cashew\s+chicken|moo\s+shu|mu\s+shu|lo\s+mein|chow\s+mein|chow\s+fun|dan\s+dan|fried\s+rice|dim\s+sum|wontons?|potstickers?|dumplings?|char\s+siu|mapo|hot\s+and\s+sour|egg\s+drop|spring\s+rolls?|egg\s+rolls?|scallion\s+pancakes?|congee|hoisin|five-?spice|chop\s+suey|mongolian\s+beef|beef\s+and\s+broccoli|bao)\b"),
+    ("Thai", r"\b(?:thai|pad\s+thai|pad\s+see\s+ew|pad\s+kee\s+mao|drunken\s+noodles|panang|massaman|green\s+curry|red\s+curry|yellow\s+curry|tom\s+yum|tom\s+kha|larb|laab|som\s+tum|papaya\s+salad|satay|khao\s+soi|nam\s+prik)\b"),
+    ("Indian", r"\b(?:indian|punjabi|kerala|goan|tandoori|tikka|masala|garam\s+masala|biryani|pulao|curry|curried|dal|dhal|daal|chana|palak|saag|paneer|vindaloo|korma|rogan\s+josh|butter\s+chicken|makhani|samosas?|pakoras?|bhaji|dosa|idli|naan|roti|chapati|paratha|puri|raita|chutney|kheer|gulab\s+jamun|lassi|aloo|mattar|matar|keema|madras|bhuna|jalfrezi|mulligatawny)\b"),
+    ("Korean", r"\b(?:korean|kimchi|kimchee|bulgogi|bibimbap|japchae|gochujang|galbi|kalbi|samgyeopsal|tteokbokki|jjigae|sundubu|dakgalbi|pajeon|banchan|kimbap|gimbap|gochugaru)\b"),
+    ("Vietnamese", r"\b(?:vietnamese|ph[oở]|b[aá]nh\s+m[iì]|b[uú]n\s+ch[aả]|nuoc\s+cham|summer\s+rolls?|goi\s+cuon|cha\s+gio|lemongrass\s+(?:pork|chicken|beef|tofu))\b"),
+    ("Greek", r"\b(?:greek|tzatziki|spanakopita|tiropita|moussaka|pastitsio|souvlaki|gyros?|dolmas?|dolmades|avgolemono|saganaki|taramasalata|skordalia|baklava|loukoumades|horiatiki|kleftiko|stifado|fasolada)\b"),
+    ("Middle Eastern", r"\b(?:middle\s+eastern|lebanese|levantine|turkish|persian|iranian|moroccan|israeli|syrian|egyptian|shawarma|falafel|hummus|baba\s+ghanoush|tabbouleh|tabouli|fattoush|shakshuka|kebabs?|kabobs?|kibbeh|kafta|kofta|labneh|za'?atar|tahini|sumac|harissa|tagine|tajine|couscous|mujadara|mansaf|b[oö]rek|pide|lahmacun|muhammara|dukkah|ras\s+el\s+hanout|bastilla)\b"),
+    ("Mediterranean", r"\b(?:mediterranean|halloumi|tapenade|romesco|caponata|stuffed\s+grape\s+leaves)\b"),
+    ("Spanish", r"\b(?:spanish|catalan|basque|andalusian|galician|paella|gazpacho|salmorejo|tapas|patatas\s+bravas|tortilla\s+espa[nñ]ola|gambas\s+al\s+ajillo|alb[oó]ndigas|croquetas|jam[oó]n|manchego|sangria|fabada|zarzuela|empanadas?|chorizo|sofrito|pisto|crema\s+catalana|flan)\b"),
+    ("Cajun", r"\b(?:cajun|creole|louisiana|new\s+orleans|gumbo|jambalaya|[eé]touff[eé]e|dirty\s+rice|red\s+beans\s+and\s+rice|muffuletta|po'?\s*boy|beignets?|blackened|crawfish|boudin|maque\s+choux|andouille)\b"),
+    ("British", r"\b(?:british|english|scottish|irish|welsh|yorkshire\s+pudding|shepherd'?s\s+pie|cottage\s+pie|fish\s+and\s+chips|bangers\s+and\s+mash|toad\s+in\s+the\s+hole|beef\s+wellington|cornish\s+pasty|scotch\s+egg|ploughman|scones?|crumpets?|sticky\s+toffee|eton\s+mess|trifle|banoffee|victoria\s+sponge|bakewell|lemon\s+curd|mince\s+pies?|christmas\s+(?:pudding|cake|pie)|bubble\s+and\s+squeak|colcannon|boxty|soda\s+bread|irish\s+stew|haggis|cullen\s+skink|welsh\s+rarebit|shortbread|flapjacks?|treacle|spotted\s+dick|clotted\s+cream|piccalilli|coronation\s+chicken|kedgeree|hot\s+cross\s+buns?)\b"),
+    ("German", r"\b(?:german|bavarian|austrian|swiss|schnitzel|bratwurst|sauerbraten|sp[aä]tzle|spaetzle|rouladen|strudel|black\s+forest|pretzels?|kartoffelsalat|sauerkraut|kn[oö]del|currywurst|stollen|lebkuchen|fondue|raclette|r[oö]sti)\b"),
+    ("European", r"\b(?:pierogi|borscht|stroganoff|goulash|paprikash|kielbasa|kolache|challah|latkes?|matzo|babka|rugelach|blintz|kugel|knish|polish|hungarian|russian|ukrainian|swedish|danish|norwegian|dutch|belgian|portuguese)\b"),
+    ("Caribbean", r"\b(?:caribbean|jamaican|cuban|puerto\s+rican|haitian|trinidadian|jerk\s+(?:chicken|pork|shrimp|seasoning|sauce|rub)|plantains?|tostones|mofongo|ropa\s+vieja|mojo\s+pork|cuban\s+sandwich|arroz\s+con\s+pollo|rice\s+and\s+peas|callaloo|oxtail|pikliz|pernil)\b"),
+    ("African", r"\b(?:african|ethiopian|nigerian|ghanaian|senegalese|south\s+african|jollof|injera|berbere|doro\s+wat|suya|bobotie|bunny\s+chow|peri-?peri|piri-?piri|egusi|fufu|shito|yassa|chakalaka|boerewors|malva\s+pudding)\b"),
+    ("Latin American", r"\b(?:latin\s+american|brazilian|peruvian|argentin(?:ian|e)|colombian|venezuelan|chilean|chimichurri|feijoada|pao\s+de\s+queijo|moqueca|brigadeiro|lomo\s+saltado|aji\s+verde|arepas?|pupusas?|cachapa|asado|alfajores|dulce\s+de\s+leche)\b"),
+    ("American", r"\b(?:american|southern|texan|new\s+england|midwest|hawaiian|bbq|barbecue|barbeque|buffalo\s+(?:wings?|chicken|dip|sauce)|mac\s+(?:and|&|n)\s+cheese|macaroni\s+and\s+cheese|meatloaf|pot\s+roast|pulled\s+pork|brisket|cornbread|biscuits?\s+and\s+gravy|fried\s+chicken|chicken\s+fried|chicken\s+and\s+dumplings|pot\s+pie|peach\s+cobbler|berry\s+cobbler|chili|sloppy\s+joes?|cheeseburgers?|hamburgers?|burgers?|hot\s+dogs?|corn\s+dogs?|cheesesteak|reuben|club\s+sandwich|blt|lobster\s+roll|clam\s+chowder|corn\s+chowder|crab\s+cakes?|coleslaw|potato\s+salad|deviled\s+eggs|baked\s+beans|casserole|tater\s+tots?|pecan\s+pie|key\s+lime\s+pie|pumpkin\s+pie|apple\s+pie|apple\s+crisp|banana\s+bread|zucchini\s+bread|brownies?|chocolate\s+chip\s+cookies?|snickerdoodles?|blondies?|s'?mores|peanut\s+butter|cheesecake|red\s+velvet|funnel\s+cake|pancakes?|waffles?|french\s+toast|hash\s+browns?|grits|hush\s*puppies|succotash|thanksgiving|fourth\s+of\s+july|memorial\s+day|super\s+bowl|tailgat|comfort\s+food|ranch\s+dressing|tri-?tip|grilled\s+cheese|tuna\s+melt|patty\s+melt|monte\s+cristo|cobb\s+salad|waldorf|caesar\s+salad|ambrosia|fudge|whoopie\s+pie|poke\s+bowl|loco\s+moco|sliders?)\b"),
 ]
+_CUISINE_TITLE_PATTERNS: List[Tuple[str, re.Pattern[str]]] = [
+    (label, re.compile(pattern, re.IGNORECASE)) for label, pattern in _CUISINE_TITLE_RULES
+]
+
+_CUISINE_INGREDIENT_RAW: Dict[str, List[Tuple[str, int]]] = {
+    "Italian": [
+        (r"\b(?:parmigiano-reggiano|san\s+marzano|arborio|guanciale|mascarpone|marinara|italian\s+sausage|italian\s+seasoning|tortellini|ravioli|lasagna\s+noodles?)\b", 3),
+        (r"\b(?:parmesan|pecorino|mozzarella|ricotta|prosciutto|pancetta|pesto|gnocchi|polenta|provolone|fontina|gorgonzola|marsala|balsamic|oregano|basil|spaghetti|fettuccine|penne|rigatoni|linguine|orzo)\b", 1),
+    ],
+    "Mexican": [
+        (r"\b(?:masa\s+harina|cotija|queso\s+fresco|enchilada\s+sauce|taco\s+seasoning|tomatillos?|refried\s+beans)\b", 3),
+        (r"\b(?:tortillas?|jalape[nñ]os?|cilantro|lime\s+juice|cumin|salsa|black\s+beans|pinto\s+beans|chipotle|poblano|serrano|monterey\s+jack|pepper\s+jack|green\s+chiles?|rotel|ancho|guajillo|adobo)\b", 1),
+    ],
+    "Japanese": [
+        (r"\b(?:dashi|miso\s+paste|white\s+miso|red\s+miso|ponzu|katsuobushi|kombu|furikake|teriyaki\s+sauce)\b", 3),
+        (r"\b(?:mirin|sake|miso|nori|wasabi|panko|udon|soba|ramen|edamame|yuzu|matcha|tamari|rice\s+vinegar)\b", 1),
+    ],
+    "Chinese": [
+        (r"\b(?:hoisin|oyster\s+sauce|shaoxing|five-?spice|sichuan\s+peppercorn|szechuan|black\s+bean\s+sauce|wonton\s+wrappers?|dumpling\s+wrappers?)\b", 3),
+        (r"\b(?:soy\s+sauce|sesame\s+oil|scallions?|green\s+onions?|bok\s+choy|water\s+chestnuts?|bamboo\s+shoots?|bean\s+sprouts?|rice\s+wine|chili\s+garlic\s+sauce)\b", 1),
+    ],
+    "Thai": [
+        (r"\b(?:red\s+curry\s+paste|green\s+curry\s+paste|yellow\s+curry\s+paste|kaffir\s+lime|galangal|thai\s+basil)\b", 3),
+        (r"\b(?:fish\s+sauce|coconut\s+milk|lemongrass|tamarind|thai\s+chili|rice\s+noodles|sweet\s+chili\s+sauce)\b", 1),
+    ],
+    "Indian": [
+        (r"\b(?:garam\s+masala|curry\s+powder|curry\s+leaves|paneer|tandoori|asafoetida|mango\s+chutney|naan|madras\s+curry)\b", 3),
+        (r"\b(?:turmeric|cardamom|coriander|cumin|ghee|basmati|chickpeas|lentils|fenugreek)\b", 1),
+    ],
+    "Korean": [
+        (r"\b(?:gochujang|gochugaru|kimchi|doenjang|korean\s+chili)\b", 3),
+        (r"\b(?:sesame\s+oil|soy\s+sauce|scallions?)\b", 1),
+    ],
+    "French": [
+        (r"\b(?:herbes\s+de\s+provence|cr[eè]me\s+fra[iî]che|bouquet\s+garni)\b", 3),
+        (r"\b(?:shallots?|dijon|tarragon|gruy[eè]re|brie|camembert|roquefort|cognac|armagnac|calvados|grand\s+marnier|duck\s+fat|puff\s+pastry)\b", 1),
+    ],
+    "Greek": [
+        (r"\b(?:tzatziki|kalamata|phyllo\s+dough|filo\s+pastry)\b", 3),
+        (r"\b(?:feta|oregano|dill|greek\s+yogurt|ouzo|grape\s+leaves)\b", 1),
+    ],
+    "Middle Eastern": [
+        (r"\b(?:tahini|za'?atar|sumac|harissa|pomegranate\s+molasses|ras\s+el\s+hanout|labneh|baharat)\b", 3),
+        (r"\b(?:cardamom|rose\s+water|orange\s+blossom|couscous|bulgur|freekeh|preserved\s+lemon|pine\s+nuts)\b", 1),
+    ],
+    "Cajun": [
+        (r"\b(?:andouille|cajun\s+seasoning|creole\s+seasoning|fil[eé]\s+powder)\b", 3),
+        (r"\b(?:okra|crawfish|tasso)\b", 1),
+    ],
+    "British": [
+        (r"\b(?:caster\s+sugar|double\s+cream|single\s+cream|muscovado|golden\s+syrup|self-raising\s+flour|clotted\s+cream|suet|sausagemeat|marmite)\b", 3),
+        (r"\b(?:plain\s+flour|demerara|stilton|courgette|aubergine|icing\s+sugar|strong\s+white\s+flour|treacle)\b", 1),
+    ],
+    "American": [
+        (r"\b(?:bbq\s+sauce|barbecue\s+sauce|ranch\s+dressing|ranch\s+seasoning|bisquick|velveeta|cool\s+whip|graham\s+cracker|liquid\s+smoke|buffalo\s+sauce|cream\s+of\s+(?:mushroom|chicken|celery))\b", 3),
+        (r"\b(?:cheddar|buttermilk|cornmeal|ketchup|mayonnaise|worcestershire|maple\s+syrup|bourbon|peanut\s+butter|cream\s+cheese|marshmallows?|sour\s+cream|evaporated\s+milk|condensed\s+milk|shortening|crisco|yellow\s+mustard)\b", 1),
+    ],
+}
+_CUISINE_INGREDIENT_RULES: Dict[str, List[Tuple[re.Pattern[str], int]]] = {
+    label: [(re.compile(pat, re.IGNORECASE), weight) for pat, weight in rules]
+    for label, rules in _CUISINE_INGREDIENT_RAW.items()
+}
 
 
 def _lookup_food(item_lower: str) -> Optional[Tuple[float, float, float, float, str, float]]:
@@ -506,17 +606,60 @@ _CUISINE_REGION_MAP: Dict[str, str] = {
 }
 
 
-def normalize_cuisine(cuisine: str, title: str = "", tags: Optional[List[str]] = None) -> str:
+def _extract_ingredient_text(ingredients: Optional[List[Any]]) -> str:
+    if not ingredients:
+        return ""
+    parts: List[str] = []
+    for ing in ingredients:
+        if isinstance(ing, dict):
+            nm = str(ing.get("item") or ing.get("name") or "").strip()
+        else:
+            nm = str(ing or "").strip()
+        if nm:
+            parts.append(nm)
+    return " ".join(parts)
+
+
+def normalize_cuisine(
+    cuisine: str,
+    title: str = "",
+    tags: Optional[List[str]] = None,
+    *,
+    ingredients: Optional[List[Any]] = None,
+    source_domain: str = "",
+) -> str:
     raw = (cuisine or "").strip()
     low = raw.lower()
     cleaned = _CUISINE_REGION_MAP.get(low, raw.title() if raw and raw == low else raw)
     if cleaned and cleaned not in ("European", "Asian", "American", ""):
         return cleaned
 
-    blob = f"{(title or '').lower()} {' '.join(str(t).lower() for t in (tags or []))}"
-    for label, keywords in _CUISINE_KEYWORDS:
-        if any(kw in blob for kw in keywords):
-            return label
+    blob = f"{title or ''} {' '.join(str(t) for t in (tags or []))}".strip()
+    if blob:
+        for label, pat in _CUISINE_TITLE_PATTERNS:
+            if pat.search(blob):
+                if cleaned == "" or label not in ("European", "Asian", "American"):
+                    return label
+
+    if cleaned == "" and ingredients:
+        ing_text = _extract_ingredient_text(ingredients)
+        if ing_text:
+            best_label = ""
+            best_score = 0
+            for label, rules in _CUISINE_INGREDIENT_RULES.items():
+                score = 0
+                for pat, weight in rules:
+                    hits = {m.group(0).lower() for m in pat.finditer(ing_text)}
+                    score += len(hits) * weight
+                if score > best_score:
+                    best_score = score
+                    best_label = label
+            if best_score >= 3 and best_label:
+                return best_label
+
+    if cleaned == "" and (source_domain or "").strip().lower() == "bbcgoodfood.com":
+        return "British"
+
     return cleaned
 
 
@@ -547,6 +690,7 @@ def run_vault_enrichment(
     scanned = 0
     nutrition_populated = 0
     taxonomy_cleaned = 0
+    placeholders_cleared = 0
     duplicates_removed = 0
 
     if compute_nutrition or normalize_taxonomy:
@@ -554,7 +698,7 @@ def run_vault_enrichment(
         chunk_size = 4000
         update_sql = """
             UPDATE chef_recipes
-            SET category = ?, cuisine = ?, source_domain = ?,
+            SET category = ?, cuisine = ?, source_domain = ?, image_url = ?,
                 calories = ?, protein_g = ?, carbs_g = ?, fat_g = ?
             WHERE id = ?
         """
@@ -563,7 +707,7 @@ def run_vault_enrichment(
                 """
                 SELECT id, title, subtitle, cuisine, category, servings,
                        ingredients_json, tags_json, calories, protein_g, carbs_g, fat_g,
-                       source_url, source_domain
+                       source_url, source_domain, image_url
                 FROM chef_recipes
                 WHERE id > ?
                 ORDER BY id ASC
@@ -581,13 +725,19 @@ def run_vault_enrichment(
                 old_cat = str(row["category"] or "Dinner")
                 old_cuis = str(row["cuisine"] or "")
                 old_dom = str(row["source_domain"] or "")
+                old_img = str(row["image_url"] or "")
                 cal = row["calories"]
                 prot = row["protein_g"]
                 carbs = row["carbs_g"]
                 fat = row["fat_g"]
 
-                new_cat, new_cuis, new_dom = old_cat, old_cuis, old_dom
+                new_cat, new_cuis, new_dom, new_img = old_cat, old_cuis, old_dom, old_img
                 changed = False
+
+                try:
+                    ings = json.loads(row["ingredients_json"] or "[]")
+                except Exception:
+                    ings = []
 
                 if normalize_taxonomy:
                     try:
@@ -596,16 +746,21 @@ def run_vault_enrichment(
                         tags = []
                     new_dom = old_dom or extract_source_domain(str(row["source_url"] or ""), str(row["subtitle"] or ""))
                     new_cat = normalize_category(old_cat, str(row["title"] or ""), tags)
-                    new_cuis = normalize_cuisine(old_cuis, str(row["title"] or ""), tags)
-                    if new_cat != old_cat or new_cuis != old_cuis or new_dom != old_dom:
+                    new_cuis = normalize_cuisine(
+                        old_cuis,
+                        str(row["title"] or ""),
+                        tags,
+                        ingredients=ings,
+                        source_domain=new_dom,
+                    )
+                    new_img = clean_image_url(old_img)
+                    if new_img != old_img:
+                        placeholders_cleared += 1
+                    if new_cat != old_cat or new_cuis != old_cuis or new_dom != old_dom or new_img != old_img:
                         taxonomy_cleaned += 1
                         changed = True
 
                 if compute_nutrition and cal is None:
-                    try:
-                        ings = json.loads(row["ingredients_json"] or "[]")
-                    except Exception:
-                        ings = []
                     est = estimate_nutrition_offline(ings, int(row["servings"] or 4))
                     if est:
                         cal = est["calories"]
@@ -616,7 +771,7 @@ def run_vault_enrichment(
                         changed = True
 
                 if changed:
-                    updates.append((new_cat, new_cuis, new_dom, cal, prot, carbs, fat, int(row["id"])))
+                    updates.append((new_cat, new_cuis, new_dom, new_img, cal, prot, carbs, fat, int(row["id"])))
 
             if updates:
                 conn.executemany(update_sql, updates)
@@ -668,6 +823,7 @@ def run_vault_enrichment(
         "recipes_scanned": scanned,
         "nutrition_populated": nutrition_populated,
         "taxonomy_cleaned": taxonomy_cleaned,
+        "placeholders_cleared": placeholders_cleared,
         "duplicates_removed": duplicates_removed,
         "indexed_recipes": indexed_recipes,
         "duration_ms": duration_ms,

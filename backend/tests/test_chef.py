@@ -1353,6 +1353,155 @@ def test_chef_two_phase_gpu_pinned_batch_oom_fallback_and_scheduler_batch_size(c
         conn.close()
 
 
+def test_chef_cuisine_backfill_placeholder_cleanup_and_orphan_media_pruning(chef_client):
+    import os
+    import time
+    from app.apps.chef import nutrition_engine
+
+    _core_db, c_db, client = chef_client
+
+    # 1. Word-boundary safety & multi-tier cuisine classifier
+    assert nutrition_engine.normalize_cuisine("", "Medal Winning Banana Photo Cake") == ""
+    assert nutrition_engine.normalize_cuisine("", "Air Fryer Italian Sausage") == "Italian"
+    assert nutrition_engine.normalize_cuisine("", "Classic Beef Kabobs") == "Middle Eastern"
+    assert (
+        nutrition_engine.normalize_cuisine(
+            "",
+            "Weeknight Skillet",
+            ingredients=[{"item": "gochujang"}, {"item": "scallions"}],
+        )
+        == "Korean"
+    )
+    assert (
+        nutrition_engine.normalize_cuisine(
+            "",
+            "Simple Soup",
+            ingredients=[{"item": "parmigiano-reggiano"}, {"item": "pancetta"}, {"item": "orzo"}],
+        )
+        == "Italian"
+    )
+    assert (
+        nutrition_engine.normalize_cuisine(
+            "",
+            "Avocado Grapefruit Salad",
+            ingredients=[{"item": "lemon juice"}, {"item": "olive oil"}],
+        )
+        == ""
+    )
+    assert nutrition_engine.normalize_cuisine("", "Christmas Roast", source_domain="bbcgoodfood.com") == "British"
+    assert nutrition_engine.normalize_cuisine("american_region", "Weeknight Roast", ["skillet"]) == "American"
+    assert nutrition_engine.normalize_cuisine("european", "Baked Fish", ["seafood"]) == "European"
+
+    # 2. Placeholder URL cleanup on ingestion/creation and live enrichment
+    assert ingest._extract_image_url("https://www.allrecipes.com/img/misc/og-default.png") == ""
+    r_created = client.post(
+        "/api/chef/recipes",
+        json={
+            "title": "Allrecipes Placeholders Chicken",
+            "cuisine": "",
+            "category": "Dinner",
+            "image_url": "https://www.allrecipes.com/img/misc/og-default.png",
+            "ingredients": [{"item": "gochujang"}, {"item": "chicken thighs"}],
+            "steps": [{"step_num": 1, "instruction": "Sear until glazed."}],
+        },
+    )
+    assert r_created.status_code == 200, r_created.text
+    created_data = r_created.json()
+    assert created_data["image_url"] == ""
+    assert created_data["cuisine"] == "Korean"
+
+    conn = chef_db.get_chef_connection(c_db)
+    try:
+        now_iso = datetime.now(timezone.utc).isoformat()
+        conn.execute(
+            """
+            INSERT INTO chef_recipes (
+                title, subtitle, description, cuisine, category, servings,
+                prep_minutes, cook_minutes, ingredients_json, steps_json,
+                tags_json, equipment_json, calories, protein_g, carbs_g, fat_g,
+                source_type, source_url, source_domain, image_url, notes, favorite, rating,
+                cook_count, last_cooked_at, created_at, updated_at
+            ) VALUES (?, '', '', '', 'Dinner', 4, 10, 20, ?, ?, '[]', '[]', NULL, NULL, NULL, NULL,
+                      'github', 'https://www.allrecipes.com/recipe/999/test/', 'allrecipes.com',
+                      'https://www.allrecipes.com/img/misc/og-default.png', '', 0, NULL, 0, NULL, ?, ?)
+            """,
+            (
+                "Simple Soup",
+                json.dumps([{"item": "parmigiano-reggiano"}, {"item": "pancetta"}, {"item": "orzo"}]),
+                json.dumps([{"step_num": 1, "instruction": "Simmer 10 minutes."}]),
+                now_iso,
+                now_iso,
+            ),
+        )
+        conn.commit()
+
+        # Verify stats exclude og-default even before enrichment runs
+        stats_before = client.get("/api/chef/library/stats").json()
+        assert stats_before["with_image_count"] == 0
+
+        r_enr = client.post(
+            "/api/chef/library/enrich",
+            json={"compute_nutrition": False, "normalize_taxonomy": True, "deduplicate": False, "rebuild_index": True},
+        )
+        assert r_enr.status_code == 200, r_enr.text
+        enr = r_enr.json()
+        assert enr["placeholders_cleared"] >= 1
+
+        row_check = conn.execute(
+            "SELECT cuisine, image_url FROM chef_recipes WHERE title = 'Simple Soup'"
+        ).fetchone()
+        assert row_check is not None
+        assert row_check["cuisine"] == "Italian"
+        assert row_check["image_url"] == ""
+
+        # 3. Orphan media cleanup via update/delete and prune endpoint
+        media_dir = chef_db.CHEF_MEDIA_DIR
+        media_dir.mkdir(parents=True, exist_ok=True)
+        rid = created_data["id"]
+
+        old_local_name = f"recipe_{rid}_old123.webp"
+        new_local_name = f"recipe_{rid}_new456.webp"
+        log_local_name = f"cooklog_{rid}_kept.jpg"
+        stale_orphan_name = "orphan_stale.webp"
+        fresh_orphan_name = "orphan_fresh.webp"
+
+        for fname in (old_local_name, new_local_name, log_local_name, stale_orphan_name, fresh_orphan_name):
+            (media_dir / fname).write_bytes(b"fake-img-bytes")
+
+        stale_ts = time.time() - 600.0
+        os.utime(media_dir / stale_orphan_name, (stale_ts, stale_ts))
+
+        chef_db.update_recipe(conn, rid, {"image_url": f"/api/chef/media/{old_local_name}"})
+        assert (media_dir / old_local_name).exists()
+
+        # Replacing local image removes superseded file
+        chef_db.update_recipe(conn, rid, {"image_url": f"/api/chef/media/{new_local_name}"})
+        assert not (media_dir / old_local_name).exists()
+        assert (media_dir / new_local_name).exists()
+
+        # Reference cook log photo so prune must preserve it
+        chef_db.add_cook_log(conn, rid, rating=5, notes="Great!", photo_url=f"/api/chef/media/{log_local_name}")
+
+        dry = client.post("/api/chef/media/prune?dry_run=true").json()
+        assert dry["pruned_count"] == 1
+        assert dry["pruned_files"] == [stale_orphan_name]
+        assert (media_dir / stale_orphan_name).exists()
+
+        pruned = client.post("/api/chef/media/prune").json()
+        assert pruned["pruned_count"] == 1
+        assert pruned["pruned_files"] == [stale_orphan_name]
+        assert not (media_dir / stale_orphan_name).exists()
+        assert (media_dir / fresh_orphan_name).exists()
+        assert (media_dir / new_local_name).exists()
+        assert (media_dir / log_local_name).exists()
+
+        # Deleting recipe removes its local media file
+        assert chef_db.delete_recipe(conn, rid) is True
+        assert not (media_dir / new_local_name).exists()
+    finally:
+        conn.close()
+
+
 
 
 
