@@ -831,6 +831,10 @@ class PortfolioSummaryResponse(BaseModel):
     extended_pnl_pct: Optional[float] = None
     extended_quote_count: int = 0
     extended_updated_at: Optional[str] = None
+    quote_date: Optional[str] = None
+    market_state: Optional[str] = None
+    prepre_rollover: bool = False
+    day_pnl_label: str = "Day's Change"
 
 
 class PortfolioHistoryPoint(BaseModel):

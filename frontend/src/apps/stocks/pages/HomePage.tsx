@@ -367,7 +367,7 @@ export const HomePage: React.FC<Props> = ({
                     portfolio.day_pnl >= 0 ? "text-emerald-400" : "text-rose-400"
                   }`}
                 >
-                  {fmtSignedMoney(portfolio.day_pnl)} 1D
+                  {fmtSignedMoney(portfolio.day_pnl)} {portfolio.prepre_rollover ? "Prior 1D" : "1D"}
                 </span>
               </div>
               <div className="flex items-center justify-between text-[11px] text-slate-400 tabular-nums">

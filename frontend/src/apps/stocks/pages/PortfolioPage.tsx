@@ -633,7 +633,9 @@ export const PortfolioPage: React.FC<Props> = ({
           </div>
 
           <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-4">
-            <div className="text-xs text-slate-400">Day&apos;s Change</div>
+            <div className="text-xs text-slate-400">
+              {data.day_pnl_label || (data.prepre_rollover ? "Prior Close Day P&L" : "Day's Change")}
+            </div>
             <div
               className={`text-xl font-bold tabular-nums mt-1 ${
                 data.day_pnl >= 0 ? "text-emerald-400" : "text-rose-400"
@@ -654,6 +656,11 @@ export const PortfolioPage: React.FC<Props> = ({
                 </span>
               )}
             </div>
+            {data.prepre_rollover && (
+              <div className="text-[10px] text-amber-300/85 mt-1">
+                PREPRE · {data.quote_date || "prior"} close · awaiting 4:00 AM ET
+              </div>
+            )}
             {data.extended_session && data.extended_pnl != null && (data.extended_quote_count ?? 0) > 0 && (
               <div
                 className={`text-[11px] mt-1 tabular-nums font-medium ${
@@ -1055,7 +1062,7 @@ export const PortfolioPage: React.FC<Props> = ({
                 </th>
                 <th className="py-3 px-3 text-right">
                   <button onClick={() => handleSort("day_pnl")} className="inline-flex items-center gap-1 hover:text-slate-200">
-                    Day P&amp;L <SortIcon col="day_pnl" />
+                    {data?.prepre_rollover ? "Prior Close Day P&L" : "Day P&L"} <SortIcon col="day_pnl" />
                   </button>
                 </th>
                 <th className="py-3 px-3 text-right">
@@ -1305,7 +1312,7 @@ export const PortfolioPage: React.FC<Props> = ({
                       className="py-3 px-3 text-right tabular-nums"
                       title={
                         h.intraday_basis
-                          ? `P&L vs today's execution price; stock 1D: ${
+                          ? `P&L vs session execution price; stock 1D: ${
                               h.change_pct != null ? fmtPct(h.change_pct, true) : "—"
                             }`
                           : undefined

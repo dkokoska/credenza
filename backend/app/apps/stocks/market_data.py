@@ -1,10 +1,11 @@
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 import sqlite3
 import threading
 import time
 from typing import Any, Dict, List, Optional, Tuple
+from zoneinfo import ZoneInfo
 
 import yfinance as yf
 
@@ -1034,6 +1035,23 @@ def _fetch_single_extended_quote(symbol: str) -> Dict[str, Any]:
             return {}
 
         market_state = str(info.get("marketState") or "").strip().upper() or None
+        reg_time = _safe_num(info.get("regularMarketTime"))
+        reg_market_date: Optional[str] = None
+        if reg_time is not None and reg_time > 0:
+            try:
+                et_tz: Any
+                try:
+                    et_tz = ZoneInfo("America/New_York")
+                except Exception:
+                    et_tz = timezone(timedelta(hours=-5))
+                reg_market_date = (
+                    datetime.fromtimestamp(reg_time, tz=timezone.utc)
+                    .astimezone(et_tz)
+                    .date()
+                    .isoformat()
+                )
+            except Exception:
+                reg_market_date = None
         reg_price = _pick_first(info.get("regularMarketPrice"), info.get("currentPrice"))
         reg_prev = _pick_first(info.get("regularMarketPreviousClose"), info.get("previousClose"))
 
@@ -1077,6 +1095,7 @@ def _fetch_single_extended_quote(symbol: str) -> Dict[str, Any]:
         return {
             "symbol": symbol,
             "market_state": market_state,
+            "regular_market_date": reg_market_date,
             "regular_price": round(reg_price, 4) if reg_price is not None else None,
             "regular_prev_close": round(reg_prev, 4) if reg_prev is not None else None,
             "regular_change": round(reg_change, 4) if reg_change is not None else None,

@@ -805,6 +805,10 @@ export interface PortfolioSummaryResponse {
   extended_pnl_pct?: number | null;
   extended_quote_count?: number;
   extended_updated_at?: string | null;
+  quote_date?: string | null;
+  market_state?: string | null;
+  prepre_rollover?: boolean;
+  day_pnl_label?: string;
 }
 
 export interface PortfolioAiReviewResponse {

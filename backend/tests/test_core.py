@@ -3669,6 +3669,131 @@ def test_portfolio_day_pnl_intraday_vs_overnight_lots(temp_db):
         assert summary["equities_day_pnl_pct"] > summary["day_pnl_pct"]
 
 
+def test_portfolio_intraday_lot_anchor_and_prepre_overnight_rollover(temp_db, monkeypatch):
+    from datetime import datetime, timezone
+    from app.apps.stocks import portfolio as port_mod
+
+    clock = {"now": datetime(2026, 12, 11, 6, 10, tzinfo=timezone.utc)}  # 01:10 AM ET (PREPRE)
+    monkeypatch.setattr(port_mod, "_now_utc", lambda: clock["now"])
+
+    with database.get_connection() as conn:
+        conn.executemany(
+            """
+            INSERT OR REPLACE INTO stocks (
+                symbol, yahoo_symbol, name, sector, is_benchmark, in_watchlist,
+                price, prev_close, change, change_pct, day_low, day_high,
+                data_source, last_updated
+            ) VALUES (?, ?, ?, 'Technology', 0, 1, ?, ?, ?, ?, ?, ?, 'test_seed', ?)
+            """,
+            [
+                ("NEM", "NEM", "Newmont Corp.", 107.53, 114.58, -7.05, -0.061529, 106.5, 114.9, "2026-12-10T21:00:00+00:00"),
+                ("MIX", "MIX", "Mixed Lots Corp.", 110.0, 106.0, 4.0, 0.037736, 106.0, 111.0, "2026-12-10T21:00:00+00:00"),
+                ("PRIOR", "PRIOR", "Prior Held Corp.", 100.0, 102.0, -2.0, -0.019608, 99.5, 102.5, "2026-12-10T21:00:00+00:00"),
+            ],
+        )
+        conn.executemany(
+            """
+            INSERT INTO portfolio_holdings (symbol, shares, avg_cost, notes, created_at, updated_at)
+            VALUES (?, ?, ?, '', ?, ?)
+            """,
+            [
+                ("NEM", 150.0, 107.57, "2026-12-10T20:59:30+00:00", "2026-12-10T20:59:30+00:00"),
+                ("MIX", 15.0, 99.3333, "2026-12-09T19:00:00+00:00", "2026-12-10T20:40:00+00:00"),
+                ("PRIOR", 10.0, 90.0, "2026-12-09T19:00:00+00:00", "2026-12-09T19:00:00+00:00"),
+            ],
+        )
+        conn.executemany(
+            """
+            INSERT INTO portfolio_transactions (symbol, action, shares_delta, price, cash_delta, realized_pnl, notes, created_at)
+            VALUES (?, ?, ?, ?, ?, NULL, '', ?)
+            """,
+            [
+                ("NEM", "PROMOTE", 150.0, 107.57, -16135.5, "2026-12-10T20:59:30+00:00"),
+                ("MIX", "BUY", 10.0, 95.0, -950.0, "2026-12-09T19:00:00+00:00"),
+                ("MIX", "PROMOTE", 5.0, 108.0, 0.0, "2026-12-10T20:40:00+00:00"),
+                ("PRIOR", "BUY", 10.0, 90.0, -900.0, "2026-12-09T19:00:00+00:00"),
+            ],
+        )
+        conn.commit()
+
+    ext_state = {
+        "mode": "PREPRE",
+        "reg_date": "2026-12-10",
+    }
+
+    def fake_ext(symbols, force_refresh=False):
+        if ext_state["mode"] == "PREPRE":
+            return {
+                sym: {
+                    "symbol": sym,
+                    "market_state": "PREPRE",
+                    "regular_market_date": ext_state["reg_date"],
+                    "ext_session": None,
+                    "ext_price": None,
+                }
+                for sym in symbols
+            }
+        if ext_state["mode"] == "PRE":
+            return {
+                "NEM": {
+                    "symbol": "NEM",
+                    "market_state": "PRE",
+                    "regular_market_date": ext_state["reg_date"],
+                    "ext_session": "pre",
+                    "ext_price": 108.0,
+                    "ext_change": 0.47,
+                    "ext_change_pct": 0.47 / 107.53,
+                }
+            }
+        return {
+            sym: {
+                "symbol": sym,
+                "market_state": "REGULAR",
+                "regular_market_date": ext_state["reg_date"],
+                "ext_session": None,
+                "ext_price": None,
+            }
+            for sym in symbols
+        }
+
+    monkeypatch.setattr(port_mod, "fetch_extended_quotes", fake_ext)
+
+    with TestClient(main.app) as client:
+        # 1. PREPRE overnight rollover before 4:00 AM ET: Dec 10 PROMOTE lots stay anchored & header labels Prior Close
+        s1 = client.get("/api/portfolio?include_extended=true").json()
+        by_sym1 = {h["symbol"]: h for h in s1["holdings"]}
+        assert by_sym1["NEM"]["day_pnl"] == pytest.approx(-6.00)
+        assert by_sym1["NEM"]["intraday_basis"] is True
+        assert by_sym1["MIX"]["day_pnl"] == pytest.approx(50.00)  # 10*4.0 + 5*(110-108)
+        assert by_sym1["MIX"]["intraday_basis"] is True
+        assert by_sym1["PRIOR"]["day_pnl"] == pytest.approx(-20.00)
+        assert by_sym1["PRIOR"]["intraday_basis"] is False
+        assert s1["quote_date"] == "2026-12-10"
+        assert s1["market_state"] == "PREPRE"
+        assert s1["extended_quote_count"] == 0
+        assert s1["prepre_rollover"] is True
+        assert s1["day_pnl_label"] == "Prior Close Day P&L"
+
+        # 2. Pre-market prints arrive at 4:05 AM ET -> clears PREPRE rollover banner
+        clock["now"] = datetime(2026, 12, 11, 9, 5, tzinfo=timezone.utc)
+        ext_state["mode"] = "PRE"
+        s2 = client.get("/api/portfolio?include_extended=true").json()
+        assert s2["extended_quote_count"] == 1
+        assert s2["prepre_rollover"] is False
+        assert s2["day_pnl_label"] == "Day's Change"
+
+        # 3. Regular market open on Dec 11 -> Dec 10 PROMOTE lot rolls over to close-to-close basis
+        clock["now"] = datetime(2026, 12, 11, 15, 30, tzinfo=timezone.utc)
+        ext_state["mode"] = "REGULAR"
+        ext_state["reg_date"] = "2026-12-11"
+        s3 = client.get("/api/portfolio?include_extended=true").json()
+        by_sym3 = {h["symbol"]: h for h in s3["holdings"]}
+        assert s3["quote_date"] == "2026-12-11"
+        assert s3["prepre_rollover"] is False
+        assert by_sym3["NEM"]["intraday_basis"] is False
+        assert by_sym3["NEM"]["day_pnl"] == pytest.approx(-1057.50)
+
+
 def test_alpha_local_video_auto_analyze_news_pulse_flip_and_signals(temp_db, monkeypatch):
     from datetime import datetime, timedelta, timezone
     from app.apps.stocks import ai as ai_mod, alerts as alerts_mod, youtube as yt_mod

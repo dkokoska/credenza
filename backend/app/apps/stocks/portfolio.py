@@ -48,6 +48,37 @@ def _us_eastern_tz(utc_dt: Optional[datetime] = None) -> timezone:
         return timezone(timedelta(hours=-4 if dst_start <= ref < dst_end else -5))
 
 
+def _now_utc() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _infer_active_quote_date_et(
+    now_et: datetime,
+    ext_map: Optional[Dict[str, Dict[str, Any]]] = None,
+) -> date:
+    if ext_map:
+        reg_dates: List[date] = []
+        for q in ext_map.values():
+            raw_dt = q.get("regular_market_date") if isinstance(q, dict) else None
+            if raw_dt:
+                try:
+                    reg_dates.append(date.fromisoformat(str(raw_dt)[:10]))
+                except Exception:
+                    pass
+        if reg_dates:
+            return max(reg_dates)
+
+    d = now_et.date()
+    wday = d.weekday()  # Mon=0 .. Sun=6
+    if wday == 5:
+        return d - timedelta(days=1)
+    if wday == 6:
+        return d - timedelta(days=2)
+    if (now_et.hour, now_et.minute) < (9, 30):
+        return d - timedelta(days=3 if wday == 0 else 1)
+    return d
+
+
 def _to_et_date(iso_str: Optional[str]) -> Optional[date]:
     if not iso_str:
         return None
@@ -298,12 +329,23 @@ def get_portfolio_summary(
         """
     ).fetchall()
 
-    today_et = datetime.now(timezone.utc).astimezone(_us_eastern_tz()).date()
+    ext_map: Dict[str, Dict[str, Any]] = {}
+    if include_extended and rows:
+        ext_map = fetch_extended_quotes(
+            [str(r["symbol"]) for r in rows],
+            force_refresh=force_extended,
+        )
+
+    now_utc = _now_utc()
+    now_et = now_utc.astimezone(_us_eastern_tz(now_utc))
+    today_et = now_et.date()
+    quote_date = _infer_active_quote_date_et(now_et, ext_map)
+
     intraday_buys: Dict[str, Dict[str, float]] = {}
     symbols_with_prior_tx = set()
     buy_tx_rows = conn.execute(
         """
-        SELECT symbol, shares_delta, price, cash_delta, created_at
+        SELECT symbol, action, shares_delta, price, cash_delta, created_at
         FROM portfolio_transactions
         WHERE symbol IS NOT NULL AND shares_delta > 0
           AND action IN ('BUY', 'ADD', 'PROMOTE')
@@ -314,14 +356,16 @@ def get_portfolio_summary(
         tx_dt = _to_et_date(tx["created_at"])
         if tx_dt is None:
             continue
-        if tx_dt < today_et:
+        if tx_dt < quote_date:
             symbols_with_prior_tx.add(tx_sym)
-        elif tx_dt == today_et and tx["price"] is not None and float(tx["cash_delta"] or 0.0) < 0:
-            lot = intraday_buys.setdefault(tx_sym, {"shares": 0.0, "cost": 0.0})
-            sh_d = float(tx["shares_delta"])
-            px_d = float(tx["price"])
-            lot["shares"] += sh_d
-            lot["cost"] += sh_d * px_d
+        elif tx_dt >= quote_date and tx["price"] is not None:
+            tx_action = str(tx["action"] or "").strip().upper()
+            if tx_action == "PROMOTE" or float(tx["cash_delta"] or 0.0) < 0:
+                lot = intraday_buys.setdefault(tx_sym, {"shares": 0.0, "cost": 0.0})
+                sh_d = float(tx["shares_delta"])
+                px_d = float(tx["price"])
+                lot["shares"] += sh_d
+                lot["cost"] += sh_d * px_d
 
     deltas = get_score_deltas_7d(conn)
     memo_map = get_cached_memo_ratings(conn)
@@ -379,7 +423,8 @@ def get_portfolio_summary(
             holding_day_pnl_pct = (day_pnl / day_basis) if day_basis > 0 else chg_pct
             intraday_basis = True
         elif (
-            created_et == today_et
+            created_et is not None
+            and created_et >= quote_date
             and r["symbol"] not in symbols_with_prior_tx
             and live_price is not None
             and day_low is not None
@@ -542,10 +587,6 @@ def get_portfolio_summary(
     extended_quote_count = 0
     extended_updated_at: Optional[str] = None
     if include_extended and raw_items:
-        ext_map = fetch_extended_quotes(
-            [str(it["symbol"]) for it in raw_items],
-            force_refresh=force_extended,
-        )
         session_counts: Dict[str, int] = {}
         ext_pnl_sum = 0.0
         ext_ts_list: List[str] = []
@@ -688,6 +729,23 @@ def get_portfolio_summary(
         )
     )
 
+    reported_states = [str(it["market_state"]).upper() for it in raw_items if it.get("market_state")]
+    dominant_market_state = max(set(reported_states), key=reported_states.count) if reported_states else None
+    is_new_trading_date = today_et > quote_date and today_et.weekday() < 5
+    if dominant_market_state is not None:
+        prepre_rollover = (
+            dominant_market_state == "PREPRE"
+            and is_new_trading_date
+            and extended_quote_count == 0
+        )
+    else:
+        prepre_rollover = (
+            is_new_trading_date
+            and now_et.hour < 4
+            and extended_quote_count == 0
+        )
+    day_pnl_label = "Prior Close Day P&L" if prepre_rollover else "Day's Change"
+
     return {
         "holdings": raw_items,
         "cash": round(cash, 2),
@@ -723,6 +781,10 @@ def get_portfolio_summary(
         "extended_pnl_pct": extended_pnl_pct,
         "extended_quote_count": extended_quote_count,
         "extended_updated_at": extended_updated_at,
+        "quote_date": quote_date.isoformat(),
+        "market_state": dominant_market_state,
+        "prepre_rollover": prepre_rollover,
+        "day_pnl_label": day_pnl_label,
     }
 
 
