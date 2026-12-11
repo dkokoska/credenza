@@ -159,3 +159,45 @@ export interface TonightMatchResponse {
   model_used?: string | null;
   ai_error?: string | null;
 }
+
+export interface DatasetFacetCount {
+  value: string;
+  count: number;
+}
+
+export interface DatasetPreviewItem {
+  id_key: string;
+  title: string;
+  source: string;
+  author: string;
+  language: string;
+  category: string;
+  tags: string[];
+  ingredient_count: number;
+  step_count: number;
+  total_minutes: number;
+  source_url: string;
+  already_in_vault: boolean;
+}
+
+export interface DatasetPreviewResponse {
+  source_key: string;
+  source_label: string;
+  branch: string;
+  total_in_dataset: number;
+  filtered_count: number;
+  languages: DatasetFacetCount[];
+  top_sources: DatasetFacetCount[];
+  categories: DatasetFacetCount[];
+  top_tags: DatasetFacetCount[];
+  items: DatasetPreviewItem[];
+}
+
+export interface DatasetImportResponse {
+  source_label: string;
+  branch: string;
+  total_matched: number;
+  imported_count: number;
+  skipped_duplicates: number;
+  sample_titles: string[];
+}

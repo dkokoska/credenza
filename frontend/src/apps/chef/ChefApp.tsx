@@ -49,6 +49,7 @@ export const ChefApp: React.FC<AppShellProps> = ({ activeTab, onNavigateHash }) 
             if (openNow) openCook(recipeId);
             else openRecipeDetail(recipeId);
           }}
+          onOpenVault={() => onNavigateHash("#/chef/vault")}
         />
       )}
       {tab === "chef_agent" && (

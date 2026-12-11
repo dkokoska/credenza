@@ -1,24 +1,45 @@
 import React, { useState } from "react";
 import {
   Camera,
+  CheckCircle2,
+  Database,
   FilePenLine,
   Globe,
   Loader2,
   Plus,
+  Search,
   Sparkles,
   Trash2,
   Upload,
   Youtube,
 } from "lucide-react";
 import { chefApi } from "../api";
-import type { RecipeDraft } from "../types";
+import type {
+  DatasetImportResponse,
+  DatasetPreviewResponse,
+  RecipeDraft,
+} from "../types";
 import { AISLE_ORDER } from "../utils";
 
 interface Props {
   onSaved: (recipeId: number, openCook: boolean) => void;
+  onOpenVault?: () => void;
 }
 
-type ImportMode = "url" | "photo" | "youtube" | "ai";
+type ImportMode = "url" | "photo" | "youtube" | "dataset" | "ai";
+
+const DATASET_PRESETS = [
+  {
+    label: "dpapathanasiou/recipes (GitHub)",
+    source: "dpapathanasiou/recipes",
+    badge: "GitHub JSON",
+  },
+  {
+    label: "Salzburg BBC Good Food (1,600+ JSON)",
+    source: "https://frosch.cosy.sbg.ac.at/datasets/json/recipes",
+    badge: "GitLab JSON",
+  },
+];
 
 function emptyDraft(): RecipeDraft {
   return {
@@ -45,7 +66,7 @@ function emptyDraft(): RecipeDraft {
   };
 }
 
-export const ImportRecipePage: React.FC<Props> = ({ onSaved }) => {
+export const ImportRecipePage: React.FC<Props> = ({ onSaved, onOpenVault }) => {
   const [mode, setMode] = useState<ImportMode>("url");
   const [urlInput, setUrlInput] = useState("");
   const [ytInput, setYtInput] = useState("");
@@ -54,6 +75,18 @@ export const ImportRecipePage: React.FC<Props> = ({ onSaved }) => {
   const [extracting, setExtracting] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  // Bulk GitHub / Dataset state
+  const [datasetInput, setDatasetInput] = useState("dpapathanasiou/recipes");
+  const [datasetPreview, setDatasetPreview] = useState<DatasetPreviewResponse | null>(null);
+  const [dsQuery, setDsQuery] = useState("");
+  const [dsSourceFilter, setDsSourceFilter] = useState("");
+  const [dsCategory, setDsCategory] = useState("");
+  const [dsTag, setDsTag] = useState("");
+  const [dsLanguage, setDsLanguage] = useState("");
+  const [selectedKeys, setSelectedKeys] = useState<Set<string>>(new Set());
+  const [dsBusy, setDsBusy] = useState<string | null>(null);
+  const [dsImportRes, setDsImportRes] = useState<DatasetImportResponse | null>(null);
 
   const handleExtractUrl = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -116,6 +149,96 @@ export const ImportRecipePage: React.FC<Props> = ({ onSaved }) => {
     }
   };
 
+  const runDatasetPreview = async (overrideSource?: string, resetFilters = false) => {
+    const src = (overrideSource ?? (datasetPreview?.source_key.startsWith("upload:") ? datasetPreview.source_key : datasetInput)).trim();
+    if (!src) return;
+    setDsBusy("preview");
+    setError(null);
+    setDsImportRes(null);
+    if (resetFilters) {
+      setDsQuery("");
+      setDsSourceFilter("");
+      setDsCategory("");
+      setDsTag("");
+      setDsLanguage("");
+    }
+    try {
+      const res = await chefApi.previewDataset({
+        source: src,
+        query: resetFilters ? "" : dsQuery,
+        source_filter: resetFilters ? "" : dsSourceFilter,
+        category: resetFilters ? "" : dsCategory,
+        tag: resetFilters ? "" : dsTag,
+        language: resetFilters ? "" : dsLanguage,
+        limit: 60,
+      });
+      setDatasetPreview(res);
+      setSelectedKeys(new Set());
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed scanning repository/dataset");
+    } finally {
+      setDsBusy(null);
+    }
+  };
+
+  const handleUploadDatasetFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    setDsBusy("upload");
+    setError(null);
+    setDsImportRes(null);
+    try {
+      const res = await chefApi.uploadDatasetFile(file);
+      setDatasetPreview(res);
+      setDatasetInput(file.name);
+      setSelectedKeys(new Set());
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed reading dataset file");
+    } finally {
+      setDsBusy(null);
+    }
+  };
+
+  const handleBulkImportDataset = async (limit: number, onlySelected = false) => {
+    if (!datasetPreview) return;
+    setDsBusy("import");
+    setError(null);
+    setDsImportRes(null);
+    try {
+      const res = await chefApi.importDataset({
+        source: datasetPreview.source_key,
+        branch: datasetPreview.branch,
+        id_keys: onlySelected ? Array.from(selectedKeys) : [],
+        query: onlySelected ? "" : dsQuery,
+        source_filter: onlySelected ? "" : dsSourceFilter,
+        category: onlySelected ? "" : dsCategory,
+        tag: onlySelected ? "" : dsTag,
+        language: onlySelected ? "" : dsLanguage,
+        limit,
+        skip_duplicates: true,
+      });
+      setDsImportRes(res);
+      setSelectedKeys(new Set());
+      // Refresh preview so already_in_vault pills update
+      const refreshed = await chefApi.previewDataset({
+        source: datasetPreview.source_key,
+        branch: datasetPreview.branch,
+        query: dsQuery,
+        source_filter: dsSourceFilter,
+        category: dsCategory,
+        tag: dsTag,
+        language: dsLanguage,
+        limit: 60,
+      });
+      setDatasetPreview(refreshed);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Bulk import failed");
+    } finally {
+      setDsBusy(null);
+    }
+  };
+
   const handleSave = async (openCook: boolean) => {
     if (!draft || !draft.title.trim()) {
       setError("Recipe title is required.");
@@ -153,11 +276,12 @@ export const ImportRecipePage: React.FC<Props> = ({ onSaved }) => {
       </div>
 
       {/* Mode Switcher */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+      <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
         {[
           { id: "url" as const, label: "Web URL", icon: <Globe className="w-4 h-4" /> },
-          { id: "photo" as const, label: "Photo / Cookbook OCR", icon: <Camera className="w-4 h-4" /> },
+          { id: "photo" as const, label: "Photo / OCR", icon: <Camera className="w-4 h-4" /> },
           { id: "youtube" as const, label: "YouTube Video", icon: <Youtube className="w-4 h-4" /> },
+          { id: "dataset" as const, label: "GitHub / Datasets", icon: <Database className="w-4 h-4" /> },
           { id: "ai" as const, label: "AI Chef / Manual", icon: <Sparkles className="w-4 h-4" /> },
         ].map((t) => (
           <button
@@ -257,6 +381,256 @@ export const ImportRecipePage: React.FC<Props> = ({ onSaved }) => {
               </button>
             </div>
           </form>
+        )}
+
+        {mode === "dataset" && (
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs text-slate-300">
+                Scan public GitHub/GitLab recipe repos, raw <span className="font-mono text-orange-300">.json/.zip</span> datasets, or upload a local archive in bulk (zero API key required).
+              </div>
+              <label className="cursor-pointer px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-200 flex items-center gap-1.5">
+                {dsBusy === "upload" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5 text-orange-400" />}
+                Upload .json / .zip
+                <input
+                  type="file"
+                  accept=".json,.jsonl,.ndjson,.zip"
+                  onChange={handleUploadDatasetFile}
+                  className="hidden"
+                />
+              </label>
+            </div>
+
+            {/* Quick Presets */}
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-[11px] text-slate-500">Presets:</span>
+              {DATASET_PRESETS.map((p) => (
+                <button
+                  key={p.source}
+                  type="button"
+                  onClick={() => {
+                    setDatasetInput(p.source);
+                    runDatasetPreview(p.source, true);
+                  }}
+                  className="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs text-orange-200 flex items-center gap-1.5 transition"
+                >
+                  <Database className="w-3 h-3 text-orange-400" />
+                  {p.label}
+                  <span className="text-[10px] text-slate-400">({p.badge})</span>
+                </button>
+              ))}
+            </div>
+
+            {/* Source Input */}
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                runDatasetPreview(datasetInput, true);
+              }}
+              className="flex flex-wrap gap-2"
+            >
+              <input
+                type="text"
+                placeholder="owner/repo, https://github.com/..., https://frosch.cosy.sbg.ac.at/datasets/json/recipes, or raw .json URL"
+                value={datasetInput}
+                onChange={(e) => setDatasetInput(e.target.value)}
+                className="flex-1 min-w-[260px] px-3.5 py-2.5 rounded-xl bg-slate-900 border border-slate-800 text-sm text-slate-100"
+              />
+              <button
+                type="submit"
+                disabled={Boolean(dsBusy)}
+                className="px-5 py-2.5 rounded-xl bg-orange-500 hover:bg-orange-400 text-slate-950 font-bold text-xs flex items-center gap-1.5"
+              >
+                {dsBusy === "preview" ? <Loader2 className="w-4 h-4 animate-spin" /> : <Search className="w-4 h-4" />}
+                {dsBusy === "preview" ? "Scanning Archive..." : "Scan Repository"}
+              </button>
+            </form>
+
+            {dsImportRes && (
+              <div className="px-3.5 py-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/35 text-xs text-emerald-200 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                  <span>
+                    Imported <strong>{dsImportRes.imported_count}</strong> recipe(s) into Vault
+                    {dsImportRes.skipped_duplicates > 0 ? ` (${dsImportRes.skipped_duplicates} duplicates skipped)` : ""}.
+                  </span>
+                </div>
+                {onOpenVault && (
+                  <button
+                    type="button"
+                    onClick={onOpenVault}
+                    className="px-3 py-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 font-semibold text-emerald-200"
+                  >
+                    Open Recipe Vault →
+                  </button>
+                )}
+              </div>
+            )}
+
+            {/* Preview & Filter Workbench */}
+            {datasetPreview && (
+              <div className="space-y-3 border-t border-slate-800 pt-4">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="text-slate-300">
+                    <span className="font-bold text-orange-300">{datasetPreview.source_label}</span>{" "}
+                    <span className="text-slate-500">({datasetPreview.branch})</span> ·{" "}
+                    <strong>{datasetPreview.total_in_dataset.toLocaleString()}</strong> total ·{" "}
+                    <strong>{datasetPreview.filtered_count.toLocaleString()}</strong> matching filters
+                  </div>
+                </div>
+
+                {/* Filters */}
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                  <input
+                    type="text"
+                    placeholder="Filter by title or ingredient..."
+                    value={dsQuery}
+                    onChange={(e) => setDsQuery(e.target.value)}
+                    className="sm:col-span-4 px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-xs text-slate-100"
+                  />
+                  <select
+                    value={dsSourceFilter}
+                    onChange={(e) => setDsSourceFilter(e.target.value)}
+                    className="sm:col-span-2 px-2 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-xs text-slate-200"
+                  >
+                    <option value="">All Sources</option>
+                    {datasetPreview.top_sources.map((s) => (
+                      <option key={s.value} value={s.value}>
+                        {s.value} ({s.count})
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    value={dsCategory}
+                    onChange={(e) => setDsCategory(e.target.value)}
+                    className="sm:col-span-2 px-2 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-xs text-slate-200"
+                  >
+                    <option value="">All Categories</option>
+                    {datasetPreview.categories.map((c) => (
+                      <option key={c.value} value={c.value}>
+                        {c.value} ({c.count})
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    value={dsTag}
+                    onChange={(e) => setDsTag(e.target.value)}
+                    className="sm:col-span-2 px-2 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-xs text-slate-200"
+                  >
+                    <option value="">All Tags</option>
+                    {datasetPreview.top_tags.map((t) => (
+                      <option key={t.value} value={t.value}>
+                        {t.value} ({t.count})
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    value={dsLanguage}
+                    onChange={(e) => setDsLanguage(e.target.value)}
+                    className="sm:col-span-1 px-2 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-xs text-slate-200"
+                  >
+                    <option value="">Lang</option>
+                    {datasetPreview.languages.map((l) => (
+                      <option key={l.value} value={l.value}>
+                        {l.value} ({l.count})
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => runDatasetPreview(undefined, false)}
+                    disabled={Boolean(dsBusy)}
+                    className="sm:col-span-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-orange-300"
+                  >
+                    Filter
+                  </button>
+                </div>
+
+                {/* Bulk Import Actions */}
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  {selectedKeys.size > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => handleBulkImportDataset(selectedKeys.size, true)}
+                      disabled={dsBusy === "import"}
+                      className="px-3.5 py-1.5 rounded-lg bg-orange-500 hover:bg-orange-400 text-slate-950 font-bold text-xs flex items-center gap-1.5"
+                    >
+                      {dsBusy === "import" && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                      Import Selected ({selectedKeys.size})
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => handleBulkImportDataset(25, false)}
+                    disabled={dsBusy === "import" || datasetPreview.filtered_count === 0}
+                    className="px-3 py-1.5 rounded-lg bg-orange-500/15 hover:bg-orange-500/25 border border-orange-500/40 text-orange-200 text-xs font-semibold"
+                  >
+                    Import Top 25
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleBulkImportDataset(100, false)}
+                    disabled={dsBusy === "import" || datasetPreview.filtered_count === 0}
+                    className="px-3 py-1.5 rounded-lg bg-orange-500/15 hover:bg-orange-500/25 border border-orange-500/40 text-orange-200 text-xs font-semibold"
+                  >
+                    Import Top 100
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleBulkImportDataset(500, false)}
+                    disabled={dsBusy === "import" || datasetPreview.filtered_count === 0}
+                    className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-semibold"
+                  >
+                    Import All Matching (up to 500)
+                  </button>
+                </div>
+
+                {/* Preview List */}
+                <div className="max-h-96 overflow-y-auto divide-y divide-slate-800/80 border border-slate-800 rounded-xl bg-slate-950/60">
+                  {datasetPreview.items.map((item) => {
+                    const checked = selectedKeys.has(item.id_key);
+                    return (
+                      <label
+                        key={item.id_key}
+                        className="px-3.5 py-2.5 flex items-center justify-between gap-3 hover:bg-slate-900/50 cursor-pointer text-xs"
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => {
+                              setSelectedKeys((prev) => {
+                                const next = new Set(prev);
+                                if (next.has(item.id_key)) next.delete(item.id_key);
+                                else next.add(item.id_key);
+                                return next;
+                              });
+                            }}
+                            className="rounded border-slate-600 bg-slate-900 text-orange-500"
+                          />
+                          <div className="min-w-0">
+                            <div className="font-semibold text-slate-100 truncate">{item.title}</div>
+                            <div className="text-[11px] text-slate-400 flex flex-wrap items-center gap-2">
+                              {item.source && <span className="text-orange-300/90">{item.source}</span>}
+                              <span>{item.category}</span>
+                              <span>{item.ingredient_count} ing</span>
+                              <span>{item.step_count} steps</span>
+                              {item.language && <span className="text-slate-500">{item.language}</span>}
+                            </div>
+                          </div>
+                        </div>
+                        {item.already_in_vault && (
+                          <span className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 text-[10px] shrink-0">
+                            In Vault
+                          </span>
+                        )}
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
         )}
 
         {mode === "ai" && (

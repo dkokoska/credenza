@@ -708,7 +708,7 @@ def list_recipes(
     max_minutes: Optional[int] = None,
     max_calories: Optional[int] = None,
     tag: str = "",
-    limit: int = 200,
+    limit: int = 500,
 ) -> List[Dict[str, Any]]:
     rows = conn.execute(
         "SELECT * FROM chef_recipes ORDER BY favorite DESC, updated_at DESC, id DESC"
@@ -760,12 +760,9 @@ def get_recipe(conn: sqlite3.Connection, recipe_id: int) -> Optional[Dict[str, A
     return _row_to_recipe(row, logs=logs)
 
 
-def create_recipe(conn: sqlite3.Connection, payload: Dict[str, Any]) -> Dict[str, Any]:
-    now_iso = datetime.now(timezone.utc).isoformat()
-    title = str(payload.get("title") or "").strip()
-    if not title:
-        raise ValueError("Recipe title is required.")
-
+def _normalize_recipe_ingredients_and_steps(
+    payload: Dict[str, Any],
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
     ings_clean = []
     for ing in payload.get("ingredients") or []:
         if not isinstance(ing, dict):
@@ -804,6 +801,16 @@ def create_recipe(conn: sqlite3.Connection, payload: Dict[str, Any]) -> Dict[str
                 "tip": str(st.get("tip") or "").strip(),
             }
         )
+    return ings_clean, steps_clean
+
+
+def create_recipe(conn: sqlite3.Connection, payload: Dict[str, Any]) -> Dict[str, Any]:
+    now_iso = datetime.now(timezone.utc).isoformat()
+    title = str(payload.get("title") or "").strip()
+    if not title:
+        raise ValueError("Recipe title is required.")
+
+    ings_clean, steps_clean = _normalize_recipe_ingredients_and_steps(payload)
 
     cur = conn.execute(
         """
@@ -844,6 +851,94 @@ def create_recipe(conn: sqlite3.Connection, payload: Dict[str, Any]) -> Dict[str
     )
     conn.commit()
     return get_recipe(conn, int(cur.lastrowid))  # type: ignore[return-value]
+
+
+def bulk_create_recipes(
+    conn: sqlite3.Connection,
+    drafts: List[Dict[str, Any]],
+    *,
+    skip_duplicates: bool = True,
+) -> Dict[str, Any]:
+    """Insert multiple recipe drafts in one SQLite transaction with URL & title deduplication."""
+    existing_titles: set[str] = set()
+    existing_urls: set[str] = set()
+    if skip_duplicates:
+        for row in conn.execute("SELECT LOWER(TRIM(title)) AS t, source_url FROM chef_recipes").fetchall():
+            if row["t"]:
+                existing_titles.add(str(row["t"]))
+            if row["source_url"]:
+                existing_urls.add(str(row["source_url"]).strip().lower())
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    imported_ids: List[int] = []
+    sample_titles: List[str] = []
+    skipped = 0
+
+    for payload in drafts:
+        title = str(payload.get("title") or "").strip()
+        if not title:
+            continue
+        title_key = title.lower()
+        src_url = str(payload.get("source_url") or "").strip()
+        url_key = src_url.lower()
+
+        if skip_duplicates:
+            if title_key in existing_titles or (url_key and url_key in existing_urls):
+                skipped += 1
+                continue
+            existing_titles.add(title_key)
+            if url_key:
+                existing_urls.add(url_key)
+
+        ings_clean, steps_clean = _normalize_recipe_ingredients_and_steps(payload)
+        cur = conn.execute(
+            """
+            INSERT INTO chef_recipes (
+                title, subtitle, description, cuisine, category, servings,
+                prep_minutes, cook_minutes, ingredients_json, steps_json,
+                tags_json, equipment_json, calories, protein_g, carbs_g, fat_g,
+                source_type, source_url, image_url, notes, favorite, rating,
+                cook_count, last_cooked_at, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, ?)
+            """,
+            (
+                title,
+                str(payload.get("subtitle") or "").strip(),
+                str(payload.get("description") or "").strip(),
+                str(payload.get("cuisine") or "").strip(),
+                str(payload.get("category") or "Dinner").strip() or "Dinner",
+                max(1, int(payload.get("servings") or 4)),
+                max(0, int(payload.get("prep_minutes") if payload.get("prep_minutes") is not None else 15)),
+                max(0, int(payload.get("cook_minutes") if payload.get("cook_minutes") is not None else 25)),
+                json.dumps(ings_clean),
+                json.dumps(steps_clean),
+                json.dumps([str(t).strip() for t in (payload.get("tags") or []) if str(t).strip()]),
+                json.dumps([str(e).strip() for e in (payload.get("equipment") or []) if str(e).strip()]),
+                int(payload["calories"]) if payload.get("calories") is not None else None,
+                int(payload["protein_g"]) if payload.get("protein_g") is not None else None,
+                int(payload["carbs_g"]) if payload.get("carbs_g") is not None else None,
+                int(payload["fat_g"]) if payload.get("fat_g") is not None else None,
+                str(payload.get("source_type") or "dataset").strip() or "dataset",
+                src_url,
+                str(payload.get("image_url") or "").strip(),
+                str(payload.get("notes") or "").strip(),
+                1 if payload.get("favorite") else 0,
+                int(payload["rating"]) if payload.get("rating") is not None else None,
+                now_iso,
+                now_iso,
+            ),
+        )
+        imported_ids.append(int(cur.lastrowid))
+        if len(sample_titles) < 8:
+            sample_titles.append(title)
+
+    conn.commit()
+    return {
+        "imported_count": len(imported_ids),
+        "skipped_duplicates": skipped,
+        "imported_ids": imported_ids,
+        "sample_titles": sample_titles,
+    }
 
 
 def update_recipe(conn: sqlite3.Connection, recipe_id: int, updates: Dict[str, Any]) -> Optional[Dict[str, Any]]:

@@ -219,7 +219,7 @@ def match_and_suggest_tonight(
 ) -> Dict[str, Any]:
     settings = get_chef_settings(chef_conn)
     clean_ings = [str(x).strip().lower() for x in ingredients if str(x).strip()]
-    recipes = list_recipes(chef_conn, limit=250)
+    recipes = list_recipes(chef_conn, limit=2500)
 
     vault_matches: List[Dict[str, Any]] = []
     for rec in recipes:

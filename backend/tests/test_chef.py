@@ -3,6 +3,7 @@ import io
 import json
 from pathlib import Path
 import sys
+import zipfile
 from zoneinfo import ZoneInfo
 
 from fastapi.testclient import TestClient
@@ -13,7 +14,7 @@ BACKEND_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(BACKEND_DIR))
 
 from app import main
-from app.apps.chef import ai_chef, db as chef_db, ingest
+from app.apps.chef import ai_chef, dataset_import, db as chef_db, ingest
 from app.apps.chef import router as chef_router
 from app.core import database, metis_agent, metis_db
 
@@ -357,3 +358,170 @@ def test_chef_tonight_meal_plan_groceries_telegram_and_metis(chef_client, monkey
         assert "Take chicken thighs out of freezer" in prep_nudges[0]["body"]
     finally:
         conn.close()
+
+
+def test_chef_dataset_import_github_gitlab_bbc_and_upload(chef_client, monkeypatch):
+    _, _, client = chef_client
+    dataset_import.clear_dataset_import_cache()
+
+    # 1. Mock GitHub zipball mimicking dpapathanasiou/recipes-master/
+    zbuf = io.BytesIO()
+    with zipfile.ZipFile(zbuf, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("recipes-master/README.md", "# Recipes\nThis repo stores JSON recipes.")
+        zf.writestr(
+            "recipes-master/recipes/index/s/seared-duck.json",
+            json.dumps(
+                {
+                    "title": "Crispy Duck Breast with Cherry Jus",
+                    "url": "https://www.seriouseats.com/duck-breast",
+                    "source": "seriouseats.com",
+                    "language": "en-US",
+                    "tags": ["duck", "cast-iron"],
+                    "ingredients": ["2 duck breasts", "1/2 cup cherries", "2 shallots, minced"],
+                    "directions": ["Score duck skin and render for 9 minutes.", "Flip and roast 4 minutes."],
+                }
+            ),
+        )
+        zf.writestr(
+            "recipes-master/recipes/index/s/scallion-noodles.json",
+            json.dumps(
+                {
+                    "title": "Ginger Scallion Stir Noodles",
+                    "url": "https://cooking.nytimes.com/recipes/scallion-noodles",
+                    "source": "cooking.nytimes.com",
+                    "language": "en-US",
+                    "tags": ["quick", "noodles"],
+                    "ingredients": ["12 oz noodles", "4 scallions, sliced"],
+                    "directions": ["Boil noodles for 6 minutes and toss with ginger scallion oil."],
+                }
+            ),
+        )
+        zf.writestr(
+            "recipes-master/recipes/index/c/crepes.json",
+            json.dumps(
+                {
+                    "title": "Crepes Suzette Classique",
+                    "url": "https://www.marmiton.org/crepes",
+                    "source": "marmiton.org",
+                    "language": "fr-FR",
+                    "tags": ["dessert"],
+                    "ingredients": ["250 g farine", "3 oeufs"],
+                    "directions": ["Cuire 2 minutes."],
+                }
+            ),
+        )
+        zf.writestr(
+            "recipes-master/markdown/garlic-bread.md",
+            "# Roasted Garlic Ciabatta\n## Ingredients\n- 1 loaf ciabatta\n- 4 tbsp butter\n## Directions\n1. Bake at 400F for 12 minutes.\n",
+        )
+    gh_zip_bytes = zbuf.getvalue()
+
+    def fake_fetch(source_input: str, branch: str = ""):
+        if "dpapathanasiou/recipes" in source_input:
+            return ("dpapathanasiou/recipes", "master", "github", gh_zip_bytes, "zip")
+        if "frosch.cosy.sbg.ac.at" in source_input:
+            bbc_payload = json.dumps(
+                [
+                    {
+                        "Name": "Festive Venison Wellington",
+                        "url": "https://www.bbcgoodfood.com/recipes/venison-wellington",
+                        "Description": "Tender venison wrapped in mushroom duxelles and puff pastry.",
+                        "Author": "Mary Cadogan",
+                        "Ingredients": [
+                            "1 kg venison loin",
+                            "250 g chestnut mushrooms, finely chopped",
+                            "1 pack puff pastry",
+                        ],
+                        "Method": [
+                            "Sear venison in cast iron for 3 minutes until browned.",
+                            "Wrap in pastry and roast for 25 minutes.",
+                        ],
+                    }
+                ]
+            ).encode("utf-8")
+            return (source_input, "master", "dataset", bbc_payload, "json")
+        raise AssertionError(f"Unexpected dataset fetch: {source_input}")
+
+    monkeypatch.setattr(dataset_import, "_fetch_dataset_payload", fake_fetch)
+
+    r_prev = client.post(
+        "/api/chef/import/dataset/preview",
+        json={"source": "dpapathanasiou/recipes", "language": "en-US", "source_filter": "seriouseats.com"},
+    )
+    assert r_prev.status_code == 200, r_prev.text
+    p_body = r_prev.json()
+    assert p_body["total_in_dataset"] == 4
+    assert p_body["filtered_count"] == 1
+    assert p_body["items"][0]["title"] == "Crispy Duck Breast with Cherry Jus"
+    assert any(l["value"] == "en-US" and l["count"] == 2 for l in p_body["languages"])
+
+    r_imp = client.post(
+        "/api/chef/import/dataset/import",
+        json={"source": "dpapathanasiou/recipes", "language": "en-US", "limit": 25, "skip_duplicates": True},
+    )
+    assert r_imp.status_code == 200, r_imp.text
+    imp_body = r_imp.json()
+    assert imp_body["imported_count"] == 2
+
+    # Second import skips duplicates cleanly
+    r_imp2 = client.post(
+        "/api/chef/import/dataset/import",
+        json={"source": "dpapathanasiou/recipes", "language": "en-US", "limit": 25, "skip_duplicates": True},
+    )
+    assert r_imp2.status_code == 200
+    assert r_imp2.json()["imported_count"] == 0
+    assert r_imp2.json()["skipped_duplicates"] == 2
+
+    # 2. Salzburg BBC Good Food dataset (PascalCase Name / Ingredients / Method / Author)
+    r_bbc_prev = client.post(
+        "/api/chef/import/dataset/preview",
+        json={"source": "https://frosch.cosy.sbg.ac.at/datasets/json/recipes"},
+    )
+    assert r_bbc_prev.status_code == 200, r_bbc_prev.text
+    bbc_prev = r_bbc_prev.json()
+    assert bbc_prev["total_in_dataset"] == 1
+    assert bbc_prev["items"][0]["source"] == "bbcgoodfood.com"
+    assert bbc_prev["items"][0]["author"] == "Mary Cadogan"
+
+    r_bbc_imp = client.post(
+        "/api/chef/import/dataset/import",
+        json={"source": "https://frosch.cosy.sbg.ac.at/datasets/json/recipes", "limit": 10},
+    )
+    assert r_bbc_imp.status_code == 200
+    assert r_bbc_imp.json()["imported_count"] == 1
+
+    # Tonight matcher immediately finds the imported BBC recipe
+    r_tonight = client.post(
+        "/api/chef/tonight",
+        json={"ingredients": ["venison loin", "puff pastry"], "include_ai": False},
+    )
+    assert r_tonight.status_code == 200
+    assert any(m["recipe"]["title"] == "Festive Venison Wellington" for m in r_tonight.json()["vault_matches"])
+
+    # 3. Local JSONL file upload -> preview -> import using returned source_key + branch="upload"
+    jsonl_bytes = (
+        json.dumps(
+            {
+                "title": "Uploaded Brown Butter Sage Gnocchi",
+                "ingredients": ["1 lb potato gnocchi", "4 tbsp butter", "10 fresh sage leaves"],
+                "directions": ["Boil gnocchi for 3 minutes.", "Crisp sage in brown butter 2 minutes."],
+            }
+        )
+        + "\n"
+    ).encode("utf-8")
+    r_up = client.post(
+        "/api/chef/import/dataset/upload",
+        files={"file": ("my_recipes.jsonl", jsonl_bytes, "application/x-ndjson")},
+    )
+    assert r_up.status_code == 200, r_up.text
+    up_body = r_up.json()
+    assert up_body["source_key"].startswith("upload:")
+    assert up_body["total_in_dataset"] == 1
+
+    r_up_imp = client.post(
+        "/api/chef/import/dataset/import",
+        json={"source": up_body["source_key"], "branch": up_body["branch"], "limit": 10},
+    )
+    assert r_up_imp.status_code == 200, r_up_imp.text
+    assert r_up_imp.json()["imported_count"] == 1
+

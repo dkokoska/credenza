@@ -3,6 +3,8 @@ import type {
   ChefOverview,
   ChefSettings,
   CookLogItem,
+  DatasetImportResponse,
+  DatasetPreviewResponse,
   GroceryItem,
   MealPlanEntryItem,
   RecipeDraft,
@@ -28,6 +30,7 @@ export const chefApi = {
     max_minutes?: number | null;
     max_calories?: number | null;
     tag?: string;
+    limit?: number;
   }) => {
     const qs = new URLSearchParams();
     if (params?.q) qs.set("q", params.q);
@@ -36,6 +39,7 @@ export const chefApi = {
     if (params?.max_minutes) qs.set("max_minutes", String(params.max_minutes));
     if (params?.max_calories) qs.set("max_calories", String(params.max_calories));
     if (params?.tag) qs.set("tag", params.tag);
+    if (params?.limit) qs.set("limit", String(params.limit));
     const tail = qs.toString();
     return request<RecipeItem[]>(`/api/chef/recipes${tail ? `?${tail}` : ""}`);
   },
@@ -123,6 +127,48 @@ export const chefApi = {
       body: fd,
     });
   },
+
+  previewDataset: (payload: {
+    source: string;
+    branch?: string;
+    query?: string;
+    tag?: string;
+    source_filter?: string;
+    language?: string;
+    category?: string;
+    limit?: number;
+    offset?: number;
+  }) =>
+    request<DatasetPreviewResponse>("/api/chef/import/dataset/preview", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  uploadDatasetFile: (file: File) => {
+    const fd = new FormData();
+    fd.append("file", file);
+    return request<DatasetPreviewResponse>("/api/chef/import/dataset/upload", {
+      method: "POST",
+      body: fd,
+    });
+  },
+
+  importDataset: (payload: {
+    source: string;
+    branch?: string;
+    id_keys?: string[];
+    query?: string;
+    tag?: string;
+    source_filter?: string;
+    language?: string;
+    category?: string;
+    limit?: number;
+    skip_duplicates?: boolean;
+  }) =>
+    request<DatasetImportResponse>("/api/chef/import/dataset/import", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
 
   scanFridgeIngredients: (file: File) => {
     const fd = new FormData();

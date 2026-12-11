@@ -263,3 +263,28 @@ class MealPlanToGroceriesRequest(BaseModel):
 
 class AddRecipeGroceriesRequest(BaseModel):
     servings: Optional[int] = Field(default=None, ge=1, le=48)
+
+
+class DatasetPreviewRequest(BaseModel):
+    source: str
+    branch: str = ""
+    query: str = ""
+    tag: str = ""
+    source_filter: str = ""
+    language: str = ""
+    category: str = ""
+    limit: int = Field(default=60, ge=1, le=200)
+    offset: int = Field(default=0, ge=0)
+
+
+class DatasetImportRequest(BaseModel):
+    source: str
+    branch: str = ""
+    id_keys: List[str] = Field(default_factory=list)
+    query: str = ""
+    tag: str = ""
+    source_filter: str = ""
+    language: str = ""
+    category: str = ""
+    limit: int = Field(default=100, ge=1, le=1000)
+    skip_duplicates: bool = True

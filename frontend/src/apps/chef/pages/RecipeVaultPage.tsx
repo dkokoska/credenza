@@ -35,6 +35,7 @@ interface Props {
 }
 
 const CATEGORIES = ["all", "Dinner", "Lunch", "Breakfast", "Side", "Sauce", "Dessert"];
+const VAULT_PAGE_STEP = 48;
 
 export const RecipeVaultPage: React.FC<Props> = ({
   initialRecipeId,
@@ -49,6 +50,7 @@ export const RecipeVaultPage: React.FC<Props> = ({
   const [favoriteOnly, setFavoriteOnly] = useState(false);
   const [maxMinutes, setMaxMinutes] = useState("");
   const [maxCalories, setMaxCalories] = useState("");
+  const [visibleLimit, setVisibleLimit] = useState(VAULT_PAGE_STEP);
 
   // Detail modal
   const [activeRecipe, setActiveRecipe] = useState<RecipeItem | null>(null);
@@ -73,8 +75,10 @@ export const RecipeVaultPage: React.FC<Props> = ({
         favorite_only: favoriteOnly,
         max_minutes: maxMinutes ? Number(maxMinutes) : null,
         max_calories: maxCalories ? Number(maxCalories) : null,
+        limit: 2000,
       });
       setRecipes(list);
+      setVisibleLimit(VAULT_PAGE_STEP);
     } finally {
       setLoading(false);
     }
@@ -302,8 +306,9 @@ export const RecipeVaultPage: React.FC<Props> = ({
           No recipes matched your search filters.
         </div>
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-          {recipes.map((r) => (
+        <>
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+            {recipes.slice(0, visibleLimit).map((r) => (
             <div
               key={r.id}
               onClick={() => openDetail(r.id)}
@@ -380,7 +385,19 @@ export const RecipeVaultPage: React.FC<Props> = ({
               </div>
             </div>
           ))}
-        </div>
+          </div>
+          {recipes.length > visibleLimit && (
+            <div className="flex justify-center pt-2">
+              <button
+                type="button"
+                onClick={() => setVisibleLimit((v) => v + VAULT_PAGE_STEP)}
+                className="px-5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-slate-200 transition"
+              >
+                Show More ({recipes.length - visibleLimit} remaining)
+              </button>
+            </div>
+          )}
+        </>
       )}
 
       {/* Recipe Detail & Iteration Journal Modal */}

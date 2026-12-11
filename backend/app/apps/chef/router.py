@@ -19,6 +19,11 @@ from .ai_chef import (
     match_and_suggest_tonight,
     remix_recipe,
 )
+from .dataset_import import (
+    import_dataset_source,
+    preview_dataset_source,
+    preview_uploaded_dataset,
+)
 from .db import (
     CHEF_MEDIA_DIR,
     add_cook_log,
@@ -62,6 +67,8 @@ from .models import (
     ChefSettingsUpdate,
     CookLogCreate,
     CookLogItem,
+    DatasetImportRequest,
+    DatasetPreviewRequest,
     GroceryItem,
     GroceryItemCreate,
     GroceryItemUpdate,
@@ -152,6 +159,7 @@ def read_recipes(
     max_minutes: Optional[int] = Query(default=None, ge=1),
     max_calories: Optional[int] = Query(default=None, ge=1),
     tag: str = Query(default=""),
+    limit: int = Query(default=500, ge=1, le=5000),
 ):
     conn = get_chef_connection()
     try:
@@ -163,6 +171,7 @@ def read_recipes(
             max_minutes=max_minutes,
             max_calories=max_calories,
             tag=tag,
+            limit=limit,
         )
     finally:
         conn.close()
@@ -397,6 +406,67 @@ async def import_photo_endpoint(file: UploadFile = File(...)):
     finally:
         chef_conn.close()
         core_conn.close()
+
+
+@router.post("/import/dataset/preview")
+def preview_dataset_endpoint(payload: DatasetPreviewRequest):
+    conn = get_chef_connection()
+    try:
+        return preview_dataset_source(
+            conn,
+            source=payload.source,
+            branch=payload.branch,
+            query=payload.query,
+            tag=payload.tag,
+            source_filter=payload.source_filter,
+            language=payload.language,
+            category=payload.category,
+            limit=payload.limit,
+            offset=payload.offset,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.post("/import/dataset/upload")
+async def upload_dataset_endpoint(file: UploadFile = File(...)):
+    raw = await file.read()
+    conn = get_chef_connection()
+    try:
+        return preview_uploaded_dataset(
+            conn,
+            filename=file.filename or "dataset.json",
+            raw_bytes=raw,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.post("/import/dataset/import")
+def import_dataset_endpoint(payload: DatasetImportRequest):
+    conn = get_chef_connection()
+    try:
+        return import_dataset_source(
+            conn,
+            source=payload.source,
+            branch=payload.branch,
+            id_keys=payload.id_keys or None,
+            query=payload.query,
+            tag=payload.tag,
+            source_filter=payload.source_filter,
+            language=payload.language,
+            category=payload.category,
+            limit=payload.limit,
+            skip_duplicates=payload.skip_duplicates,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
 
 
 @router.post("/vision/ingredients")
