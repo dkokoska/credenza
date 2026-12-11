@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { Mic, Pause, Radio, RotateCcw, Sparkles, Timer as TimerIcon, X } from "lucide-react";
+import { Pause, RotateCcw, Timer as TimerIcon, X } from "lucide-react";
 import { metisApi } from "../metis/api";
 import { useMetisController } from "../metis/useMetisController";
 import { MetisWorkspacePanel } from "./MetisWorkspacePanel";
@@ -65,8 +65,6 @@ export const MetisGlobalWidget: React.FC<Props> = ({
     controller.pendingActions.length,
   ]);
 
-  const badgeCount = controller.unreadNudgeCount + controller.pendingActions.length;
-  const liveActive = controller.liveStatus !== "idle";
   const dt = controller.deskTimer;
   const dtRemainingMs =
     dt?.status === "running" && dt.ends_at_epoch_ms
@@ -98,91 +96,54 @@ export const MetisGlobalWidget: React.FC<Props> = ({
 
   return (
     <>
-      {/* Floating Omnipresent Metis Orb (Main Monitor 1) */}
-      {!open && (
+      {/* Active Desk Timer Pill (when running/paused/finished) */}
+      {!open && showTimerPill && dt && (
         <div className="fixed bottom-5 right-5 z-40 flex items-center gap-2">
-          {showTimerPill && dt && (
-            <div
-              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-full border shadow-2xl backdrop-blur-md text-xs font-bold tabular-nums transition ${
-                dtDone
-                  ? "bg-amber-500/20 border-amber-400/60 text-amber-200 animate-pulse"
-                  : dt.status === "running"
-                  ? "bg-emerald-500/15 border-emerald-500/45 text-emerald-200"
-                  : "bg-[#0d1424]/95 border-slate-700 text-slate-200"
-              }`}
-            >
-              <button
-                type="button"
-                onClick={handleQuickTimerClick}
-                title={
-                  dtDone
-                    ? "Timer finished — click to reset"
-                    : dt.status === "running"
-                    ? "Desk timer running — click to pause"
-                    : "Desk timer paused — click to resume"
-                }
-                className="inline-flex items-center gap-1.5 hover:brightness-125"
-              >
-                {dt.status === "running" || dtDone ? (
-                  <TimerIcon className="w-3.5 h-3.5 shrink-0" />
-                ) : (
-                  <Pause className="w-3.5 h-3.5 shrink-0 opacity-80" />
-                )}
-                <span>
-                  {dtDone
-                    ? dt.label
-                      ? `${dt.label}: Time's Up!`
-                      : "Time's Up!"
-                    : `${dt.label ? `${dt.label} · ` : ""}${formatCompactTimerMs(dtRemainingMs)}`}
-                </span>
-              </button>
-              {(dt.status !== "running" || dtDone) && (
-                <button
-                  type="button"
-                  onClick={handleQuickTimerReset}
-                  title="Reset Desk Timer"
-                  className="p-0.5 rounded-full hover:bg-black/25 opacity-80 hover:opacity-100"
-                >
-                  <RotateCcw className="w-3 h-3" />
-                </button>
-              )}
-            </div>
-          )}
-          <button
-            type="button"
-            onClick={() => setOpen(true)}
-            title='Open Metis Mentor (or say "Metis" when On Duty · Ctrl+Space for Voice)'
-            className={`group relative inline-flex items-center gap-2 px-3.5 py-2.5 rounded-full border shadow-2xl backdrop-blur-md transition ${
-              liveActive
-                ? "bg-emerald-500/20 border-emerald-400/60 text-emerald-100 shadow-emerald-500/20"
-                : controller.wakeListening
-                ? "bg-cyan-500/20 border-cyan-400/50 text-cyan-100 shadow-cyan-500/15"
-                : "bg-[#0d1424]/95 border-violet-500/45 text-slate-100 hover:border-violet-400 hover:bg-[#131d33]"
+          <div
+            className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-full border shadow-2xl backdrop-blur-md text-xs font-bold tabular-nums transition ${
+              dtDone
+                ? "bg-amber-500/20 border-amber-400/60 text-amber-200 animate-pulse"
+                : dt.status === "running"
+                ? "bg-emerald-500/15 border-emerald-500/45 text-emerald-200"
+                : "bg-[#0d1424]/95 border-slate-700 text-slate-200"
             }`}
           >
-            <span
-              className={`w-2.5 h-2.5 rounded-full ${
-                liveActive
-                  ? "bg-emerald-400 animate-ping"
-                  : controller.wakeListening
-                  ? "bg-cyan-400 animate-pulse"
-                  : "bg-violet-400"
-              }`}
-            />
-            {liveActive ? (
-              <Mic className="w-4 h-4 text-emerald-300" />
-            ) : controller.wakeListening ? (
-              <Radio className="w-4 h-4 text-cyan-300" />
-            ) : (
-              <Sparkles className="w-4 h-4 text-violet-300" />
-            )}
-            <span className="text-xs font-bold tracking-wide">Metis</span>
-            {badgeCount > 0 && (
-              <span className="ml-0.5 px-1.5 py-0.5 rounded-full bg-amber-500 text-slate-950 text-[10px] font-black leading-none">
-                {badgeCount}
+            <button
+              type="button"
+              onClick={handleQuickTimerClick}
+              title={
+                dtDone
+                  ? "Timer finished — click to reset"
+                  : dt.status === "running"
+                  ? "Desk timer running — click to pause"
+                  : "Desk timer paused — click to resume"
+              }
+              className="inline-flex items-center gap-1.5 hover:brightness-125"
+            >
+              {dt.status === "running" || dtDone ? (
+                <TimerIcon className="w-3.5 h-3.5 shrink-0" />
+              ) : (
+                <Pause className="w-3.5 h-3.5 shrink-0 opacity-80" />
+              )}
+              <span>
+                {dtDone
+                  ? dt.label
+                    ? `${dt.label}: Time's Up!`
+                    : "Time's Up!"
+                  : `${dt.label ? `${dt.label} · ` : ""}${formatCompactTimerMs(dtRemainingMs)}`}
               </span>
+            </button>
+            {(dt.status !== "running" || dtDone) && (
+              <button
+                type="button"
+                onClick={handleQuickTimerReset}
+                title="Reset Desk Timer"
+                className="p-0.5 rounded-full hover:bg-black/25 opacity-80 hover:opacity-100"
+              >
+                <RotateCcw className="w-3 h-3" />
+              </button>
             )}
-          </button>
+          </div>
         </div>
       )}
 

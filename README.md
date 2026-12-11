@@ -24,7 +24,7 @@
 | **Wayfinder** | U.S. Vacation & Attractions Planner | Multi-day itinerary builder, OSRM route geometry & Leaflet maps, Open-Meteo climate/forecast, MLB/MiLB/ESPN game finder & `.ics` export | Google Places, Ticketmaster live events & Gemini Live Voice |
 
 ### Suite Platform Layer
-- **Metis Mentor (Global Orb & `#/companion`):** Suite-wide AI Chief-of-Staff with `"Metis"` wake-word activation, Gemini Live Voice, synced Desk timers, persistent memory, scheduled Morning Brief / Day Wrap & holding guardrails, and optional Gmail (IMAP/SMTP or OAuth2) + Telegram Bot comms.
+- **Metis Mentor (Sidebar & `#/companion`):** Suite-wide AI Chief-of-Staff with `"Metis"` wake-word activation, Gemini Live Voice, synced Desk timers, persistent memory, scheduled Morning Brief / Day Wrap & holding guardrails, and optional Gmail (IMAP/SMTP or OAuth2) + Telegram Bot comms.
 - **Credenza Companion Deck (`#/companion`):** Secondary-display experience (tuned for `2560×720`) featuring Desk Fallback (clock, weather, synced timer, portfolio/sports tickers, Ask AI), 24/7 Live Video Hub, lossless Spotify Music cockpit, panoramic Darkroom Frame (triptych/filmstrip), and live Sidequest companion map.
 
 ---
