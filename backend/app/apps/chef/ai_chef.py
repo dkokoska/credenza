@@ -215,51 +215,28 @@ def match_and_suggest_tonight(
     mood: str = "",
     max_minutes: Optional[int] = None,
     max_calories: Optional[int] = None,
+    min_protein: Optional[int] = None,
+    cuisine: str = "",
+    scope: str = "all",
+    use_pantry: bool = True,
     include_ai: bool = True,
 ) -> Dict[str, Any]:
+    from .search_engine import match_vault_recipes_indexed
+
     settings = get_chef_settings(chef_conn)
-    clean_ings = [str(x).strip().lower() for x in ingredients if str(x).strip()]
-    recipes = list_recipes(chef_conn, limit=2500)
-
-    vault_matches: List[Dict[str, Any]] = []
-    for rec in recipes:
-        if max_minutes is not None and rec["total_minutes"] > int(max_minutes):
-            continue
-        if max_calories is not None and rec["calories"] is not None and rec["calories"] > int(max_calories):
-            continue
-        rec_ings = [ing["item"] for ing in rec["ingredients"] if not ing.get("optional")]
-        if not rec_ings:
-            continue
-        matched: List[str] = []
-        missing: List[str] = []
-        for r_item in rec_ings:
-            rl = r_item.lower()
-            if any(u in rl or rl in u for u in clean_ings):
-                matched.append(r_item)
-            else:
-                missing.append(r_item)
-        if clean_ings and not matched:
-            continue
-        pct = round((len(matched) / max(1, len(rec_ings))) * 100) if clean_ings else 0
-        vault_matches.append(
-            {
-                "recipe": rec,
-                "match_pct": pct,
-                "matched_count": len(matched),
-                "matched_ingredients": matched,
-                "missing_ingredients": missing[:8],
-            }
-        )
-
-    vault_matches.sort(
-        key=lambda m: (
-            m["match_pct"],
-            m["matched_count"],
-            1 if m["recipe"].get("favorite") else 0,
-            m["recipe"].get("rating") or 0,
-        ),
-        reverse=True,
+    indexed_res = match_vault_recipes_indexed(
+        chef_conn,
+        ingredients=ingredients,
+        mood=mood,
+        max_minutes=max_minutes,
+        max_calories=max_calories,
+        min_protein=min_protein,
+        cuisine=cuisine,
+        scope=scope,
+        use_pantry=use_pantry,
+        limit=12,
     )
+    vault_matches = indexed_res["matches"]
 
     ai_suggestions: List[Dict[str, Any]] = []
     model_used: Optional[str] = None
@@ -304,7 +281,9 @@ def match_and_suggest_tonight(
             ai_error = str(exc)
 
     return {
-        "vault_matches": vault_matches[:8],
+        "vault_matches": vault_matches,
+        "searched_count": indexed_res["searched_count"],
+        "pantry_used": indexed_res["pantry_used"],
         "ai_suggestions": ai_suggestions,
         "model_used": model_used,
         "ai_error": ai_error,
@@ -337,6 +316,50 @@ def generate_full_recipe(
     )
     parsed, model_used = _call_chef_llm_json(core_conn, prompt, temperature=0.35, timeout=90)
     draft = normalize_recipe_draft(parsed, default_servings=target_servings, source_type="ai")
+    draft["model_used"] = model_used
+    return draft
+
+
+def polish_recipe_with_ai(
+    chef_conn: sqlite3.Connection,
+    core_conn: sqlite3.Connection,
+    *,
+    recipe_id: int,
+) -> Dict[str, Any]:
+    rec = get_recipe(chef_conn, recipe_id)
+    if rec is None:
+        raise ValueError(f"Recipe #{recipe_id} not found.")
+    settings = get_chef_settings(chef_conn)
+    compact = {
+        "title": rec["title"],
+        "cuisine": rec["cuisine"],
+        "category": rec["category"],
+        "servings": rec["servings"],
+        "prep_minutes": rec["prep_minutes"],
+        "cook_minutes": rec["cook_minutes"],
+        "ingredients": rec["ingredients"],
+        "steps": rec["steps"],
+    }
+    prompt = (
+        "You are a culinary editor upgrading an archived recipe for tablet-first Cook Mode.\n"
+        f"Available high-end kitchen equipment: {', '.join(settings['equipment'])}.\n\n"
+        f"Recipe:\n{json.dumps(compact)}\n\n"
+        "Tasks:\n"
+        "1. Refine terse instructions into clear, actionable Cook Mode steps with sensory cues and exact duration_sec timers.\n"
+        "2. Adapt techniques smoothly to the cook's available equipment and fill equipment used.\n"
+        "3. Provide a concise pairing_note recommending one drink/wine pairing and one fast side dish.\n\n"
+        "Return a valid JSON object matching the recipe schema PLUS key \"pairing_note\" (string):\n"
+        + _recipe_json_schema_prompt()
+    )
+    parsed, model_used = _call_chef_llm_json(core_conn, prompt, temperature=0.3, timeout=90)
+    draft = normalize_recipe_draft(
+        parsed,
+        default_servings=rec["servings"],
+        source_type=rec.get("source_type") or "manual",
+        source_url=rec.get("source_url") or "",
+        image_url=rec.get("image_url") or "",
+    )
+    draft["pairing_note"] = str(parsed.get("pairing_note") or "").strip()
     draft["model_used"] = model_used
     return draft
 
@@ -376,6 +399,50 @@ def remix_recipe(
         source_url=rec.get("source_url") or "",
         image_url=rec.get("image_url") or "",
     )
+    draft["model_used"] = model_used
+    return draft
+
+
+def polish_recipe_with_ai(
+    chef_conn: sqlite3.Connection,
+    core_conn: sqlite3.Connection,
+    *,
+    recipe_id: int,
+) -> Dict[str, Any]:
+    rec = get_recipe(chef_conn, recipe_id)
+    if rec is None:
+        raise ValueError(f"Recipe #{recipe_id} not found.")
+    settings = get_chef_settings(chef_conn)
+    compact = {
+        "title": rec["title"],
+        "cuisine": rec["cuisine"],
+        "category": rec["category"],
+        "servings": rec["servings"],
+        "prep_minutes": rec["prep_minutes"],
+        "cook_minutes": rec["cook_minutes"],
+        "ingredients": rec["ingredients"],
+        "steps": rec["steps"],
+    }
+    prompt = (
+        "You are a culinary editor upgrading an archived recipe for tablet-first Cook Mode.\n"
+        f"Available high-end kitchen equipment: {', '.join(settings['equipment'])}.\n\n"
+        f"Recipe:\n{json.dumps(compact)}\n\n"
+        "Tasks:\n"
+        "1. Refine terse instructions into clear, actionable Cook Mode steps with sensory cues and exact duration_sec timers.\n"
+        "2. Adapt techniques smoothly to the cook's available equipment and fill equipment used.\n"
+        "3. Provide a concise pairing_note recommending one drink/wine pairing and one fast side dish.\n\n"
+        "Return a valid JSON object matching the recipe schema PLUS key \"pairing_note\" (string):\n"
+        + _recipe_json_schema_prompt()
+    )
+    parsed, model_used = _call_chef_llm_json(core_conn, prompt, temperature=0.3, timeout=90)
+    draft = normalize_recipe_draft(
+        parsed,
+        default_servings=rec["servings"],
+        source_type=rec.get("source_type") or "manual",
+        source_url=rec.get("source_url") or "",
+        image_url=rec.get("image_url") or "",
+    )
+    draft["pairing_note"] = str(parsed.get("pairing_note") or "").strip()
     draft["model_used"] = model_used
     return draft
 
@@ -453,8 +520,21 @@ def autofill_meal_plan(
     days: int = 5,
     preferences: str = "",
 ) -> Dict[str, Any]:
+    from .search_engine import search_recipes_indexed
+
     settings = get_chef_settings(chef_conn)
-    recipes = list_recipes(chef_conn, limit=60)
+    by_id: Dict[int, Dict[str, Any]] = {}
+    if preferences.strip():
+        for r in search_recipes_indexed(chef_conn, q=preferences.strip(), category="Dinner", limit=30):
+            by_id[r["id"]] = r
+    for r in search_recipes_indexed(chef_conn, scope="cookbook", category="Dinner", limit=25):
+        by_id.setdefault(r["id"], r)
+    for r in search_recipes_indexed(chef_conn, quality_tier="editorial", category="Dinner", limit=30):
+        by_id.setdefault(r["id"], r)
+    if len(by_id) < 25:
+        for r in list_recipes(chef_conn, limit=60):
+            by_id.setdefault(r["id"], r)
+    recipes = list(by_id.values())[:80]
     vault_brief = [
         {
             "id": r["id"],

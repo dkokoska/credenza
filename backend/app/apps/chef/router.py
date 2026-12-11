@@ -18,6 +18,7 @@ from .ai_chef import (
     estimate_recipe_nutrition,
     generate_full_recipe,
     match_and_suggest_tonight,
+    polish_recipe_with_ai,
     remix_recipe,
 )
 from .dataset_import import (
@@ -29,10 +30,13 @@ from .db import (
     CHEF_MEDIA_DIR,
     add_cook_log,
     add_or_merge_grocery_item,
+    add_recipe_to_collection,
     add_recipe_to_grocery_list,
     clear_checked_groceries,
+    create_collection,
     create_meal_plan_entry,
     create_recipe,
+    delete_collection,
     delete_cook_log,
     delete_grocery_item,
     delete_meal_plan_entry,
@@ -41,9 +45,12 @@ from .db import (
     get_chef_connection,
     get_chef_settings,
     get_recipe,
+    get_recipe_collection_ids,
+    list_collections,
     list_grocery_items,
     list_meal_plan,
     list_recipes,
+    remove_recipe_from_collection,
     sync_meal_plan_to_grocery_list,
     toggle_favorite,
     update_chef_settings,
@@ -66,6 +73,7 @@ from .models import (
     ChefOverviewResponse,
     ChefSettingsResponse,
     ChefSettingsUpdate,
+    CollectionCreate,
     CookLogCreate,
     CookLogItem,
     DatasetImportRequest,
@@ -75,6 +83,7 @@ from .models import (
     GroceryItemUpdate,
     ImportUrlRequest,
     ImportYouTubeRequest,
+    LibraryEnrichRequest,
     MealPlanEntryCreate,
     MealPlanEntryItem,
     MealPlanEntryUpdate,
@@ -84,7 +93,17 @@ from .models import (
     RecipeItem,
     RecipeUpdate,
     RemixRecipeRequest,
+    RouletteRequest,
     TonightMatchRequest,
+    ZeroWastePlanRequest,
+)
+from .nutrition_engine import run_vault_enrichment
+from .search_engine import (
+    build_zero_waste_week_plan,
+    get_discovery_shelves,
+    get_library_stats,
+    search_recipes_indexed,
+    spin_recipe_roulette,
 )
 
 router = APIRouter(prefix="/api/chef", tags=["chef"])
@@ -147,9 +166,118 @@ def save_chef_settings(payload: ChefSettingsUpdate):
             default_servings=payload.default_servings,
             dietary_notes=payload.dietary_notes,
             equipment=payload.equipment,
+            pantry_staples=payload.pantry_staples,
             kaggle_username=payload.kaggle_username,
             kaggle_key=payload.kaggle_key,
         )
+    finally:
+        conn.close()
+
+
+@router.get("/library/stats")
+def read_library_stats():
+    conn = get_chef_connection()
+    try:
+        return get_library_stats(conn)
+    finally:
+        conn.close()
+
+
+@router.post("/library/enrich")
+def enrich_library_endpoint(payload: LibraryEnrichRequest):
+    conn = get_chef_connection()
+    try:
+        return run_vault_enrichment(
+            conn,
+            compute_nutrition=payload.compute_nutrition,
+            normalize_taxonomy=payload.normalize_taxonomy,
+            deduplicate=payload.deduplicate,
+            rebuild_index=payload.rebuild_index,
+        )
+    finally:
+        conn.close()
+
+
+@router.get("/discover")
+def read_discovery_shelves():
+    conn = get_chef_connection()
+    try:
+        return get_discovery_shelves(conn)
+    finally:
+        conn.close()
+
+
+@router.post("/discover/roulette")
+def roulette_endpoint(payload: RouletteRequest):
+    conn = get_chef_connection()
+    try:
+        return spin_recipe_roulette(
+            conn,
+            category=payload.category,
+            cuisine=payload.cuisine,
+            max_minutes=payload.max_minutes,
+            max_calories=payload.max_calories,
+            quality_tier=payload.quality_tier,
+            count=payload.count,
+        )
+    finally:
+        conn.close()
+
+
+@router.get("/collections")
+def read_collections():
+    conn = get_chef_connection()
+    try:
+        return list_collections(conn)
+    finally:
+        conn.close()
+
+
+@router.post("/collections")
+def create_collection_endpoint(payload: CollectionCreate):
+    conn = get_chef_connection()
+    try:
+        return create_collection(
+            conn,
+            name=payload.name,
+            description=payload.description,
+            color=payload.color,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.delete("/collections/{collection_id}")
+def delete_collection_endpoint(collection_id: int):
+    conn = get_chef_connection()
+    try:
+        if not delete_collection(conn, collection_id):
+            raise HTTPException(status_code=404, detail=f"Collection #{collection_id} not found")
+        return {"deleted": collection_id}
+    finally:
+        conn.close()
+
+
+@router.post("/collections/{collection_id}/recipes/{recipe_id}")
+def add_recipe_collection_endpoint(collection_id: int, recipe_id: int):
+    conn = get_chef_connection()
+    try:
+        ids = add_recipe_to_collection(conn, collection_id, recipe_id)
+        return {"collection_ids": ids}
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.delete("/collections/{collection_id}/recipes/{recipe_id}")
+def remove_recipe_collection_endpoint(collection_id: int, recipe_id: int):
+    conn = get_chef_connection()
+    try:
+        ids = remove_recipe_from_collection(conn, collection_id, recipe_id)
+        return {"collection_ids": ids}
     finally:
         conn.close()
 
@@ -158,23 +286,37 @@ def save_chef_settings(payload: ChefSettingsUpdate):
 def read_recipes(
     q: str = Query(default=""),
     category: str = Query(default=""),
+    cuisine: str = Query(default=""),
+    source_domain: str = Query(default=""),
+    quality_tier: str = Query(default="all"),
+    scope: str = Query(default="all"),
+    collection_id: Optional[int] = Query(default=None, ge=1),
     favorite_only: bool = Query(default=False),
     max_minutes: Optional[int] = Query(default=None, ge=1),
     max_calories: Optional[int] = Query(default=None, ge=1),
+    min_protein: Optional[int] = Query(default=None, ge=0),
     tag: str = Query(default=""),
     limit: int = Query(default=500, ge=1, le=5000),
+    offset: int = Query(default=0, ge=0),
 ):
     conn = get_chef_connection()
     try:
-        return list_recipes(
+        return search_recipes_indexed(
             conn,
             q=q,
+            scope=scope,
+            collection_id=collection_id,
             category=category,
+            cuisine=cuisine,
+            source_domain=source_domain,
+            quality_tier=quality_tier,
             favorite_only=favorite_only,
             max_minutes=max_minutes,
             max_calories=max_calories,
+            min_protein=min_protein,
             tag=tag,
             limit=limit,
+            offset=offset,
         )
     finally:
         conn.close()
@@ -327,6 +469,28 @@ def estimate_nutrition_endpoint(recipe_id: int):
             },
         )
         return updated  # type: ignore[return-value]
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        chef_conn.close()
+        core_conn.close()
+
+
+@router.get("/recipes/{recipe_id}/collections")
+def read_recipe_collections_endpoint(recipe_id: int):
+    conn = get_chef_connection()
+    try:
+        return {"collection_ids": get_recipe_collection_ids(conn, recipe_id)}
+    finally:
+        conn.close()
+
+
+@router.post("/recipes/{recipe_id}/polish")
+def polish_recipe_endpoint(recipe_id: int):
+    chef_conn = get_chef_connection()
+    core_conn = get_connection()
+    try:
+        return polish_recipe_with_ai(chef_conn, core_conn, recipe_id=recipe_id)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     finally:
@@ -512,6 +676,10 @@ def tonight_match_endpoint(payload: TonightMatchRequest):
             mood=payload.mood,
             max_minutes=payload.max_minutes,
             max_calories=payload.max_calories,
+            min_protein=payload.min_protein,
+            cuisine=payload.cuisine,
+            scope=payload.scope,
+            use_pantry=payload.use_pantry,
             include_ai=payload.include_ai,
         )
     finally:
@@ -584,6 +752,23 @@ def delete_meal_plan_endpoint(entry_id: int):
         if not delete_meal_plan_entry(conn, entry_id):
             raise HTTPException(status_code=404, detail=f"Meal plan entry #{entry_id} not found")
         return {"deleted": entry_id}
+    finally:
+        conn.close()
+
+
+@router.post("/meal-plan/zero-waste")
+def zero_waste_meal_plan_endpoint(payload: ZeroWastePlanRequest):
+    conn = get_chef_connection()
+    try:
+        return build_zero_waste_week_plan(
+            conn,
+            start_date=payload.start_date,
+            days=payload.days,
+            max_minutes=payload.max_minutes,
+            max_calories=payload.max_calories,
+            preferred_ingredients=payload.preferred_ingredients,
+            scope=payload.scope,
+        )
     finally:
         conn.close()
 

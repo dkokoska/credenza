@@ -64,6 +64,7 @@ class RecipeCreate(BaseModel):
     fat_g: Optional[int] = None
     source_type: str = "manual"
     source_url: str = ""
+    source_domain: str = ""
     image_url: str = ""
     notes: str = ""
     favorite: bool = False
@@ -116,6 +117,7 @@ class RecipeItem(BaseModel):
     fat_g: Optional[int] = None
     source_type: str = "manual"
     source_url: str = ""
+    source_domain: str = ""
     image_url: str = ""
     notes: str = ""
     favorite: bool = False
@@ -198,6 +200,7 @@ class ChefSettingsUpdate(BaseModel):
     default_servings: Optional[int] = Field(default=None, ge=1, le=24)
     dietary_notes: Optional[str] = None
     equipment: Optional[List[str]] = None
+    pantry_staples: Optional[List[str]] = None
     kaggle_username: Optional[str] = None
     kaggle_key: Optional[str] = None
 
@@ -206,6 +209,7 @@ class ChefSettingsResponse(BaseModel):
     default_servings: int = 4
     dietary_notes: str = ""
     equipment: List[str] = Field(default_factory=list)
+    pantry_staples: List[str] = Field(default_factory=list)
     kaggle_username: str = ""
     kaggle_key_configured: bool = False
 
@@ -233,7 +237,42 @@ class TonightMatchRequest(BaseModel):
     mood: str = ""
     max_minutes: Optional[int] = None
     max_calories: Optional[int] = None
+    min_protein: Optional[int] = None
+    cuisine: str = ""
+    scope: str = "all"
+    use_pantry: bool = True
     include_ai: bool = True
+
+
+class LibraryEnrichRequest(BaseModel):
+    compute_nutrition: bool = True
+    normalize_taxonomy: bool = True
+    deduplicate: bool = False
+    rebuild_index: bool = True
+
+
+class RouletteRequest(BaseModel):
+    category: str = ""
+    cuisine: str = ""
+    max_minutes: Optional[int] = None
+    max_calories: Optional[int] = None
+    quality_tier: str = "all"
+    count: int = Field(default=3, ge=1, le=12)
+
+
+class ZeroWastePlanRequest(BaseModel):
+    start_date: str
+    days: int = Field(default=5, ge=1, le=14)
+    max_minutes: Optional[int] = None
+    max_calories: Optional[int] = None
+    preferred_ingredients: List[str] = Field(default_factory=list)
+    scope: str = "all"
+
+
+class CollectionCreate(BaseModel):
+    name: str
+    description: str = ""
+    color: str = "orange"
 
 
 class AiGenerateRecipeRequest(BaseModel):

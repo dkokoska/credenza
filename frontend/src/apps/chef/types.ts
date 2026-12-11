@@ -53,6 +53,7 @@ export interface RecipeItem {
   fat_g?: number | null;
   source_type: string;
   source_url: string;
+  source_domain?: string;
   image_url: string;
   notes: string;
   favorite: boolean;
@@ -122,6 +123,7 @@ export interface ChefSettings {
   default_servings: number;
   dietary_notes: string;
   equipment: string[];
+  pantry_staples?: string[];
   kaggle_username?: string;
   kaggle_key_configured?: boolean;
 }
@@ -141,7 +143,9 @@ export interface TonightVaultMatch {
   match_pct: number;
   matched_count: number;
   matched_ingredients: string[];
+  pantry_matched?: string[];
   missing_ingredients: string[];
+  missing_count?: number;
 }
 
 export interface TonightAiSuggestion {
@@ -157,9 +161,81 @@ export interface TonightAiSuggestion {
 
 export interface TonightMatchResponse {
   vault_matches: TonightVaultMatch[];
+  searched_count?: number;
+  pantry_used?: boolean;
   ai_suggestions: TonightAiSuggestion[];
   model_used?: string | null;
   ai_error?: string | null;
+}
+
+export interface ChefLibraryStats {
+  total_recipes: number;
+  cookbook_count: number;
+  library_count: number;
+  with_calories_count: number;
+  with_image_count: number;
+  indexed_fts_count: number;
+  indexed_ingredient_rows: number;
+  editorial_count: number;
+  top_cuisines: DatasetFacetCount[];
+  top_sources: DatasetFacetCount[];
+  categories: DatasetFacetCount[];
+}
+
+export interface ChefEnrichResult {
+  recipes_scanned: number;
+  nutrition_populated: number;
+  taxonomy_cleaned: number;
+  duplicates_removed: number;
+  indexed_recipes: number;
+  duration_ms: number;
+}
+
+export interface DiscoveryShelf {
+  id: string;
+  title: string;
+  subtitle: string;
+  recipes: RecipeItem[];
+}
+
+export interface DiscoveryResponse {
+  shelves: DiscoveryShelf[];
+}
+
+export interface ZeroWastePerishable {
+  ingredient: string;
+  count: number;
+  recipe_titles: string[];
+}
+
+export interface ZeroWastePlanResponse {
+  entries: Array<{
+    plan_date: string;
+    meal_slot: string;
+    recipe_id?: number | null;
+    custom_title: string;
+    servings: number;
+    prep_reminder_time: string;
+    prep_reminder_text: string;
+    notes: string;
+    recipe?: RecipeItem | null;
+  }>;
+  shared_perishables: ZeroWastePerishable[];
+  estimated_unique_groceries: number;
+  savings_summary: string;
+}
+
+export interface CollectionItem {
+  id: number;
+  name: string;
+  description: string;
+  color: string;
+  recipe_count: number;
+  created_at: string;
+}
+
+export interface PolishRecipeDraft extends RecipeDraft {
+  pairing_note?: string;
 }
 
 export interface DatasetFacetCount {

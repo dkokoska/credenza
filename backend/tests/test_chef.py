@@ -777,4 +777,265 @@ def test_chef_dataset_hide_in_vault_and_over_500_batch_import(chef_client):
     assert filtered_res[0]["title"] == "Over500 Fresh Dish #599"
 
 
+def test_chef_83k_engine_nutrition_fts_pantry_collections_zerowaste_polish_metis(chef_client, monkeypatch):
+    from app.core import agent_toolkits
+
+    core_db, c_db, client = chef_client
+
+    # 1. Insert un-enriched dataset recipes with messy category/cuisine/no calories + editorial source_url
+    conn = chef_db.get_chef_connection(c_db)
+    now_iso = datetime.now(timezone.utc).isoformat()
+    sample_dishes = [
+        (
+            "Serious Eats Herb Chicken & Mushrooms",
+            "seriouseats.com",
+            "Serious Eats braised thighs with cremini mushrooms and shallots",
+            "american_region",
+            "Beef Recipes",
+            4,
+            15,
+            25,
+            json.dumps([
+                {"amount": 2.0, "unit": "lb", "item": "chicken thighs", "prep": "", "aisle": "Meat & Seafood"},
+                {"amount": 8.0, "unit": "oz", "item": "mushrooms", "prep": "sliced", "aisle": "Produce"},
+                {"amount": 2.0, "unit": "", "item": "shallots", "prep": "minced", "aisle": "Produce"},
+                {"amount": 1.0, "unit": "tbsp", "item": "olive oil", "prep": "", "aisle": "Spices & Oils"},
+                {"amount": 1.0, "unit": "tsp", "item": "kosher salt", "prep": "", "aisle": "Spices & Oils"},
+            ]),
+            json.dumps([
+                {"step_num": 1, "instruction": "Sear chicken thighs 8 minutes.", "duration_sec": 480},
+                {"step_num": 2, "instruction": "Saute mushrooms and shallots 6 minutes.", "duration_sec": 360},
+            ]),
+            json.dumps(["weeknight", "skillet"]),
+            json.dumps([]),
+            None,
+            None,
+            None,
+            None,
+            "github",
+            "https://www.seriouseats.com/herb-chicken-mushrooms",
+            "",
+            "",
+        ),
+        (
+            "Garlic Spinach & Mushroom Pork Chops",
+            "bbcgoodfood.com",
+            "Fast pan-seared pork chops with mushrooms and wilted spinach",
+            "unknown",
+            "Dinner",
+            4,
+            10,
+            20,
+            json.dumps([
+                {"amount": 1.5, "unit": "lb", "item": "pork chops", "prep": "", "aisle": "Meat & Seafood"},
+                {"amount": 8.0, "unit": "oz", "item": "mushrooms", "prep": "", "aisle": "Produce"},
+                {"amount": 4.0, "unit": "cup", "item": "spinach", "prep": "", "aisle": "Produce"},
+                {"amount": 2.0, "unit": "clove", "item": "garlic", "prep": "", "aisle": "Produce"},
+            ]),
+            json.dumps([
+                {"step_num": 1, "instruction": "Sear chops 6 minutes."},
+                {"step_num": 2, "instruction": "Wilt spinach and mushrooms 4 minutes."},
+            ]),
+            json.dumps(["quick"]),
+            json.dumps([]),
+            None,
+            None,
+            None,
+            None,
+            "kaggle",
+            "https://www.bbcgoodfood.com/recipes/pork-spinach-mushrooms",
+            "",
+            "",
+        ),
+        (
+            "Wild Salmon with Spinach & Shallots",
+            "epicurious.com",
+            "Pan-roasted salmon over garlicky spinach",
+            "european",
+            "Dinner",
+            4,
+            10,
+            15,
+            json.dumps([
+                {"amount": 1.5, "unit": "lb", "item": "salmon", "prep": "", "aisle": "Meat & Seafood"},
+                {"amount": 5.0, "unit": "cup", "item": "spinach", "prep": "", "aisle": "Produce"},
+                {"amount": 2.0, "unit": "", "item": "shallots", "prep": "", "aisle": "Produce"},
+                {"amount": 1.0, "unit": "tbsp", "item": "butter", "prep": "", "aisle": "Dairy & Eggs"},
+            ]),
+            json.dumps([
+                {"step_num": 1, "instruction": "Roast salmon 12 minutes."},
+                {"step_num": 2, "instruction": "Toss spinach and shallots 3 minutes."},
+            ]),
+            json.dumps(["seafood"]),
+            json.dumps([]),
+            None,
+            None,
+            None,
+            None,
+            "dataset",
+            "https://www.epicurious.com/recipes/salmon-spinach",
+            "",
+            "",
+        ),
+    ]
+    for tup in sample_dishes:
+        conn.execute(
+            """
+            INSERT INTO chef_recipes (
+                title, subtitle, description, cuisine, category, servings,
+                prep_minutes, cook_minutes, ingredients_json, steps_json,
+                tags_json, equipment_json, calories, protein_g, carbs_g, fat_g,
+                source_type, source_url, image_url, notes, favorite, rating,
+                cook_count, last_cooked_at, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, 0, NULL, ?, ?)
+            """,
+            (*tup, now_iso, now_iso),
+        )
+    conn.commit()
+    conn.close()
+
+    # 2. Run offline enrichment endpoint (nutrition + taxonomy + FTS5/ingredient index)
+    r_enr = client.post(
+        "/api/chef/library/enrich",
+        json={"compute_nutrition": True, "normalize_taxonomy": True, "deduplicate": False, "rebuild_index": True},
+    )
+    assert r_enr.status_code == 200, r_enr.text
+    enr = r_enr.json()
+    assert enr["recipes_scanned"] == 7
+    assert enr["nutrition_populated"] == 3
+    assert enr["indexed_recipes"] == 7
+
+    # 3. FTS5 search, editorial quality filter, min_protein filter, punctuation-safe query
+    r_fts = client.get("/api/chef/recipes?q=mushrooms&quality_tier=editorial&min_protein=20")
+    assert r_fts.status_code == 200, r_fts.text
+    fts_items = r_fts.json()
+    assert len(fts_items) >= 2
+    se_hit = next(r for r in fts_items if "Herb Chicken" in r["title"])
+    assert se_hit["category"] == "Dinner"
+    assert se_hit["cuisine"] == "American"
+    assert se_hit["source_domain"] == "seriouseats.com"
+    assert 150 <= (se_hit["calories"] or 0) <= 1200
+    assert (se_hit["protein_g"] or 0) >= 25
+
+    # Punctuation-safe FTS5 query
+    r_punct = client.get("/api/chef/recipes?q=chicken+%26+%231!")
+    assert r_punct.status_code == 200
+
+    # Scope filter separates My Cookbook vs 83k Reference Library
+    r_cb = client.get("/api/chef/recipes?scope=cookbook")
+    r_lib = client.get("/api/chef/recipes?scope=library")
+    assert r_cb.status_code == 200 and r_lib.status_code == 200
+    assert all(r["source_type"] == "seed" for r in r_cb.json())
+    assert len(r_lib.json()) == 3
+
+    # 4. Collections CRUD + add recipe + filter by collection
+    r_col = client.post("/api/chef/collections", json={"name": "Date Night Skillet", "description": "Fast pans"})
+    assert r_col.status_code == 200, r_col.text
+    cid = r_col.json()["id"]
+    r_add_c = client.post(f"/api/chef/collections/{cid}/recipes/{se_hit['id']}")
+    assert r_add_c.status_code == 200
+    assert cid in r_add_c.json()["collection_ids"]
+    r_filt_c = client.get(f"/api/chef/recipes?collection_id={cid}")
+    assert [x["id"] for x in r_filt_c.json()] == [se_hit["id"]]
+
+    # 5. Pantry-aware full-corpus Tonight Matcher
+    r_ton = client.post(
+        "/api/chef/tonight",
+        json={
+            "ingredients": ["chicken thighs", "cremini mushrooms", "shallot"],
+            "use_pantry": True,
+            "include_ai": False,
+        },
+    )
+    assert r_ton.status_code == 200, r_ton.text
+    t_body = r_ton.json()
+    assert t_body["searched_count"] == 7
+    assert t_body["pantry_used"] is True
+    top_hit = t_body["vault_matches"][0]
+    assert top_hit["recipe"]["id"] == se_hit["id"]
+    assert top_hit["match_pct"] == 100
+    assert top_hit["missing_count"] == 0
+    assert any("olive oil" in p.lower() or "salt" in p.lower() for p in top_hit["pantry_matched"])
+
+    # 6. Zero-Waste Week Builder + Discovery Shelves + Roulette
+    r_zw = client.post("/api/chef/meal-plan/zero-waste", json={"start_date": "2026-12-14", "days": 5})
+    assert r_zw.status_code == 200, r_zw.text
+    zw = r_zw.json()
+    assert len(zw["entries"]) == 5
+    assert len(zw["shared_perishables"]) >= 1
+    assert any(sp["ingredient"].lower() in {"mushrooms", "shallots", "spinach"} for sp in zw["shared_perishables"])
+
+    r_disc = client.get("/api/chef/discover")
+    assert r_disc.status_code == 200
+    assert len(r_disc.json()["shelves"]) == 5
+
+    r_roul = client.post("/api/chef/discover/roulette", json={"category": "Dinner", "count": 2})
+    assert r_roul.status_code == 200
+    assert len(r_roul.json()["recipes"]) == 2
+
+    # 7. AI Polish endpoint (mocked LLM)
+    def fake_llm_polish(core_conn_arg, prompt, **kwargs):
+        return (
+            {
+                "title": se_hit["title"],
+                "subtitle": "Convection & Cast-Iron Crisp Finish",
+                "description": "Deep golden skin finished in a cast-iron skillet.",
+                "cuisine": "American",
+                "category": "Dinner",
+                "servings": 4,
+                "prep_minutes": 15,
+                "cook_minutes": 25,
+                "ingredients": se_hit["ingredients"],
+                "steps": [
+                    {"step_num": 1, "instruction": "Sear skin-side down in preheated cast iron for 8 minutes.", "duration_sec": 480, "tip": "Dry skin thoroughly"},
+                    {"step_num": 2, "instruction": "Saute mushrooms and shallots 6 minutes until browned.", "duration_sec": 360, "tip": ""},
+                ],
+                "tags": ["cast-iron"],
+                "equipment": ["Cast Iron Skillet"],
+                "pairing_note": "Pinot Noir or Chardonnay with roasted asparagus.",
+            },
+            "mock-gemma4",
+        )
+
+    monkeypatch.setattr(ai_chef, "_call_chef_llm_json", fake_llm_polish)
+    r_pol = client.post(f"/api/chef/recipes/{se_hit['id']}/polish")
+    assert r_pol.status_code == 200, r_pol.text
+    pol = r_pol.json()
+    assert "Pinot Noir" in pol["pairing_note"]
+    assert pol["steps"][0]["duration_sec"] == 480
+
+    # 8. Metis 83k search & zero-waste menu tools + Chef agent toolkit
+    core_conn = database.get_connection(core_db)
+    try:
+        cards = {}
+        out_search, _ = metis_agent.execute_metis_tool(
+            core_conn,
+            "manage_chef_kitchen",
+            {"action": "search_recipes", "items": ["chicken thighs", "mushrooms"], "max_minutes": 45},
+            cards,
+        )
+        assert out_search["searched_count"] == 7
+        assert out_search["recipes"][0]["id"] == se_hit["id"]
+
+        out_zw, _ = metis_agent.execute_metis_tool(
+            core_conn,
+            "manage_chef_kitchen",
+            {"action": "zero_waste_plan", "plan_date": "2026-12-14", "days": 4, "save_to_plan": False},
+            cards,
+        )
+        assert len(out_zw["entries"]) == 4
+
+        tk_res, _ = agent_toolkits._exec_chef_tool(
+            core_conn,
+            "search_chef_recipes",
+            {"cuisine": "American", "source_domain": "seriouseats.com"},
+            {},
+        )
+        assert tk_res["count"] >= 1
+        assert tk_res["recipes"][0]["id"] == se_hit["id"]
+    finally:
+        core_conn.close()
+
+
+
 

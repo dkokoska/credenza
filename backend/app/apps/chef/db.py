@@ -42,6 +42,29 @@ DEFAULT_EQUIPMENT: List[str] = [
     "Chef's Knives",
 ]
 
+DEFAULT_PANTRY_STAPLES: List[str] = [
+    "kosher salt",
+    "salt",
+    "black pepper",
+    "olive oil",
+    "vegetable oil",
+    "unsalted butter",
+    "butter",
+    "garlic",
+    "yellow onion",
+    "all-purpose flour",
+    "sugar",
+    "soy sauce",
+    "dijon mustard",
+    "chicken stock",
+    "parmigiano-reggiano",
+    "eggs",
+    "lemon",
+    "red pepper flakes",
+    "dried oregano",
+    "paprika",
+]
+
 _AISLE_KEYWORDS: List[Tuple[str, Tuple[str, ...]]] = [
     (
         "Meat & Seafood",
@@ -456,6 +479,58 @@ def init_chef_db(db_path: Optional[Path] = None) -> None:
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS chef_collections (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT NOT NULL UNIQUE,
+                    description TEXT NOT NULL DEFAULT '',
+                    color TEXT NOT NULL DEFAULT 'orange',
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS chef_collection_items (
+                    collection_id INTEGER NOT NULL,
+                    recipe_id INTEGER NOT NULL,
+                    added_at TEXT NOT NULL,
+                    PRIMARY KEY (collection_id, recipe_id),
+                    FOREIGN KEY (collection_id) REFERENCES chef_collections(id) ON DELETE CASCADE,
+                    FOREIGN KEY (recipe_id) REFERENCES chef_recipes(id) ON DELETE CASCADE
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_chef_coll_items_recipe ON chef_collection_items(recipe_id);
+
+                CREATE VIRTUAL TABLE IF NOT EXISTS chef_recipes_fts USING fts5(
+                    recipe_id UNINDEXED,
+                    title,
+                    subtitle,
+                    cuisine,
+                    category,
+                    source_domain,
+                    tags_text,
+                    ingredients_text,
+                    tokenize='porter unicode61'
+                );
+
+                CREATE TABLE IF NOT EXISTS chef_recipe_ingredients (
+                    recipe_id INTEGER NOT NULL,
+                    token TEXT NOT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_chef_ri_token ON chef_recipe_ingredients(token, recipe_id);
+                CREATE INDEX IF NOT EXISTS idx_chef_ri_recipe ON chef_recipe_ingredients(recipe_id);
+                """
+            )
+
+            cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(chef_recipes)").fetchall()}
+            if "source_domain" not in cols:
+                conn.execute("ALTER TABLE chef_recipes ADD COLUMN source_domain TEXT NOT NULL DEFAULT ''")
+
+            conn.executescript(
+                """
+                CREATE INDEX IF NOT EXISTS idx_chef_recipes_cal ON chef_recipes(calories, protein_g);
+                CREATE INDEX IF NOT EXISTS idx_chef_recipes_source ON chef_recipes(source_domain);
+                CREATE INDEX IF NOT EXISTS idx_chef_recipes_cuisine ON chef_recipes(cuisine);
+                CREATE INDEX IF NOT EXISTS idx_chef_recipes_type ON chef_recipes(source_type);
                 """
             )
 
@@ -469,6 +544,28 @@ def init_chef_db(db_path: Optional[Path] = None) -> None:
                 "INSERT OR IGNORE INTO chef_settings (key, value) VALUES ('equipment', ?)",
                 (json.dumps(DEFAULT_EQUIPMENT),),
             )
+            conn.execute(
+                "INSERT OR IGNORE INTO chef_settings (key, value) VALUES ('pantry_staples', ?)",
+                (json.dumps(DEFAULT_PANTRY_STAPLES),),
+            )
+
+            coll_seeded = conn.execute(
+                "SELECT value FROM chef_settings WHERE key = 'chef_collections_seeded'"
+            ).fetchone()
+            if coll_seeded is None:
+                now_coll = datetime.now(timezone.utc).isoformat()
+                for c_name, c_desc, c_color in (
+                    ("Weeknight Rotation", "Go-to fast weeknight dinners", "orange"),
+                    ("Dinner Party", "Impressive crowd-pleasers & slow braises", "amber"),
+                    ("High-Protein Favorites", "Lean protein-forward meals", "emerald"),
+                ):
+                    conn.execute(
+                        "INSERT OR IGNORE INTO chef_collections (name, description, color, created_at) VALUES (?, ?, ?, ?)",
+                        (c_name, c_desc, c_color, now_coll),
+                    )
+                conn.execute(
+                    "INSERT OR IGNORE INTO chef_settings (key, value) VALUES ('chef_collections_seeded', 'true')"
+                )
 
             seeded_row = conn.execute(
                 "SELECT value FROM chef_settings WHERE key = 'chef_seeded'"
@@ -611,6 +708,7 @@ def _row_to_recipe(row: sqlite3.Row, logs: Optional[List[Dict[str, Any]]] = None
         "fat_g": int(row["fat_g"]) if row["fat_g"] is not None else None,
         "source_type": str(row["source_type"] or "manual"),
         "source_url": str(row["source_url"] or ""),
+        "source_domain": str(row["source_domain"] or "") if "source_domain" in row.keys() else "",
         "image_url": str(row["image_url"] or ""),
         "notes": str(row["notes"] or ""),
         "favorite": bool(row["favorite"]),
@@ -708,11 +806,20 @@ def get_chef_settings(conn: sqlite3.Connection) -> Dict[str, Any]:
                 eq = [str(x).strip() for x in parsed if str(x).strip()]
         except Exception:
             pass
+    pantry = list(DEFAULT_PANTRY_STAPLES)
+    if kv.get("pantry_staples"):
+        try:
+            parsed_p = json.loads(kv["pantry_staples"])
+            if isinstance(parsed_p, list):
+                pantry = [str(x).strip().lower() for x in parsed_p if str(x).strip()]
+        except Exception:
+            pass
     k_user, k_key = get_kaggle_credentials(conn)
     return {
         "default_servings": servings,
         "dietary_notes": dietary_notes,
         "equipment": eq,
+        "pantry_staples": pantry,
         "kaggle_username": k_user,
         "kaggle_key_configured": bool(k_user and k_key),
     }
@@ -724,6 +831,7 @@ def update_chef_settings(
     default_servings: Optional[int] = None,
     dietary_notes: Optional[str] = None,
     equipment: Optional[List[str]] = None,
+    pantry_staples: Optional[List[str]] = None,
     kaggle_username: Optional[str] = None,
     kaggle_key: Optional[str] = None,
 ) -> Dict[str, Any]:
@@ -743,6 +851,18 @@ def update_chef_settings(
         conn.execute(
             "INSERT OR REPLACE INTO chef_settings (key, value) VALUES ('equipment', ?)",
             (json.dumps(clean_eq),),
+        )
+    if pantry_staples is not None:
+        clean_pantry: List[str] = []
+        seen_p: set[str] = set()
+        for x in pantry_staples:
+            sx = str(x).strip().lower()
+            if sx and sx not in seen_p:
+                seen_p.add(sx)
+                clean_pantry.append(sx)
+        conn.execute(
+            "INSERT OR REPLACE INTO chef_settings (key, value) VALUES ('pantry_staples', ?)",
+            (json.dumps(clean_pantry),),
         )
     if kaggle_username is not None:
         conn.execute(
@@ -907,12 +1027,34 @@ def _normalize_recipe_ingredients_and_steps(
 
 
 def create_recipe(conn: sqlite3.Connection, payload: Dict[str, Any]) -> Dict[str, Any]:
+    from .nutrition_engine import estimate_nutrition_offline, extract_source_domain
+    from .search_engine import index_single_recipe
+
     now_iso = datetime.now(timezone.utc).isoformat()
     title = str(payload.get("title") or "").strip()
     if not title:
         raise ValueError("Recipe title is required.")
 
     ings_clean, steps_clean = _normalize_recipe_ingredients_and_steps(payload)
+    servings_val = max(1, int(payload.get("servings") or 4))
+    subtitle_val = str(payload.get("subtitle") or "").strip()
+    src_url = str(payload.get("source_url") or "").strip()
+    src_domain = str(payload.get("source_domain") or "").strip().lower() or extract_source_domain(src_url, subtitle_val)
+
+    cal_val = int(payload["calories"]) if payload.get("calories") is not None else None
+    prot_val = int(payload["protein_g"]) if payload.get("protein_g") is not None else None
+    carb_val = int(payload["carbs_g"]) if payload.get("carbs_g") is not None else None
+    fat_val = int(payload["fat_g"]) if payload.get("fat_g") is not None else None
+    if cal_val is None and ings_clean:
+        est = estimate_nutrition_offline(ings_clean, servings_val)
+        if est:
+            cal_val = est["calories"]
+            if prot_val is None:
+                prot_val = est["protein_g"]
+            if carb_val is None:
+                carb_val = est["carbs_g"]
+            if fat_val is None:
+                fat_val = est["fat_g"]
 
     cur = conn.execute(
         """
@@ -920,29 +1062,30 @@ def create_recipe(conn: sqlite3.Connection, payload: Dict[str, Any]) -> Dict[str
             title, subtitle, description, cuisine, category, servings,
             prep_minutes, cook_minutes, ingredients_json, steps_json,
             tags_json, equipment_json, calories, protein_g, carbs_g, fat_g,
-            source_type, source_url, image_url, notes, favorite, rating,
+            source_type, source_url, source_domain, image_url, notes, favorite, rating,
             cook_count, last_cooked_at, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, ?)
         """,
         (
             title,
-            str(payload.get("subtitle") or "").strip(),
+            subtitle_val,
             str(payload.get("description") or "").strip(),
             str(payload.get("cuisine") or "").strip(),
             str(payload.get("category") or "Dinner").strip() or "Dinner",
-            max(1, int(payload.get("servings") or 4)),
+            servings_val,
             max(0, int(payload.get("prep_minutes") if payload.get("prep_minutes") is not None else 15)),
             max(0, int(payload.get("cook_minutes") if payload.get("cook_minutes") is not None else 25)),
             json.dumps(ings_clean),
             json.dumps(steps_clean),
             json.dumps([str(t).strip() for t in (payload.get("tags") or []) if str(t).strip()]),
             json.dumps([str(e).strip() for e in (payload.get("equipment") or []) if str(e).strip()]),
-            int(payload["calories"]) if payload.get("calories") is not None else None,
-            int(payload["protein_g"]) if payload.get("protein_g") is not None else None,
-            int(payload["carbs_g"]) if payload.get("carbs_g") is not None else None,
-            int(payload["fat_g"]) if payload.get("fat_g") is not None else None,
+            cal_val,
+            prot_val,
+            carb_val,
+            fat_val,
             str(payload.get("source_type") or "manual").strip() or "manual",
-            str(payload.get("source_url") or "").strip(),
+            src_url,
+            src_domain,
             str(payload.get("image_url") or "").strip(),
             str(payload.get("notes") or "").strip(),
             1 if payload.get("favorite") else 0,
@@ -951,8 +1094,13 @@ def create_recipe(conn: sqlite3.Connection, payload: Dict[str, Any]) -> Dict[str
             now_iso,
         ),
     )
+    new_id = int(cur.lastrowid)
     conn.commit()
-    return get_recipe(conn, int(cur.lastrowid))  # type: ignore[return-value]
+    try:
+        index_single_recipe(conn, new_id)
+    except Exception:
+        pass
+    return get_recipe(conn, new_id)  # type: ignore[return-value]
 
 
 def bulk_create_recipes(
@@ -962,6 +1110,9 @@ def bulk_create_recipes(
     skip_duplicates: bool = True,
 ) -> Dict[str, Any]:
     """Insert multiple recipe drafts in chunked SQLite executemany batches with URL & title deduplication."""
+    from .nutrition_engine import estimate_nutrition_offline, extract_source_domain
+    from .search_engine import index_recipe_ids
+
     existing_titles: set[str] = set()
     existing_urls: set[str] = set()
     if skip_duplicates:
@@ -971,14 +1122,17 @@ def bulk_create_recipes(
             if row["source_url"]:
                 existing_urls.add(str(row["source_url"]).strip().lower())
 
+    max_id_row = conn.execute("SELECT COALESCE(MAX(id), 0) AS m FROM chef_recipes").fetchone()
+    max_id_before = int(max_id_row["m"]) if max_id_row else 0
+
     insert_sql = """
         INSERT INTO chef_recipes (
             title, subtitle, description, cuisine, category, servings,
             prep_minutes, cook_minutes, ingredients_json, steps_json,
             tags_json, equipment_json, calories, protein_g, carbs_g, fat_g,
-            source_type, source_url, image_url, notes, favorite, rating,
+            source_type, source_url, source_domain, image_url, notes, favorite, rating,
             cook_count, last_cooked_at, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, ?)
     """
     now_iso = datetime.now(timezone.utc).isoformat()
     imported_count = 0
@@ -1009,26 +1163,46 @@ def bulk_create_recipes(
         else:
             ings_clean, steps_clean = _normalize_recipe_ingredients_and_steps(payload)
 
+        servings_val = max(1, int(payload.get("servings") or 4))
+        subtitle_val = str(payload.get("subtitle") or "").strip()
+        src_domain = str(payload.get("source_domain") or "").strip().lower() or extract_source_domain(src_url, subtitle_val)
+
+        cal_val = int(payload["calories"]) if payload.get("calories") is not None else None
+        prot_val = int(payload["protein_g"]) if payload.get("protein_g") is not None else None
+        carb_val = int(payload["carbs_g"]) if payload.get("carbs_g") is not None else None
+        fat_val = int(payload["fat_g"]) if payload.get("fat_g") is not None else None
+        if cal_val is None and ings_clean:
+            est = estimate_nutrition_offline(ings_clean, servings_val)
+            if est:
+                cal_val = est["calories"]
+                if prot_val is None:
+                    prot_val = est["protein_g"]
+                if carb_val is None:
+                    carb_val = est["carbs_g"]
+                if fat_val is None:
+                    fat_val = est["fat_g"]
+
         batch_rows.append(
             (
                 title,
-                str(payload.get("subtitle") or "").strip(),
+                subtitle_val,
                 str(payload.get("description") or "").strip(),
                 str(payload.get("cuisine") or "").strip(),
                 str(payload.get("category") or "Dinner").strip() or "Dinner",
-                max(1, int(payload.get("servings") or 4)),
+                servings_val,
                 max(0, int(payload.get("prep_minutes") if payload.get("prep_minutes") is not None else 15)),
                 max(0, int(payload.get("cook_minutes") if payload.get("cook_minutes") is not None else 25)),
                 json.dumps(ings_clean),
                 json.dumps(steps_clean),
                 json.dumps([str(t).strip() for t in (payload.get("tags") or []) if str(t).strip()]),
                 json.dumps([str(e).strip() for e in (payload.get("equipment") or []) if str(e).strip()]),
-                int(payload["calories"]) if payload.get("calories") is not None else None,
-                int(payload["protein_g"]) if payload.get("protein_g") is not None else None,
-                int(payload["carbs_g"]) if payload.get("carbs_g") is not None else None,
-                int(payload["fat_g"]) if payload.get("fat_g") is not None else None,
+                cal_val,
+                prot_val,
+                carb_val,
+                fat_val,
                 str(payload.get("source_type") or "dataset").strip() or "dataset",
                 src_url,
+                src_domain,
                 str(payload.get("image_url") or "").strip(),
                 str(payload.get("notes") or "").strip(),
                 1 if payload.get("favorite") else 0,
@@ -1049,6 +1223,18 @@ def bulk_create_recipes(
     if batch_rows:
         conn.executemany(insert_sql, batch_rows)
         conn.commit()
+
+    if imported_count > 0:
+        try:
+            new_ids = [
+                int(r[0])
+                for r in conn.execute(
+                    "SELECT id FROM chef_recipes WHERE id > ? ORDER BY id", (max_id_before,)
+                ).fetchall()
+            ]
+            index_recipe_ids(conn, new_ids)
+        except Exception:
+            pass
 
     return {
         "imported_count": imported_count,
@@ -1107,6 +1293,13 @@ def update_recipe(conn: sqlite3.Connection, recipe_id: int, updates: Dict[str, A
             }
         )
 
+    from .nutrition_engine import extract_source_domain
+    from .search_engine import index_single_recipe
+
+    subtitle_val = str(merged.get("subtitle") or "").strip()
+    src_url = str(merged.get("source_url") or "").strip()
+    src_domain = str(merged.get("source_domain") or "").strip().lower() or extract_source_domain(src_url, subtitle_val)
+
     conn.execute(
         """
         UPDATE chef_recipes SET
@@ -1114,13 +1307,13 @@ def update_recipe(conn: sqlite3.Connection, recipe_id: int, updates: Dict[str, A
             servings = ?, prep_minutes = ?, cook_minutes = ?,
             ingredients_json = ?, steps_json = ?, tags_json = ?, equipment_json = ?,
             calories = ?, protein_g = ?, carbs_g = ?, fat_g = ?,
-            source_type = ?, source_url = ?, image_url = ?, notes = ?,
+            source_type = ?, source_url = ?, source_domain = ?, image_url = ?, notes = ?,
             favorite = ?, rating = ?, updated_at = ?
         WHERE id = ?
         """,
         (
             str(merged.get("title") or "").strip() or existing["title"],
-            str(merged.get("subtitle") or "").strip(),
+            subtitle_val,
             str(merged.get("description") or "").strip(),
             str(merged.get("cuisine") or "").strip(),
             str(merged.get("category") or "Dinner").strip() or "Dinner",
@@ -1136,7 +1329,8 @@ def update_recipe(conn: sqlite3.Connection, recipe_id: int, updates: Dict[str, A
             int(merged["carbs_g"]) if merged.get("carbs_g") is not None else None,
             int(merged["fat_g"]) if merged.get("fat_g") is not None else None,
             str(merged.get("source_type") or "manual").strip(),
-            str(merged.get("source_url") or "").strip(),
+            src_url,
+            src_domain,
             str(merged.get("image_url") or "").strip(),
             str(merged.get("notes") or "").strip(),
             1 if merged.get("favorite") else 0,
@@ -1146,13 +1340,114 @@ def update_recipe(conn: sqlite3.Connection, recipe_id: int, updates: Dict[str, A
         ),
     )
     conn.commit()
+    try:
+        index_single_recipe(conn, recipe_id)
+    except Exception:
+        pass
     return get_recipe(conn, recipe_id)
 
 
 def delete_recipe(conn: sqlite3.Connection, recipe_id: int) -> bool:
+    from .search_engine import remove_recipe_from_index
+
     cur = conn.execute("DELETE FROM chef_recipes WHERE id = ?", (recipe_id,))
     conn.commit()
+    if cur.rowcount > 0:
+        try:
+            remove_recipe_from_index(conn, recipe_id)
+        except Exception:
+            pass
     return cur.rowcount > 0
+
+
+def list_collections(conn: sqlite3.Connection) -> List[Dict[str, Any]]:
+    rows = conn.execute(
+        """
+        SELECT c.id, c.name, c.description, c.color, c.created_at,
+               COUNT(ci.recipe_id) AS recipe_count
+        FROM chef_collections c
+        LEFT JOIN chef_collection_items ci ON ci.collection_id = c.id
+        GROUP BY c.id
+        ORDER BY c.id ASC
+        """
+    ).fetchall()
+    return [
+        {
+            "id": int(r["id"]),
+            "name": str(r["name"]),
+            "description": str(r["description"] or ""),
+            "color": str(r["color"] or "orange"),
+            "recipe_count": int(r["recipe_count"] or 0),
+            "created_at": str(r["created_at"]),
+        }
+        for r in rows
+    ]
+
+
+def create_collection(
+    conn: sqlite3.Connection,
+    *,
+    name: str,
+    description: str = "",
+    color: str = "orange",
+) -> Dict[str, Any]:
+    clean_name = name.strip()
+    if not clean_name:
+        raise ValueError("Collection name is required.")
+    now_iso = datetime.now(timezone.utc).isoformat()
+    existing = conn.execute(
+        "SELECT id FROM chef_collections WHERE LOWER(name) = LOWER(?)", (clean_name,)
+    ).fetchone()
+    if existing is not None:
+        cid = int(existing["id"])
+    else:
+        cur = conn.execute(
+            "INSERT INTO chef_collections (name, description, color, created_at) VALUES (?, ?, ?, ?)",
+            (clean_name, description.strip(), (color or "orange").strip() or "orange", now_iso),
+        )
+        conn.commit()
+        cid = int(cur.lastrowid)
+    for c in list_collections(conn):
+        if c["id"] == cid:
+            return c
+    raise ValueError("Collection could not be loaded.")
+
+
+def delete_collection(conn: sqlite3.Connection, collection_id: int) -> bool:
+    cur = conn.execute("DELETE FROM chef_collections WHERE id = ?", (collection_id,))
+    conn.commit()
+    return cur.rowcount > 0
+
+
+def add_recipe_to_collection(conn: sqlite3.Connection, collection_id: int, recipe_id: int) -> List[int]:
+    if conn.execute("SELECT 1 FROM chef_collections WHERE id = ?", (collection_id,)).fetchone() is None:
+        raise ValueError(f"Collection #{collection_id} not found.")
+    if conn.execute("SELECT 1 FROM chef_recipes WHERE id = ?", (recipe_id,)).fetchone() is None:
+        raise ValueError(f"Recipe #{recipe_id} not found.")
+    now_iso = datetime.now(timezone.utc).isoformat()
+    conn.execute(
+        "INSERT OR IGNORE INTO chef_collection_items (collection_id, recipe_id, added_at) VALUES (?, ?, ?)",
+        (collection_id, recipe_id, now_iso),
+    )
+    conn.commit()
+    return get_recipe_collection_ids(conn, recipe_id)
+
+
+def remove_recipe_from_collection(conn: sqlite3.Connection, collection_id: int, recipe_id: int) -> List[int]:
+    conn.execute(
+        "DELETE FROM chef_collection_items WHERE collection_id = ? AND recipe_id = ?",
+        (collection_id, recipe_id),
+    )
+    conn.commit()
+    return get_recipe_collection_ids(conn, recipe_id)
+
+
+def get_recipe_collection_ids(conn: sqlite3.Connection, recipe_id: int) -> List[int]:
+    rows = conn.execute(
+        "SELECT collection_id FROM chef_collection_items WHERE recipe_id = ? ORDER BY collection_id",
+        (recipe_id,),
+    ).fetchall()
+    return [int(r["collection_id"]) for r in rows]
 
 
 def toggle_favorite(conn: sqlite3.Connection, recipe_id: int) -> Optional[Dict[str, Any]]:

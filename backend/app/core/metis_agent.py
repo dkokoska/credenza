@@ -607,18 +607,27 @@ METIS_TOOLS: List[Dict[str, Any]] = [
     },
     {
         "name": "manage_chef_kitchen",
-        "description": "Manage Chef meals, grocery items, Telegram grocery push, and proactive thaw/prep reminders ('tonight', 'add_grocery', 'send_grocery_telegram', 'set_prep_reminder', 'plan_meal').",
+        "description": "Search Chef's 83k+ recipe library, manage meals, build zero-waste menus, add grocery items, push groceries to Telegram, and set thaw/prep reminders.",
         "parameters": {
             "type": "OBJECT",
             "properties": {
                 "action": {
                     "type": "STRING",
-                    "description": "One of: 'tonight', 'add_grocery', 'send_grocery_telegram', 'set_prep_reminder', 'plan_meal'.",
+                    "description": "One of: 'tonight', 'search_recipes', 'zero_waste_plan', 'add_grocery', 'send_grocery_telegram', 'set_prep_reminder', 'plan_meal'.",
                 },
+                "query": {"type": "STRING", "description": "Search keyword or mood when action='search_recipes'."},
+                "cuisine": {"type": "STRING", "description": "Cuisine filter e.g. French, Italian when action='search_recipes'."},
+                "source_domain": {"type": "STRING", "description": "Domain filter e.g. seriouseats.com when action='search_recipes'."},
+                "scope": {"type": "STRING", "description": "'all', 'cookbook', or 'library' when action='search_recipes' or 'zero_waste_plan'."},
+                "max_minutes": {"type": "INTEGER", "description": "Optional max total cooking minutes."},
+                "max_calories": {"type": "INTEGER", "description": "Optional max calories per serving."},
+                "min_protein": {"type": "INTEGER", "description": "Optional minimum protein grams per serving."},
+                "days": {"type": "INTEGER", "description": "Number of days (default 5) when action='zero_waste_plan'."},
+                "save_to_plan": {"type": "BOOLEAN", "description": "When action='zero_waste_plan', set true to save entries into Meal Plan."},
                 "items": {
                     "type": "ARRAY",
                     "items": {"type": "STRING"},
-                    "description": "Grocery item strings when action='add_grocery'.",
+                    "description": "Grocery item strings (action='add_grocery') or on-hand ingredients (action='search_recipes').",
                 },
                 "plan_date": {"type": "STRING", "description": "YYYY-MM-DD target date (defaults to today ET)."},
                 "meal_slot": {"type": "STRING", "description": "Meal slot: 'dinner', 'lunch', 'breakfast', or 'prep'."},
@@ -730,7 +739,7 @@ def build_metis_system_instruction(
         "- Memory & Nudges: use `manage_mentor_memory` whenever the user asks to edit, refine, pin/unpin, or delete/forget an existing memory (never create duplicates when editing), and use `manage_metis_nudges` to check or clear proactive nudges.\n"
         "- Tiered Guardrails: execute UI navigation, Desk switching, Spotify playback, Desk Timer control, lookups, Sidequest map highlights, and self-emails right away; use `stage_guarded_financial_action` for portfolio trades/cash edits, and note that external emails staged via `send_email_via_metis` require an on-screen or Telegram button tap.\n"
         "- Gaming Co-Pilot: in Sidequest keep hints spoiler-light unless asked for spoilers, and pan Monitor 2 automatically when focusing resources/pins. You can also host Trivia Duel, 20 Questions, Tactical Riddles, and Parlor hints via `play_interactive_game`.\n"
-        "- Kitchen & Chef: use `query_suite_app(app_id='chef')` or `manage_chef_kitchen` for 'what's for dinner?', adding grocery items, sending the grocery list to Telegram, scheduling meals, and setting proactive thaw/prep reminders.\n"
+        "- Kitchen & Chef: use `query_suite_app(app_id='chef')` or `manage_chef_kitchen` to search all 83,000+ indexed recipes by ingredient/cuisine/calories/source (`action='search_recipes'`), build zero-waste weekly dinner menus sharing perishables (`action='zero_waste_plan'`), check tonight's dinner, manage groceries/Telegram push, and set proactive thaw/prep reminders.\n"
         f"{voice_rules}\n"
         f"CURRENT MARKET SESSION: {tape_hint}\n"
         f"CONNECTED COMMS: Gmail={gmail_status} | Telegram={tg_status}\n"
@@ -1798,6 +1807,7 @@ def execute_metis_tool(
                 list_meal_plan,
                 list_recipes,
             )
+            from ..apps.chef.search_engine import search_recipes_indexed
 
             init_chef_db()
             cconn = get_chef_connection()
@@ -1808,7 +1818,8 @@ def execute_metis_tool(
                 plan_week = list_meal_plan(cconn, start_date=today_str, end_date=week_end)
                 tonight = [m for m in plan_week if m["plan_date"] == today_str]
                 groceries = [g for g in list_grocery_items(cconn) if not g["checked"]]
-                recipes = list_recipes(cconn, q=q, limit=10)
+                total_recipes = int(cconn.execute("SELECT COUNT(*) FROM chef_recipes").fetchone()[0])
+                recipes = search_recipes_indexed(cconn, q=q, limit=10) if q else list_recipes(cconn, limit=10)
 
                 if act == "groceries":
                     add_action_card(
@@ -1827,7 +1838,7 @@ def execute_metis_tool(
                 subtitle_txt = (
                     ", ".join((m["recipe"]["title"] if m.get("recipe") else m["custom_title"]) or "Planned meal" for m in tonight)
                     if tonight
-                    else f"{len(recipes)} saved recipe(s) · {len(groceries)} grocery item(s)"
+                    else f"{total_recipes:,} indexed recipes · {len(groceries)} grocery item(s)"
                 )
                 add_action_card(
                     cards,
@@ -1841,6 +1852,7 @@ def execute_metis_tool(
                 )
                 return {
                     "today_date": today_str,
+                    "total_recipes": total_recipes,
                     "tonight_meals": tonight,
                     "week_plan": plan_week,
                     "unchecked_grocery_count": len(groceries),
@@ -1851,11 +1863,13 @@ def execute_metis_tool(
                             "title": r["title"],
                             "total_minutes": r["total_minutes"],
                             "calories": r["calories"],
+                            "protein_g": r["protein_g"],
                             "cuisine": r["cuisine"],
+                            "source_domain": r.get("source_domain") or "",
                         }
                         for r in recipes
                     ],
-                }, f"Loaded Chef: {len(tonight)} meal(s) tonight, {len(plan_week)} this week, {len(groceries)} grocery items"
+                }, f"Loaded Chef ({total_recipes:,} recipes): {len(tonight)} meal(s) tonight, {len(plan_week)} this week, {len(groceries)} grocery items"
             finally:
                 cconn.close()
 
@@ -2179,6 +2193,146 @@ def execute_metis_tool(
             today_str = _eastern_now().date().isoformat()
             p_date = str(args.get("plan_date") or today_str).strip() or today_str
             slot = str(args.get("meal_slot") or "dinner").strip().lower() or "dinner"
+
+            if act == "search_recipes":
+                from ..apps.chef.search_engine import (
+                    match_vault_recipes_indexed,
+                    search_recipes_indexed,
+                )
+
+                raw_ings = args.get("items") or []
+                if isinstance(raw_ings, str):
+                    raw_ings = [x.strip() for x in raw_ings.split(",") if x.strip()]
+                q_str = str(args.get("query") or "").strip()
+                cuis = str(args.get("cuisine") or "").strip()
+                dom = str(args.get("source_domain") or "").strip()
+                scope_val = str(args.get("scope") or "all").strip()
+                max_m = int(args["max_minutes"]) if args.get("max_minutes") is not None else None
+                max_c = int(args["max_calories"]) if args.get("max_calories") is not None else None
+                min_p = int(args["min_protein"]) if args.get("min_protein") is not None else None
+
+                if raw_ings:
+                    res = match_vault_recipes_indexed(
+                        cconn,
+                        ingredients=[str(x) for x in raw_ings],
+                        mood=q_str,
+                        max_minutes=max_m,
+                        max_calories=max_c,
+                        min_protein=min_p,
+                        cuisine=cuis,
+                        scope=scope_val,
+                        use_pantry=True,
+                        limit=10,
+                    )
+                    for m in res["matches"][:3]:
+                        r = m["recipe"]
+                        add_action_card(
+                            cards,
+                            {
+                                "id": f"chef-recipe-{r['id']}",
+                                "title": r["title"],
+                                "subtitle": f"{m['match_pct']}% match · {r['total_minutes']}m · {r['calories'] or '—'} kcal",
+                                "badge": "Cook Mode",
+                                "action_hash": f"#/chef/cook/{r['id']}",
+                            },
+                        )
+                    return {
+                        "searched_count": res["searched_count"],
+                        "recipes": [
+                            {
+                                "id": m["recipe"]["id"],
+                                "title": m["recipe"]["title"],
+                                "cuisine": m["recipe"]["cuisine"],
+                                "total_minutes": m["recipe"]["total_minutes"],
+                                "calories": m["recipe"]["calories"],
+                                "protein_g": m["recipe"]["protein_g"],
+                                "match_pct": m["match_pct"],
+                                "matched_ingredients": m["matched_ingredients"],
+                                "missing_ingredients": m["missing_ingredients"],
+                            }
+                            for m in res["matches"]
+                        ],
+                    }, f"Found {len(res['matches'])} ingredient-matched recipe(s) across {res['searched_count']:,}"
+
+                recs = search_recipes_indexed(
+                    cconn,
+                    q=q_str,
+                    scope=scope_val,
+                    cuisine=cuis,
+                    source_domain=dom,
+                    max_minutes=max_m,
+                    max_calories=max_c,
+                    min_protein=min_p,
+                    limit=12,
+                )
+                for r in recs[:3]:
+                    add_action_card(
+                        cards,
+                        {
+                            "id": f"chef-recipe-{r['id']}",
+                            "title": r["title"],
+                            "subtitle": f"{r['total_minutes']}m · {r['calories'] or '—'} kcal · {r['cuisine'] or r['category']}",
+                            "badge": "Cook Mode",
+                            "action_hash": f"#/chef/cook/{r['id']}",
+                        },
+                    )
+                return {
+                    "count": len(recs),
+                    "recipes": [
+                        {
+                            "id": r["id"],
+                            "title": r["title"],
+                            "cuisine": r["cuisine"],
+                            "source_domain": r.get("source_domain") or "",
+                            "total_minutes": r["total_minutes"],
+                            "calories": r["calories"],
+                            "protein_g": r["protein_g"],
+                        }
+                        for r in recs
+                    ],
+                }, f"Found {len(recs)} Chef recipe(s)"
+
+            if act == "zero_waste_plan":
+                from ..apps.chef.search_engine import build_zero_waste_week_plan
+
+                days_n = int(args.get("days") or 5)
+                plan = build_zero_waste_week_plan(
+                    cconn,
+                    start_date=p_date,
+                    days=days_n,
+                    max_minutes=int(args["max_minutes"]) if args.get("max_minutes") is not None else None,
+                    max_calories=int(args["max_calories"]) if args.get("max_calories") is not None else None,
+                    scope=str(args.get("scope") or "all"),
+                )
+                saved_cnt = 0
+                if args.get("save_to_plan"):
+                    for ent in plan["entries"]:
+                        create_meal_plan_entry(cconn, ent)
+                        saved_cnt += 1
+                add_action_card(
+                    cards,
+                    {
+                        "id": "chef-zero-waste-plan",
+                        "title": f"Zero-Waste Menu ({len(plan['entries'])} dinners)",
+                        "subtitle": plan["savings_summary"][:120],
+                        "badge": "Meal Plan",
+                        "action_hash": "#/chef/plan",
+                    },
+                )
+                return {
+                    "saved": saved_cnt,
+                    "savings_summary": plan["savings_summary"],
+                    "shared_perishables": plan["shared_perishables"],
+                    "entries": [
+                        {
+                            "plan_date": e["plan_date"],
+                            "recipe_id": e["recipe_id"],
+                            "title": e["recipe"]["title"] if e.get("recipe") else e["custom_title"],
+                            "notes": e["notes"],
+                        }
+                        for e in plan["entries"]
+                    ],
+                }, plan["savings_summary"]
 
             if act == "tonight":
                 meals = list_meal_plan(cconn, start_date=p_date, end_date=p_date)
@@ -3043,6 +3197,7 @@ def run_metis_proactive_pulse(
     # 4. Chef Proactive Kitchen Prep / Thaw Reminders
     try:
         from ..apps.chef.db import get_chef_connection, init_chef_db, list_meal_plan
+        from ..apps.chef.search_engine import build_zero_waste_week_plan
 
         init_chef_db()
         cconn = get_chef_connection()
@@ -3071,6 +3226,29 @@ def run_metis_proactive_pulse(
                     )
                     if nudge:
                         created_nudges.append(nudge)
+
+            if not quiet and et_now.weekday() == 6 and 8 <= et_now.hour < 12:
+                next_monday = (et_now.date() + timedelta(days=1)).isoformat()
+                next_friday = (et_now.date() + timedelta(days=5)).isoformat()
+                upcoming = list_meal_plan(cconn, start_date=next_monday, end_date=next_friday)
+                if not upcoming:
+                    zw = build_zero_waste_week_plan(cconn, start_date=next_monday, days=5)
+                    if zw["entries"]:
+                        titles_preview = ", ".join(
+                            (e["recipe"]["title"] if e.get("recipe") else e["custom_title"])
+                            for e in zw["entries"][:3]
+                        )
+                        nudge = add_nudge_if_new(
+                            conn,
+                            dedup_key=f"chef_sunday_menu:{next_monday}",
+                            category="chef_prep",
+                            severity="normal",
+                            title="Sunday Zero-Waste Dinner Menu Ready",
+                            body=f"{zw['savings_summary']} Picks include {titles_preview}. Open Meal Plan to review & sync groceries.",
+                            action_hash="#/chef/plan",
+                        )
+                        if nudge:
+                            created_nudges.append(nudge)
         finally:
             cconn.close()
     except Exception:

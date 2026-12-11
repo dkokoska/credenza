@@ -4,6 +4,8 @@ import {
   Camera,
   ChefHat,
   Clock,
+  Compass,
+  Dices,
   Flame,
   Heart,
   Loader2,
@@ -16,6 +18,8 @@ import {
 import { chefApi } from "../api";
 import type {
   ChefSettings,
+  DiscoveryShelf,
+  RecipeItem,
   TonightAiSuggestion,
   TonightVaultMatch,
 } from "../types";
@@ -54,8 +58,12 @@ export const TonightStudioPage: React.FC<Props> = ({
   const [ingredients, setIngredients] = useState<string[]>([]);
   const [chipInput, setChipInput] = useState("");
   const [mood, setMood] = useState("");
+  const [cuisine, setCuisine] = useState("");
   const [maxMinutes, setMaxMinutes] = useState<string>("");
   const [maxCalories, setMaxCalories] = useState<string>("");
+  const [minProtein, setMinProtein] = useState<string>("");
+  const [usePantry, setUsePantry] = useState(true);
+  const [searchedCount, setSearchedCount] = useState<number>(0);
   const [vaultMatches, setVaultMatches] = useState<TonightVaultMatch[]>([]);
   const [aiSuggestions, setAiSuggestions] = useState<TonightAiSuggestion[]>([]);
   const [modelUsed, setModelUsed] = useState<string | null>(null);
@@ -65,13 +73,20 @@ export const TonightStudioPage: React.FC<Props> = ({
   const [buildingTitle, setBuildingTitle] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
+  const [shelves, setShelves] = useState<DiscoveryShelf[]>([]);
+  const [activeShelfId, setActiveShelfId] = useState<string>("weeknight_30");
+  const [roulettePicks, setRoulettePicks] = useState<RecipeItem[]>([]);
+  const [rouletteBusy, setRouletteBusy] = useState(false);
+
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settings, setSettings] = useState<ChefSettings>({
     default_servings: 4,
     dietary_notes: "",
     equipment: [],
+    pantry_staples: [],
   });
   const [gearInput, setGearInput] = useState("");
+  const [pantryInput, setPantryInput] = useState("");
   const [savingSettings, setSavingSettings] = useState(false);
 
   useEffect(() => {
@@ -80,8 +95,18 @@ export const TonightStudioPage: React.FC<Props> = ({
       .then(setSettings)
       .catch(() => {});
     chefApi
-      .matchTonight({ ingredients: [], include_ai: false })
-      .then((res) => setVaultMatches(res.vault_matches))
+      .matchTonight({ ingredients: [], use_pantry: true, include_ai: false })
+      .then((res) => {
+        setVaultMatches(res.vault_matches);
+        if (res.searched_count) setSearchedCount(res.searched_count);
+      })
+      .catch(() => {});
+    chefApi
+      .getDiscovery()
+      .then((res) => {
+        setShelves(res.shelves || []);
+        if (res.shelves?.[0]) setActiveShelfId(res.shelves[0].id);
+      })
       .catch(() => {});
   }, []);
 
@@ -103,11 +128,15 @@ export const TonightStudioPage: React.FC<Props> = ({
       const res = await chefApi.matchTonight({
         ingredients,
         mood,
+        cuisine: cuisine.trim(),
         max_minutes: maxMinutes ? Number(maxMinutes) : null,
         max_calories: maxCalories ? Number(maxCalories) : null,
+        min_protein: minProtein ? Number(minProtein) : null,
+        use_pantry: usePantry,
         include_ai: includeAi,
       });
       setVaultMatches(res.vault_matches);
+      if (res.searched_count) setSearchedCount(res.searched_count);
       setAiSuggestions(res.ai_suggestions);
       setModelUsed(res.model_used || null);
       if (res.ai_error) setAiError(res.ai_error);
@@ -115,6 +144,25 @@ export const TonightStudioPage: React.FC<Props> = ({
       setAiError(err instanceof Error ? err.message : "Failed to match recipes");
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleSpinRoulette = async () => {
+    setRouletteBusy(true);
+    setAiError(null);
+    try {
+      const res = await chefApi.spinRoulette({
+        category: "Dinner",
+        cuisine: cuisine.trim(),
+        max_minutes: maxMinutes ? Number(maxMinutes) : null,
+        max_calories: maxCalories ? Number(maxCalories) : null,
+        count: 3,
+      });
+      setRoulettePicks(res.recipes || []);
+    } catch (err) {
+      setAiError(err instanceof Error ? err.message : "Roulette spin failed");
+    } finally {
+      setRouletteBusy(false);
     }
   };
 
@@ -290,6 +338,54 @@ export const TonightStudioPage: React.FC<Props> = ({
                 }}
                 className="flex-1 px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs text-slate-100"
               />
+            </div>
+          </div>
+
+          <div className="border-t border-slate-800/80 pt-3">
+            <div className="text-xs text-slate-400 mb-1.5">
+              Persistent Pantry Staples ({(settings.pantry_staples || []).length} — counted as already on hand)
+            </div>
+            <div className="flex flex-wrap gap-1.5 mb-2 max-h-24 overflow-y-auto">
+              {(settings.pantry_staples || []).map((st) => (
+                <span
+                  key={st}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-[11px] text-emerald-200"
+                >
+                  {st}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setSettings((s) => ({
+                        ...s,
+                        pantry_staples: (s.pantry_staples || []).filter((x) => x !== st),
+                      }))
+                    }
+                    className="text-emerald-400 hover:text-rose-400"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </span>
+              ))}
+            </div>
+            <div className="flex gap-2">
+              <input
+                type="text"
+                placeholder="Add pantry staple (e.g. sesame oil, fish sauce, rice)..."
+                value={pantryInput}
+                onChange={(e) => setPantryInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && pantryInput.trim()) {
+                    e.preventDefault();
+                    const v = pantryInput.trim().toLowerCase();
+                    setSettings((s) => {
+                      const prev = s.pantry_staples || [];
+                      return { ...s, pantry_staples: prev.includes(v) ? prev : [...prev, v] };
+                    });
+                    setPantryInput("");
+                  }
+                }}
+                className="flex-1 px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs text-slate-100"
+              />
               <button
                 type="button"
                 onClick={handleSaveSettings}
@@ -384,30 +480,46 @@ export const TonightStudioPage: React.FC<Props> = ({
         </div>
 
         {/* Craving / Constraints & Actions */}
-        <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 pt-1">
+        <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 pt-1">
           <input
             type="text"
-            placeholder="Mood or craving (e.g. cozy skillet pasta, crisp high-protein, Asian flavors)..."
+            placeholder="Mood or craving (e.g. cozy skillet pasta, crisp high-protein)..."
             value={mood}
             onChange={(e) => setMood(e.target.value)}
-            className="sm:col-span-6 px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-sm text-slate-100 placeholder-slate-500"
+            className="sm:col-span-4 px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-sm text-slate-100 placeholder-slate-500"
+          />
+          <input
+            type="text"
+            placeholder="Cuisine (Italian, Asian...)"
+            value={cuisine}
+            onChange={(e) => setCuisine(e.target.value)}
+            className="sm:col-span-2 px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-sm text-slate-100 placeholder-slate-500"
           />
           <input
             type="number"
             min={5}
-            placeholder="Max min (e.g. 35)"
+            placeholder="Max min"
             value={maxMinutes}
             onChange={(e) => setMaxMinutes(e.target.value)}
-            className="sm:col-span-2 px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-sm text-slate-100 placeholder-slate-500"
+            className="sm:col-span-1 px-2.5 py-2 rounded-xl bg-slate-900 border border-slate-800 text-sm text-slate-100 placeholder-slate-500"
           />
           <input
             type="number"
             min={100}
             step={50}
-            placeholder="Max kcal/srv"
+            placeholder="Max kcal"
             value={maxCalories}
             onChange={(e) => setMaxCalories(e.target.value)}
-            className="sm:col-span-2 px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-sm text-slate-100 placeholder-slate-500"
+            className="sm:col-span-1 px-2.5 py-2 rounded-xl bg-slate-900 border border-slate-800 text-sm text-slate-100 placeholder-slate-500"
+          />
+          <input
+            type="number"
+            min={5}
+            step={5}
+            placeholder="Min g prot"
+            value={minProtein}
+            onChange={(e) => setMinProtein(e.target.value)}
+            className="sm:col-span-2 px-2.5 py-2 rounded-xl bg-slate-900 border border-slate-800 text-sm text-slate-100 placeholder-slate-500"
           />
           <button
             type="button"
@@ -418,6 +530,37 @@ export const TonightStudioPage: React.FC<Props> = ({
             {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
             {loading ? "Thinking..." : "Pitch Dinners"}
           </button>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs pt-0.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => handleFindDinner(false)}
+              disabled={loading}
+              className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-medium"
+            >
+              Match Library Only
+            </button>
+            <button
+              type="button"
+              onClick={handleSpinRoulette}
+              disabled={rouletteBusy}
+              className="px-3 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-amber-200 font-semibold flex items-center gap-1.5"
+            >
+              {rouletteBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Dices className="w-3.5 h-3.5" />}
+              Spin the Wheel
+            </button>
+          </div>
+          <label className="inline-flex items-center gap-1.5 text-slate-300 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={usePantry}
+              onChange={(e) => setUsePantry(e.target.checked)}
+              className="rounded border-slate-600 bg-slate-900 text-orange-500"
+            />
+            <span>Use Pantry Staples ({(settings.pantry_staples || []).length})</span>
+          </label>
         </div>
 
         {notice && (
@@ -503,13 +646,79 @@ export const TonightStudioPage: React.FC<Props> = ({
         </div>
       )}
 
+      {/* Roulette Surprise Picks */}
+      {roulettePicks.length > 0 && (
+        <div className="space-y-3">
+          <div className="flex items-center justify-between">
+            <h2 className="text-base font-semibold text-amber-200 flex items-center gap-2">
+              <Dices className="w-4 h-4 text-amber-400" />
+              Dinner Roulette Picks
+            </h2>
+            <button
+              type="button"
+              onClick={handleSpinRoulette}
+              className="text-xs text-amber-300 hover:text-amber-200"
+            >
+              Re-spin 🎲
+            </button>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            {roulettePicks.map((r) => (
+              <div
+                key={r.id}
+                className="bg-[#0d1424] border border-amber-500/30 rounded-2xl p-4 flex flex-col justify-between space-y-3"
+              >
+                <div className="space-y-1.5">
+                  <button
+                    type="button"
+                    onClick={() => onOpenRecipe(r.id)}
+                    className="text-left font-bold text-sm text-slate-100 hover:text-amber-300 leading-snug"
+                  >
+                    {r.title}
+                  </button>
+                  <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
+                    {r.cuisine && <span className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300">{r.cuisine}</span>}
+                    <span>{r.total_minutes}m</span>
+                    {r.calories != null && <span>{r.calories} kcal</span>}
+                    {r.protein_g != null && <span className="text-emerald-300">{r.protein_g}g P</span>}
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => onOpenCook(r.id)}
+                    className="flex-1 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs"
+                  >
+                    Cook This
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handlePlanTonight(r.id, r.title)}
+                    className="px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs"
+                  >
+                    <Calendar className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* Vault Matches */}
       <div className="space-y-3">
-        <div className="flex items-center justify-between">
-          <h2 className="text-base font-semibold text-slate-100 flex items-center gap-2">
-            <UtensilsCrossed className="w-4 h-4 text-amber-400" />
-            {ingredients.length > 0 ? "Best Matches in Your Vault" : "Ready From Your Recipe Vault"}
-          </h2>
+        <div className="flex items-center justify-between flex-wrap gap-2">
+          <div className="flex items-center gap-2.5">
+            <h2 className="text-base font-semibold text-slate-100 flex items-center gap-2">
+              <UtensilsCrossed className="w-4 h-4 text-amber-400" />
+              {ingredients.length > 0 ? "Best Matches in Your Library" : "Ready From Your Recipe Library"}
+            </h2>
+            {searchedCount > 0 && (
+              <span className="text-[11px] px-2 py-0.5 rounded-full bg-slate-800 border border-slate-700 text-slate-300">
+                Searched {searchedCount.toLocaleString()} recipes
+              </span>
+            )}
+          </div>
           <button
             type="button"
             onClick={() => onNavigateHash("#/chef/vault")}
@@ -533,7 +742,7 @@ export const TonightStudioPage: React.FC<Props> = ({
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
-            {vaultMatches.map(({ recipe, match_pct, matched_ingredients, missing_ingredients }) => (
+            {vaultMatches.map(({ recipe, match_pct, matched_ingredients, pantry_matched, missing_ingredients, missing_count }) => (
               <div
                 key={recipe.id}
                 className="bg-[#0d1424] border border-slate-800 hover:border-orange-500/40 rounded-2xl p-4 flex flex-col justify-between space-y-3 transition"
@@ -555,6 +764,7 @@ export const TonightStudioPage: React.FC<Props> = ({
                         {match_pct}% match
                       </span>
                     )}
+                    {recipe.cuisine && <span className="text-cyan-300/90">{recipe.cuisine}</span>}
                     <span className="inline-flex items-center gap-1">
                       <Clock className="w-3.5 h-3.5 text-amber-400" />
                       {recipe.total_minutes}m
@@ -565,17 +775,30 @@ export const TonightStudioPage: React.FC<Props> = ({
                         {recipe.calories} kcal
                       </span>
                     )}
+                    {recipe.protein_g != null && recipe.protein_g > 0 && (
+                      <span className="text-emerald-300/90">{recipe.protein_g}g P</span>
+                    )}
                   </div>
                   {matched_ingredients.length > 0 && (
                     <div className="text-[11px] text-emerald-300/90">
                       Have: {matched_ingredients.slice(0, 4).join(", ")}
                     </div>
                   )}
-                  {missing_ingredients.length > 0 && ingredients.length > 0 && (
+                  {pantry_matched && pantry_matched.length > 0 && (
                     <div className="text-[11px] text-slate-400">
-                      Need: {missing_ingredients.slice(0, 4).join(", ")}
-                      {missing_ingredients.length > 4 ? ` +${missing_ingredients.length - 4}` : ""}
+                      Pantry: {pantry_matched.slice(0, 3).join(", ")}
+                      {pantry_matched.length > 3 ? ` +${pantry_matched.length - 3}` : ""}
                     </div>
+                  )}
+                  {ingredients.length > 0 && (
+                    missing_ingredients.length > 0 ? (
+                      <div className="text-[11px] text-amber-300/90">
+                        Missing {missing_count ?? missing_ingredients.length}: {missing_ingredients.slice(0, 4).join(", ")}
+                        {missing_ingredients.length > 4 ? ` +${missing_ingredients.length - 4}` : ""}
+                      </div>
+                    ) : (
+                      <div className="text-[11px] text-emerald-400 font-medium">All ingredients covered ✓</div>
+                    )
                   )}
                 </div>
 
@@ -601,6 +824,80 @@ export const TonightStudioPage: React.FC<Props> = ({
           </div>
         )}
       </div>
+
+      {/* Discovery Shelves */}
+      {shelves.length > 0 && (() => {
+        const activeShelf = shelves.find((s) => s.id === activeShelfId) || shelves[0];
+        return (
+          <div className="space-y-3 border-t border-slate-800 pt-5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-base font-semibold text-slate-100 flex items-center gap-2">
+                <Compass className="w-4 h-4 text-orange-400" />
+                Discover From Your Library
+              </h2>
+              <div className="flex flex-wrap gap-1.5">
+                {shelves.map((sh) => (
+                  <button
+                    key={sh.id}
+                    type="button"
+                    onClick={() => setActiveShelfId(sh.id)}
+                    className={`px-2.5 py-1 rounded-lg text-xs border transition ${
+                      sh.id === activeShelf.id
+                        ? "bg-orange-500/20 border-orange-500/40 text-orange-200 font-semibold"
+                        : "bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200"
+                    }`}
+                  >
+                    {sh.title}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <p className="text-xs text-slate-400">{activeShelf.subtitle}</p>
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3">
+              {activeShelf.recipes.map((r) => (
+                <div
+                  key={r.id}
+                  className="bg-[#0d1424] border border-slate-800 hover:border-orange-500/35 rounded-xl p-3.5 flex flex-col justify-between space-y-2.5"
+                >
+                  <div className="space-y-1">
+                    <button
+                      type="button"
+                      onClick={() => onOpenRecipe(r.id)}
+                      className="text-left font-semibold text-sm text-slate-100 hover:text-orange-300 leading-snug line-clamp-2"
+                    >
+                      {r.title}
+                    </button>
+                    <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-400">
+                      {r.source_domain && <span className="text-orange-300/90">{r.source_domain}</span>}
+                      {r.cuisine && <span className="text-cyan-300/90">{r.cuisine}</span>}
+                      <span>{r.total_minutes}m</span>
+                      {r.calories != null && <span>{r.calories} kcal</span>}
+                      {r.protein_g != null && <span className="text-emerald-300">{r.protein_g}g P</span>}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => onOpenCook(r.id)}
+                      className="flex-1 py-1.5 rounded-lg bg-orange-500/15 hover:bg-orange-500/25 border border-orange-500/35 text-orange-200 text-xs font-semibold"
+                    >
+                      Cook Now
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handlePlanTonight(r.id, r.title)}
+                      className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs"
+                      title="Plan for tonight"
+                    >
+                      <Calendar className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 };

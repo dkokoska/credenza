@@ -1,15 +1,21 @@
 import { request } from "../../core/http";
 import type {
+  ChefEnrichResult,
+  ChefLibraryStats,
   ChefOverview,
   ChefSettings,
+  CollectionItem,
   CookLogItem,
   DatasetImportResponse,
   DatasetPreviewResponse,
+  DiscoveryResponse,
   GroceryItem,
   MealPlanEntryItem,
+  PolishRecipeDraft,
   RecipeDraft,
   RecipeItem,
   TonightMatchResponse,
+  ZeroWastePlanResponse,
 } from "./types";
 
 export const chefApi = {
@@ -26,23 +32,97 @@ export const chefApi = {
   listRecipes: (params?: {
     q?: string;
     category?: string;
+    cuisine?: string;
+    source_domain?: string;
+    quality_tier?: string;
+    scope?: string;
+    collection_id?: number | null;
     favorite_only?: boolean;
     max_minutes?: number | null;
     max_calories?: number | null;
+    min_protein?: number | null;
     tag?: string;
     limit?: number;
+    offset?: number;
   }) => {
     const qs = new URLSearchParams();
     if (params?.q) qs.set("q", params.q);
     if (params?.category && params.category !== "all") qs.set("category", params.category);
+    if (params?.cuisine && params.cuisine !== "all") qs.set("cuisine", params.cuisine);
+    if (params?.source_domain && params.source_domain !== "all") qs.set("source_domain", params.source_domain);
+    if (params?.quality_tier && params.quality_tier !== "all") qs.set("quality_tier", params.quality_tier);
+    if (params?.scope && params.scope !== "all") qs.set("scope", params.scope);
+    if (params?.collection_id) qs.set("collection_id", String(params.collection_id));
     if (params?.favorite_only) qs.set("favorite_only", "true");
     if (params?.max_minutes) qs.set("max_minutes", String(params.max_minutes));
     if (params?.max_calories) qs.set("max_calories", String(params.max_calories));
+    if (params?.min_protein) qs.set("min_protein", String(params.min_protein));
     if (params?.tag) qs.set("tag", params.tag);
     if (params?.limit) qs.set("limit", String(params.limit));
+    if (params?.offset) qs.set("offset", String(params.offset));
     const tail = qs.toString();
     return request<RecipeItem[]>(`/api/chef/recipes${tail ? `?${tail}` : ""}`);
   },
+
+  getLibraryStats: () => request<ChefLibraryStats>("/api/chef/library/stats"),
+
+  enrichLibrary: (payload?: {
+    compute_nutrition?: boolean;
+    normalize_taxonomy?: boolean;
+    deduplicate?: boolean;
+    rebuild_index?: boolean;
+  }) =>
+    request<ChefEnrichResult>("/api/chef/library/enrich", {
+      method: "POST",
+      body: JSON.stringify(payload || {}),
+      timeoutMs: 300_000,
+    }),
+
+  getDiscovery: () => request<DiscoveryResponse>("/api/chef/discover"),
+
+  spinRoulette: (payload?: {
+    category?: string;
+    cuisine?: string;
+    max_minutes?: number | null;
+    max_calories?: number | null;
+    quality_tier?: string;
+    count?: number;
+  }) =>
+    request<{ recipes: RecipeItem[] }>("/api/chef/discover/roulette", {
+      method: "POST",
+      body: JSON.stringify(payload || {}),
+    }),
+
+  polishRecipe: (recipeId: number) =>
+    request<PolishRecipeDraft>(`/api/chef/recipes/${recipeId}/polish`, {
+      method: "POST",
+    }),
+
+  listCollections: () => request<CollectionItem[]>("/api/chef/collections"),
+
+  createCollection: (payload: { name: string; description?: string; color?: string }) =>
+    request<CollectionItem>("/api/chef/collections", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  deleteCollection: (collectionId: number) =>
+    request<{ deleted: number }>(`/api/chef/collections/${collectionId}`, {
+      method: "DELETE",
+    }),
+
+  addRecipeToCollection: (collectionId: number, recipeId: number) =>
+    request<{ collection_ids: number[] }>(`/api/chef/collections/${collectionId}/recipes/${recipeId}`, {
+      method: "POST",
+    }),
+
+  removeRecipeFromCollection: (collectionId: number, recipeId: number) =>
+    request<{ collection_ids: number[] }>(`/api/chef/collections/${collectionId}/recipes/${recipeId}`, {
+      method: "DELETE",
+    }),
+
+  getRecipeCollections: (recipeId: number) =>
+    request<{ collection_ids: number[] }>(`/api/chef/recipes/${recipeId}/collections`),
 
   getRecipe: (id: number) => request<RecipeItem>(`/api/chef/recipes/${id}`),
 
@@ -193,6 +273,10 @@ export const chefApi = {
     mood?: string;
     max_minutes?: number | null;
     max_calories?: number | null;
+    min_protein?: number | null;
+    cuisine?: string;
+    scope?: string;
+    use_pantry?: boolean;
     include_ai?: boolean;
   }) =>
     request<TonightMatchResponse>("/api/chef/tonight", {
@@ -255,6 +339,19 @@ export const chefApi = {
 
   deleteMealPlanEntry: (entryId: number) =>
     request<{ deleted: number }>(`/api/chef/meal-plan/${entryId}`, { method: "DELETE" }),
+
+  buildZeroWastePlan: (payload: {
+    start_date: string;
+    days?: number;
+    max_minutes?: number | null;
+    max_calories?: number | null;
+    preferred_ingredients?: string[];
+    scope?: string;
+  }) =>
+    request<ZeroWastePlanResponse>("/api/chef/meal-plan/zero-waste", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
 
   autofillMealPlan: (start_date: string, days = 5, preferences = "") =>
     request<{

@@ -8,13 +8,14 @@ import {
   Loader2,
   Play,
   Plus,
+  Search,
   ShoppingCart,
   Sparkles,
   Trash2,
   X,
 } from "lucide-react";
 import { chefApi } from "../api";
-import type { MealPlanEntryItem, RecipeItem } from "../types";
+import type { MealPlanEntryItem, RecipeItem, ZeroWastePlanResponse } from "../types";
 import { addDaysYmd, todayLocalYmd } from "../utils";
 
 interface Props {
@@ -49,10 +50,15 @@ export const MealPlanPage: React.FC<Props> = ({ onOpenCook, onNavigateHash }) =>
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [prefsPrompt, setPrefsPrompt] = useState("");
+  const [zeroWastePreview, setZeroWastePreview] = useState<ZeroWastePlanResponse | null>(null);
 
-  // Add meal modal state
+  // Add meal modal state (fast async search across 83k recipes)
   const [addingDate, setAddingDate] = useState<string | null>(null);
+  const [pickerQuery, setPickerQuery] = useState("");
+  const [pickerResults, setPickerResults] = useState<RecipeItem[]>([]);
+  const [pickerLoading, setPickerLoading] = useState(false);
   const [selectedRecipeId, setSelectedRecipeId] = useState<string>("");
+  const [selectedRecipeTitle, setSelectedRecipeTitle] = useState<string>("");
   const [customTitle, setCustomTitle] = useState("");
   const [mealSlot, setMealSlot] = useState("dinner");
   const [servings, setServings] = useState(4);
@@ -70,10 +76,11 @@ export const MealPlanPage: React.FC<Props> = ({ onOpenCook, onNavigateHash }) =>
     try {
       const [planRows, recs] = await Promise.all([
         chefApi.listMealPlan(weekStart, weekEnd),
-        chefApi.listRecipes(),
+        chefApi.listRecipes({ limit: 25 }),
       ]);
       setEntries(planRows);
       setRecipes(recs);
+      setPickerResults(recs);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load meal plan");
     } finally {
@@ -84,6 +91,20 @@ export const MealPlanPage: React.FC<Props> = ({ onOpenCook, onNavigateHash }) =>
   useEffect(() => {
     loadData();
   }, [loadData]);
+
+  useEffect(() => {
+    if (!addingDate) return;
+    const timer = setTimeout(async () => {
+      setPickerLoading(true);
+      try {
+        const list = await chefApi.listRecipes({ q: pickerQuery.trim(), limit: 20 });
+        setPickerResults(list);
+      } finally {
+        setPickerLoading(false);
+      }
+    }, 180);
+    return () => clearTimeout(timer);
+  }, [addingDate, pickerQuery]);
 
   const entriesByDate = useMemo(() => {
     const map: Record<string, MealPlanEntryItem[]> = {};
@@ -96,7 +117,10 @@ export const MealPlanPage: React.FC<Props> = ({ onOpenCook, onNavigateHash }) =>
 
   const handleOpenAdd = (dateStr: string) => {
     setAddingDate(dateStr);
-    setSelectedRecipeId(recipes[0] ? String(recipes[0].id) : "");
+    setPickerQuery("");
+    setPickerResults(recipes);
+    setSelectedRecipeId("");
+    setSelectedRecipeTitle("");
     setCustomTitle("");
     setMealSlot("dinner");
     setServings(4);
@@ -159,6 +183,56 @@ export const MealPlanPage: React.FC<Props> = ({ onOpenCook, onNavigateHash }) =>
       await loadData();
     } catch (err) {
       setError(err instanceof Error ? err.message : "AI autofill failed");
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleZeroWastePreview = async () => {
+    setBusyAction("zerowaste");
+    setError(null);
+    setNotice(null);
+    try {
+      const preferred = prefsPrompt
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const res = await chefApi.buildZeroWastePlan({
+        start_date: weekStart,
+        days: 5,
+        preferred_ingredients: preferred,
+      });
+      setZeroWastePreview(res);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Zero-waste planner failed");
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleApplyZeroWaste = async () => {
+    if (!zeroWastePreview) return;
+    setBusyAction("apply_zw");
+    setError(null);
+    try {
+      for (const item of zeroWastePreview.entries) {
+        await chefApi.createMealPlanEntry({
+          plan_date: item.plan_date,
+          meal_slot: item.meal_slot,
+          recipe_id: item.recipe_id,
+          custom_title: item.custom_title,
+          servings: item.servings,
+          prep_reminder_time: item.prep_reminder_time,
+          prep_reminder_text: item.prep_reminder_text,
+          notes: item.notes,
+        });
+      }
+      const msg = zeroWastePreview.savings_summary;
+      setZeroWastePreview(null);
+      setNotice(msg);
+      await loadData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed applying zero-waste week");
     } finally {
       setBusyAction(null);
     }
@@ -234,11 +308,20 @@ export const MealPlanPage: React.FC<Props> = ({ onOpenCook, onNavigateHash }) =>
         <button
           type="button"
           onClick={handleAutofill}
-          disabled={busyAction === "autofill"}
+          disabled={Boolean(busyAction)}
           className="px-3 py-1.5 rounded-lg bg-orange-500/15 hover:bg-orange-500/25 border border-orange-500/35 text-orange-200 text-xs font-semibold flex items-center gap-1.5"
         >
           {busyAction === "autofill" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
           Auto-Fill Mon–Fri (AI)
+        </button>
+        <button
+          type="button"
+          onClick={handleZeroWastePreview}
+          disabled={Boolean(busyAction)}
+          className="px-3 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-200 text-xs font-semibold flex items-center gap-1.5"
+        >
+          {busyAction === "zerowaste" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
+          Zero-Waste Week (Shared Perishables)
         </button>
         <button
           type="button"
@@ -248,6 +331,67 @@ export const MealPlanPage: React.FC<Props> = ({ onOpenCook, onNavigateHash }) =>
           Open Grocery List →
         </button>
       </div>
+
+      {/* Zero-Waste Preview Banner */}
+      {zeroWastePreview && (
+        <div className="bg-[#0d1424] border border-emerald-500/35 rounded-2xl p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="text-sm font-bold text-emerald-300">Zero-Waste Dinner Lineup Preview</div>
+              <div className="text-xs text-slate-300">{zeroWastePreview.savings_summary}</div>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={handleApplyZeroWaste}
+                disabled={busyAction === "apply_zw"}
+                className="px-3.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs"
+              >
+                {busyAction === "apply_zw" ? "Applying..." : "Apply Whole Week"}
+              </button>
+              <button
+                type="button"
+                onClick={() => setZeroWastePreview(null)}
+                className="px-2.5 py-1.5 rounded-lg bg-slate-800 text-xs text-slate-300"
+              >
+                Dismiss
+              </button>
+            </div>
+          </div>
+
+          {zeroWastePreview.shared_perishables.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+              <span className="text-slate-400 mr-1">Shared perishables:</span>
+              {zeroWastePreview.shared_perishables.map((sp) => (
+                <span
+                  key={sp.ingredient}
+                  className="px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-200"
+                  title={sp.recipe_titles.join(" · ")}
+                >
+                  {sp.ingredient} ({sp.count}×)
+                </span>
+              ))}
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-5 gap-2">
+            {zeroWastePreview.entries.map((ent) => (
+              <div key={ent.plan_date} className="p-2.5 rounded-xl bg-slate-900/90 border border-slate-800 space-y-1">
+                <div className="text-[10px] font-mono text-slate-400">{ent.plan_date}</div>
+                <div className="text-xs font-semibold text-slate-100 line-clamp-2">
+                  {ent.recipe?.title || ent.custom_title}
+                </div>
+                {ent.recipe && (
+                  <div className="text-[11px] text-slate-400">
+                    {ent.recipe.total_minutes}m
+                    {ent.recipe.calories ? ` · ${ent.recipe.calories} kcal` : ""}
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {notice && (
         <div className="px-3.5 py-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-300 flex items-center justify-between gap-2">
@@ -413,20 +557,65 @@ export const MealPlanPage: React.FC<Props> = ({ onOpenCook, onNavigateHash }) =>
               </div>
             </div>
 
-            <div>
-              <label className="block text-xs text-slate-400 mb-1">Saved Recipe</label>
-              <select
-                value={selectedRecipeId}
-                onChange={(e) => setSelectedRecipeId(e.target.value)}
-                className="w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-xs text-slate-100"
-              >
-                <option value="">— Custom / Freestyle Meal —</option>
-                {recipes.map((r) => (
-                  <option key={r.id} value={r.id}>
-                    {r.title} ({r.total_minutes}m)
-                  </option>
-                ))}
-              </select>
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <label className="block text-xs text-slate-400">Search 83k+ Library or Custom Meal</label>
+                {selectedRecipeId && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedRecipeId("");
+                      setSelectedRecipeTitle("");
+                    }}
+                    className="text-[11px] text-orange-300 hover:underline"
+                  >
+                    Switch to Custom Meal
+                  </button>
+                )}
+              </div>
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  placeholder="Type dish, ingredient, or cuisine..."
+                  value={pickerQuery}
+                  onChange={(e) => setPickerQuery(e.target.value)}
+                  className="w-full pl-8 pr-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs text-slate-100"
+                />
+              </div>
+              {selectedRecipeId && (
+                <div className="px-2.5 py-1.5 rounded-lg bg-orange-500/15 border border-orange-500/35 text-xs text-orange-200 font-medium truncate">
+                  Selected: {selectedRecipeTitle}
+                </div>
+              )}
+              <div className="max-h-40 overflow-y-auto divide-y divide-slate-800/80 rounded-lg border border-slate-800 bg-slate-950/70">
+                {pickerLoading ? (
+                  <div className="p-3 text-center text-[11px] text-slate-400">Searching recipes...</div>
+                ) : pickerResults.length === 0 ? (
+                  <div className="p-3 text-center text-[11px] text-slate-500">No matches — enter a custom meal below.</div>
+                ) : (
+                  pickerResults.map((r) => (
+                    <button
+                      key={r.id}
+                      type="button"
+                      onClick={() => {
+                        setSelectedRecipeId(String(r.id));
+                        setSelectedRecipeTitle(r.title);
+                      }}
+                      className={`w-full text-left px-2.5 py-1.5 text-xs flex items-center justify-between gap-2 transition ${
+                        selectedRecipeId === String(r.id)
+                          ? "bg-orange-500/20 text-orange-200"
+                          : "hover:bg-slate-900 text-slate-200"
+                      }`}
+                    >
+                      <span className="truncate font-medium">{r.title}</span>
+                      <span className="text-[10px] text-slate-400 shrink-0">
+                        {r.total_minutes}m{r.calories ? ` · ${r.calories} kcal` : ""}
+                      </span>
+                    </button>
+                  ))
+                )}
+              </div>
             </div>
 
             {!selectedRecipeId && (

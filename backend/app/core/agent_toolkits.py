@@ -2467,14 +2467,37 @@ def _exec_photos_tool(
 CHEF_TOOLS: List[Dict[str, Any]] = [
     {
         "name": "search_chef_recipes",
-        "description": "Search saved recipes in the Chef vault by keyword, ingredient, max minutes, or max calories.",
+        "description": "Search all 83,000+ indexed Chef recipes by keyword, on-hand ingredients (using Pantry Staples), cuisine, source domain, max minutes, max calories, or min protein.",
         "parameters": {
             "type": "OBJECT",
             "properties": {
-                "query": {"type": "STRING", "description": "Optional search keyword or ingredient."},
+                "query": {"type": "STRING", "description": "Optional search keyword, title, or dish."},
+                "ingredients": {
+                    "type": "ARRAY",
+                    "items": {"type": "STRING"},
+                    "description": "Optional on-hand ingredients to rank recipes across the full library.",
+                },
+                "cuisine": {"type": "STRING", "description": "Optional cuisine filter e.g. Italian, French, Asian."},
+                "source_domain": {"type": "STRING", "description": "Optional source domain e.g. seriouseats.com, bbcgoodfood.com."},
+                "scope": {"type": "STRING", "description": "'all', 'cookbook', or 'library'."},
                 "max_minutes": {"type": "INTEGER", "description": "Optional max total minutes."},
                 "max_calories": {"type": "INTEGER", "description": "Optional max calories per serving."},
+                "min_protein": {"type": "INTEGER", "description": "Optional minimum protein grams per serving."},
                 "favorite_only": {"type": "BOOLEAN", "description": "Only return favorite recipes."},
+            },
+        },
+    },
+    {
+        "name": "build_zero_waste_meal_plan",
+        "description": "Build a zero-waste multi-day dinner plan that shares perishable ingredients across days to reduce food waste, optionally saving it to the Meal Plan.",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "start_date": {"type": "STRING", "description": "YYYY-MM-DD start date (defaults to next Monday or today)."},
+                "days": {"type": "INTEGER", "description": "Number of dinners to plan (default 5, 1-14)."},
+                "max_minutes": {"type": "INTEGER", "description": "Optional max total minutes per dinner."},
+                "max_calories": {"type": "INTEGER", "description": "Optional max calories per serving."},
+                "save_to_plan": {"type": "BOOLEAN", "description": "Set true to save the generated meals onto Chef's calendar."},
             },
         },
     },
@@ -2540,12 +2563,17 @@ def _exec_chef_tool(
 ) -> Tuple[Dict[str, Any], str]:
     from ..apps.chef.db import (
         add_or_merge_grocery_item,
+        create_meal_plan_entry,
         format_grocery_list_for_telegram,
         get_chef_connection,
         init_chef_db,
         list_grocery_items,
         list_meal_plan,
-        list_recipes,
+    )
+    from ..apps.chef.search_engine import (
+        build_zero_waste_week_plan,
+        match_vault_recipes_indexed,
+        search_recipes_indexed,
     )
     from .metis_telegram import send_telegram_push
 
@@ -2553,12 +2581,71 @@ def _exec_chef_tool(
     cconn = get_chef_connection()
     try:
         if fn == "search_chef_recipes":
-            recs = list_recipes(
+            ings = [str(x).strip() for x in (args.get("ingredients") or []) if str(x).strip()]
+            max_min = int(args["max_minutes"]) if args.get("max_minutes") is not None else None
+            max_cal = int(args["max_calories"]) if args.get("max_calories") is not None else None
+            min_prot = int(args["min_protein"]) if args.get("min_protein") is not None else None
+            cuis = str(args.get("cuisine") or "")
+            dom = str(args.get("source_domain") or "")
+            scope = str(args.get("scope") or "all")
+
+            if ings:
+                res = match_vault_recipes_indexed(
+                    cconn,
+                    ingredients=ings,
+                    mood=str(args.get("query") or ""),
+                    max_minutes=max_min,
+                    max_calories=max_cal,
+                    min_protein=min_prot,
+                    cuisine=cuis,
+                    scope=scope,
+                    use_pantry=True,
+                    limit=12,
+                )
+                matches = res["matches"]
+                for m in matches[:3]:
+                    r = m["recipe"]
+                    add_action_card(
+                        cards,
+                        {
+                            "id": f"chef-recipe-{r['id']}",
+                            "title": r["title"],
+                            "subtitle": f"{m['match_pct']}% match · {r['total_minutes']} min · {r['calories'] or '—'} kcal/srv",
+                            "badge": "Cook Mode",
+                            "action_hash": f"#/chef/cook/{r['id']}",
+                        },
+                    )
+                compact = [
+                    {
+                        "id": m["recipe"]["id"],
+                        "title": m["recipe"]["title"],
+                        "cuisine": m["recipe"]["cuisine"],
+                        "source_domain": m["recipe"].get("source_domain") or "",
+                        "total_minutes": m["recipe"]["total_minutes"],
+                        "calories": m["recipe"]["calories"],
+                        "protein_g": m["recipe"]["protein_g"],
+                        "match_pct": m["match_pct"],
+                        "matched_ingredients": m["matched_ingredients"],
+                        "missing_ingredients": m["missing_ingredients"],
+                    }
+                    for m in matches
+                ]
+                return {
+                    "count": len(compact),
+                    "searched_count": res["searched_count"],
+                    "recipes": compact,
+                }, f"Matched {len(compact)} recipe(s) across {res['searched_count']:,}"
+
+            recs = search_recipes_indexed(
                 cconn,
                 q=str(args.get("query") or ""),
+                scope=scope,
+                cuisine=cuis,
+                source_domain=dom,
                 favorite_only=bool(args.get("favorite_only", False)),
-                max_minutes=int(args["max_minutes"]) if args.get("max_minutes") is not None else None,
-                max_calories=int(args["max_calories"]) if args.get("max_calories") is not None else None,
+                max_minutes=max_min,
+                max_calories=max_cal,
+                min_protein=min_prot,
                 limit=15,
             )
             for r in recs[:3]:
@@ -2577,14 +2664,57 @@ def _exec_chef_tool(
                     "id": r["id"],
                     "title": r["title"],
                     "cuisine": r["cuisine"],
+                    "source_domain": r.get("source_domain") or "",
                     "total_minutes": r["total_minutes"],
                     "calories": r["calories"],
+                    "protein_g": r["protein_g"],
                     "servings": r["servings"],
                     "ingredients": [ing["item"] for ing in r["ingredients"][:12]],
                 }
                 for r in recs
             ]
             return {"count": len(compact), "recipes": compact}, f"Found {len(compact)} recipe(s)"
+
+        if fn == "build_zero_waste_meal_plan":
+            start_dt = str(args.get("start_date") or "").strip()
+            days_n = int(args.get("days") or 5)
+            plan = build_zero_waste_week_plan(
+                cconn,
+                start_date=start_dt,
+                days=days_n,
+                max_minutes=int(args["max_minutes"]) if args.get("max_minutes") is not None else None,
+                max_calories=int(args["max_calories"]) if args.get("max_calories") is not None else None,
+            )
+            saved_cnt = 0
+            if args.get("save_to_plan"):
+                for ent in plan["entries"]:
+                    create_meal_plan_entry(cconn, ent)
+                    saved_cnt += 1
+            add_action_card(
+                cards,
+                {
+                    "id": "chef-zero-waste-plan",
+                    "title": f"Zero-Waste Menu ({len(plan['entries'])} dinners)",
+                    "subtitle": plan["savings_summary"][:120],
+                    "badge": "Meal Plan",
+                    "action_hash": "#/chef/plan",
+                },
+            )
+            return {
+                "saved": saved_cnt,
+                "savings_summary": plan["savings_summary"],
+                "shared_perishables": plan["shared_perishables"],
+                "entries": [
+                    {
+                        "plan_date": e["plan_date"],
+                        "recipe_id": e["recipe_id"],
+                        "title": e["recipe"]["title"] if e.get("recipe") else e["custom_title"],
+                        "total_minutes": e["recipe"]["total_minutes"] if e.get("recipe") else None,
+                        "notes": e["notes"],
+                    }
+                    for e in plan["entries"]
+                ],
+            }, plan["savings_summary"]
 
         if fn == "get_chef_meal_plan":
             plan = list_meal_plan(

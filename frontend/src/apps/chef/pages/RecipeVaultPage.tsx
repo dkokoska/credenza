@@ -4,7 +4,9 @@ import {
   Calendar,
   Camera,
   Clock,
+  Database,
   Flame,
+  FolderPlus,
   Heart,
   Loader2,
   Minus,
@@ -19,7 +21,14 @@ import {
   X,
 } from "lucide-react";
 import { chefApi } from "../api";
-import type { RecipeDraft, RecipeItem } from "../types";
+import type {
+  ChefEnrichResult,
+  ChefLibraryStats,
+  CollectionItem,
+  PolishRecipeDraft,
+  RecipeDraft,
+  RecipeItem,
+} from "../types";
 import {
   formatDurationCompact,
   formatKitchenAmount,
@@ -45,18 +54,38 @@ export const RecipeVaultPage: React.FC<Props> = ({
 }) => {
   const [recipes, setRecipes] = useState<RecipeItem[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [hasMore, setHasMore] = useState(false);
+
+  const [scope, setScope] = useState<"all" | "cookbook" | "library">("all");
   const [q, setQ] = useState("");
+  const [debouncedQ, setDebouncedQ] = useState("");
   const [category, setCategory] = useState("all");
+  const [cuisine, setCuisine] = useState("all");
+  const [sourceFilter, setSourceFilter] = useState("all");
   const [favoriteOnly, setFavoriteOnly] = useState(false);
   const [maxMinutes, setMaxMinutes] = useState("");
   const [maxCalories, setMaxCalories] = useState("");
-  const [visibleLimit, setVisibleLimit] = useState(VAULT_PAGE_STEP);
+  const [minProtein, setMinProtein] = useState("");
+
+  // Stats, Enrichment & Collections
+  const [libraryStats, setLibraryStats] = useState<ChefLibraryStats | null>(null);
+  const [healthOpen, setHealthOpen] = useState(false);
+  const [enrichBusy, setEnrichBusy] = useState(false);
+  const [dedupeCheck, setDedupeCheck] = useState(false);
+  const [enrichRes, setEnrichRes] = useState<ChefEnrichResult | null>(null);
+  const [collections, setCollections] = useState<CollectionItem[]>([]);
+  const [activeCollectionId, setActiveCollectionId] = useState<number | null>(null);
+  const [newCollectionName, setNewCollectionName] = useState("");
+  const [addingCollection, setAddingCollection] = useState(false);
 
   // Detail modal
   const [activeRecipe, setActiveRecipe] = useState<RecipeItem | null>(null);
+  const [recipeCollectionIds, setRecipeCollectionIds] = useState<number[]>([]);
   const [detailServings, setDetailServings] = useState(4);
   const [remixPrompt, setRemixPrompt] = useState("");
   const [remixDraft, setRemixDraft] = useState<RecipeDraft | null>(null);
+  const [polishDraft, setPolishDraft] = useState<PolishRecipeDraft | null>(null);
   const [busyDetail, setBusyDetail] = useState<string | null>(null);
   const [detailNotice, setDetailNotice] = useState<string | null>(null);
   const [detailError, setDetailError] = useState<string | null>(null);
@@ -66,23 +95,82 @@ export const RecipeVaultPage: React.FC<Props> = ({
   const [logNotes, setLogNotes] = useState("");
   const [logTweaks, setLogTweaks] = useState("");
 
-  const loadRecipes = useCallback(async () => {
-    setLoading(true);
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedQ(q.trim()), 200);
+    return () => clearTimeout(timer);
+  }, [q]);
+
+  const loadMeta = useCallback(async () => {
     try {
-      const list = await chefApi.listRecipes({
-        q,
+      const [stats, colls] = await Promise.all([
+        chefApi.getLibraryStats(),
+        chefApi.listCollections(),
+      ]);
+      setLibraryStats(stats);
+      setCollections(colls);
+    } catch {
+      // ignore initial metadata errors
+    }
+  }, []);
+
+  useEffect(() => {
+    loadMeta();
+  }, [loadMeta]);
+
+  const buildFilterParams = useCallback(
+    (offsetVal: number) => {
+      const isEditorialTier = sourceFilter === "__editorial__";
+      return {
+        q: debouncedQ,
+        scope: activeCollectionId ? "all" : scope,
+        collection_id: activeCollectionId,
         category,
+        cuisine: cuisine === "all" ? "" : cuisine,
+        quality_tier: isEditorialTier ? "editorial" : "all",
+        source_domain: !isEditorialTier && sourceFilter !== "all" ? sourceFilter : "",
         favorite_only: favoriteOnly,
         max_minutes: maxMinutes ? Number(maxMinutes) : null,
         max_calories: maxCalories ? Number(maxCalories) : null,
-        limit: 2000,
-      });
+        min_protein: minProtein ? Number(minProtein) : null,
+        limit: VAULT_PAGE_STEP,
+        offset: offsetVal,
+      };
+    },
+    [
+      debouncedQ,
+      activeCollectionId,
+      scope,
+      category,
+      cuisine,
+      sourceFilter,
+      favoriteOnly,
+      maxMinutes,
+      maxCalories,
+      minProtein,
+    ]
+  );
+
+  const loadRecipes = useCallback(async () => {
+    setLoading(true);
+    try {
+      const list = await chefApi.listRecipes(buildFilterParams(0));
       setRecipes(list);
-      setVisibleLimit(VAULT_PAGE_STEP);
+      setHasMore(list.length >= VAULT_PAGE_STEP);
     } finally {
       setLoading(false);
     }
-  }, [q, category, favoriteOnly, maxMinutes, maxCalories]);
+  }, [buildFilterParams]);
+
+  const handleLoadMore = async () => {
+    setLoadingMore(true);
+    try {
+      const more = await chefApi.listRecipes(buildFilterParams(recipes.length));
+      setRecipes((prev) => [...prev, ...more]);
+      setHasMore(more.length >= VAULT_PAGE_STEP);
+    } finally {
+      setLoadingMore(false);
+    }
+  };
 
   useEffect(() => {
     loadRecipes();
@@ -92,8 +180,13 @@ export const RecipeVaultPage: React.FC<Props> = ({
     setDetailNotice(null);
     setDetailError(null);
     setRemixDraft(null);
-    const full = await chefApi.getRecipe(id);
+    setPolishDraft(null);
+    const [full, cIds] = await Promise.all([
+      chefApi.getRecipe(id),
+      chefApi.getRecipeCollections(id).catch(() => ({ collection_ids: [] })),
+    ]);
     setActiveRecipe(full);
+    setRecipeCollectionIds(cIds.collection_ids || []);
     setDetailServings(full.servings || 4);
   }, []);
 
@@ -102,6 +195,89 @@ export const RecipeVaultPage: React.FC<Props> = ({
       openDetail(initialRecipeId).finally(() => onClearInitialRecipe?.());
     }
   }, [initialRecipeId, openDetail, onClearInitialRecipe]);
+
+  const handleEnrichLibrary = async () => {
+    setEnrichBusy(true);
+    setEnrichRes(null);
+    try {
+      const res = await chefApi.enrichLibrary({
+        compute_nutrition: true,
+        normalize_taxonomy: true,
+        deduplicate: dedupeCheck,
+        rebuild_index: true,
+      });
+      setEnrichRes(res);
+      await Promise.all([loadMeta(), loadRecipes()]);
+    } finally {
+      setEnrichBusy(false);
+    }
+  };
+
+  const handleCreateCollection = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newCollectionName.trim()) return;
+    const created = await chefApi.createCollection({ name: newCollectionName.trim() });
+    setNewCollectionName("");
+    setAddingCollection(false);
+    setCollections((prev) => [...prev.filter((c) => c.id !== created.id), created]);
+    setActiveCollectionId(created.id);
+  };
+
+  const handleToggleRecipeCollection = async (collectionId: number) => {
+    if (!activeRecipe) return;
+    const hasIt = recipeCollectionIds.includes(collectionId);
+    const res = hasIt
+      ? await chefApi.removeRecipeFromCollection(collectionId, activeRecipe.id)
+      : await chefApi.addRecipeToCollection(collectionId, activeRecipe.id);
+    setRecipeCollectionIds(res.collection_ids);
+    loadMeta();
+  };
+
+  const handlePolish = async () => {
+    if (!activeRecipe) return;
+    setBusyDetail("polish");
+    setDetailError(null);
+    try {
+      const draft = await chefApi.polishRecipe(activeRecipe.id);
+      setPolishDraft(draft);
+    } catch (err) {
+      setDetailError(err instanceof Error ? err.message : "AI polish failed");
+    } finally {
+      setBusyDetail(null);
+    }
+  };
+
+  const handleApplyPolishInPlace = async () => {
+    if (!activeRecipe || !polishDraft) return;
+    const updated = await chefApi.updateRecipe(activeRecipe.id, {
+      subtitle: polishDraft.subtitle,
+      description: polishDraft.description,
+      prep_minutes: polishDraft.prep_minutes,
+      cook_minutes: polishDraft.cook_minutes,
+      steps: polishDraft.steps,
+      equipment: polishDraft.equipment,
+      notes: polishDraft.pairing_note
+        ? `${activeRecipe.notes ? activeRecipe.notes + "\n" : ""}Pairing: ${polishDraft.pairing_note}`
+        : activeRecipe.notes,
+    });
+    setPolishDraft(null);
+    setActiveRecipe(updated);
+    setRecipes((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));
+    setDetailNotice("Updated recipe with polished Cook Mode steps, timers, and gear pairing!");
+  };
+
+  const handleSavePolishAsNew = async () => {
+    if (!polishDraft) return;
+    const saved = await chefApi.createRecipe({
+      ...polishDraft,
+      title: `${polishDraft.title} (Chef Polished)`,
+      notes: polishDraft.pairing_note ? `Pairing: ${polishDraft.pairing_note}` : polishDraft.notes,
+    });
+    setPolishDraft(null);
+    await loadRecipes();
+    setActiveRecipe(saved);
+    setDetailNotice(`Saved polished variation "${saved.title}"!`);
+  };
 
   const handleToggleFav = async (id: number, ev?: React.MouseEvent) => {
     ev?.stopPropagation();
@@ -222,85 +398,249 @@ export const RecipeVaultPage: React.FC<Props> = ({
         <div>
           <h1 className="text-xl sm:text-2xl font-bold text-slate-100 flex items-center gap-2.5">
             <BookOpen className="w-6 h-6 text-orange-400" />
-            Recipe Vault &amp; Iteration Journal
+            Recipe Vault &amp; Culinary Library
           </h1>
           <p className="text-xs sm:text-sm text-slate-400 mt-0.5">
-            {recipes.length} saved recipes with auto-scaled servings, per-serving calories, cook history, and AI remixing.
+            {libraryStats
+              ? `${libraryStats.total_recipes.toLocaleString()} indexed recipes (${libraryStats.cookbook_count.toLocaleString()} in My Cookbook · ${libraryStats.with_calories_count.toLocaleString()} with nutrition)`
+              : `${recipes.length} recipes loaded`}
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => onNavigateHash("#/chef/import")}
-          className="px-4 py-2 rounded-xl bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-400 hover:to-amber-400 text-slate-950 font-bold text-xs flex items-center gap-1.5"
-        >
-          <Plus className="w-4 h-4" />
-          Add / Import Recipe
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setHealthOpen((v) => !v)}
+            className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-semibold flex items-center gap-1.5"
+          >
+            <Database className="w-3.5 h-3.5 text-orange-400" />
+            Library Health &amp; Index
+          </button>
+          <button
+            type="button"
+            onClick={() => onNavigateHash("#/chef/import")}
+            className="px-4 py-2 rounded-xl bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-400 hover:to-amber-400 text-slate-950 font-bold text-xs flex items-center gap-1.5"
+          >
+            <Plus className="w-4 h-4" />
+            Add / Import Recipe
+          </button>
+        </div>
       </div>
 
-      {/* Filters */}
-      <div className="bg-[#0d1424] border border-slate-800 rounded-2xl p-3.5 flex flex-wrap items-center gap-2.5">
-        <div className="relative flex-1 min-w-[200px]">
-          <Search className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
-          <input
-            type="text"
-            placeholder="Search recipes, ingredients, cuisine..."
-            value={q}
-            onChange={(e) => setQ(e.target.value)}
-            className="w-full pl-9 pr-3 py-1.5 rounded-xl bg-slate-900 border border-slate-800 text-sm text-slate-100"
-          />
+      {/* Library Health & Offline Enrichment */}
+      {healthOpen && libraryStats && (
+        <div className="bg-[#0d1424] border border-orange-500/30 rounded-2xl p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div className="flex flex-wrap items-center gap-4 text-slate-300">
+              <span>Total: <strong className="text-slate-100">{libraryStats.total_recipes.toLocaleString()}</strong></span>
+              <span>With Calories: <strong className="text-rose-300">{libraryStats.with_calories_count.toLocaleString()}</strong></span>
+              <span>FTS5 Indexed: <strong className="text-emerald-300">{libraryStats.indexed_fts_count.toLocaleString()}</strong></span>
+              <span>Editorial Classics: <strong className="text-amber-300">{libraryStats.editorial_count.toLocaleString()}</strong></span>
+            </div>
+            <div className="flex flex-wrap items-center gap-3">
+              <label className="inline-flex items-center gap-1.5 text-slate-400 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={dedupeCheck}
+                  onChange={(e) => setDedupeCheck(e.target.checked)}
+                  className="rounded border-slate-600 bg-slate-900 text-orange-500"
+                />
+                <span>Merge duplicate titles</span>
+              </label>
+              <button
+                type="button"
+                onClick={handleEnrichLibrary}
+                disabled={enrichBusy}
+                className="px-3.5 py-1.5 rounded-lg bg-orange-500 hover:bg-orange-400 disabled:opacity-60 text-slate-950 font-bold text-xs flex items-center gap-1.5"
+              >
+                {enrichBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
+                {enrichBusy ? "Enriching Library..." : "Compute Offline Calories & Index All"}
+              </button>
+            </div>
+          </div>
+          {enrichRes && (
+            <div className="px-3 py-2 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-300">
+              Scanned {enrichRes.recipes_scanned.toLocaleString()} recipes in {(enrichRes.duration_ms / 1000).toFixed(1)}s:
+              populated {enrichRes.nutrition_populated.toLocaleString()} calories/macros, normalized{" "}
+              {enrichRes.taxonomy_cleaned.toLocaleString()} taxonomy/source fields
+              {enrichRes.duplicates_removed > 0 ? `, merged ${enrichRes.duplicates_removed.toLocaleString()} duplicates` : ""},
+              and indexed {enrichRes.indexed_recipes.toLocaleString()} entries.
+            </div>
+          )}
         </div>
+      )}
 
-        <div className="flex flex-wrap items-center gap-1">
-          {CATEGORIES.map((c) => (
+      {/* Two-Tier Scope + Custom Collections */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="inline-flex rounded-xl bg-[#0d1424] border border-slate-800 p-1 text-xs">
+          {[
+            { id: "cookbook", label: `My Cookbook (${libraryStats?.cookbook_count.toLocaleString() ?? "—"})` },
+            { id: "library", label: `Reference Library (${libraryStats?.library_count.toLocaleString() ?? "—"})` },
+            { id: "all", label: `All (${libraryStats?.total_recipes.toLocaleString() ?? "—"})` },
+          ].map((tabItem) => (
             <button
-              key={c}
+              key={tabItem.id}
               type="button"
-              onClick={() => setCategory(c)}
-              className={`px-2.5 py-1 rounded-lg text-xs capitalize transition ${
-                category === c
-                  ? "bg-orange-500/20 border border-orange-500/40 text-orange-200 font-semibold"
-                  : "bg-slate-900 border border-slate-800 text-slate-400 hover:text-slate-200"
+              onClick={() => {
+                setScope(tabItem.id as "all" | "cookbook" | "library");
+                setActiveCollectionId(null);
+              }}
+              className={`px-3 py-1.5 rounded-lg font-semibold transition ${
+                scope === tabItem.id && activeCollectionId === null
+                  ? "bg-orange-500 text-slate-950"
+                  : "text-slate-400 hover:text-slate-200"
               }`}
             >
-              {c}
+              {tabItem.label}
             </button>
           ))}
         </div>
 
-        <button
-          type="button"
-          onClick={() => setFavoriteOnly((v) => !v)}
-          className={`px-2.5 py-1.5 rounded-xl text-xs border flex items-center gap-1 transition ${
-            favoriteOnly
-              ? "bg-rose-500/15 border-rose-500/40 text-rose-300"
-              : "bg-slate-900 border-slate-800 text-slate-400"
-          }`}
-        >
-          <Heart className={`w-3.5 h-3.5 ${favoriteOnly ? "fill-rose-400" : ""}`} />
-          Favorites
-        </button>
+        <div className="flex flex-wrap items-center gap-1.5 text-xs">
+          {collections.map((c) => (
+            <button
+              key={c.id}
+              type="button"
+              onClick={() => setActiveCollectionId(activeCollectionId === c.id ? null : c.id)}
+              className={`px-2.5 py-1 rounded-lg border transition ${
+                activeCollectionId === c.id
+                  ? "bg-amber-500/20 border-amber-500/45 text-amber-200 font-semibold"
+                  : "bg-[#0d1424] border-slate-800 text-slate-400 hover:text-slate-200"
+              }`}
+            >
+              {c.name} ({c.recipe_count})
+            </button>
+          ))}
+          {addingCollection ? (
+            <form onSubmit={handleCreateCollection} className="inline-flex items-center gap-1">
+              <input
+                type="text"
+                placeholder="Collection name..."
+                value={newCollectionName}
+                onChange={(e) => setNewCollectionName(e.target.value)}
+                className="w-32 px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 text-xs text-slate-100"
+              />
+              <button type="submit" className="px-2 py-1 rounded-lg bg-orange-500 text-slate-950 font-bold text-xs">
+                Add
+              </button>
+              <button type="button" onClick={() => setAddingCollection(false)} className="text-slate-400 px-1">
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </form>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setAddingCollection(true)}
+              className="px-2.5 py-1 rounded-lg bg-slate-900 border border-dashed border-slate-700 text-slate-400 hover:text-orange-300 flex items-center gap-1"
+            >
+              <FolderPlus className="w-3.5 h-3.5" />
+              New Folder
+            </button>
+          )}
+        </div>
+      </div>
 
-        <input
-          type="number"
-          placeholder="Max min"
-          value={maxMinutes}
-          onChange={(e) => setMaxMinutes(e.target.value)}
-          className="w-24 px-2.5 py-1.5 rounded-xl bg-slate-900 border border-slate-800 text-xs text-slate-100"
-        />
-        <input
-          type="number"
-          step={50}
-          placeholder="Max kcal"
-          value={maxCalories}
-          onChange={(e) => setMaxCalories(e.target.value)}
-          className="w-24 px-2.5 py-1.5 rounded-xl bg-slate-900 border border-slate-800 text-xs text-slate-100"
-        />
+      {/* Filters */}
+      <div className="bg-[#0d1424] border border-slate-800 rounded-2xl p-3.5 space-y-2.5">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div className="relative flex-1 min-w-[220px]">
+            <Search className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              placeholder="FTS5 instant search across all recipes, ingredients, cuisines, or sources..."
+              value={q}
+              onChange={(e) => setQ(e.target.value)}
+              className="w-full pl-9 pr-3 py-1.5 rounded-xl bg-slate-900 border border-slate-800 text-sm text-slate-100"
+            />
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1">
+            {CATEGORIES.map((c) => (
+              <button
+                key={c}
+                type="button"
+                onClick={() => setCategory(c)}
+                className={`px-2.5 py-1 rounded-lg text-xs capitalize transition ${
+                  category === c
+                    ? "bg-orange-500/20 border border-orange-500/40 text-orange-200 font-semibold"
+                    : "bg-slate-900 border border-slate-800 text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                {c}
+              </button>
+            ))}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setFavoriteOnly((v) => !v)}
+            className={`px-2.5 py-1.5 rounded-xl text-xs border flex items-center gap-1 transition ${
+              favoriteOnly
+                ? "bg-rose-500/15 border-rose-500/40 text-rose-300"
+                : "bg-slate-900 border-slate-800 text-slate-400"
+            }`}
+          >
+            <Heart className={`w-3.5 h-3.5 ${favoriteOnly ? "fill-rose-400" : ""}`} />
+            Favorites
+          </button>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            value={cuisine}
+            onChange={(e) => setCuisine(e.target.value)}
+            className="px-2.5 py-1.5 rounded-xl bg-slate-900 border border-slate-800 text-xs text-slate-200"
+          >
+            <option value="all">All Cuisines</option>
+            {(libraryStats?.top_cuisines || []).map((c) => (
+              <option key={c.value} value={c.value}>
+                {c.value} ({c.count.toLocaleString()})
+              </option>
+            ))}
+          </select>
+
+          <select
+            value={sourceFilter}
+            onChange={(e) => setSourceFilter(e.target.value)}
+            className="px-2.5 py-1.5 rounded-xl bg-slate-900 border border-slate-800 text-xs text-slate-200"
+          >
+            <option value="all">All Sources</option>
+            <option value="__editorial__">★ Editorial Classics Only</option>
+            {(libraryStats?.top_sources || []).map((s) => (
+              <option key={s.value} value={s.value}>
+                {s.value} ({s.count.toLocaleString()})
+              </option>
+            ))}
+          </select>
+
+          <input
+            type="number"
+            placeholder="Max min"
+            value={maxMinutes}
+            onChange={(e) => setMaxMinutes(e.target.value)}
+            className="w-24 px-2.5 py-1.5 rounded-xl bg-slate-900 border border-slate-800 text-xs text-slate-100"
+          />
+          <input
+            type="number"
+            step={50}
+            placeholder="Max kcal"
+            value={maxCalories}
+            onChange={(e) => setMaxCalories(e.target.value)}
+            className="w-24 px-2.5 py-1.5 rounded-xl bg-slate-900 border border-slate-800 text-xs text-slate-100"
+          />
+          <input
+            type="number"
+            step={5}
+            placeholder="Min g prot"
+            value={minProtein}
+            onChange={(e) => setMinProtein(e.target.value)}
+            className="w-24 px-2.5 py-1.5 rounded-xl bg-slate-900 border border-slate-800 text-xs text-slate-100"
+          />
+        </div>
       </div>
 
       {/* Grid */}
       {loading ? (
-        <div className="py-12 text-center text-sm text-slate-400">Loading recipes...</div>
+        <div className="py-12 text-center text-sm text-slate-400">Searching recipes...</div>
       ) : recipes.length === 0 ? (
         <div className="bg-[#0d1424] border border-slate-800 rounded-2xl p-8 text-center text-sm text-slate-400">
           No recipes matched your search filters.
@@ -308,7 +648,7 @@ export const RecipeVaultPage: React.FC<Props> = ({
       ) : (
         <>
           <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-            {recipes.slice(0, visibleLimit).map((r) => (
+            {recipes.map((r) => (
             <div
               key={r.id}
               onClick={() => openDetail(r.id)}
@@ -358,6 +698,10 @@ export const RecipeVaultPage: React.FC<Props> = ({
                         {r.calories} kcal
                       </span>
                     )}
+                    {r.protein_g != null && r.protein_g > 0 && (
+                      <span className="text-emerald-300/90">{r.protein_g}g P</span>
+                    )}
+                    {r.source_domain && <span className="text-orange-300/80">{r.source_domain}</span>}
                     {r.rating != null && (
                       <span className="inline-flex items-center gap-0.5 text-amber-300">
                         <Star className="w-3.5 h-3.5 fill-amber-400" />
@@ -386,14 +730,16 @@ export const RecipeVaultPage: React.FC<Props> = ({
             </div>
           ))}
           </div>
-          {recipes.length > visibleLimit && (
+          {hasMore && (
             <div className="flex justify-center pt-2">
               <button
                 type="button"
-                onClick={() => setVisibleLimit((v) => v + VAULT_PAGE_STEP)}
-                className="px-5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-slate-200 transition"
+                onClick={handleLoadMore}
+                disabled={loadingMore}
+                className="px-5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-slate-200 transition flex items-center gap-1.5"
               >
-                Show More ({recipes.length - visibleLimit} remaining)
+                {loadingMore && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                {loadingMore ? "Loading..." : `Load Next ${VAULT_PAGE_STEP} Recipes`}
               </button>
             </div>
           )}
@@ -455,6 +801,30 @@ export const RecipeVaultPage: React.FC<Props> = ({
                   alt={activeRecipe.title}
                   className="w-full h-64 object-cover"
                 />
+              </div>
+            )}
+
+            {/* Collections Toggle Bar */}
+            {collections.length > 0 && (
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <span className="text-slate-400">Folders:</span>
+                {collections.map((c) => {
+                  const active = recipeCollectionIds.includes(c.id);
+                  return (
+                    <button
+                      key={c.id}
+                      type="button"
+                      onClick={() => handleToggleRecipeCollection(c.id)}
+                      className={`px-2.5 py-1 rounded-full border transition ${
+                        active
+                          ? "bg-amber-500/20 border-amber-500/45 text-amber-200 font-semibold"
+                          : "bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200"
+                      }`}
+                    >
+                      {active ? `✓ ${c.name}` : `+ ${c.name}`}
+                    </button>
+                  );
+                })}
               </div>
             )}
 
@@ -601,11 +971,50 @@ export const RecipeVaultPage: React.FC<Props> = ({
               </div>
             </div>
 
-            {/* AI Remix Bar */}
+            {/* AI Polish & Remix Bar */}
             <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-3.5 space-y-3">
-              <div className="text-xs font-semibold text-orange-300 flex items-center gap-1.5">
-                <Wand2 className="w-3.5 h-3.5" /> Remix With AI Chef
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs font-semibold text-orange-300 flex items-center gap-1.5">
+                  <Wand2 className="w-3.5 h-3.5" /> Polish &amp; Remix With AI Chef
+                </div>
+                <button
+                  type="button"
+                  onClick={handlePolish}
+                  disabled={busyDetail === "polish"}
+                  className="px-3 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-200 text-xs font-semibold flex items-center gap-1.5"
+                >
+                  {busyDetail === "polish" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
+                  {busyDetail === "polish" ? "Polishing..." : "Polish With AI (Gear + Timers + Pairing)"}
+                </button>
               </div>
+              {polishDraft && (
+                <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 space-y-2 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="font-bold text-slate-100">Polished Cook Mode Draft ({polishDraft.steps.length} timed steps)</div>
+                      {polishDraft.pairing_note && (
+                        <div className="text-emerald-200 mt-0.5">🍷 Pairing: {polishDraft.pairing_note}</div>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        onClick={handleApplyPolishInPlace}
+                        className="px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold"
+                      >
+                        Update This Recipe
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleSavePolishAsNew}
+                        className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold"
+                      >
+                        Save as New Variation
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
               <div className="flex flex-wrap gap-2">
                 <input
                   type="text"
