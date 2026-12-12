@@ -182,14 +182,6 @@ APP_DEFINITIONS: List[AppDefinition] = [
         ],
     ),
     AppDefinition(
-        id="essays",
-        name="Inkwell",
-        subtitle="AI Rubric & Writing Coach",
-        description="Rubric builder, assignment manager, bulk essay & OCR grader, post-grading studio, and class insights.",
-        default_enabled=True,
-        background_jobs=[],
-    ),
-    AppDefinition(
         id="games",
         name="Parlor",
         subtitle="Couch Puzzles & 2-Device Play",

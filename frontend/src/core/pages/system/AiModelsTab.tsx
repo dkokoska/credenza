@@ -113,7 +113,7 @@ export const AiModelsTab: React.FC<Props> = ({
                 </span>
               </div>
               <p className="text-xs text-slate-400 mt-0.5">
-                Route chat, JSON grading, OSINT triage, and local vision to your local model server
+                Route chat, structured JSON tasks, OSINT triage, and local vision to your local model server
               </p>
             </div>
           </div>

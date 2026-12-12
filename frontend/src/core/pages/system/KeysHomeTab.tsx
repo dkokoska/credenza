@@ -201,7 +201,7 @@ export const KeysHomeTab: React.FC<Props> = ({
         <div className="divide-y divide-slate-800/80">
           <ApiKeyRow
             label="Gemini API Key (Suite-Wide Cloud AI)"
-            helper="Powers cloud AI agents, Live Voice, Deep Research, and cloud fallback across all 10 apps"
+            helper="Powers cloud AI agents, Live Voice, Deep Research, and cloud fallback across all 9 apps"
             configured={geminiConfigured}
             masked={geminiMasked}
             placeholder="AQ... or AIza..."

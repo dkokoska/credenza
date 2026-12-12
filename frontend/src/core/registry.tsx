@@ -1,7 +1,6 @@
 import React from "react";
 import {
   Activity,
-  BarChart3,
   BookOpen,
   Bookmark,
   Bot,
@@ -9,13 +8,10 @@ import {
   Calendar,
   Camera,
   ChefHat,
-  ClipboardCheck,
-  ClipboardList,
   Compass,
   Crosshair,
   Database,
   Eye,
-  FilePenLine,
   Film,
   Flag,
   Flame,
@@ -23,11 +19,9 @@ import {
   Gauge,
   GitCompare,
   Globe,
-  GraduationCap,
   Grid3X3,
   Hammer,
   HardDrive,
-  History,
   Home,
   Image as ImageIcon,
   Layers,
@@ -61,9 +55,6 @@ import type { AppId, AppManifest } from "./types";
 
 const StocksApp = React.lazy(() =>
   import("../apps/stocks/StocksApp").then((m) => ({ default: m.StocksApp }))
-);
-const EssaysApp = React.lazy(() =>
-  import("../apps/essays/EssaysApp").then((m) => ({ default: m.EssaysApp }))
 );
 const BaseballApp = React.lazy(() =>
   import("../apps/baseball/BaseballApp").then((m) => ({ default: m.BaseballApp }))
@@ -104,15 +95,6 @@ const STOCK_NAV_ITEMS = [
   { id: "youtube", label: "Analyst Video Zone", hash: "#/youtube", icon: <Youtube className="w-4 h-4" /> },
   { id: "settings", label: "Scoring Settings", hash: "#/settings", icon: <Settings className="w-4 h-4" /> },
   { id: "stocks_agent", label: "Quant Agent", hash: "#/stocks/agent", icon: <Bot className="w-4 h-4" /> },
-];
-
-const ESSAY_NAV_ITEMS = [
-  { id: "essay_rubrics", label: "Rubrics", hash: "#/essays/rubrics", icon: <ClipboardCheck className="w-4 h-4" /> },
-  { id: "essay_assignments", label: "Assignments", hash: "#/essays/assignments", icon: <ClipboardList className="w-4 h-4" /> },
-  { id: "essay_grade", label: "Grade Essays", hash: "#/essays/grade", icon: <FilePenLine className="w-4 h-4" /> },
-  { id: "essay_history", label: "Essay History", hash: "#/essays/history", icon: <History className="w-4 h-4" /> },
-  { id: "essay_insights", label: "Performance Insights", hash: "#/essays/insights", icon: <BarChart3 className="w-4 h-4" /> },
-  { id: "essay_agent", label: "Coach Agent", hash: "#/essays/agent", icon: <Bot className="w-4 h-4" /> },
 ];
 
 const BASEBALL_NAV_ITEMS = [
@@ -295,24 +277,6 @@ export const APP_REGISTRY: AppManifest[] = [
       return found ? found.id : null;
     },
     Component: PhotosApp,
-  },
-  {
-    id: "essays",
-    name: "Inkwell",
-    subtitle: "AI Rubric & Writing Coach",
-    pageTitle: "Inkwell — AI Rubric & Writing Coach",
-    badgeCls: "from-indigo-400 to-violet-500 text-slate-950",
-    activeNavCls: "bg-indigo-500/15 text-indigo-300 border border-indigo-500/30",
-    icon: <GraduationCap className="w-4 h-4" />,
-    defaultTab: "essay_grade",
-    defaultHash: "#/essays/grade",
-    navItems: ESSAY_NAV_ITEMS,
-    matchHash: (cleanHash: string) => {
-      if (cleanHash === "#/essays") return "essay_grade";
-      const found = ESSAY_NAV_ITEMS.find((n) => n.hash === cleanHash);
-      return found ? found.id : null;
-    },
-    Component: EssaysApp,
   },
   {
     id: "games",

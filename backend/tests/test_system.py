@@ -38,10 +38,10 @@ def test_system_settings_defaults_and_updates(system_client):
     assert any(m["id"] == "gemini-4-live" for m in body["available_gemini_live_models"])
     assert body["tmdb_api_key_configured"] is False
     assert body["enabled_apps"]["stocks"] is True
-    assert body["enabled_apps"]["essays"] is True
+    assert body["enabled_apps"]["chef"] is True
     assert body["enabled_apps"]["watchroom"] is True
     assert body["background_jobs"]["stocks_watchlist_refresh"] is True
-    assert {a["id"] for a in body["registered_apps"]} == {"stocks", "essays", "baseball", "chef", "sitroom", "watchroom", "trips", "games", "sidequest", "photos"}
+    assert {a["id"] for a in body["registered_apps"]} == {"stocks", "baseball", "chef", "sitroom", "watchroom", "trips", "games", "sidequest", "photos"}
     assert {j["id"] for j in body["registered_jobs"]} == {
         "stocks_ticker_pulse",
         "stocks_watchlist_refresh",
@@ -101,7 +101,7 @@ def test_system_settings_defaults_and_updates(system_client):
     assert updated["home_city"] == "Pittsburgh, PA"
     assert updated["home_airport"] == "PIT"
     assert updated["enabled_apps"]["stocks"] is False
-    assert updated["enabled_apps"]["essays"] is True
+    assert updated["enabled_apps"]["chef"] is True
     assert updated["background_jobs"]["stocks_watchlist_refresh"] is False
 
     conn = database.get_connection(db_file)
@@ -143,7 +143,7 @@ def test_system_settings_forbids_disabling_all_apps(system_client):
 
     r_bad = client.put(
         "/api/system/settings",
-        json={"enabled_apps": {"stocks": False, "essays": False, "baseball": False, "chef": False, "sitroom": False, "watchroom": False, "trips": False, "games": False, "sidequest": False, "photos": False}},
+        json={"enabled_apps": {"stocks": False, "baseball": False, "chef": False, "sitroom": False, "watchroom": False, "trips": False, "games": False, "sidequest": False, "photos": False}},
     )
     assert r_bad.status_code == 400
     assert "At least one app" in r_bad.json()["detail"]
@@ -177,7 +177,7 @@ def test_legacy_gemini_key_migration_and_refresh_guard(tmp_path):
         database.save_core_settings(
             conn2,
             {
-                "enabled_apps": {"sitroom": False, "essays": True},
+                "enabled_apps": {"sitroom": False, "chef": True},
                 "background_jobs": {"sitroom_intel_refresh": True},
             },
         )
@@ -187,7 +187,7 @@ def test_legacy_gemini_key_migration_and_refresh_guard(tmp_path):
         database.save_core_settings(
             conn2,
             {
-                "enabled_apps": {"stocks": False, "essays": True},
+                "enabled_apps": {"stocks": False, "chef": True},
                 "background_jobs": {"stocks_watchlist_refresh": True},
             },
         )
@@ -199,7 +199,7 @@ def test_legacy_gemini_key_migration_and_refresh_guard(tmp_path):
         database.save_core_settings(
             conn2,
             {
-                "enabled_apps": {"sitroom": False, "essays": True},
+                "enabled_apps": {"sitroom": False, "chef": True},
                 "background_jobs": {"sitroom_intel_refresh": True},
             },
         )
@@ -226,7 +226,7 @@ def test_local_llm_url_validation_and_settings_persistence(system_client):
         assert r_bad.status_code == 400
 
     assert client.put("/api/system/settings", json={"local_llm_routing": "bogus"}).status_code == 400
-    assert client.put("/api/system/settings", json={"local_llm_app_routes": {"essays": "bogus"}}).status_code == 400
+    assert client.put("/api/system/settings", json={"local_llm_app_routes": {"chef": "bogus"}}).status_code == 400
 
     r_ok = client.put(
         "/api/system/settings",
@@ -236,7 +236,7 @@ def test_local_llm_url_validation_and_settings_persistence(system_client):
             "local_llm_model": "unsloth/Phi-4-mini-instruct-GGUF:Q4_K_M",
             "local_llm_routing": "hybrid",
             "local_llm_app_routes": {
-                "essays": "local_only",
+                "chef": "local_only",
                 "stocks": "cloud",
                 "games": "inherit",
             },
@@ -248,7 +248,7 @@ def test_local_llm_url_validation_and_settings_persistence(system_client):
     assert body["local_llm_url"] == "http://127.0.0.1:8081"
     assert body["local_llm_model"] == "unsloth/Phi-4-mini-instruct-GGUF:Q4_K_M"
     assert body["local_llm_routing"] == "hybrid"
-    assert body["local_llm_app_routes"] == {"essays": "local_only", "stocks": "cloud"}
+    assert body["local_llm_app_routes"] == {"chef": "local_only", "stocks": "cloud"}
 
 
 def test_local_llm_probe_endpoint_router_mode(system_client, monkeypatch):
@@ -343,11 +343,11 @@ def test_local_llm_hybrid_privacy_per_app_and_tool_calling(system_client, monkey
                 "local_llm_url": "http://127.0.0.1:8081",
                 "local_llm_model": "Phi-4-mini",
                 "local_llm_routing": "hybrid",
-                "local_llm_app_routes": {"essays": "local_only", "stocks": "cloud"},
+                "local_llm_app_routes": {"chef": "local_only", "stocks": "cloud"},
             },
         )
         # Hybrid allows running without Gemini key via sentinel
-        assert llm.require_gemini_key(conn, app_id="essays") == llm.LOCAL_LLM_SENTINEL
+        assert llm.require_gemini_key(conn, app_id="chef") == llm.LOCAL_LLM_SENTINEL
     finally:
         conn.close()
 
@@ -393,13 +393,13 @@ def test_local_llm_hybrid_privacy_per_app_and_tool_calling(system_client, monkey
         ),
     )
 
-    tok_essays = llm.set_active_llm_app("essays")
+    tok_chef = llm.set_active_llm_app("chef")
     try:
         out = llm.call_gemini_json(llm.LOCAL_LLM_SENTINEL, "Say ok")
         assert out == {"answer": "local-ok"}
         assert llm.get_last_llm_model_used() == "local:Phi-4-mini"
     finally:
-        llm.reset_active_llm_app(tok_essays)
+        llm.reset_active_llm_app(tok_chef)
 
     # 2. Per-app override: stocks=cloud uses Gemini even when global routing is hybrid
     tok_stocks = llm.set_active_llm_app("stocks")
@@ -420,14 +420,14 @@ def test_local_llm_hybrid_privacy_per_app_and_tool_calling(system_client, monkey
     finally:
         llm.reset_active_llm_app(tok_games)
 
-    tok_essays = llm.set_active_llm_app("essays")
+    tok_chef = llm.set_active_llm_app("chef")
     try:
         with pytest.raises(ValueError, match="does not support"):
             llm.call_gemini_multimodal_json(
                 "real-gemini-key", "Describe image", "image/png", b"\x89PNG\r\n\x1a\n"
             )
     finally:
-        llm.reset_active_llm_app(tok_essays)
+        llm.reset_active_llm_app(tok_chef)
 
     # 4. Hybrid falls back to Gemini on local error; local_only refuses fallback
     def failing_local_post(url, headers=None, json=None, timeout=None):
@@ -445,12 +445,12 @@ def test_local_llm_hybrid_privacy_per_app_and_tool_calling(system_client, monkey
     finally:
         llm.reset_active_llm_app(tok_games)
 
-    tok_essays = llm.set_active_llm_app("essays")
+    tok_chef = llm.set_active_llm_app("chef")
     try:
         with pytest.raises(ValueError, match="Local LLM error"):
             llm.call_gemini_json("real-gemini-key", "hello")
     finally:
-        llm.reset_active_llm_app(tok_essays)
+        llm.reset_active_llm_app(tok_chef)
 
     # 5. Tool-calling translation (Gemini functionDeclarations <-> OpenAI tools/tool_calls)
     tool_payloads = []

@@ -32,10 +32,10 @@ def agents_client(tmp_path, monkeypatch):
     return core_db, TestClient(main.app)
 
 
-def test_standard_agents_meta_for_all_5_apps(agents_client):
+def test_standard_agents_meta_for_all_4_apps(agents_client):
     _, client = agents_client
 
-    for app_id in ("stocks", "baseball", "sitroom", "watchroom", "essays"):
+    for app_id in ("stocks", "baseball", "sitroom", "watchroom"):
         r = client.get(f"/api/agents/{app_id}/meta")
         assert r.status_code == 200
         data = r.json()
@@ -144,18 +144,12 @@ def test_stocks_and_watchroom_mutating_agent_workflows(agents_client, monkeypatc
     assert wr_res.json()["message"]["cards"][0]["action_hash"] == "#/watchroom/queue"
 
 
-def test_baseball_sitroom_essays_and_core_live_save(agents_client, monkeypatch):
+def test_baseball_sitroom_and_core_live_save(agents_client, monkeypatch):
     _, client = agents_client
 
     for app_id, tool_name, tool_args, reply in [
         ("baseball", "get_consensus_summary", {}, "Consensus loaded."),
         ("sitroom", "get_watch_rules_and_metrics", {}, "SitRoom rules reviewed."),
-        (
-            "essays",
-            "analyze_sample_writing_stylometrics",
-            {"essay_text": "The quick brown fox jumps cleanly. Students revise strong arguments with vivid evidence.", "grade_level": "Middle School"},
-            "Analyzed writing stylometrics.",
-        ),
     ]:
         state = {"n": 0}
 

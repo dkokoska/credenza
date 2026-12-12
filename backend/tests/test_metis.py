@@ -710,11 +710,7 @@ def test_metis_query_suite_app_all_bridges(metis_client, tmp_path, monkeypatch):
         bb_out, _ = metis_agent.execute_metis_tool(conn, "query_suite_app", {"app_id": "baseball"}, cards)
         assert "players" in bb_out or "valuation" in str(bb_out).lower()
 
-        # 4. Essays / Inkwell
-        es_out, _ = metis_agent.execute_metis_tool(conn, "query_suite_app", {"app_id": "essays"}, cards)
-        assert "rubrics" in es_out and "insights" in es_out
-
-        # 5. Trips / Wayfinder
+        # 4. Trips / Wayfinder
         tr_out, _ = metis_agent.execute_metis_tool(conn, "query_suite_app", {"app_id": "trips"}, cards)
         assert tr_out["count"] >= 1
         assert tr_out["active_detail"] is not None

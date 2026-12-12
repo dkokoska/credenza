@@ -1,6 +1,6 @@
 import type React from "react";
 
-export type AppId = "stocks" | "essays" | "baseball" | "chef" | "photos" | "sitroom" | "watchroom" | "trips" | "games" | "sidequest";
+export type AppId = "stocks" | "baseball" | "chef" | "photos" | "sitroom" | "watchroom" | "trips" | "games" | "sidequest";
 
 export interface AppNavItem {
   id: string;

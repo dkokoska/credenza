@@ -2171,22 +2171,13 @@ def test_prebuy_promote_rejects_unstaged_and_rolls_back_atomically(temp_db, monk
         conn.close()
 
 
-def test_corrupt_docx_xml_returns_400_not_500(temp_db):
-    import io
-    import zipfile
-
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w") as zf:
-        zf.writestr("word/document.xml", "<w:document><unclosed></w:document>")
-    buf.seek(0)
-
+def test_inkwell_routes_removed_from_credenza(temp_db):
+    # Inkwell moved to CogWorks; verify routes and app registration are removed from Credenza.
     client = TestClient(main.app)
-    res = client.post(
-        "/api/essays/extract-file",
-        files={"file": ("broken.docx", buf.getvalue(), "application/vnd.openxmlformats-officedocument.wordprocessingml.document")},
-    )
-    assert res.status_code == 400
-    assert "corrupted" in res.json()["detail"].lower() or "invalid xml" in res.json()["detail"].lower()
+    res = client.get("/api/system/settings")
+    assert res.status_code == 200
+    assert "essays" not in {a["id"] for a in res.json().get("registered_apps", [])}
+    assert client.post("/api/essays/extract-file").status_code in (404, 405)
 
 
 def test_batch_c_scoring_technicals_settings_invalidation_and_form4_fallback(temp_db):
@@ -3357,17 +3348,25 @@ def test_alpha_track_b_portfolio_risk_promote_and_alerts(temp_db, monkeypatch):
                 ("BZON", "BZON", "BuyZone Co", "Healthcare", 48.0, 0.9, 86.0, "Strong Buy", 38.0, 42.0, 65.0, 80.0, "Low", 88),
             ],
         )
+        from datetime import datetime, timedelta, timezone
+
+        d_old = (datetime.now(timezone.utc) - timedelta(days=7)).strftime("%Y-%m-%d")
+        d_new = datetime.now(timezone.utc).strftime("%Y-%m-%d")
         conn.execute(
-            "INSERT OR REPLACE INTO score_history (symbol, date, composite_score, price, signal_tier) VALUES ('ACME', '2026-12-01', 75.0, 95.0, 'Buy')"
+            "INSERT OR REPLACE INTO score_history (symbol, date, composite_score, price, signal_tier) VALUES ('ACME', ?, 75.0, 95.0, 'Buy')",
+            (d_old,),
         )
         conn.execute(
-            "INSERT OR REPLACE INTO score_history (symbol, date, composite_score, price, signal_tier) VALUES ('ACME', '2026-12-09', 62.0, 90.0, 'Hold / Watch')"
+            "INSERT OR REPLACE INTO score_history (symbol, date, composite_score, price, signal_tier) VALUES ('ACME', ?, 62.0, 90.0, 'Hold / Watch')",
+            (d_new,),
         )
         conn.execute(
-            "INSERT OR REPLACE INTO score_history (symbol, date, composite_score, price, signal_tier) VALUES ('BZON', '2026-12-01', 78.0, 50.0, 'Buy')"
+            "INSERT OR REPLACE INTO score_history (symbol, date, composite_score, price, signal_tier) VALUES ('BZON', ?, 78.0, 50.0, 'Buy')",
+            (d_old,),
         )
         conn.execute(
-            "INSERT OR REPLACE INTO score_history (symbol, date, composite_score, price, signal_tier) VALUES ('BZON', '2026-12-09', 86.0, 48.0, 'Strong Buy')"
+            "INSERT OR REPLACE INTO score_history (symbol, date, composite_score, price, signal_tier) VALUES ('BZON', ?, 86.0, 48.0, 'Strong Buy')",
+            (d_new,),
         )
         conn.commit()
     finally:

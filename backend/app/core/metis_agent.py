@@ -132,16 +132,6 @@ _SCREEN_HASH_MAP: Dict[str, str] = {
     "trips_explore": "#/trips/explore",
     "trips_logistics": "#/trips/logistics",
     "trips_agent": "#/trips/agent",
-    "essays": "#/essays/grade",
-    "inkwell": "#/essays/grade",
-    "essays_rubrics": "#/essays/rubrics",
-    "rubrics": "#/essays/rubrics",
-    "essays_assignments": "#/essays/assignments",
-    "assignments": "#/essays/assignments",
-    "essays_grade": "#/essays/grade",
-    "essays_history": "#/essays/history",
-    "essays_insights": "#/essays/insights",
-    "essays_agent": "#/essays/agent",
     "games": "#/games/lobby",
     "parlor": "#/games/lobby",
     "games_lobby": "#/games/lobby",
@@ -362,7 +352,7 @@ METIS_TOOLS: List[Dict[str, Any]] = [
             "properties": {
                 "target_screen": {
                     "type": "STRING",
-                    "description": "Optional app/page key e.g. 'portfolio', 'endgame', 'prebuy', 'markets', 'sitroom', 'watchroom', 'baseball', 'photos', 'darkroom', 'trips', 'essays', 'games', 'sidequest', 'system'.",
+                    "description": "Optional app/page key e.g. 'portfolio', 'endgame', 'prebuy', 'markets', 'sitroom', 'watchroom', 'baseball', 'photos', 'darkroom', 'trips', 'games', 'sidequest', 'system'.",
                 },
                 "route_hash": {"type": "STRING", "description": "Optional explicit hash route e.g. '#/stock/NVDA' or '#/photos/timeline'."},
                 "desk_mode": {"type": "STRING", "description": "Monitor 2 Desk mode: 'desk', 'video', 'music', 'frame', or 'sidequest'."},
@@ -473,7 +463,7 @@ METIS_TOOLS: List[Dict[str, Any]] = [
             "'sitroom' (OSINT/theaters/Polymarket/impact), 'baseball'/'bullpen' (valuations, Statcast breakouts, exposure, scratchpad), "
             "'chef' (tonight's dinner plan, saved recipes, calorie/macro info, aisle grocery list), "
             "'photos'/'darkroom' (photo library overview, FTS search, On This Day, burst stacks), "
-            "'trips'/'wayfinder' (trips, itineraries, expenses, packing), 'essays'/'inkwell' (rubrics, assignments, insights), "
+            "'trips'/'wayfinder' (trips, itineraries, expenses, packing), "
             "or 'games'/'parlor' (active game rooms, scoreboard)."
         ),
         "parameters": {
@@ -481,7 +471,7 @@ METIS_TOOLS: List[Dict[str, Any]] = [
             "properties": {
                 "app_id": {
                     "type": "STRING",
-                    "description": "'watchroom' (or 'tube'), 'sitroom', 'baseball' (or 'bullpen'), 'chef', 'photos' (or 'darkroom'), 'trips' (or 'wayfinder'), 'essays' (or 'inkwell'), or 'games' (or 'parlor').",
+                    "description": "'watchroom' (or 'tube'), 'sitroom', 'baseball' (or 'bullpen'), 'chef', 'photos' (or 'darkroom'), 'trips' (or 'wayfinder'), or 'games' (or 'parlor').",
                 },
                 "action": {
                     "type": "STRING",
@@ -490,7 +480,7 @@ METIS_TOOLS: List[Dict[str, Any]] = [
                         "sitroom=('overview'|'theater'|'wire'|'polymarket'|'impact'), "
                         "baseball=('valuations'|'breakouts'|'recommendations'|'exposure'|'scratchpad'), "
                         "chef=('tonight'|'plan'|'groceries'|'recipes'), "
-                        "trips=('list'|'detail'), essays=('insights'|'rubrics'|'submissions'), games=('rooms'|'scoreboard')."
+                        "trips=('list'|'detail'), games=('rooms'|'scoreboard')."
                     ),
                 },
                 "query": {"type": "STRING", "description": "Optional search topic, team, show/movie title, player, or theater."},
@@ -1603,7 +1593,6 @@ def execute_metis_tool(
             "tube": "watchroom",
             "bullpen": "baseball",
             "wayfinder": "trips",
-            "inkwell": "essays",
             "parlor": "games",
             "darkroom": "photos",
         }
@@ -1614,7 +1603,6 @@ def execute_metis_tool(
 
         from .agent_toolkits import (
             _exec_baseball_tool,
-            _exec_essays_tool,
             _exec_games_tool,
             _exec_photos_tool,
             _exec_sitroom_tool,
@@ -1705,25 +1693,6 @@ def execute_metis_tool(
                 ][:15]
                 return {"count": len(hits), "players": hits}, f"Matched {len(hits)} Bullpen player(s) for '{q}'"
             return _exec_baseball_tool(conn, "get_player_valuations", {**base_args, "limit": 20}, cards)
-
-        if app_id == "essays":
-            did = int(args["detail_id"]) if args.get("detail_id") is not None else None
-            if act == "submissions" or "submission" in ql:
-                return _exec_essays_tool(conn, "list_graded_submissions", {"assignment_id": did, "limit": 15}, cards)
-            if act == "rubrics":
-                return _exec_essays_tool(conn, "list_rubrics_and_assignments", {}, cards)
-            rb_out, _ = _exec_essays_tool(conn, "list_rubrics_and_assignments", {}, cards)
-            ins_out, _ = _exec_essays_tool(
-                conn,
-                "get_class_performance_insights",
-                {"assignment_id": did} if did is not None else {},
-                cards,
-            )
-            return {
-                "rubrics": rb_out.get("rubrics", []),
-                "assignments": rb_out.get("assignments", []),
-                "insights": ins_out,
-            }, f"Loaded {len(rb_out.get('rubrics', []))} rubric(s), {len(rb_out.get('assignments', []))} assignment(s) & insights"
 
         if app_id == "trips":
             from ..apps.trips.db import get_trips_connection, init_trips_db
@@ -2924,12 +2893,12 @@ def select_metis_tools(
     ):
         selected.update({"check_gmail_inbox", "send_email_via_metis", "send_telegram_note"})
 
-    if app_ctx in ("baseball", "sitroom", "watchroom", "essays", "tripdesk", "photos", "games", "mollab") or any(
+    if app_ctx in ("baseball", "sitroom", "watchroom", "tripdesk", "photos", "games", "mollab") or any(
         k in low
         for k in (
             "baseball", "fantasy", "draft", "briefcase", "osint", "sitroom",
-            "conflict", "watchroom", "tv", "movie", "sports", "team", "essays",
-            "paper", "tripdesk", "trip", "flight", "hotel", "photos", "picture",
+            "conflict", "watchroom", "tv", "movie", "sports", "team",
+            "tripdesk", "trip", "flight", "hotel", "photos", "picture",
             "album", "gameroom", "mollab",
         )
     ):

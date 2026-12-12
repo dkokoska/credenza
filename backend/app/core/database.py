@@ -148,7 +148,6 @@ def _ensure_builtin_app_schemas_registered() -> None:
     for mod_name in (
         "app.core.metis_db",
         "app.apps.stocks.schema",
-        "app.apps.essays.schema",
         "app.apps.baseball.schema",
         "app.apps.sitroom.schema",
         "app.apps.watchroom.schema",

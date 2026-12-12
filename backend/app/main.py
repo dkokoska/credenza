@@ -13,7 +13,6 @@ from fastapi.staticfiles import StaticFiles
 from .apps.baseball.router import router as baseball_router
 from .apps.chef.db import init_chef_db
 from .apps.chef.router import router as chef_router
-from .apps.essays.router import router as essays_router
 from .apps.sitroom.router import router as sitroom_router
 from .apps.watchroom.firetv import clear_firetv_sessions
 from .apps.watchroom.googletv import clear_googletv_sessions
@@ -139,7 +138,6 @@ app = FastAPI(title="Credenza API", version="1.0.0", lifespan=lifespan)
 
 _PATH_APP_PREFIXES = (
     ("/api/metis/", "metis"),
-    ("/api/essays/", "essays"),
     ("/api/baseball/", "baseball"),
     ("/api/chef/", "chef"),
     ("/api/sitroom/", "sitroom"),
@@ -204,7 +202,6 @@ app.include_router(agent_router.router)
 app.include_router(live_router)
 app.include_router(stocks.router)
 app.include_router(insider.router)
-app.include_router(essays_router)
 app.include_router(baseball_router)
 app.include_router(chef_router)
 app.include_router(sitroom_router)
