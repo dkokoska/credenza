@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Crosshair, ExternalLink, Layers, Plane, Radio, Route, ShieldAlert } from "lucide-react";
+import { Activity, Crosshair, Database, ExternalLink, Layers, Plane, Radio, Route, ShieldAlert } from "lucide-react";
 import {
   CATEGORY_LABELS,
   THEATER_LABELS,
@@ -9,23 +9,41 @@ import {
   severityBadgeStyle,
   sitroomApi,
 } from "../api";
-import { MarketImpactStrip } from "../components/MarketImpactStrip";
+import { AcledConfigDrawer } from "../components/AcledConfigDrawer";
 import { RefreshControls } from "../components/RefreshControls";
 import { TacticalMap } from "../components/TacticalMap";
-import type { ConflictEvent, MapResponse, MarketImpactResponse, StrategicSite } from "../types";
+import type {
+  AcledMapPointsResponse,
+  ConflictEvent,
+  MapResponse,
+  MilAirResponse,
+  PhysicalHazardsResponse,
+  StrategicSite,
+  TheaterCrossCheckCompact,
+} from "../types";
 import type { SitRoomRefreshHandle } from "../useSitRoomRefresh";
 
 interface Props {
   theater: string;
   onChangeTheater: (theaterId: string) => void;
   onOpenSitRep: (theaterId: string) => void;
+  onNavigateHash?: (hash: string) => void;
   refresh: SitRoomRefreshHandle;
 }
+
+const CROSSCHECK_DOT_COLOR: Record<string, string> = {
+  CONFIRMED_HIGH: "bg-rose-400",
+  UNDER_REPORTED: "bg-amber-400",
+  LOCALIZED_SIGNAL: "bg-cyan-400",
+  ELEVATED_WATCH: "bg-sky-400",
+  CALM_CONFIRMED: "bg-emerald-400",
+};
 
 export const CommandMapPage: React.FC<Props> = ({
   theater,
   onChangeTheater,
   onOpenSitRep,
+  onNavigateHash,
   refresh,
 }) => {
   const [windowSpan, setWindowSpan] = useState<"24h" | "72h" | "7d">("72h");
@@ -33,8 +51,15 @@ export const CommandMapPage: React.FC<Props> = ({
   const [showIncidents, setShowIncidents] = useState(true);
   const [showSites, setShowSites] = useState(true);
   const [showOverlays, setShowOverlays] = useState(true);
+  const [showAcled, setShowAcled] = useState(true);
+  const [showMilAir, setShowMilAir] = useState(false);
+  const [showHazards, setShowHazards] = useState(false);
+  const [showAcledDrawer, setShowAcledDrawer] = useState(false);
   const [mapData, setMapData] = useState<MapResponse | null>(null);
-  const [marketData, setMarketData] = useState<MarketImpactResponse | null>(null);
+  const [acledData, setAcledData] = useState<AcledMapPointsResponse | null>(null);
+  const [milAirData, setMilAirData] = useState<MilAirResponse | null>(null);
+  const [hazardsData, setHazardsData] = useState<PhysicalHazardsResponse | null>(null);
+  const [theaterCrossMap, setTheaterCrossMap] = useState<Record<string, TheaterCrossCheckCompact>>({});
   const [selectedEvent, setSelectedEvent] = useState<ConflictEvent | null>(null);
   const [selectedSite, setSelectedSite] = useState<StrategicSite | null>(null);
   const [selectedCluster, setSelectedCluster] = useState<{
@@ -48,13 +73,19 @@ export const CommandMapPage: React.FC<Props> = ({
   const loadData = useCallback(
     async () => {
       const myReqId = ++reqIdRef.current;
-      const [mRes, mktRes] = await Promise.all([
+      const [mRes, ccRes, acledRes] = await Promise.all([
         sitroomApi.getMap(theater, windowSpan, false),
-        sitroomApi.getMarketImpact(false).catch(() => null),
+        sitroomApi.getThreatCrossCheckOverview(false).catch(() => null),
+        sitroomApi.getAcledMapPoints(theater, 4).catch(() => null),
       ]);
       if (myReqId !== reqIdRef.current) return;
       setMapData(mRes);
-      if (mktRes) setMarketData(mktRes);
+      if (acledRes) setAcledData(acledRes);
+      if (ccRes?.theaters) {
+        const mapped: Record<string, TheaterCrossCheckCompact> = {};
+        for (const item of ccRes.theaters) mapped[item.theater] = item;
+        setTheaterCrossMap(mapped);
+      }
       setSelectedEvent((prev) => {
         if (prev && mRes.events.some((e) => e.id === prev.id)) return prev;
         return mRes.events[0] ?? null;
@@ -75,6 +106,34 @@ export const CommandMapPage: React.FC<Props> = ({
       void loadData();
     }
   }, [refresh.revision, loadData]);
+
+  useEffect(() => {
+    if (!showMilAir) return;
+    let cancelled = false;
+    void sitroomApi
+      .getMilAir(theater, false)
+      .then((res) => {
+        if (!cancelled) setMilAirData(res);
+      })
+      .catch(() => null);
+    return () => {
+      cancelled = true;
+    };
+  }, [showMilAir, theater, refresh.revision]);
+
+  useEffect(() => {
+    if (!showHazards) return;
+    let cancelled = false;
+    void sitroomApi
+      .getPhysicalHazards(theater, false)
+      .then((res) => {
+        if (!cancelled) setHazardsData(res);
+      })
+      .catch(() => null);
+    return () => {
+      cancelled = true;
+    };
+  }, [showHazards, theater, refresh.revision]);
 
   const visibleEvents = useMemo(() => {
     const raw = mapData?.events ?? [];
@@ -129,6 +188,8 @@ export const CommandMapPage: React.FC<Props> = ({
               ]
             ).map((th) => {
               const active = theater === th.id;
+              const cc = theaterCrossMap[th.id];
+              const dotClass = cc ? CROSSCHECK_DOT_COLOR[cc.verdict] || "bg-slate-400" : "";
               return (
                 <button
                   key={th.id}
@@ -140,6 +201,12 @@ export const CommandMapPage: React.FC<Props> = ({
                       : "bg-slate-900/70 hover:bg-slate-800 border-slate-800 text-slate-300"
                   }`}
                 >
+                  {cc && (
+                    <span
+                      title={`Threat Cross-Check: ${cc.verdict_label} (${cc.calibrated_score}/100 vs Media ${cc.media_score}/100)`}
+                      className={`w-2 h-2 rounded-full shrink-0 ${dotClass}`}
+                    />
+                  )}
                   <span>{th.short_name}</span>
                   {th.escalation_score > 0 && (
                     <span
@@ -221,9 +288,80 @@ export const CommandMapPage: React.FC<Props> = ({
               Corridors
             </button>
 
+            <div className="inline-flex items-center rounded-lg overflow-hidden border border-slate-800">
+              <button
+                type="button"
+                onClick={() => setShowAcled((v) => !v)}
+                title="Toggle ACLED Weekly Admin-1 hotspots layer"
+                className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs transition ${
+                  showAcled
+                    ? "bg-purple-500/20 text-purple-200"
+                    : "bg-slate-900 text-slate-500 hover:text-slate-300"
+                }`}
+              >
+                <Database className="w-3.5 h-3.5" />
+                <span>ACLED</span>
+                {(acledData?.points.length ?? 0) > 0 && (
+                  <span className="text-[10px] opacity-80 tabular-nums">({acledData?.points.length})</span>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowAcledDrawer((v) => !v)}
+                title="Configure myACLED Web Sync or upload CSV/XLSX"
+                className={`px-2 py-1.5 border-l border-slate-800 text-xs transition ${
+                  showAcledDrawer
+                    ? "bg-violet-500/25 text-violet-100"
+                    : "bg-slate-900 text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                {showAcledDrawer ? "Hide" : "Sync"}
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setShowMilAir((v) => !v)}
+              title="Toggle live military aviation transponders (ADSB.lol /v2/mil, cached 15m)"
+              className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs transition ${
+                showMilAir
+                  ? "bg-sky-500/20 border-sky-500/40 text-sky-200"
+                  : "bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200"
+              }`}
+            >
+              <Plane className="w-3.5 h-3.5" />
+              <span>Mil Air</span>
+              {showMilAir && (milAirData?.aircraft.length ?? 0) > 0 && (
+                <span className="text-[10px] opacity-85 tabular-nums">({milAirData?.aircraft.length})</span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowHazards((v) => !v)}
+              title="Toggle USGS M4.5+ earthquakes & NASA EONET natural hazards"
+              className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs transition ${
+                showHazards
+                  ? "bg-orange-500/20 border-orange-500/40 text-orange-200"
+                  : "bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200"
+              }`}
+            >
+              <Activity className="w-3.5 h-3.5" />
+              <span>Hazards</span>
+              {showHazards && (hazardsData?.hazards.length ?? 0) > 0 && (
+                <span className="text-[10px] opacity-85 tabular-nums">({hazardsData?.hazards.length})</span>
+              )}
+            </button>
+
             <RefreshControls refresh={refresh} fallbackUpdatedAt={mapData?.updated_at} />
           </div>
         </div>
+        {showAcledDrawer && (
+          <AcledConfigDrawer
+            onUpdated={() => void loadData()}
+            onClose={() => setShowAcledDrawer(false)}
+          />
+        )}
       </div>
 
       {/* Full-Width Tactical Map */}
@@ -235,9 +373,15 @@ export const CommandMapPage: React.FC<Props> = ({
           events={visibleEvents}
           sites={mapData?.sites ?? []}
           overlays={mapData?.overlays ?? []}
+          acledPoints={acledData?.points ?? []}
+          milAir={milAirData?.aircraft ?? []}
+          hazards={hazardsData?.hazards ?? []}
           showIncidents={showIncidents}
           showSites={showSites}
           showOverlays={showOverlays}
+          showAcled={showAcled}
+          showMilAir={showMilAir}
+          showHazards={showHazards}
           selectedId={selectedId}
           selectedClusterKey={selectedCluster?.key ?? null}
           onSelectEvent={handleSelectEvent}
@@ -249,6 +393,24 @@ export const CommandMapPage: React.FC<Props> = ({
             <span>GDELT Geo Pins: {mapData?.gdelt_count ?? 0}</span>
             <span>Geocoded OSINT Pins: {mapData?.osint_count ?? 0}</span>
             <span>Strategic Sites: {mapData?.sites.length ?? 0}</span>
+            <span>
+              ACLED Admin-1: {acledData?.points.length ?? 0}
+              {(acledData?.total_events ?? 0) > 0 ? ` (${acledData?.total_events.toLocaleString()} ev / 4w)` : ""}
+            </span>
+            {showMilAir && (
+              <span className="text-sky-300">
+                Mil Air: {milAirData?.aircraft.length ?? 0}
+                {milAirData?.rate_limited ? " (rate-limited)" : ""}
+              </span>
+            )}
+            {showHazards && (
+              <span className="text-orange-300">
+                Hazards: {hazardsData?.hazards.length ?? 0}
+                {(hazardsData?.fab_zone_alerts.length ?? 0) > 0
+                  ? ` · ${hazardsData?.fab_zone_alerts.length} fab-zone!`
+                  : ""}
+              </span>
+            )}
           </div>
           <div className="flex items-center gap-2">
             {mapData && mapData.degraded_sources.length > 0 && (
@@ -518,9 +680,6 @@ export const CommandMapPage: React.FC<Props> = ({
           </div>
         </div>
       </div>
-
-      {/* Bottom Geopolitical Market Strip */}
-      <MarketImpactStrip data={marketData} compact />
     </div>
   );
 };

@@ -74,6 +74,8 @@ class PhotoItem(BaseModel):
     parent_id: Optional[int] = None
     ai_interaction_id: str = ""
     trashed: bool = False
+    trash_reason: str = ""
+    auto_cull_exempt: bool = False
     thumb_version: int = 1
     created_at: str
     updated_at: str
@@ -117,6 +119,7 @@ class PhotoLibraryStats(BaseModel):
     on_this_day_count: int
     album_count: int
     total_bytes: int
+    auto_trash_on_scan: bool = False
 
 
 class PhotoAlbum(BaseModel):
@@ -351,4 +354,21 @@ class TvSessionControlRequest(BaseModel):
 
 
 class PhotosSettingsUpdate(BaseModel):
-    photos_library_root: str
+    photos_library_root: Optional[str] = None
+    auto_trash_on_scan: Optional[bool] = None
+
+
+class PhotoAutoTrashRequest(BaseModel):
+    dry_run: bool = False
+    include_ai_blur: bool = True
+    severe_blur_threshold: float = Field(default=25.0, ge=5.0, le=100.0)
+    ai_blur_max_sharpness: float = Field(default=180.0, ge=30.0, le=400.0)
+
+
+class PhotoAutoTrashResponse(BaseModel):
+    ok: bool = True
+    dry_run: bool = False
+    matched_count: int = 0
+    trashed_count: int = 0
+    counts_by_reason: Dict[str, int] = Field(default_factory=dict)
+    sample_ids: List[int] = Field(default_factory=list)

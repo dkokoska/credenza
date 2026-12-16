@@ -312,17 +312,12 @@ export const PlayerRaterPage: React.FC<Props> = ({
   };
 
   return (
-    <div className="space-y-4">
-      {/* Header */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2.5">
-          <Trophy className="w-5 h-5 text-amber-400" />
-          <div>
-            <h1 className="text-xl font-bold text-slate-100">Preseason Roto Player Rater</h1>
-            <p className="text-xs text-slate-400">
-              Custom category Z-scores, positional replacement auction dollars, and ADP surplus across MLB + FanGraphs projections
-            </p>
-          </div>
+    <div className="space-y-3">
+      {/* Compact Header */}
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
+        <div className="flex items-center gap-2">
+          <Trophy className="w-4 h-4 text-amber-400 shrink-0" />
+          <h1 className="text-lg font-bold text-slate-100">Preseason Roto Player Rater</h1>
         </div>
 
         <div className="flex items-center gap-2">
@@ -330,7 +325,7 @@ export const PlayerRaterPage: React.FC<Props> = ({
             type="button"
             disabled={syncing}
             onClick={() => void handleOneClickSync()}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs font-medium text-emerald-300 disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs font-medium text-emerald-300 disabled:opacity-50"
           >
             {syncing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
             {syncing ? "Syncing MLB + Statcast..." : "Sync MLB + Statcast"}
@@ -338,62 +333,48 @@ export const PlayerRaterPage: React.FC<Props> = ({
           <button
             type="button"
             onClick={() => onNavigateHash("#/baseball/projections")}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-semibold"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-semibold"
           >
             <Database className="w-3.5 h-3.5" />
-            Import FanGraphs CSV
+            Import CSV
           </button>
         </div>
       </div>
 
       {error && (
-        <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/35 text-xs text-rose-300">
+        <div className="p-2.5 rounded-xl bg-rose-500/10 border border-rose-500/35 text-xs text-rose-300">
           {error}
         </div>
       )}
 
-      {/* KPI Strip */}
+      {/* Slim Telemetry Strip */}
       {data && (
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-          <div className="bg-[#0d1424] border border-slate-800 rounded-xl px-4 py-2.5">
-            <div className="text-[10px] uppercase tracking-wider text-slate-500 font-semibold">
-              Active Pool
-            </div>
-            <div className="text-base font-bold text-slate-100 tabular-nums mt-0.5">
-              {data.total_count} players
-            </div>
-          </div>
-          <div className="bg-[#0d1424] border border-slate-800 rounded-xl px-4 py-2.5">
-            <div className="text-[10px] uppercase tracking-wider text-slate-500 font-semibold">
-              Projection Source
-            </div>
-            <div className="text-sm font-bold text-amber-300 mt-0.5 truncate">
-              {data.source === "consensus" ? "Blended Consensus" : data.source}{" "}
-              <span className="text-xs font-normal text-slate-400">({data.projection_season})</span>
-            </div>
-          </div>
-          <div className="bg-[#0d1424] border border-slate-800 rounded-xl px-4 py-2.5">
-            <div className="text-[10px] uppercase tracking-wider text-slate-500 font-semibold">
-              Scoring Categories
-            </div>
-            <div className="text-xs font-semibold text-cyan-300 mt-1 truncate">
+        <div className="bg-[#0d1424] border border-slate-800 rounded-xl px-3.5 py-2 flex flex-wrap items-center gap-x-5 gap-y-1 text-[11px]">
+          <span className="text-slate-400">
+            Pool <strong className="text-slate-100 tabular-nums">{data.total_count}</strong>
+          </span>
+          <span className="text-slate-400">
+            Source{" "}
+            <strong className="text-amber-300">
+              {data.source === "consensus" ? "Blended Consensus" : data.source}
+            </strong>{" "}
+            <span className="text-slate-500">({data.projection_season})</span>
+          </span>
+          <span className="text-slate-400">
+            Format{" "}
+            <strong className="text-cyan-300">
               {data.hitting_categories.length}x{data.pitching_categories.length} Roto
-            </div>
-          </div>
-          <div className="bg-[#0d1424] border border-slate-800 rounded-xl px-4 py-2.5">
-            <div className="text-[10px] uppercase tracking-wider text-slate-500 font-semibold">
-              Draft Progress
-            </div>
-            <div className="text-sm font-bold text-emerald-400 tabular-nums mt-0.5">
-              {data.my_team_count} mine ·{" "}
-              <span className="text-slate-400 font-normal">{data.drafted_count} total drafted</span>
-            </div>
-          </div>
+            </strong>
+          </span>
+          <span className="text-slate-400 tabular-nums">
+            Drafted <strong className="text-emerald-400">{data.my_team_count}</strong> mine ·{" "}
+            <span className="text-slate-300">{data.drafted_count} total</span>
+          </span>
         </div>
       )}
 
       {/* Controls Bar */}
-      <div className="bg-[#0d1424] border border-slate-800 rounded-xl p-3 flex flex-wrap items-center gap-2.5 text-xs">
+      <div className="bg-[#0d1424] border border-slate-800 rounded-xl p-2.5 flex flex-wrap items-center gap-2 text-xs">
         <div className="inline-flex rounded-lg bg-slate-950 border border-slate-800 p-0.5">
           {(
             [
@@ -718,20 +699,20 @@ export const PlayerRaterPage: React.FC<Props> = ({
             <table className="w-full text-xs text-left">
               <thead>
                 <tr className="border-b border-slate-800 bg-slate-950/60 text-[10px] font-semibold uppercase tracking-wider text-slate-400 select-none">
-                  <th onClick={() => toggleSort("overall_rank")} className="py-3 px-3 cursor-pointer hover:text-slate-200">
+                  <th onClick={() => toggleSort("overall_rank")} className="py-2 px-3 cursor-pointer hover:text-slate-200">
                     <span className="inline-flex items-center gap-1"># {sortIcon("overall_rank")}</span>
                   </th>
-                  <th onClick={() => toggleSort("name")} className="py-3 px-3 cursor-pointer hover:text-slate-200">
+                  <th onClick={() => toggleSort("name")} className="py-2 px-3 cursor-pointer hover:text-slate-200">
                     <span className="inline-flex items-center gap-1">Player {sortIcon("name")}</span>
                   </th>
-                  <th className="py-3 px-2">Pos</th>
-                  <th onClick={() => toggleSort("adp")} className="py-3 px-2 text-right cursor-pointer hover:text-slate-200">
+                  <th className="py-2 px-2">Pos</th>
+                  <th onClick={() => toggleSort("adp")} className="py-2 px-2 text-right cursor-pointer hover:text-slate-200">
                     <span className="inline-flex items-center justify-end gap-1">ADP {sortIcon("adp")}</span>
                   </th>
-                  <th onClick={() => toggleSort("rank_vs_adp")} className="py-3 px-2 text-right cursor-pointer hover:text-slate-200">
+                  <th onClick={() => toggleSort("rank_vs_adp")} className="py-2 px-2 text-right cursor-pointer hover:text-slate-200">
                     <span className="inline-flex items-center justify-end gap-1">Rank± {sortIcon("rank_vs_adp")}</span>
                   </th>
-                  <th onClick={() => toggleSort("volume")} className="py-3 px-2 text-right cursor-pointer hover:text-slate-200">
+                  <th onClick={() => toggleSort("volume")} className="py-2 px-2 text-right cursor-pointer hover:text-slate-200">
                     <span className="inline-flex items-center justify-end gap-1">
                       {posType === "pit" ? "IP" : posType === "bat" ? "PA" : "PA/IP"} {sortIcon("volume")}
                     </span>
@@ -740,7 +721,7 @@ export const PlayerRaterPage: React.FC<Props> = ({
                     <th
                       key={cat}
                       onClick={() => toggleSort(`cat:${cat}`)}
-                      className="py-3 px-2 text-right cursor-pointer hover:text-slate-200"
+                      className="py-2 px-2 text-right cursor-pointer hover:text-slate-200"
                     >
                       <span className="inline-flex items-center justify-end gap-1">
                         {displayMode === "dollars" ? `m${cat}` : displayMode === "z" ? `z${cat}` : cat}{" "}
@@ -748,20 +729,20 @@ export const PlayerRaterPage: React.FC<Props> = ({
                       </span>
                     </th>
                   ))}
-                  <th onClick={() => toggleSort("breakout_score")} className="py-3 px-2 text-right cursor-pointer hover:text-slate-200">
+                  <th onClick={() => toggleSort("breakout_score")} className="py-2 px-2 text-right cursor-pointer hover:text-slate-200">
                     <span className="inline-flex items-center justify-end gap-1">Radar {sortIcon("breakout_score")}</span>
                   </th>
-                  <th onClick={() => toggleSort("total_z")} className="py-3 px-2 text-right cursor-pointer hover:text-slate-200">
+                  <th onClick={() => toggleSort("total_z")} className="py-2 px-2 text-right cursor-pointer hover:text-slate-200">
                     <span className="inline-flex items-center justify-end gap-1">
                       {upsideTilt !== "off" ? "Z*" : "Z"} {sortIcon("total_z")}
                     </span>
                   </th>
-                  <th onClick={() => toggleSort("dollars")} className="py-3 px-3 text-right cursor-pointer hover:text-slate-200">
+                  <th onClick={() => toggleSort("dollars")} className="py-2 px-3 text-right cursor-pointer hover:text-slate-200">
                     <span className="inline-flex items-center justify-end gap-1">
                       {upsideTilt !== "off" ? "Dollars*" : "Dollars"} {sortIcon("dollars")}
                     </span>
                   </th>
-                  <th className="py-3 px-3 text-right">Quick</th>
+                  <th className="py-2 px-3 text-right">Quick</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800/70">
@@ -779,10 +760,10 @@ export const PlayerRaterPage: React.FC<Props> = ({
                           : "hover:bg-slate-800/45"
                       }`}
                     >
-                      <td className="py-2 px-3 tabular-nums text-slate-400 font-medium">
+                      <td className="py-1.5 px-3 tabular-nums text-slate-400 font-medium">
                         {p.overall_rank}
                       </td>
-                      <td className="py-2 px-3">
+                      <td className="py-1.5 px-3">
                         <div className="flex items-center gap-1.5 flex-wrap">
                           <span
                             className={`font-semibold ${
@@ -860,12 +841,12 @@ export const PlayerRaterPage: React.FC<Props> = ({
                           )}
                         </div>
                       </td>
-                      <td className="py-2 px-2">
+                      <td className="py-1.5 px-2">
                         <span className="px-1.5 py-0.5 rounded bg-slate-900 border border-slate-800 text-[10px] text-slate-300">
                           {p.positions || p.primary_pos}
                         </span>
                       </td>
-                      <td className="py-2 px-2 text-right tabular-nums text-slate-400">
+                      <td className="py-1.5 px-2 text-right tabular-nums text-slate-400">
                         <div className="inline-flex items-center justify-end gap-1">
                           <span>{p.adp !== null && p.adp !== undefined ? p.adp.toFixed(1) : "—"}</span>
                           {p.adp_delta !== null && p.adp_delta !== undefined && Math.abs(p.adp_delta) >= 0.5 && (
@@ -888,7 +869,7 @@ export const PlayerRaterPage: React.FC<Props> = ({
                         )}
                       </td>
                       <td
-                        className={`py-2 px-2 text-right tabular-nums font-semibold ${
+                        className={`py-1.5 px-2 text-right tabular-nums font-semibold ${
                           p.rank_vs_adp === null || p.rank_vs_adp === undefined
                             ? "text-slate-600"
                             : p.rank_vs_adp >= 8
@@ -907,7 +888,7 @@ export const PlayerRaterPage: React.FC<Props> = ({
                           ? `${p.rank_vs_adp >= 0 ? "+" : ""}${Math.round(p.rank_vs_adp)}`
                           : "—"}
                       </td>
-                      <td className="py-2 px-2 text-right tabular-nums text-slate-300">
+                      <td className="py-1.5 px-2 text-right tabular-nums text-slate-300">
                         {p.player_type === "batter"
                           ? Math.round(Number(p.stats.pa ?? 0))
                           : Number(p.stats.ip ?? 0).toFixed(1)}
@@ -918,7 +899,7 @@ export const PlayerRaterPage: React.FC<Props> = ({
                           return (
                             <td
                               key={cat}
-                              className={`py-2 px-2 text-right tabular-nums ${
+                              className={`py-1.5 px-2 text-right tabular-nums ${
                                 mv >= 4 ? "text-emerald-400 font-semibold" : mv < 0 ? "text-rose-400/80" : "text-slate-300"
                               }`}
                             >
@@ -931,7 +912,7 @@ export const PlayerRaterPage: React.FC<Props> = ({
                           return (
                             <td
                               key={cat}
-                              className={`py-2 px-2 text-right tabular-nums ${
+                              className={`py-1.5 px-2 text-right tabular-nums ${
                                 zv >= 1 ? "text-emerald-400 font-semibold" : zv <= -1 ? "text-rose-400" : "text-slate-300"
                               }`}
                             >
@@ -940,12 +921,12 @@ export const PlayerRaterPage: React.FC<Props> = ({
                           );
                         }
                         return (
-                          <td key={cat} className="py-2 px-2 text-right tabular-nums text-slate-200">
+                          <td key={cat} className="py-1.5 px-2 text-right tabular-nums text-slate-200">
                             {fmtStatCell(cat, p.stats)}
                           </td>
                         );
                       })}
-                      <td className="py-2 px-2 text-right whitespace-nowrap">
+                      <td className="py-1.5 px-2 text-right whitespace-nowrap">
                         <BreakoutBadge
                           score={p.breakout_score}
                           signal={p.breakout_signal}
@@ -959,7 +940,7 @@ export const PlayerRaterPage: React.FC<Props> = ({
                         return (
                           <>
                             <td
-                              className="py-2 px-2 text-right tabular-nums text-cyan-300 font-medium"
+                              className="py-1.5 px-2 text-right tabular-nums text-cyan-300 font-medium"
                               title={
                                 upsideTilt !== "off"
                                   ? `Base Z: ${p.total_z.toFixed(2)} | VAR: ${p.var_z >= 0 ? `+${p.var_z.toFixed(1)}` : p.var_z.toFixed(1)}`
@@ -983,7 +964,7 @@ export const PlayerRaterPage: React.FC<Props> = ({
                             </td>
                             <td
                               title={upsideTilt !== "off" ? `Base $${p.dollars.toFixed(1)}` : undefined}
-                              className={`py-2 px-3 text-right tabular-nums font-bold ${
+                              className={`py-1.5 px-3 text-right tabular-nums font-bold ${
                                 tv.dollars >= 20
                                   ? "text-emerald-400"
                                   : tv.dollars >= 8
@@ -1009,7 +990,7 @@ export const PlayerRaterPage: React.FC<Props> = ({
                           </>
                         );
                       })()}
-                      <td className="py-2 px-3 text-right">
+                      <td className="py-1.5 px-3 text-right">
                         <div className="inline-flex items-center gap-1.5">
                           {onToggleCompare && (
                             <button

@@ -21,6 +21,15 @@ def _clamp(val: float, lo: float, hi: float) -> float:
     return max(lo, min(hi, val))
 
 
+def _is_valid_price_to_cf(pcf: Optional[float], forward_pe: Optional[float]) -> bool:
+    """Filter invalid or foreign-ADR currency-mismatched Price/CF values."""
+    if pcf is None or pcf < 3.0 or pcf >= 120.0:
+        return False
+    if forward_pe is not None and forward_pe > 4.0 and pcf < forward_pe * 0.30:
+        return False
+    return True
+
+
 def _get_sector_peer_median_pe(
     conn: sqlite3.Connection,
     symbol: str,
@@ -78,7 +87,7 @@ def _get_peer_multiples(
                 pcf = _safe_float(r["price_to_cf"])
                 if pe is not None and 4.0 < pe < 90.0:
                     ind_pe.append(pe)
-                if pcf is not None and 2.5 < pcf < 80.0:
+                if _is_valid_price_to_cf(pcf, pe) and pcf < 80.0:
                     ind_pcf.append(pcf)
 
         if sec:
@@ -96,7 +105,7 @@ def _get_peer_multiples(
                 pcf = _safe_float(r["price_to_cf"])
                 if pe is not None and 4.0 < pe < 90.0:
                     sec_pe.append(pe)
-                if pcf is not None and 2.5 < pcf < 80.0:
+                if _is_valid_price_to_cf(pcf, pe) and pcf < 80.0:
                     sec_pcf.append(pcf)
     except Exception:
         pass
@@ -413,6 +422,7 @@ def _compute_price_target(
     wall_street_analysts: Optional[int] = None,
     stock_metrics: Optional[Dict[str, Any]] = None,
     peer_multiples_override: Optional[Dict[str, Any]] = None,
+    durability_score: Optional[int] = None,
 ) -> Optional[Dict[str, Any]]:
     if current_price is None or current_price <= 0:
         return None
@@ -469,6 +479,35 @@ def _compute_price_target(
         r += 0.010
 
     discount_rate = round(_clamp(r, 0.075, 0.155), 4)
+    years_analyzed = int(cycle_val.get("years_analyzed") or 0)
+
+    # Cyclical multiple compression & peak-earnings haircut
+    cyclical_mult_factor = 1.0
+    if cycle_risk_level in ("Elevated", "High") or (durability_score is not None and durability_score <= 50):
+        base_cyc = 0.72 if cycle_risk_level == "High" else (0.82 if cycle_risk_level == "Elevated" else 0.90)
+        dur_pen = (
+            _clamp((55.0 - float(durability_score)) / 55.0 * 0.22, 0.0, 0.18)
+            if (durability_score is not None and durability_score <= 55)
+            else 0.0
+        )
+        cyclical_mult_factor = round(_clamp(base_cyc - dur_pen, 0.52, 1.0), 4)
+
+    peak_eps_haircut = 1.0
+    if (
+        forward_pe is not None
+        and 0.0 < forward_pe < 8.0
+        and forward_pe < peer_median_pe * 0.45
+        and (
+            cycle_risk_level in ("Elevated", "High")
+            or (durability_score is not None and durability_score <= 55)
+            or forward_pe < 5.0
+        )
+    ):
+        pe_ratio = _clamp(forward_pe / max(peer_median_pe, 10.0), 0.10, 0.50)
+        raw_haircut = _clamp(0.45 + 0.90 * pe_ratio, 0.50, 0.90)
+        if years_analyzed < 5:
+            raw_haircut = max(0.45, raw_haircut * 0.88)
+        peak_eps_haircut = round(raw_haircut, 4)
 
     # Build up to 4 valuation anchors
     raw_anchors: Dict[str, Dict[str, Any]] = {}
@@ -508,9 +547,20 @@ def _compute_price_target(
         if cycle_risk_level in ("Elevated", "High"):
             rev_factor *= 0.95
 
-        garp_pe = _clamp(12.0 + _clamp(g1 * 100.0, 0.0, 30.0) * 0.85, 11.0, 36.0)
+        g1_mult_cap = 0.05 if peak_eps_haircut < 1.0 else (0.15 if cyclical_mult_factor < 1.0 else 0.30)
+        garp_pe = _clamp(12.0 + _clamp(g1 * 100.0, 0.0, g1_mult_cap * 100.0) * 0.85, 11.0, 36.0)
         cons_mult = _clamp(0.55 * peer_median_pe + 0.45 * garp_pe, 10.0, 38.0)
-        cons_implied = round(next_eps * rev_factor * cons_mult, 2)
+        if cyclical_mult_factor < 1.0:
+            cons_mult = _clamp(cons_mult * cyclical_mult_factor, 7.0, 38.0)
+        eff_next_eps = next_eps
+        peak_suffix = ""
+        if peak_eps_haircut < 1.0:
+            cyc_cap = 11.5 if cycle_risk_level == "High" else 13.5
+            cons_mult = min(cons_mult, cyc_cap)
+            eff_next_eps = next_eps * peak_eps_haircut
+            peak_suffix = " (peak-cycle adj)"
+
+        cons_implied = round(eff_next_eps * rev_factor * cons_mult, 2)
         if cons_implied > 0:
             rev_label = "+1Y rev" if rev_90_1y is not None else "rev adj"
             raw_anchors["consensus_1y"] = {
@@ -518,7 +568,7 @@ def _compute_price_target(
                 "name": "+1Y Consensus (Rev-Adj)",
                 "implied_price": cons_implied,
                 "summary": (
-                    f"${next_eps:.2f} +1Y EPS x {rev_factor:.2f}x {rev_label} x {cons_mult:.1f}x {peer_group_scope.lower()} P/E"
+                    f"${eff_next_eps:.2f} +1Y EPS x {rev_factor:.2f}x {rev_label} x {cons_mult:.1f}x {peer_group_scope.lower()} P/E{peak_suffix}"
                 ),
             }
 
@@ -527,7 +577,12 @@ def _compute_price_target(
     med_om = _safe_float(cycle_val.get("median_op_margin"))
     if norm_pe is not None and norm_pe > 0 and med_om is not None and med_om > 0:
         mid_eps = current_price / norm_pe
+        if peak_eps_haircut < 1.0 and years_analyzed < 5:
+            norm_blend = 0.0 if years_analyzed <= 2 else 0.5
+            mid_eps *= norm_blend + (1.0 - norm_blend) * peak_eps_haircut
         mid_mult = _clamp(peer_median_pe, 11.0, 28.0)
+        if cyclical_mult_factor < 1.0:
+            mid_mult = _clamp(mid_mult * (0.5 + 0.5 * cyclical_mult_factor), 8.0, 28.0)
         mid_implied = round(mid_eps * mid_mult, 2)
         if mid_implied > 0:
             raw_anchors["mid_cycle"] = {
@@ -555,8 +610,14 @@ def _compute_price_target(
             if next_eps_g is not None
             else (eps_growth_fwd * 0.85 if eps_growth_fwd is not None else 0.09)
         )
-        g_y2 = _clamp(g_y2_raw, -0.10, 0.35)
-        g_term = 0.05 if cycle_risk_level in ("Elevated", "High") else 0.06
+        if peak_eps_haircut < 1.0:
+            eff_eps0 = eps0 * peak_eps_haircut
+            g_y2 = _clamp(g_y2_raw, -0.15, 0.05)
+            g_term = 0.04
+        else:
+            eff_eps0 = eps0
+            g_y2 = _clamp(g_y2_raw, -0.10, 0.35)
+            g_term = 0.05 if cycle_risk_level in ("Elevated", "High") else 0.06
         if eps0_is_fwd:
             growths = [
                 0.0,
@@ -575,8 +636,12 @@ def _compute_price_target(
             ]
         fcf_mult = _clamp(fcf_conv, 0.55, 1.05) if fcf_conv is not None else 0.85
         term_mult = _clamp(peer_median_pe * 0.85, 12.0, 24.0)
+        if cyclical_mult_factor < 1.0:
+            term_mult = _clamp(term_mult * cyclical_mult_factor, 7.5, 24.0)
+        if peak_eps_haircut < 1.0:
+            term_mult = min(term_mult, 11.0 if cycle_risk_level == "High" else 12.5)
 
-        eps_t = eps0
+        eps_t = eff_eps0
         pv_fcf = 0.0
         for idx, g_yr in enumerate(growths, start=1):
             eps_t = eps_t * (1.0 + g_yr)
@@ -598,10 +663,20 @@ def _compute_price_target(
     price_to_cf = _safe_float(metrics.get("price_to_cf"))
     yield_fwd = _safe_float(metrics.get("yield_fwd"))
     payout_ratio = _safe_float(metrics.get("payout_ratio"))
-    if price_to_cf is not None and 0 < price_to_cf < 120:
+    if _is_valid_price_to_cf(price_to_cf, forward_pe):
+        assert price_to_cf is not None
         cfps = current_price / price_to_cf
-        garp_pcf = _clamp(9.0 + _clamp(g1 * 100.0, 0.0, 25.0) * 0.65, 8.0, 28.0)
+        g1_pcf_cap = 0.05 if peak_eps_haircut < 1.0 else (0.15 if cyclical_mult_factor < 1.0 else 0.25)
+        garp_pcf = _clamp(9.0 + _clamp(g1 * 100.0, 0.0, g1_pcf_cap * 100.0) * 0.65, 8.0, 28.0)
         target_pcf = _clamp(0.60 * peer_median_pcf + 0.40 * garp_pcf, 7.0, 32.0)
+        if cyclical_mult_factor < 1.0:
+            target_pcf = _clamp(target_pcf * cyclical_mult_factor, 5.5, 32.0)
+
+        extra_parts: List[str] = []
+        if peak_eps_haircut < 1.0 and price_to_cf < peer_median_pcf * 0.65:
+            cf_haircut = _clamp(0.55 + 0.45 * peak_eps_haircut, 0.65, 0.95)
+            cfps *= cf_haircut
+            extra_parts.append("peak-cycle CF adj")
 
         yield_mult = 1.0
         if yield_fwd is not None and yield_fwd >= 0.025 and (payout_ratio is None or payout_ratio <= 0.85):
@@ -616,7 +691,6 @@ def _compute_price_target(
 
         cf_implied = round(cfps * target_pcf * yield_mult * lev_mult, 2)
         if cf_implied > 0:
-            extra_parts: List[str] = []
             if yield_mult > 1.0 and yield_fwd is not None:
                 extra_parts.append(f"+{(yield_mult - 1.0) * 100:.1f}% yield credit")
             if lev_mult != 1.0:
@@ -733,6 +807,9 @@ def _compute_price_target(
     bull_spread = _clamp(bull_spread, 0.12, 0.44)
 
     raw_bear = min(min_a * (1.0 - bear_spread * 0.45), base_target * (1.0 - bear_spread))
+    if peak_eps_haircut < 1.0:
+        trough_bear = round(current_price * (1.0 - bear_spread * 0.85), 2)
+        raw_bear = min(raw_bear, trough_bear)
     bear_floor = min(current_price * 0.20, base_target * 0.45)
     bear_cap = round(base_target * 0.90, 2)
     bear_target = round(max(bear_floor, min(bear_cap, raw_bear)), 2)
@@ -770,7 +847,6 @@ def _compute_price_target(
     if ws_clean is not None:
         vs_wall_street_pct = round((base_target - ws_clean) / ws_clean, 4)
 
-    years_analyzed = int(cycle_val.get("years_analyzed") or 0)
     wide_dispersion = ws_dispersion_pct is not None and ws_dispersion_pct > 0.65
     low_coverage = wall_street_analysts is not None and wall_street_analysts < 3
     if (
@@ -786,11 +862,25 @@ def _compute_price_target(
     else:
         confidence = "Low"
 
+    peak_cycle_haircut_applied = (peak_eps_haircut < 1.0) or (cyclical_mult_factor < 1.0)
+    if peak_eps_haircut < 1.0 and cyclical_mult_factor < 1.0:
+        cyclical_adjustment_note: Optional[str] = (
+            f"Peak-cycle haircut ({peak_eps_haircut:.2f}x EPS, {cyclical_mult_factor:.2f}x mult)"
+        )
+    elif peak_eps_haircut < 1.0:
+        cyclical_adjustment_note = f"Peak-cycle EPS haircut ({peak_eps_haircut:.2f}x EPS)"
+    elif cyclical_mult_factor < 1.0:
+        cyclical_adjustment_note = f"Cyclical multiple compression ({cyclical_mult_factor:.2f}x mult)"
+    else:
+        cyclical_adjustment_note = None
+
     rate_src_label = f"{rf * 100:.2f}% 10Y" + (" live" if macro["macro_rate_source"] == "live_tnx" else "")
     methodology_summary = (
         f"{weighting_regime} ({cycle_risk_level} cycle risk) using {peer_median_pe:.1f}x {peer_group_scope.lower()} P/E, "
         f"{discount_rate * 100:.1f}% hurdle ({rate_src_label}), {band_scale:.2f}x vol band"
-        + (" (+Escalating 10-Q/K risk spread)." if filing_drift == "Escalating" else ".")
+        + (" (+Escalating 10-Q/K risk spread)" if filing_drift == "Escalating" else "")
+        + (f" ({cyclical_adjustment_note})" if cyclical_adjustment_note else "")
+        + "."
     )
 
     return {
@@ -815,6 +905,8 @@ def _compute_price_target(
         "macro_rate_source": macro["macro_rate_source"],
         "volatility_band_scale": band_scale,
         "technical_bear_note": technical_bear_note,
+        "peak_cycle_haircut_applied": peak_cycle_haircut_applied,
+        "cyclical_adjustment_note": cyclical_adjustment_note,
         "signal_alignment": signal_overlay["signal_alignment"],
         "conviction_score": signal_overlay["conviction_score"],
         "signal_notes": signal_overlay["signal_notes"],
@@ -856,7 +948,7 @@ def backfill_baseline_price_targets(conn: sqlite3.Connection) -> int:
                 pe_by_sec.setdefault(sec, []).append(pe)
             if ind:
                 pe_by_ind.setdefault(ind, []).append(pe)
-        if pcf is not None and 2.5 < pcf < 80.0:
+        if _is_valid_price_to_cf(pcf, pe) and pcf < 80.0:
             if sec:
                 pcf_by_sec.setdefault(sec, []).append(pcf)
             if ind:

@@ -1,7 +1,11 @@
 import React, { useEffect, useState } from "react";
-import { CheckCircle2, Save, Sliders } from "lucide-react";
+import { CheckCircle2, Save, ShieldCheck, Sliders } from "lucide-react";
 import { api } from "../api";
-import type { PillarWeights, SettingsModel } from "../types";
+import {
+  guardrailPrefsFromSettings,
+  saveGuardrailPrefs,
+} from "../components/LeanGuardrailsStrip";
+import type { GuardrailSettings, PillarWeights, SettingsModel } from "../types";
 
 interface Props {
   onSaved: () => void;
@@ -17,13 +21,20 @@ export const SettingsPage: React.FC<Props> = ({ onSaved }) => {
   const [settings, setSettings] = useState<SettingsModel | null>(null);
   const [saving, setSaving] = useState(false);
   const [savedMsg, setSavedMsg] = useState(false);
+  const [savingGuardrails, setSavingGuardrails] = useState(false);
+  const [savedGuardrailsMsg, setSavedGuardrailsMsg] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const loadSettings = () => {
     setErrorMsg(null);
     api
       .getSettings()
-      .then(setSettings)
+      .then((res) => {
+        setSettings(res);
+        if (res.guardrails) {
+          saveGuardrailPrefs(guardrailPrefsFromSettings(res.guardrails));
+        }
+      })
       .catch((err) => setErrorMsg(err instanceof Error ? err.message : "Failed to load settings"));
   };
 
@@ -64,6 +75,38 @@ export const SettingsPage: React.FC<Props> = ({ onSaved }) => {
     });
   };
 
+  const gr: GuardrailSettings = settings.guardrails ?? {
+    max_position_pct: 15,
+    min_cash_buffer_usd: 0,
+    min_rr: 1.5,
+    endgame_cash_months: 24,
+    endgame_irmaa_cliff_usd: 212000,
+  };
+
+  const updateGuardrail = <K extends keyof GuardrailSettings>(key: K, val: number) => {
+    setSettings({
+      ...settings,
+      guardrails: { ...gr, [key]: Number.isFinite(val) ? val : 0 },
+    });
+  };
+
+  const handleSaveGuardrails = async () => {
+    setSavingGuardrails(true);
+    setSavedGuardrailsMsg(false);
+    setErrorMsg(null);
+    try {
+      const updated = await api.saveGuardrailDefaults(gr);
+      setSettings((prev) => (prev ? { ...prev, guardrails: updated } : prev));
+      saveGuardrailPrefs(guardrailPrefsFromSettings(updated));
+      setSavedGuardrailsMsg(true);
+      setTimeout(() => setSavedGuardrailsMsg(false), 3000);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Failed to save guardrail defaults");
+    } finally {
+      setSavingGuardrails(false);
+    }
+  };
+
   const handleSave = async () => {
     setSaving(true);
     setSavedMsg(false);
@@ -74,6 +117,7 @@ export const SettingsPage: React.FC<Props> = ({ onSaved }) => {
       const normalized: SettingsModel = {
         thresholds: settings.thresholds,
         refresh_interval_minutes: settings.refresh_interval_minutes,
+        guardrails: gr,
         weights: {
           valuation: Math.round((settings.weights.valuation / sum) * 100),
           growth: Math.round((settings.weights.growth / sum) * 100),
@@ -83,6 +127,9 @@ export const SettingsPage: React.FC<Props> = ({ onSaved }) => {
       };
       const updated = await api.saveSettings(normalized);
       setSettings(updated);
+      if (updated.guardrails) {
+        saveGuardrailPrefs(guardrailPrefsFromSettings(updated.guardrails));
+      }
       setSavedMsg(true);
       onSaved();
       setTimeout(() => setSavedMsg(false), 3000);
@@ -233,6 +280,102 @@ export const SettingsPage: React.FC<Props> = ({ onSaved }) => {
           {savedMsg && (
             <span className="inline-flex items-center gap-1 text-xs text-emerald-400 font-medium">
               <CheckCircle2 className="w-4 h-4" /> Saved!
+            </span>
+          )}
+        </div>
+      </div>
+
+      <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-5 space-y-4">
+        <div className="space-y-1">
+          <div className="flex items-center gap-2">
+            <ShieldCheck className="w-4 h-4 text-emerald-400" />
+            <h2 className="text-base font-semibold text-slate-100">
+              Lean 4 Guardrail Defaults
+            </h2>
+          </div>
+          <p className="text-xs text-slate-400">
+            Saved in SQLite and shared across Portfolio trades, Pre-Buy promotions, Endgame checks, and Metis stress tests.
+          </p>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
+          <label className="space-y-1">
+            <span className="text-slate-300 block font-medium">Max Position Weight (%)</span>
+            <input
+              type="number"
+              step="0.5"
+              min={1}
+              max={100}
+              value={gr.max_position_pct}
+              onChange={(e) => updateGuardrail("max_position_pct", Number(e.target.value))}
+              className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-slate-100 tabular-nums"
+            />
+          </label>
+          <label className="space-y-1">
+            <span className="text-slate-300 block font-medium">Min Cash Buffer ($)</span>
+            <input
+              type="number"
+              step="500"
+              min={0}
+              value={gr.min_cash_buffer_usd}
+              onChange={(e) => updateGuardrail("min_cash_buffer_usd", Number(e.target.value))}
+              className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-slate-100 tabular-nums"
+            />
+          </label>
+          <label className="space-y-1">
+            <span className="text-slate-300 block font-medium">Min Trade Plan R/R (x)</span>
+            <input
+              type="number"
+              step="0.25"
+              min={0.5}
+              max={20}
+              value={gr.min_rr}
+              onChange={(e) => updateGuardrail("min_rr", Number(e.target.value))}
+              className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-slate-100 tabular-nums"
+            />
+          </label>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
+          <label className="space-y-1">
+            <span className="text-slate-300 block font-medium">Endgame Min Cash Buffer (months)</span>
+            <input
+              type="number"
+              step="1"
+              min={0}
+              max={120}
+              value={gr.endgame_cash_months}
+              onChange={(e) => updateGuardrail("endgame_cash_months", Number(e.target.value))}
+              className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-slate-100 tabular-nums"
+            />
+          </label>
+          <label className="space-y-1">
+            <span className="text-slate-300 block font-medium">Endgame MFJ IRMAA Cliff ($/yr)</span>
+            <input
+              type="number"
+              step="1000"
+              min={0}
+              value={gr.endgame_irmaa_cliff_usd}
+              onChange={(e) => updateGuardrail("endgame_irmaa_cliff_usd", Number(e.target.value))}
+              className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-slate-100 tabular-nums"
+            />
+          </label>
+        </div>
+
+        <div className="flex items-center gap-3 pt-1">
+          <button
+            type="button"
+            onClick={() => void handleSaveGuardrails()}
+            disabled={savingGuardrails}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-semibold disabled:opacity-50"
+          >
+            <Save className="w-4 h-4" />
+            {savingGuardrails ? "Saving..." : "Save Guardrail Defaults"}
+          </button>
+
+          {savedGuardrailsMsg && (
+            <span className="inline-flex items-center gap-1 text-xs text-emerald-400 font-medium">
+              <CheckCircle2 className="w-4 h-4" /> Guardrail defaults saved!
             </span>
           )}
         </div>

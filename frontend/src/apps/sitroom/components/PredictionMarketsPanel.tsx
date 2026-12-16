@@ -24,7 +24,16 @@ export const PredictionMarketsPanel: React.FC<Props> = ({
 }) => {
   const hasMovers = Boolean(movers && movers.length > 0);
   const [tab, setTab] = useState<"volume" | "movers">("volume");
-  const displayed = tab === "movers" && hasMovers ? movers! : markets;
+  const [sourceFilter, setSourceFilter] = useState<"all" | "polymarket" | "kalshi">("all");
+  const hasKalshi = markets.some((m) => (m.source || "").toLowerCase() === "kalshi") ||
+    Boolean(movers?.some((m) => (m.source || "").toLowerCase() === "kalshi"));
+  const hasPolymarket = markets.some((m) => (m.source || "polymarket").toLowerCase() === "polymarket") ||
+    Boolean(movers?.some((m) => (m.source || "polymarket").toLowerCase() === "polymarket"));
+  const baseList = tab === "movers" && hasMovers ? movers! : markets;
+  const displayed =
+    sourceFilter === "all"
+      ? baseList
+      : baseList.filter((m) => (m.source || "polymarket").toLowerCase() === sourceFilter);
 
   return (
     <div className="bg-[#0d1424] border border-slate-800 rounded-xl p-4 space-y-3">
@@ -46,28 +55,53 @@ export const PredictionMarketsPanel: React.FC<Props> = ({
           </div>
         </div>
 
-        {hasMovers && (
-          <div className="inline-flex rounded-lg border border-slate-800 bg-slate-900/80 p-0.5 text-[11px]">
-            <button
-              type="button"
-              onClick={() => setTab("volume")}
-              className={`px-2.5 py-1 rounded-md font-medium transition ${
-                tab === "volume" ? "bg-slate-700 text-slate-100" : "text-slate-400 hover:text-slate-200"
-              }`}
-            >
-              Top Volume
-            </button>
-            <button
-              type="button"
-              onClick={() => setTab("movers")}
-              className={`px-2.5 py-1 rounded-md font-medium transition ${
-                tab === "movers" ? "bg-slate-700 text-slate-100" : "text-slate-400 hover:text-slate-200"
-              }`}
-            >
-              24h Movers
-            </button>
-          </div>
-        )}
+        <div className="flex flex-wrap items-center gap-2">
+          {hasKalshi && hasPolymarket && (
+            <div className="inline-flex rounded-lg border border-slate-800 bg-slate-900/80 p-0.5 text-[11px]">
+              {(
+                [
+                  ["all", "All"],
+                  ["polymarket", "Polymarket"],
+                  ["kalshi", "Kalshi"],
+                ] as const
+              ).map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setSourceFilter(id)}
+                  className={`px-2 py-1 rounded-md font-medium transition ${
+                    sourceFilter === id ? "bg-slate-700 text-slate-100" : "text-slate-400 hover:text-slate-200"
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {hasMovers && (
+            <div className="inline-flex rounded-lg border border-slate-800 bg-slate-900/80 p-0.5 text-[11px]">
+              <button
+                type="button"
+                onClick={() => setTab("volume")}
+                className={`px-2.5 py-1 rounded-md font-medium transition ${
+                  tab === "volume" ? "bg-slate-700 text-slate-100" : "text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                Top Volume
+              </button>
+              <button
+                type="button"
+                onClick={() => setTab("movers")}
+                className={`px-2.5 py-1 rounded-md font-medium transition ${
+                  tab === "movers" ? "bg-slate-700 text-slate-100" : "text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                24h Movers
+              </button>
+            </div>
+          )}
+        </div>
       </div>
 
       {displayed.length === 0 ? (
@@ -96,6 +130,15 @@ export const PredictionMarketsPanel: React.FC<Props> = ({
               >
                 <div className="space-y-1.5">
                   <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+                    <span
+                      className={`px-1.5 py-0.2 rounded border font-semibold ${
+                        (m.source || "").toLowerCase() === "kalshi"
+                          ? "bg-emerald-500/15 border-emerald-500/35 text-emerald-300"
+                          : "bg-violet-500/15 border-violet-500/35 text-violet-300"
+                      }`}
+                    >
+                      {m.source || "Polymarket"}
+                    </span>
                     {showTheaterTag && (
                       <span className="px-1.5 py-0.2 rounded bg-slate-800 border border-slate-700 text-slate-300">
                         {THEATER_LABELS[m.theater] || m.theater}

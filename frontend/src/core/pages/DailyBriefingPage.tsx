@@ -1,0 +1,1724 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Activity,
+  Archive,
+  ArrowUpRight,
+  Bell,
+  Camera,
+  Check,
+  ChefHat,
+  Clock,
+  Cloud,
+  Cpu,
+  Crosshair,
+  EyeOff,
+  Film,
+  Gamepad2,
+  Headphones,
+  ListTodo,
+  Loader2,
+  Lock,
+  Pause,
+  Plane,
+  Play,
+  RefreshCw,
+  Send,
+  ShieldAlert,
+  Sparkles,
+  Trophy,
+  Tv,
+  Utensils,
+  Volume2,
+  X,
+} from "lucide-react";
+import { coreApi } from "../api";
+import { OPTIONAL_APP_PLUGINS } from "../plugins";
+import { APP_REGISTRY } from "../registry";
+import type {
+  AppManifest,
+  DailyBriefingEditorialNote,
+  DailyBriefingResponse,
+  DeskWeatherResponse,
+} from "../types";
+
+interface Props {
+  enabledApps?: AppManifest[];
+  onNavigateHash: (hash: string) => void;
+  onExit?: () => void;
+}
+
+function fmtMoney(v?: number | null, digits = 0): string {
+  if (v == null || Number.isNaN(v)) return "—";
+  return `$${Number(v).toLocaleString(undefined, {
+    minimumFractionDigits: digits,
+    maximumFractionDigits: digits,
+  })}`;
+}
+
+function fmtPct(v?: number | null): string {
+  if (v == null || Number.isNaN(v)) return "";
+  const pct = Math.abs(v) <= 1 ? v * 100 : v;
+  return `${pct >= 0 ? "+" : ""}${pct.toFixed(2)}%`;
+}
+
+function fmtPrice(v?: number | null): string {
+  if (v == null || Number.isNaN(v)) return "—";
+  return Number(v).toLocaleString(undefined, {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+}
+
+function fmtAudioTime(sec: number): string {
+  if (!Number.isFinite(sec) || sec < 0) return "0:00";
+  const total = Math.floor(sec);
+  const mins = Math.floor(total / 60);
+  const rem = total % 60;
+  return `${mins}:${rem < 10 ? "0" : ""}${rem}`;
+}
+
+function fmtEditorialTimestamp(iso?: string | null): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  return d.toLocaleString(undefined, {
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  });
+}
+
+type AudioVoiceChoice = "Charon" | "Kore" | "Browser";
+
+function buildDeterministicLead(data: DailyBriefingResponse | null): {
+  kicker: string;
+  headline: string;
+  deck: string;
+  paragraphs: string[];
+  bullets: string[];
+} {
+  if (!data) {
+    return {
+      kicker: "Morning Edition",
+      headline: "The Credenza Chronicle Dispatch",
+      deck: "Cross-suite command overview across intelligence, kitchen, vault, and markets.",
+      paragraphs: [],
+      bullets: [],
+    };
+  }
+
+  const alpha = data.alpha;
+  const bc = data.briefcase;
+  const chef = data.chef;
+  const wr = data.watchroom;
+  const bullets: string[] = [];
+
+  let headline = `${data.meta.greeting || "Today"} · Suite Command Dispatch`;
+  if (bc?.global_brief?.headline) {
+    headline = bc.global_brief.headline;
+  } else if (!alpha?.locked && alpha?.enabled && alpha.portfolio && alpha.portfolio.holding_count > 0) {
+    const dir = (alpha.portfolio.day_pnl ?? 0) >= 0 ? "Advances" : "Eases";
+    headline = `Portfolio ${dir} Amid ${alpha.regime || "Measured"} Market Tape`;
+  } else if ((chef?.expiring_soon_count ?? 0) > 0) {
+    headline = `Kitchen Priority: ${chef.expiring_soon_count} Pantry Item${chef.expiring_soon_count === 1 ? "" : "s"} Expiring Within 72 Hours`;
+  } else {
+    for (const plugin of OPTIONAL_APP_PLUGINS) {
+      const altHeadline = plugin.getBriefingFallbackHeadline?.(data, fmtMoney);
+      if (altHeadline) {
+        headline = altHeadline;
+        break;
+      }
+    }
+  }
+
+  const deckParts: string[] = [];
+  if (alpha?.locked) {
+    deckParts.push("Alpha portfolio private until unlocked");
+  } else if (alpha?.enabled) {
+    deckParts.push(`Regime: ${alpha.regime || "Cached"}`);
+  }
+  if (bc?.enabled && bc.theater_deltas.length > 0) {
+    const top = bc.theater_deltas[0];
+    deckParts.push(`${top.theater.replace(/_/g, " ")} ${top.escalation_score}/100`);
+  }
+  if (chef?.enabled && chef.today_meals.length > 0) {
+    deckParts.push(`Tonight: ${chef.today_meals[0].title}`);
+  }
+  const deck =
+    deckParts.join(" · ") ||
+    "Live cross-room synthesis from your local SQLite vaults, feeds, and background harvesters.";
+
+  const paragraphs: string[] = [];
+  if (bc?.global_brief?.summary) {
+    paragraphs.push(bc.global_brief.summary);
+  } else if (bc?.domestic_headline) {
+    paragraphs.push(`Domestic & Directives Monitor: ${bc.domestic_headline}`);
+  }
+
+  const p2Bits: string[] = [];
+  if (!alpha?.locked && alpha?.enabled && alpha.portfolio) {
+    const pnl = alpha.portfolio.day_pnl ?? 0;
+    p2Bits.push(
+      `Alpha tracks ${alpha.portfolio.holding_count} positions totaling ${fmtMoney(alpha.portfolio.total_value)} ` +
+        `(Day ${pnl >= 0 ? "+" : ""}${fmtMoney(pnl)}, Cash ${fmtMoney(alpha.portfolio.cash)}).`
+    );
+  }
+  if (chef?.enabled) {
+    if (chef.today_meals.length > 0) {
+      p2Bits.push(`Tonight's table features ${chef.today_meals.map((m) => m.title).join(", ")}.`);
+    } else if (chef.expiring_pantry.length > 0) {
+      p2Bits.push(
+        `No dinner is scheduled yet, while ${chef.expiring_pantry.length} fridge/pantry items expire soon.`
+      );
+    }
+  }
+  for (const plugin of OPTIONAL_APP_PLUGINS) {
+    const bit = plugin.getBriefingNarrativeBit?.(data, fmtMoney);
+    if (bit) {
+      p2Bits.push(bit);
+    }
+  }
+  if (p2Bits.length > 0) {
+    paragraphs.push(p2Bits.join(" "));
+  }
+
+  if (!alpha?.locked && (alpha?.prebuy?.in_buy_zone_count ?? 0) > 0) {
+    bullets.push(
+      `Alpha Buy Zone: ${alpha.prebuy!.in_buy_zone.map((p) => p.symbol).join(", ")} in target entry range.`
+    );
+  }
+  if (bc?.theater_deltas && bc.theater_deltas.length > 0) {
+    const top = bc.theater_deltas[0];
+    bullets.push(
+      `Briefcase Top Theater: ${top.theater.replace(/_/g, " ")} at ${top.escalation_score}/100 (${
+        top.delta >= 0 ? `+${top.delta}` : top.delta
+      }).`
+    );
+  }
+  if ((chef?.expiring_soon_count ?? 0) > 0) {
+    bullets.push(
+      `Use Soon (${chef.expiring_soon_count}): ${chef.expiring_pantry
+        .slice(0, 3)
+        .map((it) => it.name)
+        .join(", ")}.`
+    );
+  }
+  if ((wr?.live_games?.length ?? 0) > 0) {
+    bullets.push(`Live Now: ${wr.live_games.map((g) => `${g.name} (${g.status_detail})`).join(" · ")}.`);
+  }
+
+  return {
+    kicker: bc?.global_brief?.alert_level ? `Morning Desk · ${bc.global_brief.alert_level}` : "The Morning Desk",
+    headline,
+    deck,
+    paragraphs,
+    bullets,
+  };
+}
+
+export const DailyBriefingPage: React.FC<Props> = ({ enabledApps, onNavigateHash }) => {
+  const [data, setData] = useState<DailyBriefingResponse | null>(null);
+  const [weather, setWeather] = useState<DeskWeatherResponse | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [liveSports, setLiveSports] = useState(false);
+  const [pushingTg, setPushingTg] = useState(false);
+  const [generatingNote, setGeneratingNote] = useState(false);
+  const [photoActionBusy, setPhotoActionBusy] = useState<"" | "skip" | "reject">("");
+  const [statusMsg, setStatusMsg] = useState("");
+  const [errMsg, setErrMsg] = useState("");
+  const [noteErr, setNoteErr] = useState("");
+
+  // Spoken briefing player state
+  const [audioOpen, setAudioOpen] = useState(false);
+  const [audioVoice, setAudioVoice] = useState<AudioVoiceChoice>("Charon");
+  const [audioLoading, setAudioLoading] = useState(false);
+  const [audioPlaying, setAudioPlaying] = useState(false);
+  const [audioCurrentSec, setAudioCurrentSec] = useState(0);
+  const [audioDurationSec, setAudioDurationSec] = useState(0);
+  const [audioRate, setAudioRate] = useState<1 | 1.25 | 1.5>(1);
+  const [audioStatusNote, setAudioStatusNote] = useState("");
+  const [audioErr, setAudioErr] = useState("");
+  const [audioUrl, setAudioUrl] = useState<string | null>(null);
+  const [loadedVoice, setLoadedVoice] = useState<AudioVoiceChoice | null>(null);
+  const audioElemRef = useRef<HTMLAudioElement | null>(null);
+  const audioUrlRef = useRef<string | null>(null);
+  const [photoImgFailed, setPhotoImgFailed] = useState(false);
+
+  const sectionApps = useMemo(
+    () => (enabledApps && enabledApps.length > 0 ? enabledApps : APP_REGISTRY),
+    [enabledApps]
+  );
+
+  const loadBriefing = useCallback(
+    async (withLiveSports = liveSports) => {
+      setLoading(true);
+      setErrMsg("");
+      try {
+        const res = await coreApi.getDailyBriefing(withLiveSports);
+        setData(res);
+      } catch (err) {
+        setErrMsg(err instanceof Error ? err.message : "Failed to load Front Page briefing");
+      } finally {
+        setLoading(false);
+      }
+    },
+    [liveSports]
+  );
+
+  useEffect(() => {
+    void loadBriefing(false);
+    coreApi
+      .getDeskWeather({})
+      .then(setWeather)
+      .catch(() => {
+        // Optional weather readout; omit cleanly if unavailable
+      });
+  }, []);
+
+  const stopAudioPlayback = useCallback((clearLoaded = false) => {
+    const el = audioElemRef.current;
+    if (el) {
+      el.pause();
+      if (clearLoaded) el.removeAttribute("src");
+    }
+    if (typeof window !== "undefined" && "speechSynthesis" in window) {
+      try {
+        window.speechSynthesis.cancel();
+      } catch {
+        // ignore speech synthesis cleanup errors
+      }
+    }
+    setAudioPlaying(false);
+    if (clearLoaded) {
+      if (audioUrlRef.current) {
+        URL.revokeObjectURL(audioUrlRef.current);
+        audioUrlRef.current = null;
+      }
+      setAudioUrl(null);
+      setLoadedVoice(null);
+      setAudioCurrentSec(0);
+      setAudioDurationSec(0);
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      stopAudioPlayback(true);
+    };
+  }, [stopAudioPlayback]);
+
+  useEffect(() => {
+    setPhotoImgFailed(false);
+  }, [data?.photos?.featured?.id]);
+
+  useEffect(() => {
+    const onLockChanged = () => {
+      setNoteErr("");
+      stopAudioPlayback(true);
+      void loadBriefing(liveSports);
+    };
+    window.addEventListener("alpha:lock-changed", onLockChanged);
+    return () => window.removeEventListener("alpha:lock-changed", onLockChanged);
+  }, [loadBriefing, liveSports, stopAudioPlayback]);
+
+  const handleLoadLiveSports = () => {
+    setLiveSports(true);
+    void loadBriefing(true);
+  };
+
+  const handlePushTelegram = async () => {
+    setPushingTg(true);
+    setStatusMsg("");
+    setErrMsg("");
+    try {
+      const res = await coreApi.sendDailyBriefingTelegram(liveSports);
+      if (res.ok) {
+        setStatusMsg(
+          `Dispatched Credenza Chronicle edition to Telegram (${res.sent_chunks} message${
+            res.sent_chunks === 1 ? "" : "s"
+          }).`
+        );
+      } else {
+        setErrMsg(res.skipped || "Telegram push skipped — check Telegram config in Metis settings.");
+      }
+    } catch (err) {
+      setErrMsg(err instanceof Error ? err.message : "Telegram push failed");
+    } finally {
+      setPushingTg(false);
+    }
+  };
+
+  const handleGenerateEditorial = async (force = false) => {
+    setGeneratingNote(true);
+    setNoteErr("");
+    try {
+      const note: DailyBriefingEditorialNote = await coreApi.generateDailyBriefingEditorsNote({
+        force,
+        liveSports,
+        provider: "auto",
+      });
+      setData((prev) => (prev ? { ...prev, editorial: note } : prev));
+    } catch (err) {
+      setNoteErr(err instanceof Error ? err.message : "Unable to generate Editor's Note");
+    } finally {
+      setGeneratingNote(false);
+    }
+  };
+
+  const handlePhotoAction = async (action: "skip" | "reject") => {
+    const featuredId = data?.photos?.featured?.id;
+    if (!featuredId || photoActionBusy) return;
+    setPhotoActionBusy(action);
+    try {
+      const updatedPhotos = await coreApi.actOnDailyBriefingPhoto(featuredId, action);
+      setData((prev) => (prev ? { ...prev, photos: updatedPhotos } : prev));
+      setPhotoImgFailed(false);
+    } catch (err) {
+      setErrMsg(err instanceof Error ? err.message : "Unable to update Front Page photo");
+    } finally {
+      setPhotoActionBusy("");
+    }
+  };
+
+  const playBrowserSpeech = useCallback(
+    async (rateOverride?: number) => {
+      if (typeof window === "undefined" || !("speechSynthesis" in window)) {
+        setAudioErr("Browser speech synthesis is unavailable in this browser.");
+        return;
+      }
+      setAudioLoading(true);
+      setAudioErr("");
+      try {
+        const res = await coreApi.getDailyBriefingSpokenScript(liveSports);
+        window.speechSynthesis.cancel();
+        const utter = new SpeechSynthesisUtterance(res.script);
+        utter.rate = rateOverride ?? audioRate;
+        utter.onstart = () => setAudioPlaying(true);
+        utter.onend = () => setAudioPlaying(false);
+        utter.onerror = () => setAudioPlaying(false);
+        setLoadedVoice("Browser");
+        setAudioStatusNote("Instant browser voice");
+        setAudioPlaying(true);
+        window.speechSynthesis.speak(utter);
+      } catch (err) {
+        setAudioErr(err instanceof Error ? err.message : "Unable to start browser voice.");
+        setAudioPlaying(false);
+      } finally {
+        setAudioLoading(false);
+      }
+    },
+    [liveSports, audioRate]
+  );
+
+  const startOrSwitchAudio = useCallback(
+    async (targetVoice: AudioVoiceChoice, force = false) => {
+      setAudioOpen(true);
+      setAudioVoice(targetVoice);
+      setAudioErr("");
+
+      if (targetVoice === "Browser") {
+        stopAudioPlayback(true);
+        await playBrowserSpeech();
+        return;
+      }
+
+      if (!force && loadedVoice === targetVoice && audioUrlRef.current && audioElemRef.current) {
+        if (typeof window !== "undefined" && "speechSynthesis" in window) {
+          window.speechSynthesis.cancel();
+        }
+        try {
+          audioElemRef.current.playbackRate = audioRate;
+          await audioElemRef.current.play();
+          setAudioPlaying(true);
+        } catch {
+          setAudioErr("Click Play to start audio playback.");
+        }
+        return;
+      }
+
+      stopAudioPlayback(true);
+      setAudioLoading(true);
+      setAudioStatusNote(`Synthesizing ${targetVoice}...`);
+      try {
+        const res = await coreApi.fetchDailyBriefingAudio({
+          voice: targetVoice,
+          force,
+          liveSports,
+        });
+        const nextUrl = URL.createObjectURL(res.blob);
+        audioUrlRef.current = nextUrl;
+        setAudioUrl(nextUrl);
+        setLoadedVoice(targetVoice);
+        setAudioStatusNote(`${res.voice} · ${res.cached ? "cached today" : res.model}`);
+        window.setTimeout(() => {
+          const el = audioElemRef.current;
+          if (!el) return;
+          el.playbackRate = audioRate;
+          el.play()
+            .then(() => setAudioPlaying(true))
+            .catch(() => setAudioPlaying(false));
+        }, 40);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Studio TTS unavailable";
+        setAudioVoice("Browser");
+        setAudioErr(`${msg} — switched to instant browser voice.`);
+        await playBrowserSpeech();
+      } finally {
+        setAudioLoading(false);
+      }
+    },
+    [audioRate, liveSports, loadedVoice, playBrowserSpeech, stopAudioPlayback]
+  );
+
+  const handleListenButtonClick = () => {
+    if (!audioOpen) {
+      void startOrSwitchAudio(audioVoice, false);
+    } else if (audioPlaying) {
+      if (audioVoice === "Browser" && "speechSynthesis" in window) {
+        window.speechSynthesis.cancel();
+      } else {
+        audioElemRef.current?.pause();
+      }
+      setAudioPlaying(false);
+    } else {
+      void startOrSwitchAudio(audioVoice, false);
+    }
+  };
+
+  const handleTogglePlayPause = () => {
+    if (audioVoice === "Browser") {
+      if (audioPlaying && "speechSynthesis" in window) {
+        window.speechSynthesis.cancel();
+        setAudioPlaying(false);
+      } else {
+        void playBrowserSpeech();
+      }
+      return;
+    }
+    const el = audioElemRef.current;
+    if (!el || !audioUrl) {
+      void startOrSwitchAudio(audioVoice, false);
+      return;
+    }
+    if (audioPlaying) {
+      el.pause();
+      setAudioPlaying(false);
+    } else {
+      el.playbackRate = audioRate;
+      el.play()
+        .then(() => setAudioPlaying(true))
+        .catch(() => setAudioErr("Unable to resume audio."));
+    }
+  };
+
+  const handleCycleAudioRate = () => {
+    const nextRate: 1 | 1.25 | 1.5 = audioRate === 1 ? 1.25 : audioRate === 1.25 ? 1.5 : 1;
+    setAudioRate(nextRate);
+    if (audioElemRef.current) {
+      audioElemRef.current.playbackRate = nextRate;
+    }
+    if (audioVoice === "Browser" && audioPlaying) {
+      void playBrowserSpeech(nextRate);
+    }
+  };
+
+  const deterministicLead = useMemo(() => buildDeterministicLead(data), [data]);
+
+  if (loading && !data) {
+    return (
+      <main className="flex-1 px-4 py-6 lg:px-8 max-w-[1600px] w-full mx-auto">
+        <div className="py-20 text-center font-broadsheet-body text-sm italic text-slate-400">
+          Typesetting The Credenza Chronicle...
+        </div>
+      </main>
+    );
+  }
+
+  const meta = data?.meta;
+  const alpha = data?.alpha;
+  const bc = data?.briefcase;
+  const chef = data?.chef;
+  const wr = data?.watchroom;
+  const trips = data?.trips;
+  const photos = data?.photos;
+  const games = data?.games;
+  const editorial = data?.editorial;
+  const suite = data?.suite;
+
+  const tapeQuotes = [...(alpha?.indices || []), ...(alpha?.commodities || [])];
+  const editorialParagraphs = editorial?.body
+    ? editorial.body
+        .split(/\n\s*\n/)
+        .map((p) => p.trim())
+        .filter(Boolean)
+    : [];
+
+  return (
+    <main className="flex-1 px-4 py-4 lg:px-8 lg:py-6 max-w-[1600px] w-full mx-auto space-y-4 text-slate-100">
+      {/* 1. Top Utility Dateline Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] uppercase tracking-[0.14em] text-slate-400">
+        <div className="flex flex-wrap items-center gap-3">
+          <span className="font-semibold text-amber-300/90">Vol. I · Local Edition</span>
+          <span className="text-slate-600">|</span>
+          <span className="text-slate-200 font-medium">{meta?.date_label || "Today"}</span>
+          {weather && (
+            <>
+              <span className="text-slate-600 hidden sm:inline">|</span>
+              <span className="inline-flex items-center gap-1.5 text-slate-300 normal-case tracking-normal">
+                <Cloud className="h-3.5 w-3.5 text-sky-400" />
+                <span className="font-mono font-semibold text-slate-100 tabular-nums">
+                  {Math.round(weather.temp_f)}°F
+                </span>
+                <span className="text-slate-400">
+                  {weather.condition} · {weather.location_label}
+                </span>
+              </span>
+            </>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 normal-case tracking-normal no-print">
+          {meta?.alpha_locked && (
+            <button
+              type="button"
+              onClick={() => onNavigateHash("#/home")}
+              className="inline-flex items-center gap-1 border border-amber-500/40 bg-amber-500/10 px-2 py-1 text-[11px] font-semibold text-amber-200 hover:bg-amber-500/20 transition"
+            >
+              <Lock className="h-3 w-3" /> Alpha Locked
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => void loadBriefing(liveSports)}
+            disabled={loading}
+            className="inline-flex items-center gap-1 border border-slate-700/80 bg-[#0d1424] px-2.5 py-1 text-[11px] font-medium text-slate-300 hover:border-slate-500 hover:text-white disabled:opacity-50 transition"
+          >
+            <RefreshCw className={`h-3 w-3 ${loading ? "animate-spin" : ""}`} />
+            Refresh
+          </button>
+          <button
+            type="button"
+            onClick={handlePushTelegram}
+            disabled={pushingTg || !meta?.telegram_ready}
+            title={
+              meta?.telegram_ready
+                ? "Dispatch Front Page digest to Telegram"
+                : "Enable Telegram in Metis settings to push digests"
+            }
+            className="inline-flex items-center gap-1 border border-slate-700/80 bg-[#0d1424] px-2.5 py-1 text-[11px] font-medium text-emerald-300 hover:border-emerald-500/50 disabled:opacity-45 transition"
+          >
+            <Send className="h-3 w-3" />
+            {pushingTg ? "Sending..." : "Telegram"}
+          </button>
+          <button
+            type="button"
+            onClick={handleListenButtonClick}
+            disabled={audioLoading}
+            title="Listen to The Credenza Chronicle morning audio edition"
+            className={`inline-flex items-center gap-1 border px-2.5 py-1 text-[11px] font-semibold transition ${
+              audioPlaying
+                ? "border-cyan-400/60 bg-cyan-500/20 text-cyan-200"
+                : audioOpen
+                ? "border-slate-500 bg-slate-800 text-slate-100"
+                : "border-slate-700/80 bg-[#0d1424] text-slate-200 hover:border-cyan-500/50 hover:text-cyan-200"
+            }`}
+          >
+            {audioLoading ? (
+              <Loader2 className="h-3 w-3 animate-spin" />
+            ) : audioPlaying ? (
+              <Volume2 className="h-3 w-3 text-cyan-300 animate-pulse" />
+            ) : (
+              <Headphones className="h-3 w-3 text-cyan-400" />
+            )}
+            <span>{audioPlaying ? "Listening" : "Listen"}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => window.dispatchEvent(new CustomEvent("metis:toggle-drawer"))}
+            className="inline-flex items-center gap-1 border border-amber-500/45 bg-amber-500/15 px-2.5 py-1 text-[11px] font-semibold text-amber-200 hover:bg-amber-500/25 transition"
+          >
+            <Sparkles className="h-3 w-3" /> Ask Metis
+          </button>
+        </div>
+      </div>
+
+      {/* 2. Broadsheet Masthead */}
+      <header className="broadsheet-double-rule py-4 text-center space-y-1.5">
+        <h1 className="font-broadsheet-display text-3xl sm:text-4xl lg:text-[2.75rem] font-bold tracking-tight text-slate-50 leading-none">
+          THE CREDENZA CHRONICLE
+        </h1>
+        <p className="text-[10.5px] uppercase tracking-[0.26em] text-slate-400">
+          Personal Command · Markets · Intelligence · Home &amp; Vault
+        </p>
+      </header>
+
+      {/* 3. Section Navigation Strip */}
+      <nav
+        aria-label="Credenza sections"
+        className="flex items-center gap-1 overflow-x-auto border-b border-slate-800 pb-2.5 text-[11px] font-semibold uppercase tracking-[0.14em]"
+      >
+        {sectionApps.map((app) => (
+          <button
+            key={app.id}
+            type="button"
+            onClick={() => onNavigateHash(app.defaultHash)}
+            className="shrink-0 px-2.5 py-1 rounded text-slate-400 hover:text-amber-200 hover:bg-slate-800/70 transition"
+          >
+            {app.name}
+          </button>
+        ))}
+      </nav>
+
+      {/* 4. Tape & Suite Status Ribbon */}
+      <div className="flex flex-wrap items-center justify-between gap-x-5 gap-y-2 border-b border-slate-800/90 bg-[#0d1424]/70 px-3 py-2 text-xs">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+          {alpha?.locked ? (
+            <button
+              type="button"
+              onClick={() => onNavigateHash("#/home")}
+              className="inline-flex items-center gap-1.5 font-mono text-[11px] text-amber-300 hover:text-amber-200"
+            >
+              <Lock className="h-3 w-3" />
+              <span>Markets &amp; Alpha Tape Redacted · Unlock →</span>
+            </button>
+          ) : tapeQuotes.length > 0 ? (
+            tapeQuotes.map((q) => {
+              const pct = q.change_pct;
+              const isPos = pct != null && pct >= 0;
+              return (
+                <div key={q.symbol} className="inline-flex items-baseline gap-1.5 font-mono tabular-nums">
+                  <span className="text-[11px] font-bold text-slate-300">{q.symbol}</span>
+                  <span className="text-slate-100">{fmtPrice(q.price)}</span>
+                  {pct != null && (
+                    <span className={`text-[10.5px] font-semibold ${isPos ? "text-emerald-400" : "text-rose-400"}`}>
+                      {fmtPct(pct)}
+                    </span>
+                  )}
+                </div>
+              );
+            })
+          ) : (
+            <span className="text-[11px] text-slate-400 font-mono">
+              Regime: {alpha?.regime || "Standby"} · Open Alpha to refresh market tape
+            </span>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-400 font-mono tabular-nums">
+          {data &&
+            OPTIONAL_APP_PLUGINS.map((plugin) => {
+              const metric = plugin.getBriefingTickerMetric?.(data);
+              if (!metric) return null;
+              return (
+                <React.Fragment key={plugin.id}>
+                  <span>
+                    {metric.label} <strong className="text-slate-200">{metric.value}</strong>
+                  </span>
+                  <span className="text-slate-700">/</span>
+                </React.Fragment>
+              );
+            })}
+          <span>
+            Pantry Exp{" "}
+            <strong className={(chef?.expiring_soon_count ?? 0) > 0 ? "text-amber-300" : "text-slate-200"}>
+              {chef?.expiring_soon_count ?? 0}
+            </strong>
+          </span>
+          <span className="text-slate-700">/</span>
+          <span>
+            Jobs{" "}
+            <strong className="text-slate-200">
+              {suite?.jobs.enabled_jobs ?? 0}/{suite?.jobs.total_jobs ?? 0}
+            </strong>
+          </span>
+        </div>
+      </div>
+
+      {statusMsg && (
+        <div className="border-l-2 border-emerald-400 bg-emerald-950/30 px-3.5 py-2 text-xs text-emerald-200">
+          {statusMsg}
+        </div>
+      )}
+      {errMsg && (
+        <div className="border-l-2 border-rose-400 bg-rose-950/30 px-3.5 py-2 text-xs text-rose-200">
+          {errMsg}
+        </div>
+      )}
+
+      {audioOpen && (
+        <div className="border border-cyan-500/35 bg-[#0d1424] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs no-print">
+          <audio
+            ref={audioElemRef}
+            src={audioUrl || undefined}
+            onTimeUpdate={(e) => setAudioCurrentSec(e.currentTarget.currentTime)}
+            onLoadedMetadata={(e) => setAudioDurationSec(e.currentTarget.duration || 0)}
+            onEnded={() => setAudioPlaying(false)}
+          />
+          <div className="flex flex-wrap items-center gap-2.5">
+            <button
+              type="button"
+              disabled={audioLoading}
+              onClick={handleTogglePlayPause}
+              className="inline-flex h-7 w-7 items-center justify-center border border-cyan-500/50 bg-cyan-500/15 text-cyan-200 hover:bg-cyan-500/25 disabled:opacity-50"
+              title={audioPlaying ? "Pause briefing" : "Play briefing"}
+            >
+              {audioLoading ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : audioPlaying ? (
+                <Pause className="h-3.5 w-3.5" />
+              ) : (
+                <Play className="h-3.5 w-3.5" />
+              )}
+            </button>
+
+            <div className="flex items-center border border-slate-700/80 bg-slate-950/70 p-0.5 text-[10.5px]">
+              {(["Charon", "Kore", "Browser"] as AudioVoiceChoice[]).map((v) => (
+                <button
+                  key={v}
+                  type="button"
+                  disabled={audioLoading}
+                  onClick={() => void startOrSwitchAudio(v, false)}
+                  className={`px-2 py-0.5 font-semibold transition ${
+                    audioVoice === v
+                      ? "bg-amber-500/20 text-amber-200 border border-amber-500/40"
+                      : "text-slate-400 hover:text-slate-200 border border-transparent"
+                  }`}
+                >
+                  {v}
+                </button>
+              ))}
+            </div>
+
+            {audioVoice !== "Browser" && (
+              <div className="flex items-center gap-2">
+                <input
+                  type="range"
+                  min={0}
+                  max={Math.max(1, audioDurationSec || 1)}
+                  step={0.25}
+                  value={Math.min(audioCurrentSec, Math.max(1, audioDurationSec || 1))}
+                  onChange={(e) => {
+                    const t = Number(e.target.value);
+                    setAudioCurrentSec(t);
+                    if (audioElemRef.current) audioElemRef.current.currentTime = t;
+                  }}
+                  aria-label="Audio briefing timeline"
+                  className="w-28 sm:w-40 accent-cyan-400 cursor-pointer"
+                />
+                <span className="font-mono text-[10.5px] text-slate-400 tabular-nums">
+                  {fmtAudioTime(audioCurrentSec)} / {fmtAudioTime(audioDurationSec)}
+                </span>
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={handleCycleAudioRate}
+              className="border border-slate-700 bg-slate-900 px-1.5 py-0.5 font-mono text-[10.5px] text-slate-300 hover:border-slate-500"
+              title="Playback speed"
+            >
+              {audioRate}x
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5 text-[11px]">
+            {audioStatusNote && <span className="font-mono text-slate-400">{audioStatusNote}</span>}
+            {audioErr && <span className="text-amber-300">{audioErr}</span>}
+            {audioVoice !== "Browser" && (
+              <button
+                type="button"
+                disabled={audioLoading}
+                onClick={() => void startOrSwitchAudio(audioVoice, true)}
+                className="inline-flex items-center gap-1 border border-slate-700 px-2 py-0.5 text-[10.5px] text-slate-300 hover:border-amber-500/40 hover:text-amber-200 disabled:opacity-50"
+                title="Re-synthesize fresh audio"
+              >
+                <RefreshCw className={`h-2.5 w-2.5 ${audioLoading ? "animate-spin" : ""}`} />
+                Redraw
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                stopAudioPlayback(false);
+                setAudioOpen(false);
+              }}
+              className="p-1 text-slate-400 hover:text-white"
+              title="Close audio player"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* 5. Asymmetric 3-Column Broadsheet Layout */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-0 lg:divide-x lg:divide-slate-800/90 border-b border-slate-800 pb-6">
+        {/* LEFT COLUMN (3 cols): Markets & Situation Desk */}
+        <div className="lg:col-span-3 lg:pr-5 space-y-6">
+          {/* Markets & Portfolio */}
+          <section className="space-y-3">
+            <div className="flex items-center justify-between border-b border-slate-700 pb-1.5">
+              <div className="flex items-center gap-1.5 text-[10.5px] font-bold uppercase tracking-[0.16em] text-cyan-300">
+                <Activity className="h-3.5 w-3.5" />
+                <span>Markets &amp; Alpha</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => onNavigateHash("#/home")}
+                className="text-[11px] font-medium text-slate-400 hover:text-cyan-300 inline-flex items-center gap-0.5"
+              >
+                Open <ArrowUpRight className="h-3 w-3" />
+              </button>
+            </div>
+
+            {alpha?.locked ? (
+              <div className="border border-amber-500/35 bg-[#0d1424] p-3.5 space-y-2.5">
+                <div className="flex items-center gap-2 text-xs font-semibold text-amber-200">
+                  <Lock className="h-4 w-4 text-amber-400 shrink-0" />
+                  <span>Alpha Balances Redacted</span>
+                </div>
+                <p className="text-[11.5px] leading-relaxed text-slate-400">
+                  Enter your PIN to reveal portfolio net worth, daily P&amp;L, holdings movers, and pre-buy zone triggers.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => onNavigateHash("#/home")}
+                  className="w-full border border-amber-500/50 bg-amber-500/15 py-1.5 text-xs font-bold text-amber-200 hover:bg-amber-500/25 transition"
+                >
+                  Unlock Alpha →
+                </button>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                <div className="bg-[#0d1424] border border-slate-800/90 p-3 space-y-2">
+                  <div className="flex items-baseline justify-between">
+                    <span className="text-[10px] uppercase tracking-wider text-slate-400">Net Value</span>
+                    <span className="font-mono text-lg font-bold text-white tabular-nums">
+                      {fmtMoney(alpha?.portfolio?.total_value)}
+                    </span>
+                  </div>
+                  <div className="flex items-baseline justify-between text-xs border-t border-slate-800/80 pt-1.5">
+                    <span className="text-slate-400">Day P&amp;L</span>
+                    <span
+                      className={`font-mono font-bold tabular-nums ${
+                        (alpha?.portfolio?.day_pnl ?? 0) >= 0 ? "text-emerald-400" : "text-rose-400"
+                      }`}
+                    >
+                      {(alpha?.portfolio?.day_pnl ?? 0) >= 0 ? "+" : ""}
+                      {fmtMoney(alpha?.portfolio?.day_pnl)}
+                      {alpha?.portfolio?.day_pnl_pct != null
+                        ? ` (${fmtPct(alpha.portfolio.day_pnl_pct)})`
+                        : ""}
+                    </span>
+                  </div>
+                  <div className="flex items-baseline justify-between text-[11px] text-slate-400">
+                    <span>Cash ({alpha?.portfolio?.holding_count ?? 0} pos)</span>
+                    <span className="font-mono text-slate-200 tabular-nums">
+                      {fmtMoney(alpha?.portfolio?.cash)}
+                    </span>
+                  </div>
+                  <div className="flex items-baseline justify-between text-[11px] text-slate-400">
+                    <span>Tape Regime</span>
+                    <span className="font-semibold text-cyan-300 truncate max-w-[140px]">
+                      {alpha?.regime || "Flat"}
+                    </span>
+                  </div>
+                </div>
+
+                {alpha?.portfolio?.top_movers && alpha.portfolio.top_movers.length > 0 && (
+                  <div>
+                    <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1.5">
+                      Top Portfolio Movers
+                    </div>
+                    <div className="divide-y divide-slate-800/80 border-t border-b border-slate-800/80 text-xs font-mono tabular-nums">
+                      {alpha.portfolio.top_movers.map((mv) => {
+                        const pos = (mv.change_pct ?? 0) >= 0;
+                        return (
+                          <button
+                            key={mv.symbol}
+                            type="button"
+                            onClick={() => onNavigateHash(`#/stock/${mv.symbol}`)}
+                            className="w-full py-1.5 px-1 flex items-center justify-between hover:bg-slate-800/50 transition text-left"
+                          >
+                            <span className="font-bold text-slate-100">{mv.symbol}</span>
+                            <span className="text-slate-400">{fmtPrice(mv.price)}</span>
+                            <span className={pos ? "text-emerald-400 font-semibold" : "text-rose-400 font-semibold"}>
+                              {fmtPct(mv.change_pct)}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {alpha?.prebuy?.in_buy_zone && alpha.prebuy.in_buy_zone.length > 0 && (
+                  <div className="space-y-1.5">
+                    <div className="text-[10px] font-bold uppercase tracking-wider text-emerald-400">
+                      Pre-Buy Trigger Zone ({alpha.prebuy.in_buy_zone_count})
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {alpha.prebuy.in_buy_zone.map((pb) => (
+                        <button
+                          key={pb.symbol}
+                          type="button"
+                          onClick={() => onNavigateHash(`#/stock/${pb.symbol}`)}
+                          className="border border-emerald-500/40 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-mono font-semibold text-emerald-200 hover:bg-emerald-500/20"
+                        >
+                          {pb.symbol} @ {fmtPrice(pb.current_price)}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </section>
+
+          {/* Theater Escalation Ledger */}
+          <section className="space-y-2.5 pt-4 border-t border-slate-800">
+            <div className="flex items-center justify-between border-b border-slate-700 pb-1.5">
+              <div className="flex items-center gap-1.5 text-[10.5px] font-bold uppercase tracking-[0.16em] text-rose-300">
+                <Crosshair className="h-3.5 w-3.5" />
+                <span>Theater Ledger</span>
+              </div>
+              <div className="flex items-center gap-2 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => onNavigateHash("#/sitroom/domestic")}
+                  className="text-amber-300 hover:underline"
+                >
+                  Domestic
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onNavigateHash("#/sitroom/map")}
+                  className="text-slate-400 hover:text-rose-300 inline-flex items-center gap-0.5"
+                >
+                  Map <ArrowUpRight className="h-3 w-3" />
+                </button>
+              </div>
+            </div>
+
+            {bc?.theater_deltas && bc.theater_deltas.length > 0 ? (
+              <div className="divide-y divide-slate-800/80 border-b border-slate-800/80 text-xs">
+                {bc.theater_deltas.map((td) => (
+                  <div key={td.theater} className="py-1.5 flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="font-medium text-slate-200 truncate capitalize">
+                        {td.theater.replace(/_/g, " ")}
+                      </div>
+                      <div className="text-[10px] text-slate-500">{td.high_crit_count} high/crit</div>
+                    </div>
+                    <div className="flex items-center gap-2 font-mono tabular-nums shrink-0">
+                      <span className="font-bold text-slate-100">{td.escalation_score}</span>
+                      <span
+                        className={`text-[11px] font-semibold w-9 text-right ${
+                          td.delta > 0 ? "text-rose-400" : td.delta < 0 ? "text-emerald-400" : "text-slate-500"
+                        }`}
+                      >
+                        {td.delta > 0 ? `+${td.delta}` : td.delta}
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="text-xs text-slate-400 italic py-2">
+                No cached theater metrics yet — open Briefcase to refresh feeds.
+              </div>
+            )}
+            <div className="text-[11px] text-slate-500 flex items-center justify-between">
+              <span>Active watch rules</span>
+              <span className="font-mono text-slate-300">{bc?.watch_rules_count ?? 0}</span>
+            </div>
+          </section>
+        </div>
+
+        {/* CENTER LEAD COLUMN (6 cols): The Morning Desk + Sub-grid */}
+        <div className="lg:col-span-6 lg:px-6 space-y-6">
+          {/* Lead Story */}
+          <article className="space-y-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[10.5px] font-bold uppercase tracking-[0.2em] text-amber-300">
+                {editorial ? "Managing Editor's Desk" : deterministicLead.kicker}
+              </span>
+              {editorial ? (
+                <div className="flex flex-wrap items-center gap-2.5 text-[10.5px] text-slate-400">
+                  {fmtEditorialTimestamp(editorial.generated_at) && (
+                    <span
+                      className="inline-flex items-center gap-1 font-mono text-slate-300"
+                      title={editorial.generated_at}
+                    >
+                      <Clock className="h-3 w-3 text-amber-400/80" />
+                      {fmtEditorialTimestamp(editorial.generated_at)}
+                    </span>
+                  )}
+                  <span className="font-mono">
+                    {editorial.model || editorial.provider} {editorial.cached ? "· cached" : "· fresh"}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={generatingNote}
+                    onClick={() => void handleGenerateEditorial(true)}
+                    className="inline-flex items-center gap-1 border border-slate-700 bg-slate-900 px-2 py-0.5 text-[10.5px] font-medium text-slate-300 hover:border-amber-500/40 hover:text-amber-200 disabled:opacity-50"
+                  >
+                    <RefreshCw className={`h-2.5 w-2.5 ${generatingNote ? "animate-spin" : ""}`} />
+                    Regenerate
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  disabled={generatingNote}
+                  onClick={() => void handleGenerateEditorial(false)}
+                  className="inline-flex items-center gap-1.5 border border-amber-500/50 bg-amber-500/15 px-3 py-1 text-[11px] font-bold text-amber-200 hover:bg-amber-500/25 disabled:opacity-50 transition"
+                >
+                  <Sparkles className={`h-3 w-3 ${generatingNote ? "animate-pulse" : ""}`} />
+                  {generatingNote ? "Drafting Editor's Note..." : "Generate Editor's Note"}
+                </button>
+              )}
+            </div>
+
+            {noteErr && (
+              <div className="border-l-2 border-rose-400 bg-rose-950/30 px-3 py-2 text-xs text-rose-200">
+                {noteErr}
+              </div>
+            )}
+
+            {editorial ? (
+              <div className="space-y-3">
+                <h2 className="font-broadsheet-display text-2xl sm:text-3xl font-bold text-white leading-tight">
+                  {editorial.headline}
+                </h2>
+                {editorial.deck && (
+                  <p className="font-broadsheet-body text-base italic text-slate-300 leading-snug border-b border-slate-800/80 pb-3">
+                    {editorial.deck}
+                  </p>
+                )}
+                <div className="font-broadsheet-body text-[14.5px] leading-relaxed text-slate-200 space-y-3">
+                  {editorialParagraphs.map((para, idx) => (
+                    <p key={idx}>{para}</p>
+                  ))}
+                </div>
+                {editorial.bullets.length > 0 && (
+                  <ul className="border-t border-slate-800/80 pt-3 space-y-1.5 text-xs text-slate-300">
+                    {editorial.bullets.map((b, i) => (
+                      <li key={i} className="flex items-start gap-2">
+                        <span className="mt-1.5 h-1.5 w-1.5 rounded-full bg-amber-400 shrink-0" />
+                        <span>{b}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            ) : (
+              <div className="space-y-3">
+                <h2 className="font-broadsheet-display text-2xl sm:text-3xl font-bold text-white leading-tight">
+                  {deterministicLead.headline}
+                </h2>
+                <p className="font-broadsheet-body text-sm sm:text-[15px] italic text-slate-300 leading-snug border-b border-slate-800/80 pb-3">
+                  {deterministicLead.deck}
+                </p>
+                {deterministicLead.paragraphs.length > 0 && (
+                  <div className="font-broadsheet-body text-[14.5px] leading-relaxed text-slate-200 space-y-3">
+                    {deterministicLead.paragraphs.map((p, idx) => (
+                      <p key={idx}>{p}</p>
+                    ))}
+                  </div>
+                )}
+                {deterministicLead.bullets.length > 0 && (
+                  <ul className="border-t border-slate-800/80 pt-3 space-y-1.5 text-xs text-slate-300">
+                    {deterministicLead.bullets.map((b, i) => (
+                      <li key={i} className="flex items-start gap-2">
+                        <span className="mt-1.5 h-1.5 w-1.5 rounded-full bg-amber-400 shrink-0" />
+                        <span>{b}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
+          </article>
+
+          {/* Sub-Grid Dispatches */}
+          <div className="border-t border-slate-700 pt-5 grid grid-cols-1 md:grid-cols-2 gap-6 md:divide-x md:divide-slate-800/90">
+            {/* World & OSINT Wire */}
+            <section className="space-y-3">
+              <div className="flex items-center justify-between border-b border-slate-800 pb-1.5">
+                <div className="flex items-center gap-1.5 text-[10.5px] font-bold uppercase tracking-[0.16em] text-slate-200">
+                  <ShieldAlert className="h-3.5 w-3.5 text-rose-400" />
+                  <span>World &amp; Intelligence Wire</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onNavigateHash("#/sitroom/news")}
+                  className="text-[11px] text-slate-400 hover:text-rose-300 inline-flex items-center gap-0.5"
+                >
+                  Wire <ArrowUpRight className="h-3 w-3" />
+                </button>
+              </div>
+
+              {bc?.osint_triage && (
+                <div className="text-[11px] text-slate-400 bg-[#0d1424] border border-slate-800/90 px-2.5 py-2">
+                  <span className="font-semibold text-slate-200">
+                    OSINT Triage: {bc.osint_triage.cluster_count} clusters · {bc.osint_triage.watch_alert_count} watch alerts
+                  </span>
+                  {bc.osint_triage.summary && (
+                    <p className="mt-0.5 text-slate-400 line-clamp-2">{bc.osint_triage.summary}</p>
+                  )}
+                </div>
+              )}
+
+              {bc?.top_headlines && bc.top_headlines.length > 0 ? (
+                <ul className="divide-y divide-slate-800/80 space-y-0 text-xs">
+                  {bc.top_headlines.map((hl, idx) => (
+                    <li key={idx} className="py-2 first:pt-0">
+                      <div className="flex items-center gap-2 text-[10px] uppercase tracking-wider text-slate-500 mb-0.5">
+                        {hl.source && <span className="text-slate-400 font-semibold">{hl.source}</span>}
+                        {hl.theater && <span>· {hl.theater.replace(/_/g, " ")}</span>}
+                        {hl.severity && (
+                          <span
+                            className={`ml-auto px-1 py-0.2 font-bold ${
+                              hl.severity === "critical" || hl.severity === "high"
+                                ? "text-rose-300"
+                                : "text-slate-400"
+                            }`}
+                          >
+                            {hl.severity}
+                          </span>
+                        )}
+                      </div>
+                      {hl.url ? (
+                        <a
+                          href={hl.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="font-broadsheet-body text-slate-200 hover:text-amber-200 leading-snug block"
+                        >
+                          {hl.title}
+                        </a>
+                      ) : (
+                        <div className="font-broadsheet-body text-slate-200 leading-snug">{hl.title}</div>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="text-xs text-slate-400 leading-relaxed">
+                  {bc?.domestic_headline || "No cached RSS wire items yet — open Briefcase OSINT Wire to pull latest dispatches."}
+                </p>
+              )}
+            </section>
+
+            {/* What's News (Metis Nudges + System Health) */}
+            <section className="md:pl-5 space-y-3 flex flex-col justify-between">
+              <div className="space-y-3">
+                <div className="flex items-center justify-between border-b border-slate-800 pb-1.5">
+                  <div className="flex items-center gap-1.5 text-[10.5px] font-bold uppercase tracking-[0.16em] text-indigo-300">
+                    <Bell className="h-3.5 w-3.5" />
+                    <span>What&apos;s News · Metis</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onNavigateHash("#/system")}
+                    className="text-[11px] text-slate-400 hover:text-indigo-300 inline-flex items-center gap-0.5"
+                  >
+                    System <ArrowUpRight className="h-3 w-3" />
+                  </button>
+                </div>
+
+                {suite?.nudges && suite.nudges.length > 0 ? (
+                  <ul className="divide-y divide-slate-800/80 text-xs">
+                    {suite.nudges.map((n) => (
+                      <li key={n.id} className="py-2 first:pt-0">
+                        <button
+                          type="button"
+                          onClick={() => n.action_hash && onNavigateHash(n.action_hash)}
+                          className="w-full text-left group"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-semibold text-slate-100 group-hover:text-amber-200 transition">
+                              {n.title}
+                            </span>
+                            <span className="text-[9.5px] uppercase tracking-wider text-indigo-300 shrink-0">
+                              {n.category}
+                            </span>
+                          </div>
+                          {n.body && <p className="mt-0.5 text-[11px] text-slate-400 line-clamp-2">{n.body}</p>}
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <div className="text-xs text-slate-400 leading-relaxed">
+                    No unread Metis dispatches at this hour. Background daemons are monitoring feeds on schedule.
+                  </div>
+                )}
+              </div>
+
+                {suite?.tasks && suite.tasks.open_count > 0 && (
+                  <div className="border-t border-slate-800/80 pt-2.5 space-y-1.5">
+                    <div className="flex items-center justify-between text-[10.5px] font-bold uppercase tracking-[0.14em] text-cyan-300">
+                      <span className="inline-flex items-center gap-1.5">
+                        <ListTodo className="h-3.5 w-3.5" />
+                        <span>Reminders &amp; To-Dos</span>
+                      </span>
+                      <span className="font-mono text-[10px] normal-case tracking-normal text-slate-300">
+                        {suite.tasks.overdue_count > 0 && (
+                          <span className="text-rose-300 font-semibold mr-2">
+                            {suite.tasks.overdue_count} overdue
+                          </span>
+                        )}
+                        {suite.tasks.due_today_count > 0 && (
+                          <span className="text-amber-300 font-semibold mr-2">
+                            {suite.tasks.due_today_count} today
+                          </span>
+                        )}
+                        <span>{suite.tasks.todo_count} to-do</span>
+                      </span>
+                    </div>
+                    <ul className="space-y-1 text-xs">
+                      {[
+                        ...(suite.tasks.overdue_items || []),
+                        ...(suite.tasks.due_today_items || []),
+                        ...(suite.tasks.todos || []),
+                      ]
+                        .slice(0, 4)
+                        .map((t) => (
+                          <li key={t.id} className="flex items-center justify-between gap-2 text-[11px]">
+                            <button
+                              type="button"
+                              onClick={() => onNavigateHash("#/companion")}
+                              className="truncate text-left text-slate-200 hover:text-cyan-200 transition"
+                            >
+                              • {t.title}
+                            </button>
+                            {"is_overdue" in t && t.is_overdue ? (
+                              <span className="text-[10px] text-rose-300 font-semibold shrink-0">Overdue</span>
+                            ) : t.due_at ? (
+                              <span className="text-[10px] text-amber-300 shrink-0">Due Today</span>
+                            ) : (
+                              <span className="text-[10px] text-slate-500 shrink-0">To-Do</span>
+                            )}
+                          </li>
+                        ))}
+                    </ul>
+                  </div>
+                )}
+
+              <div className="border-t border-slate-800/80 pt-2.5 flex items-center justify-between text-[11px] text-slate-400">
+                <span className="inline-flex items-center gap-1.5">
+                  <Cpu className="h-3.5 w-3.5 text-slate-500" />
+                  <span>
+                    Engine: {suite?.jobs.enabled_jobs ?? 0}/{suite?.jobs.total_jobs ?? 0} active ·{" "}
+                    {suite?.jobs.running_jobs.length ?? 0} running
+                  </span>
+                </span>
+                <span
+                  className={`font-mono font-semibold ${
+                    (suite?.jobs.errored_jobs.length ?? 0) > 0 ? "text-rose-400" : "text-emerald-400"
+                  }`}
+                >
+                  {suite?.jobs.errored_jobs.length ?? 0} err
+                </span>
+              </div>
+            </section>
+          </div>
+
+          {/* Archive & Diversions Spread (Darkroom Photo of the Day + Parlor Daily Corner) */}
+          <div className="border-t border-slate-700 pt-5 grid grid-cols-1 md:grid-cols-2 gap-6 md:divide-x md:divide-slate-800/90">
+            {/* From the Darkroom */}
+            <section className="space-y-2.5">
+              <div className="flex items-center justify-between border-b border-slate-800 pb-1.5">
+                <div className="flex items-center gap-1.5 text-[10.5px] font-bold uppercase tracking-[0.16em] text-amber-200">
+                  <Camera className="h-3.5 w-3.5 text-amber-400" />
+                  <span>From the Darkroom</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onNavigateHash("#/photos/explore")}
+                  className="text-[11px] text-slate-400 hover:text-amber-200 inline-flex items-center gap-0.5"
+                >
+                  Explore <ArrowUpRight className="h-3 w-3" />
+                </button>
+              </div>
+
+              {photos?.featured ? (
+                <div className="space-y-2">
+                  <button
+                    type="button"
+                    onClick={() => onNavigateHash("#/photos/timeline")}
+                    className="w-full block text-left group border border-slate-800 bg-[#0d1424] overflow-hidden"
+                  >
+                    {!photoImgFailed ? (
+                      <div className="relative aspect-[16/10] w-full bg-slate-950 overflow-hidden">
+                        <img
+                          src={photos.featured.thumb_url}
+                          alt={photos.featured.ai_caption || photos.featured.filename}
+                          onError={() => setPhotoImgFailed(true)}
+                          className="h-full w-full object-cover group-hover:scale-[1.02] transition-transform duration-300"
+                        />
+                        <span className="absolute top-2 left-2 bg-slate-950/85 border border-amber-500/40 px-2 py-0.5 text-[9.5px] font-bold uppercase tracking-wider text-amber-200">
+                          {photos.featured.mode === "on_this_day" && photos.featured.years_ago
+                            ? `On This Day · ${photos.featured.years_ago} Yr${photos.featured.years_ago === 1 ? "" : "s"} Ago`
+                            : "Archive Selection"}
+                        </span>
+                      </div>
+                    ) : (
+                      <div className="aspect-[16/10] w-full bg-slate-950 flex flex-col items-center justify-center text-slate-500 gap-1.5 p-4">
+                        <Camera className="h-6 w-6 text-slate-600" />
+                        <span className="text-[11px]">{photos.featured.filename}</span>
+                      </div>
+                    )}
+                  </button>
+                  <div className="space-y-0.5">
+                    <div className="font-broadsheet-body text-xs text-slate-200 leading-snug line-clamp-2">
+                      {photos.featured.ai_caption || photos.featured.filename}
+                    </div>
+                    <div className="flex items-center justify-between text-[10.5px] text-slate-400 font-mono">
+                      <span>{photos.featured.location_label || "Personal Archive"}</span>
+                      <span>{photos.featured.captured_date}</span>
+                    </div>
+                    <div className="pt-1 flex items-center justify-between gap-2 border-t border-slate-800/70">
+                      <button
+                        type="button"
+                        disabled={Boolean(photoActionBusy)}
+                        onClick={() => void handlePhotoAction("skip")}
+                        title="Skip this photo for today and pick the next best shot"
+                        className="inline-flex items-center gap-1 text-[10.5px] font-medium text-slate-400 hover:text-amber-200 disabled:opacity-45"
+                      >
+                        <RefreshCw
+                          className={`h-3 w-3 ${photoActionBusy === "skip" ? "animate-spin" : ""}`}
+                        />
+                        <span>{photoActionBusy === "skip" ? "Swapping..." : "Next photo"}</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={Boolean(photoActionBusy)}
+                        onClick={() => void handlePhotoAction("reject")}
+                        title="Mark this photo as rejected in Darkroom so it never surfaces on the Front Page"
+                        className="inline-flex items-center gap-1 text-[10.5px] font-medium text-slate-500 hover:text-rose-300 disabled:opacity-45"
+                      >
+                        <EyeOff className="h-3 w-3" />
+                        <span>{photoActionBusy === "reject" ? "Hiding..." : "Hide forever"}</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <div className="border border-slate-800 bg-[#0d1424] p-3.5 text-xs text-slate-400 flex items-center justify-between gap-2">
+                  <span>No indexed photographs in Darkroom yet.</span>
+                  <button
+                    type="button"
+                    onClick={() => onNavigateHash("#/photos/import")}
+                    className="text-amber-300 font-semibold hover:underline shrink-0"
+                  >
+                    Import →
+                  </button>
+                </div>
+              )}
+            </section>
+
+            {/* The Parlor · Daily Diversions */}
+            <section className="md:pl-5 space-y-2.5 flex flex-col justify-between">
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between border-b border-slate-800 pb-1.5">
+                  <div className="flex items-center gap-1.5 text-[10.5px] font-bold uppercase tracking-[0.16em] text-emerald-300">
+                    <Gamepad2 className="h-3.5 w-3.5" />
+                    <span>Parlor · Daily Diversions</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onNavigateHash("#/games/lobby")}
+                    className="text-[11px] text-slate-400 hover:text-emerald-300 inline-flex items-center gap-0.5"
+                  >
+                    Lobby <ArrowUpRight className="h-3 w-3" />
+                  </button>
+                </div>
+
+                <div className="flex items-center justify-between text-[11px] font-mono">
+                  <span className="text-slate-300">
+                    Streak:{" "}
+                    <strong className={(games?.daily_streak ?? 0) > 0 ? "text-amber-300" : "text-slate-400"}>
+                      {games?.daily_streak ?? 0}d
+                    </strong>
+                  </span>
+                  <span className="text-slate-400">
+                    Solved today:{" "}
+                    <strong className="text-emerald-300">{games?.played_today.length ?? 0}/6</strong>
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-2 gap-1.5">
+                  {(games?.daily_puzzles || []).map((pz) => (
+                    <button
+                      key={pz.id}
+                      type="button"
+                      onClick={() => onNavigateHash(pz.hash)}
+                      className={`px-2.5 py-2 border text-left flex items-center justify-between gap-1.5 text-xs transition ${
+                        pz.played_today
+                          ? "border-emerald-500/40 bg-emerald-950/25 text-emerald-200"
+                          : "border-slate-800 bg-[#0d1424] text-slate-200 hover:border-emerald-500/40 hover:text-white"
+                      }`}
+                    >
+                      <span className="font-semibold truncate">{pz.label}</span>
+                      {pz.played_today ? (
+                        <Check className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
+                      ) : (
+                        <ArrowUpRight className="h-3 w-3 text-slate-500 shrink-0" />
+                      )}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="border-t border-slate-800/80 pt-2 text-[11px] text-slate-400 flex items-center justify-between gap-2">
+                {games?.recent_game ? (
+                  <>
+                    <span className="truncate">
+                      Last: <strong className="text-slate-200 capitalize">{games.recent_game.game_type}</strong> (
+                      {games.recent_game.outcome})
+                    </span>
+                    <span className="font-mono shrink-0">{games.total_games} total</span>
+                  </>
+                ) : (
+                  <span>Challenge the daily couch puzzles anytime.</span>
+                )}
+              </div>
+            </section>
+          </div>
+        </div>
+
+        {/* RIGHT COLUMN (3 cols): Home, Vault, Screen & Travel */}
+        <div className="lg:col-span-3 lg:pl-5 space-y-6">
+          {/* Chef Tonight & Pantry */}
+          <section className="space-y-2.5">
+            <div className="flex items-center justify-between border-b border-slate-700 pb-1.5">
+              <div className="flex items-center gap-1.5 text-[10.5px] font-bold uppercase tracking-[0.16em] text-emerald-300">
+                <ChefHat className="h-3.5 w-3.5" />
+                <span>Tonight&apos;s Table</span>
+              </div>
+              <div className="flex items-center gap-2 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => onNavigateHash("#/chef/groceries?view=pantry")}
+                  className="text-cyan-300 hover:underline"
+                >
+                  Pantry
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onNavigateHash("#/chef/tonight")}
+                  className="text-slate-400 hover:text-emerald-300 inline-flex items-center gap-0.5"
+                >
+                  Dinner <ArrowUpRight className="h-3 w-3" />
+                </button>
+              </div>
+            </div>
+
+            {chef?.today_meals && chef.today_meals.length > 0 ? (
+              <div className="space-y-1.5">
+                {chef.today_meals.map((m) => (
+                  <div
+                    key={m.id}
+                    className="border border-emerald-500/30 bg-emerald-950/20 px-3 py-2 space-y-1"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-white min-w-0">
+                        <Utensils className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
+                        <span className="truncate">{m.title}</span>
+                      </span>
+                      <span className="text-[9.5px] uppercase text-emerald-300">{m.meal_slot}</span>
+                    </div>
+                    {m.prep_reminder_text && (
+                      <div className="text-[11px] text-amber-200 inline-flex items-center gap-1">
+                        <Clock className="h-3 w-3 shrink-0" />
+                        <span>
+                          {m.prep_reminder_time ? `${m.prep_reminder_time} · ` : ""}
+                          {m.prep_reminder_text}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="border border-slate-800 bg-[#0d1424] px-3 py-2 text-xs text-slate-400 flex items-center justify-between gap-2">
+                <span>No dinner scheduled.</span>
+                <button
+                  type="button"
+                  onClick={() => onNavigateHash("#/chef/tonight")}
+                  className="text-emerald-300 font-semibold hover:underline shrink-0"
+                >
+                  Pick Meal →
+                </button>
+              </div>
+            )}
+
+            {chef?.expiring_pantry && chef.expiring_pantry.length > 0 && (
+              <div className="border border-amber-500/35 bg-amber-950/20 p-2.5 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-bold text-amber-200">
+                    Use Soon ({chef.expiring_pantry.length} ≤3d)
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => onNavigateHash("#/chef/tonight?use_expiring=1")}
+                    className="text-[10.5px] font-bold text-amber-300 hover:underline"
+                  >
+                    Match →
+                  </button>
+                </div>
+                <div className="flex flex-wrap gap-1">
+                  {chef.expiring_pantry.map((it) => (
+                    <span
+                      key={it.id}
+                      className={`border px-1.5 py-0.5 text-[10.5px] ${
+                        it.expiry_status === "expired"
+                          ? "border-rose-500/40 bg-rose-500/15 text-rose-200"
+                          : "border-amber-500/35 bg-amber-500/10 text-amber-100"
+                      }`}
+                    >
+                      {it.name} ({it.days_until_expiry === 0 ? "today" : `${it.days_until_expiry}d`})
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div className="text-[11px] text-slate-500 flex items-center justify-between font-mono">
+              <span>Stocked: {chef?.pantry_count ?? 0}</span>
+              <span>Groceries needed: {chef?.unchecked_groceries_count ?? 0}</span>
+            </div>
+          </section>
+
+          {data &&
+            OPTIONAL_APP_PLUGINS.map((plugin) => {
+              const Section = plugin.BriefingSection;
+              return Section ? (
+                <Section
+                  key={plugin.id}
+                  data={data}
+                  onNavigateHash={onNavigateHash}
+                  fmtMoney={fmtMoney}
+                />
+              ) : null;
+            })}
+
+          {/* WatchRoom Sports & Screen */}
+          <section className="space-y-2.5 pt-4 border-t border-slate-800">
+            <div className="flex items-center justify-between border-b border-slate-700 pb-1.5">
+              <div className="flex items-center gap-1.5 text-[10.5px] font-bold uppercase tracking-[0.16em] text-violet-300">
+                <Tv className="h-3.5 w-3.5" />
+                <span>Sports &amp; Screen</span>
+              </div>
+              <div className="flex items-center gap-2 text-[11px]">
+                {!wr?.slate_loaded && (wr?.favorite_teams_count ?? 0) > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleLoadLiveSports}
+                    className="inline-flex items-center gap-1 text-violet-300 hover:underline font-medium"
+                  >
+                    <Trophy className="h-3 w-3" /> Live Slate
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => onNavigateHash("#/watchroom/queue")}
+                  className="text-slate-400 hover:text-violet-300 inline-flex items-center gap-0.5"
+                >
+                  Tube <ArrowUpRight className="h-3 w-3" />
+                </button>
+              </div>
+            </div>
+
+            {wr && (wr.live_games.length > 0 || wr.upcoming_games.length > 0) && (
+              <div className="space-y-1 text-xs">
+                {wr.live_games.map((g) => (
+                  <div
+                    key={g.id}
+                    className="border border-emerald-500/30 bg-emerald-950/20 px-2.5 py-1.5 flex items-center justify-between gap-2"
+                  >
+                    <span className="font-semibold text-white truncate">LIVE · {g.name}</span>
+                    <span className="text-emerald-300 font-mono text-[11px] shrink-0">{g.status_detail}</span>
+                  </div>
+                ))}
+                {wr.upcoming_games.map((g) => (
+                  <div
+                    key={g.id}
+                    className="border border-slate-800/90 bg-[#0d1424] px-2.5 py-1.5 flex items-center justify-between gap-2"
+                  >
+                    <span className="text-slate-200 truncate">{g.name}</span>
+                    <span className="text-slate-400 text-[11px] shrink-0">
+                      {g.status_detail}
+                      {g.broadcasts.length ? ` · ${g.broadcasts[0]}` : ""}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {wr?.queue_items && wr.queue_items.length > 0 ? (
+              <div className="divide-y divide-slate-800/80 text-xs">
+                {wr.queue_items.slice(0, 5).map((q) => (
+                  <div key={q.id} className="py-1.5 flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-slate-200 min-w-0">
+                      <Film className="h-3 w-3 text-violet-400 shrink-0" />
+                      <span className="truncate">{q.title}</span>
+                    </span>
+                    <span className="text-[10px] uppercase text-slate-500 shrink-0">{q.status}</span>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="text-xs text-slate-400 italic">Queue is clear in WatchRoom.</div>
+            )}
+          </section>
+
+          {/* Wayfinder Upcoming Trips */}
+          {trips?.enabled && trips.upcoming && trips.upcoming.length > 0 && (
+            <section className="space-y-2.5 pt-4 border-t border-slate-800">
+              <div className="flex items-center justify-between border-b border-slate-700 pb-1.5">
+                <div className="flex items-center gap-1.5 text-[10.5px] font-bold uppercase tracking-[0.16em] text-sky-300">
+                  <Plane className="h-3.5 w-3.5" />
+                  <span>Wayfinder Dispatch</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onNavigateHash("#/trips/itinerary")}
+                  className="text-[11px] text-slate-400 hover:text-sky-300 inline-flex items-center gap-0.5"
+                >
+                  Trips <ArrowUpRight className="h-3 w-3" />
+                </button>
+              </div>
+
+              <div className="space-y-1.5">
+                {trips.upcoming.map((t) => (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => onNavigateHash("#/trips/itinerary")}
+                    className="w-full text-left border border-slate-800/90 bg-[#0d1424] hover:border-sky-500/40 px-3 py-2 flex items-center justify-between gap-2 transition"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-white truncate">{t.name}</div>
+                      <div className="text-[11px] text-slate-400 truncate">
+                        {t.destination_city}
+                        {t.destination_state ? `, ${t.destination_state}` : ""} · {t.start_date}
+                      </div>
+                    </div>
+                    <span className="font-mono text-[11px] font-bold text-sky-300 shrink-0">
+                      {t.days_until <= 0 ? "Now" : `In ${t.days_until}d`}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </section>
+          )}
+        </div>
+      </div>
+    </main>
+  );
+};

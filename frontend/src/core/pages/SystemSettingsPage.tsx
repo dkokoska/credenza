@@ -11,6 +11,7 @@ import {
   X,
 } from "lucide-react";
 import { coreApi } from "../api";
+import { normalizeCredenzaTheme, type CredenzaThemeId } from "../themes";
 import type {
   BackgroundJobsStatusResponse,
   LocalLlmProbeResponse,
@@ -30,6 +31,7 @@ export interface SystemSettingsPageHandle {
 
 interface Props {
   onSettingsSaved?: (updated: SystemSettingsResponse) => void;
+  onThemePreview?: (theme: CredenzaThemeId | null) => void;
   onExit?: () => void;
 }
 
@@ -48,7 +50,7 @@ function stableMapEqual(
 }
 
 export const SystemSettingsPage = React.forwardRef<SystemSettingsPageHandle, Props>(
-  ({ onSettingsSaved, onExit }, ref) => {
+  ({ onSettingsSaved, onThemePreview, onExit }, ref) => {
     const [activeTab, setActiveTab] = useState<SystemTabId>(() => {
       try {
         const queued = sessionStorage.getItem("credenza_system_tab") as SystemTabId | null;
@@ -87,13 +89,15 @@ export const SystemSettingsPage = React.forwardRef<SystemSettingsPageHandle, Pro
     const [localLlmRouting, setLocalLlmRouting] = useState("hybrid");
     const [localLlmAppRoutes, setLocalLlmAppRoutes] = useState<Record<string, string>>({});
 
-    // Draft apps, jobs & schedules
+    // Draft apps, theme, jobs & schedules
+    const [uiTheme, setUiTheme] = useState<CredenzaThemeId>("midnight");
     const [enabledApps, setEnabledApps] = useState<Record<string, boolean>>({});
     const [backgroundJobs, setBackgroundJobs] = useState<Record<string, boolean>>({});
     const [jobIntervalsSec, setJobIntervalsSec] = useState<Record<string, number>>({});
     const [chefFluxBatchSize, setChefFluxBatchSize] = useState<number>(24);
     const [chefFluxGpuBatchSize, setChefFluxGpuBatchSize] = useState<number>(2);
     const [photosVisionBatchSize, setPhotosVisionBatchSize] = useState<number>(24);
+    const [batchGpuLanePaused, setBatchGpuLanePaused] = useState<boolean>(false);
     const [marketSchedule, setMarketSchedule] =
       useState<MarketRefreshScheduleConfig>(DEFAULT_MARKET_SCHEDULE);
 
@@ -136,12 +140,14 @@ export const SystemSettingsPage = React.forwardRef<SystemSettingsPageHandle, Pro
       setLocalLlmModel(res.local_llm_model || "");
       setLocalLlmRouting(res.local_llm_routing || "hybrid");
       setLocalLlmAppRoutes(res.local_llm_app_routes || {});
+      setUiTheme(normalizeCredenzaTheme(res.ui_theme));
       setEnabledApps(res.enabled_apps || {});
       setBackgroundJobs(res.background_jobs || {});
       setJobIntervalsSec(res.job_intervals_sec || {});
       setChefFluxBatchSize(res.chef_flux_batch_size ?? 24);
       setChefFluxGpuBatchSize(res.chef_flux_gpu_batch_size ?? 2);
       setPhotosVisionBatchSize(res.photos_vision_batch_size ?? 24);
+      setBatchGpuLanePaused(Boolean(res.batch_gpu_lane_paused));
       setMarketSchedule(res.market_refresh_schedule || DEFAULT_MARKET_SCHEDULE);
     }, []);
 
@@ -213,9 +219,10 @@ export const SystemSettingsPage = React.forwardRef<SystemSettingsPageHandle, Pro
       return settings.registered_jobs.filter((job) => {
         const jobOn = backgroundJobs[job.id] ?? job.default_enabled;
         const appOn = enabledApps[job.app_id] ?? true;
-        return jobOn && appOn && (!job.requires_local_llm || localLlmEnabled);
+        const laneBlocked = job.lane === "batch_gpu" && batchGpuLanePaused;
+        return jobOn && appOn && !laneBlocked && (!job.requires_local_llm || localLlmEnabled);
       }).length;
-    }, [settings, backgroundJobs, enabledApps, localLlmEnabled]);
+    }, [settings, backgroundJobs, enabledApps, localLlmEnabled, batchGpuLanePaused]);
 
     const isDirty = useMemo(() => {
       if (!settings) return false;
@@ -242,12 +249,14 @@ export const SystemSettingsPage = React.forwardRef<SystemSettingsPageHandle, Pro
       if (localLlmModel.trim() !== (settings.local_llm_model || "")) return true;
       if (localLlmRouting !== (settings.local_llm_routing || "hybrid")) return true;
       if (!stableMapEqual(localLlmAppRoutes, settings.local_llm_app_routes)) return true;
+      if (uiTheme !== normalizeCredenzaTheme(settings.ui_theme)) return true;
       if (!stableMapEqual(enabledApps, settings.enabled_apps)) return true;
       if (!stableMapEqual(backgroundJobs, settings.background_jobs)) return true;
       if (!stableMapEqual(jobIntervalsSec, settings.job_intervals_sec)) return true;
       if (chefFluxBatchSize !== (settings.chef_flux_batch_size ?? 24)) return true;
       if (chefFluxGpuBatchSize !== (settings.chef_flux_gpu_batch_size ?? 2)) return true;
       if (photosVisionBatchSize !== (settings.photos_vision_batch_size ?? 24)) return true;
+      if (batchGpuLanePaused !== Boolean(settings.batch_gpu_lane_paused)) return true;
 
       const baseSched = settings.market_refresh_schedule || DEFAULT_MARKET_SCHEDULE;
       if (
@@ -284,12 +293,14 @@ export const SystemSettingsPage = React.forwardRef<SystemSettingsPageHandle, Pro
       localLlmModel,
       localLlmRouting,
       localLlmAppRoutes,
+      uiTheme,
       enabledApps,
       backgroundJobs,
       jobIntervalsSec,
       chefFluxBatchSize,
       chefFluxGpuBatchSize,
       photosVisionBatchSize,
+      batchGpuLanePaused,
       marketSchedule,
     ]);
 
@@ -333,12 +344,14 @@ export const SystemSettingsPage = React.forwardRef<SystemSettingsPageHandle, Pro
           local_llm_model: localLlmModel.trim(),
           local_llm_routing: localLlmRouting,
           local_llm_app_routes: localLlmAppRoutes,
+          ui_theme: uiTheme,
           enabled_apps: enabledApps,
           background_jobs: backgroundJobs,
           job_intervals_sec: jobIntervalsSec,
           chef_flux_batch_size: chefFluxBatchSize,
           chef_flux_gpu_batch_size: chefFluxGpuBatchSize,
           photos_vision_batch_size: photosVisionBatchSize,
+          batch_gpu_lane_paused: batchGpuLanePaused,
           market_refresh_schedule: marketSchedule,
         });
         applyServerSettings(updated);
@@ -376,6 +389,12 @@ export const SystemSettingsPage = React.forwardRef<SystemSettingsPageHandle, Pro
       if (currentlyEnabled && enabledAppCount <= 1) return;
       setEnabledApps((prev) => ({ ...prev, [appId]: !currentlyEnabled }));
     };
+
+    useEffect(() => {
+      return () => {
+        onThemePreview?.(null);
+      };
+    }, [onThemePreview]);
 
     const toggleJob = (jobId: string) => {
       const currentlyEnabled = backgroundJobs[jobId] ?? true;
@@ -474,7 +493,7 @@ export const SystemSettingsPage = React.forwardRef<SystemSettingsPageHandle, Pro
       },
       {
         id: "apps",
-        label: "Apps",
+        label: "Apps & Theme",
         icon: <LayoutGrid className="w-3.5 h-3.5" />,
         badge: `${enabledAppCount}/${settings.registered_apps.length}`,
       },
@@ -640,6 +659,8 @@ export const SystemSettingsPage = React.forwardRef<SystemSettingsPageHandle, Pro
             chefFluxBatchSize={chefFluxBatchSize}
             chefFluxGpuBatchSize={chefFluxGpuBatchSize}
             photosVisionBatchSize={photosVisionBatchSize}
+            batchGpuLanePaused={batchGpuLanePaused}
+            onToggleBatchGpuLanePaused={() => setBatchGpuLanePaused((v) => !v)}
             onChangeChefFluxBatchSize={setChefFluxBatchSize}
             onChangeChefFluxGpuBatchSize={setChefFluxGpuBatchSize}
             onChangePhotosVisionBatchSize={setPhotosVisionBatchSize}
@@ -662,6 +683,12 @@ export const SystemSettingsPage = React.forwardRef<SystemSettingsPageHandle, Pro
             enabledApps={enabledApps}
             enabledAppCount={enabledAppCount}
             onToggleApp={toggleApp}
+            uiTheme={uiTheme}
+            savedUiTheme={normalizeCredenzaTheme(settings.ui_theme)}
+            onSelectUiTheme={(t) => {
+              setUiTheme(t);
+              onThemePreview?.(t);
+            }}
           />
         )}
 

@@ -10,6 +10,7 @@ class BackgroundJobDefinition:
     description: str
     default_enabled: bool = True
     requires_local_llm: bool = False
+    lane: str = "fast"
     default_interval_sec: int = 900
     min_interval_sec: int = 30
     max_interval_sec: int = 14400
@@ -21,6 +22,7 @@ class AppDefinition:
     name: str
     subtitle: str
     description: str
+    category: str = "home"
     default_enabled: bool = True
     background_jobs: List[BackgroundJobDefinition] = field(default_factory=list)
 
@@ -31,6 +33,7 @@ APP_DEFINITIONS: List[AppDefinition] = [
         name="Alpha",
         subtitle="GARP & Technical Terminal",
         description="Quantitative equity screener, 23×5 opening tape, 2–5D tactical & bargain radar, technical charting, portfolio tracker, and AI research.",
+        category="command",
         default_enabled=True,
         background_jobs=[
             BackgroundJobDefinition(
@@ -40,6 +43,7 @@ APP_DEFINITIONS: List[AppDefinition] = [
                 description="Lightweight quote & 23×5 ticker pulse with Work-Hours turbo and automatic off-hours throttling.",
                 default_enabled=True,
                 requires_local_llm=False,
+                lane="fast",
                 default_interval_sec=60,
                 min_interval_sec=30,
                 max_interval_sec=3600,
@@ -51,6 +55,7 @@ APP_DEFINITIONS: List[AppDefinition] = [
                 description="Refreshes 1Y OHLCV technical indicators, fundamentals, composite scores, and score history snapshots.",
                 default_enabled=True,
                 requires_local_llm=False,
+                lane="fast",
                 default_interval_sec=900,
                 min_interval_sec=60,
                 max_interval_sec=14400,
@@ -62,8 +67,21 @@ APP_DEFINITIONS: List[AppDefinition] = [
                 description="Periodically refreshes AI News Pulse, auto-analyzes new YouTube videos, flags tone flips & portfolio video signals, and updates the watchlist digest using your loaded local model.",
                 default_enabled=False,
                 requires_local_llm=True,
+                lane="batch_gpu",
                 default_interval_sec=1800,
                 min_interval_sec=120,
+                max_interval_sec=14400,
+            ),
+            BackgroundJobDefinition(
+                id="stocks_local_filings",
+                app_id="stocks",
+                name="Alpha Local 10-Q/10-K Analyzer",
+                description="Periodically summarizes new 10-Q & 10-K filings locally (Portfolio -> Pre-Buy -> Watchlist -> Market), runs YoY Risk/MD&A Diffs for book holdings, and flags escalating risk drift.",
+                default_enabled=False,
+                requires_local_llm=True,
+                lane="batch_gpu",
+                default_interval_sec=1800,
+                min_interval_sec=180,
                 max_interval_sec=14400,
             ),
         ],
@@ -73,6 +91,7 @@ APP_DEFINITIONS: List[AppDefinition] = [
         name="Briefcase",
         subtitle="Global Conflict & OSINT Tracker",
         description="Live war zone tactical map, Iran/Ukraine/Korea flashpoint radar, OSINT wire & video briefings, AI SitReps, and portfolio impact.",
+        category="command",
         default_enabled=True,
         background_jobs=[
             BackgroundJobDefinition(
@@ -82,6 +101,7 @@ APP_DEFINITIONS: List[AppDefinition] = [
                 description="Periodically warms Briefcase OSINT RSS, GDELT conflict pins/timelines, and market proxies in the background.",
                 default_enabled=True,
                 requires_local_llm=False,
+                lane="fast",
                 default_interval_sec=1800,
                 min_interval_sec=120,
                 max_interval_sec=14400,
@@ -93,6 +113,7 @@ APP_DEFINITIONS: List[AppDefinition] = [
                 description="Periodically deduplicates OSINT dispatches, scores Watch Alert urgency, and regenerates Briefcase SitReps & Global Brief using your loaded local model.",
                 default_enabled=False,
                 requires_local_llm=True,
+                lane="batch_gpu",
                 default_interval_sec=1800,
                 min_interval_sec=120,
                 max_interval_sec=14400,
@@ -104,6 +125,7 @@ APP_DEFINITIONS: List[AppDefinition] = [
         name="Bullpen",
         subtitle="Roto Draft & Statcast Lab",
         description="Preseason Roto player rater, auction dollar valuations, FanGraphs multi-system consensus, Statcast breakout radar, and draft board.",
+        category="command",
         default_enabled=True,
         background_jobs=[
             BackgroundJobDefinition(
@@ -113,6 +135,7 @@ APP_DEFINITIONS: List[AppDefinition] = [
                 description="Periodically tags player-pool news for injuries, closer committees, and role changes using your loaded local model.",
                 default_enabled=False,
                 requires_local_llm=True,
+                lane="batch_gpu",
                 default_interval_sec=1800,
                 min_interval_sec=120,
                 max_interval_sec=14400,
@@ -124,6 +147,7 @@ APP_DEFINITIONS: List[AppDefinition] = [
         name="Chef",
         subtitle="AI Kitchen, Meal Plan & Cook Mode",
         description="Ingredient-first dinner matcher, URL/photo/YouTube recipe importer, weekly meal planner, aisle-grouped grocery list with Telegram push, calorie tracking, and tablet-first hands-free Cook Mode.",
+        category="home",
         default_enabled=True,
         background_jobs=[
             BackgroundJobDefinition(
@@ -133,6 +157,7 @@ APP_DEFINITIONS: List[AppDefinition] = [
                 description="Paints missing dish photos for Favorites, Cookbook, Meal Plan & Editorial Classics locally on your GPU via FLUX.1-schnell (zero cloud cost).",
                 default_enabled=False,
                 requires_local_llm=True,
+                lane="batch_gpu",
                 default_interval_sec=1800,
                 min_interval_sec=180,
                 max_interval_sec=14400,
@@ -144,6 +169,7 @@ APP_DEFINITIONS: List[AppDefinition] = [
         name="Darkroom",
         subtitle="Photo Archive & AI Studio",
         description="Local-first photo & video archive on D:\\credpic with 50k+ timeline scrubber, RAW/HEIC decoding, perceptual burst culling, non-destructive develop sliders, Gemini Nano Banana AI Lab, and phone Wi-Fi drop.",
+        category="home",
         default_enabled=True,
         background_jobs=[
             BackgroundJobDefinition(
@@ -153,6 +179,7 @@ APP_DEFINITIONS: List[AppDefinition] = [
                 description="Watches D:\\credpic for newly added or updated photos/videos, builds WebP thumbnails, extracts EXIF/GPS & pHash.",
                 default_enabled=True,
                 requires_local_llm=False,
+                lane="batch_gpu",
                 default_interval_sec=600,
                 min_interval_sec=60,
                 max_interval_sec=14400,
@@ -164,6 +191,7 @@ APP_DEFINITIONS: List[AppDefinition] = [
                 description="Tags unanalyzed photos and extracts receipt/sign OCR strictly via your loaded Local Vision model (zero cloud uploads).",
                 default_enabled=False,
                 requires_local_llm=True,
+                lane="batch_gpu",
                 default_interval_sec=1800,
                 min_interval_sec=120,
                 max_interval_sec=14400,
@@ -175,6 +203,7 @@ APP_DEFINITIONS: List[AppDefinition] = [
                 description="Detects and clusters faces locally on GPU/CPU for the People & Explore views (100% offline).",
                 default_enabled=False,
                 requires_local_llm=False,
+                lane="batch_gpu",
                 default_interval_sec=3600,
                 min_interval_sec=300,
                 max_interval_sec=28800,
@@ -186,6 +215,7 @@ APP_DEFINITIONS: List[AppDefinition] = [
         name="Parlor",
         subtitle="Couch Puzzles & 2-Device Play",
         description="2-device Wi-Fi couch puzzles: Sudoku, Crosswords, Wordle, Connections, Spectrum, Trivia Duel, Word Hunt, plus Gemini custom themes.",
+        category="play",
         default_enabled=True,
         background_jobs=[],
     ),
@@ -194,6 +224,7 @@ APP_DEFINITIONS: List[AppDefinition] = [
         name="Sidequest",
         subtitle="Game Maps, Crafting & Quest Atlas",
         description="Interactive multi-game atlas & Steam library hub with high-zoom maps, custom pins, live player telemetry, crafting trees, quests, compendium, and spoiler-free AI guide.",
+        category="play",
         default_enabled=True,
         background_jobs=[],
     ),
@@ -202,6 +233,7 @@ APP_DEFINITIONS: List[AppDefinition] = [
         name="Tube",
         subtitle="Streaming Hub, Live Sports & TV Remotes",
         description="12-service streaming catalog, live sports & GameCenter, trailers, entertainment news, AI concierge, and Fire TV / Google TV Streamer LAN remotes.",
+        category="home",
         default_enabled=True,
         background_jobs=[],
     ),
@@ -210,10 +242,17 @@ APP_DEFINITIONS: List[AppDefinition] = [
         name="Wayfinder",
         subtitle="U.S. Cities, Sports & Itineraries",
         description="U.S. city vacation planner with MLB/pro sports finder, Google Places museums & dining, Leaflet/OSRM route maps, booking PDF import, and AI Travel Agent.",
+        category="play",
         default_enabled=True,
         background_jobs=[],
     ),
 ]
+
+from .plugins import discover_app_plugins as _discover_app_plugins
+
+for _plugin in _discover_app_plugins():
+    if _plugin.app_definition is not None:
+        APP_DEFINITIONS.append(_plugin.app_definition)
 
 
 def get_default_enabled_apps() -> Dict[str, bool]:
@@ -228,6 +267,7 @@ SUITE_BACKGROUND_JOBS: List[BackgroundJobDefinition] = [
         description="Runs scheduled Morning Brief & Day Wrap syntheses, Pre-Buy & portfolio holding guardrails, Bargain Radar alerts, live team kickoffs, synced Desk timers, and Telegram/Gmail mentor digests (respects Quiet Hours).",
         default_enabled=True,
         requires_local_llm=False,
+        lane="fast",
         default_interval_sec=300,
         min_interval_sec=60,
         max_interval_sec=7200,

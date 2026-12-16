@@ -4,6 +4,7 @@ import re
 import sqlite3
 from typing import Any, Dict, List, Optional
 
+from ...core.alpha_lock import is_alpha_unlocked_in_context
 from ...core.llm import (
     DEFAULT_GEMINI_MODEL,
     _LAST_LLM_MODEL_USED,
@@ -87,6 +88,11 @@ def generate_theater_sitrep(
             f"- [YES {m['yes_prob']:.1f}% | {chg} | ${m['volume_24h']:,.0f} 24h vol] {m['title']}{label}"
         )
 
+    from .acled import get_acled_sitrep_context
+
+    acled_ctx = get_acled_sitrep_context(conn, theater_id)
+    acled_section = f"\n\nACLED Ground-Truth Weekly Baseline:\n{acled_ctx}" if acled_ctx else ""
+
     prompt = (
         "You are a senior geopolitical & defense intelligence analyst preparing a concise Situation Report (SitRep).\n"
         f"Theater: {th['name']} ({th['description']})\n"
@@ -101,6 +107,7 @@ def generate_theater_sitrep(
         + ("\n".join(proxy_lines) if proxy_lines else "- Unavailable.")
         + "\n\nLive Polymarket Prediction Odds:\n"
         + ("\n".join(pm_lines) if pm_lines else "- None matched.")
+        + acled_section
         + "\n\nReturn a valid JSON object with these exact keys:\n"
         '- "headline": short 6-10 word Situation Report headline summarizing current kinetic/strategic posture\n'
         '- "threat_level": one of "CRITICAL", "HIGH", "ELEVATED", or "WATCH"\n'
@@ -260,6 +267,50 @@ def analyze_sitroom_video(
 
 
 _GLOBAL_BRIEF_KEY = "pdb_global"
+_POSTURE_LEVELS = ("CRITICAL", "HIGH", "ELEVATED", "GUARDED")
+_PDB_PROXY_SYMS = ("CL=F", "BZ=F", "GLD", "^VIX", "ITA", "SMH")
+
+
+def _normalize_posture(val: Any) -> str:
+    posture = str(val or "ELEVATED").strip().upper()
+    return posture if posture in _POSTURE_LEVELS else "ELEVATED"
+
+
+def _normalize_global_brief_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
+    """Ensure legacy cached PDB briefs satisfy the Living PDB Brief schema."""
+    out = dict(payload)
+    out["overall_posture"] = _normalize_posture(out.get("overall_posture"))
+    raw_updates = out.get("updates")
+    norm_updates: List[Dict[str, Any]] = []
+    if isinstance(raw_updates, list):
+        for idx, item in enumerate(raw_updates):
+            if not isinstance(item, dict):
+                continue
+            u = dict(item)
+            u.setdefault("id", f"pdb-upd-{idx + 1}")
+            u.setdefault("generated_at", out.get("generated_at") or "")
+            u["headline"] = str(u.get("headline") or "").strip()
+            u["overall_posture"] = _normalize_posture(u.get("overall_posture"))
+            u["posture_shifted"] = bool(u.get("posture_shifted", False))
+            if u.get("previous_posture"):
+                u["previous_posture"] = _normalize_posture(u.get("previous_posture"))
+            u["what_changed"] = _str_list(u.get("what_changed"), 5)
+            u["action_watch"] = _str_list(u.get("action_watch"), 5)
+            u.setdefault("model", out.get("model") or "")
+            norm_updates.append(u)
+
+    latest = norm_updates[-1] if norm_updates else None
+    out["updates"] = norm_updates
+    out["current_headline"] = str(
+        out.get("current_headline") or (latest or {}).get("headline") or out.get("headline") or ""
+    ).strip()
+    out["current_posture"] = _normalize_posture(
+        out.get("current_posture") or (latest or {}).get("overall_posture") or out.get("overall_posture")
+    )
+    out["last_updated_at"] = str(
+        out.get("last_updated_at") or (latest or {}).get("generated_at") or out.get("generated_at") or ""
+    )
+    return out
 
 
 def get_cached_global_brief(conn: sqlite3.Connection) -> Optional[Dict[str, Any]]:
@@ -274,23 +325,112 @@ def get_cached_global_brief(conn: sqlite3.Connection) -> Optional[Dict[str, Any]
         payload["model"] = row["model"]
         payload["generated_at"] = row["generated_at"]
         payload["cached"] = True
-        return payload
+        return _normalize_global_brief_payload(payload)
     except Exception:
         return None
 
 
-def generate_global_brief(
-    conn: sqlite3.Connection,
-    force: bool = False,
-    *,
-    local_only: bool = False,
+def _build_pdb_snapshot(
+    radar: Dict[str, Any],
+    market: Dict[str, Any],
+    pm_combined: List[Dict[str, Any]],
 ) -> Dict[str, Any]:
-    if not force:
-        cached = get_cached_global_brief(conn)
-        if cached is not None:
-            return cached
+    """Capture structured theater scores, key proxies, and prediction odds for delta tracking."""
+    alerts = radar.get("alerts") or []
+    theater_scores = {
+        str(a.get("theater")): int(a.get("escalation_score") or 0)
+        for a in alerts
+        if a.get("theater")
+    }
+    top_alert = max(alerts, key=lambda a: int(a.get("escalation_score") or 0)) if alerts else None
+    top_theater = (
+        {
+            "theater": top_alert.get("theater"),
+            "name": top_alert.get("name"),
+            "escalation_score": int(top_alert.get("escalation_score") or 0),
+            "alert_level": top_alert.get("alert_level"),
+            "surge_pct_24h": top_alert.get("surge_pct_24h"),
+        }
+        if top_alert
+        else None
+    )
 
-    api_key = "" if local_only else require_gemini_key(conn)
+    proxies_snap: Dict[str, Dict[str, Any]] = {}
+    for p in market.get("proxies") or []:
+        sym = str(p.get("symbol") or "")
+        if sym in _PDB_PROXY_SYMS and p.get("price") is not None:
+            chg = p.get("change_pct")
+            proxies_snap[sym] = {
+                "price": p.get("price"),
+                "change_pct": round(float(chg) * 100.0, 2) if chg is not None else None,
+            }
+
+    top_odds = [
+        {
+            "id": m.get("id"),
+            "title": m.get("title"),
+            "theater": m.get("theater"),
+            "yes_prob": m.get("yes_prob"),
+            "change_24h_pts": m.get("change_24h_pts"),
+        }
+        for m in pm_combined[:5]
+    ]
+
+    return {
+        "captured_at": datetime.now(timezone.utc).isoformat(),
+        "theater_scores": theater_scores,
+        "top_theater": top_theater,
+        "proxies": proxies_snap,
+        "top_odds": top_odds,
+    }
+
+
+def _compute_pdb_deltas(
+    prev_snap: Optional[Dict[str, Any]],
+    curr_snap: Optional[Dict[str, Any]],
+) -> Dict[str, Any]:
+    """Compute theater score deltas and proxy change deltas between two PDB snapshots."""
+    if not prev_snap or not curr_snap:
+        return {}
+
+    prev_scores = prev_snap.get("theater_scores") or {}
+    curr_scores = curr_snap.get("theater_scores") or {}
+    theater_deltas: Dict[str, int] = {}
+    for tid, curr_val in curr_scores.items():
+        if tid not in prev_scores:
+            continue
+        diff = int(curr_val) - int(prev_scores[tid])
+        if diff != 0:
+            theater_deltas[tid] = diff
+
+    biggest_mover = None
+    if theater_deltas:
+        top_tid, top_d = max(theater_deltas.items(), key=lambda kv: abs(kv[1]))
+        biggest_mover = {"theater": top_tid, "delta": top_d}
+
+    prev_prox = prev_snap.get("proxies") or {}
+    curr_prox = curr_snap.get("proxies") or {}
+    proxy_deltas_pp: Dict[str, float] = {}
+    for sym, c_info in curr_prox.items():
+        p_info = prev_prox.get(sym)
+        if not p_info:
+            continue
+        c_chg = c_info.get("change_pct")
+        p_chg = p_info.get("change_pct")
+        if c_chg is not None and p_chg is not None:
+            d_pp = round(float(c_chg) - float(p_chg), 2)
+            if abs(d_pp) >= 0.01:
+                proxy_deltas_pp[sym] = d_pp
+
+    return {
+        "theater_score_deltas": theater_deltas,
+        "biggest_mover": biggest_mover,
+        "proxy_deltas_pp": proxy_deltas_pp,
+    }
+
+
+def _collect_global_brief_inputs(conn: sqlite3.Connection) -> Dict[str, Any]:
+    """Gather shared flashpoints, OSINT wires, market proxies, Polymarket odds, ACLED, and exposure context."""
     radar = get_flashpoints_radar(conn, force=False)
     market = get_market_impact(conn, force=False)
     articles, _, _ = fetch_osint_news(conn, theater="all", category="all", q="", force=False)
@@ -308,10 +448,14 @@ def generate_global_brief(
         for p in market["proxies"]
         if p.get("price") is not None
     ]
-    holding_lines = [
-        f"- {h['symbol']} (${h['market_value'] or 0:,.0f}, {h['channel']} / {h['sensitivity']})"
-        for h in market["portfolio_exposures"][:10]
-    ]
+    holding_lines = (
+        [
+            f"- {h['symbol']} (${h['market_value'] or 0:,.0f}, {h['channel']} / {h['sensitivity']})"
+            for h in market["portfolio_exposures"][:10]
+        ]
+        if is_alpha_unlocked_in_context() and not market.get("alpha_locked")
+        else []
+    )
     pm_payload = get_polymarket_payload(conn, theater="all", limit=8, force=False)
     pm_combined: List[Dict[str, Any]] = []
     seen_pm: set[str] = set()
@@ -328,19 +472,136 @@ def generate_global_brief(
             f"- [{m['theater']} | YES {m['yes_prob']:.1f}% | {chg} | ${m['volume_24h']:,.0f} 24h vol] {m['title']}{label}"
         )
 
+    from .acled import get_acled_sitrep_context
+
+    acled_global_ctx = get_acled_sitrep_context(conn, "global")
+
+    telemetry_lines: List[str] = []
+    try:
+        from .telemetry import get_telemetry_pulse
+
+        tp = get_telemetry_pulse(conn, theater="global", force=False)
+        for fq in (tp.get("fab_zone_alerts") or [])[:3]:
+            telemetry_lines.append(
+                f"- [FAB-ZONE SEISMIC ALERT] {fq.get('title')} ({fq.get('fab_zone_name')})"
+            )
+        sw = tp.get("space_weather") or {}
+        if (sw.get("kp_max_24h") or 0) >= 4.0:
+            telemetry_lines.append(
+                f"- [NOAA Space Weather] Kp max 24h {sw.get('kp_max_24h')} ({sw.get('storm_label')})"
+            )
+        for out in [o for o in (tp.get("outages") or []) if o.get("level") == "critical"][:4]:
+            telemetry_lines.append(
+                f"- [IODA Critical Blackout] {out.get('country_name')} ({out.get('country_code')}, {out.get('datasource')})"
+            )
+        for doc in (tp.get("federal_register") or [])[:4]:
+            telemetry_lines.append(
+                f"- [Federal Register {doc.get('category')}] {doc.get('publication_date')}: {doc.get('title')}"
+            )
+        if tp.get("mil_air_total"):
+            telemetry_lines.append(
+                f"- [Cached Mil Air ADS-B] {tp['mil_air_total']} active military transponders ({tp.get('mil_air_by_theater')})"
+            )
+    except Exception:
+        pass
+    telemetry_block = "\n".join(telemetry_lines)
+
+    holdings_block = (
+        "\n".join(holding_lines)
+        if holding_lines
+        else (
+            "- Portfolio exposure hidden while Alpha PIN is locked."
+            if (market.get("alpha_locked") or not is_alpha_unlocked_in_context())
+            else "- No directly exposed holdings recorded."
+        )
+    )
+    snapshot = _build_pdb_snapshot(radar, market, pm_combined)
+    return {
+        "theater_lines": theater_lines,
+        "top_dispatches": top_dispatches,
+        "proxy_lines": proxy_lines,
+        "pm_lines": pm_lines,
+        "acled_global_ctx": acled_global_ctx,
+        "telemetry_block": telemetry_block,
+        "holdings_block": holdings_block,
+        "snapshot": snapshot,
+    }
+
+
+def _call_sitroom_json(
+    conn: sqlite3.Connection,
+    prompt: str,
+    *,
+    local_only: bool = False,
+    cloud_timeout: int = 45,
+) -> tuple[Dict[str, Any], str]:
+    if local_only:
+        return call_local_loaded_json(conn, prompt, temperature=0.2, timeout=75)
+    api_key = require_gemini_key(conn)
+    tok = _LAST_LLM_MODEL_USED.set("")
+    try:
+        parsed = call_gemini_json(api_key, prompt, temperature=0.2, timeout=cloud_timeout)
+        model_used = get_last_llm_model_used() or DEFAULT_GEMINI_MODEL
+    finally:
+        _LAST_LLM_MODEL_USED.reset(tok)
+    return parsed, model_used
+
+
+def _save_global_brief_cache(
+    conn: sqlite3.Connection,
+    payload: Dict[str, Any],
+    model_used: str,
+    ts_iso: str,
+) -> None:
+    conn.execute(
+        """
+        INSERT INTO sitroom_sitrep_cache (theater, payload_json, model, generated_at)
+        VALUES (?, ?, ?, ?)
+        ON CONFLICT(theater) DO UPDATE SET
+            payload_json = excluded.payload_json,
+            model = excluded.model,
+            generated_at = excluded.generated_at
+        """,
+        (_GLOBAL_BRIEF_KEY, json.dumps(payload), model_used, ts_iso),
+    )
+    conn.commit()
+
+
+def generate_global_brief(
+    conn: sqlite3.Connection,
+    force: bool = False,
+    *,
+    local_only: bool = False,
+) -> Dict[str, Any]:
+    if not force:
+        cached = get_cached_global_brief(conn)
+        if cached is not None:
+            return cached
+
+    if not local_only:
+        require_gemini_key(conn)
+    ctx = _collect_global_brief_inputs(conn)
+    acled_global_section = (
+        f"\n\nACLED Ground-Truth Weekly Baseline:\n{ctx['acled_global_ctx']}"
+        if ctx["acled_global_ctx"]
+        else ""
+    )
+
     prompt = (
         "You are preparing a concise Global Morning Intelligence Brief (President's Daily Brief style) "
         "combining active war zones, flashpoint escalations, and portfolio risk.\n\n"
         "Theater Flashpoint Radar:\n"
-        + ("\n".join(theater_lines) if theater_lines else "- Unavailable")
+        + ("\n".join(ctx["theater_lines"]) if ctx["theater_lines"] else "- Unavailable")
         + "\n\nHighest-Severity Global Dispatches:\n"
-        + ("\n".join(top_dispatches) if top_dispatches else "- None")
+        + ("\n".join(ctx["top_dispatches"]) if ctx["top_dispatches"] else "- None")
         + "\n\nLive Polymarket Geopolitical Odds:\n"
-        + ("\n".join(pm_lines) if pm_lines else "- Unavailable")
+        + ("\n".join(ctx["pm_lines"]) if ctx["pm_lines"] else "- Unavailable")
         + "\n\nMarket Proxies:\n"
-        + ("\n".join(proxy_lines) if proxy_lines else "- Unavailable")
+        + ("\n".join(ctx["proxy_lines"]) if ctx["proxy_lines"] else "- Unavailable")
+        + (f"\n\nPhysical Telemetry & Federal Filings:\n{ctx['telemetry_block']}" if ctx.get("telemetry_block") else "")
+        + acled_global_section
         + "\n\nUser Portfolio Exposed Holdings:\n"
-        + ("\n".join(holding_lines) if holding_lines else "- No directly exposed holdings recorded.")
+        + ctx["holdings_block"]
         + "\n\nReturn a valid JSON object with these exact keys:\n"
         '- "headline": crisp 7-12 word executive brief headline\n'
         '- "overall_posture": one of "CRITICAL", "HIGH", "ELEVATED", or "GUARDED"\n'
@@ -352,18 +613,8 @@ def generate_global_brief(
         '- "confidence_note": 1 short sentence noting OSINT/GDELT source coverage\n'
     )
 
-    if local_only:
-        parsed, model_used = call_local_loaded_json(conn, prompt, temperature=0.2, timeout=75)
-    else:
-        tok = _LAST_LLM_MODEL_USED.set("")
-        try:
-            parsed = call_gemini_json(api_key, prompt, temperature=0.2, timeout=45)
-            model_used = get_last_llm_model_used() or DEFAULT_GEMINI_MODEL
-        finally:
-            _LAST_LLM_MODEL_USED.reset(tok)
-    posture = str(parsed.get("overall_posture") or "ELEVATED").strip().upper()
-    if posture not in ("CRITICAL", "HIGH", "ELEVATED", "GUARDED"):
-        posture = "ELEVATED"
+    parsed, model_used = _call_sitroom_json(conn, prompt, local_only=local_only, cloud_timeout=45)
+    posture = _normalize_posture(parsed.get("overall_posture"))
 
     raw_bullets = parsed.get("theater_bullets") or []
     clean_bullets: List[Dict[str, str]] = []
@@ -380,8 +631,9 @@ def generate_global_brief(
                 })
 
     now = datetime.now(timezone.utc).isoformat()
+    headline = str(parsed.get("headline") or "Global Intelligence Morning Brief").strip()
     payload = {
-        "headline": str(parsed.get("headline") or "Global Intelligence Morning Brief").strip(),
+        "headline": headline,
         "overall_posture": posture,
         "executive_summary": str(parsed.get("executive_summary") or "").strip(),
         "theater_bullets": clean_bullets,
@@ -389,24 +641,119 @@ def generate_global_brief(
         "portfolio_action_notes": _str_list(parsed.get("portfolio_action_notes"), 4),
         "watch_next_24h": _str_list(parsed.get("watch_next_24h"), 4),
         "confidence_note": str(parsed.get("confidence_note") or "Synthesized from OSINT wires, GDELT, and Stock Scavenger holdings.").strip(),
+        "baseline_snapshot": ctx["snapshot"],
+        "updates": [],
+        "current_headline": headline,
+        "current_posture": posture,
+        "last_updated_at": now,
     }
 
-    conn.execute(
-        """
-        INSERT INTO sitroom_sitrep_cache (theater, payload_json, model, generated_at)
-        VALUES (?, ?, ?, ?)
-        ON CONFLICT(theater) DO UPDATE SET
-            payload_json = excluded.payload_json,
-            model = excluded.model,
-            generated_at = excluded.generated_at
-        """,
-        (_GLOBAL_BRIEF_KEY, json.dumps(payload), model_used, now),
-    )
-    conn.commit()
+    _save_global_brief_cache(conn, payload, model_used, now)
     return {
         **payload,
         "model": model_used,
         "generated_at": now,
+        "cached": False,
+    }
+
+
+def augment_global_brief(
+    conn: sqlite3.Connection,
+    *,
+    local_only: bool = False,
+) -> Dict[str, Any]:
+    """Append an intraday delta check-in to the cached PDB without overwriting the morning baseline."""
+    cached = get_cached_global_brief(conn)
+    if cached is None:
+        return generate_global_brief(conn, force=True, local_only=local_only)
+
+    if not local_only:
+        require_gemini_key(conn)
+    ctx = _collect_global_brief_inputs(conn)
+
+    prior_updates = list(cached.get("updates") or [])
+    deltas_vs_baseline = _compute_pdb_deltas(cached.get("baseline_snapshot"), ctx["snapshot"])
+    previous_posture = _normalize_posture(cached.get("current_posture") or cached.get("overall_posture"))
+
+    baseline_ctx = {
+        "generated_at": cached.get("generated_at"),
+        "headline": cached.get("headline"),
+        "overall_posture": cached.get("overall_posture"),
+        "executive_summary": cached.get("executive_summary"),
+        "snapshot": cached.get("baseline_snapshot"),
+    }
+    prior_ctx = [
+        {
+            "generated_at": u.get("generated_at"),
+            "headline": u.get("headline"),
+            "overall_posture": u.get("overall_posture"),
+            "what_changed": u.get("what_changed") or [],
+        }
+        for u in prior_updates[-3:]
+    ]
+
+    prompt = (
+        "You are updating a live President's Daily Brief (PDB) with an intraday OSINT check-in.\n"
+        "Compare the current theater escalation scores, dispatches, Polymarket odds, market proxies, and exposed holdings against the baseline PDB and prior check-ins.\n\n"
+        f"Morning PDB Baseline:\n{json.dumps(baseline_ctx, default=str)}\n\n"
+        f"Prior Intraday Check-Ins:\n{json.dumps(prior_ctx, default=str)}\n\n"
+        f"Deterministic Deltas vs Morning Baseline:\n{json.dumps(deltas_vs_baseline, default=str)}\n\n"
+        "Live Theater Flashpoint Radar:\n"
+        + ("\n".join(ctx["theater_lines"]) if ctx["theater_lines"] else "- Unavailable")
+        + "\n\nLatest High-Severity Dispatches:\n"
+        + ("\n".join(ctx["top_dispatches"][:10]) if ctx["top_dispatches"] else "- None")
+        + "\n\nLive Polymarket Odds:\n"
+        + ("\n".join(ctx["pm_lines"][:6]) if ctx["pm_lines"] else "- Unavailable")
+        + "\n\nMarket Proxies:\n"
+        + ("\n".join(ctx["proxy_lines"]) if ctx["proxy_lines"] else "- Unavailable")
+        + (f"\n\nPhysical Telemetry & Federal Filings:\n{ctx['telemetry_block']}" if ctx.get("telemetry_block") else "")
+        + "\n\nUser Portfolio Exposed Holdings:\n"
+        + ctx["holdings_block"]
+        + "\n\nReturn a valid JSON object with these exact keys:\n"
+        '- "headline": crisp 7-12 word intraday PDB update headline highlighting what shifted\n'
+        '- "overall_posture": one of "CRITICAL", "HIGH", "ELEVATED", or "GUARDED"\n'
+        '- "what_changed": array of 2-4 concise factual bullets on new escalations, score surges, market/odds shifts, or de-escalations\n'
+        '- "action_watch": array of 2-4 concrete watch/hedging/monitoring actions over the next 6-12 hours\n'
+    )
+
+    parsed, model_used = _call_sitroom_json(conn, prompt, local_only=local_only, cloud_timeout=45)
+    new_posture = _normalize_posture(parsed.get("overall_posture"))
+    now = datetime.now(timezone.utc).isoformat()
+    new_headline = str(parsed.get("headline") or "Intraday PDB Delta Check-In").strip()
+    new_update = {
+        "id": f"pdb-upd-{len(prior_updates) + 1}-{int(datetime.now(timezone.utc).timestamp())}",
+        "generated_at": now,
+        "headline": new_headline,
+        "overall_posture": new_posture,
+        "posture_shifted": new_posture != previous_posture,
+        "previous_posture": previous_posture,
+        "what_changed": _str_list(parsed.get("what_changed"), 4),
+        "action_watch": _str_list(parsed.get("action_watch"), 4),
+        "deltas_vs_baseline": deltas_vs_baseline,
+        "model": model_used,
+    }
+
+    updates = (prior_updates + [new_update])[-12:]
+    updated_payload = _normalize_global_brief_payload({
+        **cached,
+        "updates": updates,
+        "current_headline": new_headline,
+        "current_posture": new_posture,
+        "last_updated_at": now,
+    })
+    # Preserve morning baseline timestamp in sitroom_sitrep_cache.generated_at while recording live updates inside payload.
+    persist_body = {
+        k: v
+        for k, v in updated_payload.items()
+        if k not in ("model", "generated_at", "cached")
+    }
+    baseline_gen_at = str(cached.get("generated_at") or now)
+    baseline_model = str(cached.get("model") or model_used)
+    _save_global_brief_cache(conn, persist_body, baseline_model, baseline_gen_at)
+    return {
+        **updated_payload,
+        "model": baseline_model,
+        "generated_at": baseline_gen_at,
         "cached": False,
     }
 

@@ -92,6 +92,7 @@ export function jobStateBadgeClass(state: string, lastStatus: string): string {
       return "bg-sky-500/15 border-sky-500/35 text-sky-300";
     case "deferred":
     case "paused_local_llm":
+    case "paused_lane":
     case "paused_app":
       return "bg-amber-500/15 border-amber-500/35 text-amber-300";
     default:

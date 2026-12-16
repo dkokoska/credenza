@@ -16,30 +16,18 @@ import {
   Tv,
 } from "lucide-react";
 import { baseballApi } from "../../apps/baseball/api";
+import { chefApi } from "../../apps/chef/api";
+import { sidequestApi } from "../../apps/sidequest/api";
 import { sitroomApi } from "../../apps/sitroom/api";
 import { api as stocksApi } from "../../apps/stocks/api";
-import { watchroomApi } from "../../apps/watchroom/api";
 import { coreApi } from "../api";
+import type { DeskSurfaceTheme } from "../desk/deskThemes";
 import type { DeskLiveStreamPreset } from "../types";
 
-export interface DeskVideoTheme {
-  cardBg: string;
-  subCardBg: string;
-  inputBg: string;
-  borderCls: string;
-  dividerCls: string;
-  textPrimary: string;
-  textSecondary: string;
-  textMuted: string;
-  accentText: string;
-  accentBtn: string;
-  accentSoft: string;
-  tagCls: string;
-  badgeCls: string;
-}
+export type DeskVideoTheme = DeskSurfaceTheme;
 
 interface DeskVideoViewProps {
-  theme: DeskVideoTheme;
+  theme: DeskSurfaceTheme;
   refreshToken?: number;
   stopSignal?: number;
   onPlaybackStart?: (info: { title: string; subtitle?: string }) => void;
@@ -47,7 +35,7 @@ interface DeskVideoViewProps {
   requestedPreset?: { presetId: string; nonce: number } | null;
 }
 
-type FeedSourceFilter = "Live247" | "All" | "Alpha" | "WatchRoom" | "SitRoom" | "Baseball" | "Pins";
+type FeedSourceFilter = "Live247" | "All" | "Alpha" | "Gaming" | "SitRoom" | "Baseball" | "Kitchen" | "Pins";
 type LiveCategoryFilter = "All" | "Markets" | "News" | "Cams" | "Music";
 
 interface CuratedVideoItem {
@@ -244,8 +232,28 @@ function parseVideoInput(raw: string, autoplay: boolean): ParsedVideoMedia | nul
 
   const parentHost = (typeof window !== "undefined" && window.location.hostname) || "localhost";
 
-  // Twitch channel or VOD
+  // Twitch channel, clip, or VOD
+  if (host === "clips.twitch.tv") {
+    const clipMatch = pathname.match(/^\/([a-zA-Z0-9_-]+)/i);
+    if (clipMatch) {
+      return {
+        kind: "iframe",
+        embedUrl: `https://clips.twitch.tv/embed?clip=${encodeURIComponent(clipMatch[1])}&parent=${encodeURIComponent(parentHost)}&autoplay=${autoplay}`,
+        externalUrl: parsed.toString(),
+        providerLabel: "Twitch Clip",
+      };
+    }
+  }
   if (host === "twitch.tv" || host === "m.twitch.tv" || host === "player.twitch.tv") {
+    const clipMatch = pathname.match(/^\/[^/]+\/clip\/([a-zA-Z0-9_-]+)/i);
+    if (clipMatch) {
+      return {
+        kind: "iframe",
+        embedUrl: `https://clips.twitch.tv/embed?clip=${encodeURIComponent(clipMatch[1])}&parent=${encodeURIComponent(parentHost)}&autoplay=${autoplay}`,
+        externalUrl: parsed.toString(),
+        providerLabel: "Twitch Clip",
+      };
+    }
     const vodMatch = pathname.match(/^\/videos\/(\d+)/i);
     if (vodMatch) {
       return {
@@ -406,11 +414,12 @@ export const DeskVideoView: React.FC<DeskVideoViewProps> = ({
 
   const loadFeeds = useCallback(async (force = false) => {
     setFeedsLoading(true);
-    const [alphaRes, watchRes, sitRes, baseballRes] = await Promise.allSettled([
+    const [alphaRes, gamingRes, sitRes, baseballRes, kitchenRes] = await Promise.allSettled([
       stocksApi.getYouTubeFeed(force),
-      watchroomApi.getTrailers("all", force),
+      sidequestApi.getVideoFeed({ tab: "all", force }),
       sitroomApi.getYouTubeFeed("all", force),
       baseballApi.getYouTubeFeed({ refresh: force }),
+      chefApi.getSchoolVideos({ force_refresh: force }),
     ]);
 
     const merged: CuratedVideoItem[] = [];
@@ -438,18 +447,27 @@ export const DeskVideoView: React.FC<DeskVideoViewProps> = ({
       }
     }
 
-    if (watchRes.status === "fulfilled") {
-      for (const t of watchRes.value.trailers || []) {
+    if (gamingRes.status === "fulfilled") {
+      for (const v of gamingRes.value.items || []) {
+        const playableUrl =
+          v.embed_kind === "youtube"
+            ? v.watch_url || `https://www.youtube.com/watch?v=${v.embed_target}`
+            : v.embed_kind === "twitch_stream"
+            ? v.watch_url || `https://www.twitch.tv/${v.embed_target}`
+            : v.embed_kind === "twitch_clip"
+            ? v.watch_url || `https://clips.twitch.tv/${v.embed_target}`
+            : v.fallback_mp4_url || v.embed_target || v.watch_url;
+        if (!playableUrl) continue;
         pushItem({
-          id: `watchroom-${t.video_id}`,
-          video_id: t.video_id,
-          source: "WatchRoom",
-          title: t.title,
-          channel_name: t.channel_name,
-          thumbnail_url: t.thumbnail_url,
-          video_url: t.video_url || `https://www.youtube.com/watch?v=${t.video_id}`,
-          published_at: t.published_at,
-          category: t.service,
+          id: `gaming-${v.video_key}`,
+          video_id: v.video_key || v.embed_target || playableUrl,
+          source: "Gaming",
+          title: v.title,
+          channel_name: v.channel_name || v.matched_game_title || "Sidequest",
+          thumbnail_url: v.thumbnail_url || null,
+          video_url: playableUrl,
+          published_at: v.published_at || null,
+          category: v.matched_game_title || v.category || v.source,
         });
       }
     }
@@ -482,6 +500,22 @@ export const DeskVideoView: React.FC<DeskVideoViewProps> = ({
           video_url: v.video_url || `https://www.youtube.com/watch?v=${v.video_id}`,
           published_at: v.published_at,
           category: v.category,
+        });
+      }
+    }
+
+    if (kitchenRes.status === "fulfilled") {
+      for (const v of kitchenRes.value.videos || []) {
+        pushItem({
+          id: `kitchen-${v.video_id}`,
+          video_id: v.video_id,
+          source: "Kitchen",
+          title: v.title,
+          channel_name: v.channel_name,
+          thumbnail_url: v.thumbnail_url,
+          video_url: v.video_url || `https://www.youtube.com/watch?v=${v.video_id}`,
+          published_at: v.published_at,
+          category: v.style,
         });
       }
     }
@@ -769,7 +803,7 @@ export const DeskVideoView: React.FC<DeskVideoViewProps> = ({
   }, [pins, searchQuery]);
 
   const activePinned = activeItem ? isUrlPinned(activeItem.url, activeItem.preset_id) : false;
-  const sourceTabs: FeedSourceFilter[] = ["Live247", "All", "Alpha", "WatchRoom", "SitRoom", "Baseball", "Pins"];
+  const sourceTabs: FeedSourceFilter[] = ["Live247", "All", "Alpha", "Gaming", "SitRoom", "Baseball", "Kitchen", "Pins"];
   const liveCategoryTabs: LiveCategoryFilter[] = ["All", "Markets", "News", "Cams", "Music"];
 
   const renderPasteUrlBar = () => (
@@ -1034,87 +1068,6 @@ export const DeskVideoView: React.FC<DeskVideoViewProps> = ({
 
       {/* CENTER: MAIN VIDEO PLAYER STAGE */}
       <div className="flex-1 min-w-0 flex flex-col bg-black">
-        <div
-          className={`h-11 shrink-0 px-4 ${theme.subCardBg} border-b ${theme.borderCls} flex items-center justify-between gap-3`}
-        >
-          <div className="flex items-center gap-2.5 min-w-0">
-            <Tv className={`w-5 h-5 shrink-0 ${theme.accentText}`} />
-            {activeItem ? (
-              <>
-                <span className={`px-2 py-0.5 rounded text-xs font-bold uppercase shrink-0 ${theme.tagCls}`}>
-                  {parsedActive?.providerLabel || activeItem.source}
-                </span>
-                <span className={`text-base font-bold truncate ${theme.textPrimary}`} title={activeItem.title}>
-                  {activeItem.title}
-                </span>
-                {activeItem.channel_name && (
-                  <span className={`hidden sm:inline truncate text-sm ${theme.textMuted}`}>
-                    · {activeItem.channel_name}
-                  </span>
-                )}
-              </>
-            ) : (
-              <span className={`text-base ${theme.textMuted}`}>
-                Select a 24/7 channel, Credenza feed video, or paste a stream URL
-              </span>
-            )}
-          </div>
-
-          <div className="flex items-center gap-2 shrink-0">
-            {streamError && (
-              <span className="hidden md:inline-flex items-center px-2.5 py-1 rounded border border-rose-500/40 bg-rose-500/15 text-rose-200 text-xs font-semibold">
-                {streamError}
-              </span>
-            )}
-            {activeItem && (
-              <>
-                {isActivelyPlaying && (
-                  <button
-                    type="button"
-                    onClick={stopPlayback}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-rose-500/40 bg-rose-500/15 hover:bg-rose-500/25 text-rose-200 text-sm font-semibold transition"
-                    title="Stop video playback"
-                  >
-                    <Square className="w-3.5 h-3.5 fill-current" /> Stop
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => togglePinForItem(activeItem)}
-                  className={`xl:hidden inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-sm font-semibold transition ${
-                    activePinned ? theme.accentSoft : theme.badgeCls
-                  }`}
-                  title={activePinned ? "Remove from Saved Pins" : "Pin stream for quick access"}
-                >
-                  <Star className={`w-4 h-4 ${activePinned ? "fill-amber-400 text-amber-400" : ""}`} />
-                  {activePinned ? "Pinned" : "Pin"}
-                </button>
-                {parsedActive && (
-                  <a
-                    href={parsedActive.externalUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-sm font-semibold hover:brightness-125 ${theme.badgeCls}`}
-                    title="Open in new browser tab"
-                  >
-                    <ExternalLink className="w-4 h-4" /> Open
-                  </a>
-                )}
-              </>
-            )}
-
-            <button
-              type="button"
-              onClick={() => setSidebarOpen((v) => !v)}
-              className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-lg border text-sm font-semibold hover:brightness-125 transition ${theme.badgeCls}`}
-              title={sidebarOpen ? "Collapse left & right panels for theater focus" : "Show left channels & right video feeds"}
-            >
-              {sidebarOpen ? <PanelRightClose className="w-4 h-4" /> : <PanelRightOpen className="w-4 h-4" />}
-              {sidebarOpen ? "Hide Panels" : "Show Panels"}
-            </button>
-          </div>
-        </div>
-
         {/* PLAYER VIEWPORT */}
         <div className="flex-1 min-h-0 relative bg-black flex items-center justify-center overflow-hidden">
           {resolvingId && (
@@ -1209,6 +1162,88 @@ export const DeskVideoView: React.FC<DeskVideoViewProps> = ({
             </div>
           )}
         </div>
+
+        {/* BOTTOM PLAYER CONTROLS BAR (right above Sports Scorecard Ticker) */}
+        <div
+          className={`h-11 shrink-0 px-4 ${theme.subCardBg} border-t ${theme.borderCls} flex items-center justify-between gap-3`}
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <Tv className={`w-5 h-5 shrink-0 ${theme.accentText}`} />
+            {activeItem ? (
+              <>
+                <span className={`px-2 py-0.5 rounded text-xs font-bold uppercase shrink-0 ${theme.tagCls}`}>
+                  {parsedActive?.providerLabel || activeItem.source}
+                </span>
+                <span className={`text-base font-bold truncate ${theme.textPrimary}`} title={activeItem.title}>
+                  {activeItem.title}
+                </span>
+                {activeItem.channel_name && (
+                  <span className={`hidden sm:inline truncate text-sm ${theme.textMuted}`}>
+                    · {activeItem.channel_name}
+                  </span>
+                )}
+              </>
+            ) : (
+              <span className={`text-base ${theme.textMuted}`}>
+                Select a 24/7 channel, Credenza feed video, or paste a stream URL
+              </span>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            {streamError && (
+              <span className="hidden md:inline-flex items-center px-2.5 py-1 rounded border border-rose-500/40 bg-rose-500/15 text-rose-200 text-xs font-semibold">
+                {streamError}
+              </span>
+            )}
+            {activeItem && (
+              <>
+                {isActivelyPlaying && (
+                  <button
+                    type="button"
+                    onClick={stopPlayback}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-rose-500/40 bg-rose-500/15 hover:bg-rose-500/25 text-rose-200 text-sm font-semibold transition"
+                    title="Stop video playback"
+                  >
+                    <Square className="w-3.5 h-3.5 fill-current" /> Stop
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => togglePinForItem(activeItem)}
+                  className={`xl:hidden inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-sm font-semibold transition ${
+                    activePinned ? theme.accentSoft : theme.badgeCls
+                  }`}
+                  title={activePinned ? "Remove from Saved Pins" : "Pin stream for quick access"}
+                >
+                  <Star className={`w-4 h-4 ${activePinned ? "fill-amber-400 text-amber-400" : ""}`} />
+                  {activePinned ? "Pinned" : "Pin"}
+                </button>
+                {parsedActive && (
+                  <a
+                    href={parsedActive.externalUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-sm font-semibold hover:brightness-125 ${theme.badgeCls}`}
+                    title="Open in new browser tab"
+                  >
+                    <ExternalLink className="w-4 h-4" /> Open
+                  </a>
+                )}
+              </>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setSidebarOpen((v) => !v)}
+              className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-lg border text-sm font-semibold hover:brightness-125 transition ${theme.badgeCls}`}
+              title={sidebarOpen ? "Collapse left & right panels for theater focus" : "Show left channels & right video feeds"}
+            >
+              {sidebarOpen ? <PanelRightClose className="w-4 h-4" /> : <PanelRightOpen className="w-4 h-4" />}
+              {sidebarOpen ? "Hide Panels" : "Show Panels"}
+            </button>
+          </div>
+        </div>
       </div>
 
       {/* RIGHT RAIL: LARGER CREDENZA VIDEO FEEDS (PLUS LIVE/PINS TABS ON COMPACT VIEWPORTS) */}
@@ -1245,7 +1280,7 @@ export const DeskVideoView: React.FC<DeskVideoViewProps> = ({
                 onClick={() => void loadFeeds(true)}
                 disabled={feedsLoading}
                 className={`p-2 rounded-lg border text-sm shrink-0 ${theme.badgeCls}`}
-                title="Refresh Credenza YouTube & Trailer feeds"
+                title="Refresh Credenza video feeds"
               >
                 <RefreshCw className={`w-4 h-4 ${feedsLoading ? `animate-spin ${theme.accentText}` : ""}`} />
               </button>
@@ -1283,7 +1318,11 @@ export const DeskVideoView: React.FC<DeskVideoViewProps> = ({
               filteredFeeds.map((item) => {
                 const isCurrent = activeItem?.url.trim().toLowerCase() === item.video_url.trim().toLowerCase();
                 const pinned = isUrlPinned(item.video_url);
-                const thumb = item.thumbnail_url || `https://i.ytimg.com/vi/${item.video_id}/hqdefault.jpg`;
+                const thumb =
+                  item.thumbnail_url ||
+                  (/^[a-zA-Z0-9_-]{11}$/.test(item.video_id)
+                    ? `https://i.ytimg.com/vi/${item.video_id}/hqdefault.jpg`
+                    : "");
                 const relTime = formatRelativeTime(item.published_at);
                 return (
                   <div
@@ -1300,19 +1339,24 @@ export const DeskVideoView: React.FC<DeskVideoViewProps> = ({
                           url: item.video_url,
                           source: item.source,
                           channel_name: item.channel_name,
-                          thumbnail_url: thumb,
+                          thumbnail_url: thumb || null,
                           autoplay: true,
                         })
                       }
                       className="flex gap-3.5 flex-1 min-w-0 text-left"
                     >
                       <div className="w-40 2xl:w-44 aspect-video rounded-lg overflow-hidden bg-black shrink-0 relative border border-white/10">
-                        <img
-                          src={thumb}
-                          alt={item.title}
-                          loading="lazy"
-                          className="w-full h-full object-cover"
-                        />
+                        {thumb && (
+                          <img
+                            src={thumb}
+                            alt={item.title}
+                            loading="lazy"
+                            onError={(e) => {
+                              e.currentTarget.style.display = "none";
+                            }}
+                            className="w-full h-full object-cover"
+                          />
+                        )}
                         <span className="absolute bottom-1.5 right-1.5 px-1.5 py-0.5 rounded bg-black/80 text-xs font-bold text-white inline-flex items-center">
                           <Play className="w-3.5 h-3.5 fill-white" />
                         </span>

@@ -1497,3 +1497,148 @@ def test_explore_subjects_places_trips_and_cast_filter_mix(photos_env):
     assert cast_sess["current_item"]["filename"] == "denver_dog.jpg"
     assert client.post("/api/photos/tv/session/control", json={"action": "stop"}).status_code == 200
 
+
+
+def test_cull_auto_trash_blurry_blank_and_restore_exemption(photos_env):
+    vault: Path = photos_env["vault_root"]
+    client: TestClient = photos_env["client"]
+
+    # Create sample files: blank black frame, blurry shot, AI blurry shot, false-positive safe captions, sharp keeper, protected favorite
+    (vault / "blank_black.jpg").write_bytes(_make_jpeg_bytes(color=(0, 0, 0), stripe=False))
+    (vault / "severe_blur.jpg").write_bytes(_make_jpeg_bytes(color=(70, 95, 130), stripe=True))
+    (vault / "ai_blur.jpg").write_bytes(_make_jpeg_bytes(color=(80, 110, 140), stripe=True))
+    (vault / "blanket_safe.jpg").write_bytes(_make_jpeg_bytes(color=(90, 120, 150), stripe=True))
+    (vault / "bokeh_safe.jpg").write_bytes(_make_jpeg_bytes(color=(95, 125, 155), stripe=True))
+    (vault / "sharp_keeper.jpg").write_bytes(_make_jpeg_bytes(color=(40, 140, 220), stripe=True))
+    (vault / "fav_blur.jpg").write_bytes(_make_jpeg_bytes(color=(50, 70, 90), stripe=True))
+    (vault / "manual_trash.jpg").write_bytes(_make_jpeg_bytes(color=(60, 160, 120), stripe=True))
+
+    assert client.post("/api/photos/scan").status_code == 200
+    items = client.get("/api/photos/items", params={"limit": 100}).json()["items"]
+    by_name = {it["filename"]: it for it in items}
+
+    # Tune synthetic sharpness & AI captions deterministically
+    pconn = photos_db.get_photos_connection(vault)
+    try:
+        pconn.execute("UPDATE photos SET sharpness = 12.0 WHERE id = ?", (by_name["severe_blur.jpg"]["id"],))
+        pconn.execute(
+            "UPDATE photos SET sharpness = 90.0, ai_caption = ? WHERE id = ?",
+            ("A heavily blurred out-of-focus hallway shot.", by_name["ai_blur.jpg"]["id"]),
+        )
+        pconn.execute(
+            "UPDATE photos SET sharpness = 110.0, ai_caption = ? WHERE id = ?",
+            ("A rolled blanket resting on a wooden bench.", by_name["blanket_safe.jpg"]["id"]),
+        )
+        pconn.execute(
+            "UPDATE photos SET sharpness = 130.0, ai_caption = ? WHERE id = ?",
+            ("Portrait of a dog in front of a blurry background.", by_name["bokeh_safe.jpg"]["id"]),
+        )
+        pconn.execute("UPDATE photos SET sharpness = 420.0 WHERE id = ?", (by_name["sharp_keeper.jpg"]["id"],))
+        pconn.execute("UPDATE photos SET sharpness = 8.0, favorite = 1 WHERE id = ?", (by_name["fav_blur.jpg"]["id"],))
+        pconn.commit()
+    finally:
+        pconn.close()
+
+    # Manually trash one sharp item (should NOT show up in trash_reason_only=true)
+    assert (
+        client.post(
+            "/api/photos/items/batch",
+            json={"photo_ids": [by_name["manual_trash.jpg"]["id"]], "action": "trash"},
+        ).status_code
+        == 200
+    )
+
+    # 1. Dry-run finds exact 3 candidates without mutating active items
+    r_dry = client.post("/api/photos/cull/auto-trash", json={"dry_run": True, "include_ai_blur": True})
+    assert r_dry.status_code == 200
+    dry = r_dry.json()
+    assert dry["dry_run"] is True
+    assert dry["matched_count"] == 3
+    assert dry["trashed_count"] == 0
+    assert dry["counts_by_reason"] == {"blank_dark": 1, "severe_blur": 1, "ai_blur": 1}
+
+    # 2. Execute auto-trash
+    r_exec = client.post("/api/photos/cull/auto-trash", json={"dry_run": False, "include_ai_blur": True})
+    assert r_exec.status_code == 200
+    ex = r_exec.json()
+    assert ex["trashed_count"] == 3
+    assert ex["counts_by_reason"] == {"blank_dark": 1, "severe_blur": 1, "ai_blur": 1}
+
+    # 3. Verify safe & favorite keepers stay active
+    active_names = {
+        it["filename"]
+        for it in client.get("/api/photos/items", params={"limit": 100}).json()["items"]
+    }
+    assert active_names == {"blanket_safe.jpg", "bokeh_safe.jpg", "sharp_keeper.jpg", "fav_blur.jpg"}
+
+    # 4. Verify trash_reason_only=true returns only the 3 auto-flagged photos
+    r_flagged = client.get(
+        "/api/photos/items",
+        params={"trashed": True, "trash_reason_only": True, "limit": 100},
+    )
+    assert r_flagged.status_code == 200
+    flagged_items = r_flagged.json()["items"]
+    assert {it["filename"]: it["trash_reason"] for it in flagged_items} == {
+        "blank_black.jpg": "blank_dark",
+        "severe_blur.jpg": "severe_blur",
+        "ai_blur.jpg": "ai_blur",
+    }
+
+    # 5. Restoring an auto-trashed photo clears trash_reason & exempts from future sweeps
+    sb_id = by_name["severe_blur.jpg"]["id"]
+    assert (
+        client.post(
+            "/api/photos/items/batch",
+            json={"photo_ids": [sb_id], "action": "restore"},
+        ).status_code
+        == 200
+    )
+    restored = client.get(f"/api/photos/items/{sb_id}").json()
+    assert restored["trashed"] is False
+    assert restored["trash_reason"] == ""
+    assert restored["auto_cull_exempt"] is True
+
+    r_dry_after = client.post("/api/photos/cull/auto-trash", json={"dry_run": True, "include_ai_blur": True})
+    assert r_dry_after.status_code == 200
+    assert r_dry_after.json()["matched_count"] == 0
+
+
+def test_auto_trash_on_scan_toggle_only_affects_new_adds(photos_env):
+    vault: Path = photos_env["vault_root"]
+    client: TestClient = photos_env["client"]
+
+    # Pre-existing blank frame indexed while toggle is OFF remains active across scans
+    (vault / "existing_blank.jpg").write_bytes(_make_jpeg_bytes(color=(0, 0, 0), stripe=False))
+    assert client.post("/api/photos/scan").status_code == 200
+    st0 = client.get("/api/photos/status").json()
+    assert st0["auto_trash_on_scan"] is False
+    assert st0["total_items"] == 1
+
+    # Enable opt-in scan auto-trash
+    r_cfg = client.put("/api/photos/settings", json={"auto_trash_on_scan": True})
+    assert r_cfg.status_code == 200
+    assert r_cfg.json()["auto_trash_on_scan"] is True
+
+    # Drop one new blank frame + one new sharp frame and scan
+    (vault / "new_blank.jpg").write_bytes(_make_jpeg_bytes(color=(0, 0, 0), stripe=False))
+    (vault / "new_sharp.jpg").write_bytes(_make_jpeg_bytes(color=(40, 140, 220), stripe=True))
+    r_scan = client.post("/api/photos/scan")
+    assert r_scan.status_code == 200
+    assert r_scan.json()["added"] == 2
+    assert r_scan.json()["auto_trashed"] == 1
+
+    active_names = {
+        it["filename"]
+        for it in client.get("/api/photos/items", params={"limit": 100}).json()["items"]
+    }
+    assert active_names == {"existing_blank.jpg", "new_sharp.jpg"}
+
+    flagged = client.get(
+        "/api/photos/items",
+        params={"trashed": True, "trash_reason_only": True, "limit": 100},
+    ).json()["items"]
+    assert [it["filename"] for it in flagged] == ["new_blank.jpg"]
+    assert flagged[0]["trash_reason"] == "blank_dark"
+
+    # Disable toggle and verify it persists in status
+    assert client.put("/api/photos/settings", json={"auto_trash_on_scan": False}).json()["auto_trash_on_scan"] is False

@@ -4,6 +4,7 @@ from fastapi import APIRouter, HTTPException, Query
 
 from ..ai import (
     ask_copilot,
+    augment_morning_brief,
     generate_local_watchlist_digest,
     generate_morning_brief,
     generate_peer_comparison,
@@ -71,6 +72,20 @@ def create_morning_brief(payload: AiBriefRequest = AiBriefRequest()):
         return generate_morning_brief(
             conn,
             force_refresh=payload.force_refresh,
+            local_only=payload.local_only,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.post("/brief/update", response_model=MorningBriefResponse)
+def update_morning_brief_intraday(payload: AiBriefRequest = AiBriefRequest()):
+    conn = get_connection()
+    try:
+        return augment_morning_brief(
+            conn,
             local_only=payload.local_only,
         )
     except ValueError as exc:

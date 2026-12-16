@@ -295,6 +295,7 @@ const AssetTableCard: React.FC<{
 };
 
 interface MarketsProps {
+  embedded?: boolean;
   refreshVersion?: number;
   stocks?: StockSummary[];
   ownedSymbols?: Set<string>;
@@ -303,6 +304,7 @@ interface MarketsProps {
 }
 
 export const MarketsPage: React.FC<MarketsProps> = ({
+  embedded = false,
   refreshVersion = 0,
   stocks = [],
   ownedSymbols,
@@ -491,55 +493,61 @@ export const MarketsPage: React.FC<MarketsProps> = ({
     <div className="space-y-6">
       {/* Header & Session Clocks */}
       <div className="flex flex-wrap items-center justify-between gap-4">
-        <div className="flex flex-wrap items-center gap-4">
-          <div className="flex items-center gap-2.5">
-            <Globe className="w-5 h-5 text-cyan-400" />
-            <div>
-              <h1 className="text-xl font-bold text-slate-100">Global Markets</h1>
-              <p className="text-xs text-slate-400">
-                US, European, and Asian indices, FX, Treasury yields, crypto, commodities &amp; S&amp;P heatmap
-              </p>
+        {!embedded ? (
+          <div className="flex flex-wrap items-center gap-4">
+            <div className="flex items-center gap-2.5">
+              <Globe className="w-5 h-5 text-cyan-400" />
+              <div>
+                <h1 className="text-xl font-bold text-slate-100">Global Markets</h1>
+                <p className="text-xs text-slate-400">
+                  US, European, and Asian indices, FX, Treasury yields, crypto, commodities &amp; S&amp;P heatmap
+                </p>
+              </div>
+            </div>
+
+            <div className="inline-flex items-center rounded-lg border border-slate-800 bg-slate-950 p-0.5">
+              <button
+                type="button"
+                onClick={() => setViewTab("overview")}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition ${
+                  viewTab === "overview"
+                    ? "bg-cyan-500 text-slate-950"
+                    : "text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                <Globe className="w-3.5 h-3.5" />
+                Overview
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewTab("heatmap")}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition ${
+                  viewTab === "heatmap"
+                    ? "bg-cyan-500 text-slate-950"
+                    : "text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                <LayoutGrid className="w-3.5 h-3.5" />
+                S&amp;P 500 Heatmap
+                {equityCount > 0 && (
+                  <span
+                    className={`px-1.5 py-0.2 rounded-full text-[10px] tabular-nums ${
+                      viewTab === "heatmap"
+                        ? "bg-slate-950/20 text-slate-950"
+                        : "bg-slate-800 text-slate-400"
+                    }`}
+                  >
+                    {equityCount}
+                  </span>
+                )}
+              </button>
             </div>
           </div>
-
-          <div className="inline-flex items-center rounded-lg border border-slate-800 bg-slate-950 p-0.5">
-            <button
-              type="button"
-              onClick={() => setViewTab("overview")}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition ${
-                viewTab === "overview"
-                  ? "bg-cyan-500 text-slate-950"
-                  : "text-slate-400 hover:text-slate-200"
-              }`}
-            >
-              <Globe className="w-3.5 h-3.5" />
-              Overview
-            </button>
-            <button
-              type="button"
-              onClick={() => setViewTab("heatmap")}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition ${
-                viewTab === "heatmap"
-                  ? "bg-cyan-500 text-slate-950"
-                  : "text-slate-400 hover:text-slate-200"
-              }`}
-            >
-              <LayoutGrid className="w-3.5 h-3.5" />
-              S&amp;P 500 Heatmap
-              {equityCount > 0 && (
-                <span
-                  className={`px-1.5 py-0.2 rounded-full text-[10px] tabular-nums ${
-                    viewTab === "heatmap"
-                      ? "bg-slate-950/20 text-slate-950"
-                      : "bg-slate-800 text-slate-400"
-                  }`}
-                >
-                  {equityCount}
-                </span>
-              )}
-            </button>
+        ) : (
+          <div className="text-xs text-slate-400">
+            US, European, Asian indices, FX, Treasury yields, crypto &amp; commodities
           </div>
-        </div>
+        )}
 
         <div className="flex flex-wrap items-center gap-2.5">
           {sessions.map((s) => (
@@ -576,7 +584,7 @@ export const MarketsPage: React.FC<MarketsProps> = ({
         </div>
       </div>
 
-      {viewTab === "heatmap" ? (
+      {!embedded && viewTab === "heatmap" ? (
         <MarketHeatmap
           stocks={stocks}
           ownedSymbols={ownedSymbols}

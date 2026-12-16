@@ -79,6 +79,8 @@ export interface PhotoItem {
   parent_id?: number | null;
   ai_interaction_id: string;
   trashed: boolean;
+  trash_reason?: string;
+  auto_cull_exempt?: boolean;
   thumb_version: number;
   created_at: string;
   updated_at: string;
@@ -122,6 +124,7 @@ export interface PhotoLibraryStats {
   on_this_day_count: number;
   album_count: number;
   total_bytes: number;
+  auto_trash_on_scan?: boolean;
 }
 
 export interface PhotoAlbum {
@@ -152,6 +155,15 @@ export interface PhotoBurstAiPickResponse {
   reason: string;
   model: string;
   notes: Record<string, string>;
+}
+
+export interface PhotoAutoTrashResponse {
+  ok: boolean;
+  dry_run: boolean;
+  matched_count: number;
+  trashed_count: number;
+  counts_by_reason: Record<string, number>;
+  sample_ids: number[];
 }
 
 export interface PhoneDropInfoResponse {

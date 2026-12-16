@@ -1,10 +1,14 @@
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
 import html
 import json
 import re
 import sqlite3
+import threading
+import time
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import quote_plus, urlparse
+import xml.etree.ElementTree as ET
 
 import requests
 
@@ -13,8 +17,10 @@ from ...core.llm import (
     _require_gemini_key,
     _str_list,
     call_gemini_json,
+    call_local_loaded_json,
     get_effective_input_char_budget,
     get_last_llm_model_used,
+    is_interactive_local_llm_busy,
 )
 from ...core.url_safety import validate_outbound_url
 from .insider import SEC_HEADERS
@@ -291,6 +297,41 @@ def _resolve_best_8k_doc_url(filing_url: str, accession_number: str) -> str:
     return filing_url
 
 
+def _resolve_primary_filing_doc_url(filing_url: str, accession_number: str) -> str:
+    """Resolve an SEC -index.htm page to its main 10-Q/10-K HTML document via index.json."""
+    try:
+        filing_url = validate_outbound_url(filing_url, allowed_hosts={"sec.gov"}, allow_subdomains=True)
+        base_dir = filing_url.rsplit("/", 1)[0]
+        idx_resp = requests.get(f"{base_dir}/index.json", headers=SEC_HEADERS, timeout=10)
+        if idx_resp.status_code != 200:
+            return filing_url
+        items = (((idx_resp.json() or {}).get("directory") or {}).get("item")) or []
+        candidates: List[Tuple[int, str]] = []
+        for it in items:
+            name = str(it.get("name") or "")
+            low = name.lower()
+            if not low.endswith((".htm", ".html")):
+                continue
+            if (
+                low.endswith(("-index.htm", "-index.html"))
+                or re.match(r"^r\d+\.htm", low)
+                or low in ("filingsummary.htm", "financial_report.htm")
+                or re.match(r"^(?:ex|exhibit)[-_.]?\d", low)
+            ):
+                continue
+            try:
+                size_val = int(it.get("size") or 0)
+            except (TypeError, ValueError):
+                size_val = 0
+            candidates.append((size_val, f"{base_dir}/{name}"))
+        if candidates:
+            candidates.sort(key=lambda pair: pair[0], reverse=True)
+            return candidates[0][1]
+    except Exception:
+        pass
+    return filing_url
+
+
 _ITEM_HEADING_RE = re.compile(r"\bitem\s+\d+[a-z]?\.", re.IGNORECASE)
 _TOC_PAGE_ITEM_RE = re.compile(r"\b\d{1,3}\s+item\b", re.IGNORECASE)
 
@@ -365,6 +406,7 @@ def summarize_sec_filing(
     filing_url: str,
     filing_date: Optional[str] = None,
     force_refresh: bool = False,
+    local_only: bool = False,
 ) -> Dict[str, Any]:
     sym = symbol.strip().upper()
     acc = accession_number.strip()
@@ -377,9 +419,16 @@ def summarize_sec_filing(
             return cached
 
     filing_url = validate_outbound_url(filing_url, allowed_hosts={"sec.gov"}, allow_subdomains=True)
-    api_key = _require_gemini_key(conn)
+    api_key = "" if local_only else _require_gemini_key(conn)
 
-    target_url = _resolve_best_8k_doc_url(filing_url, acc) if form_clean == "8-K" else filing_url
+    if form_clean == "8-K":
+        target_url = _resolve_best_8k_doc_url(filing_url, acc)
+    elif form_clean in ("10-Q", "10-Q/A", "10-K", "10-K/A") and filing_url.lower().endswith(
+        ("-index.htm", "-index.html")
+    ):
+        target_url = _resolve_primary_filing_doc_url(filing_url, acc)
+    else:
+        target_url = filing_url
     try:
         resp = requests.get(target_url, headers=SEC_HEADERS, timeout=18)
         if resp.status_code != 200 and target_url != filing_url:
@@ -388,6 +437,7 @@ def summarize_sec_filing(
         raise ValueError(f"Failed to download SEC filing: {exc}") from exc
     if resp.status_code != 200:
         raise ValueError(f"Could not download SEC filing document (HTTP {resp.status_code}).")
+    resp.encoding = "utf-8"
 
     clean_text = _html_to_text(resp.text)
     if len(clean_text) < 100:
@@ -412,7 +462,11 @@ def summarize_sec_filing(
         '- "risk_flags": array of 1-3 bullet strings on key risks, headwinds, legal/regulatory, or balance-sheet flags\n'
     )
 
-    parsed = call_gemini_json(api_key, prompt, temperature=0.2)
+    if local_only:
+        parsed, actual_model = call_local_loaded_json(conn, prompt, temperature=0.2, timeout=90)
+    else:
+        parsed = call_gemini_json(api_key, prompt, temperature=0.2)
+        actual_model = get_last_llm_model_used() or DEFAULT_GEMINI_MODEL
     tone = str(parsed.get("tone") or "Neutral").strip()
     if tone not in ("Bullish", "Neutral", "Cautious"):
         tone = "Neutral"
@@ -430,7 +484,7 @@ def summarize_sec_filing(
         "guidance_updates": _str_list(parsed.get("guidance_updates"), 4),
         "segment_highlights": _str_list(parsed.get("segment_highlights"), 4),
         "risk_flags": _str_list(parsed.get("risk_flags"), 4),
-        "model_used": get_last_llm_model_used() or DEFAULT_GEMINI_MODEL,
+        "model_used": actual_model,
         "generated_at": now_iso,
     }
     _save_cached_ai_local(conn, cache_key, result, result["model_used"])
@@ -488,6 +542,7 @@ def diff_sec_filings(
     symbol: str,
     form: str = "10-Q",
     force_refresh: bool = False,
+    local_only: bool = False,
 ) -> Dict[str, Any]:
     sym = symbol.strip().upper()
     form_clean = (form or "10-Q").strip().upper()
@@ -500,7 +555,7 @@ def diff_sec_filings(
         if cached:
             return cached
 
-    api_key = _require_gemini_key(conn)
+    api_key = "" if local_only else _require_gemini_key(conn)
     cik = _get_cik_for_symbol(sym)
     if not cik:
         raise ValueError(f"Could not resolve SEC CIK for '{sym}'.")
@@ -565,6 +620,8 @@ def diff_sec_filings(
 
     if cur_resp.status_code != 200 or prior_resp.status_code != 200:
         raise ValueError("Could not download both SEC filings for YoY comparison.")
+    cur_resp.encoding = "utf-8"
+    prior_resp.encoding = "utf-8"
 
     total_diff_budget = get_effective_input_char_budget(
         conn, "stocks", cloud_chars=28000, local_min_chars=16000, local_max_chars=90000
@@ -593,7 +650,11 @@ def diff_sec_filings(
         '- "removed_or_eased_risks": array of 0-3 concise strings on risks softened or removed YoY\n'
     )
 
-    parsed = call_gemini_json(api_key, prompt, temperature=0.2, timeout=60)
+    if local_only:
+        parsed, actual_model = call_local_loaded_json(conn, prompt, temperature=0.2, timeout=95)
+    else:
+        parsed = call_gemini_json(api_key, prompt, temperature=0.2, timeout=60)
+        actual_model = get_last_llm_model_used() or DEFAULT_GEMINI_MODEL
     drift = str(parsed.get("risk_drift") or "Stable").strip().title()
     if drift not in ("Escalating", "Stable", "Improving"):
         drift = "Stable"
@@ -616,7 +677,7 @@ def diff_sec_filings(
         "customer_concentration_changes": _str_list(parsed.get("customer_concentration_changes"), 3),
         "new_risk_factors": _str_list(parsed.get("new_risk_factors"), 4),
         "removed_or_eased_risks": _str_list(parsed.get("removed_or_eased_risks"), 3),
-        "model_used": get_last_llm_model_used() or DEFAULT_GEMINI_MODEL,
+        "model_used": actual_model,
         "generated_at": now_iso,
     }
     _save_cached_ai_local(conn, cache_key, result, result["model_used"])
@@ -882,3 +943,532 @@ def discover_official_youtube_channel(
     if found_url or (site and fetch_ok):
         _save_cached_ai_local(conn, cache_key, result, "discovery")
     return result
+
+
+SEC_10Q_ATOM_URL = (
+    "https://www.sec.gov/cgi-bin/browse-edgar"
+    "?action=getcurrent&CIK=&type=10-Q&company=&dateb=&owner=include&start=0&count=100&output=atom"
+)
+SEC_10K_ATOM_URL = (
+    "https://www.sec.gov/cgi-bin/browse-edgar"
+    "?action=getcurrent&CIK=&type=10-K&company=&dateb=&owner=include&start=0&count=40&output=atom"
+)
+QUARTERLY_FILINGS_FEED_CACHE_KEY = "sec_quarterly_filings_feed"
+_QUARTERLY_FEED_LOCK = threading.Lock()
+_ATOM_TITLE_RE = re.compile(r"^(10-[QK](?:/A)?)\s*-\s*(.+?)\s*\((\d{1,10})\)", re.IGNORECASE)
+_ATOM_ACCESSION_RE = re.compile(r"/(\d{10}-\d{2}-\d{6})-index\.htm", re.IGNORECASE)
+
+
+def _parse_sec_quarterly_atom(xml_text: str, cik_to_ticker: Dict[str, str]) -> List[Dict[str, Any]]:
+    """Parse SEC EDGAR current 10-Q/10-K Atom XML into normalized feed items."""
+    if not xml_text or not xml_text.strip():
+        return []
+    try:
+        root = ET.fromstring(xml_text)
+    except ET.ParseError:
+        return []
+
+    rows: List[Dict[str, Any]] = []
+    for elem in root.iter():
+        if elem.tag.split("}", 1)[-1] != "entry":
+            continue
+        title = ""
+        link = ""
+        updated = ""
+        summary_text = ""
+        for child in elem:
+            t = child.tag.split("}", 1)[-1]
+            text = (child.text or "").strip()
+            if t == "title" and not title:
+                title = text
+            elif t == "link" and not link:
+                href = (child.attrib.get("href") or "").strip()
+                if href:
+                    link = href
+            elif t == "updated" and not updated:
+                updated = text
+            elif t == "summary" and not summary_text:
+                summary_text = text
+
+        if not title or not link:
+            continue
+        m_title = _ATOM_TITLE_RE.match(title)
+        if not m_title:
+            continue
+        form = m_title.group(1).upper()
+        company_name = m_title.group(2).strip()
+        cik = m_title.group(3).zfill(10)
+        sym = cik_to_ticker.get(cik)
+        if not sym:
+            continue
+
+        m_acc = _ATOM_ACCESSION_RE.search(link)
+        acc = m_acc.group(1) if m_acc else ""
+        if not acc:
+            continue
+
+        filing_date = updated[:10] if len(updated) >= 10 else ""
+        form_group = "10-K" if form.startswith("10-K") else "10-Q"
+        clean_desc = _WS_RE.sub(" ", html.unescape(_TAG_RE.sub(" ", summary_text))).strip()
+        rows.append({
+            "symbol": sym,
+            "company_name": company_name,
+            "cik": cik,
+            "accession_number": acc,
+            "form": form,
+            "form_group": form_group,
+            "filing_date": filing_date,
+            "filed_at": updated or None,
+            "report_date": None,
+            "primary_document": "",
+            "description": clean_desc or f"Form {form}",
+            "filing_url": link,
+            "index_url": link,
+            "source": "edgar",
+        })
+    return rows
+
+
+def _load_cached_filing_ai_maps(
+    conn: sqlite3.Connection,
+) -> Tuple[Dict[Tuple[str, str], Dict[str, Optional[str]]], Dict[Tuple[str, str], Dict[str, Optional[str]]]]:
+    """Load cached filing AI summaries and YoY Risk/MD&A diffs in one SQLite pass."""
+    brief_map: Dict[Tuple[str, str], Dict[str, Optional[str]]] = {}
+    diff_map: Dict[Tuple[str, str], Dict[str, Optional[str]]] = {}
+    rows = conn.execute(
+        "SELECT cache_key, payload_json FROM ai_cache WHERE cache_key LIKE 'filing_brief:%' OR cache_key LIKE 'filing_diff:%'"
+    ).fetchall()
+    for row in rows:
+        key = str(row["cache_key"] or "")
+        try:
+            payload = json.loads(row["payload_json"])
+        except Exception:
+            continue
+        if not isinstance(payload, dict):
+            continue
+        parts = key.split(":", 2)
+        if len(parts) != 3:
+            continue
+        prefix, sym, suffix = parts
+        sym_u = sym.upper()
+        if prefix == "filing_brief":
+            brief_map[(sym_u, suffix)] = {
+                "tone": payload.get("tone"),
+                "headline": payload.get("headline"),
+            }
+        elif prefix == "filing_diff":
+            diff_map[(sym_u, suffix.upper())] = {
+                "risk_drift": payload.get("risk_drift"),
+            }
+    return brief_map, diff_map
+
+
+def _hydrate_feed_flags(conn: sqlite3.Connection, raw_feed: Dict[str, Any]) -> Dict[str, Any]:
+    """Attach live book membership and cached AI flags without hitting SEC EDGAR."""
+    owned_syms = {
+        str(r["symbol"]).upper()
+        for r in conn.execute("SELECT symbol FROM portfolio_holdings").fetchall()
+    }
+    prebuy_syms = {
+        str(r["symbol"]).upper()
+        for r in conn.execute("SELECT symbol FROM prebuy_items").fetchall()
+    }
+    stock_rows = conn.execute("SELECT symbol, name, in_watchlist FROM stocks").fetchall()
+    stock_names = {str(r["symbol"]).upper(): str(r["name"] or "") for r in stock_rows}
+    watch_syms = {
+        str(r["symbol"]).upper()
+        for r in stock_rows
+        if int(r["in_watchlist"] or 0) == 1
+    }
+    brief_map, diff_map = _load_cached_filing_ai_maps(conn)
+
+    hydrated_rows: List[Dict[str, Any]] = []
+    count_10q = 0
+    count_10k = 0
+    portfolio_matches = 0
+    prebuy_matches = 0
+    watchlist_matches = 0
+    analyzed_count = 0
+
+    for item in raw_feed.get("filings") or []:
+        row = dict(item)
+        sym = str(row.get("symbol") or "").upper()
+        acc = str(row.get("accession_number") or "")
+        form_u = str(row.get("form") or "10-Q").upper()
+        form_group = "10-K" if form_u.startswith("10-K") else "10-Q"
+
+        is_owned = sym in owned_syms
+        in_prebuy = sym in prebuy_syms
+        in_watch = sym in watch_syms
+        brief_info = brief_map.get((sym, acc))
+        diff_info = diff_map.get((sym, form_group))
+
+        row["form_group"] = form_group
+        row["company_name"] = row.get("company_name") or stock_names.get(sym) or sym
+        row["is_owned"] = is_owned
+        row["in_prebuy"] = in_prebuy
+        row["in_watchlist"] = in_watch
+        row["has_summary"] = brief_info is not None
+        row["summary_tone"] = brief_info.get("tone") if brief_info else None
+        row["summary_headline"] = brief_info.get("headline") if brief_info else None
+        row["has_diff"] = diff_info is not None
+        row["risk_drift"] = diff_info.get("risk_drift") if diff_info else None
+
+        if form_group == "10-K":
+            count_10k += 1
+        else:
+            count_10q += 1
+        if is_owned:
+            portfolio_matches += 1
+        if in_prebuy:
+            prebuy_matches += 1
+        if in_watch:
+            watchlist_matches += 1
+        if brief_info or diff_info:
+            analyzed_count += 1
+
+        hydrated_rows.append(row)
+
+    return {
+        "filings": hydrated_rows,
+        "total_filings": len(hydrated_rows),
+        "count_10q": count_10q,
+        "count_10k": count_10k,
+        "portfolio_matches": portfolio_matches,
+        "prebuy_matches": prebuy_matches,
+        "watchlist_matches": watchlist_matches,
+        "analyzed_count": analyzed_count,
+        "updated_at": str(raw_feed.get("updated_at") or datetime.now(timezone.utc).isoformat()),
+    }
+
+
+def _extract_book_filings_from_submissions(
+    sym: str,
+    cik: str,
+    company_name: str,
+    sub: Dict[str, Any],
+) -> List[Dict[str, Any]]:
+    """Extract newest 2x 10-Q and 1x 10-K entries from an SEC submissions JSON blob."""
+    recent = ((sub.get("filings") or {}).get("recent")) or {}
+    forms = recent.get("form") or []
+    accessions = recent.get("accessionNumber") or []
+    filing_dates = recent.get("filingDate") or []
+    report_dates = recent.get("reportDate") or []
+    primary_docs = recent.get("primaryDocument") or []
+    descriptions = recent.get("primaryDocDescription") or []
+
+    cik_int = str(int(cik))
+    picked_10q: List[Dict[str, Any]] = []
+    picked_10k: List[Dict[str, Any]] = []
+    sub_name = str(sub.get("name") or company_name or sym).strip()
+
+    for idx, raw_form in enumerate(forms):
+        form = str(raw_form or "").strip().upper()
+        if form not in ("10-Q", "10-Q/A", "10-K", "10-K/A"):
+            continue
+        form_group = "10-K" if form.startswith("10-K") else "10-Q"
+        if form_group == "10-Q" and len(picked_10q) >= 2:
+            continue
+        if form_group == "10-K" and len(picked_10k) >= 1:
+            continue
+
+        acc = str(accessions[idx] or "").strip() if idx < len(accessions) else ""
+        if not acc:
+            continue
+        f_date = str(filing_dates[idx] or "").strip() if idx < len(filing_dates) else ""
+        r_date = (str(report_dates[idx] or "").strip() or None) if idx < len(report_dates) else None
+        doc = str(primary_docs[idx] or "").strip() if idx < len(primary_docs) else ""
+        desc = str(descriptions[idx] or "").strip() if idx < len(descriptions) else ""
+
+        acc_nodash = acc.replace("-", "")
+        base_dir = f"https://www.sec.gov/Archives/edgar/data/{cik_int}/{acc_nodash}"
+        entry = {
+            "symbol": sym,
+            "company_name": sub_name,
+            "cik": cik,
+            "accession_number": acc,
+            "form": form,
+            "form_group": form_group,
+            "filing_date": f_date,
+            "filed_at": f_date or None,
+            "report_date": r_date,
+            "primary_document": doc,
+            "description": desc or f"Form {form}",
+            "filing_url": f"{base_dir}/{doc}" if doc else f"{base_dir}/{acc}-index.htm",
+            "index_url": f"{base_dir}/{acc}-index.htm",
+            "source": "book",
+        }
+        if form_group == "10-K":
+            picked_10k.append(entry)
+        else:
+            picked_10q.append(entry)
+        if len(picked_10q) >= 2 and len(picked_10k) >= 1:
+            break
+
+    return picked_10q + picked_10k
+
+
+def get_quarterly_filings_feed(
+    conn: sqlite3.Connection,
+    force_refresh: bool = False,
+) -> Dict[str, Any]:
+    """Return merged Portfolio/Pre-Buy + live SEC EDGAR 10-Q/10-K feed cached in SQLite."""
+    with _QUARTERLY_FEED_LOCK:
+        if not force_refresh:
+            cached = _get_cached_ai_local(conn, QUARTERLY_FILINGS_FEED_CACHE_KEY)
+            if cached:
+                return _hydrate_feed_flags(conn, cached)
+
+        owned_syms = {
+            str(r["symbol"]).upper()
+            for r in conn.execute("SELECT symbol FROM portfolio_holdings").fetchall()
+        }
+        prebuy_syms = {
+            str(r["symbol"]).upper()
+            for r in conn.execute("SELECT symbol FROM prebuy_items").fetchall()
+        }
+        stock_rows = conn.execute("SELECT symbol, name, in_watchlist FROM stocks").fetchall()
+        stock_names = {str(r["symbol"]).upper(): str(r["name"] or "") for r in stock_rows}
+        watch_syms = {
+            str(r["symbol"]).upper()
+            for r in stock_rows
+            if int(r["in_watchlist"] or 0) == 1
+        }
+
+        try:
+            ticker_to_cik = _get_cik_map()
+        except Exception:
+            ticker_to_cik = {}
+
+        # Prefer tracked symbols when multiple ticker variants share a CIK.
+        cik_to_ticker: Dict[str, str] = {}
+        tracked_set = owned_syms | prebuy_syms | watch_syms
+        for sym, cik in ticker_to_cik.items():
+            if cik not in cik_to_ticker or sym in tracked_set:
+                cik_to_ticker[cik] = sym
+
+        merged: Dict[Tuple[str, str], Dict[str, Any]] = {}
+
+        # 1. Book targets (Portfolio + Pre-Buy) via submissions/CIK*.json
+        book_syms = sorted(owned_syms | prebuy_syms)[:40]
+        book_jobs: List[Tuple[str, str, str]] = []
+        for sym in book_syms:
+            cik = (
+                ticker_to_cik.get(sym)
+                or ticker_to_cik.get(sym.replace(".", "-"))
+                or ticker_to_cik.get(sym.replace("-", "."))
+            )
+            if cik:
+                book_jobs.append((sym, cik, stock_names.get(sym) or sym))
+
+        if book_jobs:
+            def _fetch_sub(job: Tuple[str, str, str]) -> Tuple[str, str, str, Optional[Dict[str, Any]]]:
+                s, c, nm = job
+                try:
+                    return s, c, nm, _get_submissions_json(c, force_refresh=force_refresh)
+                except Exception:
+                    return s, c, nm, None
+
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                futs = [pool.submit(_fetch_sub, j) for j in book_jobs]
+                for fut in as_completed(futs):
+                    s, c, nm, sub = fut.result()
+                    if not sub:
+                        continue
+                    for entry in _extract_book_filings_from_submissions(s, c, nm, sub):
+                        merged[(s, entry["accession_number"])] = entry
+
+        # 2. Live SEC EDGAR current 10-Q & 10-K Atom feeds
+        for atom_url in (SEC_10Q_ATOM_URL, SEC_10K_ATOM_URL):
+            try:
+                resp = requests.get(atom_url, headers=SEC_HEADERS, timeout=12)
+                if resp.status_code != 200:
+                    continue
+                resp.encoding = "utf-8"
+                for entry in _parse_sec_quarterly_atom(resp.text, cik_to_ticker):
+                    key = (entry["symbol"], entry["accession_number"])
+                    if key not in merged:
+                        merged[key] = entry
+            except Exception:
+                continue
+
+        def _sort_key(row: Dict[str, Any]) -> Tuple[str, int, int, int, str]:
+            sym = row["symbol"]
+            return (
+                row.get("filing_date") or "",
+                1 if sym in owned_syms else 0,
+                1 if sym in prebuy_syms else 0,
+                1 if sym in watch_syms else 0,
+                row.get("filed_at") or "",
+            )
+
+        sorted_rows = sorted(merged.values(), key=_sort_key, reverse=True)[:150]
+        now_iso = datetime.now(timezone.utc).isoformat()
+        raw_payload = {"filings": sorted_rows, "updated_at": now_iso}
+        _save_cached_ai_local(conn, QUARTERLY_FILINGS_FEED_CACHE_KEY, raw_payload, "sec_edgar")
+        return _hydrate_feed_flags(conn, raw_payload)
+
+
+def _emit_escalating_filing_drift_nudge(
+    conn: sqlite3.Connection,
+    *,
+    sym: str,
+    form_group: str,
+    acc: str,
+    diff_res: Dict[str, Any],
+) -> bool:
+    """Create a deduplicated Metis nudge (and optional Telegram push) on Escalating owned risk drift."""
+    try:
+        from ...core.metis_db import add_nudge_if_new, get_metis_config, is_in_quiet_hours
+        from ...core.metis_telegram import send_telegram_push
+
+        cfg = get_metis_config(conn)
+        if not cfg.get("proactive_holding_alerts", True):
+            return False
+
+        current_acc = str(diff_res.get("current_accession") or acc or "").strip()
+        headline = str(diff_res.get("headline") or "").strip()
+        exec_sum = str(diff_res.get("executive_summary") or "").strip()
+        body = f"{headline}. {exec_sum}".strip(". ") or f"Escalating YoY risk drift detected in {sym} {form_group}."
+
+        nudge = add_nudge_if_new(
+            conn,
+            dedup_key=f"sec_filing_risk_drift:{sym}:{form_group}:{current_acc}",
+            category="holding_guard",
+            severity="high",
+            title=f"{sym} {form_group} Risk Drift Escalating",
+            body=body,
+            action_hash=f"#/stock/{sym}",
+        )
+        if not nudge:
+            return False
+
+        if cfg.get("telegram_enabled"):
+            tg_filter = str(cfg.get("telegram_nudge_filter") or "all").strip().lower()
+            if tg_filter != "off" and not is_in_quiet_hours(cfg):
+                send_telegram_push(
+                    conn,
+                    f"[{nudge['category']}] {nudge['title']}\n{body}",
+                    silent=False,
+                )
+        return True
+    except Exception:
+        return False
+
+
+def run_local_filings_sweep(
+    conn: sqlite3.Connection,
+    *,
+    max_filings: int = 4,
+    force_feed_refresh: bool = True,
+    pause_sec: float = 1.2,
+) -> Dict[str, Any]:
+    """Summarize pending 10-Q/10-K filings locally (Portfolio -> Pre-Buy -> Watchlist -> Market) and diff book holdings."""
+    try:
+        feed = get_quarterly_filings_feed(conn, force_refresh=force_feed_refresh)
+    except Exception:
+        feed = get_quarterly_filings_feed(conn, force_refresh=False)
+
+    all_rows = list(feed.get("filings") or [])
+
+    def _priority_tier(row: Dict[str, Any]) -> int:
+        if row.get("is_owned"):
+            return 0
+        if row.get("in_prebuy"):
+            return 1
+        if row.get("in_watchlist"):
+            return 2
+        return 3
+
+    candidates = [
+        r
+        for r in all_rows
+        if (not r.get("has_summary"))
+        or ((r.get("is_owned") or r.get("in_prebuy")) and not r.get("has_diff"))
+    ]
+    # Newest filing_date first within each priority tier.
+    candidates.sort(key=lambda r: r.get("filing_date") or "", reverse=True)
+    candidates.sort(key=_priority_tier)
+
+    batch = candidates[: max(0, max_filings)]
+    summarized: List[str] = []
+    diffed: List[str] = []
+    skipped_diff: List[str] = []
+    errors: List[str] = []
+    nudges_created = 0
+    yielded_interactive = False
+    diffed_pairs: set[Tuple[str, str]] = set()
+
+    for idx, item in enumerate(batch):
+        if is_interactive_local_llm_busy():
+            yielded_interactive = True
+            break
+
+        sym = str(item.get("symbol") or "").upper()
+        acc = str(item.get("accession_number") or "")
+        form_u = str(item.get("form") or "10-Q").upper()
+        form_group = "10-K" if form_u.startswith("10-K") else "10-Q"
+        primary_doc = str(item.get("primary_document") or "")
+        filing_url = str(item.get("filing_url") or "")
+        filing_date = item.get("filing_date")
+        is_book = bool(item.get("is_owned") or item.get("in_prebuy"))
+
+        if not item.get("has_summary") and sym and acc and filing_url:
+            try:
+                summarize_sec_filing(
+                    conn,
+                    symbol=sym,
+                    accession_number=acc,
+                    form=form_group,
+                    primary_document=primary_doc,
+                    filing_url=filing_url,
+                    filing_date=filing_date,
+                    force_refresh=False,
+                    local_only=True,
+                )
+                summarized.append(f"{sym} {form_group}")
+            except Exception as exc:
+                errors.append(f"{sym} {form_group} summary: {exc}")
+
+        if is_book and not item.get("has_diff") and (sym, form_group) not in diffed_pairs:
+            if is_interactive_local_llm_busy():
+                yielded_interactive = True
+                break
+            diffed_pairs.add((sym, form_group))
+            try:
+                diff_res = diff_sec_filings(
+                    conn,
+                    symbol=sym,
+                    form=form_group,
+                    force_refresh=False,
+                    local_only=True,
+                )
+                diffed.append(f"{sym} {form_group}")
+                if (
+                    item.get("is_owned")
+                    and str(diff_res.get("risk_drift") or "").strip().lower() == "escalating"
+                ):
+                    if _emit_escalating_filing_drift_nudge(
+                        conn, sym=sym, form_group=form_group, acc=acc, diff_res=diff_res
+                    ):
+                        nudges_created += 1
+            except ValueError as exc:
+                skipped_diff.append(f"{sym} {form_group}: {exc}")
+            except Exception as exc:
+                errors.append(f"{sym} {form_group} diff: {exc}")
+
+        if pause_sec > 0 and idx + 1 < len(batch):
+            time.sleep(pause_sec)
+
+    refreshed = get_quarterly_filings_feed(conn, force_refresh=False)
+    remaining = sum(1 for r in (refreshed.get("filings") or []) if not r.get("has_summary"))
+
+    return {
+        "summarized": summarized,
+        "diffed": diffed,
+        "skipped_diff": skipped_diff,
+        "nudges_created": nudges_created,
+        "remaining_unsummarized": remaining,
+        "yielded_interactive": yielded_interactive,
+        "errors": errors,
+    }

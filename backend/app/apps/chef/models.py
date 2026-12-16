@@ -19,6 +19,7 @@ class StepItem(BaseModel):
     instruction: str
     duration_sec: Optional[int] = None
     tip: str = ""
+    video_timestamp_sec: Optional[int] = Field(default=None, ge=0)
 
 
 class NutritionInfo(BaseModel):
@@ -65,6 +66,7 @@ class RecipeCreate(BaseModel):
     source_type: str = "manual"
     source_url: str = ""
     source_domain: str = ""
+    video_url: str = ""
     image_url: str = ""
     notes: str = ""
     favorite: bool = False
@@ -90,6 +92,7 @@ class RecipeUpdate(BaseModel):
     fat_g: Optional[int] = None
     source_type: Optional[str] = None
     source_url: Optional[str] = None
+    video_url: Optional[str] = None
     image_url: Optional[str] = None
     notes: Optional[str] = None
     favorite: Optional[bool] = None
@@ -118,6 +121,7 @@ class RecipeItem(BaseModel):
     source_type: str = "manual"
     source_url: str = ""
     source_domain: str = ""
+    video_url: str = ""
     image_url: str = ""
     notes: str = ""
     favorite: bool = False
@@ -221,6 +225,8 @@ class ChefOverviewResponse(BaseModel):
     favorite_count: int = 0
     planned_this_week_count: int = 0
     unchecked_grocery_count: int = 0
+    pantry_count: int = 0
+    expiring_soon_count: int = 0
     settings: ChefSettingsResponse
     tonight_meals: List[MealPlanEntryItem] = Field(default_factory=list)
     recent_recipes: List[RecipeItem] = Field(default_factory=list)
@@ -246,6 +252,7 @@ class TonightMatchRequest(BaseModel):
     use_pantry: bool = True
     include_ai: bool = True
     skip_vault: bool = False
+    include_curated_lists: bool = True
 
 
 class PhotoBatchStartRequest(BaseModel):
@@ -344,3 +351,115 @@ class DatasetImportRequest(BaseModel):
     cuisine: str = ""
     limit: int = Field(default=100, ge=0, le=100000)
     skip_duplicates: bool = True
+
+
+class ChefChannelCreate(BaseModel):
+    channel_input: str
+    style: str = "General"
+    description: str = ""
+
+
+class ChefVideoSaveRequest(BaseModel):
+    video_url: str
+    title: str = ""
+    channel_name: str = ""
+    channel_id: str = ""
+    style: str = "General"
+    thumbnail_url: str = ""
+    published_at: str = ""
+    notes: str = ""
+    recipe_id: Optional[int] = None
+
+
+class ChefVideoExtractRequest(BaseModel):
+    video_url: str
+    auto_save: bool = True
+    style: str = "General"
+
+
+class ChefGuideStep(BaseModel):
+    step_num: int = 1
+    title: str = ""
+    detail: str
+    sensory_cue: str = ""
+
+
+class ChefGuideMistake(BaseModel):
+    mistake: str
+    fix: str
+
+
+class ChefGuideCreate(BaseModel):
+    title: str
+    track: str = "Heat & Methods"
+    difficulty: str = "Foundation"
+    read_minutes: int = Field(default=4, ge=1, le=60)
+    summary: str = ""
+    why_it_works: str = ""
+    steps: List[ChefGuideStep] = Field(default_factory=list)
+    mistakes: List[ChefGuideMistake] = Field(default_factory=list)
+    keywords: List[str] = Field(default_factory=list)
+    video_url: str = ""
+    video_title: str = ""
+    favorite: bool = False
+
+
+class ChefGuideUpdate(BaseModel):
+    title: Optional[str] = None
+    track: Optional[str] = None
+    difficulty: Optional[str] = None
+    read_minutes: Optional[int] = Field(default=None, ge=1, le=60)
+    summary: Optional[str] = None
+    why_it_works: Optional[str] = None
+    steps: Optional[List[ChefGuideStep]] = None
+    mistakes: Optional[List[ChefGuideMistake]] = None
+    keywords: Optional[List[str]] = None
+    video_url: Optional[str] = None
+    video_title: Optional[str] = None
+    favorite: Optional[bool] = None
+
+
+class ChefGuideGenerateRequest(BaseModel):
+    topic: str
+    track: str = ""
+    video_url: str = ""
+
+
+class PantryItemCreate(BaseModel):
+    item_name: str
+    amount: Optional[float] = None
+    unit: str = ""
+    location: Optional[str] = None
+    aisle: Optional[str] = None
+    expires_on: Optional[str] = None
+    notes: str = ""
+
+
+class PantryItemUpdate(BaseModel):
+    item_name: Optional[str] = None
+    amount: Optional[float] = None
+    unit: Optional[str] = None
+    location: Optional[str] = None
+    aisle: Optional[str] = None
+    expires_on: Optional[str] = None
+    notes: Optional[str] = None
+
+
+class PantryItem(BaseModel):
+    id: int
+    item_name: str
+    amount: Optional[float] = None
+    unit: str = ""
+    location: str = "Fridge"
+    aisle: str = "Other"
+    expires_on: str = ""
+    days_until_expiry: Optional[int] = None
+    expiry_status: str = "none"
+    notes: str = ""
+    created_at: str
+    updated_at: str
+
+
+class CookDeductRequest(BaseModel):
+    servings: Optional[int] = Field(default=None, ge=1, le=48)
+    log_cook: bool = True

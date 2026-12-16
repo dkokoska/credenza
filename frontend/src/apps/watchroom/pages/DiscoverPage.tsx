@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from "react";
 import {
+  Award,
   Bookmark,
   Calendar,
   Check,
@@ -12,6 +13,8 @@ import {
   Ticket,
   Trophy,
 } from "lucide-react";
+import { CuratedListsPanel } from "../../../core/components/CuratedListsPanel";
+import type { CuratedListItem } from "../../../core/curatedListsApi";
 import { openStreamWindow, serviceBadgeCls, serviceLabel, watchroomApi } from "../api";
 import { GameCenterModal } from "../components/GameCenterModal";
 import type {
@@ -103,7 +106,7 @@ export const DiscoverPage: React.FC<Props> = ({
   onQueueChanged,
   onNavigateHash,
 }) => {
-  const [discoverMode, setDiscoverMode] = useState<"browse" | "coming" | "theaters">("browse");
+  const [discoverMode, setDiscoverMode] = useState<"browse" | "coming" | "theaters" | "lists">("browse");
   const [comingDays, setComingDays] = useState<number>(45);
   const [premieresOnly, setPremieresOnly] = useState<boolean>(false);
   const [theaterFilter, setTheaterFilter] = useState<"all" | "now" | "soon">("all");
@@ -131,6 +134,10 @@ export const DiscoverPage: React.FC<Props> = ({
 
   const loadData = useCallback(
     async (force = false) => {
+      if (discoverMode === "lists") {
+        setLoading(false);
+        return;
+      }
       setLoading(true);
       setErr(null);
       try {
@@ -466,6 +473,21 @@ export const DiscoverPage: React.FC<Props> = ({
                 <Ticket className="w-3.5 h-3.5" />
                 <span>In Theaters</span>
               </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setDiscoverMode("lists");
+                  setActiveSearch("");
+                }}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md font-semibold transition ${
+                  discoverMode === "lists"
+                    ? "bg-amber-500/20 text-amber-200"
+                    : "text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                <Award className="w-3.5 h-3.5" />
+                <span>Curated Lists</span>
+              </button>
             </div>
 
             {discoverMode === "browse" && (
@@ -507,6 +529,7 @@ export const DiscoverPage: React.FC<Props> = ({
             )}
           </div>
 
+          {discoverMode !== "lists" && (
           <div className="flex flex-wrap items-center gap-2 text-xs">
             {discoverMode === "theaters" ? (
               <>
@@ -624,10 +647,11 @@ export const DiscoverPage: React.FC<Props> = ({
               Refresh
             </button>
           </div>
+          )}
         </div>
 
         {/* Service Filter Pills */}
-        {discoverMode !== "theaters" && (
+        {discoverMode !== "theaters" && discoverMode !== "lists" && (
           <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
@@ -748,8 +772,45 @@ export const DiscoverPage: React.FC<Props> = ({
         </div>
       )}
 
-      {/* Catalog Grid OR Coming Soon Guide OR In Theaters */}
-      {discoverMode === "theaters" ? (
+      {/* Catalog Grid OR Coming Soon Guide OR In Theaters OR Curated Lists */}
+      {discoverMode === "lists" ? (
+        <CuratedListsPanel
+          appId="watchroom"
+          accent="violet"
+          refreshKey={queueRevision}
+          labels={{
+            doneLabel: "Watched",
+            activeLabel: "In Queue",
+            availableLabel: "Streamable",
+            itemUnit: "titles",
+            primaryActionLabel: "+ Queue",
+          }}
+          onPrimaryAction={async (it: CuratedListItem) => {
+            await watchroomApi.upsertQueue({
+              source: "curated",
+              media_type: it.sub_type === "movie" ? "movie" : "tv",
+              external_id: `curated-${it.id}`,
+              title: it.title,
+              year: it.year || undefined,
+              rating: it.score != null ? Number((it.score / 10).toFixed(1)) : undefined,
+              services: it.platform_hint ? [it.platform_hint] : [],
+              status: "want",
+              notes: it.note || undefined,
+            });
+            onQueueChanged();
+          }}
+          onOpenMatched={(it: CuratedListItem) => {
+            const meta = it.matched_meta || {};
+            if (meta.external_id && meta.source && meta.source !== "curated") {
+              onOpenTitle(
+                String(meta.source),
+                it.sub_type === "movie" ? "movie" : "tv",
+                String(meta.external_id)
+              );
+            }
+          }}
+        />
+      ) : discoverMode === "theaters" ? (
         <div className="space-y-5">
           {theatersData && !theatersData.has_tmdb_key ? (
             <div className="bg-amber-500/10 border border-amber-500/35 rounded-xl p-6 flex flex-wrap items-center justify-between gap-4 text-xs">

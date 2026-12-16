@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from "react";
 import {
+  AlertTriangle,
   Calendar,
   Car,
   ExternalLink,
@@ -9,6 +10,8 @@ import {
   Trash2,
 } from "lucide-react";
 import type { AppShellProps } from "../../core/types";
+import { sitroomApi } from "../sitroom/api";
+import type { TravelAdvisoryResponse } from "../sitroom/types";
 import { tripsApi } from "./api";
 import { openPrintableTripBinder } from "./tripPrint";
 import { ExplorePlacesPage } from "./pages/ExplorePlacesPage";
@@ -29,6 +32,7 @@ export const TripDeskApp: React.FC<AppShellProps> = ({ activeTab, onNavigateHash
   const [activeTripId, setActiveTripId] = useState<number | null>(null);
   const [detail, setDetail] = useState<TripDetailResponse | null>(null);
   const [overview, setOverview] = useState<TripOverviewResponse | null>(null);
+  const [travelAdvisory, setTravelAdvisory] = useState<TravelAdvisoryResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState<string | null>(null);
 
@@ -136,6 +140,30 @@ export const TripDeskApp: React.FC<AppShellProps> = ({ activeTab, onNavigateHash
 
   const activeTrip = detail?.trip ?? null;
 
+  useEffect(() => {
+    if (!activeTrip) {
+      setTravelAdvisory(null);
+      return;
+    }
+    const dest = [activeTrip.destination_city, activeTrip.destination_state].filter(Boolean).join(", ");
+    if (!dest) {
+      setTravelAdvisory(null);
+      return;
+    }
+    let active = true;
+    sitroomApi
+      .getTravelAdvisory(dest)
+      .then((res) => {
+        if (active) setTravelAdvisory(res?.matched ? res : null);
+      })
+      .catch(() => {
+        if (active) setTravelAdvisory(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [activeTrip?.id, activeTrip?.destination_city, activeTrip?.destination_state]);
+
   return (
     <main className="flex-1 p-4 lg:p-6 max-w-[1600px] w-full mx-auto space-y-5">
       {/* Top Trip Switcher & Quick Links Banner */}
@@ -173,6 +201,32 @@ export const TripDeskApp: React.FC<AppShellProps> = ({ activeTab, onNavigateHash
 
           {activeTrip && (
             <div className="flex flex-wrap items-center gap-2">
+              {travelAdvisory &&
+                ((travelAdvisory.advisory_level ?? 0) >= 2 || travelAdvisory.gdacs_alerts.length > 0) && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onNavigateHash(
+                        `#/sitroom/theaters?theater=${encodeURIComponent(travelAdvisory.theater_id || "global")}`
+                      )
+                    }
+                    title={
+                      travelAdvisory.advisory_title ||
+                      travelAdvisory.gdacs_alerts[0]?.title ||
+                      `Briefcase Travel Advisory (${travelAdvisory.country || activeTrip.destination_city})`
+                    }
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-xs font-semibold transition ${
+                      travelAdvisory.severity === "critical" || travelAdvisory.severity === "high"
+                        ? "bg-rose-500/15 hover:bg-rose-500/25 border-rose-500/40 text-rose-200"
+                        : "bg-amber-500/15 hover:bg-amber-500/25 border-amber-500/40 text-amber-200"
+                    }`}
+                  >
+                    <AlertTriangle className="w-3.5 h-3.5" />
+                    {travelAdvisory.advisory_level != null
+                      ? `State Dept L${travelAdvisory.advisory_level}`
+                      : `GDACS ${travelAdvisory.gdacs_alerts[0]?.alert_level || "Alert"}`}
+                  </button>
+                )}
               {overview?.home_drive_route && (
                 <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-800 text-emerald-300">
                   <Car className="w-3.5 h-3.5" />

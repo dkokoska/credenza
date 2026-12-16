@@ -10,6 +10,7 @@ import {
   type LogicalRange,
   type MouseEventParams,
   type SeriesMarker,
+  type TickMarkType,
   type Time,
   type WhitespaceData,
 } from "lightweight-charts";
@@ -17,6 +18,7 @@ import { api } from "../api";
 import type {
   CandlePoint,
   ChartSeries,
+  ChartTime,
   DividendEvent,
   EarningsQuarter,
   PreBuyItem,
@@ -44,7 +46,7 @@ interface Props {
   defaultShowSubCharts?: boolean;
 }
 
-const PERIODS = ["1M", "3M", "6M", "1Y", "3Y", "ALL"];
+const PERIODS = ["1W", "1M", "3M", "6M", "1Y", "3Y", "ALL"];
 const SPY_CACHE_TTL_MS = 15 * 60_000;
 const spyCandlesCache = new Map<string, { ts: number; data: CandlePoint[] }>();
 const CHART_PREFS_KEY = "alpha_chart_prefs_v1";
@@ -153,18 +155,83 @@ const COMMON_INTERACTION = {
   crosshair: { mode: 0 },
 };
 
-function snapToCandleTime(dateStr: string, candles: CandlePoint[]): string | null {
+const ET_DATE_FMT = new Intl.DateTimeFormat("en-CA", {
+  timeZone: "America/New_York",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+});
+
+const ET_HUD_FMT = new Intl.DateTimeFormat("en-US", {
+  timeZone: "America/New_York",
+  month: "short",
+  day: "numeric",
+  hour: "numeric",
+  minute: "2-digit",
+});
+
+const ET_AXIS_DATE_FMT = new Intl.DateTimeFormat("en-US", {
+  timeZone: "America/New_York",
+  month: "short",
+  day: "numeric",
+});
+
+const ET_AXIS_TIME_FMT = new Intl.DateTimeFormat("en-US", {
+  timeZone: "America/New_York",
+  hour: "numeric",
+  minute: "2-digit",
+  hour12: false,
+});
+
+function toEtDateKey(t: ChartTime): string {
+  if (typeof t === "number") {
+    return ET_DATE_FMT.format(new Date(t * 1000));
+  }
+  return String(t).slice(0, 10);
+}
+
+function formatHudTime(key: string): string {
+  if (/^\d+$/.test(key)) {
+    return `${ET_HUD_FMT.format(new Date(Number(key) * 1000))} ET`;
+  }
+  return key;
+}
+
+function compareChartTime(a: ChartTime, b: ChartTime): number {
+  if (typeof a === "number" && typeof b === "number") {
+    return a - b;
+  }
+  return String(a).localeCompare(String(b));
+}
+
+function formatChartTickET(t: Time, tickMarkType: TickMarkType): string | null {
+  if (typeof t !== "number") return null;
+  const d = new Date(t * 1000);
+  if (tickMarkType <= 2) {
+    return ET_AXIS_DATE_FMT.format(d);
+  }
+  return ET_AXIS_TIME_FMT.format(d);
+}
+
+function formatChartTimeET(t: Time): string {
+  if (typeof t === "number") {
+    return `${ET_HUD_FMT.format(new Date(t * 1000))} ET`;
+  }
+  return timeToKey(t) ?? "";
+}
+
+function snapToCandleTime(dateStr: string, candles: CandlePoint[]): ChartTime | null {
   if (!dateStr || candles.length === 0) return null;
-  const first = candles[0].time;
-  const last = candles[candles.length - 1].time;
+  const first = toEtDateKey(candles[0].time);
+  const last = toEtDateKey(candles[candles.length - 1].time);
   if (dateStr < first) return null;
   for (const c of candles) {
-    if (c.time >= dateStr) return c.time;
+    if (toEtDateKey(c.time) >= dateStr) return c.time;
   }
   const diffMs =
     new Date(`${dateStr}T00:00:00`).getTime() - new Date(`${last}T00:00:00`).getTime();
   if (Number.isFinite(diffMs) && diffMs >= 0 && diffMs <= 7 * 86_400_000) {
-    return last;
+    return candles[candles.length - 1].time;
   }
   return null;
 }
@@ -183,16 +250,16 @@ function timeToKey(t: Time | undefined): string | null {
 
 function buildWhitespaceAlignedLine(
   candles: CandlePoint[],
-  pts: { time: string; value: number | null }[]
+  pts: { time: ChartTime; value: number | null }[]
 ): Array<{ time: Time; value: number } | WhitespaceData<Time>> {
   const lookup = new Map<string, number>();
   for (const p of pts) {
     if (p.value !== null && p.value !== undefined) {
-      lookup.set(p.time, p.value);
+      lookup.set(String(p.time), p.value);
     }
   }
   return candles.map((c) => {
-    const val = lookup.get(c.time);
+    const val = lookup.get(String(c.time));
     return val !== undefined ? { time: c.time as Time, value: val } : { time: c.time as Time };
   });
 }
@@ -207,13 +274,13 @@ function buildWhitespaceAlignedMacd(
 } {
   const lookup = new Map<string, ChartSeries["macd"][number]>();
   for (const p of macdPts) {
-    lookup.set(p.time, p);
+    lookup.set(String(p.time), p);
   }
   const hist: Array<{ time: Time; value: number; color: string } | WhitespaceData<Time>> = [];
   const macd: Array<{ time: Time; value: number } | WhitespaceData<Time>> = [];
   const signal: Array<{ time: Time; value: number } | WhitespaceData<Time>> = [];
   for (const c of candles) {
-    const pt = lookup.get(c.time);
+    const pt = lookup.get(String(c.time));
     const t = c.time as Time;
     if (pt && pt.hist !== null && pt.hist !== undefined) {
       hist.push({
@@ -250,15 +317,15 @@ function alignRelativeVsSpy(
   if (stockCandles.length === 0 || spyCandles.length === 0) {
     return { stockPct: [], spyPct: [], latestStockPct: null, latestSpyPct: null };
   }
-  const pairs: Array<{ time: string; sClose: number; spyClose: number }> = [];
+  const pairs: Array<{ time: ChartTime; sClose: number; spyClose: number }> = [];
   let j = 0;
   for (const sc of stockCandles) {
     if (sc.close <= 0) continue;
-    while (j + 1 < spyCandles.length && spyCandles[j + 1].time <= sc.time) {
+    while (j + 1 < spyCandles.length && compareChartTime(spyCandles[j + 1].time, sc.time) <= 0) {
       j += 1;
     }
     const spyBar = spyCandles[j];
-    if (!spyBar || spyBar.time > sc.time || spyBar.close <= 0) continue;
+    if (!spyBar || compareChartTime(spyBar.time, sc.time) > 0 || spyBar.close <= 0) continue;
     pairs.push({ time: sc.time, sClose: sc.close, spyClose: spyBar.close });
   }
   if (pairs.length < 2) {
@@ -332,6 +399,7 @@ export const CandlestickChart: React.FC<Props> = ({
 
   const isSpySelf = symbol?.toUpperCase() === "SPY";
   const hasCandles = chart.candles.length > 0;
+  const isIntraday = hasCandles && typeof chart.candles[0].time === "number";
   const hasTradePlan = Boolean(
     prebuyItem && (prebuyItem.target_entry || prebuyItem.stop_loss || prebuyItem.price_target)
   );
@@ -449,6 +517,7 @@ export const CandlestickChart: React.FC<Props> = ({
   const lastWidthRef = useRef<number>(0);
   const resizeRafRef = useRef<number | null>(null);
   const lastFitKeyRef = useRef<string>("");
+  const lastTimeFormatRef = useRef<"intraday" | "daily" | null>(null);
   const latestChartRef = useRef<ChartSeries>(chart);
   latestChartRef.current = chart;
 
@@ -459,13 +528,14 @@ export const CandlestickChart: React.FC<Props> = ({
   const latestCandleHud = useMemo<CandleHudSnapshot | null>(() => {
     const cMap = new Map<string, CandleHudSnapshot>();
     const ovByTime = new Map<string, Record<string, number | null>>();
-    const ingestOverlay = (key: string, pts: { time: string; value: number | null }[]) => {
+    const ingestOverlay = (key: string, pts: { time: ChartTime; value: number | null }[]) => {
       for (const pt of pts) {
         if (pt.value === null || pt.value === undefined) continue;
-        let rec = ovByTime.get(pt.time);
+        const tk = String(pt.time);
+        let rec = ovByTime.get(tk);
         if (!rec) {
           rec = {};
-          ovByTime.set(pt.time, rec);
+          ovByTime.set(tk, rec);
         }
         rec[key] = pt.value;
       }
@@ -479,33 +549,34 @@ export const CandlestickChart: React.FC<Props> = ({
     let lastSnap: CandleHudSnapshot | null = null;
     for (let i = 0; i < chart.candles.length; i++) {
       const c = chart.candles[i];
+      const tk = String(c.time);
       const prevClose = i > 0 ? chart.candles[i - 1].close : c.open;
       const denom = prevClose > 0 ? prevClose : c.open;
       const changePct = denom > 0 ? ((c.close - denom) / denom) * 100 : null;
       const snap: CandleHudSnapshot = {
-        time: c.time,
+        time: tk,
         open: c.open,
         high: c.high,
         low: c.low,
         close: c.close,
         volume: c.volume,
         changePct,
-        overlays: ovByTime.get(c.time) ?? {},
+        overlays: ovByTime.get(tk) ?? {},
       };
-      cMap.set(c.time, snap);
+      cMap.set(tk, snap);
       lastSnap = snap;
     }
     candleByTimeRef.current = cMap;
 
     const rMap = new Map<string, number>();
     for (const r of chart.rsi_14) {
-      if (r.value !== null && r.value !== undefined) rMap.set(r.time, r.value);
+      if (r.value !== null && r.value !== undefined) rMap.set(String(r.time), r.value);
     }
     rsiByTimeRef.current = rMap;
 
     const mMap = new Map<string, number>();
     for (const m of chart.macd) {
-      if (m.macd !== null && m.macd !== undefined) mMap.set(m.time, m.macd);
+      if (m.macd !== null && m.macd !== undefined) mMap.set(String(m.time), m.macd);
     }
     macdByTimeRef.current = mMap;
 
@@ -734,6 +805,7 @@ export const CandlestickChart: React.FC<Props> = ({
       overlaySeriesMapRef.current.clear();
       priceLinesRef.current = [];
       lastFitKeyRef.current = "";
+      lastTimeFormatRef.current = null;
     };
   }, [hasCandles, syncCrosshairsFrom, syncVisibleRangeFrom]);
 
@@ -934,6 +1006,37 @@ export const CandlestickChart: React.FC<Props> = ({
       }
     };
 
+    const nextTimeFormat: "intraday" | "daily" = isIntraday ? "intraday" : "daily";
+    if (lastTimeFormatRef.current !== nextTimeFormat) {
+      if (lastTimeFormatRef.current !== null) {
+        removeNormalSeries();
+        removeSpySeries();
+        rsiSeriesRef.current?.setData([]);
+        macdHistSeriesRef.current?.setData([]);
+        macdLineSeriesRef.current?.setData([]);
+        macdSignalSeriesRef.current?.setData([]);
+      }
+      const nextTimeScaleOpts = {
+        borderColor: "#1f2937",
+        timeVisible: isIntraday,
+        secondsVisible: false,
+        tickMarkFormatter: isIntraday ? formatChartTickET : undefined,
+      };
+      const nextLocOpts = {
+        timeFormatter: isIntraday ? formatChartTimeET : undefined,
+      };
+      mainChart.applyOptions({ timeScale: nextTimeScaleOpts, localization: nextLocOpts });
+      rsiChartRef.current?.applyOptions({
+        timeScale: { borderColor: "#1f2937", visible: false, timeVisible: isIntraday },
+        localization: nextLocOpts,
+      });
+      macdChartRef.current?.applyOptions({
+        timeScale: nextTimeScaleOpts,
+        localization: nextLocOpts,
+      });
+      lastTimeFormatRef.current = nextTimeFormat;
+    }
+
     if (useSpyMode) {
       removeNormalSeries();
       const pctFormat = {
@@ -1095,7 +1198,7 @@ export const CandlestickChart: React.FC<Props> = ({
     const useSpyMode = compareSpy && spyAligned.stockPct.length >= 2;
     const activeDefs: Array<{
       key: string;
-      pts: { time: string; value: number | null }[];
+      pts: { time: ChartTime; value: number | null }[];
       color: string;
       dashed?: boolean;
     }> = [];
@@ -1179,6 +1282,7 @@ export const CandlestickChart: React.FC<Props> = ({
     spyAligned.stockPct.length,
     chartType,
     hasCandles,
+    isIntraday,
   ]);
 
   // Effect F: Incremental price lines (S/R, Trade Plan, Avg Cost, Fair Value, Model Bear/Base/Bull)
@@ -1335,6 +1439,8 @@ export const CandlestickChart: React.FC<Props> = ({
     spyAligned.stockPct.length,
     chartType,
     hasCandles,
+    isIntraday,
+    chart.candles,
   ]);
 
   // Effect G: Incremental Earnings (E) & Dividend (D) markers
@@ -1380,7 +1486,7 @@ export const CandlestickChart: React.FC<Props> = ({
       });
     }
     const sortedMarkers = Array.from(markerBySlot.values()).sort((a, b) =>
-      String(a.time).localeCompare(String(b.time))
+      compareChartTime(a.time as ChartTime, b.time as ChartTime)
     );
     priceSeries.setMarkers(sortedMarkers);
   }, [
@@ -1393,6 +1499,7 @@ export const CandlestickChart: React.FC<Props> = ({
     spyAligned.stockPct.length,
     chartType,
     hasCandles,
+    isIntraday,
   ]);
 
   const toggleOverlay = (key: OverlayKey) => {
@@ -1456,7 +1563,7 @@ export const CandlestickChart: React.FC<Props> = ({
     activeSpyHud !== null ? activeSpyHud.stock - activeSpyHud.spy : null;
 
   return (
-    <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-4 space-y-3">
+    <div className="relative isolate bg-slate-900/70 border border-slate-800 rounded-xl p-4 space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2.5">
         <div className="flex flex-wrap items-center gap-1.5">
           {PERIODS.map((p) => (
@@ -1677,7 +1784,7 @@ export const CandlestickChart: React.FC<Props> = ({
             {useSpyMode && activeSpyHud && (
               <div className="pointer-events-none absolute top-2 left-2.5 right-24 z-10 flex flex-wrap items-center gap-1.5">
                 <span className="inline-flex items-center gap-2 px-2.5 py-0.5 rounded-md bg-slate-950/92 border border-slate-800/90 text-[11px] font-medium tabular-nums text-slate-300">
-                  <span className="text-slate-400">{activeSpyHud.time}</span>
+                  <span className="text-slate-400">{formatHudTime(activeSpyHud.time)}</span>
                   <span className="inline-flex items-center gap-1 font-semibold">
                     <span className="w-2 h-2 rounded-full bg-cyan-400" />
                     <span className="text-slate-400">{symbol || "Stock"}</span>
@@ -1710,7 +1817,7 @@ export const CandlestickChart: React.FC<Props> = ({
             {!useSpyMode && activeCandleHud && (
               <div className="pointer-events-none absolute top-2 left-2.5 right-24 z-10 flex flex-col items-start gap-1">
                 <div className="inline-flex flex-wrap items-center gap-x-2.5 gap-y-0.5 px-2.5 py-1 rounded-md bg-slate-950/92 border border-slate-800/90 text-[11px] tabular-nums shadow-sm">
-                  <span className="text-slate-400 font-medium">{activeCandleHud.time}</span>
+                  <span className="text-slate-400 font-medium">{formatHudTime(activeCandleHud.time)}</span>
                   <span>
                     <span className="text-slate-500 mr-1">O</span>
                     <span className="text-slate-200">{fmtPrice(activeCandleHud.open)}</span>

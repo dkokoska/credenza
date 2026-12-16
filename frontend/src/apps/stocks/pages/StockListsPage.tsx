@@ -617,6 +617,17 @@ export const StockListsPage: React.FC<Props> = ({
   const [activeListId, setActiveListId] = useState<string | null>(null);
   const [sortKey, setSortKey] = useState<SortKey | null>(null);
   const [sortAsc, setSortAsc] = useState(false);
+  const [selectedCompare, setSelectedCompare] = useState<string[]>([]);
+
+  const toggleComparePick = (sym: string) => {
+    setSelectedCompare((prev) =>
+      prev.includes(sym)
+        ? prev.filter((x) => x !== sym)
+        : prev.length >= 4
+        ? prev
+        : [...prev, sym]
+    );
+  };
 
   const computedLists = useMemo(() => {
     return STOCK_LISTS.map((def) => {
@@ -710,6 +721,7 @@ export const StockListsPage: React.FC<Props> = ({
               onClick={() => {
                 setActiveListId(null);
                 setSortKey(null);
+                setSelectedCompare([]);
               }}
               className="inline-flex items-center gap-1.5 text-xs text-cyan-400 hover:text-cyan-300 font-medium"
             >
@@ -748,15 +760,35 @@ export const StockListsPage: React.FC<Props> = ({
                 </strong>
               </span>
             )}
-            {top4.length >= 2 && (
-              <button
-                type="button"
-                onClick={() => onCompareSymbols(top4)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-cyan-300 text-xs font-semibold transition"
-              >
-                <GitCompare className="w-3.5 h-3.5" />
-                Compare Top {top4.length}
-              </button>
+            {selectedCompare.length >= 2 ? (
+              <div className="inline-flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => onCompareSymbols(selectedCompare)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-500/50 text-cyan-200 text-xs font-semibold transition"
+                >
+                  <GitCompare className="w-3.5 h-3.5" />
+                  Compare Selected ({selectedCompare.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedCompare([])}
+                  className="px-2 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-[11px] text-slate-400 hover:text-slate-200"
+                >
+                  Clear
+                </button>
+              </div>
+            ) : (
+              top4.length >= 2 && (
+                <button
+                  type="button"
+                  onClick={() => onCompareSymbols(top4)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-cyan-300 text-xs font-semibold transition"
+                >
+                  <GitCompare className="w-3.5 h-3.5" />
+                  Compare Top {top4.length}
+                </button>
+              )
             )}
           </div>
         </div>
@@ -766,6 +798,7 @@ export const StockListsPage: React.FC<Props> = ({
             <table className="w-full text-xs text-left">
               <thead>
                 <tr className="border-b border-slate-800 bg-slate-950/60 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                  <th className="py-3 pl-3 pr-1 w-7" title="Select 2-4 tickers to compare" />
                   <th className="py-3 px-4">
                     <button onClick={() => toggleSort("symbol")} className="inline-flex items-center gap-1 hover:text-slate-200">
                       Ticker <SortIcon col="symbol" />
@@ -841,6 +874,19 @@ export const StockListsPage: React.FC<Props> = ({
                       onClick={() => onSelectStock(s.symbol)}
                       className="hover:bg-slate-800/45 cursor-pointer transition"
                     >
+                      <td
+                        className="py-2.5 pl-3 pr-1 w-7"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={selectedCompare.includes(s.symbol)}
+                          disabled={!selectedCompare.includes(s.symbol) && selectedCompare.length >= 4}
+                          onChange={() => toggleComparePick(s.symbol)}
+                          title="Compare up to 4 tickers"
+                          className="rounded border-slate-600 bg-slate-900 text-cyan-400 focus:ring-0 cursor-pointer disabled:opacity-35"
+                        />
+                      </td>
                       <td className="py-2.5 px-4">
                         <div className="flex items-center gap-1.5 flex-wrap">
                           <span className="font-bold text-cyan-300">{s.symbol}</span>

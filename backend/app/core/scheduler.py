@@ -16,6 +16,7 @@ from .database import (
     normalize_photos_vision_batch_size,
 )
 from .llm import background_local_llm_scope, is_interactive_local_llm_busy
+from .plugins import discover_app_plugins
 from .registry import BackgroundJobDefinition, get_registered_job, list_registered_jobs
 
 logger = logging.getLogger(__name__)
@@ -28,16 +29,26 @@ _STARTUP_DELAYS_SEC: Dict[str, float] = {
     "stocks_watchlist_refresh": 35.0,
     "sitroom_local_triage": 45.0,
     "stocks_local_digest": 75.0,
+    "stocks_local_filings": 85.0,
     "baseball_local_scout": 90.0,
     "photos_local_vision": 105.0,
     "chef_local_photo_painter": 120.0,
     "photos_local_faces": 135.0,
 }
 
+for _plugin in discover_app_plugins():
+    _STARTUP_DELAYS_SEC.update(_plugin.job_startup_delays)
+
 _TELEMETRY_LOCK = threading.Lock()
 _JOB_TELEMETRY: Dict[str, Dict[str, Any]] = {}
 _JOB_EXEC_LOCKS: Dict[str, threading.Lock] = {}
 _HYDRATED_DB_KEY: Optional[str] = None
+
+# Dedicated lane executors keep fast-lane polling isolated from long Batch/GPU work
+_FAST_LANE_EXECUTOR = ThreadPoolExecutor(max_workers=4, thread_name_prefix="credenza-fast")
+_BATCH_GPU_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="credenza-batch-gpu")
+_BATCH_GPU_SERIAL_LOCK = threading.Lock()
+_ACTIVE_BATCH_GPU_JOB: Optional[str] = None
 
 _WAKEUP_LOCK = threading.Lock()
 _WAKEUP_SUBSCRIBERS: List[Tuple[asyncio.AbstractEventLoop, asyncio.Event]] = []
@@ -45,11 +56,12 @@ _WAKEUP_SUBSCRIBERS: List[Tuple[asyncio.AbstractEventLoop, asyncio.Event]] = []
 
 def reset_scheduler_state() -> None:
     """Clear in-memory telemetry and locks (used in tests)."""
-    global _HYDRATED_DB_KEY
+    global _HYDRATED_DB_KEY, _ACTIVE_BATCH_GPU_JOB
     with _TELEMETRY_LOCK:
         _JOB_TELEMETRY.clear()
         _JOB_EXEC_LOCKS.clear()
         _HYDRATED_DB_KEY = None
+    _ACTIVE_BATCH_GPU_JOB = None
 
 
 def notify_scheduler_wakeup() -> None:
@@ -397,6 +409,7 @@ def compute_job_plan(
         "job_id": job_def.id,
         "app_id": job_def.app_id,
         "name": job_def.name,
+        "lane": job_def.lane,
         "requires_local_llm": bool(job_def.requires_local_llm),
         "enabled": job_enabled,
         "parent_app_enabled": parent_enabled,
@@ -419,6 +432,12 @@ def compute_job_plan(
         plan["can_run"] = False
         plan["effective_state"] = "paused_job"
         plan["state_label"] = "Paused"
+        return plan
+
+    if job_def.lane == "batch_gpu" and bool(core_cfg.get("batch_gpu_lane_paused", False)):
+        plan["can_run"] = False
+        plan["effective_state"] = "paused_lane"
+        plan["state_label"] = "Paused (Batch/GPU lane)"
         return plan
 
     if job_def.requires_local_llm and not local_llm_enabled:
@@ -525,10 +544,16 @@ def _execute_job_handler(
         return msg
 
     if job_id == "sitroom_intel_refresh":
+        from ..apps.sitroom.domestic_intel import fetch_local_safety_watch, get_domestic_intel_overview
         from ..apps.sitroom.intel import warm_sitroom_caches
 
         warm_sitroom_caches(conn)
-        return "Briefcase OSINT & conflict caches warmed"
+        try:
+            get_domestic_intel_overview(conn, window="90d", force=False)
+            fetch_local_safety_watch(conn, force=False)
+        except Exception:
+            pass
+        return "Briefcase OSINT, conflict & domestic caches warmed"
 
     if job_id == "stocks_local_digest":
         from ..apps.stocks.ai import run_stocks_local_intelligence_sweep
@@ -552,6 +577,30 @@ def _execute_job_handler(
             parts.append(f"{nudge_cnt} signal nudge(s)")
         parts.append("watchlist digest updated")
         return " + ".join(parts)
+
+    if job_id == "stocks_local_filings":
+        from ..apps.stocks.filings import run_local_filings_sweep
+
+        with background_local_llm_scope():
+            res = run_local_filings_sweep(conn, max_filings=4, force_feed_refresh=True)
+        parts = []
+        s_cnt = len(res.get("summarized") or [])
+        d_cnt = len(res.get("diffed") or [])
+        n_cnt = int(res.get("nudges_created") or 0)
+        rem = int(res.get("remaining_unsummarized") or 0)
+        if s_cnt:
+            parts.append(f"{s_cnt} summarized")
+        if d_cnt:
+            parts.append(f"{d_cnt} YoY diff(s)")
+        if n_cnt:
+            parts.append(f"{n_cnt} risk nudge(s)")
+        if not parts:
+            parts.append("all current filings summarized")
+        if res.get("yielded_interactive"):
+            parts.append("yielded to interactive chat")
+        if rem > 0:
+            parts.append(f"{rem} remaining")
+        return " · ".join(parts)
 
     if job_id == "sitroom_local_triage":
         from ..apps.sitroom.ai_brief import run_local_triage_and_sitreps
@@ -635,6 +684,12 @@ def _execute_job_handler(
         finally:
             cconn.close()
 
+    for _plugin in discover_app_plugins():
+        if _plugin.run_job is not None:
+            result = _plugin.run_job(job_id, conn)
+            if result is not None:
+                return result
+
     raise ValueError(f"Unknown background job '{job_id}'.")
 
 
@@ -645,6 +700,7 @@ def execute_job_sync(
     conn_override: Optional[sqlite3.Connection] = None,
 ) -> Dict[str, Any]:
     """Run a single background job synchronously with telemetry and contention checks."""
+    global _ACTIVE_BATCH_GPU_JOB
     job_def = get_registered_job(job_id)
     if job_def is None:
         raise KeyError(f"Unknown background job '{job_id}'.")
@@ -679,53 +735,88 @@ def execute_job_sync(
                 "telemetry": telem,
             }
 
-        lock = _get_job_lock(job_id)
-        if not lock.acquire(blocking=manual):
-            telem = _get_telemetry_copy(job_id)
-            return {"status": "already_running", "plan": plan, "telemetry": telem}
-
-        t0 = time.perf_counter()
-        _update_telemetry(job_id, running=True, last_error="")
-        try:
-            summary = _execute_job_handler(job_id, conn, plan, manual=manual)
-            dur_ms = int(round((time.perf_counter() - t0) * 1000.0))
-            prev = _get_telemetry_copy(job_id)
-            telem = _update_telemetry(
-                job_id,
-                running=False,
-                last_run_at=datetime.now(timezone.utc).isoformat(),
-                last_duration_ms=dur_ms,
-                last_status="ok",
-                last_summary=summary,
-                last_error="",
-                run_count=int(prev.get("run_count") or 0) + 1,
-            )
-            _persist_telemetry_entry(conn, job_id, telem)
+        acquired_batch_lock = False
+        if job_def.lane == "batch_gpu":
             if manual:
-                notify_scheduler_wakeup()
-            return {"status": "ok", "plan": plan, "telemetry": telem}
-        except Exception as exc:
-            dur_ms = int(round((time.perf_counter() - t0) * 1000.0))
-            err_text = str(exc) or exc.__class__.__name__
-            if job_def.requires_local_llm:
-                logger.warning("%s skipped or failed: %s", job_def.name, err_text)
+                acquired_batch_lock = _BATCH_GPU_SERIAL_LOCK.acquire(blocking=True, timeout=0.5)
             else:
-                logger.exception("%s failed", job_def.name)
-            telem = _update_telemetry(
-                job_id,
-                running=False,
-                last_run_at=datetime.now(timezone.utc).isoformat(),
-                last_duration_ms=dur_ms,
-                last_status="error",
-                last_summary="",
-                last_error=err_text[:400],
-            )
-            _persist_telemetry_entry(conn, job_id, telem)
-            if manual:
-                notify_scheduler_wakeup()
-            return {"status": "error", "error": err_text, "plan": plan, "telemetry": telem}
+                acquired_batch_lock = _BATCH_GPU_SERIAL_LOCK.acquire(blocking=False)
+            if not acquired_batch_lock:
+                active_name = _ACTIVE_BATCH_GPU_JOB or "another Batch/GPU job"
+                if not manual:
+                    telem = _update_telemetry(
+                        job_id,
+                        running=False,
+                        last_status="deferred",
+                        last_summary=f"Deferred — Batch/GPU lane busy ({active_name})",
+                        last_error="",
+                    )
+                    return {
+                        "status": "deferred",
+                        "retry_in_sec": 30,
+                        "plan": plan,
+                        "telemetry": telem,
+                    }
+                return {
+                    "status": "deferred",
+                    "message": f"Batch/GPU lane is currently running {active_name}. Try again once it finishes.",
+                    "plan": plan,
+                    "telemetry": _get_telemetry_copy(job_id),
+                }
+            _ACTIVE_BATCH_GPU_JOB = job_def.name
+
+        try:
+            lock = _get_job_lock(job_id)
+            if not lock.acquire(blocking=manual):
+                telem = _get_telemetry_copy(job_id)
+                return {"status": "already_running", "plan": plan, "telemetry": telem}
+
+            t0 = time.perf_counter()
+            _update_telemetry(job_id, running=True, last_error="")
+            try:
+                summary = _execute_job_handler(job_id, conn, plan, manual=manual)
+                dur_ms = int(round((time.perf_counter() - t0) * 1000.0))
+                prev = _get_telemetry_copy(job_id)
+                telem = _update_telemetry(
+                    job_id,
+                    running=False,
+                    last_run_at=datetime.now(timezone.utc).isoformat(),
+                    last_duration_ms=dur_ms,
+                    last_status="ok",
+                    last_summary=summary,
+                    last_error="",
+                    run_count=int(prev.get("run_count") or 0) + 1,
+                )
+                _persist_telemetry_entry(conn, job_id, telem)
+                if manual:
+                    notify_scheduler_wakeup()
+                return {"status": "ok", "plan": plan, "telemetry": telem}
+            except Exception as exc:
+                dur_ms = int(round((time.perf_counter() - t0) * 1000.0))
+                err_text = str(exc) or exc.__class__.__name__
+                if job_def.requires_local_llm:
+                    logger.warning("%s skipped or failed: %s", job_def.name, err_text)
+                else:
+                    logger.exception("%s failed", job_def.name)
+                telem = _update_telemetry(
+                    job_id,
+                    running=False,
+                    last_run_at=datetime.now(timezone.utc).isoformat(),
+                    last_duration_ms=dur_ms,
+                    last_status="error",
+                    last_summary="",
+                    last_error=err_text[:400],
+                )
+                _persist_telemetry_entry(conn, job_id, telem)
+                if manual:
+                    notify_scheduler_wakeup()
+                return {"status": "error", "error": err_text, "plan": plan, "telemetry": telem}
+            finally:
+                lock.release()
         finally:
-            lock.release()
+            if acquired_batch_lock:
+                _ACTIVE_BATCH_GPU_JOB = None
+                _BATCH_GPU_SERIAL_LOCK.release()
     finally:
         if own_conn:
             conn.close()
@@ -758,7 +849,11 @@ def get_jobs_status_snapshot(conn: Optional[sqlite3.Connection] = None) -> Dict[
             state_label = "Running..."
         elif last_status == "deferred" and plan["can_run"]:
             effective_state = "deferred"
-            state_label = "Deferred (Local LLM busy)"
+            state_label = (
+                "Deferred (Batch/GPU busy)"
+                if "Batch/GPU" in (telem.get("last_summary") or "")
+                else "Deferred (Local LLM busy)"
+            )
 
         jobs_out.append(
             {
@@ -766,6 +861,7 @@ def get_jobs_status_snapshot(conn: Optional[sqlite3.Connection] = None) -> Dict[
                 "app_id": job_def.app_id,
                 "name": job_def.name,
                 "description": job_def.description,
+                "lane": job_def.lane,
                 "requires_local_llm": job_def.requires_local_llm,
                 "enabled": plan["enabled"],
                 "parent_app_enabled": plan["parent_app_enabled"],
@@ -795,6 +891,8 @@ def get_jobs_status_snapshot(conn: Optional[sqlite3.Connection] = None) -> Dict[
         "market_refresh_schedule": sched,
         "local_llm_enabled": bool(core_cfg.get("local_llm_enabled", False)),
         "local_llm_interactive_busy": is_interactive_local_llm_busy(),
+        "batch_gpu_lane_paused": bool(core_cfg.get("batch_gpu_lane_paused", False)),
+        "active_batch_gpu_job": _ACTIVE_BATCH_GPU_JOB,
         "jobs": jobs_out,
         "generated_at": now.isoformat(),
     }
@@ -868,7 +966,9 @@ async def _job_loop(job_id: str) -> None:
 
             is_startup = False
             _update_telemetry(job_id, next_run_at=None)
-            result = await asyncio.to_thread(execute_job_sync, job_id, manual=False)
+            job_def = get_registered_job(job_id)
+            executor = _BATCH_GPU_EXECUTOR if (job_def and job_def.lane == "batch_gpu") else _FAST_LANE_EXECUTOR
+            result = await loop.run_in_executor(executor, lambda: execute_job_sync(job_id, manual=False))
             status_val = result.get("status")
             if status_val == "deferred":
                 retry_delay_sec = float(result.get("retry_in_sec") or 30.0)

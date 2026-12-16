@@ -3,7 +3,7 @@ import re
 import sqlite3
 from typing import Any, Dict, List, Optional
 
-from .theaters import THEATER_BY_ID
+from .theaters import THEATER_BY_ID, get_theater_map
 
 _SEVERITY_RANK = {
     "moderate": 1,
@@ -39,7 +39,8 @@ def add_watch_rule(
     kw = (keyword or "").strip()
     if len(kw) < 2:
         raise ValueError("Watch keyword must be at least 2 characters.")
-    clean_th = theater if (theater == "all" or theater in THEATER_BY_ID) else "all"
+    theater_map = get_theater_map(conn)
+    clean_th = theater if (theater == "all" or theater in theater_map) else "all"
     clean_sev = min_severity.lower() if min_severity.lower() in _SEVERITY_RANK else "high"
     now = datetime.now(timezone.utc).isoformat()
     try:

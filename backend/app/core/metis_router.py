@@ -11,6 +11,13 @@ from fastapi.responses import HTMLResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from .agent_runtime import delete_core_agent_thread, get_core_agent_thread, list_core_agent_threads
+from .alpha_lock import (
+    ALPHA_LOCKED_ACTION_TYPES,
+    ALPHA_LOCKED_NUDGE_CATEGORIES,
+    is_alpha_unlocked_in_context,
+    reset_alpha_unlocked_context,
+    set_alpha_unlocked_context,
+)
 from .database import get_connection
 from .llm import call_local_audio_json
 from .metis_agent import (
@@ -27,6 +34,7 @@ from .metis_db import (
     delete_memory,
     dismiss_nudges,
     get_active_game_session,
+    get_desk_pad,
     get_desk_timer,
     get_metis_config,
     get_ui_commands_since,
@@ -35,6 +43,7 @@ from .metis_db import (
     list_memories,
     list_nudges,
     list_pending_actions,
+    manage_desk_pad,
     mark_nudges_read,
     mask_metis_config,
     public_game_view,
@@ -76,6 +85,7 @@ class MetisConfigUpdate(BaseModel):
     proactive_sports_alerts: Optional[bool] = None
     proactive_email_morning_digest: Optional[bool] = None
     telegram_nudge_filter: Optional[str] = None
+    web_search_enabled: Optional[bool] = None
     gmail_enabled: Optional[bool] = None
     gmail_auth_mode: Optional[str] = None
     gmail_address: Optional[str] = None
@@ -115,6 +125,7 @@ class MetisLocalAudioRequest(BaseModel):
     channel: str = "web"
     active_context: Optional[Dict[str, Any]] = None
     category: Optional[str] = None
+    speed_mode: str = "fast"
 
 
 class MetisMemoryRequest(BaseModel):
@@ -157,6 +168,38 @@ class MetisArcadeRequest(BaseModel):
     user_input: Optional[str] = None
 
 
+class MetisTaskCreateRequest(BaseModel):
+    title: str = Field(..., min_length=1, max_length=200)
+    notes: str = Field(default="", max_length=2000)
+    due_at: Optional[str] = Field(default=None, max_length=120)
+    source: str = Field(default="user", max_length=32)
+
+
+class MetisTaskUpdateRequest(BaseModel):
+    title: Optional[str] = Field(default=None, max_length=200)
+    notes: Optional[str] = Field(default=None, max_length=2000)
+    status: Optional[str] = None
+    due_at: Optional[str] = Field(default=None, max_length=120)
+    clear_due_at: bool = False
+
+
+class MetisTaskSnoozeRequest(BaseModel):
+    preset_or_due: str = Field(default="1h", max_length=120)
+
+
+from .metis_db import (
+    _UNSET as _TASK_UNSET,
+    create_task,
+    delete_task,
+    get_task_rollup_summary,
+    list_tasks,
+    push_ui_command,
+    snooze_task,
+    update_task,
+)
+from .metis_agent import check_and_notify_due_tasks
+
+
 class MetisTelegramProbeRequest(BaseModel):
     bot_token: Optional[str] = None
 
@@ -171,6 +214,13 @@ class MetisTimerControlRequest(BaseModel):
     seconds: Optional[int] = None
     label: Optional[str] = None
     muted: Optional[bool] = None
+    emit_ui_command: bool = True
+
+
+class MetisDeskPadRequest(BaseModel):
+    action: str = "read"
+    content: Optional[str] = None
+    updated_by: str = "user"
     emit_ui_command: bool = True
 
 
@@ -214,20 +264,31 @@ def get_metis_state(after_cmd_seq: int = Query(default=0, ge=0)):
     try:
         cfg = get_metis_config(conn)
         timer, _ = check_and_notify_desk_timer_completion(conn)
+        try:
+            check_and_notify_due_tasks(conn)
+        except Exception:
+            pass
         latest_seq, commands = get_ui_commands_since(after_cmd_seq)
         pending = list_pending_actions(conn, status="pending", limit=20)
         nudges = list_nudges(conn, unread_only=False, limit=25)
+        if not is_alpha_unlocked_in_context():
+            pending = [p for p in pending if p.get("action_type") not in ALPHA_LOCKED_ACTION_TYPES]
+            nudges = [n for n in nudges if n.get("category") not in ALPHA_LOCKED_NUDGE_CATEGORIES]
         memories = list_memories(conn, limit=30)
+        tasks = list_tasks(conn, status="all", limit=80)
         active_game = public_game_view(get_active_game_session(conn))
         return {
             "config": mask_metis_config(cfg),
             "in_quiet_hours": is_in_quiet_hours(cfg),
             "timer": timer,
+            "desk_pad": get_desk_pad(conn),
             "pending_actions": pending,
             "pending_count": len(pending),
             "nudges": nudges,
             "unread_nudge_count": sum(1 for n in nudges if not n["read"]),
             "memories": memories,
+            "tasks": tasks,
+            "open_task_count": sum(1 for t in tasks if t.get("status") == "open"),
             "active_game": active_game,
             "cmd_seq": latest_seq,
             "commands": commands,
@@ -303,7 +364,10 @@ def metis_chat(payload: MetisChatRequest):
 
 @router.post("/chat/stream")
 def metis_chat_stream(payload: MetisChatRequest):
+    req_alpha_unlocked = is_alpha_unlocked_in_context()
+
     def _sse_gen():
+        alpha_tok = set_alpha_unlocked_context(req_alpha_unlocked)
         conn = get_connection()
         try:
             for ev in run_metis_turn_stream(
@@ -324,10 +388,11 @@ def metis_chat_stream(payload: MetisChatRequest):
             yield f"event: error\ndata: {json.dumps({'detail': str(exc)})}\n\n"
         finally:
             conn.close()
+            reset_alpha_unlocked_context(alpha_tok)
 
     return StreamingResponse(
         _sse_gen(),
-        media_type="text/event-stream",
+        media_type="text/event-stream; charset=utf-8",
         headers={
             "Cache-Control": "no-cache",
             "Connection": "keep-alive",
@@ -364,6 +429,8 @@ def metis_capture_response(payload: MetisCaptureRequest):
             return {"ok": True, "target": "memory", "memory": mem}
 
         sym = (payload.symbol or "").strip().upper()
+        if not is_alpha_unlocked_in_context():
+            raise HTTPException(status_code=423, detail="Alpha is locked. Unlock Alpha with your PIN first.")
         if not sym:
             raise HTTPException(status_code=400, detail="symbol is required when saving to stock_notes.")
         row = conn.execute(
@@ -471,6 +538,7 @@ def metis_local_audio(payload: MetisLocalAudioRequest):
             thread_id=payload.thread_id,
             channel=payload.channel,
             active_context=payload.active_context,
+            speed_mode=payload.speed_mode,
         )
         return {
             "mode": "chat",
@@ -577,10 +645,103 @@ def metis_delete_memory(memory_id: int):
         conn.close()
 
 
+@router.get("/tasks")
+def metis_list_tasks(
+    status: str = Query(default="all"),
+    limit: int = Query(default=80, ge=1, le=200),
+):
+    conn = get_connection()
+    try:
+        items = list_tasks(conn, status=status, limit=limit)
+        return {"tasks": items, "summary": get_task_rollup_summary(conn)}
+    finally:
+        conn.close()
+
+
+@router.post("/tasks")
+def metis_create_task(payload: MetisTaskCreateRequest):
+    conn = get_connection()
+    try:
+        task = create_task(
+            conn,
+            title=payload.title,
+            notes=payload.notes,
+            due_at=payload.due_at,
+            source=payload.source or "user",
+        )
+        push_ui_command({"type": "tasks_changed", "action": "created", "task": task})
+        return {"task": task}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.patch("/tasks/{task_id}")
+def metis_update_task(task_id: int, payload: MetisTaskUpdateRequest):
+    conn = get_connection()
+    try:
+        due_arg: Any = _TASK_UNSET
+        if payload.clear_due_at:
+            due_arg = None
+        elif payload.due_at is not None:
+            due_arg = payload.due_at
+        task = update_task(
+            conn,
+            task_id,
+            title=payload.title,
+            notes=payload.notes,
+            status=payload.status,
+            due_at=due_arg,
+        )
+        push_ui_command({"type": "tasks_changed", "action": "updated", "task": task})
+        return {"task": task}
+    except ValueError as exc:
+        msg = str(exc)
+        raise HTTPException(status_code=404 if "not found" in msg.lower() else 400, detail=msg)
+    finally:
+        conn.close()
+
+
+@router.post("/tasks/{task_id}/snooze")
+def metis_snooze_task(task_id: int, payload: Optional[MetisTaskSnoozeRequest] = None):
+    conn = get_connection()
+    try:
+        preset = payload.preset_or_due if payload else "1h"
+        task = snooze_task(conn, task_id, preset)
+        push_ui_command({"type": "tasks_changed", "action": "snoozed", "task": task})
+        return {"task": task}
+    except ValueError as exc:
+        msg = str(exc)
+        raise HTTPException(status_code=404 if "not found" in msg.lower() else 400, detail=msg)
+    finally:
+        conn.close()
+
+
+@router.delete("/tasks/{task_id}")
+def metis_delete_task(task_id: int):
+    conn = get_connection()
+    try:
+        ok = delete_task(conn, task_id)
+        if not ok:
+            raise HTTPException(status_code=404, detail="Task not found.")
+        push_ui_command({"type": "tasks_changed", "action": "deleted", "deleted_id": task_id})
+        return {"ok": True}
+    finally:
+        conn.close()
+
+
 @router.post("/actions/{action_id}/resolve")
 def metis_resolve_action(action_id: int, payload: MetisActionResolveRequest):
     conn = get_connection()
     try:
+        if not is_alpha_unlocked_in_context():
+            row = conn.execute(
+                "SELECT action_type FROM metis_pending_actions WHERE id = ?",
+                (action_id,),
+            ).fetchone()
+            if row and row["action_type"] in ALPHA_LOCKED_ACTION_TYPES:
+                raise HTTPException(status_code=423, detail="Alpha is locked. Unlock Alpha with your PIN first.")
         return resolve_metis_pending_action(
             conn,
             action_id,
@@ -666,11 +827,43 @@ def metis_control_timer(payload: MetisTimerControlRequest):
         conn.close()
 
 
+@router.get("/desk-pad")
+def metis_get_desk_pad():
+    conn = get_connection()
+    try:
+        return get_desk_pad(conn)
+    finally:
+        conn.close()
+
+
+@router.post("/desk-pad")
+def metis_manage_desk_pad(payload: MetisDeskPadRequest):
+    conn = get_connection()
+    try:
+        act = (payload.action or "read").strip().lower()
+        pad = manage_desk_pad(
+            conn,
+            action=act,
+            content=payload.content,
+            updated_by=payload.updated_by,
+            emit_ui_command=False,
+        )
+        if payload.emit_ui_command and act not in ("read", "get", "status"):
+            push_ui_command({"type": "desk_pad", "pad": pad})
+        return {"ok": True, "pad": pad}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
 @router.post("/briefing/run")
 def metis_run_briefing(
     brief_type: Optional[str] = Query(default=None),
     payload: Optional[MetisBriefingRunRequest] = None,
 ):
+    if not is_alpha_unlocked_in_context():
+        raise HTTPException(status_code=423, detail="Alpha is locked. Unlock Alpha with your PIN first.")
     conn = get_connection()
     try:
         chosen_type = brief_type or (payload.brief_type if payload else None)

@@ -1,10 +1,18 @@
 import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AlphaLockGate } from "./apps/stocks/components/AlphaLockGate";
 import { coreApi } from "./core/api";
 import { Sidebar } from "./core/components/Sidebar";
 import { MetisGlobalWidget } from "./core/components/MetisGlobalWidget";
 import { SystemSettingsPage, type SystemSettingsPageHandle } from "./core/pages/SystemSettingsPage";
+import { OPTIONAL_APP_PLUGINS } from "./core/plugins";
 import { APP_REGISTRY, resolveRoute } from "./core/registry";
-import type { AppId, AppManifest, SystemSettingsResponse } from "./core/types";
+import {
+  normalizeCredenzaTheme,
+  readStoredCredenzaTheme,
+  writeStoredCredenzaTheme,
+  type CredenzaThemeId,
+} from "./core/themes";
+import type { AlphaLockStatus, AppId, AppManifest, SystemSettingsResponse } from "./core/types";
 
 const CredenzaCompanionDeck = React.lazy(() =>
   import("./core/pages/CredenzaCompanionDeck").then((m) => ({ default: m.CredenzaCompanionDeck }))
@@ -18,10 +26,54 @@ const PhotoTvAmbientPage = React.lazy(() =>
 const CookModePage = React.lazy(() =>
   import("./apps/chef/pages/CookModePage").then((m) => ({ default: m.CookModePage }))
 );
+const DailyBriefingPage = React.lazy(() =>
+  import("./core/pages/DailyBriefingPage").then((m) => ({ default: m.DailyBriefingPage }))
+);
+
+interface CompanionErrorBoundaryState {
+  error: Error | null;
+}
+
+class CompanionErrorBoundary extends React.Component<
+  { children: React.ReactNode },
+  CompanionErrorBoundaryState
+> {
+  state: CompanionErrorBoundaryState = { error: null };
+
+  static getDerivedStateFromError(error: Error): CompanionErrorBoundaryState {
+    return { error };
+  }
+
+  render() {
+    if (this.state.error) {
+      return (
+        <div className="h-screen w-screen flex items-center justify-center bg-[#060a13] text-slate-100 p-6">
+          <div className="max-w-md w-full rounded-xl border border-rose-500/40 bg-[#0d1424] p-5 space-y-3 text-center">
+            <div className="text-sm font-bold text-rose-300">Desk Companion Error</div>
+            <p className="text-xs text-slate-300 break-words">
+              {this.state.error.message || "Unexpected render error in Desk Companion."}
+            </p>
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="px-3.5 py-2 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-xs font-bold transition"
+            >
+              Reload Dock
+            </button>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 export function App() {
   const [hash, setHash] = useState<string>(() => window.location.hash || "");
   const [systemSettings, setSystemSettings] = useState<SystemSettingsResponse | null>(null);
+  const [uiTheme, setUiTheme] = useState<CredenzaThemeId>(() => readStoredCredenzaTheme());
+  const [previewTheme, setPreviewTheme] = useState<CredenzaThemeId | null>(null);
+  const [alphaLock, setAlphaLock] = useState<AlphaLockStatus | null>(null);
   const [lastAppId, setLastAppId] = useState<AppId>(() => {
     const initial = resolveRoute(window.location.hash || "");
     return initial.appId ?? APP_REGISTRY[0].id;
@@ -35,22 +87,95 @@ export function App() {
   useEffect(() => {
     coreApi
       .getSystemSettings()
-      .then(setSystemSettings)
+      .then((res) => {
+        setSystemSettings(res);
+        if (res.ui_theme) {
+          const norm = normalizeCredenzaTheme(res.ui_theme);
+          setUiTheme(norm);
+          writeStoredCredenzaTheme(norm);
+        }
+      })
       .catch(() => {
         // Non-fatal: fall back to all registered apps enabled
       });
+
+    const syncAlphaLock = () => {
+      coreApi
+        .getAlphaLockStatus()
+        .then(setAlphaLock)
+        .catch(() => setAlphaLock({ enabled: false, unlocked: true }));
+    };
+    syncAlphaLock();
+
+    const onLockChanged = (ev: Event) => {
+      const detail = (ev as CustomEvent<AlphaLockStatus | null>).detail;
+      if (detail && typeof detail.enabled === "boolean") {
+        setAlphaLock(detail);
+      } else {
+        syncAlphaLock();
+      }
+    };
+    window.addEventListener("alpha:lock-changed", onLockChanged);
+
+    let ch: BroadcastChannel | null = null;
+    if (typeof BroadcastChannel !== "undefined") {
+      try {
+        ch = new BroadcastChannel("credenza-companion");
+        ch.onmessage = (ev: MessageEvent) => {
+          const msg = ev.data as { type?: string } | null;
+          if (msg?.type === "alpha_lock_changed") {
+            syncAlphaLock();
+          }
+        };
+      } catch {
+        // ignore BroadcastChannel failures
+      }
+    }
+
+    return () => {
+      window.removeEventListener("alpha:lock-changed", onLockChanged);
+      ch?.close();
+    };
   }, []);
 
   useEffect(() => {
     const onHashChange = () => {
-      setHash(window.location.hash || "");
+      const nextHash = window.location.hash || "";
+      if (!isForwardNavRef.current && lastHashRef.current !== nextHash) {
+        scrollPositionsRef.current.set(lastHashRef.current, window.scrollY);
+      }
+      lastHashRef.current = nextHash;
+      setHash(nextHash);
     };
     window.addEventListener("hashchange", onHashChange);
     return () => window.removeEventListener("hashchange", onHashChange);
   }, []);
 
+  const scrollPositionsRef = useRef<Map<string, number>>(new Map());
+  const lastHashRef = useRef<string>(window.location.hash || "");
+  const isForwardNavRef = useRef<boolean>(false);
+  const internalNavCountRef = useRef<number>(0);
+
   useEffect(() => {
-    window.scrollTo({ top: 0, behavior: "auto" });
+    if (isForwardNavRef.current) {
+      isForwardNavRef.current = false;
+      window.scrollTo({ top: 0, behavior: "auto" });
+      return;
+    }
+    const savedY = scrollPositionsRef.current.get(hash) ?? 0;
+    const rafId = window.requestAnimationFrame(() => {
+      window.scrollTo({ top: savedY, behavior: "auto" });
+    });
+    const timerId =
+      savedY > 0
+        ? window.setTimeout(() => {
+            window.scrollTo({ top: savedY, behavior: "auto" });
+          }, 60)
+        : null;
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      if (timerId !== null) window.clearTimeout(timerId);
+    };
   }, [hash]);
 
   const enabledApps = useMemo(() => {
@@ -66,19 +191,58 @@ export function App() {
     return new URLSearchParams(hash.slice(qIdx + 1)).get("popout") === "1";
   }, [hash]);
 
+  useEffect(() => {
+    if (route.isCompanion) {
+      document.documentElement.removeAttribute("data-credenza-theme");
+      document.body.removeAttribute("data-credenza-theme");
+      return;
+    }
+    const active = previewTheme ?? uiTheme;
+    document.documentElement.setAttribute("data-credenza-theme", active);
+    document.body.setAttribute("data-credenza-theme", active);
+  }, [route.isCompanion, previewTheme, uiTheme]);
+
+  const handleThemePreview = useCallback((t: CredenzaThemeId | null) => {
+    setPreviewTheme(t);
+  }, []);
+
+  const handleSettingsSaved = useCallback((updated: SystemSettingsResponse) => {
+    setSystemSettings(updated);
+    const norm = normalizeCredenzaTheme(updated.ui_theme);
+    setUiTheme(norm);
+    writeStoredCredenzaTheme(norm);
+    setPreviewTheme(null);
+  }, []);
+
   const navigateHash = useCallback((targetHash: string) => {
+    scrollPositionsRef.current.set(lastHashRef.current, window.scrollY);
     if (window.location.hash !== targetHash) {
+      isForwardNavRef.current = true;
+      internalNavCountRef.current += 1;
       window.location.hash = targetHash;
     } else {
       setHash(targetHash);
     }
   }, []);
 
+  const navigateBackOr = useCallback(
+    (fallbackHash: string) => {
+      if (internalNavCountRef.current > 0) {
+        internalNavCountRef.current -= 1;
+        isForwardNavRef.current = false;
+        window.history.back();
+      } else {
+        navigateHash(fallbackHash);
+      }
+    },
+    [navigateHash]
+  );
+
   // Redirect bare root ("", "#", "#/") to the first enabled app if default is disabled
   useEffect(() => {
     const clean = (hash || "").trim();
     const isRoot = clean === "" || clean === "#" || clean === "#/";
-    if (!isRoot || route.isSystem || route.isCompanion || !route.appId) return;
+    if (!isRoot || route.isSystem || route.isCompanion || route.isBriefing || !route.appId) return;
     const targetEnabled = enabledApps.some((a) => a.id === route.appId);
     if (!targetEnabled && enabledApps[0]) {
       navigateHash(enabledApps[0].defaultHash);
@@ -86,10 +250,10 @@ export function App() {
   }, [hash, route, enabledApps, navigateHash]);
 
   useEffect(() => {
-    if (!route.isSystem && !route.isCompanion && route.appId && enabledApps.some((a) => a.id === route.appId)) {
+    if (!route.isSystem && !route.isCompanion && !route.isBriefing && route.appId && enabledApps.some((a) => a.id === route.appId)) {
       setLastAppId(route.appId);
     }
-    if (!route.isSystem && !route.isCompanion && hash) {
+    if (!route.isSystem && !route.isCompanion && !route.isBriefing && hash) {
       setLastNonSystemHash(hash);
     }
   }, [route, hash, enabledApps]);
@@ -133,26 +297,28 @@ export function App() {
   );
 
   const sidebarApp = useMemo(() => {
-    if (route.isSystem) {
+    if (route.isSystem || route.isBriefing) {
       return enabledApps.find((a) => a.id === lastAppId) ?? enabledApps[0];
     }
     return enabledApps.find((a) => a.id === route.appId) ?? routeManifest;
-  }, [route.isSystem, route.appId, enabledApps, lastAppId, routeManifest]);
+  }, [route.isSystem, route.isBriefing, route.appId, enabledApps, lastAppId, routeManifest]);
 
   const isRouteAppEnabled = useMemo(() => {
-    if (route.isSystem) return true;
+    if (route.isSystem || route.isBriefing) return true;
     return enabledApps.some((a) => a.id === routeManifest.id);
-  }, [route.isSystem, enabledApps, routeManifest.id]);
+  }, [route.isSystem, route.isBriefing, enabledApps, routeManifest.id]);
 
   useEffect(() => {
     document.title = route.isSystem
       ? "System Settings — Credenza"
+      : route.isBriefing
+      ? "The Credenza Chronicle — Front Page"
       : route.isCompanion
       ? "Credenza — Desk Companion"
       : isPopout && routeManifest.id === "sidequest"
       ? "Sidequest Companion — Live Map"
       : routeManifest.pageTitle;
-  }, [route.isSystem, route.isCompanion, isPopout, routeManifest.id, routeManifest.pageTitle]);
+  }, [route.isSystem, route.isBriefing, route.isCompanion, isPopout, routeManifest.id, routeManifest.pageTitle]);
 
   const handleSwitchApp = useCallback(
     (app: AppManifest) => {
@@ -167,12 +333,12 @@ export function App() {
       if (systemSettingsRef.current) {
         void systemSettingsRef.current.saveAndClose();
       } else {
-        navigateHash(lastNonSystemHash || sidebarApp.defaultHash);
+        navigateBackOr(lastNonSystemHash || sidebarApp.defaultHash);
       }
     } else {
       navigateHash("#/system");
     }
-  }, [route.isSystem, navigateHash, lastNonSystemHash, sidebarApp.defaultHash]);
+  }, [route.isSystem, navigateBackOr, navigateHash, lastNonSystemHash, sidebarApp.defaultHash]);
 
   const [searchStr, setSearchStr] = useState<string>(() => window.location.search || "");
   const isTvSearchView = useMemo(() => {
@@ -196,6 +362,8 @@ export function App() {
   }, [navigateHash]);
 
   const ActiveAppComponent = routeManifest.Component;
+  const isAlphaLocked = Boolean(alphaLock?.enabled && !alphaLock.unlocked);
+  const alphaLockPending = routeManifest.id === "stocks" && alphaLock === null;
   const cleanStandaloneHash = hash.trim().toLowerCase().split("?")[0];
 
   if (cleanStandaloneHash === "#/photos/upload") {
@@ -204,6 +372,18 @@ export function App() {
         <PhoneWifiDropPage onNavigateHash={navigateHash} />
       </Suspense>
     );
+  }
+
+  for (const plugin of OPTIONAL_APP_PLUGINS) {
+    const standaloneMatch = plugin.standaloneRoutes?.find((r) => r.hash === cleanStandaloneHash);
+    if (standaloneMatch) {
+      const StandaloneComponent = standaloneMatch.Component;
+      return (
+        <Suspense fallback={<div className="py-16 text-center text-sm text-slate-400">{standaloneMatch.loadingLabel}</div>}>
+          <StandaloneComponent onNavigateHash={navigateHash} />
+        </Suspense>
+      );
+    }
   }
 
   if (cleanStandaloneHash === "#/photos/tv" || isTvSearchView) {
@@ -221,7 +401,7 @@ export function App() {
       <Suspense fallback={<div className="py-16 text-center text-sm text-slate-400">Loading Chef Cook Mode...</div>}>
         <CookModePage
           recipeId={recipeId}
-          onExit={() => navigateHash("#/chef/vault")}
+          onExit={() => navigateBackOr("#/chef/vault")}
           onNavigateHash={navigateHash}
         />
       </Suspense>
@@ -231,11 +411,13 @@ export function App() {
   if (route.isCompanion) {
     return (
       <div className="h-screen w-screen overflow-hidden flex flex-col bg-[#060a13] text-slate-100">
-        <Suspense
-          fallback={<div className="py-16 text-center text-sm text-slate-400">Loading Desk Companion...</div>}
-        >
-          <CredenzaCompanionDeck hash={hash} onNavigateHash={navigateHash} />
-        </Suspense>
+        <CompanionErrorBoundary>
+          <Suspense
+            fallback={<div className="py-16 text-center text-sm text-slate-400">Loading Desk Companion...</div>}
+          >
+            <CredenzaCompanionDeck hash={hash} onNavigateHash={navigateHash} />
+          </Suspense>
+        </CompanionErrorBoundary>
       </div>
     );
   }
@@ -243,15 +425,25 @@ export function App() {
   if (isPopout && !route.isSystem && isRouteAppEnabled) {
     return (
       <div className="h-screen w-screen overflow-hidden flex flex-col bg-[#070b14] text-slate-100">
-        <Suspense
-          fallback={<div className="py-16 text-center text-sm text-slate-400">Loading app...</div>}
-        >
-          <ActiveAppComponent
-            activeTab={route.tab}
-            hash={hash}
-            onNavigateHash={navigateHash}
+        {routeManifest.id === "stocks" && alphaLockPending ? (
+          <div className="py-16 text-center text-sm text-slate-400">Checking Alpha lock...</div>
+        ) : routeManifest.id === "stocks" && isAlphaLocked ? (
+          <AlphaLockGate
+            otherApps={enabledApps.filter((a) => a.id !== "stocks")}
+            onSwitchApp={handleSwitchApp}
+            onUnlocked={(st) => setAlphaLock(st)}
           />
-        </Suspense>
+        ) : (
+          <Suspense
+            fallback={<div className="py-16 text-center text-sm text-slate-400">Loading app...</div>}
+          >
+            <ActiveAppComponent
+              activeTab={route.tab}
+              hash={hash}
+              onNavigateHash={navigateHash}
+            />
+          </Suspense>
+        )}
       </div>
     );
   }
@@ -263,7 +455,9 @@ export function App() {
         activeApp={sidebarApp}
         activeTab={route.tab}
         isSystemActive={route.isSystem}
+        isBriefingActive={route.isBriefing}
         systemSettings={systemSettings}
+        alphaLocked={isAlphaLocked}
         onNavigateHash={navigateHash}
         onSwitchApp={handleSwitchApp}
         onToggleSystem={handleToggleSystem}
@@ -274,10 +468,24 @@ export function App() {
           <main className="flex-1 p-4 lg:p-6 max-w-[1600px] w-full mx-auto">
             <SystemSettingsPage
               ref={systemSettingsRef}
-              onSettingsSaved={setSystemSettings}
-              onExit={() => navigateHash(lastNonSystemHash || sidebarApp.defaultHash)}
+              onSettingsSaved={handleSettingsSaved}
+              onThemePreview={handleThemePreview}
+              onExit={() => {
+                setPreviewTheme(null);
+                navigateBackOr(lastNonSystemHash || sidebarApp.defaultHash);
+              }}
             />
           </main>
+        ) : route.isBriefing ? (
+          <Suspense
+            fallback={<div className="py-16 text-center text-sm text-slate-400">Loading Front Page...</div>}
+          >
+            <DailyBriefingPage
+              enabledApps={enabledApps}
+              onNavigateHash={navigateHash}
+              onExit={() => navigateBackOr(lastNonSystemHash || sidebarApp.defaultHash)}
+            />
+          </Suspense>
         ) : !isRouteAppEnabled ? (
           <main className="flex-1 p-4 lg:p-6 max-w-[1600px] w-full mx-auto flex items-center justify-center">
             <div className="max-w-md w-full bg-[#0d1424] border border-slate-800 rounded-xl p-6 text-center space-y-4">
@@ -305,6 +513,14 @@ export function App() {
               </div>
             </div>
           </main>
+        ) : routeManifest.id === "stocks" && alphaLockPending ? (
+          <div className="py-16 text-center text-sm text-slate-400">Checking Alpha lock...</div>
+        ) : routeManifest.id === "stocks" && isAlphaLocked ? (
+          <AlphaLockGate
+            otherApps={enabledApps.filter((a) => a.id !== "stocks")}
+            onSwitchApp={handleSwitchApp}
+            onUnlocked={(st) => setAlphaLock(st)}
+          />
         ) : (
           <Suspense
             fallback={<div className="py-16 text-center text-sm text-slate-400">Loading app...</div>}

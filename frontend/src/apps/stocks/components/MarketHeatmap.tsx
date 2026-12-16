@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowLeft, Briefcase, Layers, Search, Target } from "lucide-react";
+import { ArrowLeft, Briefcase, GitCompare, Layers, Search, Target } from "lucide-react";
 import type { PreBuyItem, StockSummary } from "../types";
 import { canonicalSector, fmtCompact, fmtPct, fmtPrice, scoreTextColor } from "../utils/format";
 
@@ -11,6 +11,8 @@ interface Props {
   ownedSymbols?: Set<string>;
   prebuyMap?: Record<string, PreBuyItem>;
   onSelectStock?: (symbol: string) => void;
+  onCompareSymbols?: (symbols: string[]) => void;
+  onOpenTickerLab?: (symbol: string) => void;
 }
 
 interface HeatmapPrefs {
@@ -312,6 +314,8 @@ export const MarketHeatmap: React.FC<Props> = ({
   ownedSymbols,
   prebuyMap,
   onSelectStock,
+  onCompareSymbols,
+  onOpenTickerLab,
 }) => {
   const initialPrefs = useMemo(() => loadPrefs(), []);
   const [universe, setUniverse] = useState<string>(initialPrefs.universe);
@@ -548,6 +552,17 @@ export const MarketHeatmap: React.FC<Props> = ({
 
   const cleanQuery = query.trim().toLowerCase();
 
+  const top4InView = useMemo(() => {
+    return [...activeStocks]
+      .sort(
+        (a, b) =>
+          (b.composite_score ?? -1) - (a.composite_score ?? -1) ||
+          (b.market_cap ?? 0) - (a.market_cap ?? 0)
+      )
+      .slice(0, 4)
+      .map((s) => s.symbol);
+  }, [activeStocks]);
+
   const legendStops = useMemo(() => {
     switch (lens) {
       case "change_1d":
@@ -723,6 +738,20 @@ export const MarketHeatmap: React.FC<Props> = ({
               </span>
             </>
           )}
+          {onCompareSymbols && top4InView.length >= 2 && (
+            <>
+              <span className="text-slate-600">·</span>
+              <button
+                type="button"
+                onClick={() => onCompareSymbols(top4InView)}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-cyan-500/15 border border-cyan-500/40 text-cyan-300 font-semibold hover:bg-cyan-500/25 transition"
+                title="Compare the top 4 Alpha-scored stocks currently visible on the heatmap"
+              >
+                <GitCompare className="w-3 h-3" />
+                {selectedSector ? `Compare ${shortSectorLabel(selectedSector)} Top 4` : "Compare Top 4"}
+              </button>
+            </>
+          )}
         </div>
 
         <div className="flex items-center gap-2 text-[10px] text-slate-400">
@@ -762,41 +791,65 @@ export const MarketHeatmap: React.FC<Props> = ({
             >
               {/* Sector / Sub-Industry Header */}
               {grp.w >= 48 && (
-                <button
-                  type="button"
-                  disabled={Boolean(selectedSector)}
-                  onClick={() => {
-                    if (!selectedSector) {
-                      setSelectedSector(grp.name);
-                      setHovered(null);
+                <div className="w-full h-[22px] px-1.5 flex items-center justify-between gap-1 bg-slate-900/95 border-b border-slate-800/80 text-[10px] font-bold tracking-tight text-slate-200">
+                  <button
+                    type="button"
+                    disabled={Boolean(selectedSector)}
+                    onClick={() => {
+                      if (!selectedSector) {
+                        setSelectedSector(grp.name);
+                        setHovered(null);
+                      }
+                    }}
+                    className={`flex-1 min-w-0 flex items-center justify-between gap-1 text-left ${
+                      selectedSector
+                        ? "cursor-default"
+                        : "hover:text-cyan-300 cursor-pointer"
+                    }`}
+                    title={
+                      selectedSector
+                        ? `${grp.name} (${grp.count})`
+                        : `Zoom into ${grp.name} (${grp.count} stocks)`
                     }
-                  }}
-                  className={`w-full h-[22px] px-1.5 flex items-center justify-between gap-1 bg-slate-900/95 border-b border-slate-800/80 text-[10px] font-bold tracking-tight text-slate-200 ${
-                    selectedSector
-                      ? "cursor-default"
-                      : "hover:bg-slate-800 hover:text-cyan-300 cursor-pointer"
-                  }`}
-                  title={
-                    selectedSector
-                      ? `${grp.name} (${grp.count})`
-                      : `Zoom into ${grp.name} (${grp.count} stocks)`
-                  }
-                >
-                  <span className="truncate">{shortSectorLabel(grp.name)}</span>
-                  {grp.w >= 115 && grp.avgVal !== null && (
-                    <span
-                      className={`tabular-nums shrink-0 ${
-                        lens === "change_1d" || lens === "perf_3m" || lens === "model_upside"
-                          ? grp.avgVal >= 0
-                            ? "text-emerald-400"
-                            : "text-rose-400"
-                          : "text-cyan-300"
-                      }`}
+                  >
+                    <span className="truncate">{shortSectorLabel(grp.name)}</span>
+                    {grp.w >= 115 && grp.avgVal !== null && (
+                      <span
+                        className={`tabular-nums shrink-0 ${
+                          lens === "change_1d" || lens === "perf_3m" || lens === "model_upside"
+                            ? grp.avgVal >= 0
+                              ? "text-emerald-400"
+                              : "text-rose-400"
+                            : "text-cyan-300"
+                        }`}
+                      >
+                        {formatMetricValue(grp.avgVal, lens)}
+                      </span>
+                    )}
+                  </button>
+                  {grp.w >= 145 && !selectedSector && onCompareSymbols && grp.tiles.length >= 2 && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        const picks = [...grp.tiles]
+                          .map((t) => t.item.stock)
+                          .sort(
+                            (a, b) =>
+                              (b.composite_score ?? -1) - (a.composite_score ?? -1) ||
+                              (b.market_cap ?? 0) - (a.market_cap ?? 0)
+                          )
+                          .slice(0, 4)
+                          .map((s) => s.symbol);
+                        onCompareSymbols(picks);
+                      }}
+                      title={`Compare Top 4 in ${grp.name}`}
+                      className="p-0.5 rounded text-slate-400 hover:text-cyan-300 hover:bg-slate-800 shrink-0"
                     >
-                      {formatMetricValue(grp.avgVal, lens)}
-                    </span>
+                      <GitCompare className="w-2.5 h-2.5" />
+                    </button>
                   )}
-                </button>
+                </div>
               )}
 
               {/* Constituent Stock Tiles */}
@@ -821,7 +874,19 @@ export const MarketHeatmap: React.FC<Props> = ({
                   <button
                     key={s.symbol}
                     type="button"
-                    onClick={() => onSelectStock?.(s.symbol)}
+                    onClick={(e) => {
+                      if (e.shiftKey && onOpenTickerLab) {
+                        onOpenTickerLab(s.symbol);
+                      } else {
+                        onSelectStock?.(s.symbol);
+                      }
+                    }}
+                    onContextMenu={(e) => {
+                      if (onOpenTickerLab) {
+                        e.preventDefault();
+                        onOpenTickerLab(s.symbol);
+                      }
+                    }}
                     onMouseEnter={() =>
                       setHovered({ stock: s, x: t.x, y: t.y, w: t.w, h: t.h })
                     }
@@ -973,7 +1038,9 @@ export const MarketHeatmap: React.FC<Props> = ({
               </div>
 
               <div className="text-[10px] text-cyan-400/90 font-medium pt-0.5">
-                Click tile to open full stock analysis &rarr;
+                {onOpenTickerLab
+                  ? "Click: Terminal · Shift/Right-Click: Ticker Lab &rarr;"
+                  : "Click tile to open full stock analysis &rarr;"}
               </div>
             </div>
           );

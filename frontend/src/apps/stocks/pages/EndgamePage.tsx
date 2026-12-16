@@ -20,12 +20,19 @@ import { EndgameCharts } from "../components/EndgameCharts";
 import { EndgamePlanEditor } from "../components/EndgamePlanEditor";
 import { EndgameScenarioLab } from "../components/EndgameScenarioLab";
 import { EndgameTaxAndSsPanel } from "../components/EndgameTaxAndSsPanel";
+import {
+  LeanGuardrailsStrip,
+  loadGuardrailPrefs,
+  persistGuardrailPrefsToServer,
+  syncGuardrailPrefsFromServer,
+} from "../components/LeanGuardrailsStrip";
 import type {
   EndgameAiReviewResponse,
   EndgamePlan,
   EndgameProjectionResponse,
   EndgameScenarioItem,
   EndgameStressRegime,
+  GuardrailVerifyResponse,
 } from "../types";
 
 interface Props {
@@ -93,6 +100,17 @@ export const EndgamePage: React.FC<Props> = ({
   const [reviewError, setReviewError] = useState<string | null>(null);
   const [reviewStale, setReviewStale] = useState(false);
 
+  const [egCashMonths, setEgCashMonths] = useState(() =>
+    String(loadGuardrailPrefs().endgameCashMonths)
+  );
+  const [egIrmaaCliff, setEgIrmaaCliff] = useState(() =>
+    String(loadGuardrailPrefs().endgameIrmaaCliffUsd)
+  );
+  const [endgameGuardrailRes, setEndgameGuardrailRes] =
+    useState<GuardrailVerifyResponse | null>(null);
+  const [endgameGuardrailLoading, setEndgameGuardrailLoading] = useState(false);
+  const [auditedMeta, setAuditedMeta] = useState<string>("");
+
   const simTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const simSeqRef = useRef(0);
 
@@ -114,7 +132,76 @@ export const EndgamePage: React.FC<Props> = ({
 
   useEffect(() => {
     void loadWorkspace();
+    let active = true;
+    void syncGuardrailPrefsFromServer().then((remote) => {
+      if (!active) return;
+      setEgCashMonths(String(remote.endgameCashMonths));
+      setEgIrmaaCliff(String(remote.endgameIrmaaCliffUsd));
+    });
+    return () => {
+      active = false;
+    };
   }, [portfolioVersion]);
+
+  useEffect(() => {
+    if (!plan || !projection) return;
+    let active = true;
+    const rawMonths = Number(egCashMonths);
+    const monthsNum =
+      Number.isFinite(rawMonths) && rawMonths >= 0 ? Math.round(rawMonths) : 24;
+    const rawCliff = Number(egIrmaaCliff);
+    const cliffNum =
+      Number.isFinite(rawCliff) && rawCliff >= 0 ? rawCliff : 212000;
+
+    const years = projection.yearly ?? [];
+    const medicareRows = years.filter((r) => r.primary_age >= 63);
+    const targetRow =
+      medicareRows.length > 0
+        ? medicareRows.reduce((best, r) =>
+            r.magi_real > best.magi_real ? r : best
+          )
+        : years.find((r) => r.phase.toLowerCase() === "retirement") ?? years[0];
+
+    const baseMagiUsd = targetRow
+      ? Math.max(0, targetRow.magi_real - targetRow.roth_conversion_real)
+      : 0;
+    const rothUsd = targetRow ? Math.max(0, targetRow.roth_conversion_real) : 0;
+
+    setAuditedMeta(
+      targetRow
+        ? `${medicareRows.length > 0 ? "Peak Medicare" : targetRow.phase} Yr ${targetRow.year} (Age ${targetRow.primary_age})`
+        : ""
+    );
+
+    setEndgameGuardrailLoading(true);
+    const timer = window.setTimeout(() => {
+      api
+        .verifyGuardrails({
+          endgame: {
+            cash_reserve_usd: projection.summary.cash_total,
+            annual_spend_usd: plan.base_annual_spending,
+            min_cash_months: monthsNum,
+            projected_magi_usd: baseMagiUsd,
+            roth_conversion_usd: rothUsd,
+            irmaa_cliff_usd: cliffNum,
+          },
+        })
+        .then((res) => {
+          if (active) setEndgameGuardrailRes(res);
+        })
+        .catch(() => {
+          if (active) setEndgameGuardrailRes(null);
+        })
+        .finally(() => {
+          if (active) setEndgameGuardrailLoading(false);
+        });
+    }, 260);
+
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [plan, projection, egCashMonths, egIrmaaCliff]);
 
   const scheduleSimulate = useCallback((nextPlan: EndgamePlan) => {
     if (simTimerRef.current) clearTimeout(simTimerRef.current);
@@ -610,6 +697,55 @@ export const EndgamePage: React.FC<Props> = ({
       {activeTab === "overview" && (
         <div className="space-y-4">
           {kpiStrip}
+          <LeanGuardrailsStrip
+            title="Lean 4 Retirement Guardrails"
+            result={endgameGuardrailRes}
+            loading={endgameGuardrailLoading}
+            metaText={auditedMeta || undefined}
+            passSummary={`Cash reserve ${fmtUsd(s.cash_total)} covers ${egCashMonths || "24"}m spend & peak MAGI + Roth stays below ${fmtUsd(Number(egIrmaaCliff) || 212000)} IRMAA cliff.`}
+            controls={
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-[11px]">
+                <label className="space-y-1">
+                  <span className="text-slate-400 block">Min Cash Buffer (months)</span>
+                  <input
+                    type="number"
+                    step="1"
+                    min="0"
+                    value={egCashMonths}
+                    onChange={(e) => {
+                      const raw = e.target.value;
+                      setEgCashMonths(raw);
+                      const num = Number(raw);
+                      if (Number.isFinite(num) && num >= 0) {
+                        persistGuardrailPrefsToServer({
+                          endgameCashMonths: Math.min(120, Math.round(num)),
+                        });
+                      }
+                    }}
+                    className="w-full px-2.5 py-1.5 rounded bg-slate-950 border border-slate-700 text-slate-100 tabular-nums"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="text-slate-400 block">MFJ IRMAA Cliff ($/yr)</span>
+                  <input
+                    type="number"
+                    step="1000"
+                    min="0"
+                    value={egIrmaaCliff}
+                    onChange={(e) => {
+                      const raw = e.target.value;
+                      setEgIrmaaCliff(raw);
+                      const num = Number(raw);
+                      if (Number.isFinite(num) && num >= 0) {
+                        persistGuardrailPrefsToServer({ endgameIrmaaCliffUsd: num });
+                      }
+                    }}
+                    className="w-full px-2.5 py-1.5 rounded bg-slate-950 border border-slate-700 text-slate-100 tabular-nums"
+                  />
+                </label>
+              </div>
+            }
+          />
           {/* Quick What-If Levers */}
           <section className="bg-[#0d1424] border border-slate-800 rounded-xl p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-4 text-xs">
             <div className="space-y-1">

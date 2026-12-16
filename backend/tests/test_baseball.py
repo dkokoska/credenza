@@ -1226,3 +1226,77 @@ def test_baseball_local_player_badges_and_cache(baseball_client, monkeypatch):
 
 
 
+
+
+def test_baseball_adp_history_baseline_seed_and_utf8_feeds(tmp_path, monkeypatch):
+    from app.apps.baseball import schema as bb_schema
+
+    db_file = tmp_path / "seed_test.db"
+    monkeypatch.setattr(database, "DB_PATH", db_file)
+    database.init_db(db_file)
+
+    conn = database.get_connection(db_file)
+    try:
+        conn.execute(
+            """
+            INSERT INTO baseball_players (name, name_norm, team, positions, primary_pos, player_type, adp, adp_min, adp_max, updated_at)
+            VALUES ('Valid Player', 'validplayer', 'NYY', 'OF', 'OF', 'batter', 14.5, 10.0, 19.0, '2026-01-01'),
+                   ('Sentinel Player', 'sentinelplayer', 'LAD', 'SP', 'SP', 'pitcher', 999.0, NULL, NULL, '2026-01-01')
+            """
+        )
+        conn.commit()
+        bb_schema.init_schema(conn)
+        conn.commit()
+        rows = conn.execute("SELECT * FROM baseball_adp_history").fetchall()
+        assert len(rows) == 1
+        assert float(rows[0]["adp"]) == pytest.approx(14.5)
+        assert rows[0]["source_name"] == "NFBC ADP (baseline)"
+
+        # Idempotent on re-run
+        bb_schema.init_schema(conn)
+        conn.commit()
+        assert conn.execute("SELECT COUNT(*) FROM baseball_adp_history").fetchone()[0] == 1
+    finally:
+        conn.close()
+
+    # Verify UTF-8 forced decoding on RSS + YouTube Atom fetches (prevents em-dash mojibake)
+    rss_xml = (
+        "<?xml version='1.0' encoding='utf-8'?><rss><channel>"
+        "<item><title>Judge — Elite Power</title><link>https://example.com/1</link>"
+        "<description>café — spring</description><pubDate>Mon, 01 Dec 2026 12:00:00 GMT</pubDate></item>"
+        "</channel></rss>"
+    ).encode("utf-8")
+    yt_xml = (
+        "<?xml version='1.0' encoding='utf-8'?><feed xmlns='http://www.w3.org/2005/Atom' xmlns:yt='http://www.youtube.com/xml/schemas/2015'>"
+        "<entry><yt:videoId>vid12345678</yt:videoId><title>Draft Review — Roto</title>"
+        "<link rel='alternate' href='https://www.youtube.com/watch?v=vid12345678'/>"
+        "<published>2026-12-01T12:00:00Z</published></entry></feed>"
+    ).encode("utf-8")
+
+    class _MockBytesResp:
+        def __init__(self, raw: bytes):
+            self.status_code = 200
+            self._raw = raw
+            self.encoding = "ISO-8859-1"
+
+        @property
+        def text(self) -> str:
+            return self._raw.decode(self.encoding or "ISO-8859-1", errors="replace")
+
+    def _fake_get(url, **kwargs):
+        if "youtube.com/feeds" in url:
+            return _MockBytesResp(yt_xml)
+        return _MockBytesResp(rss_xml)
+
+    monkeypatch.setattr(media.requests, "get", _fake_get)
+    monkeypatch.setattr(media, "validate_outbound_url", lambda u: u)
+
+    rss_items = media._fetch_rss_feed("TestPub", "Strategy", "https://example.com/feed")
+    assert len(rss_items) == 1
+    assert "—" in rss_items[0]["title"]
+    assert "â€”" not in rss_items[0]["title"]
+
+    yt_items = media._fetch_bb_channel_videos({"channel_id": "UCtest123", "name": "TestCh", "category": "Draft"})
+    assert len(yt_items) == 1
+    assert "—" in yt_items[0]["title"]
+    assert "â€”" not in yt_items[0]["title"]

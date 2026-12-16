@@ -374,6 +374,7 @@ class TonightRequest(BaseModel):
     max_runtime_min: Optional[int] = None
     media_type: str = "all"
     service: str = "all"
+    include_curated_lists: bool = True
 
 
 class TonightPickItem(BaseModel):

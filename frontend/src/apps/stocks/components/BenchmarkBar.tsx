@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { Bell, ChevronDown, RefreshCw, Search, TrendingDown, TrendingUp, X, Zap } from "lucide-react";
+import { Bell, ChevronDown, Lock, RefreshCw, Search, Shield, TrendingDown, TrendingUp, X, Zap } from "lucide-react";
 import type { StockTab } from "../StocksApp";
 import type { OpeningTapeSignal, StockAlertsResponse, StockSummary } from "../types";
 import { fmtIndex, fmtPct, fmtPrice } from "../utils/format";
@@ -18,6 +18,9 @@ interface Props {
   onDismissAlert?: (alertId: string) => void;
   onNavigateTab?: (tab: StockTab) => void;
   onOpenMarkets?: () => void;
+  alphaPinEnabled?: boolean;
+  onLockAlpha?: () => void;
+  onOpenPinSettings?: () => void;
 }
 
 const SYMBOL_ORDER: Record<string, number> = {
@@ -57,6 +60,9 @@ export const BenchmarkBar: React.FC<Props> = ({
   onDismissAlert,
   onNavigateTab,
   onOpenMarkets,
+  alphaPinEnabled = false,
+  onLockAlpha,
+  onOpenPinSettings,
 }) => {
   const [query, setQuery] = useState("");
   const [acOpen, setAcOpen] = useState(false);
@@ -501,6 +507,37 @@ export const BenchmarkBar: React.FC<Props> = ({
             </div>
           )}
         </div>
+
+        {(onLockAlpha || onOpenPinSettings) && (
+          <div className="flex items-center gap-1 shrink-0">
+            {alphaPinEnabled && onLockAlpha && (
+              <button
+                type="button"
+                onClick={onLockAlpha}
+                title="Lock Alpha now (requires PIN to re-open)"
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-amber-500/35 bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 text-xs font-semibold transition"
+              >
+                <Lock className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Lock</span>
+              </button>
+            )}
+            {onOpenPinSettings && (
+              <button
+                type="button"
+                onClick={onOpenPinSettings}
+                title={alphaPinEnabled ? "Manage Alpha PIN Lock" : "Set Alpha PIN Lock"}
+                className={`inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border text-xs font-medium transition ${
+                  alphaPinEnabled
+                    ? "border-slate-700 bg-slate-900 hover:bg-slate-800 text-slate-300"
+                    : "border-slate-700/80 bg-slate-900/70 hover:bg-slate-800 text-slate-400 hover:text-cyan-300"
+                }`}
+              >
+                <Shield className="w-3.5 h-3.5" />
+                {!alphaPinEnabled && <span className="hidden sm:inline">PIN</span>}
+              </button>
+            )}
+          </div>
+        )}
       </div>
     </header>
   );

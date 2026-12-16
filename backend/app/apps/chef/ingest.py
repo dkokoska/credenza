@@ -27,6 +27,7 @@ from ...core.llm import (
     get_last_llm_model_used,
     require_gemini_key,
 )
+from youtube_transcript_api import YouTubeTranscriptApi
 from ...core.url_safety import validate_outbound_url
 from ..stocks.youtube import _fetch_transcript_text, _fetch_video_oembed, extract_video_id
 from .ai_chef import (
@@ -382,6 +383,44 @@ def scrape_recipe_from_url(
     return draft
 
 
+def _fetch_timestamped_transcript_text(video_id: str) -> str:
+    """Return a clean transcript interleaved with [MM:SS] markers roughly every 18 seconds."""
+    if hasattr(YouTubeTranscriptApi, "fetch"):
+        api = YouTubeTranscriptApi()
+        items = list(api.fetch(video_id, languages=["en", "en-US", "en-GB"]))
+    else:
+        items = list(YouTubeTranscriptApi.get_transcript(video_id, languages=["en", "en-US", "en-GB"]))
+
+    chunks: List[str] = []
+    last_marker_sec = -999
+    for sn in items:
+        text = (
+            getattr(sn, "text", None)
+            if not isinstance(sn, dict)
+            else sn.get("text")
+        ) or ""
+        clean = re.sub(r"\s+", " ", str(text)).strip()
+        if not clean:
+            continue
+        start_val = (
+            getattr(sn, "start", None)
+            if not isinstance(sn, dict)
+            else sn.get("start")
+        )
+        start_sec = int(float(start_val)) if start_val is not None else 0
+        if start_sec - last_marker_sec >= 18:
+            mins, secs = divmod(max(0, start_sec), 60)
+            chunks.append(f"[{mins:02d}:{secs:02d}] {clean}")
+            last_marker_sec = start_sec
+        else:
+            chunks.append(clean)
+
+    joined = " ".join(chunks).strip()
+    if not joined:
+        raise ValueError("Transcript was empty for this video.")
+    return joined
+
+
 def import_recipe_from_youtube(
     core_conn: sqlite3.Connection,
     chef_conn: sqlite3.Connection,
@@ -392,9 +431,12 @@ def import_recipe_from_youtube(
         raise ValueError(f"Invalid YouTube URL or video ID: '{url_or_id}'")
     meta = _fetch_video_oembed(vid)
     try:
-        transcript = _fetch_transcript_text(vid)
-    except Exception as exc:
-        raise ValueError(f"Could not fetch transcript for YouTube video {vid}: {exc}") from exc
+        transcript = _fetch_timestamped_transcript_text(vid)
+    except Exception:
+        try:
+            transcript = _fetch_transcript_text(vid)
+        except Exception as exc:
+            raise ValueError(f"Could not fetch transcript for YouTube video {vid}: {exc}") from exc
 
     settings = get_chef_settings(chef_conn)
     budget = get_effective_input_char_budget(
@@ -404,16 +446,20 @@ def import_recipe_from_youtube(
         "You are a culinary recipe producer turning a cooking video transcript into an exact, cookable recipe.\n"
         f"Video Title: {meta['title']}\n"
         f"Channel: {meta['channel_name']}\n"
-        f"Default servings if unclear: {settings['default_servings']}\n\n"
+        f"Default servings if unclear: {settings['default_servings']}\n"
+        "The transcript includes [MM:SS] timestamp markers. For each step, set `video_timestamp_sec` "
+        "(integer seconds) matching when that technique starts in the video, or null if unclear.\n\n"
         f"Transcript:\n{transcript[:budget]}\n\n"
         + _recipe_json_schema_prompt()
     )
     parsed, model_used = _call_chef_llm_json(core_conn, prompt, temperature=0.25, timeout=90)
+    canonical_url = f"https://www.youtube.com/watch?v={vid}"
     draft = normalize_recipe_draft(
         parsed,
         default_servings=settings["default_servings"],
         source_type="youtube",
-        source_url=f"https://www.youtube.com/watch?v={vid}",
+        source_url=canonical_url,
+        video_url=canonical_url,
         image_url=meta.get("thumbnail_url") or f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg",
     )
     draft["model_used"] = model_used

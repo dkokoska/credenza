@@ -433,3 +433,83 @@ def test_price_target_history_score_history_and_calibration(pt_db):
     assert cal["hit_base_pct"] == pytest.approx(1.0)
     assert len(cal["by_regime"]) == 1
     assert cal["by_regime"][0]["regime"] == "Balanced"
+
+
+def test_cyclical_peak_earnings_haircut_and_spinoff_guard(pt_db):
+    pt_cyclical = pt_mod._compute_price_target(
+        conn=pt_db,
+        sym="SNDK_TST",
+        current_price=90.0,
+        beta=1.35,
+        forward_pe=2.9,
+        eps_growth_fwd=69.0,
+        sector="Technology",
+        industry="Computer Hardware",
+        wall_street_target=None,
+        consensus={
+            "next_year_eps": 31.0,
+            "cur_year_eps": 30.0,
+            "next_year_eps_growth": 0.60,
+            "revision_trend": "Stable",
+        },
+        cycle_val={"years_analyzed": 1, "normalized_pe": 3.1, "median_op_margin": 0.26},
+        bs={"fcf_to_net_income": 0.90},
+        eco=None,
+        cycle_risk_level="Elevated",
+        stock_metrics={"price_to_cf": 6.6, "week52_low": 25.0, "week52_high": 294.0},
+        durability_score=50,
+    )
+    assert pt_cyclical is not None
+    assert pt_cyclical["peak_cycle_haircut_applied"] is True
+    assert pt_cyclical["cyclical_adjustment_note"] is not None
+    assert "Peak-cycle" in pt_cyclical["methodology_summary"]
+    assert pt_cyclical["bear_target"] < 90.0 < pt_cyclical["base_target"] < 210.0
+    assert pt_cyclical["asymmetry_rr"] is not None and pt_cyclical["asymmetry_rr"] > 0
+
+    # Normal Low-risk compounder does not trigger cyclical haircut
+    pt_compounder = pt_mod._compute_price_target(
+        conn=pt_db,
+        sym="NVTST",
+        current_price=100.0,
+        beta=1.0,
+        forward_pe=22.0,
+        eps_growth_fwd=0.18,
+        sector="Technology",
+        industry="Semiconductors",
+        wall_street_target=125.0,
+        consensus={"next_year_eps": 5.2, "cur_year_eps": 4.5, "next_year_eps_growth": 0.16, "revision_trend": "Stable"},
+        cycle_val={"years_analyzed": 6, "normalized_pe": 21.0, "median_op_margin": 0.25},
+        bs={"fcf_to_net_income": 0.95},
+        eco=None,
+        cycle_risk_level="Low",
+        stock_metrics={"price_to_cf": 16.0},
+        durability_score=80,
+    )
+    assert pt_compounder is not None
+    assert pt_compounder["peak_cycle_haircut_applied"] is False
+    assert pt_compounder["cyclical_adjustment_note"] is None
+
+
+def test_adr_currency_mismatched_price_to_cf_rejected(pt_db):
+    pt_adr = pt_mod._compute_price_target(
+        conn=pt_db,
+        sym="ADR_TST",
+        current_price=210.0,
+        beta=0.95,
+        forward_pe=14.0,
+        eps_growth_fwd=0.08,
+        sector="Technology",
+        industry="Semiconductors",
+        wall_street_target=None,
+        consensus={"next_year_eps": 16.0, "cur_year_eps": 15.0, "next_year_eps_growth": 0.07, "revision_trend": "Stable"},
+        cycle_val={"years_analyzed": 6, "normalized_pe": 14.5, "median_op_margin": 0.22},
+        bs={"fcf_to_net_income": 0.90},
+        eco=None,
+        cycle_risk_level="Moderate",
+        stock_metrics={"price_to_cf": 0.15},
+        durability_score=65,
+    )
+    assert pt_adr is not None
+    assert "cash_flow" not in {a["id"] for a in pt_adr["anchors"]}
+    assert pt_adr["base_target"] < 450.0
+

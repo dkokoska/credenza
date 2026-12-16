@@ -1,20 +1,37 @@
 import { request } from "../../core/http";
 import type {
+  AcledConfigResponse,
+  AcledMapPointsResponse,
+  AcledSyncResponse,
+  AcledUploadResponse,
   CustomTheaterItem,
+  DirectiveDossierResponse,
+  DomesticOverviewResponse,
+  FederalRegisterResponse,
   FlashpointsResponse,
   GlobalBriefResponse,
   GlobalBriefStatusResponse,
+  InternetOutagesResponse,
   LocalOsintTriageResponse,
   LocalOsintTriageStatusResponse,
+  LocalSafetyWatchConfig,
+  LocalSafetyWatchResponse,
   MapResponse,
   MarketImpactResponse,
+  MilAirResponse,
   NewsResponse,
+  PhysicalHazardsResponse,
   PredictionMarketsResponse,
   RssFeedItem,
   SitRepResponse,
   SitRoomRefreshStatus,
+  SymbolGeoExposureResponse,
+  TelemetryPulseResponse,
   TheaterDetailResponse,
   TheaterSummary,
+  ThreatCrossCheckOverviewResponse,
+  ThreatCrossCheckResponse,
+  TravelAdvisoryResponse,
   VideoAnalysisResponse,
   WatchAlertsResponse,
   WatchRuleItem,
@@ -67,10 +84,10 @@ export const sitroomApi = {
       `/api/sitroom/theaters/${encodeURIComponent(theaterId)}?force=${force}`
     ),
 
-  generateSitRep: (theaterId: string, force = false) =>
+  generateSitRep: (theaterId: string, force = false, localOnly = false) =>
     request<SitRepResponse>(
-      `/api/sitroom/theaters/${encodeURIComponent(theaterId)}/sitrep?force=${force}`,
-      { method: "POST" }
+      `/api/sitroom/theaters/${encodeURIComponent(theaterId)}/sitrep?force=${force}&local_only=${localOnly}`,
+      { method: "POST", timeoutMs: 180_000 }
     ),
 
   getFlashpoints: (force = false) =>
@@ -143,10 +160,17 @@ export const sitroomApi = {
   getGlobalBrief: () =>
     request<GlobalBriefStatusResponse>("/api/sitroom/global-brief"),
 
-  generateGlobalBrief: (force = false) =>
-    request<GlobalBriefResponse>(`/api/sitroom/global-brief?force=${force}`, {
-      method: "POST",
-    }),
+  generateGlobalBrief: (force = false, localOnly = false) =>
+    request<GlobalBriefResponse>(
+      `/api/sitroom/global-brief?force=${force}&local_only=${localOnly}`,
+      { method: "POST", timeoutMs: 180_000 }
+    ),
+
+  augmentGlobalBrief: (localOnly = false) =>
+    request<GlobalBriefResponse>(
+      `/api/sitroom/global-brief/update?local_only=${localOnly}`,
+      { method: "POST", timeoutMs: 180_000 }
+    ),
 
   getWatches: (force = false) =>
     request<WatchAlertsResponse>(`/api/sitroom/watches?force=${force}`),
@@ -175,6 +199,114 @@ export const sitroomApi = {
     request<LocalOsintTriageResponse>(`/api/sitroom/local-triage?force=${force}`, {
       method: "POST",
     }),
+
+  getThreatCrossCheck: (theater = "global", force = false) =>
+    request<ThreatCrossCheckResponse>(
+      `/api/sitroom/threat-crosscheck?theater=${encodeURIComponent(theater)}&force=${force}`
+    ),
+
+  getThreatCrossCheckOverview: (force = false) =>
+    request<ThreatCrossCheckOverviewResponse>(
+      `/api/sitroom/threat-crosscheck/overview?force=${force}`
+    ),
+
+  getSymbolExposure: (symbol: string) =>
+    request<SymbolGeoExposureResponse>(
+      `/api/sitroom/exposure/${encodeURIComponent(symbol.trim().toUpperCase())}`
+    ),
+
+  getTravelAdvisory: (destination: string) =>
+    request<TravelAdvisoryResponse>(
+      `/api/sitroom/travel-advisory?destination=${encodeURIComponent(destination)}`
+    ),
+
+  getDomesticOverview: (window = "90d", force = false) =>
+    request<DomesticOverviewResponse>(
+      `/api/sitroom/domestic/overview?window=${encodeURIComponent(window)}&force=${force}`
+    ),
+
+  analyzeCivilDirective: (payload: {
+    directive_id?: string;
+    title: string;
+    url?: string;
+    source_tier?: string;
+    summary?: string;
+    force?: boolean;
+  }) =>
+    request<DirectiveDossierResponse>("/api/sitroom/domestic/directives/analyze", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  getAcledConfig: () => request<AcledConfigResponse>("/api/sitroom/domestic/acled-config"),
+
+  getAcledStatus: () => request<AcledConfigResponse>("/api/sitroom/acled/status"),
+
+  saveAcledConfig: (payload: {
+    email?: string;
+    password?: string;
+    api_key?: string;
+    regions?: string[];
+    auto_sync_enabled?: boolean;
+  }) =>
+    request<AcledConfigResponse>("/api/sitroom/domestic/acled-config", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  syncAcled: (regions?: string[]) =>
+    request<AcledSyncResponse>("/api/sitroom/acled/sync", {
+      method: "POST",
+      body: JSON.stringify({ regions: regions ?? null }),
+      timeoutMs: 180_000,
+    }),
+
+  uploadAcledFile: (file: File, datasetSlug = "manual_upload") => {
+    const fd = new FormData();
+    fd.append("file", file);
+    fd.append("dataset_slug", datasetSlug);
+    return request<AcledUploadResponse>("/api/sitroom/acled/upload", {
+      method: "POST",
+      body: fd,
+    });
+  },
+
+  getAcledMapPoints: (theater = "global", weeks = 4) =>
+    request<AcledMapPointsResponse>(
+      `/api/sitroom/acled/map-points?theater=${encodeURIComponent(theater)}&weeks=${weeks}`
+    ),
+
+  getLocalSafetyWatch: (force = false) =>
+    request<LocalSafetyWatchResponse>(`/api/sitroom/domestic/local-watch?force=${force ? "true" : "false"}`),
+
+  saveLocalSafetyWatchConfig: (payload: Omit<LocalSafetyWatchConfig, "updated_at">) =>
+    request<LocalSafetyWatchResponse>("/api/sitroom/domestic/local-watch/config", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  getMilAir: (theater = "global", force = false) =>
+    request<MilAirResponse>(
+      `/api/sitroom/telemetry/mil-air?theater=${encodeURIComponent(theater)}&force=${force}`
+    ),
+
+  getPhysicalHazards: (theater = "global", force = false) =>
+    request<PhysicalHazardsResponse>(
+      `/api/sitroom/telemetry/hazards?theater=${encodeURIComponent(theater)}&force=${force}`
+    ),
+
+  getInternetOutages: (theater = "global", force = false) =>
+    request<InternetOutagesResponse>(
+      `/api/sitroom/telemetry/outages?theater=${encodeURIComponent(theater)}&force=${force}`
+    ),
+
+  getFederalRegister: (force = false) =>
+    request<FederalRegisterResponse>(`/api/sitroom/telemetry/federal-register?force=${force}`),
+
+  getTelemetryPulse: (theater = "global", force = false) =>
+    request<TelemetryPulseResponse>(
+      `/api/sitroom/telemetry/pulse?theater=${encodeURIComponent(theater)}&force=${force}`
+    ),
 };
 
 export function buildOsintLinks(lat: number, lng: number) {
@@ -232,6 +364,47 @@ export function severityBadgeStyle(sev: string): string {
       return "bg-amber-500/20 border-amber-500/50 text-amber-300";
     default:
       return "bg-cyan-500/15 border-cyan-500/40 text-cyan-300";
+  }
+}
+
+export function crossCheckVerdictStyle(verdict: string): string {
+  switch ((verdict || "").toUpperCase()) {
+    case "CONFIRMED_HIGH":
+      return "bg-rose-500/20 border-rose-500/50 text-rose-200";
+    case "SILENT_BUILDUP":
+      return "bg-amber-500/20 border-amber-500/50 text-amber-200";
+    case "MEDIA_NOISE":
+      return "bg-cyan-500/20 border-cyan-500/45 text-cyan-200";
+    case "ALIGNED":
+      return "bg-emerald-500/20 border-emerald-500/45 text-emerald-200";
+    default:
+      return "bg-slate-800 border-slate-700 text-slate-300";
+  }
+}
+
+export function chatterVerdictStyle(verdict: string): string {
+  switch ((verdict || "").toUpperCase()) {
+    case "VERIFIED_ESCALATION":
+      return "bg-rose-500/20 border-rose-500/50 text-rose-200";
+    case "UNDER_REPORTED_LOCAL":
+      return "bg-amber-500/20 border-amber-500/50 text-amber-200";
+    case "ONLINE_HYPE":
+      return "bg-cyan-500/20 border-cyan-500/45 text-cyan-200";
+    case "CALM_BASELINE":
+      return "bg-emerald-500/20 border-emerald-500/45 text-emerald-200";
+    default:
+      return "bg-slate-800 border-slate-700 text-slate-300";
+  }
+}
+
+export function directiveTierStyle(tier: string): string {
+  switch ((tier || "").toLowerCase()) {
+    case "acute_order":
+      return "bg-rose-500/20 border-rose-500/50 text-rose-200";
+    case "elevated_advisory":
+      return "bg-amber-500/20 border-amber-500/50 text-amber-200";
+    default:
+      return "bg-slate-800 border-slate-700 text-cyan-200";
   }
 }
 

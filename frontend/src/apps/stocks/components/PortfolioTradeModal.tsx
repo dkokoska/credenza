@@ -2,7 +2,17 @@ import React, { useEffect, useState } from "react";
 import { ArrowDownRight, ArrowUpRight, Check, Loader2, X } from "lucide-react";
 import { api } from "../api";
 import { EXIT_REASON_TAGS } from "./ClosedTradesPanel";
-import type { PortfolioHoldingItem, PortfolioSummaryResponse } from "../types";
+import {
+  LeanGuardrailsStrip,
+  loadGuardrailPrefs,
+  persistGuardrailPrefsToServer,
+  syncGuardrailPrefsFromServer,
+} from "./LeanGuardrailsStrip";
+import type {
+  GuardrailVerifyResponse,
+  PortfolioHoldingItem,
+  PortfolioSummaryResponse,
+} from "../types";
 import { fmtNum, fmtPrice } from "../utils/format";
 
 interface Props {
@@ -30,6 +40,10 @@ export const PortfolioTradeModal: React.FC<Props> = ({
   const [exitTag, setExitTag] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [maxPosPct, setMaxPosPct] = useState(() => String(loadGuardrailPrefs().maxPositionPct));
+  const [minCashBuf, setMinCashBuf] = useState(() => String(loadGuardrailPrefs().minCashBufferUsd));
+  const [guardrailRes, setGuardrailRes] = useState<GuardrailVerifyResponse | null>(null);
+  const [guardrailLoading, setGuardrailLoading] = useState(false);
 
   useEffect(() => {
     if (!holding) return;
@@ -41,6 +55,27 @@ export const PortfolioTradeModal: React.FC<Props> = ({
     setNotes("");
     setExitTag("");
     setError(null);
+    const prefs = loadGuardrailPrefs();
+    setMaxPosPct(
+      holding.target_weight_pct != null && holding.target_weight_pct > 0
+        ? String(holding.target_weight_pct)
+        : String(prefs.maxPositionPct)
+    );
+    setMinCashBuf(String(prefs.minCashBufferUsd));
+    setGuardrailRes(null);
+    setGuardrailLoading(false);
+
+    let active = true;
+    void syncGuardrailPrefsFromServer().then((remote) => {
+      if (!active) return;
+      if (!(holding.target_weight_pct != null && holding.target_weight_pct > 0)) {
+        setMaxPosPct(String(remote.maxPositionPct));
+      }
+      setMinCashBuf(String(remote.minCashBufferUsd));
+    });
+    return () => {
+      active = false;
+    };
   }, [holding, initialAction]);
 
   useEffect(() => {
@@ -52,8 +87,6 @@ export const PortfolioTradeModal: React.FC<Props> = ({
     return () => window.removeEventListener("keydown", onKey);
   }, [holding, onClose]);
 
-  if (!holding) return null;
-
   const sharesNum = Number(shares);
   const priceNum = Number(price);
   const validNums =
@@ -63,9 +96,88 @@ export const PortfolioTradeModal: React.FC<Props> = ({
     priceNum >= 0;
   const tradeValue = validNums ? sharesNum * priceNum : 0;
   const estRealized =
-    action === "sell" && validNums ? (priceNum - holding.avg_cost) * sharesNum : null;
+    holding && action === "sell" && validNums ? (priceNum - holding.avg_cost) * sharesNum : null;
 
-  const currentBasisValue = Math.max(totalPortfolioValue, portfolioCash + holding.market_value);
+  const currentBasisValue = Math.max(
+    totalPortfolioValue,
+    portfolioCash + (holding?.market_value ?? 0)
+  );
+
+  useEffect(() => {
+    if (!holding || action !== "buy" || !validNums || tradeValue <= 0) {
+      setGuardrailRes(null);
+      setGuardrailLoading(false);
+      return;
+    }
+    let active = true;
+    const prefs = loadGuardrailPrefs();
+    const rawMaxPos = Number(maxPosPct);
+    const maxPosNum =
+      Number.isFinite(rawMaxPos) && rawMaxPos > 0 ? Math.min(100, Math.max(1, rawMaxPos)) : 15;
+    const rawMinCash = Number(minCashBuf);
+    const minCashNum =
+      Number.isFinite(rawMinCash) && rawMinCash >= 0 ? rawMinCash : 0;
+
+    setGuardrailLoading(true);
+    const timer = window.setTimeout(() => {
+      const effectiveCashUsd = adjustCash
+        ? portfolioCash
+        : Math.max(portfolioCash, minCashNum) + tradeValue;
+      const planPayload =
+        holding.stop_loss != null &&
+        holding.price_target != null &&
+        holding.stop_loss > 0 &&
+        holding.price_target > 0 &&
+        priceNum > 0
+          ? {
+              entry_usd: priceNum,
+              stop_usd: holding.stop_loss,
+              target_usd: holding.price_target,
+              min_rr_bps: Math.round(prefs.minRr * 10000),
+            }
+          : undefined;
+
+      api
+        .verifyGuardrails({
+          symbol: holding.symbol,
+          cash_usd: effectiveCashUsd,
+          portfolio_total_usd: currentBasisValue,
+          existing_position_usd: holding.market_value,
+          trade_amount_usd: tradeValue,
+          max_position_bps: Math.round(maxPosNum * 100),
+          min_cash_buffer_usd: minCashNum,
+          plan: planPayload,
+        })
+        .then((res) => {
+          if (active) setGuardrailRes(res);
+        })
+        .catch(() => {
+          if (active) setGuardrailRes(null);
+        })
+        .finally(() => {
+          if (active) setGuardrailLoading(false);
+        });
+    }, 240);
+
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [
+    holding,
+    action,
+    validNums,
+    tradeValue,
+    priceNum,
+    adjustCash,
+    portfolioCash,
+    currentBasisValue,
+    maxPosPct,
+    minCashBuf,
+  ]);
+
+  if (!holding) return null;
+
   const applyTargetWeightBuy = (pct: number) => {
     if (!Number.isFinite(priceNum) || priceNum <= 0 || currentBasisValue <= 0) return;
     const targetDollar = (pct / 100) * currentBasisValue;
@@ -118,7 +230,7 @@ export const PortfolioTradeModal: React.FC<Props> = ({
       onClick={onClose}
     >
       <div
-        className="w-full max-w-md bg-[#0b1120] border border-slate-700 rounded-2xl shadow-2xl overflow-hidden"
+        className="w-full max-w-md max-h-[92vh] overflow-y-auto bg-[#0b1120] border border-slate-700 rounded-2xl shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between bg-[#0d1424]">
@@ -329,6 +441,60 @@ export const PortfolioTradeModal: React.FC<Props> = ({
             </label>
           </div>
 
+          {action === "buy" && validNums && tradeValue > 0 && (
+            <LeanGuardrailsStrip
+              compact
+              result={guardrailRes}
+              loading={guardrailLoading}
+              passSummary={`Cash buffer & ${maxPosPct || "15"}% max position cap verified for ${holding.symbol}.`}
+              controls={
+                <div className="grid grid-cols-2 gap-2 text-[11px]">
+                  <label className="space-y-1">
+                    <span className="text-slate-400 block">Max Pos (%)</span>
+                    <input
+                      type="number"
+                      step="0.5"
+                      min="1"
+                      max="100"
+                      value={maxPosPct}
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        setMaxPosPct(raw);
+                        const num = Number(raw);
+                        if (
+                          Number.isFinite(num) &&
+                          num >= 1 &&
+                          !(holding.target_weight_pct != null && holding.target_weight_pct > 0)
+                        ) {
+                          persistGuardrailPrefsToServer({ maxPositionPct: Math.min(100, num) });
+                        }
+                      }}
+                      className="w-full px-2 py-1 rounded bg-slate-950 border border-slate-700 text-slate-100 tabular-nums"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-slate-400 block">Min Cash Buffer ($)</span>
+                    <input
+                      type="number"
+                      step="500"
+                      min="0"
+                      value={minCashBuf}
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        setMinCashBuf(raw);
+                        const num = Number(raw);
+                        if (Number.isFinite(num) && num >= 0) {
+                          persistGuardrailPrefsToServer({ minCashBufferUsd: num });
+                        }
+                      }}
+                      className="w-full px-2 py-1 rounded bg-slate-950 border border-slate-700 text-slate-100 tabular-nums"
+                    />
+                  </label>
+                </div>
+              }
+            />
+          )}
+
           <div className="flex items-center justify-end gap-2">
             <button
               type="button"
@@ -342,12 +508,18 @@ export const PortfolioTradeModal: React.FC<Props> = ({
               disabled={submitting}
               className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-lg font-bold disabled:opacity-50 ${
                 action === "buy"
-                  ? "bg-emerald-500 hover:bg-emerald-400 text-slate-950"
+                  ? guardrailRes && !guardrailRes.passed
+                    ? "bg-amber-500 hover:bg-amber-400 text-slate-950"
+                    : "bg-emerald-500 hover:bg-emerald-400 text-slate-950"
                   : "bg-rose-500 hover:bg-rose-400 text-white"
               }`}
             >
               {submitting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
-              {action === "buy" ? "Execute Buy" : "Execute Sale"}
+              {action === "buy"
+                ? guardrailRes && !guardrailRes.passed
+                  ? "Execute Buy (Override)"
+                  : "Execute Buy"
+                : "Execute Sale"}
             </button>
           </div>
         </form>

@@ -279,11 +279,101 @@ def init_sidequest_db(db_path: Optional[Path] = None) -> None:
                     PRIMARY KEY (game_id, data_key),
                     FOREIGN KEY (game_id) REFERENCES sq_games(id) ON DELETE CASCADE
                 );
+                CREATE TABLE IF NOT EXISTS sq_steam_settings (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS sq_library_games (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    steam_appid INTEGER UNIQUE,
+                    title TEXT NOT NULL,
+                    title_norm TEXT NOT NULL,
+                    platform TEXT NOT NULL DEFAULT 'steam',
+                    playtime_forever_min INTEGER NOT NULL DEFAULT 0,
+                    playtime_2weeks_min INTEGER NOT NULL DEFAULT 0,
+                    last_played_at TEXT NOT NULL DEFAULT '',
+                    installed INTEGER NOT NULL DEFAULT 0,
+                    install_path TEXT NOT NULL DEFAULT '',
+                    engine TEXT NOT NULL DEFAULT '',
+                    ue_pak_count INTEGER NOT NULL DEFAULT 0,
+                    header_image_url TEXT NOT NULL DEFAULT '',
+                    cover_image_url TEXT NOT NULL DEFAULT '',
+                    genres_json TEXT NOT NULL DEFAULT '[]',
+                    tags_json TEXT NOT NULL DEFAULT '[]',
+                    collections_json TEXT NOT NULL DEFAULT '[]',
+                    release_date TEXT NOT NULL DEFAULT '',
+                    review_summary TEXT NOT NULL DEFAULT '',
+                    review_pct INTEGER,
+                    status TEXT NOT NULL DEFAULT 'backlog',
+                    priority INTEGER NOT NULL DEFAULT 0,
+                    user_rating INTEGER,
+                    notes TEXT NOT NULL DEFAULT '',
+                    hidden INTEGER NOT NULL DEFAULT 0,
+                    companion_game_id TEXT NOT NULL DEFAULT '',
+                    enriched_at TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS sq_wishlist_items (
+                    steam_appid INTEGER PRIMARY KEY,
+                    title TEXT NOT NULL,
+                    title_norm TEXT NOT NULL,
+                    priority INTEGER NOT NULL DEFAULT 0,
+                    date_added TEXT NOT NULL DEFAULT '',
+                    release_date TEXT NOT NULL DEFAULT '',
+                    is_coming_soon INTEGER NOT NULL DEFAULT 0,
+                    price_formatted TEXT NOT NULL DEFAULT '',
+                    discount_pct INTEGER NOT NULL DEFAULT 0,
+                    review_summary TEXT NOT NULL DEFAULT '',
+                    review_pct INTEGER,
+                    genres_json TEXT NOT NULL DEFAULT '[]',
+                    tags_json TEXT NOT NULL DEFAULT '[]',
+                    header_image_url TEXT NOT NULL DEFAULT '',
+                    notes TEXT NOT NULL DEFAULT '',
+                    updated_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS sq_game_intel_cache (
+                    steam_appid INTEGER NOT NULL,
+                    kind TEXT NOT NULL,
+                    payload_json TEXT NOT NULL DEFAULT '{}',
+                    fetched_at TEXT NOT NULL,
+                    PRIMARY KEY (steam_appid, kind)
+                );
+                CREATE TABLE IF NOT EXISTS sq_video_channels (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    channel_id TEXT UNIQUE NOT NULL,
+                    name TEXT NOT NULL,
+                    handle TEXT NOT NULL DEFAULT '',
+                    category TEXT NOT NULL DEFAULT 'Reviews',
+                    enabled INTEGER NOT NULL DEFAULT 1,
+                    created_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS sq_video_watch_later (
+                    video_key TEXT PRIMARY KEY,
+                    source TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    channel_name TEXT NOT NULL DEFAULT '',
+                    thumbnail_url TEXT NOT NULL DEFAULT '',
+                    watch_url TEXT NOT NULL DEFAULT '',
+                    embed_kind TEXT NOT NULL DEFAULT '',
+                    embed_target TEXT NOT NULL DEFAULT '',
+                    fallback_mp4_url TEXT NOT NULL DEFAULT '',
+                    published_at TEXT NOT NULL DEFAULT '',
+                    matched_game_title TEXT NOT NULL DEFAULT '',
+                    matched_library_id INTEGER,
+                    matched_steam_appid INTEGER,
+                    matched_companion_game_id TEXT NOT NULL DEFAULT '',
+                    matched_status TEXT NOT NULL DEFAULT '',
+                    notes TEXT NOT NULL DEFAULT '',
+                    added_at TEXT NOT NULL
+                );
                 CREATE INDEX IF NOT EXISTS idx_sq_pins_game ON sq_pins(game_id, group_name, category);
                 CREATE INDEX IF NOT EXISTS idx_sq_recipes_game ON sq_recipes(game_id, name);
                 CREATE INDEX IF NOT EXISTS idx_sq_tech_game ON sq_tech_nodes(game_id, tier, category);
                 CREATE INDEX IF NOT EXISTS idx_sq_quests_game ON sq_quests(game_id, sort_order);
                 CREATE INDEX IF NOT EXISTS idx_sq_journal_game ON sq_journal(game_id, id DESC);
+                CREATE INDEX IF NOT EXISTS idx_sq_library_norm ON sq_library_games(title_norm);
+                CREATE INDEX IF NOT EXISTS idx_sq_library_status ON sq_library_games(status, installed);
                 """
             )
             # Additive schema migrations for existing sidequest.db files
@@ -308,6 +398,52 @@ def init_sidequest_db(db_path: Optional[Path] = None) -> None:
                     conn.execute("ALTER TABLE sq_recipes ADD COLUMN stats_json TEXT NOT NULL DEFAULT '{}'")
                 if "source_key" not in tcols:
                     conn.execute(f"ALTER TABLE {tbl} ADD COLUMN source_key TEXT NOT NULL DEFAULT ''")
+            # Additive schema migrations for sq_library_games
+            lcols = {r["name"] for r in conn.execute("PRAGMA table_info(sq_library_games)").fetchall()}
+            lib_migrations = [
+                ("disk_size_bytes", "INTEGER NOT NULL DEFAULT 0"),
+                ("short_description", "TEXT NOT NULL DEFAULT ''"),
+                ("developers_json", "TEXT NOT NULL DEFAULT '[]'"),
+                ("game_modes_json", "TEXT NOT NULL DEFAULT '[]'"),
+                ("steam_deck_compat", "TEXT NOT NULL DEFAULT ''"),
+                ("achievements_unlocked", "INTEGER"),
+                ("achievements_total", "INTEGER"),
+                ("achievements_pct", "REAL"),
+                ("igdb_id", "INTEGER"),
+                ("critic_score", "INTEGER"),
+                ("franchise", "TEXT NOT NULL DEFAULT ''"),
+                ("ttb_hastily_hr", "REAL"),
+                ("ttb_normally_hr", "REAL"),
+                ("ttb_completely_hr", "REAL"),
+                ("igdb_enriched_at", "TEXT NOT NULL DEFAULT ''"),
+                ("hero_image_url", "TEXT NOT NULL DEFAULT ''"),
+            ]
+            for col_name, col_def in lib_migrations:
+                if col_name not in lcols:
+                    conn.execute(f"ALTER TABLE sq_library_games ADD COLUMN {col_name} {col_def}")
+            # Auto-repair legacy bare Steam CDN URLs (missing /store_item_assets/) & backfill hero URLs
+            for col in ("header_image_url", "cover_image_url", "hero_image_url"):
+                conn.execute(
+                    f"""
+                    UPDATE sq_library_games
+                    SET {col} = REPLACE({col}, 'https://shared.fastly.steamstatic.com/steam/apps/', 'https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/')
+                    WHERE {col} LIKE 'https://shared.fastly.steamstatic.com/steam/apps/%'
+                    """
+                )
+            conn.execute(
+                """
+                UPDATE sq_library_games
+                SET hero_image_url = 'https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/' || steam_appid || '/library_hero.jpg'
+                WHERE steam_appid IS NOT NULL AND steam_appid > 0 AND hero_image_url = ''
+                """
+            )
+            conn.execute(
+                """
+                UPDATE sq_wishlist_items
+                SET header_image_url = REPLACE(header_image_url, 'https://shared.fastly.steamstatic.com/steam/apps/', 'https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/')
+                WHERE header_image_url LIKE 'https://shared.fastly.steamstatic.com/steam/apps/%'
+                """
+            )
             conn.executescript(
                 """
                 CREATE INDEX IF NOT EXISTS idx_sq_pins_source ON sq_pins(game_id, source_key);
@@ -337,6 +473,9 @@ def init_sidequest_db(db_path: Optional[Path] = None) -> None:
             cnt = conn.execute("SELECT COUNT(*) AS cnt FROM sq_games").fetchone()["cnt"]
             if cnt == 0:
                 _seed_game_pack(conn, BELLWRIGHT_SEED, commit=False)
+            from .video_zone import seed_starter_video_channels
+
+            seed_starter_video_channels(conn)
             conn.commit()
             _SQ_INITIALIZED_PATHS.add(resolved)
         finally:

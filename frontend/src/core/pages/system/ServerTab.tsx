@@ -31,7 +31,7 @@ function formatUptime(sec: number): string {
 export const ServerTab: React.FC = () => {
   const [status, setStatus] = useState<ServerStatusResponse | null>(null);
   const [logs, setLogs] = useState<ServerLogsResponse | null>(null);
-  const [logTab, setLogTab] = useState<"stderr" | "stdout">("stderr");
+  const [logTab, setLogTab] = useState<"stderr" | "stdout" | "control">("stderr");
   const [loading, setLoading] = useState(true);
   const [forceKill, setForceKill] = useState(false);
   const [confirmStop, setConfirmStop] = useState(false);
@@ -80,7 +80,7 @@ export const ServerTab: React.FC = () => {
 
       setPhase(action === "rebuild" ? "rebuilding" : "restarting");
       setPhaseMsg(res.message);
-      const maxWait = action === "rebuild" ? 110_000 : 45_000;
+      const maxWait = action === "rebuild" ? 150_000 : 75_000;
       const booted = await waitForServerReboot(res.previous_boot_id, maxWait, setElapsedSec);
       if (booted) {
         setPhase("reconnected");
@@ -90,7 +90,14 @@ export const ServerTab: React.FC = () => {
         }, 700);
       } else {
         setPhase("error");
-        setPhaseMsg("Server did not respond within timeout. Check .run/server.err.log on host.");
+        const latestLogs = await coreApi.getServerLogs(80).catch(() => null);
+        if (latestLogs) {
+          setLogs(latestLogs);
+          if (latestLogs.control && latestLogs.control.length > 0) {
+            setLogTab("control");
+          }
+        }
+        setPhaseMsg("Server did not respond within timeout. Check Control Log or .run/server.err.log on host.");
       }
     } catch (err) {
       setPhase("error");
@@ -114,7 +121,12 @@ export const ServerTab: React.FC = () => {
     }
   };
 
-  const activeLines = logTab === "stderr" ? logs?.stderr || [] : logs?.stdout || [];
+  const activeLines =
+    logTab === "stderr"
+      ? logs?.stderr || []
+      : logTab === "control"
+      ? logs?.control || []
+      : logs?.stdout || [];
   const inTransition = phase === "restarting" || phase === "rebuilding";
 
   return (
@@ -319,7 +331,7 @@ export const ServerTab: React.FC = () => {
               onChange={(e) => setForceKill(e.target.checked)}
               className="rounded border-slate-600 bg-slate-900 accent-cyan-400"
             />
-            Force immediate restart/stop (skip 15s background job drain wait)
+            Force immediate restart/stop (skip 8s background job drain wait)
           </label>
         </div>
       </div>
@@ -350,6 +362,15 @@ export const ServerTab: React.FC = () => {
               }`}
             >
               stdout ({logs?.stdout.length ?? 0})
+            </button>
+            <button
+              type="button"
+              onClick={() => setLogTab("control")}
+              className={`px-2.5 py-1 rounded-md font-medium ${
+                logTab === "control" ? "bg-slate-800 text-cyan-200" : "text-slate-400"
+              }`}
+            >
+              control ({logs?.control?.length ?? 0})
             </button>
           </div>
         </div>

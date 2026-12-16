@@ -30,6 +30,7 @@ DEFAULT_METIS_CONFIG: Dict[str, Any] = {
     "proactive_sports_alerts": True,
     "proactive_email_morning_digest": False,
     "telegram_nudge_filter": "all",  # "all" | "high_and_briefs" | "off"
+    "web_search_enabled": True,
     # Gmail
     "gmail_enabled": False,
     "gmail_auth_mode": "app_password",  # "app_password" | "oauth2"
@@ -191,6 +192,21 @@ def init_metis_schema(conn: sqlite3.Connection) -> None:
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL
         );
+
+        CREATE TABLE IF NOT EXISTS metis_tasks (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            title TEXT NOT NULL,
+            notes TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'open',
+            due_at TEXT,
+            notified_at TEXT,
+            completed_at TEXT,
+            source TEXT NOT NULL DEFAULT 'user',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_metis_tasks_status_due ON metis_tasks(status, due_at);
         """
     )
 
@@ -254,6 +270,7 @@ def normalize_metis_config(raw: Any) -> Dict[str, Any]:
         "proactive_holding_alerts",
         "proactive_sports_alerts",
         "proactive_email_morning_digest",
+        "web_search_enabled",
         "gmail_enabled",
         "telegram_enabled",
     ):
@@ -363,6 +380,7 @@ def mask_metis_config(cfg: Dict[str, Any]) -> Dict[str, Any]:
         "proactive_sports_alerts": c["proactive_sports_alerts"],
         "proactive_email_morning_digest": c["proactive_email_morning_digest"],
         "telegram_nudge_filter": c["telegram_nudge_filter"],
+        "web_search_enabled": c["web_search_enabled"],
         "gmail_enabled": c["gmail_enabled"],
         "gmail_auth_mode": c["gmail_auth_mode"],
         "gmail_address": c["gmail_address"],
@@ -1138,3 +1156,798 @@ def control_desk_timer(
     if emit_ui_command:
         push_ui_command({"type": "desk_timer", "timer": out})
     return out
+
+
+# ── Credenza Desk Pad Persistence & Control ───────────────────────────────────
+
+DESK_PAD_MAX_CHARS = 20000
+
+DEFAULT_DESK_PAD: Dict[str, Any] = {
+    "content": "",
+    "version": 0,
+    "updated_at": "",
+    "updated_by": "user",
+}
+
+
+def _load_raw_desk_pad(conn: sqlite3.Connection) -> Dict[str, Any]:
+    row = conn.execute(
+        "SELECT value FROM core_settings WHERE key = 'metis_desk_pad'"
+    ).fetchone()
+    raw: Any = {}
+    if row and row["value"]:
+        try:
+            raw = json.loads(row["value"])
+        except Exception:
+            raw = {}
+    state = dict(DEFAULT_DESK_PAD)
+    if isinstance(raw, dict):
+        for k in DEFAULT_DESK_PAD:
+            if k in raw:
+                state[k] = raw[k]
+    state["content"] = str(state.get("content") or "")[:DESK_PAD_MAX_CHARS]
+    state["version"] = int(state.get("version") or 0)
+    state["updated_at"] = str(state.get("updated_at") or "")
+    state["updated_by"] = str(state.get("updated_by") or "user")
+    return state
+
+
+def _save_raw_desk_pad(conn: sqlite3.Connection, state: Dict[str, Any]) -> None:
+    clean = {k: state.get(k, DEFAULT_DESK_PAD[k]) for k in DEFAULT_DESK_PAD}
+    conn.execute(
+        "INSERT INTO core_settings (key, value) VALUES ('metis_desk_pad', ?) "
+        "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        (json.dumps(clean),),
+    )
+    conn.commit()
+
+
+def get_desk_pad(conn: sqlite3.Connection) -> Dict[str, Any]:
+    """Read current shared Credenza Desk Pad state from SQLite."""
+    state = _load_raw_desk_pad(conn)
+    text = state["content"]
+    return {
+        **state,
+        "char_count": len(text),
+        "line_count": len(text.splitlines()) if text else 0,
+    }
+
+
+def manage_desk_pad(
+    conn: sqlite3.Connection,
+    *,
+    action: str = "read",
+    content: Optional[str] = None,
+    updated_by: str = "user",
+    emit_ui_command: bool = True,
+) -> Dict[str, Any]:
+    """Read or mutate shared Desk Pad state and optionally emit a cross-window UI command."""
+    act = (action or "read").strip().lower()
+    if act in ("read", "get", "status"):
+        return get_desk_pad(conn)
+
+    state = _load_raw_desk_pad(conn)
+    existing = state["content"]
+
+    if act in ("append", "add"):
+        addition = str(content or "")
+        if not addition.strip():
+            raise ValueError("content is required for append")
+        if existing:
+            sep = "" if existing.endswith("\n") else "\n"
+            next_content = (existing + sep + addition)[:DESK_PAD_MAX_CHARS]
+        else:
+            next_content = addition[:DESK_PAD_MAX_CHARS]
+    elif act == "prepend":
+        addition = str(content or "")
+        if not addition.strip():
+            raise ValueError("content is required for prepend")
+        if existing:
+            sep = "" if addition.endswith("\n") else "\n"
+            next_content = (addition + sep + existing)[:DESK_PAD_MAX_CHARS]
+        else:
+            next_content = addition[:DESK_PAD_MAX_CHARS]
+    elif act in ("replace", "set", "write"):
+        next_content = str(content or "")[:DESK_PAD_MAX_CHARS]
+    elif act == "clear":
+        next_content = ""
+    else:
+        raise ValueError(f"Unsupported desk pad action: {action}")
+
+    state["content"] = next_content
+    state["version"] = int(state.get("version") or 0) + 1
+    state["updated_at"] = datetime.now(timezone.utc).isoformat()
+    state["updated_by"] = (updated_by or "user").strip() or "user"
+    _save_raw_desk_pad(conn, state)
+
+    out = get_desk_pad(conn)
+    if emit_ui_command:
+        push_ui_command({"type": "desk_pad", "pad": out})
+    return out
+
+
+# ── Reminders & To-Dos (metis_tasks) ──────────────────────────────────────────
+
+import re as _re
+
+TASK_STATUSES = ("open", "done")
+TASK_SNOOZE_PRESETS = ("15m", "1h", "3h", "tomorrow")
+_WEEKDAY_MAP = {
+    "mon": 0, "monday": 0,
+    "tue": 1, "tues": 1, "tuesday": 1,
+    "wed": 2, "wednesday": 2,
+    "thu": 3, "thur": 3, "thurs": 3, "thursday": 3,
+    "fri": 4, "friday": 4,
+    "sat": 5, "saturday": 5,
+    "sun": 6, "sunday": 6,
+}
+_MONTH_MAP = {
+    "jan": 1, "january": 1,
+    "feb": 2, "february": 2,
+    "mar": 3, "march": 3,
+    "apr": 4, "april": 4,
+    "may": 5,
+    "jun": 6, "june": 6,
+    "jul": 7, "july": 7,
+    "aug": 8, "august": 8,
+    "sep": 9, "sept": 9, "september": 9,
+    "oct": 10, "october": 10,
+    "nov": 11, "november": 11,
+    "dec": 12, "december": 12,
+}
+
+
+def _et_zone():
+    try:
+        return ZoneInfo("America/New_York")
+    except Exception:
+        return timezone(timedelta(hours=-5))
+
+
+def _ensure_utc(now_utc: Optional[datetime] = None) -> datetime:
+    dt = now_utc or datetime.now(timezone.utc)
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def _to_utc_iso(dt: datetime) -> str:
+    return _ensure_utc(dt).replace(microsecond=0).isoformat()
+
+
+def _parse_iso_dt(raw: Optional[str]) -> Optional[datetime]:
+    s = str(raw or "").strip()
+    if not s:
+        return None
+    if s.endswith("Z"):
+        s = s[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(s)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=_et_zone())
+    return dt.astimezone(timezone.utc)
+
+
+def _parse_clock_fragment(text: Optional[str], default_hour: int = 9, default_min: int = 0) -> tuple[int, int]:
+    """Parse time-of-day fragments like '5pm', '9:30 am', '14:00', 'noon', 'evening'."""
+    t = (text or "").strip().lower()
+    if not t:
+        return default_hour, default_min
+    t = _re.sub(r"^(?:at|around|by)\s+", "", t).strip()
+    if t in ("noon", "12pm", "12:00pm"):
+        return 12, 0
+    if t in ("midnight", "12am", "12:00am"):
+        return 0, 0
+    if t in ("morning", "this morning"):
+        return 9, 0
+    if t in ("afternoon", "this afternoon"):
+        return 14, 0
+    if t in ("evening", "tonight", "this evening"):
+        return 19, 0
+    m = _re.match(r"^(\d{1,2})(?::(\d{2}))?\s*(am|pm)?$", t)
+    if not m:
+        raise ValueError(f"Unrecognized time expression: {text}")
+    hour = int(m.group(1))
+    minute = int(m.group(2) or 0)
+    ampm = (m.group(3) or "").lower()
+    if minute < 0 or minute > 59:
+        raise ValueError(f"Invalid minute in time expression: {text}")
+    if ampm:
+        if hour < 1 or hour > 12:
+            raise ValueError(f"Invalid 12h hour in time expression: {text}")
+        if ampm == "am":
+            hour = 0 if hour == 12 else hour
+        else:
+            hour = 12 if hour == 12 else hour + 12
+    elif hour < 0 or hour > 23:
+        raise ValueError(f"Invalid 24h hour in time expression: {text}")
+    return hour, minute
+
+
+def parse_natural_due_at(
+    raw: Optional[str],
+    now_utc: Optional[datetime] = None,
+) -> Optional[str]:
+    """Parse ISO or natural-language due date/time into a canonical UTC ISO string.
+
+    Naive dates/times default to America/New_York (ET) so reminders match
+    Metis quiet hours and market-hours expectations.
+    """
+    text = str(raw or "").strip()
+    if not text or text.lower() in ("none", "null", "clear", "no due date"):
+        return None
+
+    now = _ensure_utc(now_utc)
+    et_tz = _et_zone()
+    now_et = now.astimezone(et_tz)
+
+    # 1. Exact ISO date or datetime
+    if _re.match(r"^\d{4}-\d{2}-\d{2}$", text):
+        y, mo, d = map(int, text.split("-"))
+        target_et = datetime(y, mo, d, 9, 0, tzinfo=et_tz)
+        return _to_utc_iso(target_et)
+    if _re.match(r"^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}", text):
+        dt = _parse_iso_dt(text)
+        if dt is not None:
+            return _to_utc_iso(dt)
+
+    norm = _re.sub(r"\s+", " ", text.lower().strip()).rstrip(".!?")
+    norm = _re.sub(r"\b(?:et|est|edt)\b$", "", norm).strip()
+
+    # 2. Relative offsets: "in 2 hours", "15m", "in 3 days", "in half an hour"
+    if norm in ("in half an hour", "half an hour", "in 30 mins"):
+        return _to_utc_iso(now + timedelta(minutes=30))
+    if norm in ("in an hour", "an hour", "in 1 hour"):
+        return _to_utc_iso(now + timedelta(hours=1))
+    m_rel = _re.match(
+        r"^(?:in\s+)?(\d+)\s*(m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days|w|wk|wks|week|weeks)$",
+        norm,
+    )
+    if m_rel:
+        val = int(m_rel.group(1))
+        unit = m_rel.group(2)[0]
+        if unit == "m":
+            return _to_utc_iso(now + timedelta(minutes=val))
+        if unit == "h":
+            return _to_utc_iso(now + timedelta(hours=val))
+        if unit == "d":
+            return _to_utc_iso(now + timedelta(days=val))
+        return _to_utc_iso(now + timedelta(weeks=val))
+
+    # 3. Tonight / this morning / this afternoon / this evening
+    if norm in ("tonight", "this evening"):
+        target_et = now_et.replace(hour=19, minute=0, second=0, microsecond=0)
+        if target_et <= now_et:
+            target_et += timedelta(days=1)
+        return _to_utc_iso(target_et)
+    if norm == "this morning":
+        target_et = now_et.replace(hour=9, minute=0, second=0, microsecond=0)
+        if target_et <= now_et:
+            target_et += timedelta(days=1)
+        return _to_utc_iso(target_et)
+    if norm == "this afternoon":
+        target_et = now_et.replace(hour=14, minute=0, second=0, microsecond=0)
+        if target_et <= now_et:
+            target_et += timedelta(days=1)
+        return _to_utc_iso(target_et)
+
+    # 4. Today / Tomorrow / Tmrw (+ optional time)
+    m_day = _re.match(r"^(today|tomorrow|tmrw)(?:\s+(.+))?$", norm)
+    if m_day:
+        day_kw = m_day.group(1)
+        time_part = m_day.group(2)
+        base_date = now_et.date() if day_kw == "today" else (now_et.date() + timedelta(days=1))
+        hour, minute = _parse_clock_fragment(time_part, default_hour=9, default_min=0)
+        target_et = datetime(base_date.year, base_date.month, base_date.day, hour, minute, tzinfo=et_tz)
+        if day_kw == "today" and not time_part and target_et <= now_et:
+            target_et = now_et.replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)
+        return _to_utc_iso(target_et)
+
+    # 5. Weekday (+ optional 'next' and optional time): "Fri 3pm", "next monday at 9am"
+    m_wk = _re.match(r"^(?:(next|this)\s+)?([a-z]+)(?:\s+(.+))?$", norm)
+    if m_wk and m_wk.group(2) in _WEEKDAY_MAP:
+        prefix = m_wk.group(1) or ""
+        target_wd = _WEEKDAY_MAP[m_wk.group(2)]
+        hour, minute = _parse_clock_fragment(m_wk.group(3), default_hour=9, default_min=0)
+        days_ahead = (target_wd - now_et.weekday()) % 7
+        if prefix == "next":
+            days_ahead = days_ahead + 7 if days_ahead == 0 else days_ahead
+        elif days_ahead == 0:
+            candidate_today = datetime(
+                now_et.year, now_et.month, now_et.day, hour, minute, tzinfo=et_tz
+            )
+            if candidate_today <= now_et:
+                days_ahead = 7
+        target_date = now_et.date() + timedelta(days=days_ahead)
+        target_et = datetime(target_date.year, target_date.month, target_date.day, hour, minute, tzinfo=et_tz)
+        return _to_utc_iso(target_et)
+
+    # 6. Month Day or M/D (+ optional time): "Dec 20 at 3pm", "12/20 5pm"
+    m_md = _re.match(r"^([a-z]+)\s+(\d{1,2})(?:st|nd|rd|th)?(?:\s+(.+))?$", norm)
+    if m_md and m_md.group(1) in _MONTH_MAP:
+        mo = _MONTH_MAP[m_md.group(1)]
+        d = int(m_md.group(2))
+        hour, minute = _parse_clock_fragment(m_md.group(3), default_hour=9, default_min=0)
+        year = now_et.year
+        target_et = datetime(year, mo, d, hour, minute, tzinfo=et_tz)
+        if target_et <= now_et - timedelta(hours=12):
+            target_et = datetime(year + 1, mo, d, hour, minute, tzinfo=et_tz)
+        return _to_utc_iso(target_et)
+
+    m_slash = _re.match(r"^(\d{1,2})/(\d{1,2})(?:/(\d{2,4}))?(?:\s+(.+))?$", norm)
+    if m_slash:
+        mo = int(m_slash.group(1))
+        d = int(m_slash.group(2))
+        yr_raw = m_slash.group(3)
+        year = int(yr_raw) if yr_raw else now_et.year
+        if year < 100:
+            year += 2000
+        hour, minute = _parse_clock_fragment(m_slash.group(4), default_hour=9, default_min=0)
+        target_et = datetime(year, mo, d, hour, minute, tzinfo=et_tz)
+        if not yr_raw and target_et <= now_et - timedelta(hours=12):
+            target_et = datetime(year + 1, mo, d, hour, minute, tzinfo=et_tz)
+        return _to_utc_iso(target_et)
+
+    # 7. Standalone clock time: "at 5pm", "5pm", "17:30", "noon"
+    hour, minute = _parse_clock_fragment(norm, default_hour=9, default_min=0)
+    target_et = datetime(now_et.year, now_et.month, now_et.day, hour, minute, tzinfo=et_tz)
+    if target_et <= now_et:
+        target_et += timedelta(days=1)
+    return _to_utc_iso(target_et)
+
+
+def _try_parse_due_at(raw: Optional[str], now_utc: Optional[datetime] = None) -> Optional[str]:
+    if not raw or not str(raw).strip():
+        return None
+    try:
+        return parse_natural_due_at(raw, now_utc=now_utc)
+    except ValueError:
+        return None
+
+
+def parse_quick_task_command(
+    text: str,
+    now_utc: Optional[datetime] = None,
+) -> Optional[Dict[str, Any]]:
+    """Detect zero-LLM reminder/to-do quick-capture prefixes.
+
+    Examples:
+      new reminder - "add reminders to metis"
+      reminder: check NVDA earnings tomorrow 9am
+      todo: review portfolio concentration
+      remind me to check SNDK in 2 hours
+    """
+    raw = str(text or "").strip()
+    if not raw:
+        return None
+
+    m = _re.match(
+        r"^(?:new\s+reminder|reminder|new\s+to-?do|to-?do|new\s+task|task)\s*(?::|-+|—)\s*(.+)$",
+        raw,
+        flags=_re.IGNORECASE | _re.DOTALL,
+    )
+    if not m:
+        m = _re.match(
+            r"^remind\s+me\s*(?:[:\-—]\s*|\s+to\s+)(.+)$",
+            raw,
+            flags=_re.IGNORECASE | _re.DOTALL,
+        )
+    if not m:
+        return None
+
+    body = m.group(1).strip()
+    if not body:
+        return None
+
+    title = body
+    due_at: Optional[str] = None
+    due_raw = ""
+
+    # Quoted title with optional trailing schedule phrase: "task title" tomorrow 9am
+    q_match = _re.match(r'^([\"\u201c\'])(.+?)\1(?:\s*[-—,@]?\s*(.+))?$', body)
+    if q_match and len(q_match.group(2).strip()) >= 1:
+        title = q_match.group(2).strip()
+        tail = (q_match.group(3) or "").strip()
+        tail = _re.sub(r"^(?:due|by|on)\s+", "", tail, flags=_re.IGNORECASE).strip()
+        if tail:
+            parsed = _try_parse_due_at(tail, now_utc=now_utc)
+            if parsed:
+                due_at = parsed
+                due_raw = tail
+    else:
+        # Unquoted body: inspect trailing explicit separators or natural time suffix
+        split_patterns = (
+            r"^(.+?)\s+(?:due|@)\s+(.+)$",
+            r"^(.+?)\s+((?:in\s+\d+\s*(?:m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days|w|wk|wks|week|weeks))|(?:in\s+(?:an\s+hour|half\s+an\s+hour))|(?:(?:today|tomorrow|tmrw|tonight|this\s+(?:morning|afternoon|evening)|(?:next\s+)?(?:mon|monday|tue|tues|tuesday|wed|wednesday|thu|thur|thurs|thursday|fri|friday|sat|saturday|sun|sunday))(?:\s+(?:at\s+)?(?:\d{1,2}(?::\d{2})?\s*(?:am|pm)?|noon|midnight|morning|afternoon|evening))?)|(?:at\s+(?:\d{1,2}(?::\d{2})?\s*(?:am|pm)|noon|midnight)))$",
+        )
+        for pat in split_patterns:
+            sm = _re.match(pat, body, flags=_re.IGNORECASE)
+            if sm:
+                cand_title = sm.group(1).strip().strip("\"\u201c\u201d'").strip()
+                cand_due = sm.group(2).strip()
+                parsed = _try_parse_due_at(cand_due, now_utc=now_utc)
+                if cand_title and parsed:
+                    title = cand_title
+                    due_at = parsed
+                    due_raw = cand_due
+                    break
+        title = title.strip().strip("\"\u201c\u201d'").strip()
+
+    if not title:
+        return None
+    return {
+        "title": title[:200],
+        "due_at": due_at,
+        "due_raw": due_raw,
+        "kind": "reminder" if due_at else "todo",
+    }
+
+
+def _row_to_task(r: sqlite3.Row, now_utc: Optional[datetime] = None) -> Dict[str, Any]:
+    now = _ensure_utc(now_utc)
+    due_at = str(r["due_at"]) if r["due_at"] else None
+    status = str(r["status"] or "open")
+    due_dt = _parse_iso_dt(due_at) if due_at else None
+    is_overdue = bool(status == "open" and due_dt is not None and due_dt <= now)
+    return {
+        "id": int(r["id"]),
+        "title": str(r["title"]),
+        "notes": str(r["notes"] or ""),
+        "status": status,
+        "kind": "reminder" if due_at else "todo",
+        "due_at": due_at,
+        "is_overdue": is_overdue,
+        "notified_at": str(r["notified_at"]) if r["notified_at"] else None,
+        "completed_at": str(r["completed_at"]) if r["completed_at"] else None,
+        "source": str(r["source"] or "user"),
+        "created_at": str(r["created_at"]),
+        "updated_at": str(r["updated_at"]),
+    }
+
+
+def list_tasks(
+    conn: sqlite3.Connection,
+    *,
+    status: Optional[str] = "open",
+    limit: int = 80,
+    now_utc: Optional[datetime] = None,
+) -> List[Dict[str, Any]]:
+    st = (status or "all").strip().lower()
+    sql = "SELECT * FROM metis_tasks WHERE 1=1"
+    params: List[Any] = []
+    if st in ("open", "done"):
+        sql += " AND status = ?"
+        params.append(st)
+    sql += (
+        " ORDER BY CASE WHEN status = 'open' THEN 0 ELSE 1 END ASC, "
+        "CASE WHEN due_at IS NULL THEN 1 ELSE 0 END ASC, "
+        "due_at ASC, id DESC LIMIT ?"
+    )
+    params.append(max(1, min(200, int(limit))))
+    rows = conn.execute(sql, params).fetchall()
+    return [_row_to_task(r, now_utc=now_utc) for r in rows]
+
+
+def get_task(
+    conn: sqlite3.Connection,
+    task_id: int,
+    now_utc: Optional[datetime] = None,
+) -> Optional[Dict[str, Any]]:
+    row = conn.execute("SELECT * FROM metis_tasks WHERE id = ?", (int(task_id),)).fetchone()
+    return _row_to_task(row, now_utc=now_utc) if row else None
+
+
+def create_task(
+    conn: sqlite3.Connection,
+    *,
+    title: str,
+    notes: str = "",
+    due_at: Optional[str] = None,
+    source: str = "user",
+    now_utc: Optional[datetime] = None,
+) -> Dict[str, Any]:
+    clean_title = (title or "").strip()[:200]
+    if not clean_title:
+        raise ValueError("Task title is required.")
+    clean_notes = (notes or "").strip()[:2000]
+    normalized_due = parse_natural_due_at(due_at, now_utc=now_utc) if due_at else None
+    now_iso = _to_utc_iso(_ensure_utc(now_utc))
+    cur = conn.execute(
+        """
+        INSERT INTO metis_tasks (title, notes, status, due_at, notified_at, completed_at, source, created_at, updated_at)
+        VALUES (?, ?, 'open', ?, NULL, NULL, ?, ?, ?)
+        """,
+        (clean_title, clean_notes, normalized_due, (source or "user").strip()[:32], now_iso, now_iso),
+    )
+    conn.commit()
+    return get_task(conn, int(cur.lastrowid), now_utc=now_utc)  # type: ignore[return-value]
+
+
+_UNSET = object()
+
+
+def update_task(
+    conn: sqlite3.Connection,
+    task_id: int,
+    *,
+    title: Optional[str] = None,
+    notes: Optional[str] = None,
+    status: Optional[str] = None,
+    due_at: Any = _UNSET,
+    now_utc: Optional[datetime] = None,
+) -> Dict[str, Any]:
+    existing = get_task(conn, task_id, now_utc=now_utc)
+    if existing is None:
+        raise ValueError(f"Task #{task_id} not found.")
+
+    next_title = existing["title"] if title is None else (title.strip()[:200] or existing["title"])
+    next_notes = existing["notes"] if notes is None else notes.strip()[:2000]
+
+    next_status = existing["status"]
+    if status is not None:
+        st = status.strip().lower()
+        if st not in TASK_STATUSES:
+            raise ValueError(f"Invalid status '{status}'. Use 'open' or 'done'.")
+        next_status = st
+
+    next_due = existing["due_at"]
+    due_changed = False
+    if due_at is not _UNSET:
+        normalized_due = parse_natural_due_at(due_at, now_utc=now_utc) if due_at else None
+        due_changed = normalized_due != existing["due_at"]
+        next_due = normalized_due
+
+    now_iso = _to_utc_iso(_ensure_utc(now_utc))
+    next_completed_at = existing["completed_at"]
+    next_notified_at = existing["notified_at"]
+
+    if next_status == "done" and existing["status"] != "done":
+        next_completed_at = now_iso
+    elif next_status == "open" and existing["status"] == "done":
+        next_completed_at = None
+        next_notified_at = None
+
+    if due_changed:
+        next_notified_at = None
+
+    conn.execute(
+        """
+        UPDATE metis_tasks
+        SET title = ?, notes = ?, status = ?, due_at = ?, notified_at = ?, completed_at = ?, updated_at = ?
+        WHERE id = ?
+        """,
+        (next_title, next_notes, next_status, next_due, next_notified_at, next_completed_at, now_iso, int(task_id)),
+    )
+    conn.commit()
+    return get_task(conn, int(task_id), now_utc=now_utc)  # type: ignore[return-value]
+
+
+def snooze_task(
+    conn: sqlite3.Connection,
+    task_id: int,
+    preset_or_due: str = "1h",
+    *,
+    now_utc: Optional[datetime] = None,
+) -> Dict[str, Any]:
+    existing = get_task(conn, task_id, now_utc=now_utc)
+    if existing is None:
+        raise ValueError(f"Task #{task_id} not found.")
+    now = _ensure_utc(now_utc)
+    p = (preset_or_due or "1h").strip().lower()
+    if p in ("15m", "15min", "15"):
+        new_due = _to_utc_iso(now + timedelta(minutes=15))
+    elif p in ("1h", "1hr", "60m"):
+        new_due = _to_utc_iso(now + timedelta(hours=1))
+    elif p in ("3h", "3hr"):
+        new_due = _to_utc_iso(now + timedelta(hours=3))
+    elif p in ("tomorrow", "1d"):
+        new_due = parse_natural_due_at("tomorrow 9am", now_utc=now)
+    else:
+        new_due = parse_natural_due_at(preset_or_due, now_utc=now)
+        if not new_due:
+            raise ValueError("Snooze target time cannot be empty.")
+
+    now_iso = _to_utc_iso(now)
+    conn.execute(
+        """
+        UPDATE metis_tasks
+        SET status = 'open', due_at = ?, notified_at = NULL, completed_at = NULL, updated_at = ?
+        WHERE id = ?
+        """,
+        (new_due, now_iso, int(task_id)),
+    )
+    conn.commit()
+    return get_task(conn, int(task_id), now_utc=now)  # type: ignore[return-value]
+
+
+def delete_task(conn: sqlite3.Connection, task_id: int) -> bool:
+    cur = conn.execute("DELETE FROM metis_tasks WHERE id = ?", (int(task_id),))
+    conn.commit()
+    return cur.rowcount > 0
+
+
+def list_due_unnotified_tasks(
+    conn: sqlite3.Connection,
+    *,
+    now_utc: Optional[datetime] = None,
+    limit: int = 12,
+) -> List[Dict[str, Any]]:
+    now = _ensure_utc(now_utc)
+    rows = conn.execute(
+        """
+        SELECT * FROM metis_tasks
+        WHERE status = 'open' AND due_at IS NOT NULL AND notified_at IS NULL
+        ORDER BY due_at ASC, id ASC
+        LIMIT ?
+        """,
+        (max(1, min(50, int(limit) * 3)),),
+    ).fetchall()
+    due: List[Dict[str, Any]] = []
+    for r in rows:
+        task = _row_to_task(r, now_utc=now)
+        due_dt = _parse_iso_dt(task["due_at"])
+        if due_dt is not None and due_dt <= now:
+            due.append(task)
+            if len(due) >= limit:
+                break
+    return due
+
+
+def mark_task_notified(
+    conn: sqlite3.Connection,
+    task_id: int,
+    *,
+    now_utc: Optional[datetime] = None,
+) -> None:
+    now_iso = _to_utc_iso(_ensure_utc(now_utc))
+    conn.execute(
+        "UPDATE metis_tasks SET notified_at = ?, updated_at = ? WHERE id = ?",
+        (now_iso, now_iso, int(task_id)),
+    )
+    conn.commit()
+
+
+def format_due_label_et(due_at: Optional[str]) -> str:
+    dt = _parse_iso_dt(due_at)
+    if dt is None:
+        return ""
+    et = dt.astimezone(_et_zone())
+    hour12 = et.strftime("%I").lstrip("0") or "12"
+    ampm = et.strftime("%p").lower()
+    return f"{et.strftime('%b %d')} {hour12}:{et.strftime('%M')}{ampm} ET"
+
+
+def get_task_rollup_summary(
+    conn: sqlite3.Connection,
+    *,
+    now_utc: Optional[datetime] = None,
+) -> Dict[str, Any]:
+    now = _ensure_utc(now_utc)
+    et_today = now.astimezone(_et_zone()).date()
+    open_tasks = list_tasks(conn, status="open", limit=100, now_utc=now)
+    overdue: List[Dict[str, Any]] = []
+    due_today: List[Dict[str, Any]] = []
+    upcoming_reminders: List[Dict[str, Any]] = []
+    todos: List[Dict[str, Any]] = []
+    for t in open_tasks:
+        if t["due_at"]:
+            due_dt = _parse_iso_dt(t["due_at"])
+            if due_dt is not None:
+                due_et = due_dt.astimezone(_et_zone())
+                if due_dt <= now:
+                    overdue.append(t)
+                elif due_et.date() == et_today:
+                    due_today.append(t)
+                else:
+                    upcoming_reminders.append(t)
+        else:
+            todos.append(t)
+    return {
+        "open_count": len(open_tasks),
+        "overdue_count": len(overdue),
+        "due_today_count": len(due_today),
+        "upcoming_count": len(upcoming_reminders),
+        "todo_count": len(todos),
+        "overdue_items": overdue[:8],
+        "due_today_items": due_today[:8],
+        "upcoming_items": upcoming_reminders[:5],
+        "todos": todos[:8],
+    }
+
+
+def _find_target_task(
+    conn: sqlite3.Connection,
+    *,
+    task_id: Optional[int] = None,
+    match_query: Optional[str] = None,
+    title: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
+    if task_id is not None:
+        hit = get_task(conn, int(task_id))
+        if hit is not None:
+            return hit
+    for q_raw in (match_query, title):
+        q = (q_raw or "").strip()
+        if not q:
+            continue
+        row = conn.execute(
+            "SELECT * FROM metis_tasks WHERE LOWER(title) = LOWER(?) ORDER BY CASE WHEN status='open' THEN 0 ELSE 1 END, id DESC LIMIT 1",
+            (q,),
+        ).fetchone()
+        if row:
+            return _row_to_task(row)
+    mq = (match_query or title or "").strip()
+    if mq:
+        like = f"%{mq}%"
+        row = conn.execute(
+            "SELECT * FROM metis_tasks WHERE LOWER(title) LIKE LOWER(?) OR LOWER(notes) LIKE LOWER(?) ORDER BY CASE WHEN status='open' THEN 0 ELSE 1 END, id DESC LIMIT 1",
+            (like, like),
+        ).fetchone()
+        if row:
+            return _row_to_task(row)
+    return None
+
+
+def resolve_and_manage_task(
+    conn: sqlite3.Connection,
+    *,
+    action: str = "list",
+    task_id: Optional[int] = None,
+    match_query: Optional[str] = None,
+    title: Optional[str] = None,
+    notes: Optional[str] = None,
+    due_at: Optional[str] = None,
+    snooze: Optional[str] = None,
+    status_filter: Optional[str] = "open",
+    source: str = "metis",
+) -> Dict[str, Any]:
+    """Create, list, update, complete, reopen, snooze, or delete Metis tasks/reminders."""
+    act = (action or "list").strip().lower()
+    if act in ("list", "read", "status"):
+        tasks = list_tasks(conn, status=status_filter or "open", limit=40)
+        return {"status": "ok", "count": len(tasks), "tasks": tasks}
+
+    if act in ("create", "add", "remind"):
+        task = create_task(
+            conn,
+            title=title or (match_query or ""),
+            notes=notes or "",
+            due_at=due_at,
+            source=source,
+        )
+        return {"status": "created", "task": task}
+
+    target = _find_target_task(conn, task_id=task_id, match_query=match_query, title=title)
+    if target is None:
+        raise ValueError("No matching reminder or to-do found.")
+
+    if act in ("complete", "done", "finish", "check"):
+        updated = update_task(conn, target["id"], status="done")
+        return {"status": "completed", "task": updated}
+
+    if act in ("reopen", "open", "uncheck"):
+        updated = update_task(conn, target["id"], status="open")
+        return {"status": "reopened", "task": updated}
+
+    if act == "snooze":
+        updated = snooze_task(conn, target["id"], snooze or due_at or "1h")
+        return {"status": "snoozed", "task": updated}
+
+    if act == "update":
+        updated = update_task(
+            conn,
+            target["id"],
+            title=title,
+            notes=notes,
+            due_at=due_at if due_at is not None else _UNSET,
+        )
+        return {"status": "updated", "task": updated}
+
+    if act == "delete":
+        delete_task(conn, target["id"])
+        return {"status": "deleted", "deleted_id": target["id"], "title": target["title"]}
+
+    raise ValueError(f"Unsupported task action '{action}'.")
+

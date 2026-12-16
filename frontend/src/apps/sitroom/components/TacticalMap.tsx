@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
-import type { ConflictEvent, StrategicSite, TacticalOverlay } from "../types";
+import type { AcledMapPoint, ConflictEvent, MilAirAircraft, PhysicalHazardItem, StrategicSite, TacticalOverlay } from "../types";
 
 type BasemapMode = "tactical" | "canvas" | "satellite";
 
@@ -12,11 +12,18 @@ interface Props {
   events: ConflictEvent[];
   sites: StrategicSite[];
   overlays?: TacticalOverlay[];
+  acledPoints?: AcledMapPoint[];
+  milAir?: MilAirAircraft[];
+  hazards?: PhysicalHazardItem[];
   showIncidents: boolean;
   showSites: boolean;
   showOverlays?: boolean;
+  showAcled?: boolean;
+  showMilAir?: boolean;
+  showHazards?: boolean;
   selectedId: string | null;
   selectedClusterKey?: string | null;
+  heightClass?: string;
   onSelectEvent: (ev: ConflictEvent) => void;
   onSelectCluster?: (events: ConflictEvent[], locationName: string, clusterKey: string) => void;
   onSelectSite: (site: StrategicSite) => void;
@@ -66,11 +73,18 @@ export const TacticalMap: React.FC<Props> = ({
   events,
   sites,
   overlays = [],
+  acledPoints = [],
+  milAir = [],
+  hazards = [],
   showIncidents,
   showSites,
   showOverlays = true,
+  showAcled = true,
+  showMilAir = false,
+  showHazards = false,
   selectedId,
   selectedClusterKey = null,
+  heightClass = "h-[65vh] min-h-[540px]",
   onSelectEvent,
   onSelectCluster,
   onSelectSite,
@@ -80,6 +94,9 @@ export const TacticalMap: React.FC<Props> = ({
   const mapRef = useRef<L.Map | null>(null);
   const tileGroupRef = useRef<L.LayerGroup | null>(null);
   const overlaysLayerRef = useRef<L.LayerGroup | null>(null);
+  const acledLayerRef = useRef<L.LayerGroup | null>(null);
+  const hazardsLayerRef = useRef<L.LayerGroup | null>(null);
+  const milAirLayerRef = useRef<L.LayerGroup | null>(null);
   const incidentsLayerRef = useRef<L.LayerGroup | null>(null);
   const sitesLayerRef = useRef<L.LayerGroup | null>(null);
   const lastViewRef = useRef<string>("");
@@ -97,12 +114,18 @@ export const TacticalMap: React.FC<Props> = ({
 
     const tileGroup = L.layerGroup().addTo(map);
     const overlaysLayer = L.layerGroup().addTo(map);
+    const acledLayer = L.layerGroup().addTo(map);
+    const hazardsLayer = L.layerGroup().addTo(map);
     const incidentsLayer = L.layerGroup().addTo(map);
     const sitesLayer = L.layerGroup().addTo(map);
+    const milAirLayer = L.layerGroup().addTo(map);
 
     mapRef.current = map;
     tileGroupRef.current = tileGroup;
     overlaysLayerRef.current = overlaysLayer;
+    acledLayerRef.current = acledLayer;
+    hazardsLayerRef.current = hazardsLayer;
+    milAirLayerRef.current = milAirLayer;
     incidentsLayerRef.current = incidentsLayer;
     sitesLayerRef.current = sitesLayer;
     lastViewRef.current = `${centerLat}:${centerLng}:${zoom}`;
@@ -117,12 +140,19 @@ export const TacticalMap: React.FC<Props> = ({
       observer.observe(containerRef.current);
     }
 
+    const rafId = window.requestAnimationFrame(() => {
+      map.invalidateSize({ animate: false });
+      map.setView([centerLat, centerLng], zoom, { animate: false });
+    });
+
     return () => {
+      window.cancelAnimationFrame(rafId);
       observer?.disconnect();
       map.remove();
       mapRef.current = null;
       tileGroupRef.current = null;
       overlaysLayerRef.current = null;
+      acledLayerRef.current = null;
       incidentsLayerRef.current = null;
       sitesLayerRef.current = null;
     };
@@ -360,13 +390,148 @@ export const TacticalMap: React.FC<Props> = ({
     }
   }, [sites, showSites, selectedId, onSelectSite]);
 
+  useEffect(() => {
+    const layer = acledLayerRef.current;
+    if (!layer) return;
+    layer.clearLayers();
+    if (!showAcled || acledPoints.length === 0) return;
+
+    for (const pt of acledPoints) {
+      const hasViolent = pt.fatalities > 0 || pt.violent_events >= Math.max(1, pt.events * 0.4);
+      const color = pt.fatalities >= 10 ? "#f59e0b" : hasViolent ? "#c084fc" : "#a855f7";
+      const radius = Math.min(26, Math.max(6, 5 + Math.sqrt(Math.max(1, pt.events)) * 1.45));
+      const circle = L.circleMarker([pt.lat, pt.lng], {
+        radius,
+        color,
+        weight: 1.5,
+        opacity: 0.85,
+        fillColor: color,
+        fillOpacity: 0.28,
+      });
+
+      const trendText =
+        pt.trend_pct != null ? `${pt.trend_pct >= 0 ? "+" : ""}${pt.trend_pct.toFixed(1)}% vs prior 4w` : "baseline";
+      const popText =
+        pt.max_population_exposure > 0
+          ? `Max Pop. Exposed (1w peak): ${pt.max_population_exposure.toLocaleString()}`
+          : "";
+
+      circle.bindTooltip(
+        `<div style="max-width:250px;">
+          <div style="font-weight:700;color:${color};font-size:10px;text-transform:uppercase;">
+            ACLED ADMIN-1 · ${escHtml(pt.admin1)}, ${escHtml(pt.country)}
+          </div>
+          <div style="margin-top:3px;font-size:11px;line-height:1.35;">
+            <strong>${pt.events.toLocaleString()}</strong> events (4w) · <strong>${pt.fatalities.toLocaleString()}</strong> fatalities<br/>
+            Top: ${escHtml(pt.top_event_type)}<br/>
+            Trend: ${escHtml(trendText)} · Wk ${escHtml(pt.latest_week)}
+            ${popText ? `<br/>${escHtml(popText)}` : ""}
+          </div>
+        </div>`,
+        { direction: "top", opacity: 0.96, className: "sitroom-tooltip" }
+      );
+      circle.addTo(layer);
+    }
+  }, [acledPoints, showAcled]);
+
+  useEffect(() => {
+    const layer = hazardsLayerRef.current;
+    if (!layer) return;
+    layer.clearLayers();
+    if (!showHazards || hazards.length === 0) return;
+
+    for (const h of hazards) {
+      const isQuake = h.kind === "earthquake";
+      const color = h.fab_zone_risk
+        ? "#fb7185"
+        : isQuake
+        ? "#fb923c"
+        : h.kind === "volcano"
+        ? "#f43f5e"
+        : h.kind === "storm"
+        ? "#38bdf8"
+        : "#f59e0b";
+      const labelText = isQuake && h.magnitude != null ? h.magnitude.toFixed(1) : "!";
+      const icon = L.divIcon({
+        className: "",
+        iconSize: [22, 22],
+        iconAnchor: [11, 11],
+        html: `<div style="width:20px;height:20px;border-radius:9999px;background:#090d16ee;border:2px solid ${color};color:${color};display:flex;align-items:center;justify-content:center;font-size:9px;font-weight:800;box-shadow:0 0 8px ${color}80;">${escHtml(
+          labelText
+        )}</div>`,
+      });
+      const marker = L.marker([h.lat, h.lon], { icon });
+      marker.bindTooltip(
+        `<div style="max-width:250px;">
+          <div style="font-weight:700;color:${color};font-size:10px;text-transform:uppercase;">
+            ${escHtml(h.category)}${h.fab_zone_risk ? " · FAB-ZONE RISK" : ""}
+          </div>
+          <div style="font-weight:600;margin-top:2px;">${escHtml(h.title)}</div>
+          ${
+            h.depth_km != null
+              ? `<div style="color:#94a3b8;font-size:10px;margin-top:2px;">Depth ${h.depth_km.toFixed(
+                  0
+                )} km${h.tsunami ? " · Tsunami watch" : ""}</div>`
+              : ""
+          }
+        </div>`,
+        { direction: "top", opacity: 0.96, className: "sitroom-tooltip" }
+      );
+      marker.addTo(layer);
+    }
+  }, [hazards, showHazards]);
+
+  useEffect(() => {
+    const layer = milAirLayerRef.current;
+    if (!layer) return;
+    layer.clearLayers();
+    if (!showMilAir || milAir.length === 0) return;
+
+    const roleColor = (role: string) => {
+      if (role === "recon" || role === "patrol") return "#38bdf8";
+      if (role === "tanker" || role === "airlift") return "#fbbf24";
+      if (role === "fighter") return "#fb7185";
+      return "#a5b4fc";
+    };
+
+    for (const ac of milAir) {
+      const color = roleColor(ac.role);
+      const deg = ac.heading ?? 0;
+      const opacity = ac.on_ground ? "0.55" : "0.95";
+      const icon = L.divIcon({
+        className: "",
+        iconSize: [18, 18],
+        iconAnchor: [9, 9],
+        html: `<div style="width:18px;height:18px;display:flex;align-items:center;justify-content:center;opacity:${opacity};transform:rotate(${deg}deg);">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="${color}" stroke="#090d16" stroke-width="1.5">
+            <polygon points="12,2 20,21 12,16 4,21"/>
+          </svg>
+        </div>`,
+      });
+      const marker = L.marker([ac.lat, ac.lon], { icon });
+      const altTxt = ac.on_ground ? "Ground" : ac.alt_ft != null ? `${ac.alt_ft.toLocaleString()} ft` : "Alt —";
+      const spdTxt = ac.speed_kt != null ? `${Math.round(ac.speed_kt)} kt` : "";
+      marker.bindTooltip(
+        `<div style="max-width:230px;">
+          <div style="font-weight:700;color:${color};font-size:10px;text-transform:uppercase;">
+            MIL AIR · ${escHtml(ac.role)}${ac.aircraft_type ? ` (${escHtml(ac.aircraft_type)})` : ""}
+          </div>
+          <div style="font-weight:600;margin-top:1px;">${escHtml(ac.callsign)}${ac.reg ? ` · ${escHtml(ac.reg)}` : ""}</div>
+          <div style="color:#94a3b8;font-size:10px;margin-top:2px;">${escHtml(altTxt)}${spdTxt ? ` · ${escHtml(spdTxt)}` : ""}</div>
+        </div>`,
+        { direction: "top", opacity: 0.96, className: "sitroom-tooltip" }
+      );
+      marker.addTo(layer);
+    }
+  }, [milAir, showMilAir]);
+
   return (
     <div
       className={`relative rounded-xl overflow-hidden border border-slate-800 bg-[#070c17] ${
         basemap === "tactical" ? "sitroom-map-dark-tiles" : ""
       }`}
     >
-      <div ref={containerRef} className="w-full h-[65vh] min-h-[540px] z-0" />
+      <div ref={containerRef} className={`w-full ${heightClass} z-0`} />
 
       {/* Top-Right Basemap Switcher */}
       <div className="absolute top-3 right-3 z-[400] inline-flex rounded-lg border border-slate-700/80 bg-slate-950/90 backdrop-blur-sm p-0.5 text-[11px] shadow-lg">
@@ -409,6 +574,21 @@ export const TacticalMap: React.FC<Props> = ({
         <span className="inline-flex items-center gap-1.5">
           <span className="w-2.5 h-2.5 rotate-45 border-2 border-sky-400 inline-block" /> Chokepoint / Site
         </span>
+        {showAcled && acledPoints.length > 0 && (
+          <span className="inline-flex items-center gap-1.5">
+            <span className="w-2.5 h-2.5 rounded-full bg-purple-500/60 border border-purple-300 inline-block" /> ACLED Admin-1
+          </span>
+        )}
+        {showMilAir && milAir.length > 0 && (
+          <span className="inline-flex items-center gap-1.5">
+            <span className="w-2.5 h-2.5 rounded-sm bg-sky-400 inline-block" /> Mil Air ({milAir.length})
+          </span>
+        )}
+        {showHazards && hazards.length > 0 && (
+          <span className="inline-flex items-center gap-1.5">
+            <span className="w-2.5 h-2.5 rounded-full border-2 border-orange-400 inline-block" /> Hazards ({hazards.length})
+          </span>
+        )}
         <span className="inline-flex items-center gap-1 text-slate-400">
           <span className="px-1 rounded-full bg-slate-800 border border-slate-600 text-[9px] font-bold text-slate-200">
             N

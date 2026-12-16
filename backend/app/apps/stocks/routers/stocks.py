@@ -27,12 +27,14 @@ from ..filings import (
 )
 from ..schema import (
     compute_live_model_metrics,
+    get_cached_company_profile,
     get_cached_memo_ratings,
     get_price_target_calibration,
     get_score_deltas_7d,
     get_score_history,
     get_settings,
     record_score_snapshot,
+    upsert_company_profile,
 )
 from ..market_data import (
     fetch_chart_series,
@@ -51,6 +53,10 @@ from ..models import (
     EarningsCallAnalysisResponse,
     EarningsCallAnalyzeRequest,
     FilingBriefResponse,
+    GuardrailSettings,
+    GuardrailStatusResponse,
+    GuardrailVerifyRequest,
+    GuardrailVerifyResponse,
     NotesUpdate,
     OfficialYouTubeChannelResponse,
     SecFilingDiffRequest,
@@ -74,6 +80,15 @@ from ..tactical import (
     compute_universe_tactical_map,
     evaluate_symbol_entry_guard,
     scan_bargain_radar,
+)
+from ..lean_guardrails import (
+    DEFAULT_MAX_POSITION_BPS,
+    get_guardrail_engine_status,
+    get_saved_guardrail_defaults,
+    resolve_live_endgame_inputs,
+    resolve_live_trade_inputs,
+    save_guardrail_defaults,
+    verify_guardrails,
 )
 from ..universe_packs import list_universe_packs, seed_universe_pack
 from ..news import get_recent_form4_symbols, get_wsj_news_for_stock
@@ -440,12 +455,14 @@ def get_stock_detail(symbol: str, period: str = Query(default="1Y")):
             stock_summary.ai_verdict = memo.get("ai_verdict")
             stock_summary.ai_conviction = memo.get("ai_conviction")
             stock_summary.ai_memo_at = memo.get("ai_memo_at")
+        cached_profile = get_cached_company_profile(conn, sym)
         return StockDetailResponse(
             stock=stock_summary,
             chart=chart,
             performance=performance,
             technical_overview=technical_overview,
             score_history=history,
+            company_profile=cached_profile,
         )
     finally:
         conn.close()
@@ -471,7 +488,13 @@ def get_stock_catalysts(symbol: str, force_refresh: bool = Query(default=False))
         yahoo_sym = (row["yahoo_symbol"] or sym) if row else sym
         company_name = row["name"] if row else None
         data = fetch_stock_catalysts(yahoo_sym)
-        profile = data.get("company_profile") or {}
+        live_profile = data.get("company_profile")
+        if live_profile:
+            upsert_company_profile(conn, sym, live_profile, commit=True)
+            effective_profile = live_profile
+        else:
+            effective_profile = get_cached_company_profile(conn, sym)
+        profile = effective_profile or {}
         long_name = profile.get("company_name")
         backfill_name = None
         if long_name and (
@@ -529,7 +552,7 @@ def get_stock_catalysts(symbol: str, force_refresh: bool = Query(default=False))
             earnings_history=data.get("earnings_history", []),
             news=merged_news,
             analyst_targets=data.get("analyst_targets"),
-            company_profile=data.get("company_profile"),
+            company_profile=effective_profile,
             financials_annual=data.get("financials_annual", []),
             financials_quarterly=data.get("financials_quarterly", []),
             dividend_events=data.get("dividend_events", []),
@@ -706,6 +729,7 @@ def summarize_stock_filing(symbol: str, payload: SecFilingSummarizeRequest):
             filing_url=payload.filing_url,
             filing_date=payload.filing_date,
             force_refresh=payload.force_refresh,
+            local_only=payload.local_only,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
@@ -787,7 +811,118 @@ def run_stock_filing_diff(symbol: str, payload: SecFilingDiffRequest):
             symbol=symbol,
             form=payload.form,
             force_refresh=payload.force_refresh,
+            local_only=payload.local_only,
         )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.get("/stocks/guardrails/status", response_model=GuardrailStatusResponse)
+def read_guardrails_status():
+    return get_guardrail_engine_status()
+
+
+@router.get("/stocks/guardrails/defaults", response_model=GuardrailSettings)
+def read_guardrail_defaults():
+    conn = get_connection()
+    try:
+        return GuardrailSettings(**get_saved_guardrail_defaults(conn))
+    finally:
+        conn.close()
+
+
+@router.put("/stocks/guardrails/defaults", response_model=GuardrailSettings)
+def update_guardrail_defaults(payload: GuardrailSettings):
+    conn = get_connection()
+    try:
+        saved = save_guardrail_defaults(conn, payload.model_dump())
+        return GuardrailSettings(**saved)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.post("/stocks/guardrails/verify", response_model=GuardrailVerifyResponse)
+def verify_stock_guardrails(payload: GuardrailVerifyRequest):
+    conn = get_connection()
+    try:
+        saved = get_saved_guardrail_defaults(conn)
+        symbol = payload.symbol
+        cash_usd = float(payload.cash_usd or 0.0)
+        portfolio_total_usd = float(payload.portfolio_total_usd or 0.0)
+        existing_position_usd = float(payload.existing_position_usd or 0.0)
+        max_position_bps = payload.max_position_bps
+        wants_trade_check = (
+            payload.use_live_portfolio
+            or payload.trade_amount_usd > 0
+            or payload.portfolio_total_usd is not None
+            or payload.existing_position_usd is not None
+            or payload.cash_usd is not None
+            or (payload.plan is None and payload.endgame is None and not payload.use_live_endgame)
+        )
+        if payload.min_cash_buffer_usd is not None:
+            min_cash_buffer_usd = float(payload.min_cash_buffer_usd)
+        elif wants_trade_check:
+            min_cash_buffer_usd = float(saved["min_cash_buffer_usd"])
+        else:
+            min_cash_buffer_usd = 0.0
+
+        if payload.use_live_portfolio:
+            live_trade = resolve_live_trade_inputs(
+                conn,
+                symbol=symbol,
+                max_position_bps=max_position_bps,
+            )
+            symbol = live_trade["symbol"]
+            if payload.cash_usd is None:
+                cash_usd = live_trade["cash_usd"]
+            if payload.portfolio_total_usd is None:
+                portfolio_total_usd = live_trade["portfolio_total_usd"]
+            if payload.existing_position_usd is None:
+                existing_position_usd = live_trade["existing_position_usd"]
+            if max_position_bps is None:
+                max_position_bps = live_trade["max_position_bps"]
+
+        if max_position_bps is None:
+            max_position_bps = int(round(float(saved["max_position_pct"]) * 100)) or DEFAULT_MAX_POSITION_BPS
+
+        plan_dict: Optional[Dict[str, Any]] = None
+        if payload.plan is not None:
+            plan_dict = payload.plan.model_dump()
+            if "min_rr_bps" not in payload.plan.model_fields_set:
+                plan_dict["min_rr_bps"] = int(round(float(saved["min_rr"]) * 10000))
+
+        endgame_dict = payload.endgame.model_dump() if payload.endgame is not None else None
+        audited_year: Optional[int] = None
+        audited_primary_age: Optional[int] = None
+
+        if payload.use_live_endgame and endgame_dict is None:
+            live_eg = resolve_live_endgame_inputs(
+                conn,
+                min_cash_months=payload.min_cash_months,
+                irmaa_cliff_usd=payload.irmaa_cliff_usd,
+            )
+            endgame_dict = live_eg["endgame"]
+            audited_year = live_eg["audited_year"]
+            audited_primary_age = live_eg["audited_primary_age"]
+
+        result = verify_guardrails(
+            symbol=symbol,
+            cash_usd=cash_usd,
+            portfolio_total_usd=portfolio_total_usd,
+            existing_position_usd=existing_position_usd,
+            trade_amount_usd=payload.trade_amount_usd,
+            max_position_bps=max_position_bps,
+            min_cash_buffer_usd=min_cash_buffer_usd,
+            plan=plan_dict,
+            endgame=endgame_dict,
+        )
+        result["audited_year"] = audited_year
+        result["audited_primary_age"] = audited_primary_age
+        return result
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     finally:

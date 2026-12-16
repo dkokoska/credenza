@@ -192,3 +192,28 @@ def test_baseball_sitroom_and_core_live_save(agents_client, monkeypatch):
     thread_det = client.get(f"/api/agents/stocks/threads/{saved['thread_id']}").json()
     assert len(thread_det["messages"]) == 2
     assert thread_det["messages"][1]["cards"][0]["action_hash"] == "#/stock/MSFT"
+
+
+def test_modular_agent_toolkits_reexports():
+    from app.core import agent_toolkits, toolkits
+
+    attrs = (
+        "CHEF_TOOLS",
+        "CHEF_PROMPTS",
+        "_exec_chef_tool",
+        "GAMES_TOOLS",
+        "GAMES_PROMPTS",
+        "_exec_games_tool",
+        "PHOTOS_TOOLS",
+        "PHOTOS_PROMPTS",
+        "_exec_photos_tool",
+        "SIDEQUEST_TOOLS",
+        "SIDEQUEST_PROMPTS",
+        "_exec_sidequest_tool",
+        "WATCHROOM_TOOLS",
+        "WATCHROOM_PROMPTS",
+        "_exec_watchroom_tool",
+    )
+
+    for attr in attrs:
+        assert getattr(agent_toolkits, attr) is getattr(toolkits, attr)

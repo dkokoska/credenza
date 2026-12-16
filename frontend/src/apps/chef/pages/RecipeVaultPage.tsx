@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   BookOpen,
   Calendar,
@@ -7,7 +7,9 @@ import {
   Database,
   Flame,
   FolderPlus,
+  GraduationCap,
   Heart,
+  Link2,
   Loader2,
   Minus,
   Play,
@@ -17,13 +19,23 @@ import {
   Sparkles,
   Star,
   Trash2,
+  Video,
   Wand2,
   X,
 } from "lucide-react";
 import { chefApi } from "../api";
+import { CuratedListsPanel } from "../../../core/components/CuratedListsPanel";
+import type { CuratedListItem } from "../../../core/curatedListsApi";
+import { GuideDrawerModal } from "../components/GuideDrawerModal";
+import {
+  getHashQueryParam,
+  setHashQueryParam,
+  useBackClose,
+} from "../../../core/navigation";
 import { RecipeVisualHeader } from "../components/RecipeVisualHeader";
 import type {
   ChefEnrichResult,
+  ChefGuideItem,
   ChefLibraryStats,
   ChefPhotoBatchStatus,
   CollectionItem,
@@ -32,13 +44,18 @@ import type {
   RecipeItem,
 } from "../types";
 import {
+  buildYouTubeEmbedUrl,
+  extractYouTubeVideoId,
   formatDurationCompact,
   formatKitchenAmount,
+  formatVideoTimestamp,
+  matchGuidesInText,
   scaleIngredientAmount,
   todayLocalYmd,
 } from "../utils";
 
 interface Props {
+  hash?: string;
   initialRecipeId?: number | null;
   onClearInitialRecipe?: () => void;
   onOpenCook: (recipeId: number) => void;
@@ -49,6 +66,7 @@ const CATEGORIES = ["all", "Dinner", "Lunch", "Breakfast", "Side", "Sauce", "Des
 const VAULT_PAGE_STEP = 48;
 
 export const RecipeVaultPage: React.FC<Props> = ({
+  hash,
   initialRecipeId,
   onClearInitialRecipe,
   onOpenCook,
@@ -59,7 +77,7 @@ export const RecipeVaultPage: React.FC<Props> = ({
   const [loadingMore, setLoadingMore] = useState(false);
   const [hasMore, setHasMore] = useState(false);
 
-  const [scope, setScope] = useState<"all" | "cookbook" | "library">("all");
+  const [scope, setScope] = useState<"all" | "cookbook" | "library" | "lists">("all");
   const [q, setQ] = useState("");
   const [debouncedQ, setDebouncedQ] = useState("");
   const [category, setCategory] = useState("all");
@@ -98,6 +116,14 @@ export const RecipeVaultPage: React.FC<Props> = ({
   const [detailNotice, setDetailNotice] = useState<string | null>(null);
   const [detailError, setDetailError] = useState<string | null>(null);
 
+  // Kitchen School integration (video attach/playback + technique chips)
+  const [schoolGuides, setSchoolGuides] = useState<ChefGuideItem[]>([]);
+  const [activeGuide, setActiveGuide] = useState<ChefGuideItem | null>(null);
+  const [showRecipeVideo, setShowRecipeVideo] = useState(false);
+  const [videoStartSec, setVideoStartSec] = useState<number | null>(null);
+  const [showAttachVideo, setShowAttachVideo] = useState(false);
+  const [attachVideoInput, setAttachVideoInput] = useState("");
+
   // Cook log form
   const [logRating, setLogRating] = useState(5);
   const [logNotes, setLogNotes] = useState("");
@@ -110,13 +136,15 @@ export const RecipeVaultPage: React.FC<Props> = ({
 
   const loadMeta = useCallback(async () => {
     try {
-      const [stats, colls, pStat] = await Promise.all([
+      const [stats, colls, pStat, guidesList] = await Promise.all([
         chefApi.getLibraryStats(),
         chefApi.listCollections(),
         chefApi.getPhotoBatchStatus().catch(() => null),
+        chefApi.listSchoolGuides().catch(() => []),
       ]);
       setLibraryStats(stats);
       setCollections(colls);
+      setSchoolGuides(guidesList);
       if (pStat) {
         setPhotoStatus(pStat);
         if (!photoDefaultsHydratedRef.current) {
@@ -172,6 +200,10 @@ export const RecipeVaultPage: React.FC<Props> = ({
   );
 
   const loadRecipes = useCallback(async () => {
+    if (scope === "lists" && activeCollectionId === null) {
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     try {
       const list = await chefApi.listRecipes(buildFilterParams(0));
@@ -180,7 +212,7 @@ export const RecipeVaultPage: React.FC<Props> = ({
     } finally {
       setLoading(false);
     }
-  }, [buildFilterParams]);
+  }, [buildFilterParams, scope, activeCollectionId]);
 
   const handleLoadMore = async () => {
     setLoadingMore(true);
@@ -214,11 +246,15 @@ export const RecipeVaultPage: React.FC<Props> = ({
     return () => clearInterval(id);
   }, [photoStatus?.running, loadMeta, loadRecipes]);
 
+  const openedFromListRef = useRef(false);
+
   const openDetail = useCallback(async (id: number) => {
     setDetailNotice(null);
     setDetailError(null);
     setRemixDraft(null);
     setPolishDraft(null);
+    setVideoStartSec(null);
+    setShowAttachVideo(false);
     const [full, cIds] = await Promise.all([
       chefApi.getRecipe(id),
       chefApi.getRecipeCollections(id).catch(() => ({ collection_ids: [] })),
@@ -226,13 +262,74 @@ export const RecipeVaultPage: React.FC<Props> = ({
     setActiveRecipe(full);
     setRecipeCollectionIds(cIds.collection_ids || []);
     setDetailServings(full.servings || 4);
+    const hasVid = Boolean(extractYouTubeVideoId(full.video_url || full.source_url));
+    setShowRecipeVideo(hasVid);
+    setAttachVideoInput(full.video_url || "");
   }, []);
+
+  const urlRecipeId = useMemo(() => {
+    const raw = getHashQueryParam(hash ?? window.location.hash, "recipe");
+    if (!raw) return null;
+    const n = Number(raw);
+    return Number.isFinite(n) && n > 0 ? n : null;
+  }, [hash]);
+
+  useEffect(() => {
+    if (urlRecipeId) {
+      if (activeRecipe?.id !== urlRecipeId) {
+        void openDetail(urlRecipeId);
+      }
+    } else if (activeRecipe !== null) {
+      openedFromListRef.current = false;
+      setActiveRecipe(null);
+    }
+  }, [urlRecipeId, activeRecipe?.id, openDetail]);
+
+  const handleSaveRecipeVideo = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeRecipe) return;
+    setBusyDetail("video");
+    setDetailError(null);
+    setDetailNotice(null);
+    try {
+      const updated = await chefApi.updateRecipe(activeRecipe.id, {
+        video_url: attachVideoInput.trim(),
+      });
+      setActiveRecipe(updated);
+      setRecipes((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));
+      const hasVid = Boolean(extractYouTubeVideoId(updated.video_url || updated.source_url));
+      setShowRecipeVideo(hasVid);
+      setShowAttachVideo(false);
+      setDetailNotice(hasVid ? "YouTube video attached to recipe." : "Recipe video removed.");
+    } catch (err) {
+      setDetailError(err instanceof Error ? err.message : "Invalid YouTube video URL");
+    } finally {
+      setBusyDetail(null);
+    }
+  };
 
   useEffect(() => {
     if (initialRecipeId) {
-      openDetail(initialRecipeId).finally(() => onClearInitialRecipe?.());
+      openedFromListRef.current = false;
+      onNavigateHash(setHashQueryParam("#/chef/vault", { recipe: String(initialRecipeId) }));
+      onClearInitialRecipe?.();
     }
-  }, [initialRecipeId, openDetail, onClearInitialRecipe]);
+  }, [initialRecipeId, onNavigateHash, onClearInitialRecipe]);
+
+  const closeRecipeModal = useCallback(() => {
+    if (urlRecipeId) {
+      if (openedFromListRef.current) {
+        openedFromListRef.current = false;
+        window.history.back();
+      } else {
+        onNavigateHash("#/chef/vault");
+      }
+    } else {
+      setActiveRecipe(null);
+    }
+  }, [urlRecipeId, onNavigateHash]);
+
+  useBackClose(Boolean(activeGuide), () => setActiveGuide(null), "chef-vault-guide");
 
   const handleEnrichLibrary = async () => {
     setEnrichBusy(true);
@@ -669,12 +766,13 @@ export const RecipeVaultPage: React.FC<Props> = ({
             { id: "cookbook", label: `My Cookbook (${libraryStats?.cookbook_count.toLocaleString() ?? "—"})` },
             { id: "library", label: `Reference Library (${libraryStats?.library_count.toLocaleString() ?? "—"})` },
             { id: "all", label: `All (${libraryStats?.total_recipes.toLocaleString() ?? "—"})` },
+            { id: "lists", label: "Curated Lists" },
           ].map((tabItem) => (
             <button
               key={tabItem.id}
               type="button"
               onClick={() => {
-                setScope(tabItem.id as "all" | "cookbook" | "library");
+                setScope(tabItem.id as "all" | "cookbook" | "library" | "lists");
                 setActiveCollectionId(null);
               }}
               className={`px-3 py-1.5 rounded-lg font-semibold transition ${
@@ -732,7 +830,33 @@ export const RecipeVaultPage: React.FC<Props> = ({
         </div>
       </div>
 
-      {/* Filters */}
+      {scope === "lists" && activeCollectionId === null ? (
+        <CuratedListsPanel
+          appId="chef"
+          accent="orange"
+          refreshKey={recipes.length}
+          labels={{
+            doneLabel: "Cooked",
+            activeLabel: "In Vault",
+            availableLabel: "Pantry Ready",
+            itemUnit: "dishes",
+            primaryActionLabel: "Cook Tonight",
+          }}
+          onPrimaryAction={() => {
+            onNavigateHash("#/chef/tonight");
+          }}
+          onOpenMatched={(it: CuratedListItem) => {
+            if (it.matched_local_id) {
+              openedFromListRef.current = true;
+              onNavigateHash(
+                setHashQueryParam("#/chef/vault", { recipe: String(it.matched_local_id) })
+              );
+            }
+          }}
+        />
+      ) : (
+        <>
+          {/* Filters */}
       <div className="bg-[#0d1424] border border-slate-800 rounded-2xl p-3.5 space-y-2.5">
         <div className="flex flex-wrap items-center gap-2.5">
           <div className="relative flex-1 min-w-[220px]">
@@ -856,7 +980,10 @@ export const RecipeVaultPage: React.FC<Props> = ({
             {recipes.map((r) => (
             <div
               key={r.id}
-              onClick={() => openDetail(r.id)}
+              onClick={() => {
+                openedFromListRef.current = true;
+                onNavigateHash(setHashQueryParam("#/chef/vault", { recipe: String(r.id) }));
+              }}
               className="bg-[#0d1424] border border-slate-800 hover:border-orange-500/45 rounded-2xl overflow-hidden cursor-pointer flex flex-col justify-between transition group"
             >
               <div>
@@ -937,6 +1064,8 @@ export const RecipeVaultPage: React.FC<Props> = ({
           )}
         </>
       )}
+        </>
+      )}
 
       {/* Recipe Detail & Iteration Journal Modal */}
       {activeRecipe && (
@@ -978,7 +1107,7 @@ export const RecipeVaultPage: React.FC<Props> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setActiveRecipe(null)}
+                  onClick={closeRecipeModal}
                   className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300"
                 >
                   <X className="w-4 h-4" />
@@ -1102,6 +1231,16 @@ export const RecipeVaultPage: React.FC<Props> = ({
                 </button>
                 <button
                   type="button"
+                  onClick={() => setShowAttachVideo((v) => !v)}
+                  className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 flex items-center gap-1"
+                >
+                  <Video className="w-3.5 h-3.5 text-rose-400" />
+                  {extractYouTubeVideoId(activeRecipe.video_url || activeRecipe.source_url)
+                    ? "Edit Video"
+                    : "Attach Video"}
+                </button>
+                <button
+                  type="button"
                   onClick={handleDeleteRecipe}
                   className="px-2.5 py-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 text-xs flex items-center gap-1"
                 >
@@ -1109,6 +1248,76 @@ export const RecipeVaultPage: React.FC<Props> = ({
                 </button>
               </div>
             </div>
+
+            {showAttachVideo && (
+              <form
+                onSubmit={handleSaveRecipeVideo}
+                className="flex flex-wrap items-center gap-2 p-3 rounded-xl bg-slate-900/80 border border-slate-800 text-xs"
+              >
+                <Link2 className="w-4 h-4 text-orange-400 shrink-0" />
+                <input
+                  type="text"
+                  value={attachVideoInput}
+                  onChange={(e) => setAttachVideoInput(e.target.value)}
+                  placeholder="Paste YouTube video URL or 11-char ID (leave empty to remove)..."
+                  className="flex-1 min-w-[240px] px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-slate-100"
+                />
+                <button
+                  type="submit"
+                  disabled={busyDetail === "video"}
+                  className="px-3 py-1.5 rounded-lg bg-orange-500 hover:bg-orange-400 text-slate-950 font-bold"
+                >
+                  {busyDetail === "video" ? "Saving..." : "Save Video"}
+                </button>
+                {activeRecipe.video_url && (
+                  <button
+                    type="button"
+                    onClick={() => setAttachVideoInput("")}
+                    className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300"
+                  >
+                    Clear Field
+                  </button>
+                )}
+              </form>
+            )}
+
+            {(() => {
+              const vid = extractYouTubeVideoId(activeRecipe.video_url || activeRecipe.source_url);
+              if (!vid) return null;
+              return (
+                <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-3 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="font-semibold text-orange-300 flex items-center gap-1.5">
+                      <Video className="w-4 h-4" /> Recipe Video
+                      {videoStartSec != null && videoStartSec > 0 && (
+                        <span className="font-mono text-amber-300">
+                          (from {formatVideoTimestamp(videoStartSec)})
+                        </span>
+                      )}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setShowRecipeVideo((s) => !s)}
+                      className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200"
+                    >
+                      {showRecipeVideo ? "Hide Player" : "Show Video Player"}
+                    </button>
+                  </div>
+                  {showRecipeVideo && (
+                    <div className="aspect-video w-full rounded-xl overflow-hidden bg-black border border-slate-800">
+                      <iframe
+                        key={`${vid}-${videoStartSec ?? 0}`}
+                        src={buildYouTubeEmbedUrl(vid, videoStartSec, videoStartSec != null)}
+                        title={activeRecipe.title}
+                        className="w-full h-full"
+                        allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                        allowFullScreen
+                      />
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
 
             {detailNotice && (
               <div className="px-3 py-2 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-300">
@@ -1155,23 +1364,57 @@ export const RecipeVaultPage: React.FC<Props> = ({
               <div className="md:col-span-7 space-y-2">
                 <h3 className="text-sm font-bold uppercase tracking-wider text-orange-300">Steps</h3>
                 <ol className="space-y-2.5">
-                  {activeRecipe.steps.map((st) => (
-                    <li
-                      key={st.step_num}
-                      className="p-3 rounded-xl bg-slate-950/60 border border-slate-800 text-sm text-slate-200 space-y-1"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs font-bold text-orange-400">Step {st.step_num}</span>
-                        {st.duration_sec && (
-                          <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-amber-500/15 text-amber-300">
-                            ⏱ {formatDurationCompact(st.duration_sec)}
-                          </span>
+                  {activeRecipe.steps.map((st) => {
+                    const matchedGuides = matchGuidesInText(st.instruction, schoolGuides, 3);
+                    const vid = extractYouTubeVideoId(activeRecipe.video_url || activeRecipe.source_url);
+                    return (
+                      <li
+                        key={st.step_num}
+                        className="p-3 rounded-xl bg-slate-950/60 border border-slate-800 text-sm text-slate-200 space-y-1.5"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-xs font-bold text-orange-400">Step {st.step_num}</span>
+                          <div className="flex items-center gap-1.5">
+                            {vid && st.video_timestamp_sec != null && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setVideoStartSec(st.video_timestamp_sec ?? 0);
+                                  setShowRecipeVideo(true);
+                                }}
+                                className="text-[11px] font-mono px-2 py-0.5 rounded bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 text-rose-200 inline-flex items-center gap-1"
+                              >
+                                <Play className="w-2.5 h-2.5 fill-rose-300" />
+                                {formatVideoTimestamp(st.video_timestamp_sec)}
+                              </button>
+                            )}
+                            {st.duration_sec && (
+                              <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-amber-500/15 text-amber-300">
+                                ⏱ {formatDurationCompact(st.duration_sec)}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                        <p className="leading-relaxed">{st.instruction}</p>
+                        {st.tip && <p className="text-xs text-slate-400 italic">Tip: {st.tip}</p>}
+                        {matchedGuides.length > 0 && (
+                          <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                            {matchedGuides.map((g) => (
+                              <button
+                                key={g.id}
+                                type="button"
+                                onClick={() => setActiveGuide(g)}
+                                className="px-2 py-0.5 rounded-full bg-cyan-500/10 hover:bg-cyan-500/20 border border-cyan-500/30 text-[11px] text-cyan-200 inline-flex items-center gap-1 transition"
+                              >
+                                <GraduationCap className="w-3 h-3 text-cyan-300" />
+                                How-to: {g.title}
+                              </button>
+                            ))}
+                          </div>
                         )}
-                      </div>
-                      <p className="leading-relaxed">{st.instruction}</p>
-                      {st.tip && <p className="text-xs text-slate-400 italic">Tip: {st.tip}</p>}
-                    </li>
-                  ))}
+                      </li>
+                    );
+                  })}
                 </ol>
               </div>
             </div>
@@ -1321,6 +1564,18 @@ export const RecipeVaultPage: React.FC<Props> = ({
           </div>
         </div>
       )}
+
+      <GuideDrawerModal
+        guide={activeGuide}
+        onClose={() => setActiveGuide(null)}
+        onUpdated={(updated) => {
+          setActiveGuide(updated);
+          setSchoolGuides((prev) => prev.map((g) => (g.id === updated.id ? updated : g)));
+        }}
+        onDeleted={(gid) => {
+          setSchoolGuides((prev) => prev.filter((g) => g.id !== gid));
+        }}
+      />
     </div>
   );
 };

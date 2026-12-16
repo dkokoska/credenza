@@ -1,10 +1,18 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { ExternalLink, Plus, RefreshCw, Sparkles, Trash2, Users, Youtube } from "lucide-react";
 import { THEATER_LABELS, formatRelativeTime, sitroomApi } from "../api";
 import type { SitRoomVideo, VideoAnalysisResponse, YouTubeFeedResponse } from "../types";
+import type { SitRoomRefreshHandle } from "../useSitRoomRefresh";
 
-export const VideoBriefingsPage: React.FC = () => {
-  const [theater, setTheater] = useState("all");
+interface Props {
+  activeTheater?: string;
+  onChangeTheater?: (theaterId: string) => void;
+  refresh?: SitRoomRefreshHandle;
+}
+
+export const VideoBriefingsPage: React.FC<Props> = ({ activeTheater, onChangeTheater, refresh }) => {
+  const initialTheater = activeTheater && activeTheater !== "global" ? activeTheater : "all";
+  const [theater, setTheater] = useState(initialTheater);
   const [data, setData] = useState<YouTubeFeedResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [showChannels, setShowChannels] = useState(false);
@@ -31,9 +39,24 @@ export const VideoBriefingsPage: React.FC = () => {
     [theater]
   );
 
+  const prevRevisionRef = useRef(refresh?.revision ?? 0);
+
+  useEffect(() => {
+    if (!activeTheater) return;
+    setTheater(activeTheater === "global" ? "all" : activeTheater);
+  }, [activeTheater]);
+
   useEffect(() => {
     void loadFeed(false);
   }, [loadFeed]);
+
+  useEffect(() => {
+    if (!refresh) return;
+    if (refresh.revision !== prevRevisionRef.current) {
+      prevRevisionRef.current = refresh.revision;
+      void loadFeed(false);
+    }
+  }, [refresh?.revision, loadFeed]);
 
   const handleAddChannel = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -98,7 +121,11 @@ export const VideoBriefingsPage: React.FC = () => {
         <div className="flex flex-wrap items-center gap-2.5">
           <select
             value={theater}
-            onChange={(e) => setTheater(e.target.value)}
+            onChange={(e) => {
+              const next = e.target.value;
+              setTheater(next);
+              onChangeTheater?.(next === "all" ? "global" : next);
+            }}
             className="px-3 py-1.5 text-xs rounded-lg bg-slate-900 border border-slate-700 text-slate-200"
           >
             <option value="all">All Theaters</option>

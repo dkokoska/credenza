@@ -6,6 +6,7 @@ import {
   ChevronDown,
   ChevronUp,
   ExternalLink,
+  FileText,
   Flame,
   Layers,
   Newspaper,
@@ -15,10 +16,12 @@ import {
   Tag,
   UserCheck,
   X,
+  Youtube,
 } from "lucide-react";
 import { api } from "../api";
 import { InsiderForm4FeedPanel } from "../components/InsiderForm4FeedPanel";
 import { PreBuyPillButton } from "../components/PreBuyPillButton";
+import { SecFilingsFeedPanel } from "../components/SecFilingsFeedPanel";
 import type {
   NewsDigestResponse,
   NewsFeedResponse,
@@ -29,12 +32,17 @@ import type {
 } from "../types";
 import { publisherBadgeStyle, scoreTextColor } from "../utils/format";
 
+const YouTubePage = React.lazy(() =>
+  import("./YouTubePage").then((m) => ({ default: m.YouTubePage }))
+);
+
 interface Props {
   watchlist?: StockSummary[];
   ownedSymbols?: Set<string>;
   prebuyMap?: Record<string, PreBuyItem>;
   refreshVersion?: number;
-  initialView?: "news" | "form4";
+  initialView?: "news" | "filings" | "form4" | "videos";
+  openNonce?: number;
   onStagePreBuy?: (symbol: string, stage: PreBuyStage) => Promise<void> | void;
   onRemovePreBuy?: (symbol: string) => Promise<void> | void;
   onSelectStock: (symbol: string) => void;
@@ -117,11 +125,18 @@ export const NewsPage: React.FC<Props> = ({
   prebuyMap,
   refreshVersion = 0,
   initialView,
+  openNonce = 0,
   onStagePreBuy,
   onRemovePreBuy,
   onSelectStock,
 }) => {
-  const [scoopTab, setScoopTab] = useState<"news" | "form4">(initialView ?? "news");
+  const [scoopTab, setScoopTab] = useState<"news" | "filings" | "form4" | "videos">(initialView ?? "news");
+
+  useEffect(() => {
+    if (openNonce > 0 && initialView) {
+      setScoopTab(initialView);
+    }
+  }, [initialView, openNonce]);
   const [data, setData] = useState<NewsFeedResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -351,9 +366,9 @@ export const NewsPage: React.FC<Props> = ({
         <div className="flex items-center gap-2.5">
           <Newspaper className="w-5 h-5 text-amber-400" />
           <div>
-            <h1 className="text-xl font-bold text-slate-100">Market News &amp; Filings</h1>
+            <h1 className="text-xl font-bold text-slate-100">Market Scoop</h1>
             <p className="text-xs text-slate-400">
-              Aggregated WSJ, Seeking Alpha, CNBC, MarketWatch, FT, Federal Reserve &amp; SEC EDGAR feeds with automatic ticker tagging
+              WSJ, Seeking Alpha, CNBC, MarketWatch, FT, SEC 10-Q/10-K &amp; Form 4 filings &amp; analyst video theses
             </p>
           </div>
         </div>
@@ -397,6 +412,19 @@ export const NewsPage: React.FC<Props> = ({
 
         <button
           type="button"
+          onClick={() => setScoopTab("filings")}
+          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-semibold transition border ${
+            scoopTab === "filings"
+              ? "bg-cyan-500/20 border-cyan-500/45 text-cyan-200"
+              : "border-transparent text-slate-400 hover:text-slate-200 hover:bg-slate-800/80"
+          }`}
+        >
+          <FileText className="w-3.5 h-3.5 text-cyan-400" />
+          10-Q / 10-K Filings
+        </button>
+
+        <button
+          type="button"
           onClick={() => setScoopTab("form4")}
           className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-semibold transition border ${
             scoopTab === "form4"
@@ -407,9 +435,44 @@ export const NewsPage: React.FC<Props> = ({
           <UserCheck className="w-3.5 h-3.5" />
           Form 4 Insider Filings
         </button>
+
+        <button
+          type="button"
+          onClick={() => setScoopTab("videos")}
+          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-semibold transition border ${
+            scoopTab === "videos"
+              ? "bg-cyan-500/20 border-cyan-500/45 text-cyan-200"
+              : "border-transparent text-slate-400 hover:text-slate-200 hover:bg-slate-800/80"
+          }`}
+        >
+          <Youtube className="w-3.5 h-3.5 text-rose-400" />
+          Analyst Videos
+        </button>
       </div>
 
-      {scoopTab === "form4" ? (
+      {scoopTab === "videos" ? (
+        <React.Suspense
+          fallback={<div className="py-12 text-center text-xs text-slate-400">Loading Analyst Videos...</div>}
+        >
+          <YouTubePage
+            embedded
+            ownedSymbols={ownedSymbols}
+            prebuyMap={prebuyMap}
+            refreshVersion={refreshVersion}
+            onStagePreBuy={onStagePreBuy}
+            onRemovePreBuy={onRemovePreBuy}
+            onSelectStock={onSelectStock}
+          />
+        </React.Suspense>
+      ) : scoopTab === "filings" ? (
+        <SecFilingsFeedPanel
+          ownedSymbols={ownedSymbols}
+          prebuyMap={prebuyMap}
+          onStagePreBuy={onStagePreBuy}
+          onRemovePreBuy={onRemovePreBuy}
+          onSelectStock={onSelectStock}
+        />
+      ) : scoopTab === "form4" ? (
         <InsiderForm4FeedPanel
           ownedSymbols={ownedSymbols}
           prebuyMap={prebuyMap}

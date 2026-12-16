@@ -4,7 +4,7 @@ from fastapi import APIRouter, HTTPException, Query
 
 from ....core.database import get_connection
 from ..models import (
-    AiBriefRequest,
+    PreBuyAiRankRequest,
     PreBuyAiRankResponse,
     PreBuyAutoPlanRequest,
     PreBuyItemUpdate,
@@ -116,22 +116,23 @@ def read_prebuy_scorecard():
 
 
 @router.get("/ai-rank", response_model=Optional[PreBuyAiRankResponse])
-def read_cached_prebuy_ranker():
+def read_cached_prebuy_ranker(include_portfolio: bool = Query(default=True)):
     conn = get_connection()
     try:
-        return get_cached_prebuy_ranker(conn)
+        return get_cached_prebuy_ranker(conn, include_portfolio=include_portfolio)
     finally:
         conn.close()
 
 
 @router.post("/ai-rank", response_model=PreBuyAiRankResponse)
-def create_prebuy_ranker(payload: AiBriefRequest = AiBriefRequest()):
+def create_prebuy_ranker(payload: PreBuyAiRankRequest = PreBuyAiRankRequest()):
     conn = get_connection()
     try:
         return generate_prebuy_ranker(
             conn,
             force_refresh=payload.force_refresh,
             local_only=payload.local_only,
+            include_portfolio=payload.include_portfolio,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))

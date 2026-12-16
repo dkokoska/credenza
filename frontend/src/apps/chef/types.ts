@@ -3,6 +3,7 @@ export type ChefTab =
   | "chef_plan"
   | "chef_groceries"
   | "chef_vault"
+  | "chef_school"
   | "chef_import"
   | "chef_agent";
 
@@ -20,6 +21,7 @@ export interface StepItem {
   instruction: string;
   duration_sec?: number | null;
   tip?: string;
+  video_timestamp_sec?: number | null;
 }
 
 export interface CookLogItem {
@@ -54,6 +56,7 @@ export interface RecipeItem {
   source_type: string;
   source_url: string;
   source_domain?: string;
+  video_url?: string;
   image_url: string;
   notes: string;
   favorite: boolean;
@@ -84,6 +87,7 @@ export interface RecipeDraft {
   fat_g?: number | null;
   source_type?: string;
   source_url?: string;
+  video_url?: string;
   image_url?: string;
   notes?: string;
   favorite?: boolean;
@@ -134,9 +138,26 @@ export interface ChefOverview {
   favorite_count: number;
   planned_this_week_count: number;
   unchecked_grocery_count: number;
+  pantry_count?: number;
+  expiring_soon_count?: number;
   settings: ChefSettings;
   tonight_meals: MealPlanEntryItem[];
   recent_recipes: RecipeItem[];
+}
+
+export interface PantryItem {
+  id: number;
+  item_name: string;
+  amount?: number | null;
+  unit: string;
+  location: string;
+  aisle: string;
+  expires_on: string;
+  days_until_expiry?: number | null;
+  expiry_status: "expired" | "soon" | "fresh" | "none" | string;
+  notes: string;
+  created_at: string;
+  updated_at: string;
 }
 
 export interface TonightVaultMatch {
@@ -314,4 +335,128 @@ export interface DatasetImportResponse {
   imported_count: number;
   skipped_duplicates: number;
   sample_titles: string[];
+}
+
+export interface ChefYouTubeChannel {
+  channel_id: string;
+  name: string;
+  handle: string;
+  style: string;
+  description: string;
+  added_at: string;
+}
+
+export interface ChefVideoItem {
+  video_id: string;
+  title: string;
+  channel_id: string;
+  channel_name: string;
+  style: string;
+  thumbnail_url: string;
+  video_url: string;
+  published_at: string;
+  description: string;
+  is_saved: boolean;
+  saved_notes?: string;
+  linked_recipe_id?: number | null;
+}
+
+export interface ChefVideosFeedResponse {
+  channels: ChefYouTubeChannel[];
+  styles: string[];
+  videos: ChefVideoItem[];
+  saved_count: number;
+  fetched_at: string;
+}
+
+export interface ChefGuideStep {
+  step_num: number;
+  title: string;
+  detail: string;
+  sensory_cue?: string;
+}
+
+export interface ChefGuideMistake {
+  mistake: string;
+  fix: string;
+}
+
+export interface ChefGuideItem {
+  id: number;
+  slug: string;
+  title: string;
+  track: string;
+  difficulty: string;
+  read_minutes: number;
+  summary: string;
+  why_it_works: string;
+  steps: ChefGuideStep[];
+  mistakes: ChefGuideMistake[];
+  keywords: string[];
+  video_url: string;
+  video_title: string;
+  favorite: boolean;
+  is_custom: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ChefReferenceTemp {
+  item: string;
+  target_f: string;
+  pull_f: string;
+  notes: string;
+}
+
+export interface ChefReferenceSub {
+  missing: string;
+  substitute: string;
+  ratio: string;
+  best_for: string;
+}
+
+export interface ChefReferenceRatio {
+  name: string;
+  ratio: string;
+  example: string;
+  notes: string;
+}
+
+export interface ChefReferenceConversion {
+  measure: string;
+  equivalent: string;
+  grams: string;
+  note: string;
+}
+
+export interface ChefReferenceRescue {
+  problem: string;
+  diagnosis: string;
+  immediate_fix: string;
+}
+
+export interface ChefReferenceData {
+  temperatures: ChefReferenceTemp[];
+  substitutions: ChefReferenceSub[];
+  ratios: ChefReferenceRatio[];
+  conversions: ChefReferenceConversion[];
+  rescues: ChefReferenceRescue[];
+}
+
+export interface CookDeductPantryResponse {
+  recipe_id: number;
+  recipe_title: string;
+  servings: number;
+  matched_count: number;
+  updated_items: Array<{
+    id: number;
+    item_name: string;
+    previous_amount: number | null;
+    new_amount: number;
+    unit: string;
+  }>;
+  removed_items: Array<{ id: number; item_name: string; used: number | null }>;
+  unmatched_count: number;
+  cook_log_id: number | null;
+  remaining_pantry_count: number;
 }

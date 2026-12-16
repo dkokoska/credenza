@@ -4,9 +4,11 @@ import {
   ChevronDown,
   ChevronRight,
   Clock,
+  Cpu,
   Loader2,
   Play,
   RefreshCw,
+  Zap,
 } from "lucide-react";
 import type {
   BackgroundJobRuntimeStatus,
@@ -40,6 +42,8 @@ interface Props {
   chefFluxBatchSize: number;
   chefFluxGpuBatchSize: number;
   photosVisionBatchSize: number;
+  batchGpuLanePaused: boolean;
+  onToggleBatchGpuLanePaused: () => void;
   onChangeChefFluxBatchSize: (val: number) => void;
   onChangeChefFluxGpuBatchSize: (val: number) => void;
   onChangePhotosVisionBatchSize: (val: number) => void;
@@ -78,6 +82,8 @@ export const JobsScheduleTab: React.FC<Props> = ({
   chefFluxBatchSize,
   chefFluxGpuBatchSize,
   photosVisionBatchSize,
+  batchGpuLanePaused,
+  onToggleBatchGpuLanePaused,
   onChangeChefFluxBatchSize,
   onChangeChefFluxGpuBatchSize,
   onChangePhotosVisionBatchSize,
@@ -89,48 +95,259 @@ export const JobsScheduleTab: React.FC<Props> = ({
 }) => {
   const [scheduleOpen, setScheduleOpen] = useState(false);
 
-  const jobStats = useMemo(() => {
-    let active = 0;
-    let running = 0;
+  const { fastJobs, batchJobs, fastStats, batchStats } = useMemo(() => {
+    const fastList: RegisteredJobMeta[] = [];
+    const batchList: RegisteredJobMeta[] = [];
+    const stats = {
+      fast: { active: 0, running: 0, total: 0 },
+      batch: { active: 0, running: 0, total: 0 },
+    };
     for (const job of registeredJobs) {
+      const isBatch = job.lane === "batch_gpu";
+      if (isBatch) {
+        batchList.push(job);
+      } else {
+        fastList.push(job);
+      }
+      const bucket = isBatch ? stats.batch : stats.fast;
+      bucket.total += 1;
       const enabled = backgroundJobs[job.id] ?? job.default_enabled;
       const parentEnabled = enabledApps[job.app_id] ?? true;
       const runtime =
         jobsSnapshot?.jobs?.find((j) => j.id === job.id) ??
         jobStatuses?.find((j) => j.id === job.id);
-      if (runningJobs[job.id] || runtime?.running) running += 1;
-      if (enabled && parentEnabled && (!job.requires_local_llm || localLlmEnabled)) {
-        active += 1;
+      if (runningJobs[job.id] || runtime?.running) bucket.running += 1;
+      if (
+        enabled &&
+        parentEnabled &&
+        !(isBatch && batchGpuLanePaused) &&
+        (!job.requires_local_llm || localLlmEnabled)
+      ) {
+        bucket.active += 1;
       }
     }
-    return { active, running, total: registeredJobs.length };
-  }, [registeredJobs, backgroundJobs, enabledApps, jobsSnapshot, jobStatuses, runningJobs, localLlmEnabled]);
+    return { fastJobs: fastList, batchJobs: batchList, fastStats: stats.fast, batchStats: stats.batch };
+  }, [
+    registeredJobs,
+    backgroundJobs,
+    enabledApps,
+    jobsSnapshot,
+    jobStatuses,
+    runningJobs,
+    localLlmEnabled,
+    batchGpuLanePaused,
+  ]);
 
   const scheduleSummary = `${MODE_LABELS[marketSchedule.mode] || marketSchedule.mode} · ${formatIntervalCompact(
     marketSchedule.active_interval_sec
   )} active · ${OFFHOURS_LABELS[marketSchedule.offhours_mode] || marketSchedule.offhours_mode}`;
 
+  const renderJobRow = (job: RegisteredJobMeta) => {
+    const isBatch = job.lane === "batch_gpu";
+    const jobEnabled = backgroundJobs[job.id] ?? job.default_enabled;
+    const parentEnabled = enabledApps[job.app_id] ?? true;
+    const lanePaused = isBatch && batchGpuLanePaused;
+    const runtime: BackgroundJobRuntimeStatus | undefined =
+      jobsSnapshot?.jobs?.find((j) => j.id === job.id) ??
+      jobStatuses?.find((j) => j.id === job.id);
+    const isRunning = Boolean(runningJobs[job.id] || runtime?.running);
+    const configuredSec =
+      jobIntervalsSec[job.id] ??
+      runtime?.configured_interval_sec ??
+      job.default_interval_sec ??
+      900;
+    const intervalOpts =
+      job.id === "stocks_ticker_pulse" ? PULSE_INTERVAL_OPTIONS : STANDARD_INTERVAL_OPTIONS;
+    const blockedReason = !parentEnabled
+      ? "Parent app is disabled"
+      : job.requires_local_llm && !localLlmEnabled
+      ? "Enable Local LLM to run this job"
+      : null;
+    const note = jobRunNotes[job.id];
+    const effectiveStateKey = lanePaused
+      ? "paused_lane"
+      : runtime?.effective_state || (jobEnabled ? "active" : "paused_job");
+    const effectiveStateLabel = lanePaused
+      ? "Paused (Batch/GPU lane)"
+      : runtime?.state_label ||
+        (!parentEnabled
+          ? "Paused (App disabled)"
+          : !jobEnabled
+          ? "Paused"
+          : job.requires_local_llm && !localLlmEnabled
+          ? "Paused (Local LLM disabled)"
+          : "Active");
+
+    return (
+      <div
+        key={job.id}
+        className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 px-4 py-3 bg-slate-950/40"
+      >
+        <div className="min-w-0 space-y-1 flex-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-sm font-semibold text-slate-100">{job.name}</span>
+            <span
+              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[10.5px] font-medium ${jobStateBadgeClass(
+                isRunning ? "running" : effectiveStateKey,
+                runtime?.last_status || "idle"
+              )}`}
+            >
+              {isRunning && <Loader2 className="w-2.5 h-2.5 animate-spin" />}
+              {isRunning ? "Running..." : effectiveStateLabel}
+            </span>
+          </div>
+          <p className="text-xs text-slate-400">{job.description}</p>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-400 tabular-nums">
+            <span>
+              Last:{" "}
+              <span className="text-slate-200">{formatRelativeAgo(runtime?.last_run_at)}</span>
+              {runtime?.last_duration_ms != null && (
+                <span className="text-slate-500"> · {formatDurationMs(runtime.last_duration_ms)}</span>
+              )}
+            </span>
+            {runtime?.next_run_at && jobEnabled && parentEnabled && !lanePaused && (
+              <span>
+                Next: <span className="text-cyan-300">{formatCountdown(runtime.next_run_at)}</span>
+              </span>
+            )}
+            {runtime?.last_summary && runtime.last_status !== "error" && (
+              <span className="text-slate-300 truncate max-w-md">{runtime.last_summary}</span>
+            )}
+            {runtime?.last_status === "error" && runtime.last_error && (
+              <span className="text-rose-300 truncate max-w-md">{runtime.last_error}</span>
+            )}
+            {note && (
+              <span className={note.ok ? "text-emerald-300" : "text-rose-300"}>{note.text}</span>
+            )}
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {job.id === "chef_local_photo_painter" && (
+            <>
+              <select
+                aria-label="FLUX dishes per run"
+                value={chefFluxBatchSize}
+                onChange={(e) => onChangeChefFluxBatchSize(Number(e.target.value))}
+                title="Scheduled dishes painted per run"
+                className="px-2 py-1 rounded-lg bg-slate-950 border border-slate-700 text-[11px] text-slate-200 focus:outline-none focus:border-cyan-500"
+              >
+                {![8, 16, 24, 32, 50, 100].includes(chefFluxBatchSize) && (
+                  <option value={chefFluxBatchSize}>{chefFluxBatchSize} dishes</option>
+                )}
+                {[8, 16, 24, 32, 50, 100].map((n) => (
+                  <option key={n} value={n}>
+                    {n} dishes/run
+                  </option>
+                ))}
+              </select>
+              <select
+                aria-label="FLUX GPU micro-batch size"
+                value={chefFluxGpuBatchSize}
+                onChange={(e) => onChangeChefFluxGpuBatchSize(Number(e.target.value))}
+                title="Images generated simultaneously per GPU pass"
+                className="px-2 py-1 rounded-lg bg-slate-950 border border-slate-700 text-[11px] text-slate-200 focus:outline-none focus:border-cyan-500"
+              >
+                {[1, 2, 3, 4].map((g) => (
+                  <option key={g} value={g}>
+                    {g}× GPU
+                  </option>
+                ))}
+              </select>
+            </>
+          )}
+          {job.id === "photos_local_vision" && (
+            <select
+              aria-label="Darkroom photos per vision run"
+              value={photosVisionBatchSize}
+              onChange={(e) => onChangePhotosVisionBatchSize(Number(e.target.value))}
+              title="Photos analyzed per scheduled local vision run"
+              className="px-2 py-1 rounded-lg bg-slate-950 border border-slate-700 text-[11px] text-slate-200 focus:outline-none focus:border-cyan-500"
+            >
+              {![8, 16, 24, 32, 48, 64, 100].includes(photosVisionBatchSize) && (
+                <option value={photosVisionBatchSize}>{photosVisionBatchSize} photos/run</option>
+              )}
+              {[8, 16, 24, 32, 48, 64, 100].map((n) => (
+                <option key={n} value={n}>
+                  {n} photos/run
+                </option>
+              ))}
+            </select>
+          )}
+          <select
+            aria-label={`${job.name} interval`}
+            value={configuredSec}
+            onChange={(e) => onChangeJobInterval(job.id, Number(e.target.value))}
+            title="Scheduled cadence"
+            className="px-2 py-1 rounded-lg bg-slate-950 border border-slate-700 text-[11px] text-slate-200 focus:outline-none focus:border-cyan-500"
+          >
+            {!intervalOpts.some((o) => o.value === configuredSec) && (
+              <option value={configuredSec}>{configuredSec}s</option>
+            )}
+            {intervalOpts.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                Every {opt.label}
+              </option>
+            ))}
+          </select>
+
+          <button
+            type="button"
+            disabled={isRunning || Boolean(blockedReason)}
+            onClick={() => onRunJobNow(job.id)}
+            title={blockedReason || `Run ${job.name} now`}
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[11px] font-semibold text-slate-200 disabled:opacity-45 disabled:cursor-not-allowed transition"
+          >
+            {isRunning ? (
+              <Loader2 className="w-3 h-3 animate-spin text-cyan-400" />
+            ) : (
+              <Play className="w-3 h-3 text-emerald-400" />
+            )}
+            Run Now
+          </button>
+
+          <button
+            type="button"
+            role="switch"
+            aria-checked={jobEnabled}
+            onClick={() => onToggleJob(job.id)}
+            title={jobEnabled ? "Pause background job" : "Enable background job"}
+            className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors ${
+              jobEnabled ? "bg-cyan-500" : "bg-slate-700"
+            }`}
+          >
+            <span
+              className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow transition ${
+                jobEnabled ? "translate-x-4" : "translate-x-0"
+              }`}
+            />
+          </button>
+        </div>
+      </div>
+    );
+  };
+
   return (
     <div className="space-y-4">
-      {/* Background Jobs List */}
+      {/* Fast-Lane Signals & Polling */}
       <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2.5">
-            <Activity className="w-4 h-4 text-emerald-400 shrink-0" />
+            <Zap className="w-4 h-4 text-emerald-400 shrink-0" />
             <div>
               <div className="flex flex-wrap items-center gap-2">
-                <h2 className="text-sm font-semibold text-slate-100">Background Jobs</h2>
-                <span className="px-2 py-0.5 rounded-full bg-slate-800 border border-slate-700 text-[10.5px] text-slate-300">
-                  {jobStats.active}/{jobStats.total} active
+                <h2 className="text-sm font-semibold text-slate-100">Fast-Lane Signals &amp; Polling</h2>
+                <span className="px-2 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-[10.5px] text-emerald-300">
+                  {fastStats.active}/{fastStats.total} active
                 </span>
-                {jobStats.running > 0 && (
+                {fastStats.running > 0 && (
                   <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-cyan-500/15 border border-cyan-500/35 text-[10.5px] text-cyan-300">
-                    <Loader2 className="w-2.5 h-2.5 animate-spin" /> {jobStats.running} running
+                    <Loader2 className="w-2.5 h-2.5 animate-spin" /> {fastStats.running} running
                   </span>
                 )}
               </div>
               <p className="text-xs text-slate-400 mt-0.5">
-                Live telemetry, scheduled cadences, batch controls, and manual triggers
+                Dedicated fast-lane worker pool for Alpha, Briefcase &amp; Metis — never blocked by GPU or batch jobs
               </p>
             </div>
           </div>
@@ -146,185 +363,68 @@ export const JobsScheduleTab: React.FC<Props> = ({
         </div>
 
         <div className="divide-y divide-slate-800/80 border border-slate-800 rounded-lg overflow-hidden">
-          {registeredJobs.map((job) => {
-            const jobEnabled = backgroundJobs[job.id] ?? job.default_enabled;
-            const parentEnabled = enabledApps[job.app_id] ?? true;
-            const runtime: BackgroundJobRuntimeStatus | undefined =
-              jobsSnapshot?.jobs?.find((j) => j.id === job.id) ??
-              jobStatuses?.find((j) => j.id === job.id);
-            const isRunning = Boolean(runningJobs[job.id] || runtime?.running);
-            const configuredSec =
-              jobIntervalsSec[job.id] ??
-              runtime?.configured_interval_sec ??
-              job.default_interval_sec ??
-              900;
-            const intervalOpts =
-              job.id === "stocks_ticker_pulse" ? PULSE_INTERVAL_OPTIONS : STANDARD_INTERVAL_OPTIONS;
-            const blockedReason = !parentEnabled
-              ? "Parent app is disabled"
-              : job.requires_local_llm && !localLlmEnabled
-              ? "Enable Local LLM to run this job"
-              : null;
-            const note = jobRunNotes[job.id];
-            const stateKey = runtime?.effective_state || (jobEnabled ? "active" : "paused_job");
-            const stateLabel =
-              runtime?.state_label ||
-              (!parentEnabled
-                ? "Paused (App disabled)"
-                : !jobEnabled
-                ? "Paused"
-                : job.requires_local_llm && !localLlmEnabled
-                ? "Paused (Local LLM disabled)"
-                : "Active");
+          {fastJobs.map(renderJobRow)}
+        </div>
+      </div>
 
-            return (
-              <div
-                key={job.id}
-                className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 px-4 py-3 bg-slate-950/40"
-              >
-                <div className="min-w-0 space-y-1 flex-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-sm font-semibold text-slate-100">{job.name}</span>
-                    <span
-                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[10.5px] font-medium ${jobStateBadgeClass(
-                        isRunning ? "running" : stateKey,
-                        runtime?.last_status || "idle"
-                      )}`}
-                    >
-                      {isRunning && <Loader2 className="w-2.5 h-2.5 animate-spin" />}
-                      {isRunning ? "Running..." : stateLabel}
-                    </span>
-                  </div>
-                  <p className="text-xs text-slate-400">{job.description}</p>
-                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-400 tabular-nums">
-                    <span>
-                      Last:{" "}
-                      <span className="text-slate-200">{formatRelativeAgo(runtime?.last_run_at)}</span>
-                      {runtime?.last_duration_ms != null && (
-                        <span className="text-slate-500"> · {formatDurationMs(runtime.last_duration_ms)}</span>
-                      )}
-                    </span>
-                    {runtime?.next_run_at && jobEnabled && parentEnabled && (
-                      <span>
-                        Next: <span className="text-cyan-300">{formatCountdown(runtime.next_run_at)}</span>
-                      </span>
-                    )}
-                    {runtime?.last_summary && runtime.last_status !== "error" && (
-                      <span className="text-slate-300 truncate max-w-md">{runtime.last_summary}</span>
-                    )}
-                    {runtime?.last_status === "error" && runtime.last_error && (
-                      <span className="text-rose-300 truncate max-w-md">{runtime.last_error}</span>
-                    )}
-                    {note && (
-                      <span className={note.ok ? "text-emerald-300" : "text-rose-300"}>{note.text}</span>
-                    )}
-                  </div>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2 shrink-0">
-                  {job.id === "chef_local_photo_painter" && (
-                    <>
-                      <select
-                        aria-label="FLUX dishes per run"
-                        value={chefFluxBatchSize}
-                        onChange={(e) => onChangeChefFluxBatchSize(Number(e.target.value))}
-                        title="Scheduled dishes painted per run"
-                        className="px-2 py-1 rounded-lg bg-slate-950 border border-slate-700 text-[11px] text-slate-200 focus:outline-none focus:border-cyan-500"
-                      >
-                        {![8, 16, 24, 32, 50, 100].includes(chefFluxBatchSize) && (
-                          <option value={chefFluxBatchSize}>{chefFluxBatchSize} dishes</option>
-                        )}
-                        {[8, 16, 24, 32, 50, 100].map((n) => (
-                          <option key={n} value={n}>
-                            {n} dishes/run
-                          </option>
-                        ))}
-                      </select>
-                      <select
-                        aria-label="FLUX GPU micro-batch size"
-                        value={chefFluxGpuBatchSize}
-                        onChange={(e) => onChangeChefFluxGpuBatchSize(Number(e.target.value))}
-                        title="Images generated simultaneously per GPU pass"
-                        className="px-2 py-1 rounded-lg bg-slate-950 border border-slate-700 text-[11px] text-slate-200 focus:outline-none focus:border-cyan-500"
-                      >
-                        {[1, 2, 3, 4].map((g) => (
-                          <option key={g} value={g}>
-                            {g}× GPU
-                          </option>
-                        ))}
-                      </select>
-                    </>
-                  )}
-                  {job.id === "photos_local_vision" && (
-                    <select
-                      aria-label="Darkroom photos per vision run"
-                      value={photosVisionBatchSize}
-                      onChange={(e) => onChangePhotosVisionBatchSize(Number(e.target.value))}
-                      title="Photos analyzed per scheduled local vision run"
-                      className="px-2 py-1 rounded-lg bg-slate-950 border border-slate-700 text-[11px] text-slate-200 focus:outline-none focus:border-cyan-500"
-                    >
-                      {![8, 16, 24, 32, 48, 64, 100].includes(photosVisionBatchSize) && (
-                        <option value={photosVisionBatchSize}>{photosVisionBatchSize} photos/run</option>
-                      )}
-                      {[8, 16, 24, 32, 48, 64, 100].map((n) => (
-                        <option key={n} value={n}>
-                          {n} photos/run
-                        </option>
-                      ))}
-                    </select>
-                  )}
-                  <select
-                    aria-label={`${job.name} interval`}
-                    value={configuredSec}
-                    onChange={(e) => onChangeJobInterval(job.id, Number(e.target.value))}
-                    title="Scheduled cadence"
-                    className="px-2 py-1 rounded-lg bg-slate-950 border border-slate-700 text-[11px] text-slate-200 focus:outline-none focus:border-cyan-500"
-                  >
-                    {!intervalOpts.some((o) => o.value === configuredSec) && (
-                      <option value={configuredSec}>{configuredSec}s</option>
-                    )}
-                    {intervalOpts.map((opt) => (
-                      <option key={opt.value} value={opt.value}>
-                        Every {opt.label}
-                      </option>
-                    ))}
-                  </select>
-
-                  <button
-                    type="button"
-                    disabled={isRunning || Boolean(blockedReason)}
-                    onClick={() => onRunJobNow(job.id)}
-                    title={blockedReason || `Run ${job.name} now`}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[11px] font-semibold text-slate-200 disabled:opacity-45 disabled:cursor-not-allowed transition"
-                  >
-                    {isRunning ? (
-                      <Loader2 className="w-3 h-3 animate-spin text-cyan-400" />
-                    ) : (
-                      <Play className="w-3 h-3 text-emerald-400" />
-                    )}
-                    Run Now
-                  </button>
-
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={jobEnabled}
-                    onClick={() => onToggleJob(job.id)}
-                    title={jobEnabled ? "Pause background job" : "Enable background job"}
-                    className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors ${
-                      jobEnabled ? "bg-cyan-500" : "bg-slate-700"
-                    }`}
-                  >
-                    <span
-                      className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow transition ${
-                        jobEnabled ? "translate-x-4" : "translate-x-0"
-                      }`}
-                    />
-                  </button>
-                </div>
+      {/* Batch & Local GPU Lane */}
+      <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <Cpu className="w-4 h-4 text-amber-400 shrink-0" />
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-sm font-semibold text-slate-100">Batch &amp; Local GPU Lane</h2>
+                <span className="px-2 py-0.5 rounded-full bg-slate-800 border border-slate-700 text-[10.5px] text-slate-300">
+                  {batchStats.active}/{batchStats.total} active
+                </span>
+                {batchGpuLanePaused && (
+                  <span className="px-2 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/35 text-[10.5px] text-amber-300">
+                    Lane Paused
+                  </span>
+                )}
+                {(jobsSnapshot?.active_batch_gpu_job || batchStats.running > 0) && (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-cyan-500/15 border border-cyan-500/35 text-[10.5px] text-cyan-300">
+                    <Loader2 className="w-2.5 h-2.5 animate-spin" />
+                    {jobsSnapshot?.active_batch_gpu_job
+                      ? `Running: ${jobsSnapshot.active_batch_gpu_job}`
+                      : `${batchStats.running} running`}
+                  </span>
+                )}
               </div>
-            );
-          })}
+              <p className="text-xs text-slate-400 mt-0.5">
+                Serialized 1-at-a-time execution so FLUX, Darkroom Vision/Faces, and Ollama never collide on VRAM
+              </p>
+            </div>
+          </div>
+
+          <label className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-slate-950/70 border border-slate-800 cursor-pointer shrink-0">
+            <span className="text-[11px] font-medium text-slate-300">Pause Batch/GPU</span>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={batchGpuLanePaused}
+              onClick={onToggleBatchGpuLanePaused}
+              title={
+                batchGpuLanePaused
+                  ? "Resume scheduled Batch & Local GPU jobs (requires Save)"
+                  : "Pause all scheduled Batch & Local GPU jobs while keeping Fast-Lane polling active"
+              }
+              className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors ${
+                batchGpuLanePaused ? "bg-amber-500" : "bg-slate-700"
+              }`}
+            >
+              <span
+                className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow transition ${
+                  batchGpuLanePaused ? "translate-x-4" : "translate-x-0"
+                }`}
+              />
+            </button>
+          </label>
+        </div>
+
+        <div className="divide-y divide-slate-800/80 border border-slate-800 rounded-lg overflow-hidden">
+          {batchJobs.map(renderJobRow)}
         </div>
       </div>
 

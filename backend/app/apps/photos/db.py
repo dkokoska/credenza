@@ -53,6 +53,20 @@ def get_configured_photos_root(core_conn: Optional[sqlite3.Connection] = None) -
     return DEFAULT_WINDOWS_PHOTOS_ROOT if os.name == "nt" else str(FALLBACK_PHOTOS_ROOT)
 
 
+def get_photos_auto_trash_on_scan(core_conn: Optional[sqlite3.Connection] = None) -> bool:
+    """Return whether newly scanned blank/severely-blurred photos are automatically moved to Trash."""
+    own_conn = core_conn is None
+    conn = core_conn if core_conn is not None else get_core_connection()
+    try:
+        cfg = get_core_settings(conn)
+        return bool(cfg.get("photos_auto_trash_on_scan", False))
+    except Exception:
+        return False
+    finally:
+        if own_conn:
+            conn.close()
+
+
 def resolve_photos_root(core_conn: Optional[sqlite3.Connection] = None) -> Tuple[Path, bool]:
     """Return (active_root_path, using_fallback_flag)."""
     configured_str = get_configured_photos_root(core_conn)
@@ -250,6 +264,10 @@ def init_photos_db(root: Optional[Path] = None) -> Path:
             }
             if "faces_scanned_at" not in cols:
                 conn.execute("ALTER TABLE photos ADD COLUMN faces_scanned_at TEXT")
+            if "auto_cull_exempt" not in cols:
+                conn.execute("ALTER TABLE photos ADD COLUMN auto_cull_exempt INTEGER NOT NULL DEFAULT 0")
+            if "trash_reason" not in cols:
+                conn.execute("ALTER TABLE photos ADD COLUMN trash_reason TEXT NOT NULL DEFAULT ''")
             conn.commit()
             _PHOTOS_INITIALIZED_PATHS.add(resolved)
         finally:
@@ -336,6 +354,7 @@ def sync_photo_fts(conn: sqlite3.Connection, photo_id: int) -> None:
 
 
 def row_to_photo_item(row: sqlite3.Row) -> Dict[str, Any]:
+    keys = row.keys() if hasattr(row, "keys") else ()
     return {
         "id": int(row["id"]),
         "rel_path": str(row["rel_path"]),
@@ -381,6 +400,8 @@ def row_to_photo_item(row: sqlite3.Row) -> Dict[str, Any]:
         "parent_id": int(row["parent_id"]) if row["parent_id"] is not None else None,
         "ai_interaction_id": str(row["ai_interaction_id"] or ""),
         "trashed": bool(row["trashed"]),
+        "trash_reason": str(row["trash_reason"] or "") if "trash_reason" in keys else "",
+        "auto_cull_exempt": bool(row["auto_cull_exempt"]) if "auto_cull_exempt" in keys else False,
         "thumb_version": int(row["thumb_version"] or 1),
         "created_at": str(row["created_at"]),
         "updated_at": str(row["updated_at"]),
@@ -417,7 +438,7 @@ def list_albums(conn: sqlite3.Connection) -> List[Dict[str, Any]]:
     ]
 
 
-def trash_photo_by_id(conn: sqlite3.Connection, root: Path, photo_id: int) -> bool:
+def trash_photo_by_id(conn: sqlite3.Connection, root: Path, photo_id: int, reason: str = "") -> bool:
     row = conn.execute("SELECT * FROM photos WHERE id = ?", (photo_id,)).fetchone()
     if row is None:
         return False
@@ -435,6 +456,7 @@ def trash_photo_by_id(conn: sqlite3.Connection, root: Path, photo_id: int) -> bo
         shutil.move(str(src), str(dest))
 
     now_iso = datetime.now(timezone.utc).isoformat()
+    clean_reason = (reason or "").strip()[:64]
     conn.execute(
         """
         UPDATE photos
@@ -442,10 +464,11 @@ def trash_photo_by_id(conn: sqlite3.Connection, root: Path, photo_id: int) -> bo
             trashed_at = ?,
             original_rel_path = ?,
             rel_path = ?,
+            trash_reason = ?,
             updated_at = ?
         WHERE id = ?
         """,
-        (now_iso, rel_path, f".credenza/.trash/{trash_name}", now_iso, photo_id),
+        (now_iso, rel_path, f".credenza/.trash/{trash_name}", clean_reason, now_iso, photo_id),
     )
     sync_photo_fts(conn, photo_id)
     conn.commit()
@@ -485,6 +508,8 @@ def restore_photo_by_id(conn: sqlite3.Connection, root: Path, photo_id: int) -> 
             trashed_at = NULL,
             rel_path = ?,
             original_rel_path = '',
+            trash_reason = '',
+            auto_cull_exempt = 1,
             flag = CASE WHEN flag = 'reject' THEN 'unflagged' ELSE flag END,
             updated_at = ?
         WHERE id = ?

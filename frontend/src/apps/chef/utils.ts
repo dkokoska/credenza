@@ -1,3 +1,5 @@
+import type { ChefGuideItem } from "./types";
+
 export const AISLE_ORDER = [
   "Produce",
   "Meat & Seafood",
@@ -94,4 +96,90 @@ export function addDaysYmd(baseYmd: string, offset: number): string {
   const dt = new Date(Date.UTC(y, (m || 1) - 1, d || 1));
   dt.setUTCDate(dt.getUTCDate() + offset);
   return dt.toISOString().slice(0, 10);
+}
+
+const YT_ID_ONLY_RE = /^[A-Za-z0-9_-]{11}$/;
+
+export function extractYouTubeVideoId(urlOrId?: string | null): string | null {
+  const raw = (urlOrId || "").trim();
+  if (!raw) return null;
+  if (YT_ID_ONLY_RE.test(raw)) return raw;
+  try {
+    const withProto = /^https?:\/\//i.test(raw) ? raw : `https://${raw}`;
+    const u = new URL(withProto);
+    const host = u.hostname.toLowerCase();
+    if (host.includes("youtu.be")) {
+      const seg = u.pathname.replace(/^\/+/, "").split("/")[0] || "";
+      return YT_ID_ONLY_RE.test(seg) ? seg : null;
+    }
+    if (host.includes("youtube.com") || host.includes("youtube-nocookie.com")) {
+      const v = u.searchParams.get("v");
+      if (v && YT_ID_ONLY_RE.test(v)) return v;
+      const parts = u.pathname.replace(/^\/+/, "").split("/").filter(Boolean);
+      if (parts.length >= 2 && ["shorts", "live", "embed", "v"].includes(parts[0])) {
+        return YT_ID_ONLY_RE.test(parts[1]) ? parts[1] : null;
+      }
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+export function buildYouTubeEmbedUrl(
+  videoId: string,
+  startSec?: number | null,
+  autoplay = false
+): string {
+  const params = new URLSearchParams({
+    rel: "0",
+    modestbranding: "1",
+  });
+  if (startSec != null && startSec > 0) {
+    params.set("start", String(Math.floor(startSec)));
+  }
+  if (autoplay) {
+    params.set("autoplay", "1");
+  }
+  return `https://www.youtube-nocookie.com/embed/${videoId}?${params.toString()}`;
+}
+
+export function formatVideoTimestamp(seconds?: number | null): string {
+  if (seconds == null || seconds < 0 || Number.isNaN(seconds)) return "";
+  const total = Math.floor(seconds);
+  const hrs = Math.floor(total / 3600);
+  const mins = Math.floor((total % 3600) / 60);
+  const secs = total % 60;
+  if (hrs > 0) {
+    return `${hrs}:${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+  }
+  return `${mins}:${String(secs).padStart(2, "0")}`;
+}
+
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+export function matchGuidesInText(
+  text: string,
+  guides: ChefGuideItem[],
+  maxResults = 3
+): ChefGuideItem[] {
+  const body = (text || "").trim();
+  if (!body || !guides.length) return [];
+  const matches: ChefGuideItem[] = [];
+  for (const g of guides) {
+    const kws = g.keywords || [];
+    const hit = kws.some((kw) => {
+      const clean = kw.trim();
+      if (!clean) return false;
+      const rx = new RegExp(`\\b${escapeRegExp(clean)}\\b`, "i");
+      return rx.test(body);
+    });
+    if (hit) {
+      matches.push(g);
+      if (matches.length >= maxResults) break;
+    }
+  }
+  return matches;
 }

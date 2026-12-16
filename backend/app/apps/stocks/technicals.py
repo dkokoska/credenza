@@ -25,7 +25,7 @@ def compute_rsi(close: pd.Series, period: int = 14) -> pd.Series:
     return rsi
 
 
-def compute_technicals(df: pd.DataFrame) -> Dict[str, Any]:
+def compute_technicals(df: pd.DataFrame, intraday: bool = False) -> Dict[str, Any]:
     """Compute indicators from an OHLCV DataFrame with columns Open, High, Low, Close, Volume."""
     if df is None or df.empty:
         return {"latest": {}, "series": {}, "overview": {}}
@@ -34,6 +34,7 @@ def compute_technicals(df: pd.DataFrame) -> Dict[str, Any]:
     if isinstance(work.columns, pd.MultiIndex):
         work.columns = work.columns.get_level_values(0)
     work = work.sort_index()
+    work = work[~work.index.duplicated(keep="last")]
     close = work["Close"].astype(float)
     high = work["High"].astype(float)
     low = work["Low"].astype(float)
@@ -71,10 +72,16 @@ def compute_technicals(df: pd.DataFrame) -> Dict[str, Any]:
     bb_upper = sma_20 + 2.0 * std_20
     bb_lower = sma_20 - 2.0 * std_20
 
-    times = [
-        idx.strftime("%Y-%m-%d") if hasattr(idx, "strftime") else str(idx)[:10]
-        for idx in work.index
-    ]
+    if intraday:
+        times: List[Any] = [
+            int(idx.timestamp()) if hasattr(idx, "timestamp") else str(idx)
+            for idx in work.index
+        ]
+    else:
+        times = [
+            idx.strftime("%Y-%m-%d") if hasattr(idx, "strftime") else str(idx)[:10]
+            for idx in work.index
+        ]
 
     candles: List[Dict[str, Any]] = []
     for i, t in enumerate(times):

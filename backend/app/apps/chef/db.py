@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -541,12 +541,75 @@ def init_chef_db(db_path: Optional[Path] = None) -> None:
 
                 CREATE INDEX IF NOT EXISTS idx_chef_ri_token ON chef_recipe_ingredients(token, recipe_id);
                 CREATE INDEX IF NOT EXISTS idx_chef_ri_recipe ON chef_recipe_ingredients(recipe_id);
+
+                CREATE TABLE IF NOT EXISTS chef_youtube_channels (
+                    channel_id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    handle TEXT NOT NULL DEFAULT '',
+                    style TEXT NOT NULL DEFAULT 'General',
+                    description TEXT NOT NULL DEFAULT '',
+                    added_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS chef_saved_videos (
+                    video_id TEXT PRIMARY KEY,
+                    title TEXT NOT NULL,
+                    channel_id TEXT NOT NULL DEFAULT '',
+                    channel_name TEXT NOT NULL DEFAULT '',
+                    style TEXT NOT NULL DEFAULT 'General',
+                    thumbnail_url TEXT NOT NULL DEFAULT '',
+                    video_url TEXT NOT NULL,
+                    published_at TEXT NOT NULL DEFAULT '',
+                    notes TEXT NOT NULL DEFAULT '',
+                    recipe_id INTEGER,
+                    saved_at TEXT NOT NULL,
+                    FOREIGN KEY (recipe_id) REFERENCES chef_recipes(id) ON DELETE SET NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS chef_guides (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    slug TEXT NOT NULL UNIQUE,
+                    title TEXT NOT NULL,
+                    track TEXT NOT NULL DEFAULT 'Heat & Methods',
+                    difficulty TEXT NOT NULL DEFAULT 'Foundation',
+                    read_minutes INTEGER NOT NULL DEFAULT 4,
+                    summary TEXT NOT NULL DEFAULT '',
+                    why_it_works TEXT NOT NULL DEFAULT '',
+                    steps_json TEXT NOT NULL DEFAULT '[]',
+                    mistakes_json TEXT NOT NULL DEFAULT '[]',
+                    keywords_json TEXT NOT NULL DEFAULT '[]',
+                    video_url TEXT NOT NULL DEFAULT '',
+                    video_title TEXT NOT NULL DEFAULT '',
+                    favorite INTEGER NOT NULL DEFAULT 0,
+                    is_custom INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_chef_guides_track ON chef_guides(track, favorite DESC, title);
+
+                CREATE TABLE IF NOT EXISTS chef_pantry_items (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    item_name TEXT NOT NULL,
+                    amount REAL,
+                    unit TEXT NOT NULL DEFAULT '',
+                    location TEXT NOT NULL DEFAULT 'Fridge',
+                    aisle TEXT NOT NULL DEFAULT 'Other',
+                    expires_on TEXT NOT NULL DEFAULT '',
+                    notes TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_chef_pantry_loc ON chef_pantry_items(location, expires_on, item_name);
                 """
             )
 
             cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(chef_recipes)").fetchall()}
             if "source_domain" not in cols:
                 conn.execute("ALTER TABLE chef_recipes ADD COLUMN source_domain TEXT NOT NULL DEFAULT ''")
+            if "video_url" not in cols:
+                conn.execute("ALTER TABLE chef_recipes ADD COLUMN video_url TEXT NOT NULL DEFAULT ''")
 
             conn.executescript(
                 """
@@ -639,6 +702,63 @@ def init_chef_db(db_path: Optional[Path] = None) -> None:
                     "INSERT OR IGNORE INTO chef_settings (key, value) VALUES ('chef_seeded', 'true')"
                 )
 
+            school_ch_seeded = conn.execute(
+                "SELECT value FROM chef_settings WHERE key = 'chef_school_channels_seeded'"
+            ).fetchone()
+            if school_ch_seeded is None:
+                from .school import DEFAULT_CHEF_YOUTUBE_CHANNELS
+
+                now_ch = datetime.now(timezone.utc).isoformat()
+                for cid, cname, chandle, cstyle, cdesc in DEFAULT_CHEF_YOUTUBE_CHANNELS:
+                    conn.execute(
+                        """
+                        INSERT OR IGNORE INTO chef_youtube_channels (
+                            channel_id, name, handle, style, description, added_at
+                        ) VALUES (?, ?, ?, ?, ?, ?)
+                        """,
+                        (cid, cname, chandle, cstyle, cdesc, now_ch),
+                    )
+                conn.execute(
+                    "INSERT OR IGNORE INTO chef_settings (key, value) VALUES ('chef_school_channels_seeded', 'true')"
+                )
+
+            school_guides_seeded = conn.execute(
+                "SELECT value FROM chef_settings WHERE key = 'chef_school_guides_seeded'"
+            ).fetchone()
+            if school_guides_seeded is None:
+                from .school import SEED_CHEF_GUIDES
+
+                now_g = datetime.now(timezone.utc).isoformat()
+                for g in SEED_CHEF_GUIDES:
+                    conn.execute(
+                        """
+                        INSERT OR IGNORE INTO chef_guides (
+                            slug, title, track, difficulty, read_minutes, summary, why_it_works,
+                            steps_json, mistakes_json, keywords_json, video_url, video_title,
+                            favorite, is_custom, created_at, updated_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)
+                        """,
+                        (
+                            g["slug"],
+                            g["title"],
+                            g["track"],
+                            g["difficulty"],
+                            int(g.get("read_minutes") or 4),
+                            g.get("summary") or "",
+                            g.get("why_it_works") or "",
+                            json.dumps(g.get("steps") or []),
+                            json.dumps(g.get("mistakes") or []),
+                            json.dumps(g.get("keywords") or []),
+                            g.get("video_url") or "",
+                            g.get("video_title") or "",
+                            now_g,
+                            now_g,
+                        ),
+                    )
+                conn.execute(
+                    "INSERT OR IGNORE INTO chef_settings (key, value) VALUES ('chef_school_guides_seeded', 'true')"
+                )
+
             conn.commit()
             _CHEF_INITIALIZED_PATHS.add(resolved)
         finally:
@@ -693,12 +813,15 @@ def _row_to_recipe(row: sqlite3.Row, logs: Optional[List[Dict[str, Any]]] = None
                 dur = parse_step_duration_seconds(inst)
             else:
                 dur = int(dur)
+            vts_raw = st.get("video_timestamp_sec")
+            vts = max(0, int(vts_raw)) if vts_raw is not None and vts_raw != "" else None
             steps.append(
                 {
                     "step_num": int(st.get("step_num") or idx),
                     "instruction": inst,
                     "duration_sec": dur,
                     "tip": str(st.get("tip") or "").strip(),
+                    "video_timestamp_sec": vts,
                 }
             )
         elif isinstance(st, str) and st.strip():
@@ -709,11 +832,17 @@ def _row_to_recipe(row: sqlite3.Row, logs: Optional[List[Dict[str, Any]]] = None
                     "instruction": inst,
                     "duration_sec": parse_step_duration_seconds(inst),
                     "tip": "",
+                    "video_timestamp_sec": None,
                 }
             )
 
     prep_min = int(row["prep_minutes"] or 0)
     cook_min = int(row["cook_minutes"] or 0)
+    src_type = str(row["source_type"] or "manual")
+    src_url = str(row["source_url"] or "")
+    vid_url = str(row["video_url"] or "") if "video_url" in row.keys() else ""
+    if not vid_url and src_type == "youtube" and src_url:
+        vid_url = src_url
     return {
         "id": int(row["id"]),
         "title": str(row["title"]),
@@ -733,9 +862,10 @@ def _row_to_recipe(row: sqlite3.Row, logs: Optional[List[Dict[str, Any]]] = None
         "protein_g": int(row["protein_g"]) if row["protein_g"] is not None else None,
         "carbs_g": int(row["carbs_g"]) if row["carbs_g"] is not None else None,
         "fat_g": int(row["fat_g"]) if row["fat_g"] is not None else None,
-        "source_type": str(row["source_type"] or "manual"),
-        "source_url": str(row["source_url"] or ""),
+        "source_type": src_type,
+        "source_url": src_url,
         "source_domain": str(row["source_domain"] or "") if "source_domain" in row.keys() else "",
+        "video_url": vid_url,
         "image_url": str(row["image_url"] or ""),
         "notes": str(row["notes"] or ""),
         "favorite": bool(row["favorite"]),
@@ -1064,12 +1194,15 @@ def _normalize_recipe_ingredients_and_steps(
             dur = parse_step_duration_seconds(inst)
         else:
             dur = int(dur)
+        vts_raw = st.get("video_timestamp_sec")
+        vts = max(0, int(vts_raw)) if vts_raw is not None and vts_raw != "" else None
         steps_clean.append(
             {
                 "step_num": idx,
                 "instruction": inst,
                 "duration_sec": dur,
                 "tip": str(st.get("tip") or "").strip(),
+                "video_timestamp_sec": vts,
             }
         )
     return ings_clean, steps_clean
@@ -1103,6 +1236,7 @@ def create_recipe(conn: sqlite3.Connection, payload: Dict[str, Any]) -> Dict[str
         source_domain=src_domain,
     )
     image_val = clean_image_url(str(payload.get("image_url") or ""))
+    video_val = str(payload.get("video_url") or "").strip()
 
     cal_val = int(payload["calories"]) if payload.get("calories") is not None else None
     prot_val = int(payload["protein_g"]) if payload.get("protein_g") is not None else None
@@ -1125,9 +1259,9 @@ def create_recipe(conn: sqlite3.Connection, payload: Dict[str, Any]) -> Dict[str
             title, subtitle, description, cuisine, category, servings,
             prep_minutes, cook_minutes, ingredients_json, steps_json,
             tags_json, equipment_json, calories, protein_g, carbs_g, fat_g,
-            source_type, source_url, source_domain, image_url, notes, favorite, rating,
+            source_type, source_url, source_domain, video_url, image_url, notes, favorite, rating,
             cook_count, last_cooked_at, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, ?)
         """,
         (
             title,
@@ -1149,6 +1283,7 @@ def create_recipe(conn: sqlite3.Connection, payload: Dict[str, Any]) -> Dict[str
             str(payload.get("source_type") or "manual").strip() or "manual",
             src_url,
             src_domain,
+            video_val,
             image_val,
             str(payload.get("notes") or "").strip(),
             1 if payload.get("favorite") else 0,
@@ -1362,12 +1497,15 @@ def update_recipe(conn: sqlite3.Connection, recipe_id: int, updates: Dict[str, A
             dur = parse_step_duration_seconds(inst)
         else:
             dur = int(dur)
+        vts_raw = st.get("video_timestamp_sec")
+        vts = max(0, int(vts_raw)) if vts_raw is not None and vts_raw != "" else None
         steps_clean.append(
             {
                 "step_num": idx,
                 "instruction": inst,
                 "duration_sec": dur,
                 "tip": str(st.get("tip") or "").strip(),
+                "video_timestamp_sec": vts,
             }
         )
 
@@ -1379,6 +1517,7 @@ def update_recipe(conn: sqlite3.Connection, recipe_id: int, updates: Dict[str, A
     src_domain = str(merged.get("source_domain") or "").strip().lower() or extract_source_domain(src_url, subtitle_val)
     old_image_url = str(existing.get("image_url") or "").strip()
     new_image_url = clean_image_url(str(merged.get("image_url") or ""))
+    video_val = str(merged.get("video_url") or "").strip()
 
     conn.execute(
         """
@@ -1387,7 +1526,7 @@ def update_recipe(conn: sqlite3.Connection, recipe_id: int, updates: Dict[str, A
             servings = ?, prep_minutes = ?, cook_minutes = ?,
             ingredients_json = ?, steps_json = ?, tags_json = ?, equipment_json = ?,
             calories = ?, protein_g = ?, carbs_g = ?, fat_g = ?,
-            source_type = ?, source_url = ?, source_domain = ?, image_url = ?, notes = ?,
+            source_type = ?, source_url = ?, source_domain = ?, video_url = ?, image_url = ?, notes = ?,
             favorite = ?, rating = ?, updated_at = ?
         WHERE id = ?
         """,
@@ -1411,6 +1550,7 @@ def update_recipe(conn: sqlite3.Connection, recipe_id: int, updates: Dict[str, A
             str(merged.get("source_type") or "manual").strip(),
             src_url,
             src_domain,
+            video_val,
             new_image_url,
             str(merged.get("notes") or "").strip(),
             1 if merged.get("favorite") else 0,
@@ -2059,3 +2199,391 @@ def format_grocery_list_for_telegram(conn: sqlite3.Connection) -> str:
             lines.append(f"  [ ] {prefix}{it['item_name']}")
         lines.append("")
     return "\n".join(lines).strip()
+
+
+VALID_PANTRY_LOCATIONS: List[str] = ["Fridge", "Freezer", "Pantry", "Spice Rack"]
+
+
+def infer_pantry_location(item_name: str, aisle: str) -> str:
+    clean_aisle = (aisle or "").strip() or classify_aisle(item_name)
+    if clean_aisle in ("Meat & Seafood", "Produce", "Dairy & Eggs"):
+        return "Fridge"
+    if clean_aisle == "Frozen":
+        return "Freezer"
+    if clean_aisle == "Spices & Oils":
+        return "Spice Rack"
+    return "Pantry"
+
+
+def infer_default_expiry_date(
+    aisle: str,
+    location: str,
+    base_date: Optional[date] = None,
+) -> str:
+    if location != "Fridge":
+        return ""
+    ref = base_date or datetime.now(timezone.utc).date()
+    days_map = {
+        "Meat & Seafood": 3,
+        "Bakery": 4,
+        "Produce": 6,
+        "Dairy & Eggs": 10,
+    }
+    days = days_map.get(aisle)
+    if not days:
+        return ""
+    return (ref + timedelta(days=days)).isoformat()
+
+
+def _compute_expiry_meta(expires_on: str) -> Tuple[Optional[int], str]:
+    clean = (expires_on or "").strip()
+    if not clean:
+        return None, "none"
+    try:
+        exp_date = date.fromisoformat(clean[:10])
+    except ValueError:
+        return None, "none"
+    today = datetime.now(timezone.utc).date()
+    delta = (exp_date - today).days
+    if delta < 0:
+        return delta, "expired"
+    if delta <= 3:
+        return delta, "soon"
+    return delta, "fresh"
+
+
+def _row_to_pantry_item(row: sqlite3.Row) -> Dict[str, Any]:
+    exp_str = str(row["expires_on"] or "").strip()
+    days_left, exp_status = _compute_expiry_meta(exp_str)
+    return {
+        "id": int(row["id"]),
+        "item_name": str(row["item_name"]),
+        "amount": float(row["amount"]) if row["amount"] is not None else None,
+        "unit": str(row["unit"] or ""),
+        "location": str(row["location"] or "Fridge"),
+        "aisle": str(row["aisle"] or "Other"),
+        "expires_on": exp_str,
+        "days_until_expiry": days_left,
+        "expiry_status": exp_status,
+        "notes": str(row["notes"] or ""),
+        "created_at": str(row["created_at"]),
+        "updated_at": str(row["updated_at"]),
+    }
+
+
+def list_pantry_items(
+    conn: sqlite3.Connection,
+    *,
+    location: str = "all",
+    expiring_within_days: Optional[int] = None,
+) -> List[Dict[str, Any]]:
+    sql = "SELECT * FROM chef_pantry_items"
+    params: List[Any] = []
+    clean_loc = (location or "all").strip()
+    if clean_loc and clean_loc.lower() != "all":
+        sql += " WHERE LOWER(location) = LOWER(?)"
+        params.append(clean_loc)
+    sql += " ORDER BY CASE WHEN expires_on = '' THEN 1 ELSE 0 END, expires_on ASC, location ASC, item_name ASC"
+    rows = conn.execute(sql, tuple(params)).fetchall()
+    items = [_row_to_pantry_item(r) for r in rows]
+    if expiring_within_days is not None:
+        cutoff = int(expiring_within_days)
+        items = [
+            it
+            for it in items
+            if it["days_until_expiry"] is not None and it["days_until_expiry"] <= cutoff
+        ]
+    return items
+
+
+def add_or_merge_pantry_item(
+    conn: sqlite3.Connection,
+    *,
+    item_name: str,
+    amount: Optional[float] = None,
+    unit: str = "",
+    location: Optional[str] = None,
+    aisle: Optional[str] = None,
+    expires_on: Optional[str] = None,
+    notes: str = "",
+) -> Dict[str, Any]:
+    clean_name = re.sub(r"\s+", " ", (item_name or "").strip())
+    if not clean_name:
+        raise ValueError("Pantry item name is required.")
+    norm_name, norm_unit = _normalize_item_key(clean_name, unit)
+    target_aisle = classify_aisle(clean_name, aisle)
+    target_loc = (
+        location.strip()
+        if location and location.strip() in VALID_PANTRY_LOCATIONS
+        else infer_pantry_location(clean_name, target_aisle)
+    )
+    exp_val = (
+        expires_on.strip()
+        if expires_on is not None
+        else infer_default_expiry_date(target_aisle, target_loc)
+    )
+    now_iso = datetime.now(timezone.utc).isoformat()
+
+    existing_rows = conn.execute(
+        "SELECT * FROM chef_pantry_items WHERE LOWER(location) = LOWER(?)",
+        (target_loc,),
+    ).fetchall()
+    for row in existing_rows:
+        r_name, r_unit = _normalize_item_key(row["item_name"], row["unit"])
+        if r_name == norm_name and r_unit == norm_unit:
+            existing_amt = float(row["amount"]) if row["amount"] is not None else None
+            if existing_amt is not None and amount is not None:
+                new_amt: Optional[float] = round(existing_amt + float(amount), 3)
+            elif amount is not None:
+                new_amt = round(float(amount), 3)
+            else:
+                new_amt = existing_amt
+            next_exp = exp_val if exp_val else str(row["expires_on"] or "")
+            merged_notes = str(row["notes"] or "").strip()
+            if notes.strip() and notes.strip() not in merged_notes:
+                merged_notes = f"{merged_notes}; {notes.strip()}".strip("; ")
+            conn.execute(
+                """
+                UPDATE chef_pantry_items
+                SET amount = ?, expires_on = ?, notes = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (new_amt, next_exp, merged_notes, now_iso, row["id"]),
+            )
+            conn.commit()
+            updated = conn.execute(
+                "SELECT * FROM chef_pantry_items WHERE id = ?", (row["id"],)
+            ).fetchone()
+            return _row_to_pantry_item(updated)  # type: ignore[arg-type]
+
+    amt_val = round(float(amount), 3) if amount is not None else None
+    cur = conn.execute(
+        """
+        INSERT INTO chef_pantry_items (
+            item_name, amount, unit, location, aisle, expires_on, notes, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (clean_name, amt_val, norm_unit, target_loc, target_aisle, exp_val, notes.strip(), now_iso, now_iso),
+    )
+    conn.commit()
+    row = conn.execute("SELECT * FROM chef_pantry_items WHERE id = ?", (cur.lastrowid,)).fetchone()
+    return _row_to_pantry_item(row)  # type: ignore[arg-type]
+
+
+def update_pantry_item(
+    conn: sqlite3.Connection,
+    item_id: int,
+    updates: Dict[str, Any],
+) -> Optional[Dict[str, Any]]:
+    row = conn.execute("SELECT * FROM chef_pantry_items WHERE id = ?", (item_id,)).fetchone()
+    if row is None:
+        return None
+    merged = dict(row)
+    for k, v in updates.items():
+        if v is not None:
+            merged[k] = v
+    now_iso = datetime.now(timezone.utc).isoformat()
+    clean_name = str(merged.get("item_name") or "").strip() or str(row["item_name"])
+    target_aisle = classify_aisle(clean_name, str(merged.get("aisle") or row["aisle"] or "Other"))
+    raw_loc = str(merged.get("location") or row["location"] or "Fridge").strip()
+    target_loc = raw_loc if raw_loc in VALID_PANTRY_LOCATIONS else infer_pantry_location(clean_name, target_aisle)
+    conn.execute(
+        """
+        UPDATE chef_pantry_items
+        SET item_name = ?, amount = ?, unit = ?, location = ?, aisle = ?, expires_on = ?, notes = ?, updated_at = ?
+        WHERE id = ?
+        """,
+        (
+            clean_name,
+            float(merged["amount"]) if merged.get("amount") is not None else None,
+            str(merged.get("unit") or "").strip(),
+            target_loc,
+            target_aisle,
+            str(merged.get("expires_on") or "").strip(),
+            str(merged.get("notes") or "").strip(),
+            now_iso,
+            item_id,
+        ),
+    )
+    conn.commit()
+    updated = conn.execute("SELECT * FROM chef_pantry_items WHERE id = ?", (item_id,)).fetchone()
+    return _row_to_pantry_item(updated)  # type: ignore[arg-type]
+
+
+def delete_pantry_item(conn: sqlite3.Connection, item_id: int) -> bool:
+    cur = conn.execute("DELETE FROM chef_pantry_items WHERE id = ?", (item_id,))
+    conn.commit()
+    return cur.rowcount > 0
+
+
+def move_checked_groceries_to_pantry(conn: sqlite3.Connection) -> Dict[str, Any]:
+    checked_rows = conn.execute(
+        "SELECT * FROM chef_grocery_items WHERE checked = 1 ORDER BY id ASC"
+    ).fetchall()
+    moved_count = 0
+    for r in checked_rows:
+        add_or_merge_pantry_item(
+            conn,
+            item_name=str(r["item_name"]),
+            amount=float(r["amount"]) if r["amount"] is not None else None,
+            unit=str(r["unit"] or ""),
+            aisle=str(r["aisle"] or "Other"),
+            notes=str(r["notes"] or ""),
+        )
+        moved_count += 1
+    if moved_count > 0:
+        conn.execute("DELETE FROM chef_grocery_items WHERE checked = 1")
+        conn.commit()
+    return {
+        "moved_count": moved_count,
+        "pantry_items": list_pantry_items(conn),
+        "grocery_items": list_grocery_items(conn),
+    }
+
+
+_PREP_STOPWORDS = frozenset(
+    {
+        "fresh",
+        "chopped",
+        "finely",
+        "roughly",
+        "minced",
+        "diced",
+        "sliced",
+        "grated",
+        "shredded",
+        "crushed",
+        "boneless",
+        "skinless",
+        "large",
+        "medium",
+        "small",
+        "extra",
+        "virgin",
+        "organic",
+        "raw",
+        "whole",
+    }
+)
+_MICRO_STAPLES = frozenset({"salt", "kosher salt", "sea salt", "water", "black pepper", "pepper"})
+
+
+def _clean_ingredient_tokens(raw: str) -> List[str]:
+    words = re.findall(r"[a-z0-9]+", (raw or "").lower())
+    return [w.rstrip("s") if len(w) > 3 and not w.endswith("ss") else w for w in words if w not in _PREP_STOPWORDS]
+
+
+def deduct_recipe_from_pantry(
+    conn: sqlite3.Connection,
+    recipe_id: int,
+    *,
+    servings: Optional[int] = None,
+    log_cook: bool = True,
+) -> Dict[str, Any]:
+    """Match recipe ingredients against Pantry & Fridge items, deduct used amounts, and log cook."""
+    recipe = get_recipe(conn, recipe_id)
+    if recipe is None:
+        raise ValueError(f"Recipe #{recipe_id} not found")
+
+    base_servings = max(1, int(recipe.get("servings") or 4))
+    target_servings = max(1, int(servings or base_servings))
+    scale = target_servings / float(base_servings)
+
+    pantry_rows = list_pantry_items(conn)
+    updated_items: List[Dict[str, Any]] = []
+    removed_items: List[Dict[str, Any]] = []
+    matched_count = 0
+    unmatched_count = 0
+    consumed_pantry_ids: set[int] = set()
+    now_iso = datetime.now(timezone.utc).isoformat()
+
+    for ing in recipe.get("ingredients") or []:
+        if not isinstance(ing, dict):
+            continue
+        ing_raw = str(ing.get("item") or "").strip()
+        if not ing_raw:
+            continue
+        norm_ing, norm_ing_unit = _normalize_item_key(ing_raw, str(ing.get("unit") or ""))
+        if norm_ing in _MICRO_STAPLES:
+            continue
+        ing_tokens = set(_clean_ingredient_tokens(ing_raw))
+
+        # Find best unconsumed pantry match
+        best_p: Optional[Dict[str, Any]] = None
+        for p in pantry_rows:
+            pid = int(p["id"])
+            if pid in consumed_pantry_ids:
+                continue
+            p_raw = str(p.get("item_name") or "").strip()
+            norm_p, _ = _normalize_item_key(p_raw, str(p.get("unit") or ""))
+            if norm_p == norm_ing:
+                best_p = p
+                break
+            p_tokens = set(_clean_ingredient_tokens(p_raw))
+            if ing_tokens and p_tokens and (p_tokens.issubset(ing_tokens) or ing_tokens.issubset(p_tokens)):
+                best_p = p
+                break
+
+        if best_p is None:
+            unmatched_count += 1
+            continue
+
+        pid = int(best_p["id"])
+        consumed_pantry_ids.add(pid)
+        matched_count += 1
+
+        p_amt = best_p.get("amount")
+        _, norm_p_unit = _normalize_item_key(str(best_p.get("item_name") or ""), str(best_p.get("unit") or ""))
+        ing_amt = ing.get("amount")
+        scaled_used = float(ing_amt) * scale if ing_amt is not None else None
+
+        units_match = (norm_ing_unit == norm_p_unit) or (not norm_ing_unit) or (not norm_p_unit)
+        if p_amt is not None and scaled_used is not None and units_match:
+            rem = float(p_amt) - scaled_used
+        elif p_amt is not None and float(p_amt) > 1.0:
+            rem = float(p_amt) - 1.0
+        else:
+            rem = 0.0
+
+        if rem <= 0.01:
+            conn.execute("DELETE FROM chef_pantry_items WHERE id = ?", (pid,))
+            removed_items.append({"id": pid, "item_name": str(best_p["item_name"]), "used": scaled_used})
+        else:
+            new_amt = round(rem, 3)
+            conn.execute(
+                "UPDATE chef_pantry_items SET amount = ?, updated_at = ? WHERE id = ?",
+                (new_amt, now_iso, pid),
+            )
+            updated_items.append(
+                {
+                    "id": pid,
+                    "item_name": str(best_p["item_name"]),
+                    "previous_amount": p_amt,
+                    "new_amount": new_amt,
+                    "unit": str(best_p.get("unit") or ""),
+                }
+            )
+
+    conn.commit()
+    cook_log_id: Optional[int] = None
+    if log_cook:
+        log_row = add_cook_log(
+            conn,
+            recipe_id,
+            notes=f"Cooked {target_servings} serving(s) from Cook Mode ({matched_count} pantry item(s) synced)",
+        )
+        if log_row:
+            cook_log_id = int(log_row["id"])
+
+    remaining_cnt = int(conn.execute("SELECT COUNT(*) FROM chef_pantry_items").fetchone()[0] or 0)
+    return {
+        "recipe_id": recipe_id,
+        "recipe_title": str(recipe.get("title") or ""),
+        "servings": target_servings,
+        "matched_count": matched_count,
+        "updated_items": updated_items,
+        "removed_items": removed_items,
+        "unmatched_count": unmatched_count,
+        "cook_log_id": cook_log_id,
+        "remaining_pantry_count": remaining_cnt,
+    }

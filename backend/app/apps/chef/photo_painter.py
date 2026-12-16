@@ -164,6 +164,8 @@ def _load_flux_pipeline() -> Any:
 
     _configure_cuda_perf()
     pipe = _load_raw_flux_pipeline()
+    if hasattr(pipe, "set_progress_bar_config"):
+        pipe.set_progress_bar_config(disable=True)
     pipe.enable_model_cpu_offload()
     _FLUX_PIPE = pipe
     return _FLUX_PIPE

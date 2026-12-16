@@ -43,6 +43,7 @@ from .db import (
 )
 from .importer import ai_suggest_import_mapping, commit_import_file, preview_import_file
 from .models import (
+    SidequestAchievementsSyncRequest,
     SidequestAiGenerateRequest,
     SidequestAiMapRequest,
     SidequestAiMapResponse,
@@ -50,19 +51,28 @@ from .models import (
     SidequestAskResponse,
     SidequestCraftCalcRequest,
     SidequestCraftCalcResponse,
+    SidequestEnrichJobStartRequest,
+    SidequestEnrichRequest,
     SidequestGameCreate,
     SidequestGameSummary,
     SidequestGameUpdate,
+    SidequestIgdbEnrichRequest,
     SidequestImportCommitOptions,
     SidequestImportCommitResponse,
     SidequestImportPreviewResponse,
     SidequestInventoryPayload,
     SidequestJournalCreate,
     SidequestJournalItem,
+    SidequestLibraryBulkRequest,
+    SidequestLibraryCreateRequest,
+    SidequestLibraryUpdateRequest,
     SidequestLivePositionPushRequest,
+    SidequestOrganizeRequest,
     SidequestPinCreate,
     SidequestPinItem,
     SidequestPinUpdate,
+    SidequestPlayTonightRequest,
+    SidequestPromoteRequest,
     SidequestQuestCreate,
     SidequestQuestItem,
     SidequestQuestUpdate,
@@ -81,10 +91,28 @@ from .models import (
     SidequestSteamProbeRequest,
     SidequestSteamProbeResponse,
     SidequestSteamScanResponse,
+    SidequestSteamSettingsSaveRequest,
+    SidequestSteamSyncRequest,
     SidequestTechCreate,
     SidequestTechItem,
     SidequestTechUpdate,
+    SidequestVideoChannelCreate,
+    SidequestVideoChannelUpdate,
+    SidequestWatchLaterCreate,
+    SidequestWishlistCreateRequest,
+    SidequestWishlistUpdateRequest,
     SidequestWorkspaceResponse,
+)
+from .video_zone import (
+    add_video_channel,
+    add_watch_later,
+    delete_video_channel,
+    get_game_videos,
+    get_video_zone_feed,
+    list_video_channels,
+    list_watch_later,
+    remove_watch_later,
+    update_video_channel,
 )
 
 from .live_position import (
@@ -93,6 +121,35 @@ from .live_position import (
     resolve_live_position,
 )
 from .save_sync import get_save_sync_provider
+from .steam_hub import (
+    add_manual_wishlist_item,
+    bulk_update_library_games,
+    clear_igdb_credentials,
+    clear_steam_api_key,
+    create_manual_library_game,
+    delete_library_game,
+    delete_wishlist_item,
+    enrich_library_igdb,
+    enrich_library_metadata,
+    get_enrichment_job_status,
+    get_game_intel,
+    get_hub_recent_news,
+    get_library_overview,
+    get_steam_hub_settings,
+    list_library_games,
+    list_wishlist_items,
+    promote_library_game_to_companion,
+    recommend_play_tonight,
+    save_steam_hub_settings,
+    start_enrichment_job,
+    stop_enrichment_job,
+    suggest_backlog_organization,
+    sync_library_achievements_batch,
+    sync_steam_library,
+    sync_steam_wishlist,
+    update_library_game,
+    update_wishlist_item,
+)
 
 router = APIRouter(prefix="/api/sidequest", tags=["sidequest"])
 
@@ -1214,3 +1271,521 @@ def clear_sidequest_live_position(game_id: str) -> Dict[str, Any]:
     finally:
         conn.close()
     return {"ok": True, "cleared": clear_pushed_position(game_id)}
+
+
+# ---------------------------------------------------------------------------
+# Game Hub: Full Steam Catalog, Local Installed Manifests, Wishlist & AI Triage
+# ---------------------------------------------------------------------------
+
+
+@router.get("/hub/overview")
+def read_sidequest_hub_overview() -> Dict[str, Any]:
+    conn = get_sidequest_connection()
+    try:
+        return get_library_overview(conn)
+    finally:
+        conn.close()
+
+
+@router.get("/hub/news")
+def read_sidequest_hub_news(
+    limit_games: int = Query(default=6, ge=1, le=12),
+    force: bool = Query(default=False),
+) -> Dict[str, Any]:
+    conn = get_sidequest_connection()
+    try:
+        return {"items": get_hub_recent_news(conn, limit_games=limit_games, force=force)}
+    finally:
+        conn.close()
+
+
+@router.get("/library")
+def read_sidequest_library(include_hidden: bool = Query(default=False)) -> Dict[str, Any]:
+    conn = get_sidequest_connection()
+    try:
+        items = list_library_games(conn, include_hidden=include_hidden)
+        cols: set[str] = set()
+        genres: set[str] = set()
+        franchises: set[str] = set()
+        for it in items:
+            cols.update(it.get("collections") or [])
+            genres.update(it.get("genres") or [])
+            if it.get("franchise"):
+                franchises.add(str(it["franchise"]))
+        return {
+            "games": items,
+            "collections": sorted(cols, key=str.lower),
+            "genres": sorted(genres, key=str.lower),
+            "franchises": sorted(franchises, key=str.lower),
+            "settings": get_steam_hub_settings(conn, include_secret=False),
+        }
+    finally:
+        conn.close()
+
+
+@router.post("/library/settings")
+def update_sidequest_library_settings(payload: SidequestSteamSettingsSaveRequest) -> Dict[str, Any]:
+    conn = get_sidequest_connection()
+    try:
+        if payload.clear_api_key:
+            clear_steam_api_key(conn)
+        if payload.clear_igdb:
+            clear_igdb_credentials(conn)
+        return save_steam_hub_settings(
+            conn,
+            steam_api_key=payload.steam_api_key,
+            steam_id=payload.steam_id,
+            extra_steam_paths=payload.extra_steam_paths,
+            igdb_client_id=payload.igdb_client_id,
+            igdb_client_secret=payload.igdb_client_secret,
+        )
+    finally:
+        conn.close()
+
+
+@router.post("/library/sync-steam")
+def run_sidequest_steam_sync(payload: SidequestSteamSyncRequest) -> Dict[str, Any]:
+    conn = get_sidequest_connection()
+    try:
+        return sync_steam_library(
+            conn,
+            steam_api_key=payload.steam_api_key,
+            steam_id=payload.steam_id,
+            extra_steam_paths=payload.extra_steam_paths,
+            include_web_api=True,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.post("/library/sync-local")
+def run_sidequest_local_manifest_sync(payload: SidequestSteamSyncRequest) -> Dict[str, Any]:
+    conn = get_sidequest_connection()
+    try:
+        return sync_steam_library(
+            conn,
+            extra_steam_paths=payload.extra_steam_paths,
+            include_web_api=False,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.post("/library/enrich")
+def run_sidequest_library_enrich(payload: SidequestEnrichRequest) -> Dict[str, Any]:
+    conn = get_sidequest_connection()
+    try:
+        return enrich_library_metadata(conn, limit=payload.limit, appids=payload.appids)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.post("/library/sync-achievements")
+def run_sidequest_achievements_sync(payload: SidequestAchievementsSyncRequest) -> Dict[str, Any]:
+    conn = get_sidequest_connection()
+    try:
+        return sync_library_achievements_batch(conn, limit=payload.limit)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.post("/library/enrich-igdb")
+def run_sidequest_igdb_enrich(payload: SidequestIgdbEnrichRequest) -> Dict[str, Any]:
+    conn = get_sidequest_connection()
+    try:
+        return enrich_library_igdb(
+            conn,
+            limit=payload.limit,
+            client_id=payload.igdb_client_id,
+            client_secret=payload.igdb_client_secret,
+            appids=payload.appids,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.get("/library/enrich-job")
+def read_sidequest_enrich_job() -> Dict[str, Any]:
+    conn = get_sidequest_connection()
+    try:
+        return get_enrichment_job_status(conn)
+    finally:
+        conn.close()
+
+
+@router.post("/library/enrich-job/start")
+def begin_sidequest_enrich_job(payload: SidequestEnrichJobStartRequest) -> Dict[str, Any]:
+    return start_enrichment_job(
+        include_steam=payload.include_steam,
+        include_igdb=payload.include_igdb,
+        include_achievements=payload.include_achievements,
+    )
+
+
+@router.post("/library/enrich-job/stop")
+def halt_sidequest_enrich_job() -> Dict[str, Any]:
+    return stop_enrichment_job()
+
+
+@router.get("/library/{item_id}/intel")
+def read_sidequest_library_intel(item_id: int, force: bool = Query(default=False)) -> Dict[str, Any]:
+    conn = get_sidequest_connection()
+    try:
+        return get_game_intel(conn, item_id, force=force)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.post("/library")
+def create_sidequest_library_entry(payload: SidequestLibraryCreateRequest) -> Dict[str, Any]:
+    conn = get_sidequest_connection()
+    try:
+        return create_manual_library_game(
+            conn,
+            title=payload.title,
+            platform=payload.platform,
+            steam_appid=payload.steam_appid,
+            status=payload.status,
+            genres=payload.genres,
+            tags=payload.tags,
+            collections=payload.collections,
+            installed=payload.installed,
+            notes=payload.notes,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.post("/library/bulk")
+def bulk_update_sidequest_library(payload: SidequestLibraryBulkRequest) -> Dict[str, Any]:
+    conn = get_sidequest_connection()
+    try:
+        count = bulk_update_library_games(
+            conn,
+            item_ids=payload.item_ids,
+            status=payload.status,
+            add_collection=payload.add_collection,
+            remove_collection=payload.remove_collection,
+            add_tag=payload.add_tag,
+            hidden=payload.hidden,
+        )
+        return {"updated_count": count}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.patch("/library/{item_id}")
+def patch_sidequest_library_entry(item_id: int, payload: SidequestLibraryUpdateRequest) -> Dict[str, Any]:
+    conn = get_sidequest_connection()
+    try:
+        return update_library_game(
+            conn,
+            item_id,
+            status=payload.status,
+            priority=payload.priority,
+            user_rating=payload.user_rating,
+            tags=payload.tags,
+            collections=payload.collections,
+            notes=payload.notes,
+            hidden=payload.hidden,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.delete("/library/{item_id}")
+def remove_sidequest_library_entry(item_id: int) -> Dict[str, Any]:
+    conn = get_sidequest_connection()
+    try:
+        delete_library_game(conn, item_id)
+        return {"deleted": True, "id": item_id}
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.post("/library/{item_id}/promote")
+def promote_sidequest_library_entry(item_id: int, payload: SidequestPromoteRequest) -> Dict[str, Any]:
+    core_conn = get_connection()
+    sq_conn = get_sidequest_connection()
+    try:
+        return promote_library_game_to_companion(
+            core_conn,
+            sq_conn,
+            item_id,
+            mode=payload.mode,
+            focus_notes=payload.focus_notes,
+            local_only=payload.local_only,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        sq_conn.close()
+        core_conn.close()
+
+
+@router.get("/wishlist")
+def read_sidequest_wishlist() -> Dict[str, Any]:
+    conn = get_sidequest_connection()
+    try:
+        return {
+            "items": list_wishlist_items(conn),
+            "settings": get_steam_hub_settings(conn, include_secret=False),
+        }
+    finally:
+        conn.close()
+
+
+@router.post("/wishlist/sync")
+def sync_sidequest_wishlist(payload: SidequestSteamSyncRequest) -> Dict[str, Any]:
+    conn = get_sidequest_connection()
+    try:
+        return sync_steam_wishlist(
+            conn,
+            steam_api_key=payload.steam_api_key,
+            steam_id=payload.steam_id,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.post("/wishlist")
+def create_sidequest_wishlist_entry(payload: SidequestWishlistCreateRequest) -> Dict[str, Any]:
+    conn = get_sidequest_connection()
+    try:
+        return add_manual_wishlist_item(
+            conn,
+            title=payload.title,
+            steam_appid=payload.steam_appid,
+            release_date=payload.release_date,
+            is_coming_soon=payload.is_coming_soon,
+            price_formatted=payload.price_formatted,
+            discount_pct=payload.discount_pct,
+            notes=payload.notes,
+            priority=payload.priority,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.patch("/wishlist/{steam_appid}")
+def patch_sidequest_wishlist_entry(steam_appid: int, payload: SidequestWishlistUpdateRequest) -> Dict[str, Any]:
+    conn = get_sidequest_connection()
+    try:
+        return update_wishlist_item(
+            conn,
+            steam_appid,
+            notes=payload.notes,
+            priority=payload.priority,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.delete("/wishlist/{steam_appid}")
+def remove_sidequest_wishlist_entry(steam_appid: int) -> Dict[str, Any]:
+    conn = get_sidequest_connection()
+    try:
+        delete_wishlist_item(conn, steam_appid)
+        return {"deleted": True, "steam_appid": steam_appid}
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.post("/ai/tonight")
+def run_sidequest_play_tonight(payload: SidequestPlayTonightRequest) -> Dict[str, Any]:
+    core_conn = get_connection()
+    sq_conn = get_sidequest_connection()
+    try:
+        return recommend_play_tonight(
+            core_conn,
+            sq_conn,
+            mood=payload.mood,
+            installed_only=payload.installed_only,
+            unplayed_only=payload.unplayed_only,
+            include_curated_lists=payload.include_curated_lists,
+            local_only=payload.local_only,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        sq_conn.close()
+        core_conn.close()
+
+
+@router.post("/ai/organize")
+def run_sidequest_ai_organize(payload: SidequestOrganizeRequest) -> Dict[str, Any]:
+    core_conn = get_connection()
+    sq_conn = get_sidequest_connection()
+    try:
+        return suggest_backlog_organization(
+            core_conn,
+            sq_conn,
+            scope=payload.scope,
+            limit=payload.limit,
+            local_only=payload.local_only,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        sq_conn.close()
+        core_conn.close()
+
+
+# ---------------------------------------------------------------------------
+# Video Zone & Contextual Game Videos
+# ---------------------------------------------------------------------------
+
+
+@router.get("/videos/feed")
+def fetch_sidequest_video_feed(
+    tab: str = Query(default="all"),
+    my_games_only: bool = Query(default=False),
+    trailer_scope: str = Query(default="mixed"),
+    channel_id: str = Query(default=""),
+    force: bool = Query(default=False),
+) -> Dict[str, Any]:
+    conn = get_sidequest_connection()
+    try:
+        return get_video_zone_feed(
+            conn,
+            tab=tab,
+            my_games_only=my_games_only,
+            trailer_scope=trailer_scope,
+            channel_id=channel_id,
+            force=force,
+        )
+    finally:
+        conn.close()
+
+
+@router.get("/videos/game")
+def fetch_sidequest_game_videos(
+    steam_appid: Optional[int] = Query(default=None),
+    title: str = Query(default=""),
+    library_id: Optional[int] = Query(default=None),
+    force: bool = Query(default=False),
+) -> Dict[str, Any]:
+    conn = get_sidequest_connection()
+    try:
+        return get_game_videos(
+            conn,
+            steam_appid=steam_appid,
+            title=title,
+            library_id=library_id,
+            force=force,
+        )
+    finally:
+        conn.close()
+
+
+@router.get("/videos/channels")
+def list_sidequest_video_channels() -> Dict[str, Any]:
+    conn = get_sidequest_connection()
+    try:
+        return {"channels": list_video_channels(conn)}
+    finally:
+        conn.close()
+
+
+@router.post("/videos/channels")
+def create_sidequest_video_channel(payload: SidequestVideoChannelCreate) -> Dict[str, Any]:
+    conn = get_sidequest_connection()
+    try:
+        return add_video_channel(conn, payload.query, category=payload.category)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.patch("/videos/channels/{channel_id}")
+def patch_sidequest_video_channel(
+    channel_id: str,
+    payload: SidequestVideoChannelUpdate,
+) -> Dict[str, Any]:
+    conn = get_sidequest_connection()
+    try:
+        return update_video_channel(
+            conn,
+            channel_id,
+            enabled=payload.enabled,
+            category=payload.category,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.delete("/videos/channels/{channel_id}")
+def remove_sidequest_video_channel(channel_id: str) -> Dict[str, Any]:
+    conn = get_sidequest_connection()
+    try:
+        deleted = delete_video_channel(conn, channel_id)
+        if not deleted:
+            raise HTTPException(status_code=404, detail="Channel not found.")
+        return {"deleted": True, "channel_id": channel_id}
+    finally:
+        conn.close()
+
+
+@router.get("/videos/watch-later")
+def list_sidequest_watch_later() -> Dict[str, Any]:
+    conn = get_sidequest_connection()
+    try:
+        return {"items": list_watch_later(conn)}
+    finally:
+        conn.close()
+
+
+@router.post("/videos/watch-later")
+def create_sidequest_watch_later(payload: SidequestWatchLaterCreate) -> Dict[str, Any]:
+    conn = get_sidequest_connection()
+    try:
+        return add_watch_later(conn, payload.model_dump())
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.delete("/videos/watch-later/{video_key:path}")
+def delete_sidequest_watch_later(video_key: str) -> Dict[str, Any]:
+    conn = get_sidequest_connection()
+    try:
+        removed = remove_watch_later(conn, video_key)
+        return {"deleted": removed, "video_key": video_key}
+    finally:
+        conn.close()

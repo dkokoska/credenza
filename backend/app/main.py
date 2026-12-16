@@ -7,7 +7,7 @@ from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from .apps.baseball.router import router as baseball_router
@@ -26,16 +26,17 @@ from .apps.photos.router import router as photos_router
 from .apps.sidequest.db import init_sidequest_db
 from .apps.sidequest.router import router as sidequest_router
 from .apps.stocks.durability import backfill_baseline_price_targets
-from .apps.stocks.routers import ai, endgame, insider, markets, news, portfolio, prebuy, settings, stocks, youtube
+from .apps.stocks.routers import academy, ai, endgame, insider, markets, news, portfolio, prebuy, settings, stocks, youtube
 from .apps.stocks.schema import get_settings
 from .apps.stocks.scoring import rescore_all_stocks
 from .apps.stocks.sp500_seeder import seed_sp500_into_db
-from .core import agent_router, metis_router, spotify_router, system_router
+from .core import agent_router, alpha_lock, curated_lists_router, metis_router, spotify_router, system_router
 from .core.agent_toolkits import register_builtin_app_agents
 from .core.database import get_connection, get_core_settings, init_db
 from .core.llm import reset_active_llm_app, set_active_llm_app
 from .core.live_router import router as live_router
 from .core.metis_telegram import start_telegram_poller, stop_telegram_poller
+from .core.plugins import discover_app_plugins
 from .core.scheduler import start_background_scheduler, stop_background_scheduler
 from .core.server_control import (
     clear_runtime_handles,
@@ -89,6 +90,9 @@ async def lifespan(app: FastAPI):
     init_trips_db()
     init_games_db()
     init_sidequest_db()
+    for _plugin in discover_app_plugins():
+        for _init_fn in _plugin.init_dbs:
+            _init_fn()
     try:
         init_photos_db()
     except Exception as exc:
@@ -146,6 +150,11 @@ _PATH_APP_PREFIXES = (
     ("/api/games/", "games"),
     ("/api/photos/", "photos"),
     ("/api/sidequest/", "sidequest"),
+    *(
+        (prefix, _plugin.app_id)
+        for _plugin in discover_app_plugins()
+        for prefix in _plugin.api_prefixes
+    ),
     ("/api/stocks/", "stocks"),
     ("/api/portfolio/", "stocks"),
     ("/api/endgame/", "stocks"),
@@ -172,13 +181,34 @@ def _infer_app_id_from_path(path: str) -> str:
 
 @app.middleware("http")
 async def _bind_active_llm_app(request: Request, call_next):
-    app_id = _infer_app_id_from_path(request.url.path)
+    path = request.url.path or ""
+    app_id = _infer_app_id_from_path(path)
     token = set_active_llm_app(app_id)
+    if path.startswith("/assets/"):
+        alpha_unlocked = True
+    else:
+        conn = get_connection()
+        try:
+            alpha_unlocked = alpha_lock.is_alpha_unlocked_for_cookie(
+                conn,
+                request.cookies.get(alpha_lock.ALPHA_SESSION_COOKIE),
+                client_host=request.client.host if request.client else None,
+                headers=request.headers,
+            )
+        finally:
+            conn.close()
+    alpha_tok = alpha_lock.set_alpha_unlocked_context(alpha_unlocked)
     try:
+        if request.method != "OPTIONS" and not alpha_unlocked and alpha_lock.is_alpha_api_path(path):
+            return JSONResponse(
+                status_code=423,
+                content={"detail": "Alpha is locked. Enter your PIN to unlock.", "alpha_locked": True},
+            )
         response = await call_next(request)
         response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
         return response
     finally:
+        alpha_lock.reset_alpha_unlocked_context(alpha_tok)
         reset_active_llm_app(token)
 
 app.add_middleware(
@@ -195,10 +225,12 @@ app.add_middleware(
 
 register_builtin_app_agents()
 
+app.include_router(alpha_lock.router)
 app.include_router(system_router.router)
 app.include_router(metis_router.router)
 app.include_router(spotify_router.router)
 app.include_router(agent_router.router)
+app.include_router(curated_lists_router.router)
 app.include_router(live_router)
 app.include_router(stocks.router)
 app.include_router(insider.router)
@@ -210,9 +242,15 @@ app.include_router(trips_router)
 app.include_router(games_router)
 app.include_router(photos_router)
 app.include_router(sidequest_router)
+for _plugin in discover_app_plugins():
+    if _plugin.get_router is not None:
+        _plugin_router = _plugin.get_router()
+        if _plugin_router is not None:
+            app.include_router(_plugin_router)
 app.include_router(markets.router)
 app.include_router(news.router)
 app.include_router(youtube.router)
+app.include_router(academy.router)
 app.include_router(ai.router)
 app.include_router(portfolio.router)
 app.include_router(endgame.router)

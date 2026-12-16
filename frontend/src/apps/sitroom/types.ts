@@ -153,6 +153,8 @@ export interface TheaterDetailResponse {
   prediction_markets?: PredictionMarketItem[];
   sitrep?: SitRepResponse | null;
   has_gemini_key: boolean;
+  exposed_holdings?: PortfolioExposureItem[];
+  alpha_locked?: boolean;
   updated_at: string;
 }
 
@@ -233,6 +235,7 @@ export interface MarketImpactResponse {
   proxies: MarketProxyQuote[];
   portfolio_exposures: PortfolioExposureItem[];
   portfolio_total_exposed_value: number;
+  alpha_locked?: boolean;
   updated_at: string;
 }
 
@@ -329,6 +332,23 @@ export interface GlobalBriefTheaterItem {
   summary: string;
 }
 
+export interface GlobalBriefUpdate {
+  id: string;
+  generated_at: string;
+  headline: string;
+  overall_posture: string;
+  posture_shifted: boolean;
+  previous_posture?: string | null;
+  what_changed: string[];
+  action_watch: string[];
+  deltas_vs_baseline?: {
+    theater_score_deltas?: Record<string, number>;
+    biggest_mover?: { theater: string; delta: number } | null;
+    proxy_deltas_pp?: Record<string, number>;
+  } | null;
+  model: string;
+}
+
 export interface GlobalBriefResponse {
   headline: string;
   overall_posture: string;
@@ -341,6 +361,11 @@ export interface GlobalBriefResponse {
   model: string;
   generated_at: string;
   cached: boolean;
+  baseline_snapshot?: Record<string, unknown> | null;
+  updates?: GlobalBriefUpdate[];
+  current_headline?: string | null;
+  current_posture?: string | null;
+  last_updated_at?: string | null;
 }
 
 export interface GlobalBriefStatusResponse {
@@ -406,4 +431,522 @@ export interface LocalOsintTriageResponse {
 
 export interface LocalOsintTriageStatusResponse {
   triage?: LocalOsintTriageResponse | null;
+}
+
+export interface ThreatCrossCheckPillar {
+  key: "media" | "polymarket" | "markets" | "external" | string;
+  label: string;
+  score?: number | null;
+  available: boolean;
+  level: string;
+  detail: string;
+}
+
+export interface ThreatExternalSourceItem {
+  id: string;
+  name: string;
+  available: boolean;
+  score?: number | null;
+  badge: string;
+  summary: string;
+  url: string;
+}
+
+export interface ThreatCrossCheckResponse {
+  theater: string;
+  theater_name: string;
+  media_score: number;
+  media_level: string;
+  external_consensus_score?: number | null;
+  calibrated_score: number;
+  calibrated_level: string;
+  spread?: number | null;
+  verdict: "CONFIRMED_HIGH" | "SILENT_BUILDUP" | "MEDIA_NOISE" | "ALIGNED" | "UNVERIFIED" | string;
+  verdict_label: string;
+  verdict_summary: string;
+  pillars: ThreatCrossCheckPillar[];
+  external_sources: ThreatExternalSourceItem[];
+  degraded_sources: string[];
+  updated_at: string;
+}
+
+export interface TheaterCrossCheckCompact {
+  theater: string;
+  media_score: number;
+  external_consensus_score?: number | null;
+  calibrated_score: number;
+  calibrated_level: string;
+  spread?: number | null;
+  verdict: string;
+  verdict_label: string;
+}
+
+export interface ThreatCrossCheckOverviewResponse {
+  global_check: ThreatCrossCheckResponse;
+  theaters: TheaterCrossCheckCompact[];
+  updated_at: string;
+}
+
+export interface SymbolExposureTheater {
+  id: string;
+  name: string;
+  escalation_score: number;
+  alert_level: string;
+  calibrated_score?: number | null;
+  verdict?: string | null;
+  verdict_label?: string | null;
+}
+
+export interface SymbolGeoExposureResponse {
+  symbol: string;
+  exposed: boolean;
+  channel?: string | null;
+  sensitivity?: string | null;
+  theaters: SymbolExposureTheater[];
+  highest_theater?: string | null;
+  highest_score: number;
+  highest_level: string;
+  verdict?: string | null;
+  verdict_label?: string | null;
+  summary?: string | null;
+}
+
+export interface TravelAdvisoryGdacsItem {
+  title: string;
+  url: string;
+  country: string;
+  alert_level: string;
+  published_at: string;
+}
+
+export interface TravelAdvisoryResponse {
+  destination: string;
+  matched: boolean;
+  country?: string | null;
+  advisory_level?: number | null;
+  advisory_title?: string | null;
+  advisory_url?: string | null;
+  gdacs_alerts: TravelAdvisoryGdacsItem[];
+  theater_id?: string | null;
+  severity: "critical" | "high" | "elevated" | "normal" | string;
+}
+
+export interface DomesticEventItem {
+  id: string;
+  title: string;
+  category:
+    | "peaceful_protest"
+    | "protest_intervention"
+    | "violent_unrest"
+    | "fema_declaration"
+    | "cyber_infra"
+    | string;
+  severity: string;
+  severity_score: number;
+  lat: number;
+  lng: number;
+  city: string;
+  state: string;
+  actors: string[];
+  source: string;
+  url: string;
+  published_at?: string | null;
+  summary: string;
+  peaceful?: boolean | null;
+}
+
+export interface DomesticCityStat {
+  city: string;
+  state: string;
+  total: number;
+  peaceful: number;
+  intervention: number;
+  violent: number;
+  lat: number;
+  lng: number;
+}
+
+export interface DomesticActorStat {
+  actor: string;
+  count: number;
+  violent_count: number;
+  sources: string[];
+}
+
+export interface DomesticDailyPoint {
+  date: string;
+  verified_events: number;
+  violent_events: number;
+  baseline_avg: number;
+  chatter_volume: number;
+}
+
+export interface DomesticFemaDeclaration {
+  disaster_number: string;
+  state: string;
+  declaration_type: string;
+  incident_type: string;
+  title: string;
+  designated_area: string;
+  declared_at: string;
+  url: string;
+}
+
+export interface DomesticGroundTruthPayload {
+  ground_truth_index: number;
+  events_7d: number;
+  events_30d: number;
+  baseline_weekly_avg_90d: number;
+  vs_baseline_pct: number;
+  peaceful_count: number;
+  intervention_count: number;
+  violent_count: number;
+  peaceful_pct: number;
+  top_cities: DomesticCityStat[];
+  top_actors: DomesticActorStat[];
+  daily_series: DomesticDailyPoint[];
+  fema_summary: {
+    count_30d?: number;
+    count_90d?: number;
+    monthly_avg_90d?: number;
+    recent?: DomesticFemaDeclaration[];
+  };
+  ntas_status: {
+    status?: "quiet" | "elevated" | "imminent" | string;
+    active_count?: number;
+    level?: string;
+    headline?: string;
+    url?: string;
+  };
+  cisa_ics_summary: {
+    count_14d?: number;
+    grid_energy_14d?: number;
+    recent?: { title: string; url: string; published_at: string; is_infra: boolean; summary: string }[];
+  };
+  acled_configured: boolean;
+  sources_status: Record<string, string>;
+  space_weather?: SpaceWeatherStatus | null;
+  events: DomesticEventItem[];
+  updated_at: string;
+}
+
+export interface CivilDirectiveItem {
+  id: string;
+  title: string;
+  agency_or_source: string;
+  source_tier: "primary_agency" | "media_echo" | string;
+  tier: "standing_policy" | "elevated_advisory" | "acute_order" | string;
+  threat_vector: string;
+  published_at?: string | null;
+  url: string;
+  summary: string;
+  is_recycled_guidance: boolean;
+  provenance_note: string;
+}
+
+export interface DirectiveDossierResponse {
+  directive_key: string;
+  title: string;
+  tier: string;
+  source_tier: string;
+  origin_and_provenance: string;
+  why_now: string;
+  threat_vector_and_actors: string;
+  severity_vs_baseline: string;
+  what_to_expect: string;
+  primary_links: { title: string; url: string; agency: string }[];
+  confidence_note: string;
+  model: string;
+  generated_at: string;
+  cached: boolean;
+}
+
+export interface ChatterPostItem {
+  id: string;
+  platform: string;
+  board_or_handle: string;
+  title_or_text: string;
+  url: string;
+  published_at?: string | null;
+  engagement: number;
+  topic_key: string;
+}
+
+export interface ChatterTopicItem {
+  topic: string;
+  post_count: number;
+  corroborated: boolean;
+  corroboration_note: string;
+}
+
+export interface ChatterVsRealityPayload {
+  chatter_index: number;
+  verdict: "ONLINE_HYPE" | "UNDER_REPORTED_LOCAL" | "VERIFIED_ESCALATION" | "CALM_BASELINE" | string;
+  verdict_label: string;
+  verdict_summary: string;
+  quarantined: boolean;
+  top_chatter_topics: ChatterTopicItem[];
+  posts: ChatterPostItem[];
+  polymarket_markets: PredictionMarketItem[];
+  sources_status: Record<string, string>;
+  updated_at: string;
+}
+
+export interface DomesticOverviewResponse {
+  ground_truth: DomesticGroundTruthPayload;
+  directives: CivilDirectiveItem[];
+  chatter: ChatterVsRealityPayload;
+  updated_at: string;
+  stale_refreshing?: boolean;
+}
+
+export interface LocalAuthorityLink {
+  title: string;
+  url: string;
+}
+
+export interface LocalSafetyWatchConfig {
+  state_code: string;
+  locations: string[];
+  authority_links: LocalAuthorityLink[];
+  updated_at?: string | null;
+}
+
+export interface LocalNwsAlertItem {
+  id: string;
+  event: string;
+  category: "civil_emergency" | "weather" | string;
+  severity: string;
+  urgency: string;
+  headline: string;
+  area_desc: string;
+  sent_at: string;
+  expires_at: string;
+  url: string;
+}
+
+export interface LocalBreakingItem {
+  id: string;
+  title: string;
+  source: string;
+  matched_location: string;
+  category: "public_safety" | "weather" | "infrastructure" | string;
+  severity: "critical" | "high" | "elevated" | string;
+  published_at: string;
+  url: string;
+  summary: string;
+}
+
+export interface LocalSafetyWatchResponse {
+  config: LocalSafetyWatchConfig;
+  nws_alerts: LocalNwsAlertItem[];
+  breaking_items: LocalBreakingItem[];
+  authority_links: LocalAuthorityLink[];
+  active_critical_count: number;
+  sources_status: Record<string, string>;
+  updated_at: string;
+  stale_refreshing?: boolean;
+}
+
+export interface AcledRegionInfo {
+  slug: string;
+  label: string;
+  url: string;
+  default_theater: string;
+}
+
+export interface AcledConfigResponse {
+  configured: boolean;
+  auth_mode: "none" | "myacled_web" | "legacy_api" | string;
+  email_masked: string;
+  has_password: boolean;
+  has_api_key: boolean;
+  regions: string[];
+  auto_sync_enabled: boolean;
+  row_count: number;
+  latest_week?: string | null;
+  region_counts: Record<string, number>;
+  last_sync_at?: string | null;
+  last_sync_status?: string | null;
+  last_sync_message?: string | null;
+  cooldown_until?: string | null;
+  available_regions: AcledRegionInfo[];
+  updated_at?: string | null;
+}
+
+export interface AcledRegionSyncResult {
+  slug: string;
+  label: string;
+  status: string;
+  imported_rows: number;
+  latest_week?: string | null;
+  message: string;
+}
+
+export interface AcledSyncResponse {
+  status: string;
+  message: string;
+  imported_rows: number;
+  latest_week?: string | null;
+  cooldown_until?: string | null;
+  regions: AcledRegionSyncResult[];
+}
+
+export interface AcledUploadResponse {
+  imported_rows: number;
+  weeks_covered: number;
+  latest_week?: string | null;
+  countries_count: number;
+  filename: string;
+  dataset_slug: string;
+}
+
+export interface AcledMapPoint {
+  id: string;
+  country: string;
+  admin1: string;
+  theater: string;
+  lat: number;
+  lng: number;
+  events: number;
+  fatalities: number;
+  violent_events: number;
+  demonstration_events: number;
+  max_population_exposure: number;
+  top_event_type: string;
+  latest_week: string;
+  weeks_covered: number;
+  trend_pct?: number | null;
+}
+
+export interface AcledMapPointsResponse {
+  theater: string;
+  weeks: number;
+  latest_week?: string | null;
+  total_events: number;
+  total_fatalities: number;
+  points: AcledMapPoint[];
+}
+
+export interface MilAirAircraft {
+  hex: string;
+  callsign: string;
+  reg: string;
+  aircraft_type: string;
+  role: "tanker" | "recon" | "airlift" | "fighter" | "heli" | "patrol" | "other" | string;
+  lat: number;
+  lon: number;
+  alt_ft?: number | null;
+  speed_kt?: number | null;
+  heading?: number | null;
+  squawk: string;
+  on_ground: boolean;
+  theater: string;
+}
+
+export interface MilAirResponse {
+  aircraft: MilAirAircraft[];
+  total: number;
+  by_theater: Record<string, number>;
+  by_role: Record<string, number>;
+  degraded: boolean;
+  rate_limited: boolean;
+  updated_at: string;
+}
+
+export interface SpaceWeatherAlertItem {
+  product_id: string;
+  issued_at: string;
+  headline: string;
+  summary: string;
+}
+
+export interface SpaceWeatherStatus {
+  kp_index?: number | null;
+  kp_max_24h?: number | null;
+  kp_time?: string | null;
+  storm_scale: string;
+  storm_label: string;
+  alerts: SpaceWeatherAlertItem[];
+  updated_at?: string | null;
+}
+
+export interface PhysicalHazardItem {
+  id: string;
+  kind: "earthquake" | "wildfire" | "volcano" | "storm" | "hazard" | string;
+  title: string;
+  category: string;
+  severity: string;
+  magnitude?: number | null;
+  depth_km?: number | null;
+  lat: number;
+  lon: number;
+  tsunami: boolean;
+  fab_zone_risk: boolean;
+  fab_zone_name?: string | null;
+  theater: string;
+  occurred_at: string;
+  url: string;
+}
+
+export interface PhysicalHazardsResponse {
+  hazards: PhysicalHazardItem[];
+  total: number;
+  earthquake_count: number;
+  eonet_count: number;
+  fab_zone_alerts: PhysicalHazardItem[];
+  space_weather?: SpaceWeatherStatus | null;
+  degraded: boolean;
+  updated_at: string;
+}
+
+export interface InternetOutageAlert {
+  id: string;
+  country_code: string;
+  country_name: string;
+  theater: string;
+  datasource: string;
+  level: "critical" | "warning" | string;
+  condition: string;
+  value?: number | null;
+  history_value?: number | null;
+  detected_at: string;
+  url: string;
+}
+
+export interface InternetOutagesResponse {
+  alerts: InternetOutageAlert[];
+  total_active: number;
+  by_theater: Record<string, number>;
+  degraded: boolean;
+  updated_at: string;
+}
+
+export interface FederalRegisterDoc {
+  document_number: string;
+  title: string;
+  doc_type: string;
+  category: "executive_order" | "ofac_sanctions" | "bis_export_control" | string;
+  agencies: string[];
+  abstract: string;
+  publication_date: string;
+  url: string;
+}
+
+export interface FederalRegisterResponse {
+  documents: FederalRegisterDoc[];
+  total: number;
+  degraded: boolean;
+  updated_at: string;
+}
+
+export interface TelemetryPulseResponse {
+  hazards: PhysicalHazardItem[];
+  fab_zone_alerts: PhysicalHazardItem[];
+  space_weather?: SpaceWeatherStatus | null;
+  outages: InternetOutageAlert[];
+  federal_register: FederalRegisterDoc[];
+  mil_air_total?: number | null;
+  mil_air_by_theater: Record<string, number>;
+  updated_at: string;
 }

@@ -38,6 +38,7 @@ import type {
 } from "../types";
 
 interface Props {
+  embedded?: boolean;
   stocks?: StockSummary[];
   refreshVersion?: number;
   ownedSymbols?: Set<string>;
@@ -45,6 +46,7 @@ interface Props {
   onStagePreBuy?: (symbol: string, stage: PreBuyStage) => Promise<void> | void;
   onRemovePreBuy?: (symbol: string) => Promise<void> | void;
   onSelectStock: (symbol: string) => void;
+  onOpenScoopTab?: (tab: "news" | "form4" | "videos") => void;
 }
 
 type SentimentTab = "macro" | "breadth" | "internals";
@@ -103,6 +105,7 @@ function MacroSparkline({ values, tone }: { values?: number[]; tone: string }) {
 }
 
 export const SentimentPage: React.FC<Props> = ({
+  embedded = false,
   stocks = [],
   refreshVersion = 0,
   ownedSymbols,
@@ -110,6 +113,7 @@ export const SentimentPage: React.FC<Props> = ({
   onStagePreBuy,
   onRemovePreBuy,
   onSelectStock,
+  onOpenScoopTab,
 }) => {
   const [data, setData] = useState<MarketsOverviewResponse | null>(null);
   const [newsDigest, setNewsDigest] = useState<NewsDigestResponse | null>(null);
@@ -359,31 +363,52 @@ export const SentimentPage: React.FC<Props> = ({
   return (
     <div className="space-y-5">
       {/* Header */}
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div className="flex items-center gap-2.5">
-          <Gauge className="w-5 h-5 text-cyan-400" />
-          <div>
-            <h1 className="text-xl font-bold text-slate-100">Sentiment &amp; Breadth Hub</h1>
-            <p className="text-xs text-slate-400">
-              Composite Fear &amp; Greed internals, macro liquidity, S&amp;P 500 participation, and News/YouTube consensus
-            </p>
+      {!embedded ? (
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-center gap-2.5">
+            <Gauge className="w-5 h-5 text-cyan-400" />
+            <div>
+              <h1 className="text-xl font-bold text-slate-100">Sentiment &amp; Breadth Hub</h1>
+              <p className="text-xs text-slate-400">
+                Composite Fear &amp; Greed internals, macro liquidity, S&amp;P 500 participation, and News/YouTube consensus
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-3">
+            <span className="text-[11px] text-slate-500">
+              Updated: {new Date(data.updated_at).toLocaleTimeString()}
+            </span>
+            <button
+              onClick={() => loadData(true)}
+              disabled={refreshing}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/30 text-cyan-300 text-xs font-medium disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? "animate-spin" : ""}`} />
+              {refreshing ? "Refreshing..." : "Refresh Sentiment"}
+            </button>
           </div>
         </div>
-
-        <div className="flex items-center gap-3">
-          <span className="text-[11px] text-slate-500">
-            Updated: {new Date(data.updated_at).toLocaleTimeString()}
+      ) : (
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+          <span className="text-slate-400">
+            Composite Fear &amp; Greed internals, macro liquidity &amp; S&amp;P 500 participation
           </span>
-          <button
-            onClick={() => loadData(true)}
-            disabled={refreshing}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/30 text-cyan-300 text-xs font-medium disabled:opacity-50"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? "animate-spin" : ""}`} />
-            {refreshing ? "Refreshing..." : "Refresh Sentiment"}
-          </button>
+          <div className="flex items-center gap-3">
+            <span className="text-[11px] text-slate-500">
+              Updated: {new Date(data.updated_at).toLocaleTimeString()}
+            </span>
+            <button
+              onClick={() => loadData(true)}
+              disabled={refreshing}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/30 text-cyan-300 text-xs font-medium disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? "animate-spin" : ""}`} />
+              {refreshing ? "Refreshing..." : "Refresh Sentiment"}
+            </button>
+          </div>
         </div>
-      </div>
+      )}
 
       {/* Compact Balanced Hero: Gauge (4 cols) + 30-Day Trajectory with Inline Consensus Pills (8 cols) */}
       <section className="space-y-2.5">
@@ -406,35 +431,39 @@ export const SentimentPage: React.FC<Props> = ({
                 </p>
               </div>
 
-              {/* Inline News & YouTube Consensus Pills */}
+              {/* Inline News & YouTube Consensus Pills (Bridge to Market Scoop) */}
               <div className="flex flex-wrap items-center gap-2 text-[11px]">
-                <div
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border ${
+                <button
+                  type="button"
+                  onClick={() => onOpenScoopTab?.("news")}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border transition hover:brightness-110 ${
                     newsDigest
                       ? tonePillStyle(newsDigest.tone)
                       : "bg-slate-900/70 border-slate-800 text-slate-400"
                   }`}
                   title={
                     newsDigest
-                      ? `${newsDigest.summary} (Generated ${new Date(newsDigest.generated_at).toLocaleTimeString()})`
-                      : "Generate AI News Pulse on the News tab to score live headlines"
+                      ? `${newsDigest.summary} — Click to open Market Scoop → News & Filings`
+                      : "Open Market Scoop → News & Filings to generate AI News Pulse"
                   }
                 >
                   <Newspaper className="w-3 h-3 shrink-0" />
                   <span className="text-slate-300">News:</span>
                   <span className="font-bold">{newsDigest ? newsDigest.tone : "Uncached"}</span>
-                </div>
+                </button>
 
-                <div
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border ${
+                <button
+                  type="button"
+                  onClick={() => onOpenScoopTab?.("videos")}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border transition hover:brightness-110 ${
                     ytStats.total > 0
                       ? tonePillStyle(ytStats.majority)
                       : "bg-slate-900/70 border-slate-800 text-slate-400"
                   }`}
                   title={
                     ytStats.total > 0
-                      ? `${ytStats.total} analyzed videos: ${ytStats.bullish} Bullish, ${ytStats.neutral} Neutral, ${ytStats.bearish} Bearish`
-                      : "Analyze videos on the YouTube tab to track macro creator stance"
+                      ? `${ytStats.total} analyzed videos (${ytStats.bullish}B/${ytStats.neutral}N/${ytStats.bearish}Bear) — Click to open Market Scoop → Analyst Videos`
+                      : "Open Market Scoop → Analyst Videos to analyze macro creators"
                   }
                 >
                   <Youtube className="w-3 h-3 shrink-0" />
@@ -449,7 +478,7 @@ export const SentimentPage: React.FC<Props> = ({
                   ) : (
                     <span className="font-semibold">0 analyzed</span>
                   )}
-                </div>
+                </button>
               </div>
             </div>
 

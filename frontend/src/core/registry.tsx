@@ -10,7 +10,6 @@ import {
   ChefHat,
   Compass,
   Crosshair,
-  Database,
   Eye,
   Film,
   Flag,
@@ -19,6 +18,7 @@ import {
   Gauge,
   GitCompare,
   Globe,
+  GraduationCap,
   Grid3X3,
   Hammer,
   HardDrive,
@@ -39,19 +39,33 @@ import {
   Search,
   Settings,
   ShieldAlert,
+  ShieldCheck,
   ShoppingCart,
   Sliders,
   Sparkles,
   Ticket,
+  TrendingUp,
   Trophy,
   Tv,
   Type,
   Upload,
   Users,
   UtensilsCrossed,
+  Video,
   Youtube,
 } from "lucide-react";
-import type { AppId, AppManifest } from "./types";
+import { OPTIONAL_APP_PLUGINS } from "./plugins";
+import type { AppCategory, AppId, AppManifest } from "./types";
+
+export const APP_CATEGORIES: ReadonlyArray<{
+  id: AppCategory;
+  label: string;
+  dotCls: string;
+}> = [
+  { id: "command", label: "Command & Markets", dotCls: "bg-cyan-400" },
+  { id: "home", label: "Home & Vaults", dotCls: "bg-amber-400" },
+  { id: "play", label: "Play & Travel", dotCls: "bg-violet-400" },
+];
 
 const StocksApp = React.lazy(() =>
   import("../apps/stocks/StocksApp").then((m) => ({ default: m.StocksApp }))
@@ -82,49 +96,45 @@ const PhotosApp = React.lazy(() =>
 );
 
 const STOCK_NAV_ITEMS = [
-  { id: "home", label: "Home", hash: "#/home", icon: <Home className="w-4 h-4" /> },
+  { id: "home", label: "Home", hash: "#/home", icon: <Home className="w-4 h-4" />, section: "Own & Plan" },
   { id: "portfolio", label: "Portfolio", hash: "#/portfolio", icon: <Briefcase className="w-4 h-4" /> },
-  { id: "endgame", label: "Endgame", hash: "#/endgame", icon: <Flag className="w-4 h-4" /> },
   { id: "prebuy", label: "Pre-Buy Pad", hash: "#/prebuy", icon: <Bookmark className="w-4 h-4" /> },
-  { id: "dashboard", label: "Screening Room", hash: "#/screening", icon: <LayoutDashboard className="w-4 h-4" /> },
+  { id: "endgame", label: "Endgame", hash: "#/endgame", icon: <Flag className="w-4 h-4" /> },
+  { id: "dashboard", label: "Screening Room", hash: "#/screening", icon: <LayoutDashboard className="w-4 h-4" />, section: "Research" },
   { id: "compare", label: "Comparison Tool", hash: "#/compare", icon: <GitCompare className="w-4 h-4" /> },
-  { id: "lists", label: "Curated Themes", hash: "#/themes", icon: <LayoutGrid className="w-4 h-4" /> },
-  { id: "markets", label: "Global Market Data", hash: "#/markets", icon: <Globe className="w-4 h-4" /> },
-  { id: "sentiment", label: "Sentiment Hub", hash: "#/sentiment", icon: <Gauge className="w-4 h-4" /> },
+  { id: "academy", label: "Alpha Academy", hash: "#/academy", icon: <GraduationCap className="w-4 h-4" /> },
+  { id: "markets", label: "Market Pulse", hash: "#/markets", icon: <Gauge className="w-4 h-4" />, section: "Markets & Intel" },
   { id: "news", label: "Market Scoop", hash: "#/news", icon: <Newspaper className="w-4 h-4" /> },
-  { id: "youtube", label: "Analyst Video Zone", hash: "#/youtube", icon: <Youtube className="w-4 h-4" /> },
-  { id: "settings", label: "Scoring Settings", hash: "#/settings", icon: <Settings className="w-4 h-4" /> },
-  { id: "stocks_agent", label: "Quant Agent", hash: "#/stocks/agent", icon: <Bot className="w-4 h-4" /> },
+  { id: "settings", label: "Scoring Settings", hash: "#/settings", icon: <Settings className="w-4 h-4" />, section: "Tools" },
 ];
 
 const BASEBALL_NAV_ITEMS = [
-  { id: "baseball_rater", label: "Player Rater", hash: "#/baseball/rater", icon: <Trophy className="w-4 h-4" /> },
-  { id: "baseball_projections", label: "Projections Lab", hash: "#/baseball/projections", icon: <Layers className="w-4 h-4" /> },
+  { id: "baseball_draft", label: "Draft Board", hash: "#/baseball/draft", icon: <ListChecks className="w-4 h-4" />, section: "Draft Room" },
+  { id: "baseball_portfolio", label: "DC Portfolio", hash: "#/baseball/portfolio", icon: <Briefcase className="w-4 h-4" /> },
+  { id: "baseball_scratchpad", label: "Scratch Pad", hash: "#/baseball/scratchpad", icon: <Bookmark className="w-4 h-4" /> },
+  { id: "baseball_rater", label: "Player Rater", hash: "#/baseball/rater", icon: <Trophy className="w-4 h-4" />, section: "Player Lab" },
   { id: "baseball_radar", label: "Breakout Radar", hash: "#/baseball/radar", icon: <Radar className="w-4 h-4" /> },
   { id: "baseball_depth_charts", label: "Depth Charts", hash: "#/baseball/depth-charts", icon: <Users className="w-4 h-4" /> },
-  { id: "baseball_media", label: "News & Video", hash: "#/baseball/media", icon: <Newspaper className="w-4 h-4" /> },
-  { id: "baseball_scratchpad", label: "Scratch Pad", hash: "#/baseball/scratchpad", icon: <Bookmark className="w-4 h-4" /> },
-  { id: "baseball_draft", label: "Draft Board", hash: "#/baseball/draft", icon: <ListChecks className="w-4 h-4" /> },
-  { id: "baseball_portfolio", label: "DC Portfolio", hash: "#/baseball/portfolio", icon: <Briefcase className="w-4 h-4" /> },
-  { id: "baseball_settings", label: "League & Data Hub", hash: "#/baseball/settings", icon: <Database className="w-4 h-4" /> },
-  { id: "baseball_agent", label: "Draft Agent", hash: "#/baseball/agent", icon: <Bot className="w-4 h-4" /> },
+  { id: "baseball_media", label: "News & Video", hash: "#/baseball/media", icon: <Newspaper className="w-4 h-4" />, section: "Intel & Data" },
+  { id: "baseball_data_hub", label: "Data & Projections", hash: "#/baseball/projections", icon: <Layers className="w-4 h-4" /> },
 ];
 
 const CHEF_NAV_ITEMS = [
   { id: "chef_tonight", label: "What's For Dinner?", hash: "#/chef/tonight", icon: <Sparkles className="w-4 h-4" /> },
   { id: "chef_plan", label: "Meal Plan", hash: "#/chef/plan", icon: <Calendar className="w-4 h-4" /> },
-  { id: "chef_groceries", label: "Grocery List", hash: "#/chef/groceries", icon: <ShoppingCart className="w-4 h-4" /> },
+  { id: "chef_groceries", label: "Groceries & Pantry", hash: "#/chef/groceries", icon: <ShoppingCart className="w-4 h-4" /> },
   { id: "chef_vault", label: "Recipe Vault", hash: "#/chef/vault", icon: <BookOpen className="w-4 h-4" /> },
+  { id: "chef_school", label: "Kitchen School", hash: "#/chef/school", icon: <GraduationCap className="w-4 h-4" /> },
   { id: "chef_import", label: "Add / Import", hash: "#/chef/import", icon: <PlusCircle className="w-4 h-4" /> },
   { id: "chef_agent", label: "Chef Agent", hash: "#/chef/agent", icon: <Bot className="w-4 h-4" /> },
 ];
 
 const SITROOM_NAV_ITEMS = [
+  { id: "sitroom_desk", label: "Situation Desk", hash: "#/sitroom/desk", icon: <Flame className="w-4 h-4" /> },
   { id: "sitroom_map", label: "Command Map", hash: "#/sitroom/map", icon: <MapIcon className="w-4 h-4" /> },
-  { id: "sitroom_theaters", label: "Theaters & SitRep", hash: "#/sitroom/theaters", icon: <ShieldAlert className="w-4 h-4" /> },
-  { id: "sitroom_flashpoints", label: "Global Flashpoints", hash: "#/sitroom/flashpoints", icon: <Flame className="w-4 h-4" /> },
-  { id: "sitroom_news", label: "OSINT & Wire Feed", hash: "#/sitroom/news", icon: <Newspaper className="w-4 h-4" /> },
-  { id: "sitroom_video", label: "Video Briefings", hash: "#/sitroom/video", icon: <Youtube className="w-4 h-4" /> },
+  { id: "sitroom_theaters", label: "Theaters", hash: "#/sitroom/theaters", icon: <ShieldAlert className="w-4 h-4" /> },
+  { id: "sitroom_domestic", label: "Domestic & Safety", hash: "#/sitroom/domestic", icon: <ShieldCheck className="w-4 h-4" /> },
+  { id: "sitroom_news", label: "Intel Wire", hash: "#/sitroom/news", icon: <Newspaper className="w-4 h-4" /> },
   { id: "sitroom_agent", label: "Intel Agent", hash: "#/sitroom/agent", icon: <Bot className="w-4 h-4" /> },
 ];
 
@@ -160,14 +170,13 @@ const GAMES_NAV_ITEMS = [
 ];
 
 const SIDEQUEST_NAV_ITEMS = [
-  { id: "sidequest_hub", label: "Hub", hash: "#/sidequest/hub", icon: <Compass className="w-4 h-4" /> },
-  { id: "sidequest_map", label: "World Map", hash: "#/sidequest/map", icon: <MapIcon className="w-4 h-4" /> },
-  { id: "sidequest_crafting", label: "Crafting", hash: "#/sidequest/crafting", icon: <Hammer className="w-4 h-4" /> },
-  { id: "sidequest_tech", label: "Tech Tree", hash: "#/sidequest/tech", icon: <Layers className="w-4 h-4" /> },
-  { id: "sidequest_compendium", label: "Compendium", hash: "#/sidequest/compendium", icon: <Flame className="w-4 h-4" /> },
-  { id: "sidequest_quests", label: "Quests & Journal", hash: "#/sidequest/quests", icon: <ListChecks className="w-4 h-4" /> },
-  { id: "sidequest_steam", label: "Steam Library", hash: "#/sidequest/steam", icon: <HardDrive className="w-4 h-4" /> },
-  { id: "sidequest_agent", label: "Guide Agent", hash: "#/sidequest/agent", icon: <Bot className="w-4 h-4" /> },
+  { id: "sidequest_home", label: "Game Hub", hash: "#/sidequest/home", icon: <Home className="w-4 h-4" />, section: "Play & Organize" },
+  { id: "sidequest_library", label: "My Library", hash: "#/sidequest/library", icon: <Gamepad2 className="w-4 h-4" /> },
+  { id: "sidequest_wishlist", label: "Wishlist & Radar", hash: "#/sidequest/wishlist", icon: <Bookmark className="w-4 h-4" /> },
+  { id: "sidequest_videos", label: "Video Zone", hash: "#/sidequest/videos", icon: <Video className="w-4 h-4" /> },
+  { id: "sidequest_game", label: "Game Workspace", hash: "#/sidequest/game", icon: <Compass className="w-4 h-4" />, section: "Companion & Canon" },
+  { id: "sidequest_lists", label: "Curated Lists", hash: "#/sidequest/lists", icon: <Trophy className="w-4 h-4" /> },
+  { id: "sidequest_agent", label: "Guide Agent", hash: "#/sidequest/agent", icon: <Bot className="w-4 h-4" />, section: "Tools" },
 ];
 
 const PHOTOS_NAV_ITEMS = [
@@ -185,6 +194,7 @@ const PHOTOS_NAV_ITEMS = [
 export const APP_REGISTRY: AppManifest[] = [
   {
     id: "stocks",
+    category: "command",
     name: "Alpha",
     subtitle: "GARP & Technical Terminal",
     pageTitle: "Alpha — Quantitative Equity Analysis Terminal",
@@ -195,11 +205,12 @@ export const APP_REGISTRY: AppManifest[] = [
     defaultHash: "#/home",
     navItems: STOCK_NAV_ITEMS,
     matchHash: (cleanHash: string) => {
-      if (cleanHash === "" || cleanHash === "#" || cleanHash === "#/") return "home";
       if (/^#\/stock\/[^/?#]+$/i.test(cleanHash)) return "detail";
-      if (cleanHash === "#/watchlist") return "dashboard";
-      if (cleanHash === "#/lists") return "lists";
-      if (cleanHash === "#/insider") return "news";
+      if (cleanHash === "#/watchlist" || cleanHash === "#/themes" || cleanHash === "#/lists") return "dashboard";
+      if (cleanHash === "#/sentiment" || cleanHash === "#/markets") return "markets";
+      if (cleanHash === "#/insider" || cleanHash === "#/youtube" || cleanHash === "#/news") return "news";
+      if (cleanHash === "#/academy") return "academy";
+      if (cleanHash === "#/stocks/agent") return "stocks_agent";
       const found = STOCK_NAV_ITEMS.find((n) => n.hash === cleanHash);
       return found ? found.id : null;
     },
@@ -207,17 +218,25 @@ export const APP_REGISTRY: AppManifest[] = [
   },
   {
     id: "sitroom",
+    category: "command",
     name: "Briefcase",
     subtitle: "Global Conflict & OSINT Tracker",
     pageTitle: "Briefcase — Global Conflict & OSINT Tracker",
     badgeCls: "from-rose-500 to-amber-500 text-slate-950",
     activeNavCls: "bg-rose-500/15 text-rose-300 border border-rose-500/30",
     icon: <Crosshair className="w-4 h-4" />,
-    defaultTab: "sitroom_map",
-    defaultHash: "#/sitroom/map",
+    defaultTab: "sitroom_desk",
+    defaultHash: "#/sitroom/desk",
     navItems: SITROOM_NAV_ITEMS,
     matchHash: (cleanHash: string) => {
-      if (cleanHash === "#/sitroom") return "sitroom_map";
+      if (
+        cleanHash === "#/sitroom" ||
+        cleanHash === "#/sitroom/desk" ||
+        cleanHash === "#/sitroom/flashpoints"
+      ) {
+        return "sitroom_desk";
+      }
+      if (cleanHash === "#/sitroom/video") return "sitroom_news";
       const found = SITROOM_NAV_ITEMS.find((n) => n.hash === cleanHash);
       return found ? found.id : null;
     },
@@ -225,6 +244,7 @@ export const APP_REGISTRY: AppManifest[] = [
   },
   {
     id: "baseball",
+    category: "command",
     name: "Bullpen",
     subtitle: "Roto Draft & Statcast Lab",
     pageTitle: "Bullpen — Roto Draft & Statcast Lab",
@@ -236,6 +256,10 @@ export const APP_REGISTRY: AppManifest[] = [
     navItems: BASEBALL_NAV_ITEMS,
     matchHash: (cleanHash: string) => {
       if (cleanHash === "#/baseball") return "baseball_rater";
+      if (cleanHash === "#/baseball/projections" || cleanHash === "#/baseball/settings") {
+        return "baseball_data_hub";
+      }
+      if (cleanHash === "#/baseball/agent") return "baseball_agent";
       const found = BASEBALL_NAV_ITEMS.find((n) => n.hash === cleanHash);
       return found ? found.id : null;
     },
@@ -243,6 +267,7 @@ export const APP_REGISTRY: AppManifest[] = [
   },
   {
     id: "chef",
+    category: "home",
     name: "Chef",
     subtitle: "AI Kitchen, Plan & Cook Mode",
     pageTitle: "Chef — AI Kitchen, Meal Planner & Cook Mode",
@@ -262,6 +287,7 @@ export const APP_REGISTRY: AppManifest[] = [
   },
   {
     id: "photos",
+    category: "home",
     name: "Darkroom",
     subtitle: "Photo Archive & AI Studio",
     pageTitle: "Darkroom — Local Photo Vault, Studio & Gemini AI Lab",
@@ -280,6 +306,7 @@ export const APP_REGISTRY: AppManifest[] = [
   },
   {
     id: "games",
+    category: "play",
     name: "Parlor",
     subtitle: "Couch Puzzles & 2-Device Play",
     pageTitle: "Parlor — Couch Puzzles & 2-Device Wi-Fi Play",
@@ -298,17 +325,29 @@ export const APP_REGISTRY: AppManifest[] = [
   },
   {
     id: "sidequest",
+    category: "play",
     name: "Sidequest",
-    subtitle: "Game Maps, Crafting & Quests",
-    pageTitle: "Sidequest — Interactive Game Maps, Crafting & Quest Atlas",
+    subtitle: "Game Hub, Steam Library & Atlas",
+    pageTitle: "Sidequest — Game Hub, Steam Library & Interactive Atlas",
     badgeCls: "from-amber-400 to-yellow-600 text-slate-950",
     activeNavCls: "bg-amber-500/15 text-amber-300 border border-amber-500/30",
     icon: <Compass className="w-4 h-4" />,
-    defaultTab: "sidequest_hub",
-    defaultHash: "#/sidequest/hub",
+    defaultTab: "sidequest_home",
+    defaultHash: "#/sidequest/home",
     navItems: SIDEQUEST_NAV_ITEMS,
     matchHash: (cleanHash: string) => {
-      if (cleanHash === "#/sidequest") return "sidequest_hub";
+      if (cleanHash === "#/sidequest") return "sidequest_home";
+      if (cleanHash === "#/sidequest/steam") return "sidequest_library";
+      if (
+        cleanHash === "#/sidequest/hub" ||
+        cleanHash === "#/sidequest/map" ||
+        cleanHash === "#/sidequest/crafting" ||
+        cleanHash === "#/sidequest/tech" ||
+        cleanHash === "#/sidequest/compendium" ||
+        cleanHash === "#/sidequest/quests"
+      ) {
+        return "sidequest_game";
+      }
       const found = SIDEQUEST_NAV_ITEMS.find((n) => n.hash === cleanHash);
       return found ? found.id : null;
     },
@@ -316,6 +355,7 @@ export const APP_REGISTRY: AppManifest[] = [
   },
   {
     id: "watchroom",
+    category: "home",
     name: "Tube",
     subtitle: "Streaming Hub & TV Remotes",
     pageTitle: "Tube — Streaming Hub & Living Room TV Remotes",
@@ -334,6 +374,7 @@ export const APP_REGISTRY: AppManifest[] = [
   },
   {
     id: "trips",
+    category: "play",
     name: "Wayfinder",
     subtitle: "U.S. Cities, Sports & Trips",
     pageTitle: "Wayfinder — U.S. Vacation, Sports & Attractions Planner",
@@ -350,11 +391,13 @@ export const APP_REGISTRY: AppManifest[] = [
     },
     Component: TripDeskApp,
   },
+  ...OPTIONAL_APP_PLUGINS.map((plugin) => plugin.manifest),
 ];
 
 export function resolveRoute(rawHash: string): {
   isSystem: boolean;
   isCompanion: boolean;
+  isBriefing: boolean;
   appId: AppId | null;
   tab: string;
 } {
@@ -362,17 +405,27 @@ export function resolveRoute(rawHash: string): {
   const withoutQuery = trimmed.split("?")[0];
   const clean = withoutQuery === "#/" ? "#/" : withoutQuery.replace(/\/+$/, "");
   if (clean === "#/system") {
-    return { isSystem: true, isCompanion: false, appId: null, tab: "system" };
+    return { isSystem: true, isCompanion: false, isBriefing: false, appId: null, tab: "system" };
   }
   if (clean === "#/companion") {
-    return { isSystem: false, isCompanion: true, appId: null, tab: "companion" };
+    return { isSystem: false, isCompanion: true, isBriefing: false, appId: null, tab: "companion" };
+  }
+  if (
+    clean === "" ||
+    clean === "#" ||
+    clean === "#/" ||
+    clean === "#/front-page" ||
+    clean === "#/briefing" ||
+    clean === "#/daily-briefing"
+  ) {
+    return { isSystem: false, isCompanion: false, isBriefing: true, appId: null, tab: "briefing" };
   }
   for (const app of APP_REGISTRY) {
     const tab = app.matchHash(clean);
     if (tab !== null) {
-      return { isSystem: false, isCompanion: false, appId: app.id, tab };
+      return { isSystem: false, isCompanion: false, isBriefing: false, appId: app.id, tab };
     }
   }
   const fallback = APP_REGISTRY[0];
-  return { isSystem: false, isCompanion: false, appId: fallback.id, tab: fallback.defaultTab };
+  return { isSystem: false, isCompanion: false, isBriefing: false, appId: fallback.id, tab: fallback.defaultTab };
 }

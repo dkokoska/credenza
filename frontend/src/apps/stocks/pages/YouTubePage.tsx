@@ -22,6 +22,7 @@ import { api } from "../api";
 import type { PreBuyItem, PreBuyStage, YouTubeAnalysis, YouTubeFeedResponse } from "../types";
 
 interface Props {
+  embedded?: boolean;
   ownedSymbols?: Set<string>;
   prebuyMap?: Record<string, PreBuyItem>;
   refreshVersion?: number;
@@ -113,6 +114,7 @@ const VideoThumbnail: React.FC<{
 };
 
 export const YouTubePage: React.FC<Props> = ({
+  embedded = false,
   ownedSymbols,
   prebuyMap,
   refreshVersion = 0,
@@ -347,15 +349,21 @@ export const YouTubePage: React.FC<Props> = ({
     <div className="space-y-5">
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-4">
-        <div className="flex items-center gap-2.5">
-          <Youtube className="w-5 h-5 text-rose-400" />
-          <div>
-            <h1 className="text-xl font-bold text-slate-100">Analyst Video Zone</h1>
-            <p className="text-xs text-slate-400">
-              Latest uploads from macro &amp; investing channels — extract transcript theses, risks, and tickers via Gemini
-            </p>
+        {!embedded ? (
+          <div className="flex items-center gap-2.5">
+            <Youtube className="w-5 h-5 text-rose-400" />
+            <div>
+              <h1 className="text-xl font-bold text-slate-100">Analyst Video Zone</h1>
+              <p className="text-xs text-slate-400">
+                Latest uploads from macro &amp; investing channels — extract transcript theses, risks, and tickers via Gemini
+              </p>
+            </div>
           </div>
-        </div>
+        ) : (
+          <div className="text-xs text-slate-400">
+            Macro &amp; investing channels — extract transcript theses, risks, and tickers via Gemini
+          </div>
+        )}
 
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-[11px] text-slate-500 mr-1 hidden sm:inline">

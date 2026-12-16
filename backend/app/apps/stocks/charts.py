@@ -1,6 +1,7 @@
 from datetime import datetime, timedelta, timezone
 import threading
 from typing import Any, Dict, List, Optional, Tuple
+from zoneinfo import ZoneInfo
 
 import yfinance as yf
 
@@ -9,7 +10,13 @@ from .technicals import compute_technicals
 _CHART_LOCK = threading.Lock()
 _CHART_CACHE: Dict[Tuple[str, str], Tuple[datetime, Dict[str, Any]]] = {}
 _CHART_TTL_SECONDS = 600
+_INTRADAY_TTL_SECONDS = 180
 _CHART_MAX_ENTRIES = 150
+
+try:
+    _ET_TZ = ZoneInfo("America/New_York")
+except Exception:
+    _ET_TZ = timezone(timedelta(hours=-5))
 
 
 def clear_chart_cache() -> None:
@@ -154,10 +161,13 @@ def fetch_chart_series(
     period: str = "1Y",
     fallback: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """Fetch 3Y (or full max for ALL) OHLCV history to compute SMAs and slice to requested period."""
+    """Fetch 3Y (or full max for ALL, or 30m intraday for 1W) OHLCV history to compute indicators and slice."""
     p_upper = (period or "1Y").strip().upper()
     is_all = p_upper in ("ALL", "MAX")
+    is_1w = p_upper in ("1W", "5D")
     days_map = {
+        "1W": 10,
+        "5D": 10,
         "1M": 32,
         "3M": 95,
         "6M": 185,
@@ -219,6 +229,69 @@ def fetch_chart_series(
         series = cached_tech.get("series", {})
         all_candles = cached_tech.get("all_candles", [])
         perf = compute_performance_from_candles(all_candles, fallback)
+
+        if is_1w:
+            try:
+                intra_key = (yahoo_symbol.strip().upper(), "1w_30m")
+                cached_intra: Optional[Dict[str, Any]] = None
+                now_intra = datetime.now(timezone.utc)
+                with _CHART_LOCK:
+                    entry_intra = _CHART_CACHE.get(intra_key)
+                    if entry_intra is not None:
+                        ts_intra, payload_intra = entry_intra
+                        if (now_intra - ts_intra).total_seconds() < _INTRADAY_TTL_SECONDS:
+                            cached_intra = payload_intra
+                        else:
+                            _CHART_CACHE.pop(intra_key, None)
+
+                if cached_intra is None:
+                    intra_hist = yf.Ticker(yahoo_symbol).history(period="1mo", interval="30m")
+                    if intra_hist is not None and not intra_hist.empty:
+                        intra_tech = compute_technicals(intra_hist, intraday=True)
+                        intra_candles = (intra_tech.get("series") or {}).get("candles", [])
+                        if intra_candles:
+                            cached_intra = {
+                                "series": intra_tech.get("series", {}),
+                                "all_candles": intra_candles,
+                            }
+                            with _CHART_LOCK:
+                                if len(_CHART_CACHE) >= _CHART_MAX_ENTRIES:
+                                    oldest_k = min(_CHART_CACHE, key=lambda k: _CHART_CACHE[k][0])
+                                    _CHART_CACHE.pop(oldest_k, None)
+                                _CHART_CACHE[intra_key] = (datetime.now(timezone.utc), cached_intra)
+
+                if cached_intra:
+                    intra_candles = cached_intra.get("all_candles", [])
+                    intra_series = cached_intra.get("series", {})
+                    if intra_candles:
+                        def _bar_et_date(val: Any):
+                            if isinstance(val, (int, float)):
+                                return datetime.fromtimestamp(int(val), tz=_ET_TZ).date()
+                            return datetime.strptime(str(val)[:10], "%Y-%m-%d").date()
+
+                        recent_dates = sorted({_bar_et_date(c["time"]) for c in intra_candles})[-5:]
+                        if recent_dates:
+                            first_keep_date = recent_dates[0]
+                            keep_times = {
+                                c["time"] for c in intra_candles if _bar_et_date(c["time"]) >= first_keep_date
+                            }
+                            return {
+                                "period": period,
+                                "candles": [c for c in intra_candles if c["time"] in keep_times],
+                                "sma_20": [p for p in intra_series.get("sma_20", []) if p["time"] in keep_times],
+                                "sma_50": [p for p in intra_series.get("sma_50", []) if p["time"] in keep_times],
+                                "sma_200": [p for p in intra_series.get("sma_200", []) if p["time"] in keep_times],
+                                "ema_12": [p for p in intra_series.get("ema_12", []) if p["time"] in keep_times],
+                                "ema_26": [p for p in intra_series.get("ema_26", []) if p["time"] in keep_times],
+                                "rsi_14": [p for p in intra_series.get("rsi_14", []) if p["time"] in keep_times],
+                                "macd": [p for p in intra_series.get("macd", []) if p["time"] in keep_times],
+                                "bb_upper": [p for p in intra_series.get("bb_upper", []) if p["time"] in keep_times],
+                                "bb_lower": [p for p in intra_series.get("bb_lower", []) if p["time"] in keep_times],
+                                "performance": perf,
+                                "technical_overview": dict(cached_tech.get("overview", {})),
+                            }
+            except Exception:
+                pass
 
         if is_all:
             out_candles = _downsample_candles_weekly(all_candles)

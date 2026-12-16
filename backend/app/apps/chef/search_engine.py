@@ -684,6 +684,14 @@ def match_vault_recipes_indexed(
     pantry_phrases = [p.strip().lower() for p in pantry_list if str(p).strip()]
     pantry_tokens: set[str] = set()
     if use_pantry:
+        try:
+            live_rows = chef_conn.execute("SELECT item_name FROM chef_pantry_items").fetchall()
+            for lr in live_rows:
+                nm = str(lr["item_name"] or "").strip().lower()
+                if nm:
+                    pantry_phrases.append(nm)
+        except Exception:
+            pass
         for p in pantry_phrases:
             pantry_tokens.update(canonicalize_ingredient_tokens(p))
 

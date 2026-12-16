@@ -1,21 +1,30 @@
 import { request } from "../../core/http";
 import type {
   SidequestAiMapResponse,
+  SidequestAiOrganizeResponse,
   SidequestAskResponse,
   SidequestBaseCamp,
   SidequestCompendiumResponse,
   SidequestCoordCalibration,
   SidequestCraftCalcResponse,
+  SidequestEnrichJobStatus,
+  SidequestGameIntelResponse,
   SidequestGameSummary,
+  SidequestGameVideosResponse,
+  SidequestHubOverviewResponse,
   SidequestImportCommitOptions,
   SidequestImportCommitResponse,
   SidequestImportPreviewResponse,
   SidequestIngredient,
   SidequestInventoryResponse,
   SidequestJournalItem,
+  SidequestLibraryGameItem,
+  SidequestLibraryListResponse,
   SidequestLivePositionPushPayload,
   SidequestLivePositionResponse,
+  SidequestNewsItem,
   SidequestPinItem,
+  SidequestPlayTonightResponse,
   SidequestQuestItem,
   SidequestQuestStep,
   SidequestRecipeItem,
@@ -28,8 +37,15 @@ import type {
   SidequestShoppingItem,
   SidequestSteamProbeResponse,
   SidequestSteamScanResponse,
+  SidequestSteamSettings,
+  SidequestSteamSyncResponse,
   SidequestSubMap,
   SidequestTechItem,
+  SidequestVideoChannel,
+  SidequestVideoFeedResponse,
+  SidequestVideoItem,
+  SidequestWishlistItem,
+  SidequestWishlistListResponse,
   SidequestWorkspaceResponse,
 } from "./types";
 
@@ -429,4 +445,325 @@ export const sidequestApi = {
       method: "POST",
       body: JSON.stringify({ install_path: installPath, game_name: gameName }),
     }),
+
+  getHubOverview: () => request<SidequestHubOverviewResponse>("/api/sidequest/hub/overview"),
+
+  getLibrary: (includeHidden = false) =>
+    request<SidequestLibraryListResponse>(
+      `/api/sidequest/library${includeHidden ? "?include_hidden=true" : ""}`
+    ),
+
+  saveSteamSettings: (payload: {
+    steam_api_key?: string;
+    steam_id?: string;
+    extra_steam_paths?: string;
+    clear_api_key?: boolean;
+    igdb_client_id?: string;
+    igdb_client_secret?: string;
+    clear_igdb?: boolean;
+  }) =>
+    request<SidequestSteamSettings>("/api/sidequest/library/settings", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  syncSteamLibrary: (payload: {
+    steam_api_key?: string;
+    steam_id?: string;
+    extra_steam_paths?: string;
+  }) =>
+    request<SidequestSteamSyncResponse>("/api/sidequest/library/sync-steam", {
+      method: "POST",
+      body: JSON.stringify(payload),
+      timeoutMs: 60_000,
+    }),
+
+  syncLocalLibrary: (extraSteamPaths?: string) =>
+    request<SidequestSteamSyncResponse>("/api/sidequest/library/sync-local", {
+      method: "POST",
+      body: JSON.stringify({ extra_steam_paths: extraSteamPaths }),
+    }),
+
+  enrichLibraryMetadata: (limit = 40, appids?: number[]) =>
+    request<{ enriched_count: number; remaining_unenriched: number }>(
+      "/api/sidequest/library/enrich",
+      {
+        method: "POST",
+        body: JSON.stringify({ limit, appids }),
+        timeoutMs: 60_000,
+      }
+    ),
+
+  addManualLibraryGame: (payload: {
+    title: string;
+    platform?: string;
+    steam_appid?: number | null;
+    status?: string;
+    genres?: string[];
+    collections?: string[];
+    installed?: boolean;
+    notes?: string;
+  }) =>
+    request<SidequestLibraryGameItem>("/api/sidequest/library", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  updateLibraryGame: (
+    itemId: number,
+    patch: Partial<{
+      status: string;
+      priority: number;
+      user_rating: number;
+      tags: string[];
+      collections: string[];
+      notes: string;
+      hidden: boolean;
+    }>
+  ) =>
+    request<SidequestLibraryGameItem>(`/api/sidequest/library/${itemId}`, {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    }),
+
+  bulkUpdateLibrary: (payload: {
+    item_ids: number[];
+    status?: string;
+    add_collection?: string;
+    remove_collection?: string;
+    add_tag?: string;
+    hidden?: boolean;
+  }) =>
+    request<{ updated_count: number }>("/api/sidequest/library/bulk", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  deleteLibraryGame: (itemId: number) =>
+    request<{ deleted: boolean; id: number }>(`/api/sidequest/library/${itemId}`, {
+      method: "DELETE",
+    }),
+
+  promoteLibraryGame: (
+    itemId: number,
+    payload: { mode?: "manual" | "ai"; focus_notes?: string; local_only?: boolean }
+  ) =>
+    request<{
+      game_id: string;
+      library_item: SidequestLibraryGameItem;
+      workspace: SidequestWorkspaceResponse;
+    }>(`/api/sidequest/library/${itemId}/promote`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+      timeoutMs: 165_000,
+    }),
+
+  getWishlist: () => request<SidequestWishlistListResponse>("/api/sidequest/wishlist"),
+
+  syncWishlist: (payload?: { steam_api_key?: string; steam_id?: string }) =>
+    request<{ synced_count: number; items: SidequestWishlistItem[]; settings: SidequestSteamSettings }>(
+      "/api/sidequest/wishlist/sync",
+      {
+        method: "POST",
+        body: JSON.stringify(payload || {}),
+        timeoutMs: 60_000,
+      }
+    ),
+
+  addManualWishlistItem: (payload: {
+    title: string;
+    steam_appid?: number | null;
+    release_date?: string;
+    is_coming_soon?: boolean;
+    price_formatted?: string;
+    discount_pct?: number;
+    notes?: string;
+    priority?: number;
+  }) =>
+    request<SidequestWishlistItem>("/api/sidequest/wishlist", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  updateWishlistItem: (steamAppid: number, patch: { notes?: string; priority?: number }) =>
+    request<SidequestWishlistItem>(`/api/sidequest/wishlist/${steamAppid}`, {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    }),
+
+  deleteWishlistItem: (steamAppid: number) =>
+    request<{ deleted: boolean; steam_appid: number }>(`/api/sidequest/wishlist/${steamAppid}`, {
+      method: "DELETE",
+    }),
+
+  recommendPlayTonight: (payload: {
+    mood?: string;
+    installed_only?: boolean;
+    unplayed_only?: boolean;
+    include_curated_lists?: boolean;
+    local_only?: boolean;
+  }) =>
+    request<SidequestPlayTonightResponse>("/api/sidequest/ai/tonight", {
+      method: "POST",
+      body: JSON.stringify(payload),
+      timeoutMs: 110_000,
+    }),
+
+  suggestBacklogOrganization: (payload: {
+    scope?: "unorganized" | "unplayed" | "all";
+    limit?: number;
+    local_only?: boolean;
+  }) =>
+    request<SidequestAiOrganizeResponse>("/api/sidequest/ai/organize", {
+      method: "POST",
+      body: JSON.stringify(payload),
+      timeoutMs: 110_000,
+    }),
+
+  getHubNews: (limitGames = 6, force = false) =>
+    request<{ items: SidequestNewsItem[] }>(
+      `/api/sidequest/hub/news?limit_games=${limitGames}${force ? "&force=true" : ""}`
+    ),
+
+  getGameIntel: (itemId: number, force = false) =>
+    request<SidequestGameIntelResponse>(
+      `/api/sidequest/library/${itemId}/intel${force ? "?force=true" : ""}`
+    ),
+
+  syncAchievements: (limit = 20) =>
+    request<{ synced_count: number; checked_count: number }>(
+      "/api/sidequest/library/sync-achievements",
+      {
+        method: "POST",
+        body: JSON.stringify({ limit }),
+        timeoutMs: 60_000,
+      }
+    ),
+
+  enrichIgdb: (payload: {
+    limit?: number;
+    igdb_client_id?: string;
+    igdb_client_secret?: string;
+    appids?: number[];
+  }) =>
+    request<{
+      checked_count: number;
+      matched_count: number;
+      remaining_unenriched: number;
+      settings: SidequestSteamSettings;
+    }>("/api/sidequest/library/enrich-igdb", {
+      method: "POST",
+      body: JSON.stringify(payload),
+      timeoutMs: 90_000,
+    }),
+
+  getEnrichJobStatus: () =>
+    request<SidequestEnrichJobStatus>("/api/sidequest/library/enrich-job"),
+
+  startEnrichJob: (payload?: {
+    include_steam?: boolean;
+    include_igdb?: boolean;
+    include_achievements?: boolean;
+  }) =>
+    request<SidequestEnrichJobStatus>("/api/sidequest/library/enrich-job/start", {
+      method: "POST",
+      body: JSON.stringify(payload || {}),
+    }),
+
+  stopEnrichJob: () =>
+    request<SidequestEnrichJobStatus>("/api/sidequest/library/enrich-job/stop", {
+      method: "POST",
+    }),
+
+  getVideoFeed: (params?: {
+    tab?: string;
+    my_games_only?: boolean;
+    trailer_scope?: string;
+    channel_id?: string;
+    force?: boolean;
+  }) => {
+    const q = new URLSearchParams();
+    if (params?.tab) q.set("tab", params.tab);
+    if (params?.my_games_only) q.set("my_games_only", "true");
+    if (params?.trailer_scope) q.set("trailer_scope", params.trailer_scope);
+    if (params?.channel_id) q.set("channel_id", params.channel_id);
+    if (params?.force) q.set("force", "true");
+    const qs = q.toString();
+    return request<SidequestVideoFeedResponse>(
+      `/api/sidequest/videos/feed${qs ? `?${qs}` : ""}`
+    );
+  },
+
+  getGameVideos: (params: {
+    steam_appid?: number | null;
+    title?: string;
+    library_id?: number | null;
+    force?: boolean;
+  }) => {
+    const q = new URLSearchParams();
+    if (params.steam_appid) q.set("steam_appid", String(params.steam_appid));
+    if (params.title) q.set("title", params.title);
+    if (params.library_id) q.set("library_id", String(params.library_id));
+    if (params.force) q.set("force", "true");
+    return request<SidequestGameVideosResponse>(`/api/sidequest/videos/game?${q.toString()}`);
+  },
+
+  getVideoChannels: () =>
+    request<{ channels: SidequestVideoChannel[] }>("/api/sidequest/videos/channels"),
+
+  addVideoChannel: (query: string, category = "Creators") =>
+    request<SidequestVideoChannel>("/api/sidequest/videos/channels", {
+      method: "POST",
+      body: JSON.stringify({ query, category }),
+    }),
+
+  updateVideoChannel: (
+    channelId: string,
+    patch: { enabled?: boolean; category?: string }
+  ) =>
+    request<SidequestVideoChannel>(
+      `/api/sidequest/videos/channels/${encodeURIComponent(channelId)}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify(patch),
+      }
+    ),
+
+  deleteVideoChannel: (channelId: string) =>
+    request<{ deleted: boolean; channel_id: string }>(
+      `/api/sidequest/videos/channels/${encodeURIComponent(channelId)}`,
+      { method: "DELETE" }
+    ),
+
+  getWatchLater: () =>
+    request<{ items: SidequestVideoItem[] }>("/api/sidequest/videos/watch-later"),
+
+  addWatchLater: (item: SidequestVideoItem) =>
+    request<SidequestVideoItem>("/api/sidequest/videos/watch-later", {
+      method: "POST",
+      body: JSON.stringify({
+        video_key: item.video_key,
+        source: item.source,
+        title: item.title,
+        channel_name: item.channel_name,
+        thumbnail_url: item.thumbnail_url,
+        watch_url: item.watch_url,
+        embed_kind: item.embed_kind,
+        embed_target: item.embed_target,
+        fallback_mp4_url: item.fallback_mp4_url,
+        published_at: item.published_at,
+        matched_game_title: item.matched_game_title,
+        matched_library_id: item.matched_library_id ?? null,
+        matched_steam_appid: item.matched_steam_appid ?? null,
+        matched_companion_game_id: item.matched_companion_game_id,
+        matched_status: item.matched_status,
+        notes: item.notes || "",
+      }),
+    }),
+
+  removeWatchLater: (videoKey: string) =>
+    request<{ deleted: boolean; video_key: string }>(
+      `/api/sidequest/videos/watch-later/${encodeURIComponent(videoKey)}`,
+      { method: "DELETE" }
+    ),
 };

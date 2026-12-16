@@ -7,6 +7,7 @@ from ..models import (
     AiBriefRequest,
     ClosedTradesScorecardResponse,
     PortfolioAiReviewResponse,
+    PortfolioAutoPlanLevelsRequest,
     PortfolioCashFlowRequest,
     PortfolioCashUpdate,
     PortfolioCorrelationResponse,
@@ -20,6 +21,7 @@ from ..models import (
 )
 from ..portfolio import (
     apply_cash_flow,
+    auto_plan_portfolio_levels,
     delete_holding,
     delete_transaction,
     execute_trade,
@@ -132,6 +134,24 @@ def remove_portfolio_holding(
         return delete_holding(conn, symbol, adjust_cash=adjust_cash, sale_price=sale_price)
     except ValueError as exc:
         raise HTTPException(status_code=404 if "not found" in str(exc).lower() else 400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.post("/holdings/auto-plan", response_model=PortfolioSummaryResponse)
+def auto_plan_holdings_levels(
+    payload: PortfolioAutoPlanLevelsRequest = PortfolioAutoPlanLevelsRequest(),
+):
+    conn = get_connection()
+    try:
+        return auto_plan_portfolio_levels(
+            conn,
+            symbol=payload.symbol,
+            atr_multiplier=payload.atr_multiplier,
+            overwrite=payload.overwrite,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
     finally:
         conn.close()
 

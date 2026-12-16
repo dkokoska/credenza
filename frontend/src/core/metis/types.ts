@@ -17,6 +17,7 @@ export interface MetisConfig {
   proactive_sports_alerts: boolean;
   proactive_email_morning_digest: boolean;
   telegram_nudge_filter: "all" | "high_and_briefs" | "off" | string;
+  web_search_enabled?: boolean;
   gmail_enabled: boolean;
   gmail_auth_mode: "app_password" | "oauth2" | string;
   gmail_address: string;
@@ -53,6 +54,7 @@ export interface MetisConfigUpdate {
   proactive_sports_alerts?: boolean;
   proactive_email_morning_digest?: boolean;
   telegram_nudge_filter?: string;
+  web_search_enabled?: boolean;
   gmail_enabled?: boolean;
   gmail_auth_mode?: string;
   gmail_address?: string;
@@ -137,10 +139,19 @@ export interface MetisDeskTimerState {
   updated_at: string;
 }
 
+export interface MetisDeskPadState {
+  content: string;
+  version: number;
+  updated_at: string;
+  updated_by: string;
+  char_count?: number;
+  line_count?: number;
+}
+
 export interface MetisUiCommand {
   seq?: number;
   created_at?: string;
-  type: "navigate_main" | "set_desk_mode" | "sidequest_map" | "desk_timer" | string;
+  type: "navigate_main" | "set_desk_mode" | "sidequest_map" | "desk_timer" | "desk_pad" | string;
   hash?: string;
   target_screen?: string;
   mode?: "desk" | "video" | "music" | "frame" | "sidequest" | string;
@@ -153,6 +164,39 @@ export interface MetisUiCommand {
   categories?: string[];
   openFinder?: boolean;
   timer?: MetisDeskTimerState;
+  pad?: MetisDeskPadState;
+  task?: MetisTask | null;
+  deleted_id?: number;
+  title?: string;
+  body?: string;
+  chime?: boolean;
+}
+
+export interface MetisTask {
+  id: number;
+  title: string;
+  notes: string;
+  status: "open" | "done" | string;
+  kind: "reminder" | "todo" | string;
+  due_at: string | null;
+  is_overdue: boolean;
+  notified_at: string | null;
+  completed_at: string | null;
+  source: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface MetisTaskRollupSummary {
+  open_count: number;
+  overdue_count: number;
+  due_today_count: number;
+  upcoming_count: number;
+  todo_count: number;
+  overdue_items: MetisTask[];
+  due_today_items: MetisTask[];
+  upcoming_items: MetisTask[];
+  todos: MetisTask[];
 }
 
 export interface MetisActionCard {
@@ -166,13 +210,14 @@ export interface MetisActionCard {
 }
 
 export interface MetisToolStep {
+  call_id?: string;
   tool: string;
   status: "ok" | "error" | "running" | string;
   summary: string;
   duration_ms?: number;
 }
 
-export type MetisSpeedMode = "fast" | "deep";
+export type MetisSpeedMode = "fast" | "web" | "deep";
 
 export interface MetisTurnTimings {
   total_ms: number;
@@ -215,11 +260,14 @@ export interface MetisStateResponse {
   config: MetisConfig;
   in_quiet_hours: boolean;
   timer?: MetisDeskTimerState;
+  desk_pad?: MetisDeskPadState;
   pending_actions: MetisPendingAction[];
   pending_count: number;
   nudges: MetisNudge[];
   unread_nudge_count: number;
   memories: MetisMemory[];
+  tasks?: MetisTask[];
+  open_task_count?: number;
   active_game: MetisArcadeSession | null;
   cmd_seq: number;
   commands: MetisUiCommand[];

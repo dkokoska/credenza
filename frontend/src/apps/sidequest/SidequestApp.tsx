@@ -1,38 +1,91 @@
 import React, { useEffect, useMemo, useState } from "react";
 import {
+  ArrowLeft,
   ArrowRight,
+  Award,
   BookOpen,
+  ChevronDown,
   Compass,
   Cpu,
   Database,
   Download,
+  Flame,
+  Gamepad2,
   Hammer,
   HardDrive,
   Layers,
   ListChecks,
   Map as MapIcon,
+  Play,
+  Plus,
   Search,
   Sparkles,
   Trash2,
+  Wrench,
   X,
 } from "lucide-react";
 import type { AppShellProps } from "../../core/types";
+import { CuratedListsPanel } from "../../core/components/CuratedListsPanel";
+import type { CuratedListItem } from "../../core/curatedListsApi";
 import { StandardAgentWorkspace } from "../../core/components/StandardAgentWorkspace";
 import { sidequestApi } from "./api";
 import { KarveniaSvgMap } from "./components/KarveniaSvgMap";
 import { SidequestCommandPalette } from "./components/SidequestCommandPalette";
 import { SidequestCompendiumView } from "./components/SidequestCompendiumView";
 import { SidequestCraftingView } from "./components/SidequestCraftingView";
+import { SidequestGameArt } from "./components/SidequestGameArt";
+import { SidequestGameIntelStrip } from "./components/SidequestGameIntelStrip";
+import { SidequestGameVideosStrip } from "./components/SidequestGameVideosStrip";
+import { SidequestHomeView } from "./components/SidequestHomeView";
+import { SidequestLibraryView } from "./components/SidequestLibraryView";
 import { SidequestMapView } from "./components/SidequestMapView";
 import { SidequestQuestsView } from "./components/SidequestQuestsView";
 import { SidequestSaveSyncModal } from "./components/SidequestSaveSyncModal";
-import { SidequestSteamLibraryView } from "./components/SidequestSteamLibraryView";
 import { SidequestTechTreeView } from "./components/SidequestTechTreeView";
+import { SidequestVideoZoneView } from "./components/SidequestVideoZoneView";
+import { SidequestWishlistView } from "./components/SidequestWishlistView";
 import type {
   SidequestCompendiumResponse,
+  SidequestLibraryGameItem,
+  SidequestLibraryStatus,
   SidequestSearchHit,
   SidequestWorkspaceResponse,
 } from "./types";
+
+type GameSubTab = "overview" | "map" | "crafting" | "tech" | "compendium" | "quests";
+
+function parseGameSubTab(rawHash: string): GameSubTab {
+  const clean = (rawHash || "").split("?")[0].toLowerCase();
+  if (clean === "#/sidequest/map") return "map";
+  if (clean === "#/sidequest/crafting") return "crafting";
+  if (clean === "#/sidequest/tech") return "tech";
+  if (clean === "#/sidequest/compendium") return "compendium";
+  if (clean === "#/sidequest/quests") return "quests";
+  const qIdx = (rawHash || "").indexOf("?");
+  if (qIdx >= 0) {
+    const t = new URLSearchParams(rawHash.slice(qIdx + 1)).get("tab");
+    if (
+      t === "overview" ||
+      t === "map" ||
+      t === "crafting" ||
+      t === "tech" ||
+      t === "compendium" ||
+      t === "quests"
+    ) {
+      return t;
+    }
+  }
+  return "overview";
+}
+
+const LIB_STATUS_OPTIONS: { id: SidequestLibraryStatus; label: string }[] = [
+  { id: "playing", label: "Playing" },
+  { id: "next_up", label: "Next Up" },
+  { id: "backlog", label: "Backlog" },
+  { id: "endless", label: "Endless" },
+  { id: "completed", label: "Completed" },
+  { id: "shelved", label: "Shelved" },
+];
 
 export const SidequestApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigateHash }) => {
   const { isPopout, isEmbeddedDeck, initialQueryGame, initialLiveTrack } = useMemo(() => {
@@ -52,8 +105,19 @@ export const SidequestApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavig
 
   const [workspace, setWorkspace] = useState<SidequestWorkspaceResponse | null>(null);
   const [activeGameId, setActiveGameId] = useState<string>("");
+  const [selectedLibraryItem, setSelectedLibraryItem] = useState<SidequestLibraryGameItem | null>(
+    null
+  );
+  const [promotingMode, setPromotingMode] = useState<"manual" | "ai" | null>(null);
+  const [gameToolsOpen, setGameToolsOpen] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+
+  const gameSubTab = useMemo(() => parseGameSubTab(hash || ""), [hash]);
+  const goToGameTab = (subTab: GameSubTab) => {
+    setGameToolsOpen(false);
+    onNavigateHash(`#/sidequest/game?tab=${subTab}`);
+  };
 
   // Navigation deep-link targets inside Sidequest views
   const [focusPinId, setFocusPinId] = useState<string | null>(null);
@@ -191,6 +255,29 @@ export const SidequestApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavig
   }, []);
 
   useEffect(() => {
+    if (!activeGameId) return;
+    if (selectedLibraryItem && selectedLibraryItem.companion_game_id === activeGameId) {
+      return;
+    }
+    let cancelled = false;
+    void sidequestApi
+      .getLibrary(false)
+      .then((res) => {
+        if (cancelled) return;
+        const match = res.games.find((g) => g.companion_game_id === activeGameId);
+        if (match) {
+          setSelectedLibraryItem((prev) => (prev && !prev.companion_game_id ? prev : match));
+        }
+      })
+      .catch(() => {
+        // Library optional before first Steam sync
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeGameId]);
+
+  useEffect(() => {
     if (typeof BroadcastChannel === "undefined") return;
     const ch = new BroadcastChannel("sidequest-companion");
     channelRef.current = ch;
@@ -262,7 +349,7 @@ export const SidequestApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavig
     setFocusPinId(pinId);
     setFocusPinNonce((n) => n + 1);
     setOpenFinderOnMap(false);
-    onNavigateHash("#/sidequest/map");
+    onNavigateHash("#/sidequest/game?tab=map");
     broadcastCompanion({ type: "focus_pin", gameId: activeGameIdRef.current, pinId });
   };
 
@@ -270,7 +357,7 @@ export const SidequestApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavig
     setFocusPinId(null);
     setFocusCategories(categories);
     setOpenFinderOnMap(openFinder);
-    onNavigateHash("#/sidequest/map");
+    onNavigateHash("#/sidequest/game?tab=map");
     broadcastCompanion({
       type: "focus_categories",
       gameId: activeGameIdRef.current,
@@ -282,7 +369,7 @@ export const SidequestApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavig
   const jumpToRecipe = (recipeId: string) => {
     setFocusIngredientFilter(null);
     setFocusRecipeId(recipeId);
-    onNavigateHash("#/sidequest/crafting");
+    onNavigateHash("#/sidequest/game?tab=crafting");
   };
 
   const jumpToRecipeByName = (itemName: string, filterAsIngredient = false) => {
@@ -295,20 +382,20 @@ export const SidequestApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavig
     } else {
       setFocusIngredientFilter(itemName);
     }
-    onNavigateHash("#/sidequest/crafting");
+    onNavigateHash("#/sidequest/game?tab=crafting");
   };
 
   const jumpToHabitat = (palId: string) => {
     setFocusPinId(null);
     setHabitatPalId(palId);
     setOpenFinderOnMap(false);
-    onNavigateHash("#/sidequest/map");
+    onNavigateHash("#/sidequest/game?tab=map");
     broadcastCompanion({ type: "habitat", gameId: activeGameIdRef.current, palId });
   };
 
   const jumpToTech = (techId: string) => {
     setFocusTechId(techId);
-    onNavigateHash("#/sidequest/tech");
+    onNavigateHash("#/sidequest/game?tab=tech");
   };
 
   const handleSelectHit = (hit: SidequestSearchHit) => {
@@ -320,8 +407,22 @@ export const SidequestApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavig
       jumpToTech(hit.id);
     } else if (hit.kind === "quest" || hit.kind === "journal") {
       if (hit.kind === "quest") setFocusQuestId(hit.id);
-      onNavigateHash("#/sidequest/quests");
+      onNavigateHash("#/sidequest/game?tab=quests");
     }
+  };
+
+  const openCompanionGame = (gameId: string, subTab: string = "overview") => {
+    setSelectedLibraryItem(null);
+    void loadWorkspace(gameId, true);
+    onNavigateHash(`#/sidequest/game?tab=${subTab}`);
+  };
+
+  const openLibraryItem = (item: SidequestLibraryGameItem) => {
+    setSelectedLibraryItem(item);
+    if (item.companion_game_id) {
+      void loadWorkspace(item.companion_game_id, true);
+    }
+    onNavigateHash("#/sidequest/game?tab=overview");
   };
 
   const handleCreateGame = async (e: React.FormEvent) => {
@@ -345,11 +446,12 @@ export const SidequestApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavig
             });
       setWorkspace(ws);
       setActiveGameId(ws.game.id);
+      setSelectedLibraryItem(null);
       setNewGameOpen(false);
       setNewName("");
       setNewWorld("");
       setNewFocus("");
-      onNavigateHash("#/sidequest/hub");
+      onNavigateHash("#/sidequest/game?tab=overview");
     } catch (err) {
       setCreateErr(err instanceof Error ? err.message : "Failed to create game companion");
     } finally {
@@ -507,130 +609,545 @@ export const SidequestApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavig
   const activeStageObj =
     game.stages.find((st) => st.step === game.active_stage) ?? game.stages[0];
 
+  const isLibraryOnlyGame = Boolean(
+    selectedLibraryItem && !selectedLibraryItem.companion_game_id
+  );
+
+  const caps = game.capabilities || {};
+  const visibleGameSubTabs: { id: GameSubTab; label: string; icon: React.ReactNode }[] = [
+    { id: "overview", label: "Overview", icon: <Compass className="w-3.5 h-3.5" /> },
+    { id: "map", label: "World Map", icon: <MapIcon className="w-3.5 h-3.5" /> },
+    ...(caps.crafting !== false
+      ? [{ id: "crafting" as GameSubTab, label: "Crafting", icon: <Hammer className="w-3.5 h-3.5" /> }]
+      : []),
+    ...(caps.tech_tree !== false
+      ? [{ id: "tech" as GameSubTab, label: "Tech Tree", icon: <Layers className="w-3.5 h-3.5" /> }]
+      : []),
+    ...(caps.compendium !== false
+      ? [{ id: "compendium" as GameSubTab, label: "Compendium", icon: <Flame className="w-3.5 h-3.5" /> }]
+      : []),
+    ...(caps.quests !== false
+      ? [{ id: "quests" as GameSubTab, label: "Quests & Journal", icon: <ListChecks className="w-3.5 h-3.5" /> }]
+      : []),
+  ];
+
   return (
     <main className="flex-1 p-4 lg:p-6 max-w-[1600px] w-full mx-auto space-y-5">
-      {/* Persistent Top Game Bar */}
-      <header className="bg-[#0d1424] border border-amber-500/25 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-3">
-          <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-amber-400 to-yellow-600 text-slate-950 flex items-center justify-center shadow">
-            <Compass className="w-4 h-4" />
-          </div>
-          <div>
-            <div className="flex items-center gap-2">
-              <span className="text-sm font-extrabold tracking-wide uppercase text-amber-300">
-                Sidequest
-              </span>
-              <span className="text-slate-600">/</span>
-              <select
-                value={game.id}
-                onChange={(e) => void loadWorkspace(e.target.value, true)}
-                className="px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-700 text-xs font-bold text-slate-100 focus:outline-none focus:border-amber-500"
-              >
-                {[...games]
-                  .sort((a, b) => a.name.localeCompare(b.name))
-                  .map((g) => (
-                    <option key={g.id} value={g.id}>
-                      {g.name} ({g.world_name})
-                    </option>
-                  ))}
-              </select>
-              {games.length > 1 && (
-                <button
-                  type="button"
-                  onClick={async () => {
-                    const nextGame = games.find((g) => g.id !== game.id);
-                    await sidequestApi.deleteGame(game.id);
-                    await loadWorkspace(nextGame?.id);
-                  }}
-                  title="Delete game"
-                  className="p-1 text-slate-500 hover:text-rose-400"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
-              )}
-            </div>
-            <div className="text-[11px] text-slate-400 tabular-nums mt-0.5">
-              {game.genre} · {game.found_count}/{game.pin_count} pins found ·{" "}
-              {game.tech_unlocked}/{game.tech_total} tech · {game.quest_done}/{game.quest_total} quests
-            </div>
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2 text-xs">
-          <button
-            type="button"
-            onClick={() => setCmdOpen(true)}
-            className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-slate-950 hover:bg-slate-900 border border-slate-700 text-slate-300"
-          >
-            <Search className="w-3.5 h-3.5 text-amber-400" />
-            <span>Search items, pins, quests...</span>
-            <kbd className="px-1.5 py-0.5 rounded bg-slate-900 border border-slate-800 text-[10px] text-slate-400">
-              Ctrl K
-            </kbd>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              setOpenImportOnMap(true);
-              onNavigateHash("#/sidequest/map");
-            }}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-200 font-semibold"
-          >
-            <Database className="w-3.5 h-3.5" /> Import Game Data
-          </button>
-
-          <button
-            type="button"
-            onClick={async () => {
-              try {
-                const pack = await sidequestApi.exportGamePack(game.id);
-                const blob = new Blob([JSON.stringify(pack, null, 2)], { type: "application/json" });
-                const url = URL.createObjectURL(blob);
-                const a = document.createElement("a");
-                a.href = url;
-                a.download = `${game.id}_sidequest_backup.json`;
-                document.body.appendChild(a);
-                a.click();
-                a.remove();
-                URL.revokeObjectURL(url);
-              } catch (err) {
-                setError(err instanceof Error ? err.message : "Failed to export backup");
-              }
-            }}
-            title="Download full JSON backup of this game's pins, crafting, tech, quests & progress"
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 font-semibold"
-          >
-            <Download className="w-3.5 h-3.5 text-emerald-300" /> Backup JSON
-          </button>
-
-          {Boolean(game.save_sync_provider) && (
-            <button
-              type="button"
-              onClick={() => setSaveSyncOpen(true)}
-              title={
-                game.last_save_sync?.world_name
-                  ? `Last synced: ${game.last_save_sync.world_name}`
-                  : `Import progress from local ${game.name} save files`
-              }
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/40 text-sky-200 font-semibold"
-            >
-              <HardDrive className="w-3.5 h-3.5" />
-              {game.last_save_sync?.world_name ? `Sync (${game.last_save_sync.world_name})` : "Sync Save"}
-            </button>
-          )}
-        </div>
-      </header>
-
       {error && (
         <div className="p-3 rounded-lg bg-rose-500/10 border border-rose-500/35 text-xs text-rose-300">
           {error}
         </div>
       )}
 
-      {/* TAB 1: HUB (PinDrop-Inspired) */}
-      {activeTab === "sidequest_hub" && (
+      {/* SIDEBAR ROUTE 1: GAME HUB HOME */}
+      {activeTab === "sidequest_home" && (
+        <SidequestHomeView
+          onOpenCompanionGame={openCompanionGame}
+          onOpenLibraryItem={openLibraryItem}
+          onNavigateHash={onNavigateHash}
+        />
+      )}
+
+      {/* SIDEBAR ROUTE 2: MY LIBRARY */}
+      {activeTab === "sidequest_library" && (
+        <SidequestLibraryView
+          onOpenCompanionGame={openCompanionGame}
+          onOpenLibraryItem={openLibraryItem}
+          onAiBuildGame={(sg) => {
+            setNewMode("ai");
+            setNewName(sg.name);
+            setNewGenre(sg.engine === "Unreal Engine" ? "Open-World / Unreal" : "PC Game");
+            setNewFocus("");
+            setCreateErr(null);
+            setNewGameOpen(true);
+          }}
+          onGameAdded={() => {
+            void loadWorkspace(activeGameId || undefined);
+          }}
+        />
+      )}
+
+      {/* SIDEBAR ROUTE 3: WISHLIST & RADAR */}
+      {activeTab === "sidequest_wishlist" && <SidequestWishlistView />}
+
+      {/* SIDEBAR ROUTE 4: VIDEO ZONE */}
+      {activeTab === "sidequest_videos" && (
+        <SidequestVideoZoneView
+          onOpenCompanionGame={openCompanionGame}
+          onNavigateHash={onNavigateHash}
+        />
+      )}
+
+      {/* SIDEBAR ROUTE 4: CURATED LISTS */}
+      {activeTab === "sidequest_lists" && (
+        <CuratedListsPanel
+          appId="sidequest"
+          accent="amber"
+          labels={{
+            doneLabel: "Completed",
+            activeLabel: "Playing / Atlas",
+            availableLabel: "Owned / Wishlisted",
+            itemUnit: "games",
+            primaryActionLabel: "View Library",
+          }}
+          onPrimaryAction={() => onNavigateHash("#/sidequest/library")}
+          onOpenMatched={(it: CuratedListItem) => {
+            const meta = it.matched_meta || {};
+            if (meta.companion_game_id) {
+              openCompanionGame(String(meta.companion_game_id), "overview");
+            } else {
+              onNavigateHash("#/sidequest/library");
+            }
+          }}
+        />
+      )}
+
+      {/* SIDEBAR ROUTE 5: GAME WORKSPACE (WITH TOP HEADER + TOP MODULE TABS) */}
+      {activeTab === "sidequest_game" && isLibraryOnlyGame && selectedLibraryItem && (
+        <div className="space-y-4 text-xs">
+          {/* Hero Backdrop Header */}
+          <div className="relative h-48 sm:h-56 bg-[#0d1424] border border-amber-500/25 rounded-xl overflow-hidden flex flex-col justify-end">
+            <div className="absolute inset-0">
+              <SidequestGameArt
+                sources={[selectedLibraryItem.hero_image_url, selectedLibraryItem.header_image_url]}
+                alt={selectedLibraryItem.title}
+                className="w-full h-full"
+                imgClassName="w-full h-full object-cover opacity-55"
+                iconClassName="w-12 h-12 text-slate-700"
+              />
+            </div>
+            <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#070b14] via-[#0d1424]/75 to-slate-950/35" />
+            <div className="relative z-10 p-4 sm:p-5 flex flex-wrap items-end justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedLibraryItem(null);
+                    onNavigateHash("#/sidequest/library");
+                  }}
+                  className="p-2 rounded-lg bg-slate-900/90 hover:bg-slate-800 border border-slate-700 text-slate-300 backdrop-blur-sm"
+                  title="Back to Library"
+                >
+                  <ArrowLeft className="w-4 h-4" />
+                </button>
+                <div>
+                  <h1 className="text-xl sm:text-2xl font-extrabold text-slate-100 drop-shadow">
+                    {selectedLibraryItem.title}
+                  </h1>
+                  <div className="text-[11px] text-slate-300">
+                    {selectedLibraryItem.platform.toUpperCase()} · {selectedLibraryItem.playtime_hours}h played ·{" "}
+                    {selectedLibraryItem.installed ? "Installed locally" : "Cloud library"}
+                    {selectedLibraryItem.review_pct != null
+                      ? ` · ${selectedLibraryItem.review_pct}% positive reviews`
+                      : ""}
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  value={selectedLibraryItem.status}
+                  onChange={async (e) => {
+                    const updated = await sidequestApi.updateLibraryGame(selectedLibraryItem.id, {
+                      status: e.target.value,
+                    });
+                    setSelectedLibraryItem(updated);
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-slate-900/90 border border-slate-700 text-slate-200 font-semibold backdrop-blur-sm"
+                >
+                  {LIB_STATUS_OPTIONS.map((o) => (
+                    <option key={o.id} value={o.id}>
+                      {o.label}
+                    </option>
+                  ))}
+                </select>
+                {selectedLibraryItem.installed && selectedLibraryItem.steam_appid && (
+                  <a
+                    href={`steam://run/${selectedLibraryItem.steam_appid}`}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold shadow"
+                  >
+                    <Play className="w-3.5 h-3.5" /> Play via Steam
+                  </a>
+                )}
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+            <div className="lg:col-span-5 bg-[#0d1424] border border-slate-800 rounded-xl p-4 space-y-3">
+              <div className="flex items-start gap-3">
+                <SidequestGameArt
+                  sources={[selectedLibraryItem.cover_image_url, selectedLibraryItem.header_image_url]}
+                  alt={selectedLibraryItem.title}
+                  className="w-28 aspect-[2/3] rounded-lg border border-slate-800 shrink-0"
+                  iconClassName="w-8 h-8 text-slate-600"
+                />
+                <div className="min-w-0 flex-1 space-y-2">
+                  {selectedLibraryItem.short_description && (
+                    <p className="text-[11px] text-slate-300 leading-relaxed line-clamp-5">
+                      {selectedLibraryItem.short_description}
+                    </p>
+                  )}
+                  {selectedLibraryItem.genres.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {selectedLibraryItem.genres.map((gn) => (
+                        <span
+                          key={gn}
+                          className="px-2 py-0.5 rounded bg-slate-800 text-slate-300 text-[10.5px]"
+                        >
+                          {gn}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+              <div className="space-y-3">
+                <div className="space-y-1">
+                  <label className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">
+                    Shelves / Collections (comma-separated)
+                  </label>
+                  <input
+                    type="text"
+                    key={`cols-${selectedLibraryItem.id}`}
+                    defaultValue={selectedLibraryItem.collections.join(", ")}
+                    onBlur={async (e) => {
+                      const cols = e.target.value
+                        .split(",")
+                        .map((s) => s.trim())
+                        .filter(Boolean);
+                      const updated = await sidequestApi.updateLibraryGame(selectedLibraryItem.id, {
+                        collections: cols,
+                      });
+                      setSelectedLibraryItem(updated);
+                    }}
+                    placeholder="e.g. Weekend Plays, Story RPGs"
+                    className="w-full px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-slate-100"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">
+                    Where I Left Off / Personal Notes
+                  </label>
+                  <textarea
+                    rows={3}
+                    key={`notes-${selectedLibraryItem.id}`}
+                    defaultValue={selectedLibraryItem.notes}
+                    onBlur={async (e) => {
+                      if (e.target.value !== selectedLibraryItem.notes) {
+                        const updated = await sidequestApi.updateLibraryGame(
+                          selectedLibraryItem.id,
+                          { notes: e.target.value }
+                        );
+                        setSelectedLibraryItem(updated);
+                      }
+                    }}
+                    placeholder="Save reminder, next boss, build goal..."
+                    className="w-full px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-slate-100"
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div className="lg:col-span-7 bg-[#0d1424] border border-amber-500/30 rounded-xl p-5 flex flex-col justify-between gap-4">
+              <div className="space-y-2">
+                <div className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-amber-400">
+                  <Sparkles className="w-3.5 h-3.5" /> Promote to Full Companion Atlas
+                </div>
+                <h2 className="text-base font-bold text-slate-100">
+                  Unlock World Map, Crafting BOM, Tech Tree &amp; Quest Checklists
+                </h2>
+                <p className="text-slate-400 leading-relaxed">
+                  Want an interactive map, quest journal, or crafting planner for{" "}
+                  <strong className="text-slate-200">{selectedLibraryItem.title}</strong>? Promote it to a full Sidequest workspace — either pre-populated via AI or as a clean blank atlas ready for custom pins and game extracts.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2.5">
+                <button
+                  type="button"
+                  disabled={promotingMode !== null}
+                  onClick={async () => {
+                    setPromotingMode("ai");
+                    setError(null);
+                    try {
+                      const res = await sidequestApi.promoteLibraryGame(selectedLibraryItem.id, {
+                        mode: "ai",
+                      });
+                      setWorkspace(res.workspace);
+                      setActiveGameId(res.game_id);
+                      setSelectedLibraryItem(res.library_item);
+                      onNavigateHash("#/sidequest/game?tab=overview");
+                    } catch (e) {
+                      setError(e instanceof Error ? e.message : "Failed to AI-build atlas");
+                    } finally {
+                      setPromotingMode(null);
+                    }
+                  }}
+                  className="px-4 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold inline-flex items-center gap-1.5 disabled:opacity-50"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  {promotingMode === "ai" ? "Generating AI Atlas..." : "AI Auto-Build Companion Atlas"}
+                </button>
+                <button
+                  type="button"
+                  disabled={promotingMode !== null}
+                  onClick={async () => {
+                    setPromotingMode("manual");
+                    setError(null);
+                    try {
+                      const res = await sidequestApi.promoteLibraryGame(selectedLibraryItem.id, {
+                        mode: "manual",
+                      });
+                      setWorkspace(res.workspace);
+                      setActiveGameId(res.game_id);
+                      setSelectedLibraryItem(res.library_item);
+                      onNavigateHash("#/sidequest/game?tab=overview");
+                    } catch (e) {
+                      setError(e instanceof Error ? e.message : "Failed to create workspace");
+                    } finally {
+                      setPromotingMode(null);
+                    }
+                  }}
+                  className="px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-semibold disabled:opacity-50"
+                >
+                  {promotingMode === "manual" ? "Creating..." : "Create Blank Atlas"}
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {selectedLibraryItem.steam_appid && (
+            <SidequestGameIntelStrip
+              libraryItem={selectedLibraryItem}
+              onItemUpdated={(updated) => setSelectedLibraryItem(updated)}
+            />
+          )}
+
+          <SidequestGameVideosStrip
+            title={selectedLibraryItem.title}
+            steamAppid={selectedLibraryItem.steam_appid}
+            libraryId={selectedLibraryItem.id}
+          />
+        </div>
+      )}
+
+      {activeTab === "sidequest_game" && !isLibraryOnlyGame && (
+        <>
+          {/* Game Page Header + Top Sub-Nav Tabs */}
+          <header className="relative bg-[#0d1424] border border-amber-500/25 rounded-xl px-4 py-3 space-y-3 overflow-hidden">
+            {(selectedLibraryItem?.hero_image_url ||
+              selectedLibraryItem?.header_image_url ||
+              game.hero_image_url ||
+              game.header_image_url) && (
+              <>
+                <div className="pointer-events-none absolute inset-0">
+                  <SidequestGameArt
+                    sources={[
+                      selectedLibraryItem?.hero_image_url,
+                      selectedLibraryItem?.header_image_url,
+                      game.hero_image_url,
+                      game.header_image_url,
+                    ]}
+                    alt={game.name}
+                    className="w-full h-full"
+                    imgClassName="w-full h-full object-cover opacity-20"
+                  />
+                </div>
+                <div className="pointer-events-none absolute inset-0 bg-gradient-to-r from-[#0d1424]/95 via-[#0d1424]/85 to-[#0d1424]/95" />
+              </>
+            )}
+            <div className="relative z-10 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-3">
+                <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-amber-400 to-yellow-600 text-slate-950 flex items-center justify-center shadow">
+                  <Compass className="w-4 h-4" />
+                </div>
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => onNavigateHash("#/sidequest/library")}
+                      className="text-xs font-bold uppercase tracking-wide text-amber-300 hover:text-amber-200"
+                    >
+                      Library
+                    </button>
+                    <span className="text-slate-600">/</span>
+                    <select
+                      value={game.id}
+                      onChange={(e) => {
+                        setSelectedLibraryItem(null);
+                        void loadWorkspace(e.target.value, true);
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-700 text-xs font-bold text-slate-100 focus:outline-none focus:border-amber-500"
+                    >
+                      {[...games]
+                        .sort((a, b) => a.name.localeCompare(b.name))
+                        .map((g) => (
+                          <option key={g.id} value={g.id}>
+                            {g.name} ({g.world_name})
+                          </option>
+                        ))}
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() => setNewGameOpen(true)}
+                      title="Add or AI-generate a new Companion Atlas"
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[11px] font-semibold text-amber-300"
+                    >
+                      <Plus className="w-3 h-3" /> New Atlas
+                    </button>
+                  </div>
+                  <div className="text-[11px] text-slate-400 tabular-nums mt-0.5">
+                    {game.genre} · {game.found_count}/{game.pin_count} pins found ·{" "}
+                    {game.tech_unlocked}/{game.tech_total} tech · {game.quest_done}/{game.quest_total} quests
+                    {selectedLibraryItem ? ` · ${selectedLibraryItem.playtime_hours}h Steam` : ""}
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 text-xs relative">
+                {selectedLibraryItem?.installed && selectedLibraryItem.steam_appid && (
+                  <a
+                    href={`steam://run/${selectedLibraryItem.steam_appid}`}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold"
+                  >
+                    <Play className="w-3.5 h-3.5" /> Play
+                  </a>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => setCmdOpen(true)}
+                  className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-slate-950 hover:bg-slate-900 border border-slate-700 text-slate-300"
+                >
+                  <Search className="w-3.5 h-3.5 text-amber-400" />
+                  <span>Search...</span>
+                  <kbd className="px-1.5 py-0.5 rounded bg-slate-900 border border-slate-800 text-[10px] text-slate-400">
+                    Ctrl K
+                  </kbd>
+                </button>
+
+                <div className="relative">
+                  <button
+                    type="button"
+                    onClick={() => setGameToolsOpen((v) => !v)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 font-semibold"
+                  >
+                    <Wrench className="w-3.5 h-3.5 text-slate-400" />
+                    <span>Tools</span>
+                    <ChevronDown className="w-3.5 h-3.5" />
+                  </button>
+                  {gameToolsOpen && (
+                    <div className="absolute right-0 mt-1.5 w-52 rounded-xl bg-[#0d1424] border border-slate-700 shadow-2xl p-1.5 z-30 space-y-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setOpenImportOnMap(true);
+                          setGameToolsOpen(false);
+                          onNavigateHash("#/sidequest/game?tab=map");
+                        }}
+                        className="w-full px-3 py-1.5 rounded-lg text-left hover:bg-slate-800 text-emerald-200 flex items-center gap-2"
+                      >
+                        <Database className="w-3.5 h-3.5" /> Import Game Data
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          setGameToolsOpen(false);
+                          try {
+                            const pack = await sidequestApi.exportGamePack(game.id);
+                            const blob = new Blob([JSON.stringify(pack, null, 2)], {
+                              type: "application/json",
+                            });
+                            const url = URL.createObjectURL(blob);
+                            const a = document.createElement("a");
+                            a.href = url;
+                            a.download = `${game.id}_sidequest_backup.json`;
+                            document.body.appendChild(a);
+                            a.click();
+                            a.remove();
+                            URL.revokeObjectURL(url);
+                          } catch (err) {
+                            setError(err instanceof Error ? err.message : "Failed to export backup");
+                          }
+                        }}
+                        className="w-full px-3 py-1.5 rounded-lg text-left hover:bg-slate-800 text-slate-200 flex items-center gap-2"
+                      >
+                        <Download className="w-3.5 h-3.5 text-emerald-300" /> Backup JSON
+                      </button>
+                      {Boolean(game.save_sync_provider) && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSaveSyncOpen(true);
+                            setGameToolsOpen(false);
+                          }}
+                          className="w-full px-3 py-1.5 rounded-lg text-left hover:bg-slate-800 text-sky-200 flex items-center gap-2"
+                        >
+                          <HardDrive className="w-3.5 h-3.5" />
+                          <span>
+                            {game.last_save_sync?.world_name
+                              ? `Sync (${game.last_save_sync.world_name})`
+                              : "Sync Local Save"}
+                          </span>
+                        </button>
+                      )}
+                      {games.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            setGameToolsOpen(false);
+                            const nextGame = games.find((g) => g.id !== game.id);
+                            await sidequestApi.deleteGame(game.id);
+                            await loadWorkspace(nextGame?.id);
+                          }}
+                          className="w-full px-3 py-1.5 rounded-lg text-left hover:bg-rose-500/15 text-rose-300 flex items-center gap-2"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" /> Delete Atlas
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {/* Top Sub-Nav Module Tabs (Moved out of global sidebar) */}
+            <nav className="relative z-10 flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-800/80 text-xs">
+              {visibleGameSubTabs.map((t) => {
+                const active = gameSubTab === t.id;
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => goToGameTab(t.id)}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-semibold transition ${
+                      active
+                        ? "bg-amber-500 text-slate-950 shadow-sm"
+                        : "bg-slate-900/70 hover:bg-slate-800 text-slate-300 border border-slate-800"
+                    }`}
+                  >
+                    {t.icon}
+                    <span>{t.label}</span>
+                  </button>
+                );
+              })}
+            </nav>
+          </header>
+
+          {/* GAME SUB-TAB 1: OVERVIEW */}
+          {gameSubTab === "overview" && (
         <div className="space-y-5">
+          {selectedLibraryItem && selectedLibraryItem.steam_appid && (
+            <SidequestGameIntelStrip
+              libraryItem={selectedLibraryItem}
+              onItemUpdated={(updated) => setSelectedLibraryItem(updated)}
+            />
+          )}
+          <SidequestGameVideosStrip
+            title={selectedLibraryItem?.title || game.name}
+            steamAppid={selectedLibraryItem?.steam_appid}
+            libraryId={selectedLibraryItem?.id}
+          />
           {/* Hero + Interactive Map Preview */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
             <div className="lg:col-span-5 bg-[#0d1424] border border-slate-800 rounded-xl p-5 flex flex-col justify-between gap-4">
@@ -679,7 +1196,7 @@ export const SidequestApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavig
                   onClick={() => {
                     setOpenFinderOnMap(false);
                     setFocusCategories(null);
-                    onNavigateHash("#/sidequest/map");
+                    onNavigateHash("#/sidequest/game?tab=map");
                   }}
                   className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold"
                 >
@@ -689,7 +1206,7 @@ export const SidequestApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavig
                   type="button"
                   onClick={() => {
                     setOpenFinderOnMap(true);
-                    onNavigateHash("#/sidequest/map");
+                    onNavigateHash("#/sidequest/game?tab=map");
                   }}
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-semibold"
                 >
@@ -703,7 +1220,7 @@ export const SidequestApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavig
               onClick={() => {
                 setOpenFinderOnMap(false);
                 setFocusCategories(null);
-                onNavigateHash("#/sidequest/map");
+                onNavigateHash("#/sidequest/game?tab=map");
               }}
               className="lg:col-span-7 relative bg-[#0a0f17] border border-slate-800 hover:border-amber-500/50 rounded-xl overflow-hidden min-h-[290px] group text-left"
             >
@@ -781,7 +1298,7 @@ export const SidequestApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavig
                       onClick={() => {
                         setFocusCategories(activeStageObj.focus_categories);
                         setOpenFinderOnMap(false);
-                        onNavigateHash("#/sidequest/map");
+                        onNavigateHash("#/sidequest/game?tab=map");
                       }}
                       className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500/20 border border-amber-500/45 text-amber-200 font-semibold shrink-0"
                     >
@@ -800,25 +1317,25 @@ export const SidequestApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavig
                 title: "Interactive World Map",
                 desc: "Filterable layers, Mark Found, custom pins & base distance.",
                 icon: <MapIcon className="w-4 h-4 text-amber-400" />,
-                hash: "#/sidequest/map",
+                hash: "#/sidequest/game?tab=map",
               },
               {
                 title: "Crafting Calculator",
                 desc: "Multi-tier BOM, 'you have' stock subtractions & batch leftovers.",
                 icon: <Hammer className="w-4 h-4 text-emerald-400" />,
-                hash: "#/sidequest/crafting",
+                hash: "#/sidequest/game?tab=crafting",
               },
               {
                 title: "Tech Tree Checklist",
                 desc: "Filter unlocks by Age/Tier and resource requirements.",
                 icon: <Layers className="w-4 h-4 text-cyan-400" />,
-                hash: "#/sidequest/tech",
+                hash: "#/sidequest/game?tab=tech",
               },
               {
                 title: "Quests & Spoiler-Free AI",
                 desc: "Checkable quest steps, Where I Left Off journal & hints.",
                 icon: <ListChecks className="w-4 h-4 text-indigo-400" />,
-                hash: "#/sidequest/quests",
+                hash: "#/sidequest/game?tab=quests",
               },
             ].map((tool) => (
               <button
@@ -847,7 +1364,7 @@ export const SidequestApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavig
               </div>
               <button
                 type="button"
-                onClick={() => onNavigateHash("#/sidequest/quests")}
+                onClick={() => onNavigateHash("#/sidequest/game?tab=quests")}
                 className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-slate-200"
               >
                 Open Journal &rarr;
@@ -901,8 +1418,8 @@ export const SidequestApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavig
         </div>
       )}
 
-      {/* TAB 2: WORLD MAP */}
-      {activeTab === "sidequest_map" && (
+      {/* GAME SUB-TAB 2: WORLD MAP */}
+      {gameSubTab === "map" && (
         <SidequestMapView
           game={game}
           pins={pins}
@@ -982,8 +1499,8 @@ export const SidequestApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavig
         />
       )}
 
-      {/* TAB 3: CRAFTING */}
-      {activeTab === "sidequest_crafting" && (
+      {/* GAME SUB-TAB 3: CRAFTING */}
+      {gameSubTab === "crafting" && (
         <SidequestCraftingView
           gameId={game.id}
           recipes={recipes}
@@ -1007,8 +1524,8 @@ export const SidequestApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavig
         />
       )}
 
-      {/* TAB 4B: COMPENDIUM */}
-      {activeTab === "sidequest_compendium" && (
+      {/* GAME SUB-TAB 4B: COMPENDIUM */}
+      {gameSubTab === "compendium" && (
         <SidequestCompendiumView
           gameId={game.id}
           gameName={game.name}
@@ -1028,8 +1545,8 @@ export const SidequestApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavig
         />
       )}
 
-      {/* TAB 4: TECH TREE */}
-      {activeTab === "sidequest_tech" && (
+      {/* GAME SUB-TAB 4: TECH TREE */}
+      {gameSubTab === "tech" && (
         <SidequestTechTreeView
           gameId={game.id}
           techNodes={tech_nodes}
@@ -1055,8 +1572,8 @@ export const SidequestApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavig
         />
       )}
 
-      {/* TAB 5: QUESTS & JOURNAL */}
-      {activeTab === "sidequest_quests" && (
+      {/* GAME SUB-TAB 5: QUESTS & JOURNAL */}
+      {gameSubTab === "quests" && (
         <SidequestQuestsView
           gameId={game.id}
           gameName={game.name}
@@ -1096,29 +1613,10 @@ export const SidequestApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavig
           onJumpToRecipe={jumpToRecipe}
         />
       )}
-
-      {/* TAB 6: STEAM LIBRARY */}
-      {activeTab === "sidequest_steam" && (
-        <SidequestSteamLibraryView
-          onOpenGame={(gid) => {
-            void loadWorkspace(gid, true);
-            onNavigateHash("#/sidequest/hub");
-          }}
-          onGameAdded={() => {
-            void loadWorkspace(activeGameId || undefined);
-          }}
-          onAiBuildGame={(sg) => {
-            setNewMode("ai");
-            setNewName(sg.name);
-            setNewGenre(sg.engine === "Unreal Engine" ? "Open-World / Unreal" : "PC Game");
-            setNewFocus("");
-            setCreateErr(null);
-            setNewGameOpen(true);
-          }}
-        />
+        </>
       )}
 
-      {/* TAB 7: GUIDE AGENT */}
+      {/* SIDEBAR ROUTE 6: GUIDE AGENT */}
       {activeTab === "sidequest_agent" && (
         <StandardAgentWorkspace
           appId="sidequest"
@@ -1192,11 +1690,11 @@ export const SidequestApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavig
                 type="button"
                 onClick={() => {
                   setNewGameOpen(false);
-                  onNavigateHash("#/sidequest/steam");
+                  onNavigateHash("#/sidequest/library");
                 }}
                 className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-200 font-semibold text-[11px]"
               >
-                <HardDrive className="w-3.5 h-3.5" /> Scan Steam Library
+                <HardDrive className="w-3.5 h-3.5" /> Open Steam Library
               </button>
             </div>
 

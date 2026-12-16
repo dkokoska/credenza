@@ -32,6 +32,24 @@ _VALID_SCHEDULE_TIMEZONES = {"America/New_York", "local"}
 _VALID_OFFHOURS_MODES = {"23x5_crypto", "throttled", "paused"}
 _VALID_OFFHOURS_FULL = {"throttled", "paused"}
 
+DEFAULT_UI_THEME = "midnight"
+VALID_UI_THEMES = (
+    "midnight",
+    "oled",
+    "amber",
+    "emerald",
+    "crimson",
+    "tokyo",
+    "nordic",
+    "gruvbox",
+    "monochrome",
+)
+
+
+def normalize_ui_theme(raw: Any) -> str:
+    val = str(raw or "").strip().lower()
+    return val if val in VALID_UI_THEMES else DEFAULT_UI_THEME
+
 
 def normalize_market_refresh_schedule(raw: Any) -> Dict[str, Any]:
     merged = dict(DEFAULT_MARKET_REFRESH_SCHEDULE)
@@ -193,6 +211,7 @@ def _default_core_settings() -> Dict[str, Any]:
         "ticketmaster_api_key": "",
         "home_city": "",
         "home_airport": "",
+        "ui_theme": DEFAULT_UI_THEME,
         "enabled_apps": get_default_enabled_apps(),
         "background_jobs": get_default_background_jobs(),
         "job_intervals_sec": get_default_job_intervals_sec(),
@@ -200,6 +219,8 @@ def _default_core_settings() -> Dict[str, Any]:
         "chef_flux_batch_size": DEFAULT_CHEF_FLUX_BATCH_SIZE,
         "chef_flux_gpu_batch_size": DEFAULT_CHEF_FLUX_GPU_BATCH_SIZE,
         "photos_vision_batch_size": DEFAULT_PHOTOS_VISION_BATCH_SIZE,
+        "batch_gpu_lane_paused": False,
+        "photos_auto_trash_on_scan": False,
     }
 
 
@@ -263,6 +284,9 @@ def init_db(db_path: Path | None = None) -> None:
         for init_fn in _SCHEMA_INITIALIZERS:
             init_fn(conn)
 
+        from .curated_lists import init_curated_lists_schema
+        init_curated_lists_schema(conn)
+
         defaults = _default_core_settings()
         for key, val in defaults.items():
             conn.execute(
@@ -322,6 +346,7 @@ def get_core_settings(conn: sqlite3.Connection) -> Dict[str, Any]:
         "ticketmaster_api_key": defaults["ticketmaster_api_key"],
         "home_city": defaults["home_city"],
         "home_airport": defaults["home_airport"],
+        "ui_theme": defaults["ui_theme"],
         "enabled_apps": dict(defaults["enabled_apps"]),
         "background_jobs": dict(defaults["background_jobs"]),
         "job_intervals_sec": dict(defaults["job_intervals_sec"]),
@@ -329,9 +354,13 @@ def get_core_settings(conn: sqlite3.Connection) -> Dict[str, Any]:
         "chef_flux_batch_size": defaults["chef_flux_batch_size"],
         "chef_flux_gpu_batch_size": defaults["chef_flux_gpu_batch_size"],
         "photos_vision_batch_size": defaults["photos_vision_batch_size"],
+        "batch_gpu_lane_paused": defaults["batch_gpu_lane_paused"],
+        "photos_auto_trash_on_scan": defaults["photos_auto_trash_on_scan"],
     }
     for row in rows:
         key = row["key"]
+        if key == "alpha_lock_config":
+            continue
         try:
             parsed = json.loads(row["value"])
         except Exception:
@@ -353,8 +382,10 @@ def get_core_settings(conn: sqlite3.Connection) -> Dict[str, Any]:
             result[key] = normalize_photos_vision_batch_size(parsed)
         elif key == "local_llm_app_routes" and isinstance(parsed, dict):
             result[key] = {str(k): str(v) for k, v in parsed.items()}
-        elif key == "local_llm_enabled":
+        elif key in ("local_llm_enabled", "batch_gpu_lane_paused", "photos_auto_trash_on_scan"):
             result[key] = bool(parsed)
+        elif key == "ui_theme":
+            result[key] = normalize_ui_theme(parsed)
         else:
             result[key] = parsed
     return result
@@ -390,6 +421,12 @@ def save_core_settings(conn: sqlite3.Connection, payload: Dict[str, Any]) -> Dic
         to_save["chef_flux_gpu_batch_size"] = normalize_chef_flux_gpu_batch_size(to_save["chef_flux_gpu_batch_size"])
     if "photos_vision_batch_size" in to_save and to_save["photos_vision_batch_size"] is not None:
         to_save["photos_vision_batch_size"] = normalize_photos_vision_batch_size(to_save["photos_vision_batch_size"])
+    if "batch_gpu_lane_paused" in to_save and to_save["batch_gpu_lane_paused"] is not None:
+        to_save["batch_gpu_lane_paused"] = bool(to_save["batch_gpu_lane_paused"])
+    if "photos_auto_trash_on_scan" in to_save and to_save["photos_auto_trash_on_scan"] is not None:
+        to_save["photos_auto_trash_on_scan"] = bool(to_save["photos_auto_trash_on_scan"])
+    if "ui_theme" in to_save and to_save["ui_theme"] is not None:
+        to_save["ui_theme"] = normalize_ui_theme(to_save["ui_theme"])
 
     for key in (
         "gemini_api_key",
@@ -405,6 +442,7 @@ def save_core_settings(conn: sqlite3.Connection, payload: Dict[str, Any]) -> Dic
         "ticketmaster_api_key",
         "home_city",
         "home_airport",
+        "ui_theme",
         "enabled_apps",
         "background_jobs",
         "job_intervals_sec",
@@ -412,6 +450,9 @@ def save_core_settings(conn: sqlite3.Connection, payload: Dict[str, Any]) -> Dic
         "chef_flux_batch_size",
         "chef_flux_gpu_batch_size",
         "photos_vision_batch_size",
+        "batch_gpu_lane_paused",
+        "photos_auto_trash_on_scan",
+        "photos_library_root",
     ):
         if key in to_save and to_save[key] is not None:
             conn.execute(

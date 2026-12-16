@@ -41,6 +41,7 @@ export const QueuePage: React.FC<Props> = ({
   const [tonightService, setTonightService] = useState("all");
   const [tonightFormat, setTonightFormat] = useState("all");
   const [maxMinutes, setMaxMinutes] = useState<string>("");
+  const [includeCuratedLists, setIncludeCuratedLists] = useState(true);
   const [tonightRes, setTonightRes] = useState<TonightResponse | null>(null);
   const [tonightLoading, setTonightLoading] = useState(false);
   const [tonightErr, setTonightErr] = useState<string | null>(null);
@@ -90,6 +91,7 @@ export const QueuePage: React.FC<Props> = ({
         max_runtime_min: parsedMin && !Number.isNaN(parsedMin) ? parsedMin : null,
         media_type: tonightFormat,
         service: tonightService,
+        include_curated_lists: includeCuratedLists,
       });
       setTonightRes(res);
     } catch (e2) {
@@ -131,16 +133,27 @@ export const QueuePage: React.FC<Props> = ({
     <div className="space-y-5">
       {/* Gemini Tonight Concierge */}
       <div className="bg-[#0d1424] border border-violet-500/30 rounded-xl p-4 space-y-3">
-        <div className="flex items-center gap-2">
-          <Sparkles className="w-4 h-4 text-violet-400" />
-          <div>
-            <h2 className="text-sm font-semibold text-slate-100">
-              Gemini &ldquo;What Should I Watch Tonight?&rdquo; Concierge
-            </h2>
-            <p className="text-[11px] text-slate-400">
-              Tailored picks filtered to your active subscriptions, watchlist queue, and mood
-            </p>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Sparkles className="w-4 h-4 text-violet-400" />
+            <div>
+              <h2 className="text-sm font-semibold text-slate-100">
+                Gemini &ldquo;What Should I Watch Tonight?&rdquo; Concierge
+              </h2>
+              <p className="text-[11px] text-slate-400">
+                Tailored picks filtered to your active subscriptions, watchlist queue, and mood
+              </p>
+            </div>
           </div>
+          <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-300 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={includeCuratedLists}
+              onChange={(e) => setIncludeCuratedLists(e.target.checked)}
+              className="rounded border-slate-600 bg-slate-900 text-violet-500"
+            />
+            <span>Include Curated Lists</span>
+          </label>
         </div>
 
         <form onSubmit={handleRecommendTonight} className="grid grid-cols-1 md:grid-cols-12 gap-2 text-xs">

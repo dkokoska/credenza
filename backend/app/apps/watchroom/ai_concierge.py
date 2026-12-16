@@ -3,6 +3,7 @@ import json
 import sqlite3
 from typing import Any, Dict, List, Optional
 
+from ...core.curated_lists import build_curated_advice_context
 from ...core.llm import DEFAULT_GEMINI_MODEL, _str_list, call_gemini_json, require_gemini_key
 from .catalog import discover_catalog, get_title_detail, list_queue, list_subscriptions
 from .services import SERVICE_BY_ID
@@ -96,6 +97,7 @@ def recommend_tonight(
     max_runtime_min: Optional[int] = None,
     media_type: str = "all",
     service: str = "all",
+    include_curated_lists: bool = True,
 ) -> Dict[str, Any]:
     api_key = require_gemini_key(conn)
     subs = [s["name"] for s in list_subscriptions(conn) if s["enabled"]]
@@ -128,6 +130,11 @@ def recommend_tonight(
     ]
 
     runtime_note = f"Under {max_runtime_min} minutes per episode/film" if max_runtime_min else "Any runtime"
+    curated_block = (
+        build_curated_advice_context(conn, "watchroom", max_done=6, max_next=10)
+        if include_curated_lists
+        else ""
+    )
     prompt = (
         "You are the user's personal streaming concierge recommending what to watch tonight.\n"
         f"Active Streaming Subscriptions Scope: {sub_scope}\n"
@@ -137,6 +144,7 @@ def recommend_tonight(
         + ("\n".join(queue_lines) if queue_lines else "- Queue is empty.")
         + "\n\nTrending Titles Available on User's Subscriptions:\n"
         + ("\n".join(catalog_lines) if catalog_lines else "- Use well-known titles verified on the active subscriptions above.")
+        + (f"\n\n{curated_block}" if curated_block else "")
         + "\n\nReturn a valid JSON object with these exact keys:\n"
         '- "mood_summary": crisp 1-sentence summary of the viewing vibe\n'
         '- "picks": array of 4 objects, each with:\n'

@@ -6,6 +6,7 @@ import type {
   MetisChatResponse,
   MetisConfig,
   MetisConfigUpdate,
+  MetisDeskPadState,
   MetisDeskTimerState,
   MetisLocalAudioResponse,
   MetisMemory,
@@ -13,6 +14,8 @@ import type {
   MetisSpeedMode,
   MetisStateResponse,
   MetisStreamEvent,
+  MetisTask,
+  MetisTaskRollupSummary,
   MetisThreadMessage,
   MetisThreadSummary,
   MetisToolStep,
@@ -167,6 +170,7 @@ export const metisApi = {
     channel?: string;
     active_context?: Record<string, unknown>;
     category?: string;
+    speed_mode?: MetisSpeedMode;
   }) =>
     request<MetisLocalAudioResponse>("/api/metis/local-audio", {
       method: "POST",
@@ -308,5 +312,55 @@ export const metisApi = {
     request<{ ok: boolean; timer: MetisDeskTimerState }>("/api/metis/timer", {
       method: "POST",
       body: JSON.stringify(payload),
+    }),
+
+  getDeskPad: () => request<MetisDeskPadState>("/api/metis/desk-pad"),
+
+  manageDeskPad: (payload: {
+    action: "read" | "replace" | "append" | "prepend" | "clear";
+    content?: string;
+    updated_by?: string;
+    emit_ui_command?: boolean;
+  }) =>
+    request<{ ok: boolean; pad: MetisDeskPadState }>("/api/metis/desk-pad", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  listTasks: (status: "open" | "done" | "all" = "all", limit = 80) =>
+    request<{ tasks: MetisTask[]; summary: MetisTaskRollupSummary }>(
+      `/api/metis/tasks?status=${encodeURIComponent(status)}&limit=${limit}`
+    ),
+
+  createTask: (payload: { title: string; notes?: string; due_at?: string | null; source?: string }) =>
+    request<{ task: MetisTask }>("/api/metis/tasks", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  updateTask: (
+    taskId: number,
+    payload: {
+      title?: string;
+      notes?: string;
+      status?: "open" | "done" | string;
+      due_at?: string | null;
+      clear_due_at?: boolean;
+    }
+  ) =>
+    request<{ task: MetisTask }>(`/api/metis/tasks/${taskId}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+
+  snoozeTask: (taskId: number, presetOrDue = "1h") =>
+    request<{ task: MetisTask }>(`/api/metis/tasks/${taskId}/snooze`, {
+      method: "POST",
+      body: JSON.stringify({ preset_or_due: presetOrDue }),
+    }),
+
+  deleteTask: (taskId: number) =>
+    request<{ ok: boolean }>(`/api/metis/tasks/${taskId}`, {
+      method: "DELETE",
     }),
 };

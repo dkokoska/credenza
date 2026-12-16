@@ -20,6 +20,7 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
 DEFAULT_GEMINI_LIVE_MODEL = "gemini-4-live"
+DEFAULT_GEMINI_TTS_MODEL = "gemini-3.8-flash-tts"
 CARBON_GEMINI_MODEL = "gemini-4-carbon"
 DECISION_GEMINI_MODEL = "gemini-decision-1"
 EMBEDDING_GEMINI_MODEL = "gemini-embedding-2"
@@ -1384,14 +1385,8 @@ def call_local_audio_json(
     )
 
 
-def call_gemini_cloud_only_json(
-    conn: sqlite3.Connection,
-    prompt: str,
-    *,
-    temperature: float = 0.2,
-    timeout: int = 45,
-) -> Tuple[Dict[str, Any], str]:
-    """Force a JSON prompt directly to Gemini Cloud, bypassing local routing."""
+def resolve_gemini_api_key(conn: sqlite3.Connection) -> str:
+    """Resolve the configured Gemini API key from core_settings, legacy settings, or environment."""
     core_cfg = get_core_settings(conn)
     api_key = str(core_cfg.get("gemini_api_key") or "").strip()
     if not api_key:
@@ -1407,6 +1402,18 @@ def call_gemini_cloud_only_json(
         raise ValueError(
             "Gemini API key not configured. Add it in System Settings -> AI Credentials (Gemini API)."
         )
+    return api_key
+
+
+def call_gemini_cloud_only_json(
+    conn: sqlite3.Connection,
+    prompt: str,
+    *,
+    temperature: float = 0.2,
+    timeout: int = 45,
+) -> Tuple[Dict[str, Any], str]:
+    """Force a JSON prompt directly to Gemini Cloud, bypassing local routing."""
+    api_key = resolve_gemini_api_key(conn)
 
     active_model = get_active_gemini_model()
     payload_body: Dict[str, Any] = {
@@ -1507,10 +1514,15 @@ def _stream_local_llm_text_turn(
                 out_str = "".join(emitted)
                 return out_str or None
 
-            for raw_line in resp.iter_lines(decode_unicode=True):
+            resp.encoding = "utf-8"
+            for raw_line in resp.iter_lines(decode_unicode=False):
                 if not raw_line:
                     continue
-                line = raw_line.strip()
+                line = (
+                    raw_line.decode("utf-8", errors="replace")
+                    if isinstance(raw_line, (bytes, bytearray))
+                    else str(raw_line)
+                ).strip()
                 if not line.startswith("data:"):
                     continue
                 payload_str = line[5:].strip()
@@ -1749,10 +1761,15 @@ def stream_gemini_text_turn(
         raise ValueError(f"Gemini API error ({resp.status_code}): {detail}")
 
     full_parts: List[str] = []
-    for raw_line in resp.iter_lines(decode_unicode=True):
+    resp.encoding = "utf-8"
+    for raw_line in resp.iter_lines(decode_unicode=False):
         if not raw_line:
             continue
-        line = raw_line.strip()
+        line = (
+            raw_line.decode("utf-8", errors="replace")
+            if isinstance(raw_line, (bytes, bytearray))
+            else str(raw_line)
+        ).strip()
         if not line.startswith("data:"):
             continue
         payload_str = line[5:].strip()
@@ -2115,3 +2132,93 @@ def extract_interaction_report(raw: Dict[str, Any]) -> Dict[str, Any]:
         "citations": citations[:30],
         "error": err_str,
     }
+
+
+def call_gemini_tts_wav(
+    conn: sqlite3.Connection,
+    text: str,
+    *,
+    voice: str = "Charon",
+    style: str = "measured, authoritative morning news anchor tone",
+    model: str = DEFAULT_GEMINI_TTS_MODEL,
+    timeout: int = 60,
+) -> Tuple[bytes, str]:
+    """Synthesize single-speaker WAV audio via Gemini Interactions TTS API."""
+    clean_text = (text or "").strip()
+    if not clean_text:
+        raise ValueError("TTS transcript text cannot be empty.")
+    if len(clean_text) > 3200:
+        clean_text = clean_text[:3200].rsplit(" ", 1)[0].strip()
+
+    api_key = resolve_gemini_api_key(conn)
+    active_model = (model or DEFAULT_GEMINI_TTS_MODEL).strip() or DEFAULT_GEMINI_TTS_MODEL
+    active_voice = (voice or "Charon").strip() or "Charon"
+
+    url = "https://generativelanguage.googleapis.com/v1beta/interactions"
+    headers = {
+        "Content-Type": "application/json",
+        "x-goog-api-key": api_key,
+        "Api-Revision": INTERACTIONS_API_REVISION,
+    }
+    payload: Dict[str, Any] = {
+        "model": active_model,
+        "input": [
+            {
+                "type": "user_input",
+                "content": [
+                    {
+                        "type": "text",
+                        "text": clean_text,
+                        "annotations": [{"type": "speech_metadata", "style": style}],
+                    }
+                ],
+            }
+        ],
+        "response_format": {"type": "audio"},
+        "generation_config": {
+            "speech_config": [{"voice": active_voice}],
+        },
+    }
+
+    try:
+        resp = requests.post(url, headers=headers, json=payload, timeout=timeout)
+    except requests.RequestException as exc:
+        raise ValueError(f"Gemini TTS API network error: {exc}") from exc
+
+    if resp.status_code != 200:
+        raise ValueError(_extract_http_error(resp, "Gemini TTS API error"))
+
+    try:
+        raw = resp.json()
+    except (ValueError, json.JSONDecodeError) as exc:
+        raise ValueError(f"Gemini TTS API returned invalid JSON: {exc}") from exc
+
+    audio_b64 = ""
+    outputs = raw.get("outputs") if isinstance(raw, dict) else None
+    if isinstance(outputs, list):
+        for item in outputs:
+            if isinstance(item, dict) and item.get("type") == "audio" and item.get("data"):
+                audio_b64 = str(item["data"])
+
+    if not audio_b64 and isinstance(raw, dict):
+        steps = raw.get("steps")
+        if isinstance(steps, list):
+            for st in steps:
+                if not isinstance(st, dict) or st.get("type") != "model_output":
+                    continue
+                for c in st.get("content") or []:
+                    if isinstance(c, dict) and c.get("type") == "audio" and c.get("data"):
+                        audio_b64 = str(c["data"])
+
+    if not audio_b64:
+        raise ValueError("Gemini TTS response did not include audio data.")
+
+    try:
+        wav_bytes = base64.b64decode(audio_b64)
+    except Exception as exc:
+        raise ValueError(f"Failed to decode Gemini TTS audio: {exc}") from exc
+
+    if not wav_bytes:
+        raise ValueError("Gemini TTS returned empty audio payload.")
+
+    return wav_bytes, active_model

@@ -303,6 +303,7 @@ def create_tonight_recommendations(payload: TonightRequest):
             max_runtime_min=payload.max_runtime_min,
             media_type=payload.media_type,
             service=payload.service,
+            include_curated_lists=payload.include_curated_lists,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

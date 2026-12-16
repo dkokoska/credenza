@@ -10,6 +10,7 @@ import type {
   ParlorPhotoPackResponse,
   PhoneDropInfoResponse,
   PhotoAlbum,
+  PhotoAutoTrashResponse,
   PhotoBurstAiPickResponse,
   PhotoDuplicatesResponse,
   PhotoEditRecipe,
@@ -82,6 +83,7 @@ export interface PhotoQueryParams {
   creations_only?: boolean;
   parent_id?: number;
   trashed?: boolean;
+  trash_reason_only?: boolean;
   camera_model?: string;
   location_label?: string;
   person_id?: number | null;
@@ -91,6 +93,7 @@ export interface PhotoQueryParams {
   date_to?: string;
   no_camera_exif?: boolean;
   hide_rejects?: boolean;
+  clean_showcase?: boolean;
   sort_by?: PhotoSortBy;
   sort_dir?: PhotoSortDir;
   random_seed?: number;
@@ -106,6 +109,13 @@ export const photosApi = {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ photos_library_root }),
+    }),
+
+  updateAutoTrashSetting: (auto_trash_on_scan: boolean): Promise<PhotoLibraryStats> =>
+    apiFetch("/api/photos/settings", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ auto_trash_on_scan }),
     }),
 
   scanLibrary: (
@@ -150,6 +160,7 @@ export const photosApi = {
     if (params.creations_only) sp.set("creations_only", "true");
     if (params.parent_id != null) sp.set("parent_id", String(params.parent_id));
     if (params.trashed) sp.set("trashed", "true");
+    if (params.trash_reason_only) sp.set("trash_reason_only", "true");
     if (params.camera_model) sp.set("camera_model", params.camera_model);
     if (params.location_label) sp.set("location_label", params.location_label);
     if (params.person_id != null) sp.set("person_id", String(params.person_id));
@@ -159,6 +170,7 @@ export const photosApi = {
     if (params.date_to) sp.set("date_to", params.date_to);
     if (params.no_camera_exif) sp.set("no_camera_exif", "true");
     if (params.hide_rejects) sp.set("hide_rejects", "true");
+    if (params.clean_showcase) sp.set("clean_showcase", "true");
     if (params.sort_by) sp.set("sort_by", params.sort_by);
     if (params.sort_dir) sp.set("sort_dir", params.sort_dir);
     if (params.random_seed != null) sp.set("random_seed", String(params.random_seed));
@@ -303,6 +315,20 @@ export const photosApi = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ photo_ids }),
       timeoutMs: 95_000,
+    }),
+
+  autoTrashBlurryBlank: (
+    payload: {
+      dry_run?: boolean;
+      include_ai_blur?: boolean;
+      severe_blur_threshold?: number;
+      ai_blur_max_sharpness?: number;
+    } = {}
+  ): Promise<PhotoAutoTrashResponse> =>
+    apiFetch("/api/photos/cull/auto-trash", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ dry_run: false, include_ai_blur: true, ...payload }),
     }),
 
   emptyTrash: (): Promise<{ ok: boolean; deleted: number }> =>

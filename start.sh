@@ -12,6 +12,9 @@ if [ ! -x "$VENV_DIR/bin/python" ]; then
   python3 -m venv "$VENV_DIR"
   "$VENV_DIR/bin/pip" install --upgrade pip
   "$VENV_DIR/bin/pip" install -r "$BACKEND_DIR/requirements.txt"
+  if [ -f "$BACKEND_DIR/requirements-private.txt" ]; then
+    "$VENV_DIR/bin/pip" install -r "$BACKEND_DIR/requirements-private.txt"
+  fi
 fi
 
 if [ ! -f "$FRONTEND_DIR/dist/index.html" ]; then

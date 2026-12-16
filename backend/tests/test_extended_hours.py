@@ -323,7 +323,7 @@ def test_advisors_receive_opening_tape_and_extended_quotes(monkeypatch, isolated
 
     prompts = {}
 
-    def fake_gemini(api_key, prompt, temperature=0.2, timeout=45):
+    def fake_gemini(api_key, prompt, temperature=0.2, timeout=45, **kwargs):
         pl = prompt.lower()
         if "morning briefing" in pl:
             prompts["brief"] = prompt
@@ -524,3 +524,138 @@ def test_stocks_agent_toolkit_includes_extended_and_opening_tape(monkeypatch, is
         )
         assert pulse_res["markets"]["opening_tape"]["regime"] == "Soft Open"
         assert pulse_res["markets"]["futures"][0]["symbol"] == "ES=F"
+
+
+def test_trailing_nan_daily_bar_repairs_holdings_and_prevents_rollback(monkeypatch, isolated_client):
+    import pandas as pd
+
+    with database.get_connection() as conn:
+        for sym, px, chg in (("CF", 107.03, -8.54), ("WST", 50.0, 1.2)):
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO stocks (
+                    symbol, yahoo_symbol, name, sector, is_benchmark, in_watchlist,
+                    price, change, change_pct, composite_score, signal_tier,
+                    data_source, last_updated
+                ) VALUES (?, ?, ?, 'Basic Materials', 0, 1, ?, ?, ?, 78.0, 'Buy', 'yahoo_live', '2026-12-11T21:00:00+00:00')
+                """,
+                (sym, sym, sym, px, chg, chg / px),
+            )
+        conn.execute(
+            "INSERT INTO portfolio_holdings (symbol, shares, avg_cost, notes, created_at, updated_at) "
+            "VALUES ('CF', 200.0, 110.80, '', '2026-12-11T17:24:00+00:00', '2026-12-11T17:24:00+00:00')"
+        )
+        conn.commit()
+
+    idx = pd.to_datetime(["2026-12-09", "2026-12-10", "2026-12-11"])
+    cf_raw = pd.DataFrame(
+        {
+            "Open": [116.78, 117.15, float("nan")],
+            "High": [119.46, 117.36, float("nan")],
+            "Low": [116.56, 114.42, float("nan")],
+            "Close": [117.16, 115.57, float("nan")],
+            "Volume": [1000.0, 1200.0, float("nan")],
+        },
+        index=idx,
+    )
+    wst_raw = pd.DataFrame(
+        {
+            "Open": [54.0, 55.0, float("nan")],
+            "High": [55.0, 56.0, float("nan")],
+            "Low": [53.0, 54.0, float("nan")],
+            "Close": [54.5, 55.0, float("nan")],
+            "Volume": [500.0, 600.0, float("nan")],
+        },
+        index=idx,
+    )
+
+    monkeypatch.setattr(
+        market_data,
+        "_download_chunk_frames",
+        lambda targets, period, chunk_size=180: {
+            "CF": market_data._clean_download_frame(cf_raw),
+            "WST": market_data._clean_download_frame(wst_raw),
+        },
+    )
+    monkeypatch.setattr(
+        market_data,
+        "fetch_extended_quotes",
+        lambda symbols, force_refresh=False: {
+            "CF": {
+                "symbol": "CF",
+                "market_state": "POSTPOST",
+                "regular_market_date": "2026-12-11",
+                "regular_price": 107.03,
+                "regular_prev_close": 115.57,
+                "regular_change": -8.54,
+                "regular_change_pct": -8.54 / 115.57,
+            }
+        },
+    )
+
+    with database.get_connection() as conn:
+        market_data._apply_5d_price_frames(conn, [("CF", "CF"), ("WST", "WST")])
+        cf_row = conn.execute("SELECT price, change FROM stocks WHERE symbol = 'CF'").fetchone()
+        wst_row = conn.execute("SELECT price FROM stocks WHERE symbol = 'WST'").fetchone()
+        assert cf_row["price"] == pytest.approx(107.03)
+        assert cf_row["change"] == pytest.approx(-8.54)
+        assert wst_row["price"] == pytest.approx(50.0)
+
+
+def test_portfolio_extended_quotes_override_stale_db_regular_price(monkeypatch, isolated_client):
+    _seed_stock("CF", "CF Industries", price=115.57, change=-1.59, change_pct=-1.59 / 117.16)
+    with database.get_connection() as conn:
+        conn.execute(
+            "INSERT INTO portfolio_holdings (symbol, shares, avg_cost, notes, created_at, updated_at) "
+            "VALUES ('CF', 200.0, 110.80, '', '2026-12-11T17:24:00+00:00', '2026-12-11T17:24:00+00:00')"
+        )
+        conn.execute(
+            "INSERT INTO portfolio_transactions (symbol, action, shares_delta, price, cash_delta, notes, created_at) "
+            "VALUES ('CF', 'PROMOTE', 200.0, 110.80, -22160.0, 'test promote', '2026-12-11T17:24:00+00:00')"
+        )
+        conn.commit()
+
+    monkeypatch.setattr(
+        "app.apps.stocks.portfolio.fetch_extended_quotes",
+        lambda symbols, force_refresh=False: {
+            "CF": {
+                "symbol": "CF",
+                "market_state": "POSTPOST",
+                "regular_market_date": "2026-12-11",
+                "regular_price": 107.03,
+                "regular_prev_close": 115.57,
+                "regular_change": -8.54,
+                "regular_change_pct": -0.073895,
+                "ext_session": "post",
+                "ext_price": 107.55,
+                "ext_change": 0.52,
+                "ext_change_pct": 0.52 / 107.03,
+            }
+        },
+    )
+
+    ext = isolated_client.get("/api/portfolio?include_extended=true").json()
+    h = ext["holdings"][0]
+    assert h["price"] == pytest.approx(107.03)
+    assert h["market_value"] == pytest.approx(21406.0)
+    assert h["total_pnl"] == pytest.approx(-754.0)
+    assert h["day_pnl"] == pytest.approx(-754.0)
+
+
+def test_record_portfolio_snapshot_uses_eastern_trading_date(monkeypatch, isolated_client):
+    from app.apps.stocks import portfolio
+
+    _seed_stock("NVDA", "NVIDIA Corp.", price=130.0, change=2.0, change_pct=0.0156)
+    isolated_client.put("/api/portfolio/cash", json={"cash": 5000.0})
+    monkeypatch.setattr(
+        portfolio,
+        "_now_utc",
+        lambda: datetime(2026, 12, 12, 1, 30, tzinfo=timezone.utc),  # 2026-12-11 20:30 EST
+    )
+    with database.get_connection() as conn:
+        snap = portfolio.record_portfolio_snapshot(conn, commit=True)
+        assert snap is not None
+        assert snap["date"] == "2026-12-11"
+        row = conn.execute("SELECT date FROM portfolio_snapshots WHERE date = '2026-12-11'").fetchone()
+        assert row is not None
+

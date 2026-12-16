@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo
 
 import requests
 
+from ...core.curated_lists import build_curated_advice_context
 from ...core.database import get_core_settings
 from ...core.llm import (
     DEFAULT_GEMINI_MODEL,
@@ -115,6 +116,7 @@ def normalize_recipe_draft(
     source_type: str = "ai",
     source_url: str = "",
     image_url: str = "",
+    video_url: str = "",
 ) -> Dict[str, Any]:
     ings_out: List[Dict[str, Any]] = []
     for ing in raw.get("ingredients") or []:
@@ -159,6 +161,7 @@ def normalize_recipe_draft(
                         "instruction": inst,
                         "duration_sec": parse_step_duration_seconds(inst),
                         "tip": "",
+                        "video_timestamp_sec": None,
                     }
                 )
         elif isinstance(st, dict):
@@ -168,12 +171,14 @@ def normalize_recipe_draft(
             dur = _parse_int_opt(st.get("duration_sec"))
             if dur is None:
                 dur = parse_step_duration_seconds(inst)
+            vts = _parse_int_opt(st.get("video_timestamp_sec"))
             steps_out.append(
                 {
                     "step_num": len(steps_out) + 1,
                     "instruction": inst,
                     "duration_sec": dur,
                     "tip": str(st.get("tip") or "").strip(),
+                    "video_timestamp_sec": max(0, vts) if vts is not None else None,
                 }
             )
 
@@ -200,6 +205,7 @@ def normalize_recipe_draft(
         "fat_g": _parse_int_opt(raw.get("fat_g")),
         "source_type": source_type,
         "source_url": source_url,
+        "video_url": video_url or str(raw.get("video_url") or "").strip(),
         "image_url": image_url or str(raw.get("image_url") or "").strip(),
         "notes": str(raw.get("notes") or "").strip(),
     }
@@ -226,7 +232,7 @@ def _recipe_json_schema_prompt() -> str:
         '- "notes": concise chef pro-tip\n'
         '- "ingredients": array of {"amount": number|null, "unit": string, "item": string, "prep": string, '
         f'"aisle": one of [{aisle_opts}], "optional": boolean}}\n'
-        '- "steps": array of {"step_num": integer, "instruction": string, "duration_sec": integer|null, "tip": string}\n'
+        '- "steps": array of {"step_num": integer, "instruction": string, "duration_sec": integer|null, "tip": string, "video_timestamp_sec": integer|null}\n'
     )
 
 
@@ -245,6 +251,7 @@ def match_and_suggest_tonight(
     use_pantry: bool = True,
     include_ai: bool = True,
     skip_vault: bool = False,
+    include_curated_lists: bool = True,
 ) -> Dict[str, Any]:
     from .search_engine import match_vault_recipes_indexed
 
@@ -272,6 +279,11 @@ def match_and_suggest_tonight(
     ai_error: Optional[str] = None
 
     if include_ai:
+        curated_block = (
+            build_curated_advice_context(core_conn, "chef", max_done=6, max_next=10)
+            if include_curated_lists
+            else ""
+        )
         prompt = (
             "You are a private chef helping plan tonight's dinner.\n"
             f"Household servings: {settings['default_servings']}.\n"
@@ -281,7 +293,8 @@ def match_and_suggest_tonight(
             + (f"Craving / mood: {mood}.\n" if mood.strip() else "")
             + (f"Time limit: max {max_minutes} total minutes.\n" if max_minutes else "")
             + (f"Calorie ceiling: max {max_calories} kcal/serving.\n" if max_calories else "")
-            + "\nSuggest 3 distinct, crave-worthy dinner ideas tailored to those ingredients and equipment.\n"
+            + (f"\n{curated_block}\n" if curated_block else "")
+            + "\nSuggest 3 distinct, crave-worthy dinner ideas tailored to those ingredients and equipment (and highlight any strong canonical list matches when fitting).\n"
             "Return a valid JSON object with key:\n"
             '- "suggestions": array of 3 objects, each with '
             '{"title": string, "tagline": string, "cuisine": string, "est_minutes": integer, '

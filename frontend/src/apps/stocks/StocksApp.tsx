@@ -1,13 +1,17 @@
 import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { X } from "lucide-react";
-import { coreApi } from "../../core/api";
+import { LayoutDashboard, LayoutGrid, X } from "lucide-react";
+import { coreApi, notifyAlphaLockChanged } from "../../core/api";
 import type { AppShellProps } from "../../core/types";
 import { StandardAgentWorkspace } from "../../core/components/StandardAgentWorkspace";
 import { api } from "./api";
+import { AcademyMetricDrawer, type AcademyMetricContext } from "./components/AcademyMetricDrawer";
+import { AlphaPinModal } from "./components/AlphaPinModal";
 import { BenchmarkBar } from "./components/BenchmarkBar";
 import { PreBuyDrawer } from "./components/PreBuyDrawer";
+import type { AcademySubTab } from "./pages/AlphaAcademyPage";
 import { DashboardPage } from "./pages/DashboardPage";
 import { HomePage } from "./pages/HomePage";
+import type { MarketPulseTab } from "./pages/MarketPulsePage";
 import type {
   OpeningTapeSignal,
   PortfolioHoldingItem,
@@ -31,17 +35,14 @@ const PreBuyPage = React.lazy(() =>
 const StockListsPage = React.lazy(() =>
   import("./pages/StockListsPage").then((m) => ({ default: m.StockListsPage }))
 );
-const MarketsPage = React.lazy(() =>
-  import("./pages/MarketsPage").then((m) => ({ default: m.MarketsPage }))
-);
-const SentimentPage = React.lazy(() =>
-  import("./pages/SentimentPage").then((m) => ({ default: m.SentimentPage }))
+const MarketPulsePage = React.lazy(() =>
+  import("./pages/MarketPulsePage").then((m) => ({ default: m.MarketPulsePage }))
 );
 const NewsPage = React.lazy(() =>
   import("./pages/NewsPage").then((m) => ({ default: m.NewsPage }))
 );
-const YouTubePage = React.lazy(() =>
-  import("./pages/YouTubePage").then((m) => ({ default: m.YouTubePage }))
+const AlphaAcademyPage = React.lazy(() =>
+  import("./pages/AlphaAcademyPage").then((m) => ({ default: m.AlphaAcademyPage }))
 );
 const ComparePage = React.lazy(() =>
   import("./pages/ComparePage").then((m) => ({ default: m.ComparePage }))
@@ -64,6 +65,7 @@ export type StockTab =
   | "sentiment"
   | "news"
   | "youtube"
+  | "academy"
   | "compare"
   | "stocks_agent"
   | "settings"
@@ -80,6 +82,7 @@ const TAB_TO_HASH: Record<Exclude<StockTab, "detail">, string> = {
   sentiment: "#/sentiment",
   news: "#/news",
   youtube: "#/youtube",
+  academy: "#/academy",
   compare: "#/compare",
   stocks_agent: "#/stocks/agent",
   settings: "#/settings",
@@ -92,10 +95,11 @@ const TAB_LABELS: Record<StockTab, string> = {
   portfolio: "Portfolio",
   endgame: "Endgame",
   prebuy: "Pre-Buy Pad",
-  markets: "Global Market Data",
-  sentiment: "Sentiment Hub",
+  markets: "Market Pulse",
+  sentiment: "Market Pulse",
   news: "Market Scoop",
-  youtube: "Analyst Video Zone",
+  youtube: "Market Scoop",
+  academy: "Alpha Academy",
   compare: "Comparison Tool",
   stocks_agent: "Quant Agent",
   settings: "Scoring Settings",
@@ -121,6 +125,33 @@ export const StocksApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
   const [priceRefreshVersion, setPriceRefreshVersion] = useState(0);
   const [portfolioVersion, setPortfolioVersion] = useState(0);
   const [pollIntervalMs, setPollIntervalMs] = useState(60_000);
+  const [alphaPinEnabled, setAlphaPinEnabled] = useState(false);
+  const [pinModalOpen, setPinModalOpen] = useState(false);
+  const [academyDrawer, setAcademyDrawer] = useState<AcademyMetricContext | null>(null);
+  const [academySeed, setAcademySeed] = useState<{
+    subTab?: AcademySubTab;
+    symbol?: string;
+    guideSlug?: string;
+    nonce: number;
+  } | null>(null);
+  const [screeningSubTab, setScreeningSubTab] = useState<"screener" | "themes">(() =>
+    /^#\/(themes|lists)/i.test((hash || "").trim()) ? "themes" : "screener"
+  );
+  const [pulseSeed, setPulseSeed] = useState<{ tab: MarketPulseTab; nonce: number }>(() => {
+    const clean = (hash || "").trim();
+    if (/^#\/markets\?tab=tape/i.test(clean)) return { tab: "tape", nonce: 1 };
+    if (/^#\/markets\?tab=heatmap/i.test(clean)) return { tab: "heatmap", nonce: 1 };
+    return { tab: "sentiment", nonce: 1 };
+  });
+  const [scoopSeed, setScoopSeed] = useState<{
+    tab: "news" | "form4" | "videos";
+    nonce: number;
+  }>(() => {
+    const clean = (hash || "").trim();
+    if (/^#\/insider/i.test(clean)) return { tab: "form4", nonce: 1 };
+    if (/^#\/youtube/i.test(clean)) return { tab: "videos", nonce: 1 };
+    return { tab: "news", nonce: 1 };
+  });
   const btcHydratedRef = useRef(false);
   const mutationSeqRef = useRef(0);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -131,6 +162,28 @@ export const StocksApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
     toastTimerRef.current = setTimeout(() => setRefreshToast(null), 4500);
   }, []);
 
+  useEffect(() => {
+    const syncLock = () => {
+      coreApi
+        .getAlphaLockStatus()
+        .then((st) => setAlphaPinEnabled(Boolean(st.enabled)))
+        .catch(() => undefined);
+    };
+    syncLock();
+    const onLockEvent = () => syncLock();
+    window.addEventListener("alpha:lock-changed", onLockEvent);
+    return () => window.removeEventListener("alpha:lock-changed", onLockEvent);
+  }, []);
+
+  const handleLockAlpha = useCallback(async () => {
+    try {
+      const st = await coreApi.lockAlpha();
+      notifyAlphaLockChanged(st);
+    } catch (err) {
+      showToast("err", err instanceof Error ? err.message : "Failed to lock Alpha");
+    }
+  }, [showToast]);
+
   const selectedSymbol = useMemo(() => {
     const clean = (hash || "").trim().split("?")[0].replace(/\/+$/, "");
     const m = clean.match(/^#\/stock\/([^/?#]+)$/i);
@@ -139,6 +192,30 @@ export const StocksApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
       return decodeURIComponent(m[1]).trim().toUpperCase() || null;
     } catch {
       return m[1].trim().toUpperCase() || null;
+    }
+  }, [hash]);
+
+  useEffect(() => {
+    const trimmed = (hash || "").trim();
+    const [pathOnly, queryStr] = trimmed.split("?");
+    if (/^#\/(themes|lists)$/i.test(pathOnly)) {
+      setScreeningSubTab("themes");
+    } else if (/^#\/screening$/i.test(pathOnly)) {
+      setScreeningSubTab("screener");
+    } else if (/^#\/sentiment$/i.test(pathOnly)) {
+      setPulseSeed((p) => ({ tab: "sentiment", nonce: p.nonce + 1 }));
+    } else if (/^#\/markets$/i.test(pathOnly)) {
+      const params = new URLSearchParams(queryStr || "");
+      const qt = params.get("tab");
+      if (qt === "tape" || qt === "heatmap" || qt === "sentiment") {
+        setPulseSeed((p) => ({ tab: qt, nonce: p.nonce + 1 }));
+      }
+    } else if (/^#\/insider$/i.test(pathOnly)) {
+      setScoopSeed((p) => ({ tab: "form4", nonce: p.nonce + 1 }));
+    } else if (/^#\/youtube$/i.test(pathOnly)) {
+      setScoopSeed((p) => ({ tab: "videos", nonce: p.nonce + 1 }));
+    } else if (/^#\/news$/i.test(pathOnly)) {
+      setScoopSeed((p) => ({ tab: "news", nonce: p.nonce + 1 }));
     }
   }, [hash]);
 
@@ -263,7 +340,38 @@ export const StocksApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
   const navigateStockTab = useCallback(
     (tab: StockTab) => {
       if (tab === "detail") return;
+      if (tab === "lists") {
+        setScreeningSubTab("themes");
+        onNavigateHash("#/themes");
+        return;
+      }
+      if (tab === "sentiment") {
+        setPulseSeed((p) => ({ tab: "sentiment", nonce: p.nonce + 1 }));
+        onNavigateHash("#/sentiment");
+        return;
+      }
+      if (tab === "markets") {
+        setPulseSeed((p) => ({ tab: "tape", nonce: p.nonce + 1 }));
+        onNavigateHash("#/markets?tab=tape");
+        return;
+      }
+      if (tab === "youtube") {
+        setScoopSeed((p) => ({ tab: "videos", nonce: p.nonce + 1 }));
+        onNavigateHash("#/youtube");
+        return;
+      }
       onNavigateHash(TAB_TO_HASH[tab]);
+    },
+    [onNavigateHash]
+  );
+
+  const openAcademyTarget = useCallback(
+    (opts: { subTab?: AcademySubTab; symbol?: string; guideSlug?: string }) => {
+      setAcademySeed((prev) => ({
+        ...opts,
+        nonce: (prev?.nonce ?? 0) + 1,
+      }));
+      onNavigateHash(TAB_TO_HASH.academy);
     },
     [onNavigateHash]
   );
@@ -456,6 +564,9 @@ export const StocksApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
         onDismissAlert={handleDismissAlert}
         onNavigateTab={navigateStockTab}
         onOpenMarkets={() => navigateStockTab("markets")}
+        alphaPinEnabled={alphaPinEnabled}
+        onLockAlpha={() => void handleLockAlpha()}
+        onOpenPinSettings={() => setPinModalOpen(true)}
       />
 
       {refreshToast && (
@@ -500,31 +611,57 @@ export const StocksApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
           )}
 
           {visitedTabs.has("dashboard") && (
-            <div className={activeTab === "dashboard" ? "block" : "hidden"}>
-              <DashboardPage
-                stocks={stocks}
-                ownedSymbols={ownedSymbols}
-                prebuyMap={prebuyMap}
-                onStagePreBuy={handleStagePreBuy}
-                onRemovePreBuy={handleRemovePreBuy}
-                onSelectStock={openStockDetail}
-                onCompareSymbols={openCompareWith}
-                onRefreshWatchlist={loadWatchlistAndBenchmarks}
-              />
-            </div>
-          )}
+            <div className={`${activeTab === "dashboard" ? "block" : "hidden"} space-y-4`}>
+              <div className="bg-[#0d1424] border border-slate-800 rounded-xl p-1.5 inline-flex items-center gap-1 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setScreeningSubTab("screener")}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-semibold transition ${
+                    screeningSubTab === "screener"
+                      ? "bg-cyan-500/20 border border-cyan-500/45 text-cyan-200"
+                      : "border border-transparent text-slate-400 hover:text-slate-200"
+                  }`}
+                >
+                  <LayoutDashboard className="w-3.5 h-3.5" />
+                  Screening Room
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setScreeningSubTab("themes")}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-semibold transition ${
+                    screeningSubTab === "themes"
+                      ? "bg-cyan-500/20 border border-cyan-500/45 text-cyan-200"
+                      : "border border-transparent text-slate-400 hover:text-slate-200"
+                  }`}
+                >
+                  <LayoutGrid className="w-3.5 h-3.5" />
+                  Curated Themes
+                </button>
+              </div>
 
-          {visitedTabs.has("lists") && (
-            <div className={activeTab === "lists" ? "block" : "hidden"}>
-              <StockListsPage
-                stocks={stocks}
-                ownedSymbols={ownedSymbols}
-                prebuyMap={prebuyMap}
-                onStagePreBuy={handleStagePreBuy}
-                onRemovePreBuy={handleRemovePreBuy}
-                onSelectStock={openStockDetail}
-                onCompareSymbols={openCompareWith}
-              />
+              {screeningSubTab === "screener" ? (
+                <DashboardPage
+                  stocks={stocks}
+                  ownedSymbols={ownedSymbols}
+                  prebuyMap={prebuyMap}
+                  onStagePreBuy={handleStagePreBuy}
+                  onRemovePreBuy={handleRemovePreBuy}
+                  onSelectStock={openStockDetail}
+                  onCompareSymbols={openCompareWith}
+                  onRefreshWatchlist={loadWatchlistAndBenchmarks}
+                  onExplainMetric={(ctx) => setAcademyDrawer(ctx)}
+                />
+              ) : (
+                <StockListsPage
+                  stocks={stocks}
+                  ownedSymbols={ownedSymbols}
+                  prebuyMap={prebuyMap}
+                  onStagePreBuy={handleStagePreBuy}
+                  onRemovePreBuy={handleRemovePreBuy}
+                  onSelectStock={openStockDetail}
+                  onCompareSymbols={openCompareWith}
+                />
+              )}
             </div>
           )}
 
@@ -565,26 +702,22 @@ export const StocksApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
 
           {visitedTabs.has("markets") && (
             <div className={activeTab === "markets" ? "block" : "hidden"}>
-              <MarketsPage
-                refreshVersion={refreshVersion}
-                stocks={stocks}
-                ownedSymbols={ownedSymbols}
-                prebuyMap={prebuyMap}
-                onSelectStock={openStockDetail}
-              />
-            </div>
-          )}
-
-          {visitedTabs.has("sentiment") && (
-            <div className={activeTab === "sentiment" ? "block" : "hidden"}>
-              <SentimentPage
+              <MarketPulsePage
                 stocks={stocks}
                 refreshVersion={refreshVersion}
                 ownedSymbols={ownedSymbols}
                 prebuyMap={prebuyMap}
+                initialTab={pulseSeed.tab}
+                openNonce={pulseSeed.nonce}
                 onStagePreBuy={handleStagePreBuy}
                 onRemovePreBuy={handleRemovePreBuy}
                 onSelectStock={openStockDetail}
+                onCompareSymbols={openCompareWith}
+                onOpenTickerLab={(sym) => openAcademyTarget({ subTab: "lab", symbol: sym })}
+                onOpenScoopTab={(tab) => {
+                  setScoopSeed((p) => ({ tab, nonce: p.nonce + 1 }));
+                  onNavigateHash(tab === "videos" ? "#/youtube" : tab === "form4" ? "#/insider" : "#/news");
+                }}
               />
             </div>
           )}
@@ -596,7 +729,8 @@ export const StocksApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
                 ownedSymbols={ownedSymbols}
                 prebuyMap={prebuyMap}
                 refreshVersion={refreshVersion}
-                initialView={/^#\/insider/i.test((hash || "").trim().split("?")[0]) ? "form4" : "news"}
+                initialView={scoopSeed.tab}
+                openNonce={scoopSeed.nonce}
                 onStagePreBuy={handleStagePreBuy}
                 onRemovePreBuy={handleRemovePreBuy}
                 onSelectStock={openStockDetail}
@@ -604,12 +738,17 @@ export const StocksApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
             </div>
           )}
 
-          {visitedTabs.has("youtube") && (
-            <div className={activeTab === "youtube" ? "block" : "hidden"}>
-              <YouTubePage
+          {visitedTabs.has("academy") && (
+            <div className={activeTab === "academy" ? "block" : "hidden"}>
+              <AlphaAcademyPage
+                stocks={stocks}
                 ownedSymbols={ownedSymbols}
                 prebuyMap={prebuyMap}
                 refreshVersion={refreshVersion}
+                initialSubTab={academySeed?.subTab}
+                initialSymbol={academySeed?.symbol}
+                initialGuideSlug={academySeed?.guideSlug}
+                openNonce={academySeed?.nonce}
                 onStagePreBuy={handleStagePreBuy}
                 onRemovePreBuy={handleRemovePreBuy}
                 onSelectStock={openStockDetail}
@@ -629,6 +768,8 @@ export const StocksApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
                 onRemovePreBuy={handleRemovePreBuy}
                 onSeedConsumed={() => setCompareSeed(null)}
                 onSelectStock={openStockDetail}
+                onExplainMetric={(ctx) => setAcademyDrawer(ctx)}
+                onOpenTickerLab={(sym) => openAcademyTarget({ subTab: "lab", symbol: sym })}
               />
             </div>
           )}
@@ -654,6 +795,8 @@ export const StocksApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
               onUpdatePreBuyPlan={handleUpdatePreBuyPlan}
               onOpenPreBuyPad={() => setPrebuyOpen(true)}
               onPortfolioChanged={handlePortfolioChanged}
+              onExplainMetric={(ctx) => setAcademyDrawer(ctx)}
+              onOpenTickerLab={(sym) => openAcademyTarget({ subTab: "lab", symbol: sym })}
             />
           )}
 
@@ -687,6 +830,23 @@ export const StocksApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
         }}
         onPreBuyUpdated={handlePreBuyUpdated}
         onPromoted={handlePromoted}
+      />
+
+      <AcademyMetricDrawer
+        open={academyDrawer !== null}
+        context={academyDrawer}
+        onClose={() => setAcademyDrawer(null)}
+        onOpenInTickerLab={(sym) => openAcademyTarget({ subTab: "lab", symbol: sym })}
+        onOpenAcademyGuide={(slug) =>
+          openAcademyTarget({ subTab: "guides", guideSlug: slug })
+        }
+      />
+
+      <AlphaPinModal
+        open={pinModalOpen}
+        pinEnabled={alphaPinEnabled}
+        onClose={() => setPinModalOpen(false)}
+        onSavedToast={showToast}
       />
     </>
   );

@@ -818,6 +818,49 @@ def test_youtube_channels_and_feed_endpoint(temp_db, monkeypatch):
         r_after = client.get("/api/youtube/feed")
         assert len(r_after.json()["channels"]) == 6
 
+        # Cold-start persistence in ai_cache & invalidation on channel delete
+        monkeypatch.setattr(
+            yt_mod,
+            "_fetch_channel_videos",
+            lambda ch: [
+                {
+                    "video_id": f"Vid_{ch['channel_id'][-5:]}",
+                    "title": f"Macro Update {ch['name']}",
+                    "channel_id": ch["channel_id"],
+                    "channel_name": ch["name"],
+                    "category": ch.get("category") or "Macro & Markets",
+                    "published_at": "2026-12-12T12:00:00+00:00",
+                    "thumbnail_url": "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg",
+                    "video_url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                    "description": "Macro liquidity update.",
+                    "tickers": [],
+                }
+            ]
+            if ch["channel_id"] == body["channels"][1]["channel_id"]
+            else [],
+        )
+        r_pop = client.get("/api/youtube/feed?force_refresh=true")
+        assert r_pop.status_code == 200
+        assert len(r_pop.json()["videos"]) == 1
+
+        yt_mod.invalidate_youtube_cache()  # clear RAM only, keep SQLite ai_cache
+        monkeypatch.setattr(yt_mod, "_fetch_channel_videos", lambda ch: (_ for _ in ()).throw(AssertionError("Should hydrate from SQLite ai_cache")))
+        r_cold = client.get("/api/youtube/feed")
+        assert r_cold.status_code == 200
+        assert len(r_cold.json()["videos"]) == 1
+
+        second_cid = body["channels"][1]["channel_id"]
+        assert client.delete(f"/api/youtube/channels/{second_cid}").status_code == 200
+        c_check = database.get_connection(temp_db)
+        try:
+            row = c_check.execute(
+                "SELECT 1 FROM ai_cache WHERE cache_key = ?",
+                (yt_mod._STOCKS_YT_DB_CACHE_KEY,),
+            ).fetchone()
+            assert row is None
+        finally:
+            c_check.close()
+
 
 def test_ai_brief_memo_and_copilot_endpoints(temp_db, monkeypatch):
     from app.apps.stocks import ai as ai_mod
@@ -847,7 +890,7 @@ def test_ai_brief_memo_and_copilot_endpoints(temp_db, monkeypatch):
 
     calls = {"brief": 0, "memo": 0, "copilot": 0}
 
-    def fake_gemini(api_key, prompt, temperature=0.2, timeout=45):
+    def fake_gemini(api_key, prompt, temperature=0.2, timeout=45, **kwargs):
         if "morning briefing" in prompt.lower():
             calls["brief"] += 1
             return {
@@ -999,6 +1042,102 @@ def test_portfolio_crud_kpis_and_ai_review(temp_db, monkeypatch):
         p_del = client.delete("/api/portfolio/holdings/AAPL").json()
         assert len(p_del["holdings"]) == 1
         assert client.get("/api/portfolio/ai-review").json() is None
+
+
+def test_portfolio_auto_plan_levels_atr_and_fallback(temp_db, monkeypatch):
+    from app.apps.stocks import portfolio as port_mod
+
+    async def noop_loop():
+        return
+
+    monkeypatch.setattr(main, "_background_refresh_loop", noop_loop)
+
+    conn = database.get_connection(temp_db)
+    try:
+        conn.executemany(
+            """
+            INSERT OR REPLACE INTO stocks (
+                symbol, yahoo_symbol, name, sector, is_benchmark, in_watchlist,
+                price, beta_24m, sma_50, sma_200,
+                model_bear_target, model_base_target, model_bull_target
+            ) VALUES (?, ?, ?, 'Technology', 0, 1, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            [
+                # ATR=5.0 -> 2*ATR=10 => stop 190.0 (-5%)? wait 200-10=190.0; sma_50=182 in [170,190] -> 182*0.99=180.18; base 250 (>= 200*1.08) -> TP=250
+                ("AAPL", "AAPL", "Apple Inc.", 200.0, 1.1, 182.0, 175.0, 160.0, 250.0, 290.0),
+                # High volatility ATR=12 -> 2*ATR=24 => 100-24=76 clamped to min_stop 85.0 (-15%); model_base < px, model_bull=135 -> TP=135
+                ("NVDA", "NVDA", "NVIDIA Corp.", 100.0, 1.8, 99.0, 98.0, 70.0, 88.0, 135.0),
+                # No ATR -> beta fallback: beta 1.0 -> cushion 8% -> 100*(1-0.08)=92.0; no model PT above px -> 2.5x R:R = 100 + 2.5*(100-92) = 120.0
+                ("MSFT", "MSFT", "Microsoft Corp.", 100.0, 1.0, 105.0, 102.0, 120.0, 95.0, 104.0),
+                # Manual stop & target preserved when overwrite=False
+                ("HBAN", "HBAN", "Huntington", 15.0, 0.9, 14.0, 13.5, 12.0, 20.0, 24.0),
+            ],
+        )
+        conn.execute(
+            "INSERT INTO ai_cache (cache_key, payload_json, model_used, created_at) VALUES "
+            "('portfolio_review', '{}', 'm', '2026-12-10T00:00:00Z'), "
+            "('prebuy_ai_ranker_with_portfolio', '{}', 'm', '2026-12-10T00:00:00Z')"
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    atr_lookup = {"AAPL": 5.0, "NVDA": 12.0, "MSFT": None, "HBAN": 0.4}
+    monkeypatch.setattr(port_mod, "_fetch_atr_14", lambda ysym: atr_lookup.get(ysym))
+
+    with TestClient(main.app) as client:
+        client.post("/api/portfolio/holdings", json={"symbol": "AAPL", "shares": 5, "avg_cost": 195})
+        client.post("/api/portfolio/holdings", json={"symbol": "NVDA", "shares": 10, "avg_cost": 98})
+        client.post("/api/portfolio/holdings", json={"symbol": "MSFT", "shares": 4, "avg_cost": 99})
+        client.post(
+            "/api/portfolio/holdings",
+            json={"symbol": "HBAN", "shares": 20, "avg_cost": 13, "stop_loss": 12.22, "price_target": 19.6},
+        )
+
+        # Restore cache keys after holding posts so auto-plan invalidation itself is tested
+        c_tmp = database.get_connection(temp_db)
+        try:
+            c_tmp.execute(
+                "INSERT OR REPLACE INTO ai_cache (cache_key, payload_json, model_used, created_at) VALUES "
+                "('portfolio_review', '{}', 'm', '2026-12-10T00:00:00Z'), "
+                "('prebuy_ai_ranker_with_portfolio', '{}', 'm', '2026-12-10T00:00:00Z')"
+            )
+            c_tmp.commit()
+        finally:
+            c_tmp.close()
+
+        # 1. Fill missing only (overwrite=False)
+        r1 = client.post("/api/portfolio/holdings/auto-plan", json={"atr_multiplier": 2.0, "overwrite": False})
+        assert r1.status_code == 200, r1.text
+        by_sym = {h["symbol"]: h for h in r1.json()["holdings"]}
+
+        assert by_sym["AAPL"]["stop_loss"] == pytest.approx(180.18)
+        assert by_sym["AAPL"]["price_target"] == pytest.approx(250.0)
+        assert by_sym["NVDA"]["stop_loss"] == pytest.approx(85.0)
+        assert by_sym["NVDA"]["price_target"] == pytest.approx(135.0)
+        assert by_sym["MSFT"]["stop_loss"] == pytest.approx(92.0)
+        assert by_sym["MSFT"]["price_target"] == pytest.approx(120.0)
+        # HBAN manual levels preserved
+        assert by_sym["HBAN"]["stop_loss"] == pytest.approx(12.22)
+        assert by_sym["HBAN"]["price_target"] == pytest.approx(19.6)
+
+        # Caches invalidated
+        c_chk = database.get_connection(temp_db)
+        try:
+            assert c_chk.execute("SELECT count(*) FROM ai_cache").fetchone()[0] == 0
+        finally:
+            c_chk.close()
+
+        # 2. Single-symbol Recalc with overwrite=True updates HBAN only
+        r2 = client.post(
+            "/api/portfolio/holdings/auto-plan",
+            json={"symbol": "HBAN", "atr_multiplier": 2.0, "overwrite": True},
+        )
+        assert r2.status_code == 200, r2.text
+        hban = next(h for h in r2.json()["holdings"] if h["symbol"] == "HBAN")
+        # 15 - 2*0.4 = 14.2 clamped to max_stop 15*0.95=14.25 -> 14.2; supports_in_band has sma_50=14.0, sma_200=13.5 => 14.0*0.99 = 13.86
+        assert hban["stop_loss"] == pytest.approx(13.86)
+        assert hban["price_target"] == pytest.approx(20.0)
 
 
 def test_news_digest_endpoint(temp_db, monkeypatch):
@@ -1296,6 +1435,89 @@ def test_fetch_chart_series_all_time_downsampling(monkeypatch):
     assert len(sma200_times) > 350
 
 
+def test_fetch_chart_series_1w_intraday_and_daily_fallback(temp_db, monkeypatch):
+    from datetime import datetime, timezone
+    from app.apps.stocks import charts, market_data
+
+    charts.clear_chart_cache()
+
+    daily_dates = pd.date_range(end=datetime.now(timezone.utc).strftime("%Y-%m-%d"), periods=260, freq="B")
+    daily_closes = 100.0 + np.linspace(0, 30, len(daily_dates))
+    daily_df = pd.DataFrame(
+        {
+            "Open": daily_closes - 0.5,
+            "High": daily_closes + 1.0,
+            "Low": daily_closes - 1.0,
+            "Close": daily_closes,
+            "Volume": np.full(len(daily_dates), 2_000_000.0),
+        },
+        index=daily_dates,
+    )
+
+    # 8 ET trading sessions of 30m bars (13 bars per day, 09:30..15:30 ET)
+    intra_slots = []
+    for d in pd.date_range("2026-12-04", periods=8, freq="B"):
+        for hh, mm in [
+            (9, 30), (10, 0), (10, 30), (11, 0), (11, 30), (12, 0),
+            (12, 30), (13, 0), (13, 30), (14, 0), (14, 30), (15, 0), (15, 30),
+        ]:
+            intra_slots.append(pd.Timestamp(year=d.year, month=d.month, day=d.day, hour=hh, minute=mm, tz="America/New_York"))
+    intra_closes = 125.0 + np.linspace(0, 5, len(intra_slots))
+    intra_df = pd.DataFrame(
+        {
+            "Open": intra_closes - 0.2,
+            "High": intra_closes + 0.4,
+            "Low": intra_closes - 0.4,
+            "Close": intra_closes,
+            "Volume": np.full(len(intra_slots), 100_000.0),
+        },
+        index=pd.DatetimeIndex(intra_slots),
+    )
+
+    state = {"allow_intraday": True}
+
+    class FakeTicker:
+        def __init__(self, sym):
+            pass
+
+        def history(self, period="3y", interval="1d"):
+            if interval == "30m":
+                return intra_df if state["allow_intraday"] else pd.DataFrame()
+            return daily_df
+
+    monkeypatch.setattr(market_data.yf, "Ticker", FakeTicker)
+
+    # 1. Intraday 30m 1W returns Unix epoch ints for last 5 ET trading sessions + daily perf/overview
+    res_1w = market_data.fetch_chart_series("AAPL", period="1W")
+    assert res_1w["period"] == "1W"
+    assert len(res_1w["candles"]) == 5 * 13
+    assert isinstance(res_1w["candles"][0]["time"], int)
+    assert res_1w["candles"] == sorted(res_1w["candles"], key=lambda c: c["time"])
+    assert res_1w["performance"]["y1"] is not None or res_1w["performance"]["m6"] is not None
+    assert "ma_trend" in res_1w["technical_overview"]
+
+    # 2. HTTP endpoint GET /api/stocks/{symbol}?period=1W succeeds
+    with database.get_connection() as conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO stocks (symbol, yahoo_symbol, name, is_benchmark, in_watchlist, price, data_source) "
+            "VALUES ('AAPL', 'AAPL', 'Apple Inc.', 0, 1, 130.0, 'test')"
+        )
+        conn.commit()
+    client = TestClient(main.app)
+    r_ep = client.get("/api/stocks/AAPL?period=1W")
+    assert r_ep.status_code == 200
+    assert r_ep.json()["chart"]["period"] == "1W"
+    assert len(r_ep.json()["chart"]["candles"]) == 65
+
+    # 3. Empty intraday falls back cleanly to recent daily bars
+    charts.clear_chart_cache()
+    state["allow_intraday"] = False
+    res_fb = market_data.fetch_chart_series("AAPL", period="1W")
+    assert res_fb["period"] == "1W"
+    assert len(res_fb["candles"]) > 0
+    assert isinstance(res_fb["candles"][0]["time"], str)
+
+
 def test_catalysts_financials_name_backfill_and_cache(temp_db, monkeypatch):
     from app.apps.stocks import market_data
     from app.apps.stocks.routers import stocks as stocks_router
@@ -1521,7 +1743,7 @@ def test_ai_memo_enriched_inputs_and_cross_app_surfacing(temp_db, monkeypatch):
 
     captured_prompts = []
 
-    def fake_gemini(api_key, prompt, temperature=0.2, timeout=45):
+    def fake_gemini(api_key, prompt, temperature=0.2, timeout=45, **kwargs):
         captured_prompts.append(prompt)
         low = prompt.lower()
         if "investment memo for nvda" in low:
@@ -1741,7 +1963,7 @@ def test_sec_filings_summarize_earnings_call_and_official_youtube(temp_db, monke
 
     monkeypatch.setattr(filings_mod.requests, "get", fake_get)
 
-    def fake_gemini(api_key, prompt, temperature=0.2, timeout=45):
+    def fake_gemini(api_key, prompt, temperature=0.2, timeout=45, **kwargs):
         low = prompt.lower()
         if "summarizing an sec" in low:
             return {
@@ -4233,6 +4455,199 @@ def test_alpha_ticker_pulse_optimizations(temp_db, monkeypatch):
         with markets._MARKETS_LOCK:
             markets._CACHE.update({"ts": None, "baseline_ts": None, "data": None, "frames": None})
         conn.close()
+
+
+def test_company_profile_persistent_sqlite_cache_and_fallback(temp_db, monkeypatch):
+    from app.apps.stocks import market_data
+    from app.apps.stocks.routers import stocks as stocks_router
+
+    async def noop_loop():
+        return
+
+    monkeypatch.setattr(main, "_background_refresh_loop", noop_loop)
+    monkeypatch.setattr(stocks_router, "get_wsj_news_for_stock", lambda *a, **kw: [])
+    monkeypatch.setattr(stocks_router, "refresh_single_stock", lambda conn, sym: (False, None))
+    monkeypatch.setattr(
+        stocks_router,
+        "fetch_chart_series",
+        lambda *a, **kw: {
+            "symbol": "AAPL",
+            "period": "1Y",
+            "candles": [],
+            "events": [],
+            "performance": {},
+            "technical_overview": {},
+        },
+    )
+
+    sample_profile = {
+        "company_name": "Apple Inc.",
+        "description": "Designs consumer electronics and software.",
+        "sector": "Technology",
+        "industry": "Consumer Electronics",
+        "website": "https://www.apple.com",
+        "headquarters": "Cupertino, CA",
+        "country": "United States",
+        "employees": 164000,
+        "exchange": "NASDAQ",
+        "quote_type": "EQUITY",
+        "ceo": "Tim Cook",
+        "officers": [{"name": "Tim Cook", "title": "Chief Executive Officer"}],
+        "gross_margin": 0.46,
+        "operating_margin": 0.31,
+        "profit_margin": 0.26,
+        "roe": 1.45,
+        "roa": 0.22,
+        "total_revenue": 391000000000.0,
+        "free_cashflow": 108000000000.0,
+        "ev_to_ebitda": 24.5,
+        "price_to_book": 48.0,
+        "institutional_pct": 0.62,
+    }
+
+    with TestClient(main.app) as client:
+        # 1. Catalysts endpoint writes company_profile into stock_company_profiles
+        monkeypatch.setattr(
+            stocks_router,
+            "fetch_stock_catalysts",
+            lambda yahoo_sym: {
+                "next_earnings_date": "2027-01-28",
+                "earnings_history": [],
+                "news": [],
+                "analyst_targets": None,
+                "company_profile": sample_profile,
+                "financials_annual": [],
+                "financials_quarterly": [],
+                "dividend_events": [],
+            },
+        )
+        r_cat = client.get("/api/stocks/AAPL/catalysts")
+        assert r_cat.status_code == 200
+        assert r_cat.json()["company_profile"]["ceo"] == "Tim Cook"
+
+        # 2. Stock detail endpoint immediately includes cached SQLite company_profile
+        r_det = client.get("/api/stocks/AAPL?period=1Y")
+        assert r_det.status_code == 200
+        det = r_det.json()
+        assert det["company_profile"] is not None
+        assert det["company_profile"]["company_name"] == "Apple Inc."
+        assert det["company_profile"]["headquarters"] == "Cupertino, CA"
+
+        # 3. Clear RAM catalysts cache & simulate Yahoo returning company_profile=None -> falls back to SQLite
+        with stocks_router._CATALYSTS_LOCK:
+            stocks_router._CATALYSTS_CACHE.clear()
+        monkeypatch.setattr(
+            stocks_router,
+            "fetch_stock_catalysts",
+            lambda yahoo_sym: {
+                "next_earnings_date": "2027-01-28",
+                "earnings_history": [],
+                "news": [],
+                "analyst_targets": None,
+                "company_profile": None,
+                "financials_annual": [],
+                "financials_quarterly": [],
+                "dividend_events": [],
+            },
+        )
+        r_fallback = client.get("/api/stocks/AAPL/catalysts")
+        assert r_fallback.status_code == 200
+        assert r_fallback.json()["company_profile"]["ceo"] == "Tim Cook"
+
+    # 4. refresh_single_stock persists company_profile when fetched
+    updated_profile = {**sample_profile, "ceo": "Updated CEO", "employees": 170000}
+    monkeypatch.setattr(
+        market_data,
+        "fetch_yahoo_ticker_data",
+        lambda yahoo_sym: {
+            "ok": True,
+            "yahoo_symbol": yahoo_sym,
+            "fields": {"price": 235.0},
+            "series": {},
+            "company_profile": updated_profile,
+        },
+    )
+    conn = database.get_connection()
+    try:
+        ok, _ = market_data.refresh_single_stock(conn, "AAPL")
+        assert ok is True
+        persisted = stock_schema.get_cached_company_profile(conn, "AAPL")
+        assert persisted is not None
+        assert persisted["ceo"] == "Updated CEO"
+        assert persisted["employees"] == 170000
+    finally:
+        conn.close()
+
+
+def test_system_settings_ui_theme_persistence_and_normalization(temp_db):
+    client = TestClient(main.app)
+
+    res0 = client.get("/api/system/settings")
+    assert res0.status_code == 200
+    assert res0.json()["ui_theme"] == "midnight"
+
+    res_ok = client.put("/api/system/settings", json={"ui_theme": "gruvbox"})
+    assert res_ok.status_code == 200
+    assert res_ok.json()["ui_theme"] == "gruvbox"
+    assert client.get("/api/system/settings").json()["ui_theme"] == "gruvbox"
+
+    res_bad = client.put("/api/system/settings", json={"ui_theme": "neon_invalid"})
+    assert res_bad.status_code == 200
+    assert res_bad.json()["ui_theme"] == "midnight"
+
+
+def test_llm_sse_streams_decode_utf8_when_charset_omitted(temp_db, monkeypatch):
+    import json
+    import requests
+    from app.core import llm as core_llm
+
+    sample_text = "APA (APA Corp) — $39.98 · Note: don’t chase"
+
+    def _make_sse_response(raw_bytes: bytes) -> requests.Response:
+        resp = requests.Response()
+        resp.status_code = 200
+        resp.headers["Content-Type"] = "text/event-stream"  # no charset -> defaults to ISO-8859-1 in requests
+        resp._content = raw_bytes
+        resp._content_consumed = True
+        return resp
+
+    # 1. Local OpenAI-compatible SSE stream
+    local_sse = (
+        f"data: {json.dumps({'choices': [{'delta': {'content': sample_text}}]}, ensure_ascii=False)}\n\n"
+        "data: [DONE]\n\n"
+    ).encode("utf-8")
+
+    monkeypatch.setattr(core_llm, "_resolve_local_model_and_modalities", lambda *a, **kw: ("gemma-local", set()))
+    monkeypatch.setattr(core_llm.requests, "post", lambda *a, **kw: _make_sse_response(local_sse))
+
+    local_events = list(
+        core_llm._stream_local_llm_text_turn(
+            "http://127.0.0.1:8081",
+            "gemma-local",
+            contents=[{"role": "user", "parts": [{"text": "check"}]}],
+        )
+    )
+    local_done = [e for e in local_events if e.get("type") == "done"][-1]
+    assert local_done["text"] == sample_text
+    assert "\u00e2" not in local_done["text"]
+
+    # 2. Gemini SSE stream
+    gemini_sse = (
+        f"data: {json.dumps({'candidates': [{'content': {'parts': [{'text': sample_text}]}}]}, ensure_ascii=False)}\n\n"
+    ).encode("utf-8")
+
+    monkeypatch.setattr(core_llm, "_resolve_llm_route", lambda: {"mode": "cloud", "app_id": "core", "url": "", "model": ""})
+    monkeypatch.setattr(core_llm.requests, "post", lambda *a, **kw: _make_sse_response(gemini_sse))
+
+    gem_events = list(
+        core_llm.stream_gemini_text_turn(
+            "test-api-key",
+            contents=[{"role": "user", "parts": [{"text": "check"}]}],
+        )
+    )
+    gem_done = [e for e in gem_events if e.get("type") == "done"][-1]
+    assert gem_done["text"] == sample_text
+    assert "\u00e2" not in gem_done["text"]
 
 
 

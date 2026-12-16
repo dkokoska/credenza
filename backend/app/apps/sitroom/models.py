@@ -1,4 +1,4 @@
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 from pydantic import BaseModel, Field
 
 
@@ -146,6 +146,18 @@ class PredictionMarketsResponse(BaseModel):
     updated_at: str
 
 
+class PortfolioExposureItem(BaseModel):
+    symbol: str
+    name: str
+    shares: float
+    price: Optional[float] = None
+    market_value: Optional[float] = None
+    unrealized_pnl_pct: Optional[float] = None
+    channel: str
+    sensitivity: str
+    theaters: List[str] = Field(default_factory=list)
+
+
 class TheaterDetailResponse(BaseModel):
     summary: TheaterSummary
     timeline: List[TimelinePoint]
@@ -157,6 +169,8 @@ class TheaterDetailResponse(BaseModel):
     prediction_markets: List[PredictionMarketItem] = Field(default_factory=list)
     sitrep: Optional[SitRepResponse] = None
     has_gemini_key: bool = False
+    exposed_holdings: List[PortfolioExposureItem] = Field(default_factory=list)
+    alpha_locked: bool = False
     updated_at: str
 
 
@@ -234,22 +248,11 @@ class MarketProxyQuote(BaseModel):
     change_pct: Optional[float] = None
 
 
-class PortfolioExposureItem(BaseModel):
-    symbol: str
-    name: str
-    shares: float
-    price: Optional[float] = None
-    market_value: Optional[float] = None
-    unrealized_pnl_pct: Optional[float] = None
-    channel: str
-    sensitivity: str
-    theaters: List[str] = Field(default_factory=list)
-
-
 class MarketImpactResponse(BaseModel):
     proxies: List[MarketProxyQuote]
     portfolio_exposures: List[PortfolioExposureItem]
     portfolio_total_exposed_value: float
+    alpha_locked: bool = False
     updated_at: str
 
 
@@ -348,6 +351,19 @@ class GlobalBriefTheaterItem(BaseModel):
     summary: str
 
 
+class GlobalBriefUpdate(BaseModel):
+    id: str
+    generated_at: str
+    headline: str
+    overall_posture: str = "ELEVATED"
+    posture_shifted: bool = False
+    previous_posture: Optional[str] = None
+    what_changed: List[str] = Field(default_factory=list)
+    action_watch: List[str] = Field(default_factory=list)
+    deltas_vs_baseline: Optional[Dict[str, Any]] = None
+    model: str = ""
+
+
 class GlobalBriefResponse(BaseModel):
     headline: str
     overall_posture: str
@@ -360,6 +376,11 @@ class GlobalBriefResponse(BaseModel):
     model: str = ""
     generated_at: str
     cached: bool = False
+    baseline_snapshot: Optional[Dict[str, Any]] = None
+    updates: List[GlobalBriefUpdate] = Field(default_factory=list)
+    current_headline: Optional[str] = None
+    current_posture: Optional[str] = None
+    last_updated_at: Optional[str] = None
 
 
 class GlobalBriefStatusResponse(BaseModel):
@@ -456,3 +477,522 @@ class LocalOsintTriageResponse(BaseModel):
 
 class LocalOsintTriageStatusResponse(BaseModel):
     triage: Optional[LocalOsintTriageResponse] = None
+
+
+class ThreatCrossCheckPillar(BaseModel):
+    key: str
+    label: str
+    score: Optional[int] = None
+    available: bool = True
+    level: str = "WATCH"
+    detail: str = ""
+
+
+class ThreatExternalSourceItem(BaseModel):
+    id: str
+    name: str
+    available: bool = True
+    score: Optional[int] = None
+    badge: str = ""
+    summary: str = ""
+    url: str = ""
+
+
+class ThreatCrossCheckResponse(BaseModel):
+    theater: str
+    theater_name: str
+    media_score: int
+    media_level: str
+    external_consensus_score: Optional[int] = None
+    calibrated_score: int
+    calibrated_level: str
+    spread: Optional[int] = None
+    verdict: str
+    verdict_label: str
+    verdict_summary: str
+    pillars: List[ThreatCrossCheckPillar] = Field(default_factory=list)
+    external_sources: List[ThreatExternalSourceItem] = Field(default_factory=list)
+    degraded_sources: List[str] = Field(default_factory=list)
+    updated_at: str
+
+
+class TheaterCrossCheckCompact(BaseModel):
+    theater: str
+    media_score: int
+    external_consensus_score: Optional[int] = None
+    calibrated_score: int
+    calibrated_level: str
+    spread: Optional[int] = None
+    verdict: str
+    verdict_label: str
+
+
+class ThreatCrossCheckOverviewResponse(BaseModel):
+    global_check: ThreatCrossCheckResponse
+    theaters: List[TheaterCrossCheckCompact] = Field(default_factory=list)
+    updated_at: str
+
+
+class SymbolExposureTheater(BaseModel):
+    id: str
+    name: str
+    escalation_score: int = 0
+    alert_level: str = "calm"
+    calibrated_score: Optional[int] = None
+    verdict: Optional[str] = None
+    verdict_label: Optional[str] = None
+
+
+class SymbolGeoExposureResponse(BaseModel):
+    symbol: str
+    exposed: bool
+    channel: Optional[str] = None
+    sensitivity: Optional[str] = None
+    theaters: List[SymbolExposureTheater] = Field(default_factory=list)
+    highest_theater: Optional[str] = None
+    highest_score: int = 0
+    highest_level: str = "calm"
+    verdict: Optional[str] = None
+    verdict_label: Optional[str] = None
+    summary: Optional[str] = None
+
+
+class TravelAdvisoryGdacsItem(BaseModel):
+    title: str
+    url: str = ""
+    country: str = ""
+    alert_level: str
+    published_at: str = ""
+
+
+class TravelAdvisoryResponse(BaseModel):
+    destination: str
+    matched: bool
+    country: Optional[str] = None
+    advisory_level: Optional[int] = None
+    advisory_title: Optional[str] = None
+    advisory_url: Optional[str] = None
+    gdacs_alerts: List[TravelAdvisoryGdacsItem] = Field(default_factory=list)
+    theater_id: Optional[str] = None
+    severity: str = "normal"
+
+
+class DomesticEventItem(BaseModel):
+    id: str
+    title: str
+    category: str
+    severity: str
+    severity_score: int
+    lat: float
+    lng: float
+    city: str
+    state: str
+    actors: List[str] = Field(default_factory=list)
+    source: str
+    url: str
+    published_at: Optional[str] = None
+    summary: str = ""
+    peaceful: Optional[bool] = None
+
+
+class DomesticCityStat(BaseModel):
+    city: str
+    state: str
+    total: int
+    peaceful: int
+    intervention: int
+    violent: int
+    lat: float
+    lng: float
+
+
+class DomesticActorStat(BaseModel):
+    actor: str
+    count: int
+    violent_count: int
+    sources: List[str] = Field(default_factory=list)
+
+
+class DomesticDailyPoint(BaseModel):
+    date: str
+    verified_events: int
+    violent_events: int
+    baseline_avg: float
+    chatter_volume: int = 0
+
+
+class SpaceWeatherAlertItem(BaseModel):
+    product_id: str = ""
+    issued_at: str = ""
+    headline: str
+    summary: str = ""
+
+
+class SpaceWeatherStatus(BaseModel):
+    kp_index: Optional[float] = None
+    kp_max_24h: Optional[float] = None
+    kp_time: Optional[str] = None
+    storm_scale: str = "G0"
+    storm_label: str = "Quiet"
+    alerts: List[SpaceWeatherAlertItem] = Field(default_factory=list)
+    updated_at: Optional[str] = None
+
+
+class DomesticGroundTruthPayload(BaseModel):
+    ground_truth_index: int
+    events_7d: int
+    events_30d: int
+    baseline_weekly_avg_90d: float
+    vs_baseline_pct: float
+    peaceful_count: int
+    intervention_count: int
+    violent_count: int
+    peaceful_pct: float
+    top_cities: List[DomesticCityStat] = Field(default_factory=list)
+    top_actors: List[DomesticActorStat] = Field(default_factory=list)
+    daily_series: List[DomesticDailyPoint] = Field(default_factory=list)
+    fema_summary: dict = Field(default_factory=dict)
+    ntas_status: dict = Field(default_factory=dict)
+    cisa_ics_summary: dict = Field(default_factory=dict)
+    acled_configured: bool = False
+    sources_status: dict = Field(default_factory=dict)
+    space_weather: Optional[SpaceWeatherStatus] = None
+    events: List[DomesticEventItem] = Field(default_factory=list)
+    updated_at: str
+
+
+class CivilDirectiveItem(BaseModel):
+    id: str
+    title: str
+    agency_or_source: str
+    source_tier: str
+    tier: str
+    threat_vector: str
+    published_at: Optional[str] = None
+    url: str = ""
+    summary: str = ""
+    is_recycled_guidance: bool = False
+    provenance_note: str = ""
+
+
+class DirectiveAnalyzeRequest(BaseModel):
+    directive_id: Optional[str] = ""
+    title: str
+    url: Optional[str] = ""
+    source_tier: Optional[str] = ""
+    summary: Optional[str] = ""
+    force: bool = False
+
+
+class DirectivePrimaryLink(BaseModel):
+    title: str
+    url: str
+    agency: str = ""
+
+
+class DirectiveDossierResponse(BaseModel):
+    directive_key: str
+    title: str
+    tier: str
+    source_tier: str
+    origin_and_provenance: str
+    why_now: str
+    threat_vector_and_actors: str
+    severity_vs_baseline: str
+    what_to_expect: str
+    primary_links: List[DirectivePrimaryLink] = Field(default_factory=list)
+    confidence_note: str = ""
+    model: str = ""
+    generated_at: str
+    cached: bool = False
+
+
+class ChatterPostItem(BaseModel):
+    id: str
+    platform: str
+    board_or_handle: str
+    title_or_text: str
+    url: str
+    published_at: Optional[str] = None
+    engagement: int = 0
+    topic_key: str = ""
+
+
+class ChatterTopicItem(BaseModel):
+    topic: str
+    post_count: int
+    corroborated: bool
+    corroboration_note: str = ""
+
+
+class ChatterVsRealityPayload(BaseModel):
+    chatter_index: int
+    verdict: str
+    verdict_label: str
+    verdict_summary: str
+    quarantined: bool = True
+    top_chatter_topics: List[ChatterTopicItem] = Field(default_factory=list)
+    posts: List[ChatterPostItem] = Field(default_factory=list)
+    polymarket_markets: List[PredictionMarketItem] = Field(default_factory=list)
+    sources_status: dict = Field(default_factory=dict)
+    updated_at: str
+
+
+class DomesticOverviewResponse(BaseModel):
+    ground_truth: DomesticGroundTruthPayload
+    directives: List[CivilDirectiveItem] = Field(default_factory=list)
+    chatter: ChatterVsRealityPayload
+    updated_at: str
+    stale_refreshing: bool = False
+
+
+class LocalAuthorityLink(BaseModel):
+    title: str
+    url: str
+
+
+class LocalSafetyWatchConfig(BaseModel):
+    state_code: str = ""
+    locations: List[str] = Field(default_factory=list)
+    authority_links: List[LocalAuthorityLink] = Field(default_factory=list)
+    updated_at: Optional[str] = None
+
+
+class LocalSafetyWatchConfigRequest(BaseModel):
+    state_code: str = ""
+    locations: List[str] = Field(default_factory=list)
+    authority_links: List[LocalAuthorityLink] = Field(default_factory=list)
+
+
+class LocalNwsAlertItem(BaseModel):
+    id: str
+    event: str
+    category: str
+    severity: str
+    urgency: str
+    headline: str
+    area_desc: str
+    sent_at: str
+    expires_at: str = ""
+    url: str
+
+
+class LocalBreakingItem(BaseModel):
+    id: str
+    title: str
+    source: str
+    matched_location: str
+    category: str
+    severity: str
+    published_at: str
+    url: str
+    summary: str = ""
+
+
+class LocalSafetyWatchResponse(BaseModel):
+    config: LocalSafetyWatchConfig
+    nws_alerts: List[LocalNwsAlertItem] = Field(default_factory=list)
+    breaking_items: List[LocalBreakingItem] = Field(default_factory=list)
+    authority_links: List[LocalAuthorityLink] = Field(default_factory=list)
+    active_critical_count: int = 0
+    sources_status: dict = Field(default_factory=dict)
+    updated_at: str
+    stale_refreshing: bool = False
+
+
+class AcledConfigRequest(BaseModel):
+    email: str = ""
+    api_key: str = ""
+    password: str = ""
+    regions: Optional[List[str]] = None
+    auto_sync_enabled: Optional[bool] = None
+
+
+class AcledRegionInfo(BaseModel):
+    slug: str
+    label: str
+    url: str
+    default_theater: str
+
+
+class AcledConfigResponse(BaseModel):
+    configured: bool
+    auth_mode: str = "none"
+    email_masked: str = ""
+    has_password: bool = False
+    has_api_key: bool = False
+    regions: List[str] = Field(default_factory=list)
+    auto_sync_enabled: bool = False
+    row_count: int = 0
+    latest_week: Optional[str] = None
+    region_counts: dict = Field(default_factory=dict)
+    last_sync_at: Optional[str] = None
+    last_sync_status: Optional[str] = None
+    last_sync_message: Optional[str] = None
+    cooldown_until: Optional[str] = None
+    available_regions: List[AcledRegionInfo] = Field(default_factory=list)
+    updated_at: Optional[str] = None
+
+
+class AcledSyncRequest(BaseModel):
+    regions: Optional[List[str]] = None
+
+
+class AcledRegionSyncResult(BaseModel):
+    slug: str
+    label: str
+    status: str
+    imported_rows: int = 0
+    latest_week: Optional[str] = None
+    message: str = ""
+
+
+class AcledSyncResponse(BaseModel):
+    status: str
+    message: str
+    imported_rows: int = 0
+    latest_week: Optional[str] = None
+    cooldown_until: Optional[str] = None
+    regions: List[AcledRegionSyncResult] = Field(default_factory=list)
+
+
+class AcledUploadResponse(BaseModel):
+    imported_rows: int = 0
+    weeks_covered: int = 0
+    latest_week: Optional[str] = None
+    countries_count: int = 0
+    filename: str
+    dataset_slug: str = "manual_upload"
+
+
+class AcledMapPoint(BaseModel):
+    id: str
+    country: str
+    admin1: str
+    theater: str
+    lat: float
+    lng: float
+    events: int
+    fatalities: int
+    violent_events: int
+    demonstration_events: int
+    max_population_exposure: int
+    top_event_type: str
+    latest_week: str
+    weeks_covered: int
+    trend_pct: Optional[float] = None
+
+
+class AcledMapPointsResponse(BaseModel):
+    theater: str
+    weeks: int
+    latest_week: Optional[str] = None
+    total_events: int = 0
+    total_fatalities: int = 0
+    points: List[AcledMapPoint] = Field(default_factory=list)
+
+
+class MilAirAircraft(BaseModel):
+    hex: str
+    callsign: str
+    reg: str = ""
+    aircraft_type: str = ""
+    role: str = "other"
+    lat: float
+    lon: float
+    alt_ft: Optional[int] = None
+    speed_kt: Optional[float] = None
+    heading: Optional[float] = None
+    squawk: str = ""
+    on_ground: bool = False
+    theater: str = "global"
+
+
+class MilAirResponse(BaseModel):
+    aircraft: List[MilAirAircraft] = Field(default_factory=list)
+    total: int = 0
+    by_theater: Dict[str, int] = Field(default_factory=dict)
+    by_role: Dict[str, int] = Field(default_factory=dict)
+    degraded: bool = False
+    rate_limited: bool = False
+    updated_at: str
+
+
+class PhysicalHazardItem(BaseModel):
+    id: str
+    kind: str
+    title: str
+    category: str
+    severity: str = "elevated"
+    magnitude: Optional[float] = None
+    depth_km: Optional[float] = None
+    lat: float
+    lon: float
+    tsunami: bool = False
+    fab_zone_risk: bool = False
+    fab_zone_name: Optional[str] = None
+    theater: str = "global"
+    occurred_at: str
+    url: str = ""
+
+
+class PhysicalHazardsResponse(BaseModel):
+    hazards: List[PhysicalHazardItem] = Field(default_factory=list)
+    total: int = 0
+    earthquake_count: int = 0
+    eonet_count: int = 0
+    fab_zone_alerts: List[PhysicalHazardItem] = Field(default_factory=list)
+    space_weather: Optional[SpaceWeatherStatus] = None
+    degraded: bool = False
+    updated_at: str
+
+
+class InternetOutageAlert(BaseModel):
+    id: str
+    country_code: str
+    country_name: str
+    theater: str = "global"
+    datasource: str = "ioda"
+    level: str = "warning"
+    condition: str = ""
+    value: Optional[float] = None
+    history_value: Optional[float] = None
+    detected_at: str
+    url: str = ""
+
+
+class InternetOutagesResponse(BaseModel):
+    alerts: List[InternetOutageAlert] = Field(default_factory=list)
+    total_active: int = 0
+    by_theater: Dict[str, int] = Field(default_factory=dict)
+    degraded: bool = False
+    updated_at: str
+
+
+class FederalRegisterDoc(BaseModel):
+    document_number: str
+    title: str
+    doc_type: str = "Notice"
+    category: str = "executive_order"
+    agencies: List[str] = Field(default_factory=list)
+    abstract: str = ""
+    publication_date: str = ""
+    url: str = ""
+
+
+class FederalRegisterResponse(BaseModel):
+    documents: List[FederalRegisterDoc] = Field(default_factory=list)
+    total: int = 0
+    degraded: bool = False
+    updated_at: str
+
+
+class TelemetryPulseResponse(BaseModel):
+    hazards: List[PhysicalHazardItem] = Field(default_factory=list)
+    fab_zone_alerts: List[PhysicalHazardItem] = Field(default_factory=list)
+    space_weather: Optional[SpaceWeatherStatus] = None
+    outages: List[InternetOutageAlert] = Field(default_factory=list)
+    federal_register: List[FederalRegisterDoc] = Field(default_factory=list)
+    mil_air_total: Optional[int] = None
+    mil_air_by_theater: Dict[str, int] = Field(default_factory=dict)
+    updated_at: str

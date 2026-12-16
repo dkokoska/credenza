@@ -147,6 +147,7 @@ export const watchroomApi = {
     max_runtime_min?: number | null;
     media_type?: string;
     service?: string;
+    include_curated_lists?: boolean;
   }) =>
     request<TonightResponse>("/api/watchroom/ai/tonight", {
       method: "POST",

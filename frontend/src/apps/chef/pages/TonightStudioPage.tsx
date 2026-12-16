@@ -17,12 +17,14 @@ import {
   UtensilsCrossed,
   X,
 } from "lucide-react";
+import { getHashQueryParam } from "../../../core/navigation";
 import { chefApi } from "../api";
 import { RecipeVisualHeader } from "../components/RecipeVisualHeader";
 import type {
   ChefSettings,
   DatasetFacetCount,
   DiscoveryShelf,
+  PantryItem,
   RecipeItem,
   TonightAiSuggestion,
   TonightVaultMatch,
@@ -30,6 +32,7 @@ import type {
 import { todayLocalYmd } from "../utils";
 
 interface Props {
+  hash?: string;
   onOpenCook: (recipeId: number) => void;
   onOpenRecipe: (recipeId: number) => void;
   onNavigateHash: (hash: string) => void;
@@ -55,11 +58,13 @@ const STAPLE_CHIPS = [
 ];
 
 export const TonightStudioPage: React.FC<Props> = ({
+  hash,
   onOpenCook,
   onOpenRecipe,
   onNavigateHash,
 }) => {
   const [ingredients, setIngredients] = useState<string[]>([]);
+  const [expiringPantry, setExpiringPantry] = useState<PantryItem[]>([]);
   const [chipInput, setChipInput] = useState("");
   const [mood, setMood] = useState("");
   const [cuisine, setCuisine] = useState("");
@@ -68,6 +73,7 @@ export const TonightStudioPage: React.FC<Props> = ({
   const [minProtein, setMinProtein] = useState<string>("");
   const [favoriteOnly, setFavoriteOnly] = useState(false);
   const [usePantry, setUsePantry] = useState(true);
+  const [includeCuratedLists, setIncludeCuratedLists] = useState(true);
   const [topCuisines, setTopCuisines] = useState<DatasetFacetCount[]>([]);
   const [searchedCount, setSearchedCount] = useState<number>(0);
   const [vaultMatches, setVaultMatches] = useState<TonightVaultMatch[]>([]);
@@ -124,7 +130,27 @@ export const TonightStudioPage: React.FC<Props> = ({
         if (res.shelves?.[0]) setActiveShelfId(res.shelves[0].id);
       })
       .catch(() => {});
-  }, []);
+    chefApi
+      .listPantry({ expiring_within_days: 3 })
+      .then((expItems) => {
+        setExpiringPantry(expItems);
+        const wantsExp = getHashQueryParam(hash ?? window.location.hash, "use_expiring") === "1";
+        if (wantsExp && expItems.length > 0) {
+          const picked = Array.from(
+            new Set(expItems.map((it) => it.item_name.trim().toLowerCase()).filter(Boolean))
+          );
+          setIngredients(picked);
+          void chefApi
+            .matchTonight({ ingredients: picked, use_pantry: true, include_ai: false })
+            .then((res) => {
+              setVaultMatches(res.vault_matches);
+              if (res.searched_count) setSearchedCount(res.searched_count);
+            })
+            .catch(() => {});
+        }
+      })
+      .catch(() => {});
+  }, [hash]);
 
   const addChip = (raw: string) => {
     const clean = raw.trim().toLowerCase();
@@ -176,6 +202,7 @@ export const TonightStudioPage: React.FC<Props> = ({
       min_protein: minProtein ? Number(minProtein) : null,
       favorite_only: favVal,
       use_pantry: usePantry,
+      include_curated_lists: includeCuratedLists,
     };
 
     setLoading(true);
@@ -521,6 +548,50 @@ export const TonightStudioPage: React.FC<Props> = ({
         </div>
       )}
 
+      {/* Use Expiring Soon Banner */}
+      {expiringPantry.length > 0 && (
+        <div className="rounded-2xl border border-amber-500/40 bg-amber-950/25 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+          <div className="space-y-0.5 text-xs">
+            <div className="font-bold text-amber-200 flex items-center gap-1.5">
+              <Clock className="w-4 h-4 text-amber-400" />
+              Use Expiring Pantry Items ({expiringPantry.length} due within 3 days)
+            </div>
+            <div className="text-[11px] text-amber-100/80">
+              {expiringPantry
+                .slice(0, 6)
+                .map((it) =>
+                  it.days_until_expiry != null
+                    ? `${it.item_name} (${it.days_until_expiry <= 0 ? "today" : `${it.days_until_expiry}d`})`
+                    : it.item_name
+                )
+                .join(" · ")}
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              const picked = Array.from(
+                new Set(expiringPantry.map((it) => it.item_name.trim().toLowerCase()).filter(Boolean))
+              );
+              setIngredients(picked);
+              setLoading(true);
+              void chefApi
+                .matchTonight({ ingredients: picked, use_pantry: true, include_ai: false })
+                .then((res) => {
+                  setVaultMatches(res.vault_matches);
+                  if (res.searched_count) setSearchedCount(res.searched_count);
+                  setNotice(`Matched vault recipes using ${picked.length} expiring pantry item(s).`);
+                })
+                .catch(() => {})
+                .finally(() => setLoading(false));
+            }}
+            className="px-3.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-extrabold transition shrink-0"
+          >
+            Match Expiring Ingredients
+          </button>
+        </div>
+      )}
+
       {/* Main Ingredient & AI Input Panel */}
       <div className="bg-[#0d1424] border border-slate-800 rounded-2xl p-4 sm:p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -645,6 +716,30 @@ export const TonightStudioPage: React.FC<Props> = ({
           )}
         </div>
 
+        {expiringPantry.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5 px-3 py-2 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs">
+            <span className="font-semibold text-amber-300 mr-1">Use Soon from Fridge:</span>
+            {expiringPantry.slice(0, 8).map((p) => {
+              const norm = p.item_name.trim().toLowerCase();
+              const active = ingredients.includes(norm);
+              return (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() => (active ? removeChip(norm) : addChip(norm))}
+                  className={`px-2.5 py-0.5 rounded-full border text-[11px] transition ${
+                    active
+                      ? "bg-amber-500 border-amber-400 text-slate-950 font-bold"
+                      : "bg-slate-900/90 border-amber-500/35 text-amber-200 hover:bg-amber-500/20"
+                  }`}
+                >
+                  + {p.item_name}
+                </button>
+              );
+            })}
+          </div>
+        )}
+
         {/* Craving / Constraints & Actions */}
         <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 pt-1">
           <input
@@ -757,15 +852,26 @@ export const TonightStudioPage: React.FC<Props> = ({
               Favorites Only
             </button>
           </div>
-          <label className="inline-flex items-center gap-1.5 text-slate-300 cursor-pointer select-none">
-            <input
-              type="checkbox"
-              checked={usePantry}
-              onChange={(e) => setUsePantry(e.target.checked)}
-              className="rounded border-slate-600 bg-slate-900 text-orange-500"
-            />
-            <span>Use Pantry Staples ({(settings.pantry_staples || []).length})</span>
-          </label>
+          <div className="flex flex-wrap items-center gap-4">
+            <label className="inline-flex items-center gap-1.5 text-slate-300 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={usePantry}
+                onChange={(e) => setUsePantry(e.target.checked)}
+                className="rounded border-slate-600 bg-slate-900 text-orange-500"
+              />
+              <span>Use Pantry Staples ({(settings.pantry_staples || []).length})</span>
+            </label>
+            <label className="inline-flex items-center gap-1.5 text-slate-300 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={includeCuratedLists}
+                onChange={(e) => setIncludeCuratedLists(e.target.checked)}
+                className="rounded border-slate-600 bg-slate-900 text-orange-500"
+              />
+              <span>Include Curated Lists</span>
+            </label>
+          </div>
         </div>
 
         {notice && (

@@ -179,6 +179,7 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
   const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
   const lastSelectedIdxRef = useRef<number | null>(null);
   const [lightboxId, setLightboxId] = useState<number | null>(null);
+  const [cullRefreshToken, setCullRefreshToken] = useState(0);
   const [repairModalOpen, setRepairModalOpen] = useState(false);
   const [studioItem, setStudioItem] = useState<PhotoItem | null>(null);
   const [aiLabItem, setAiLabItem] = useState<PhotoItem | null>(null);
@@ -611,6 +612,25 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
   );
   const lightboxItem =
     lightboxIndex >= 0 ? items[lightboxIndex] : spotlightLightboxItem;
+
+  const openPhotoInLightbox = useCallback(
+    async (id: number) => {
+      const found = items.find((i) => i.id === id);
+      if (found) {
+        setSpotlightLightboxItem(null);
+        setLightboxId(found.id);
+        return;
+      }
+      try {
+        const fetched = await photosApi.getItem(id);
+        setLightboxId(null);
+        setSpotlightLightboxItem(fetched);
+      } catch {
+        setLightboxId(id);
+      }
+    },
+    [items]
+  );
 
   const isCustomMediaFilter = mediaFilter !== "" && mediaFilter !== "photo";
 
@@ -1901,7 +1921,8 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
 
       {tab === "photos_cull" && (
         <PhotoCullDuplicatesView
-          onOpenLightbox={(id) => setLightboxId(id)}
+          onOpenLightbox={(id) => void openPhotoInLightbox(id)}
+          refreshToken={cullRefreshToken}
           onChanged={() => {
             void Promise.all([loadMetadata(), fetchItems(0, false)]);
           }}
@@ -1965,6 +1986,8 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
           onTrashed={(id) => {
             setItems((prev) => prev.filter((x) => x.id !== id));
             setLightboxId(null);
+            setSpotlightLightboxItem(null);
+            setCullRefreshToken((prev) => prev + 1);
             void loadMetadata();
           }}
           onOpenStudio={(it) => {

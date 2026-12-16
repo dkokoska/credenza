@@ -5,12 +5,14 @@ import type {
   MetisActionCard,
   MetisArcadeSession,
   MetisConfig,
+  MetisDeskPadState,
   MetisDeskTimerState,
   MetisLocalAudioResponse,
   MetisMemory,
   MetisNudge,
   MetisPendingAction,
   MetisSpeedMode,
+  MetisTask,
   MetisThreadMessage,
   MetisThreadSummary,
   MetisToolStep,
@@ -131,8 +133,11 @@ export function useMetisController({
   const [nudges, setNudges] = useState<MetisNudge[]>([]);
   const [unreadNudgeCount, setUnreadNudgeCount] = useState(0);
   const [memories, setMemories] = useState<MetisMemory[]>([]);
+  const [tasks, setTasks] = useState<MetisTask[]>([]);
+  const [openTaskCount, setOpenTaskCount] = useState(0);
   const [activeGame, setActiveGame] = useState<MetisArcadeSession | null>(null);
   const [deskTimer, setDeskTimer] = useState<MetisDeskTimerState | null>(null);
+  const [deskPad, setDeskPad] = useState<MetisDeskPadState | null>(null);
 
   // Chat state
   const [threadId, setThreadId] = useState<number | null>(null);
@@ -141,7 +146,8 @@ export function useMetisController({
   const [chatError, setChatError] = useState<string | null>(null);
   const [speedMode, setSpeedModeState] = useState<MetisSpeedMode>(() => {
     try {
-      return window.localStorage.getItem("credenza_metis_speed_mode") === "deep" ? "deep" : "fast";
+      const saved = window.localStorage.getItem("credenza_metis_speed_mode");
+      return saved === "deep" || saved === "web" ? saved : "fast";
     } catch {
       return "fast";
     }
@@ -154,6 +160,11 @@ export function useMetisController({
       // ignore storage failure
     }
   }, []);
+  useEffect(() => {
+    if (config?.web_search_enabled === false && speedMode === "web") {
+      setSpeedMode("fast");
+    }
+  }, [config?.web_search_enabled, speedMode, setSpeedMode]);
   const [streamStatus, setStreamStatus] = useState<string | null>(null);
   const [streamText, setStreamText] = useState("");
   const [streamTools, setStreamTools] = useState<MetisToolStep[]>([]);
@@ -202,6 +213,8 @@ export function useMetisController({
   liveStatusRef.current = liveStatus;
   const liveMutedRef = useRef(false);
   liveMutedRef.current = liveMuted;
+  const speedModeRef = useRef<MetisSpeedMode>(speedMode);
+  speedModeRef.current = speedMode;
 
   const onNavigateMainRef = useRef(onNavigateMain);
   onNavigateMainRef.current = onNavigateMain;
@@ -283,6 +296,19 @@ export function useMetisController({
               // ignore
             }
           }
+        } else if (cmd.type === "desk_pad" && cmd.pad) {
+          setDeskPad((prev) => (!prev || cmd.pad!.version >= prev.version ? cmd.pad! : prev));
+          if (surface === "companion" && onDeskCommandRef.current) {
+            onDeskCommandRef.current(cmd);
+          } else if (typeof BroadcastChannel !== "undefined") {
+            try {
+              const ch = new BroadcastChannel("credenza-companion");
+              ch.postMessage({ type: "desk_pad", pad: cmd.pad });
+              ch.close();
+            } catch {
+              // ignore
+            }
+          }
         } else if (cmd.type === "sidequest_map") {
           try {
             window.dispatchEvent(new CustomEvent("sidequest:metis-command", { detail: cmd }));
@@ -298,6 +324,14 @@ export function useMetisController({
               // ignore
             }
           }
+        } else if (String(cmd.type) === "tasks_changed" || String(cmd.type) === "task_due") {
+          if (String(cmd.type) === "task_due" && cmd.chime) {
+            playMetisChime("nudge");
+          }
+          void metisApi.listTasks("all", 80).then((res) => {
+            setTasks(res.tasks || []);
+            setOpenTaskCount((res.tasks || []).filter((t) => t.status === "open").length);
+          }).catch(() => undefined);
         }
       }
     },
@@ -313,9 +347,20 @@ export function useMetisController({
       setNudges(st.nudges || []);
       setUnreadNudgeCount(st.unread_nudge_count || 0);
       setMemories(st.memories || []);
+      if (Array.isArray(st.tasks)) {
+        setTasks(st.tasks);
+      }
+      if (typeof st.open_task_count === "number") {
+        setOpenTaskCount(st.open_task_count);
+      } else if (Array.isArray(st.tasks)) {
+        setOpenTaskCount(st.tasks.filter((t) => t.status === "open").length);
+      }
       setActiveGame(st.active_game || null);
       if (st.timer) {
         setDeskTimer((prev) => (!prev || st.timer!.version >= prev.version ? st.timer! : prev));
+      }
+      if (st.desk_pad) {
+        setDeskPad((prev) => (!prev || st.desk_pad!.version >= prev.version ? st.desk_pad! : prev));
       }
 
       if (typeof st.cmd_seq === "number" && st.cmd_seq > cmdSeqRef.current) {
@@ -390,10 +435,22 @@ export function useMetisController({
       } else if (msg.type === "desk_timer" && msg.timer && typeof msg.timer === "object") {
         const incoming = msg.timer as MetisDeskTimerState;
         setDeskTimer((prev) => (!prev || incoming.version >= prev.version ? incoming : prev));
+      } else if (msg.type === "desk_pad" && msg.pad && typeof msg.pad === "object") {
+        const incoming = msg.pad as MetisDeskPadState;
+        setDeskPad((prev) => (!prev || incoming.version >= prev.version ? incoming : prev));
+      } else if (msg.type === "alpha_lock_changed") {
+        void refreshState();
       }
     };
-    return () => ch.close();
-  }, [surface]);
+    const onAlphaLockChanged = () => {
+      void refreshState();
+    };
+    window.addEventListener("alpha:lock-changed", onAlphaLockChanged);
+    return () => {
+      window.removeEventListener("alpha:lock-changed", onAlphaLockChanged);
+      ch.close();
+    };
+  }, [refreshState, surface]);
 
   const refreshThreads = useCallback(async () => {
     try {
@@ -721,21 +778,38 @@ export function useMetisController({
               }
             } else if (mtype === "tool_start") {
               lastActivityRef.current = Date.now();
+              const callId = typeof msg.call_id === "string" ? msg.call_id : undefined;
               setLiveTools((prev) => [
                 ...prev.slice(-14),
-                { tool: String(msg.tool || ""), status: "running", summary: "Running..." },
+                { call_id: callId, tool: String(msg.tool || ""), status: "running", summary: "Running..." },
               ]);
             } else if (mtype === "tool_done") {
               lastActivityRef.current = Date.now();
-              setLiveTools((prev) => [
-                ...prev.slice(0, -1),
-                {
-                  tool: String(msg.tool || ""),
-                  status: String(msg.status || "ok"),
-                  summary: String(msg.summary || ""),
-                  duration_ms: typeof msg.duration_ms === "number" ? msg.duration_ms : undefined,
-                },
-              ]);
+              const callId = typeof msg.call_id === "string" ? msg.call_id : undefined;
+              const doneStep: MetisToolStep = {
+                call_id: callId,
+                tool: String(msg.tool || ""),
+                status: String(msg.status || "ok"),
+                summary: String(msg.summary || ""),
+                duration_ms: typeof msg.duration_ms === "number" ? msg.duration_ms : undefined,
+              };
+              setLiveTools((prev) => {
+                let idx = callId ? prev.findIndex((t) => t.call_id === callId) : -1;
+                if (idx < 0) {
+                  for (let i = prev.length - 1; i >= 0; i--) {
+                    if (prev[i].tool === doneStep.tool && prev[i].status === "running") {
+                      idx = i;
+                      break;
+                    }
+                  }
+                }
+                if (idx >= 0) {
+                  const next = [...prev];
+                  next[idx] = doneStep;
+                  return next;
+                }
+                return [...prev.slice(-14), doneStep];
+              });
               if (Array.isArray(msg.cards)) {
                 setLiveCards(msg.cards as MetisActionCard[]);
               }
@@ -1020,6 +1094,7 @@ export function useMetisController({
           thread_id: mode === "chat" ? threadIdRef.current : null,
           channel: surface === "companion" ? "companion" : "web",
           active_context: activeContextRef.current,
+          speed_mode: mode === "chat" ? speedModeRef.current : undefined,
         });
         if (mode === "chat" && res.chat) {
           const chatRes = res.chat;
@@ -1056,7 +1131,7 @@ export function useMetisController({
   const sendChat = useCallback(
     async (
       text: string,
-      opts?: { newThread?: boolean; nudgeId?: number | null }
+      opts?: { newThread?: boolean; nudgeId?: number | null; speedModeOverride?: MetisSpeedMode }
     ) => {
       const clean = text.trim();
       if (!clean || chatLoading) return;
@@ -1106,7 +1181,7 @@ export function useMetisController({
           active_context: activeContextRef.current,
           screen_image_b64: snap,
           nudge_id: opts?.nudgeId ?? null,
-          speed_mode: speedMode,
+          speed_mode: opts?.speedModeOverride ?? speedMode,
         };
         let res;
         try {
@@ -1205,6 +1280,56 @@ export function useMetisController({
     await metisApi.dismissNudges({});
   }, []);
 
+  const refreshTasks = useCallback(async () => {
+    const res = await metisApi.listTasks("all", 80);
+    setTasks(res.tasks || []);
+    setOpenTaskCount((res.tasks || []).filter((t) => t.status === "open").length);
+    return res.tasks || [];
+  }, []);
+
+  const createTask = useCallback(
+    async (payload: { title: string; notes?: string; due_at?: string | null; source?: string }) => {
+      const res = await metisApi.createTask(payload);
+      await refreshTasks();
+      return res.task;
+    },
+    [refreshTasks]
+  );
+
+  const toggleTaskDone = useCallback(
+    async (task: MetisTask) => {
+      const nextStatus = task.status === "done" ? "open" : "done";
+      await metisApi.updateTask(task.id, { status: nextStatus });
+      await refreshTasks();
+    },
+    [refreshTasks]
+  );
+
+  const completeTask = useCallback(
+    async (taskId: number) => {
+      await metisApi.updateTask(taskId, { status: "done" });
+      await refreshTasks();
+    },
+    [refreshTasks]
+  );
+
+  const snoozeTask = useCallback(
+    async (taskId: number, presetOrDue = "1h") => {
+      const res = await metisApi.snoozeTask(taskId, presetOrDue);
+      await refreshTasks();
+      return res.task;
+    },
+    [refreshTasks]
+  );
+
+  const deleteTask = useCallback(
+    async (taskId: number) => {
+      await metisApi.deleteTask(taskId);
+      await refreshTasks();
+    },
+    [refreshTasks]
+  );
+
   return {
     config,
     inQuietHours,
@@ -1212,9 +1337,13 @@ export function useMetisController({
     nudges,
     unreadNudgeCount,
     memories,
+    tasks,
+    openTaskCount,
     activeGame,
     deskTimer,
     setDeskTimer,
+    deskPad,
+    setDeskPad,
     threads,
     threadId,
     messages,
@@ -1259,6 +1388,12 @@ export function useMetisController({
     dismissNudge,
     clearReadNudges,
     clearAllNudges,
+    refreshTasks,
+    createTask,
+    toggleTaskDone,
+    completeTask,
+    snoozeTask,
+    deleteTask,
     setActiveGame,
   };
 }

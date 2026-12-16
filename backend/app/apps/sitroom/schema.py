@@ -52,20 +52,31 @@ V3_EXTRA_RSS_FEEDS: List[Tuple[str, str, str, str]] = [
     ),
 ]
 
+V4_EXTRA_RSS_FEEDS: List[Tuple[str, str, str, str]] = [
+    ("CISA Cybersecurity Advisories", "https://www.cisa.gov/cybersecurity-advisories/all.xml", "all", "Cyber / Infrastructure"),
+    ("gCaptain Maritime", "https://gcaptain.com/feed/", "red_sea", "Maritime / Shipping"),
+]
+
+V5_EXTRA_RSS_FEEDS: List[Tuple[str, str, str, str]] = [
+    ("International Crisis Group", "https://www.crisisgroup.org/rss.xml", "global", "analysis"),
+    ("Bellingcat", "https://www.bellingcat.com/feed/", "global", "osint"),
+    ("Foreign Policy", "https://foreignpolicy.com/feed/", "global", "analysis"),
+]
+
 DEFAULT_RSS_FEEDS: List[Tuple[str, str, str, str]] = [
     ("BBC World News", "https://feeds.bbci.co.uk/news/world/rss.xml", "global", "wire"),
     ("BBC Middle East", "https://feeds.bbci.co.uk/news/world/middle_east/rss.xml", "iran_me", "regional"),
     ("BBC Europe", "https://feeds.bbci.co.uk/news/world/europe/rss.xml", "ukraine", "regional"),
     ("BBC Asia", "https://feeds.bbci.co.uk/news/world/asia/rss.xml", "indo_pacific", "regional"),
     ("Al Jazeera", "https://www.aljazeera.com/xml/rss/all.xml", "iran_me", "wire"),
-    ("Kyiv Independent", "https://kyivindependent.com/feed/", "ukraine", "osint"),
+    ("Kyiv Independent", "https://news.google.com/rss/search?q=site:kyivindependent.com+when:3d&hl=en-US&gl=US&ceid=US:en", "ukraine", "osint"),
     ("War on the Rocks", "https://warontherocks.com/feed/", "global", "defense"),
     ("USNI News", "https://news.usni.org/feed", "indo_pacific", "naval"),
     ("38 North", "https://www.38north.org/feed/", "korea", "korea"),
     ("The War Zone", "https://www.twz.com/feed", "global", "defense"),
     ("Defense One", "https://www.defenseone.com/rss/all/", "global", "defense"),
     ("ReliefWeb Crises", "https://reliefweb.int/updates/rss.xml", "africa_other", "humanitarian"),
-] + V2_EXTRA_RSS_FEEDS + V3_EXTRA_RSS_FEEDS
+] + V2_EXTRA_RSS_FEEDS + V3_EXTRA_RSS_FEEDS + V4_EXTRA_RSS_FEEDS + V5_EXTRA_RSS_FEEDS
 
 DEFAULT_YOUTUBE_CHANNELS: List[Tuple[str, str, str, str]] = [
     ("UCC3ehuUksTyQ7bbjGntmx3Q", "Perun", "@PerunAU", "global"),
@@ -181,6 +192,54 @@ def init_sitroom_schema(conn: sqlite3.Connection) -> None:
         )
         """
     )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS sitroom_provider_config (
+            provider TEXT PRIMARY KEY,
+            config_json TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS sitroom_directive_dossiers (
+            directive_key TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            payload_json TEXT NOT NULL,
+            model TEXT NOT NULL,
+            generated_at TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS sitroom_acled_weekly (
+            week TEXT NOT NULL,
+            region TEXT NOT NULL DEFAULT '',
+            country TEXT NOT NULL,
+            admin1 TEXT NOT NULL DEFAULT '',
+            disorder_type TEXT NOT NULL DEFAULT '',
+            event_type TEXT NOT NULL DEFAULT '',
+            sub_event_type TEXT NOT NULL DEFAULT '',
+            events INTEGER NOT NULL DEFAULT 0,
+            fatalities INTEGER NOT NULL DEFAULT 0,
+            population_exposure INTEGER NOT NULL DEFAULT 0,
+            centroid_lat REAL,
+            centroid_lng REAL,
+            theater TEXT NOT NULL DEFAULT 'global',
+            dataset_slug TEXT NOT NULL DEFAULT '',
+            imported_at TEXT NOT NULL,
+            PRIMARY KEY (week, country, admin1, sub_event_type)
+        )
+        """
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_sitroom_acled_theater_week ON sitroom_acled_weekly(theater, week DESC)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_sitroom_acled_country_week ON sitroom_acled_weekly(country, week DESC)"
+    )
 
     now = datetime.now(timezone.utc).isoformat()
     feed_cnt = conn.execute("SELECT COUNT(*) AS cnt FROM sitroom_rss_feeds").fetchone()["cnt"]
@@ -199,6 +258,10 @@ def init_sitroom_schema(conn: sqlite3.Connection) -> None:
         conn.execute(
             "INSERT OR IGNORE INTO sitroom_snapshot_cache (cache_key, payload_json, updated_at) VALUES (?, ?, ?)",
             ("meta:feeds_v3_seeded", "true", now),
+        )
+        conn.execute(
+            "INSERT OR IGNORE INTO sitroom_snapshot_cache (cache_key, payload_json, updated_at) VALUES (?, ?, ?)",
+            ("meta:feeds_kyiv_ind_v1_migrated", "true", now),
         )
     else:
         v2_seeded = conn.execute(
@@ -232,6 +295,59 @@ def init_sitroom_schema(conn: sqlite3.Connection) -> None:
             conn.execute(
                 "INSERT OR REPLACE INTO sitroom_snapshot_cache (cache_key, payload_json, updated_at) VALUES (?, ?, ?)",
                 ("meta:feeds_v3_seeded", "true", now),
+            )
+        v4_seeded = conn.execute(
+            "SELECT 1 FROM sitroom_snapshot_cache WHERE cache_key = 'meta:feeds_v4_seeded'"
+        ).fetchone()
+        if not v4_seeded:
+            conn.executemany(
+                """
+                INSERT OR IGNORE INTO sitroom_rss_feeds (name, url, theater, category, enabled, created_at)
+                VALUES (?, ?, ?, ?, 1, ?)
+                """,
+                [(name, url, theater, cat, now) for name, url, theater, cat in V4_EXTRA_RSS_FEEDS],
+            )
+            conn.execute("DELETE FROM sitroom_snapshot_cache WHERE cache_key = 'rss_articles'")
+            conn.execute(
+                "INSERT OR REPLACE INTO sitroom_snapshot_cache (cache_key, payload_json, updated_at) VALUES (?, ?, ?)",
+                ("meta:feeds_v4_seeded", "true", now),
+            )
+        v5_seeded = conn.execute(
+            "SELECT 1 FROM sitroom_snapshot_cache WHERE cache_key = 'meta:feeds_v5_seeded'"
+        ).fetchone()
+        if not v5_seeded:
+            conn.executemany(
+                """
+                INSERT OR IGNORE INTO sitroom_rss_feeds (name, url, theater, category, enabled, created_at)
+                VALUES (?, ?, ?, ?, 1, ?)
+                """,
+                [(name, url, theater, cat, now) for name, url, theater, cat in V5_EXTRA_RSS_FEEDS],
+            )
+            conn.execute("DELETE FROM sitroom_snapshot_cache WHERE cache_key = 'rss_articles'")
+            conn.execute(
+                "INSERT OR REPLACE INTO sitroom_snapshot_cache (cache_key, payload_json, updated_at) VALUES (?, ?, ?)",
+                ("meta:feeds_v5_seeded", "true", now),
+            )
+        ki_migrated = conn.execute(
+            "SELECT 1 FROM sitroom_snapshot_cache WHERE cache_key = 'meta:feeds_kyiv_ind_v1_migrated'"
+        ).fetchone()
+        if not ki_migrated:
+            conn.execute(
+                """
+                UPDATE sitroom_rss_feeds
+                SET url = 'https://news.google.com/rss/search?q=site:kyivindependent.com+when:3d&hl=en-US&gl=US&ceid=US:en'
+                WHERE url = 'https://kyivindependent.com/feed/'
+                """
+            )
+            conn.execute(
+                """
+                DELETE FROM sitroom_snapshot_cache
+                WHERE cache_key IN ('rss_articles', 'crosscheck_external_v1', 'domestic_ground_truth_v1', 'domestic_directives_v1')
+                """
+            )
+            conn.execute(
+                "INSERT OR REPLACE INTO sitroom_snapshot_cache (cache_key, payload_json, updated_at) VALUES (?, ?, ?)",
+                ("meta:feeds_kyiv_ind_v1_migrated", "true", now),
             )
 
     yt_cnt = conn.execute("SELECT COUNT(*) AS cnt FROM sitroom_youtube_channels").fetchone()["cnt"]

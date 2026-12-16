@@ -77,6 +77,9 @@ export interface SidequestGameSummary {
   live_position_provider?: string;
   saved_inventory_count?: number;
   last_save_sync?: SidequestSaveSyncResult | null;
+  header_image_url?: string;
+  cover_image_url?: string;
+  hero_image_url?: string;
   updated_at: string;
 }
 
@@ -601,4 +604,302 @@ export interface SidequestInventoryResponse {
   by_name: Record<string, number>;
   count: number;
   updated_at: string;
+}
+
+export type SidequestLibraryStatus =
+  | "playing"
+  | "next_up"
+  | "backlog"
+  | "completed"
+  | "endless"
+  | "shelved";
+
+export interface SidequestSteamSettings {
+  has_steam_api_key: boolean;
+  steam_id: string;
+  extra_steam_paths: string;
+  last_library_sync_at: string;
+  last_wishlist_sync_at: string;
+  has_igdb_credentials?: boolean;
+  last_igdb_sync_at?: string;
+}
+
+export interface SidequestLibraryGameItem {
+  id: number;
+  steam_appid: number | null;
+  title: string;
+  platform: string;
+  playtime_forever_min: number;
+  playtime_hours: number;
+  playtime_2weeks_min: number;
+  last_played_at: string;
+  installed: boolean;
+  install_path: string;
+  engine: string;
+  ue_pak_count: number;
+  disk_size_bytes: number;
+  disk_size_gb: number;
+  header_image_url: string;
+  cover_image_url: string;
+  hero_image_url?: string;
+  genres: string[];
+  tags: string[];
+  collections: string[];
+  release_date: string;
+  review_summary: string;
+  review_pct: number | null;
+  short_description: string;
+  developers: string[];
+  game_modes: string[];
+  steam_deck_compat: string;
+  achievements_unlocked: number | null;
+  achievements_total: number | null;
+  achievements_pct: number | null;
+  igdb_id: number | null;
+  critic_score: number | null;
+  franchise: string;
+  ttb_hastily_hr: number | null;
+  ttb_normally_hr: number | null;
+  ttb_completely_hr: number | null;
+  igdb_enriched_at: string;
+  status: SidequestLibraryStatus;
+  priority: number;
+  user_rating: number | null;
+  notes: string;
+  hidden: boolean;
+  companion_game_id: string;
+  enriched_at: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SidequestHubOverviewResponse {
+  owned_count: number;
+  installed_count: number;
+  playing_count: number;
+  next_up_count: number;
+  unplayed_count: number;
+  completed_count: number;
+  shelved_count: number;
+  companion_count: number;
+  total_hours: number;
+  wishlist_count: number;
+  wishlist_on_sale_count: number;
+  now_playing: SidequestLibraryGameItem[];
+  companion_games: SidequestGameSummary[];
+  collections: string[];
+  genres: string[];
+  franchises?: string[];
+  settings: SidequestSteamSettings;
+}
+
+export interface SidequestLibraryListResponse {
+  games: SidequestLibraryGameItem[];
+  collections: string[];
+  genres: string[];
+  franchises?: string[];
+  settings: SidequestSteamSettings;
+}
+
+export interface SidequestSteamSyncResponse extends SidequestLibraryListResponse {
+  added: number;
+  updated: number;
+  installed_detected: number;
+  total_owned: number;
+  web_api_synced: boolean;
+  steam_id: string;
+}
+
+export interface SidequestWishlistItem {
+  steam_appid: number;
+  title: string;
+  priority: number;
+  date_added: string;
+  release_date: string;
+  is_coming_soon: boolean;
+  price_formatted: string;
+  discount_pct: number;
+  review_summary: string;
+  review_pct: number | null;
+  genres: string[];
+  tags: string[];
+  header_image_url: string;
+  notes: string;
+  updated_at: string;
+}
+
+export interface SidequestWishlistListResponse {
+  items: SidequestWishlistItem[];
+  settings: SidequestSteamSettings;
+}
+
+export interface SidequestPlayTonightPick {
+  library_id: number;
+  steam_appid: number | null;
+  title: string;
+  installed: boolean;
+  playtime_hours: number;
+  status: string;
+  companion_game_id: string;
+  header_image_url: string;
+  reason: string;
+  session_fit: string;
+}
+
+export interface SidequestPlayTonightResponse {
+  mood_summary: string;
+  model_used: string;
+  picks: SidequestPlayTonightPick[];
+}
+
+export interface SidequestAiOrganizeShelf {
+  name: string;
+  description: string;
+  game_ids: number[];
+  titles: string[];
+}
+
+export interface SidequestAiOrganizeStatusSuggestion {
+  library_id: number;
+  title: string;
+  suggested_status: SidequestLibraryStatus;
+  reason: string;
+}
+
+export interface SidequestAiOrganizeResponse {
+  summary: string;
+  model_used: string;
+  shelves: SidequestAiOrganizeShelf[];
+  status_suggestions: SidequestAiOrganizeStatusSuggestion[];
+}
+
+export interface SidequestNewsItem {
+  gid: string;
+  title: string;
+  url: string;
+  feedlabel: string;
+  date_iso: string;
+  excerpt: string;
+  library_id?: number;
+  steam_appid?: number;
+  game_title?: string;
+  header_image_url?: string;
+  companion_game_id?: string;
+}
+
+export interface SidequestAchievementUnlockedItem {
+  apiname: string;
+  name: string;
+  description: string;
+  unlock_time: string;
+  global_pct: number | null;
+}
+
+export interface SidequestAchievementsIntel {
+  unlocked: number;
+  total: number;
+  pct: number;
+  rarest_unlocked: SidequestAchievementUnlockedItem[];
+}
+
+export interface SidequestPcgwIntel {
+  page_name?: string;
+  wiki_url: string;
+  engines?: string[];
+  developers?: string[];
+}
+
+export interface SidequestGameIntelResponse {
+  library_item: SidequestLibraryGameItem;
+  current_players: number | null;
+  news: SidequestNewsItem[];
+  achievements: SidequestAchievementsIntel | null;
+  pcgw: SidequestPcgwIntel | null;
+  screenshots?: string[];
+  links: {
+    hltb_search_url: string;
+    steam_store_url?: string;
+    steamdb_url?: string;
+    pcgw_url?: string;
+  };
+}
+
+export interface SidequestEnrichJobStatus {
+  running: boolean;
+  phase: string;
+  stop_requested: boolean;
+  last_message: string;
+  error: string;
+  started_at: string;
+  finished_at: string;
+  steam_done: number;
+  steam_total: number;
+  igdb_done: number;
+  igdb_total: number;
+  ach_done: number;
+  ach_total: number;
+}
+
+export interface SidequestVideoChannel {
+  id: number;
+  channel_id: string;
+  name: string;
+  handle: string;
+  category: string;
+  enabled: boolean;
+  created_at: string;
+}
+
+export type SidequestVideoSource = "youtube" | "steam_trailer" | "twitch_stream" | "twitch_clip";
+export type SidequestVideoEmbedKind = "youtube" | "hls" | "mp4" | "twitch_stream" | "twitch_clip";
+
+export interface SidequestVideoItem {
+  video_key: string;
+  source: SidequestVideoSource | string;
+  title: string;
+  channel_id?: string;
+  channel_name: string;
+  category?: string;
+  thumbnail_url: string;
+  watch_url: string;
+  embed_kind: SidequestVideoEmbedKind | string;
+  embed_target: string;
+  fallback_mp4_url: string;
+  published_at: string;
+  viewer_count?: number | null;
+  duration_sec?: number | null;
+  is_live?: boolean;
+  matched_game_title: string;
+  matched_library_id?: number | null;
+  matched_steam_appid?: number | null;
+  matched_companion_game_id: string;
+  matched_status: string;
+  in_watch_later: boolean;
+  notes?: string;
+  added_at?: string;
+  meta?: Record<string, unknown>;
+}
+
+export interface SidequestVideoFeedResponse {
+  tab: string;
+  twitch_configured: boolean;
+  channels: SidequestVideoChannel[];
+  watch_later_count: number;
+  counts: {
+    youtube: number;
+    trailers: number;
+    twitch: number;
+    watch_later: number;
+  };
+  items: SidequestVideoItem[];
+}
+
+export interface SidequestGameVideosResponse {
+  title: string;
+  steam_appid?: number | null;
+  twitch_configured: boolean;
+  trailers: SidequestVideoItem[];
+  youtube: SidequestVideoItem[];
+  twitch: SidequestVideoItem[];
+  saved: SidequestVideoItem[];
 }

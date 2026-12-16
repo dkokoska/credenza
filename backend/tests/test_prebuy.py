@@ -193,8 +193,9 @@ def test_prebuy_ai_ranker_mocked_and_cache_invalidation(prebuy_client, monkeypat
 
     calls = {"n": 0}
 
-    def fake_gemini_rank(api_key, prompt, temperature=0.25):
+    def fake_gemini_rank(api_key, prompt, temperature=0.25, **kwargs):
         calls["n"] += 1
+        assert kwargs.get("thinking_level") == "MEDIUM"
         return {
             "headline": "Deploy first into NVDA inside buy zone while awaiting UNH pullback",
             "summary": "NVDA triggers in-zone with an 88 score, while UNH adds healthcare diversification if it dips to $495.",
@@ -453,3 +454,99 @@ def test_prebuy_and_portfolio_model_pt_summary_propagation_and_alerts(prebuy_cli
     unh_hold = next(h for h in r_prom.json()["portfolio"]["holdings"] if h["symbol"] == "UNH")
     assert unh_hold["notes"] == expected_unh
     assert unh_hold["model_pt_summary"] == expected_unh
+
+
+def test_prebuy_ai_ranker_include_portfolio_toggle_and_invalidation(prebuy_client, monkeypatch):
+    from app.apps.stocks import portfolio as portfolio_service
+
+    _seed_sample_stocks()
+    prebuy_client.put("/api/portfolio/cash", json={"cash": 8000.0})
+    prebuy_client.post(
+        "/api/portfolio/holdings",
+        json={"symbol": "MSFT", "shares": 5.0, "avg_cost": 400.0, "notes": "Core cloud compounder"},
+    )
+    prebuy_client.post(
+        "/api/prebuy",
+        json={"symbol": "NVDA", "stage": "ready", "target_entry": 140.0, "planned_amount": 3500.0},
+    )
+
+    monkeypatch.setattr(prebuy_service, "_require_gemini_key", lambda conn: "fake-key")
+    monkeypatch.setattr(prebuy_service, "fetch_extended_quotes", lambda syms, force_refresh=False: {})
+    monkeypatch.setattr(portfolio_service, "fetch_extended_quotes", lambda syms, force_refresh=False: {})
+    monkeypatch.setattr(
+        prebuy_service,
+        "get_markets_overview",
+        lambda force_refresh=False: {"sentiment": {"score": 58, "sentiment": "Neutral"}},
+    )
+
+    captured_prompts = []
+
+    def fake_gemini_rank(api_key, prompt, temperature=0.25, **kwargs):
+        captured_prompts.append(prompt)
+        assert kwargs.get("thinking_level") == "MEDIUM"
+        return {
+            "headline": "Add to MSFT alongside new NVDA entry",
+            "summary": "Ranks both held MSFT and staged NVDA.",
+            "ranked_picks": [
+                {
+                    "rank": 1,
+                    "symbol": "NVDA",
+                    "action": "Buy Now",
+                    "suggested_allocation": 3500,
+                    "rationale": "Staged ready in buy zone.",
+                    "risk_flag": "",
+                },
+                {
+                    "rank": 2,
+                    "symbol": "MSFT",
+                    "action": "Add to Position",
+                    "suggested_allocation": 2000,
+                    "rationale": "Strong compounder pulling back below high.",
+                    "risk_flag": "Tech overlap",
+                },
+            ],
+            "portfolio_fit_notes": ["Monitors single-name weight across NVDA + MSFT."],
+            "cash_plan": "Deploy $3,500 into NVDA and $2,000 add-on to MSFT.",
+        }
+
+    monkeypatch.setattr(prebuy_service, "call_gemini_json", fake_gemini_rank)
+
+    # 1. Default include_portfolio=True includes unstaged MSFT holding
+    r_with = prebuy_client.post("/api/prebuy/ai-rank", json={"force_refresh": True})
+    assert r_with.status_code == 200, r_with.text
+    body_with = r_with.json()
+    assert body_with["include_portfolio"] is True
+    assert '"candidate_source": "portfolio"' in captured_prompts[-1]
+    assert len(body_with["ranked_picks"]) == 2
+    msft_pick = next(p for p in body_with["ranked_picks"] if p["symbol"] == "MSFT")
+    assert msft_pick["action"] == "Add to Position"
+    assert msft_pick["source"] == "portfolio"
+    assert msft_pick["in_portfolio"] is True
+    assert msft_pick["in_prebuy"] is False
+    assert msft_pick["current_weight_pct"] is not None and msft_pick["current_weight_pct"] > 0
+
+    nvda_pick = next(p for p in body_with["ranked_picks"] if p["symbol"] == "NVDA")
+    assert nvda_pick["source"] == "prebuy"
+    assert nvda_pick["in_portfolio"] is False
+    assert nvda_pick["in_prebuy"] is True
+
+    # 2. include_portfolio=False excludes unstaged MSFT and caches separately
+    r_without = prebuy_client.post(
+        "/api/prebuy/ai-rank",
+        json={"force_refresh": True, "include_portfolio": False},
+    )
+    assert r_without.status_code == 200, r_without.text
+    body_without = r_without.json()
+    assert body_without["include_portfolio"] is False
+    assert [p["symbol"] for p in body_without["ranked_picks"]] == ["NVDA"]
+
+    # Both caches exist independently
+    c_with = prebuy_client.get("/api/prebuy/ai-rank?include_portfolio=true").json()
+    c_without = prebuy_client.get("/api/prebuy/ai-rank?include_portfolio=false").json()
+    assert len(c_with["ranked_picks"]) == 2
+    assert len(c_without["ranked_picks"]) == 1
+
+    # 3. Mutating Pre-Buy or Portfolio invalidates BOTH caches
+    assert prebuy_client.patch("/api/prebuy/NVDA", json={"planned_amount": 4000.0}).status_code == 200
+    assert prebuy_client.get("/api/prebuy/ai-rank?include_portfolio=true").json() is None
+    assert prebuy_client.get("/api/prebuy/ai-rank?include_portfolio=false").json() is None

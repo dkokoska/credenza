@@ -6,7 +6,7 @@ import json
 import mimetypes
 from pathlib import Path
 import re
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, Response, StreamingResponse
@@ -16,6 +16,7 @@ from ...core.database import get_connection as get_core_connection, save_core_se
 from .ai_studio import analyze_photos_vision, pick_burst_winner_with_vision, run_generative_photo_edit
 from .db import (
     get_configured_photos_root,
+    get_photos_auto_trash_on_scan,
     get_photos_connection,
     init_photos_db,
     list_albums,
@@ -44,6 +45,7 @@ from .faces import (
     start_background_face_scan,
     update_person,
 )
+from .quality import classify_auto_trash_candidate, evaluate_photo_showcase_quality
 from .imaging import (
     _open_display_image,
     apply_edit_recipe_pil,
@@ -81,6 +83,8 @@ from .models import (
     PhotoAlbumCreate,
     PhotoAlbumItemsModify,
     PhotoAlbumUpdate,
+    PhotoAutoTrashRequest,
+    PhotoAutoTrashResponse,
     PhotoBatchUpdateRequest,
     PhotoBurstAiPickRequest,
     PhotoBurstAiPickResponse,
@@ -179,6 +183,7 @@ def read_photos_status():
             on_this_day_count=int(row["on_this_day_count"] or 0),
             album_count=album_cnt,
             total_bytes=int(row["total_bytes"] or 0),
+            auto_trash_on_scan=get_photos_auto_trash_on_scan(),
         )
     finally:
         conn.close()
@@ -186,22 +191,40 @@ def read_photos_status():
 
 @router.put("/settings", response_model=PhotoLibraryStats)
 def update_photos_settings(payload: PhotosSettingsUpdate):
-    target_str = (payload.photos_library_root or "").strip()
-    if not target_str:
-        raise HTTPException(status_code=400, detail="photos_library_root is required.")
-    target_path = Path(target_str).expanduser()
-    try:
-        init_photos_db(target_path)
-    except OSError as exc:
-        raise HTTPException(status_code=400, detail=f"Cannot initialize vault at '{target_str}': {exc}") from exc
+    if payload.photos_library_root is None and payload.auto_trash_on_scan is None:
+        raise HTTPException(
+            status_code=400,
+            detail="Provide photos_library_root or auto_trash_on_scan.",
+        )
 
-    core_conn = get_core_connection()
-    try:
-        save_core_settings(core_conn, {"photos_library_root": str(target_path)})
-    finally:
-        core_conn.close()
+    if payload.auto_trash_on_scan is not None:
+        core_conn = get_core_connection()
+        try:
+            save_core_settings(
+                core_conn,
+                {"photos_auto_trash_on_scan": bool(payload.auto_trash_on_scan)},
+            )
+        finally:
+            core_conn.close()
 
-    scan_photos_library(target_path)
+    if payload.photos_library_root is not None:
+        target_str = (payload.photos_library_root or "").strip()
+        if not target_str:
+            raise HTTPException(status_code=400, detail="photos_library_root is required.")
+        target_path = Path(target_str).expanduser()
+        try:
+            init_photos_db(target_path)
+        except OSError as exc:
+            raise HTTPException(status_code=400, detail=f"Cannot initialize vault at '{target_str}': {exc}") from exc
+
+        core_conn = get_core_connection()
+        try:
+            save_core_settings(core_conn, {"photos_library_root": str(target_path)})
+        finally:
+            core_conn.close()
+
+        scan_photos_library(target_path)
+
     return read_photos_status()
 
 
@@ -432,6 +455,7 @@ def list_photos_items(
     creations_only: bool = Query(default=False),
     parent_id: Optional[int] = Query(default=None),
     trashed: bool = Query(default=False),
+    trash_reason_only: bool = Query(default=False),
     camera_model: Optional[str] = Query(default=None),
     location_label: Optional[str] = Query(default=None),
     person_id: Optional[int] = Query(default=None),
@@ -441,6 +465,7 @@ def list_photos_items(
     date_to: Optional[str] = Query(default=None),
     no_camera_exif: bool = Query(default=False),
     hide_rejects: bool = Query(default=False),
+    clean_showcase: bool = Query(default=False),
     sort_by: str = Query(default="captured_at"),
     sort_dir: str = Query(default="desc"),
     random_seed: int = Query(default=1),
@@ -453,6 +478,9 @@ def list_photos_items(
         joins: List[str] = []
         where: List[str] = ["p.trashed = ?"]
         params: List[Any] = [1 if trashed else 0]
+
+        if trashed and trash_reason_only:
+            where.append("COALESCE(p.trash_reason, '') != ''")
 
         if q and q.strip():
             match_expr = _build_fts_match_expr(q.strip())
@@ -493,12 +521,14 @@ def list_photos_items(
         if flag and flag in ("unflagged", "pick", "reject"):
             where.append("p.flag = ?")
             params.append(flag)
-        elif hide_rejects:
+        elif hide_rejects or clean_showcase:
             where.append("p.flag != 'reject'")
 
         if media_type and media_type in ("photo", "raw", "video"):
             where.append("p.media_type = ?")
             params.append(media_type)
+        elif clean_showcase:
+            where.append("p.media_type = 'photo'")
 
         if has_gps is True:
             where.append("p.gps_lat IS NOT NULL AND p.gps_lon IS NOT NULL")
@@ -598,6 +628,34 @@ def list_photos_items(
                 ).fetchone()[0]
             )
             effective_offset = min(preceding, max(0, total - 1))
+
+        if clean_showcase:
+            scan_limit = max(
+                min(1500, max(limit * 4, int(offset) + limit * 3)),
+                int(offset) + limit,
+            )
+            candidate_rows = conn.execute(
+                f"""
+                SELECT DISTINCT p.*,
+                       (SELECT COUNT(*) FROM photo_faces f WHERE f.photo_id = p.id) AS face_count
+                FROM photos p {join_sql}
+                WHERE {where_sql}
+                ORDER BY {order_sql}
+                LIMIT ?
+                """,
+                [*params, *order_params, scan_limit],
+            ).fetchall()
+            eligible_rows = [r for r in candidate_rows if evaluate_photo_showcase_quality(r)[0]]
+            eligible_total = len(eligible_rows)
+            paged_rows = eligible_rows[int(offset) : int(offset) + limit]
+            items = [row_to_photo_item(r) for r in paged_rows]
+            return PhotoListResponse(
+                items=items,
+                total=eligible_total,
+                offset=int(offset),
+                limit=limit,
+                has_more=(int(offset) + len(items)) < eligible_total,
+            )
 
         rows = conn.execute(
             f"""
@@ -1214,6 +1272,47 @@ def ai_pick_burst_winner(payload: PhotoBurstAiPickRequest):
     finally:
         pconn.close()
         core_conn.close()
+
+
+@router.post("/cull/auto-trash", response_model=PhotoAutoTrashResponse)
+def auto_trash_blurry_blank(payload: PhotoAutoTrashRequest):
+    _, active_root, _ = _vault_ctx()
+    conn = get_photos_connection(active_root)
+    try:
+        rows = conn.execute(
+            "SELECT * FROM photos WHERE trashed = 0 AND media_type = 'photo' ORDER BY sharpness ASC, id ASC"
+        ).fetchall()
+        counts: Dict[str, int] = {"blank_dark": 0, "severe_blur": 0, "ai_blur": 0}
+        matched: List[Tuple[int, str]] = []
+        for r in rows:
+            cand = classify_auto_trash_candidate(
+                r,
+                include_ai_blur=payload.include_ai_blur,
+                severe_blur_threshold=payload.severe_blur_threshold,
+                ai_blur_max_sharpness=payload.ai_blur_max_sharpness,
+            )
+            if cand is None:
+                continue
+            reason_key = cand[0]
+            counts[reason_key] = counts.get(reason_key, 0) + 1
+            matched.append((int(r["id"]), reason_key))
+
+        trashed_cnt = 0
+        if not payload.dry_run:
+            for pid, reason_key in matched:
+                if trash_photo_by_id(conn, active_root, pid, reason=reason_key):
+                    trashed_cnt += 1
+
+        return PhotoAutoTrashResponse(
+            ok=True,
+            dry_run=payload.dry_run,
+            matched_count=len(matched),
+            trashed_count=trashed_cnt,
+            counts_by_reason=counts,
+            sample_ids=[pid for pid, _ in matched[:24]],
+        )
+    finally:
+        conn.close()
 
 
 @router.post("/trash/empty")

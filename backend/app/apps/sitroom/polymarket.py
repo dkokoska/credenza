@@ -9,7 +9,16 @@ import requests
 from .theaters import classify_theater
 
 GAMMA_EVENTS_URL = "https://gamma-api.polymarket.com/events"
+KALSHI_EVENTS_URL = "https://api.elections.kalshi.com/trade-api/v2/events"
 POLYMARKET_TIMEOUT_SECONDS = 8
+_KALSHI_ALLOWED_CATS = {"politics", "elections", "economics", "world", "financials", "climate and weather"}
+_KALSHI_RELEVANCE_KWS = (
+    "war", "strike", "iran", "hormuz", "ukraine", "russia", "china", "taiwan",
+    "korea", "israel", "gaza", "red sea", "houthi", "nato", "tariff", "sanction",
+    "export control", "fed ", "federal reserve", "rate ", "shutdown", "recession",
+    "inflation", "oil", "crude", "opec", "congress", "president", "ceasefire",
+    "military", "nuclear", "conflict", "election", "treaty",
+)
 POLYMARKET_SNAPSHOT_KEY = "polymarket_markets"
 DEGRADED_TTL_SECONDS = 60
 _HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
@@ -197,6 +206,89 @@ def _fetch_gamma_events(tag_slug: str, limit: int = 60) -> Tuple[List[Dict[str, 
         return [], True
 
 
+def _fetch_kalshi_markets(limit: int = 60) -> Tuple[List[Dict[str, Any]], bool]:
+    """Fetch open macro/geopolitical/policy contracts from Kalshi public Events v2 API."""
+    try:
+        resp = requests.get(
+            KALSHI_EVENTS_URL,
+            params={"status": "open", "limit": limit, "with_nested_markets": "true"},
+            headers=_HEADERS,
+            timeout=10,
+        )
+        if resp.status_code != 200:
+            return [], True
+        raw = resp.json()
+        events = raw.get("events") if isinstance(raw, dict) else None
+        if not isinstance(events, list):
+            return [], False
+
+        out: List[Dict[str, Any]] = []
+        for ev in events:
+            if not isinstance(ev, dict):
+                continue
+            cat = str(ev.get("category") or "").strip().lower()
+            if cat and cat not in _KALSHI_ALLOWED_CATS:
+                continue
+            ev_title = str(ev.get("title") or "").strip()
+            ev_ticker = str(ev.get("event_ticker") or "").strip()
+            if not ev_title or not ev_ticker:
+                continue
+            blob = f"{ev_title} {ev.get('sub_title') or ''}".lower()
+            if not any(kw in blob for kw in _KALSHI_RELEVANCE_KWS):
+                continue
+
+            raw_markets = [m for m in (ev.get("markets") or []) if isinstance(m, dict)]
+            best: Optional[Tuple[Dict[str, Any], float, float, float, float]] = None
+            for m in raw_markets:
+                if m.get("result"):
+                    continue
+                p_yes = _safe_float(m.get("last_price_dollars"))
+                if p_yes is None:
+                    yb = _safe_float(m.get("yes_bid_dollars"))
+                    ya = _safe_float(m.get("yes_ask_dollars"))
+                    if yb is not None and ya is not None:
+                        p_yes = (yb + ya) / 2.0
+                if p_yes is None or not (0.0 <= p_yes <= 1.0):
+                    continue
+                vol24 = _safe_float(m.get("volume_24h_fp"), 0.0) or 0.0
+                tot_vol = _safe_float(m.get("volume_fp"), 0.0) or 0.0
+                oi = _safe_float(m.get("open_interest_fp"), 0.0) or 0.0
+                if best is None or (vol24, tot_vol, oi) > (best[2], best[3], best[4]):
+                    best = (m, p_yes, vol24, tot_vol, oi)
+
+            if best is None:
+                continue
+            m, p_yes, vol24, tot_vol, oi = best
+            prev_p = _safe_float(m.get("previous_price_dollars"))
+            chg_pts = round((p_yes - prev_p) * 100.0, 1) if prev_p is not None else None
+            default_th = "us_domestic" if cat in ("elections", "politics", "economics", "financials") else "global"
+            th = classify_theater(f"{ev_title} {m.get('title') or ''}", default_theater=default_th)
+            m_title = str(m.get("title") or ev_title).strip()
+            outcome_label = str(m.get("yes_sub_title") or "").strip() or None
+            out.append(
+                {
+                    "id": f"kalshi_{m.get('ticker') or ev_ticker}",
+                    "event_id": ev_ticker,
+                    "slug": ev_ticker.lower(),
+                    "title": ev_title,
+                    "question": m_title,
+                    "outcome_label": outcome_label,
+                    "theater": th,
+                    "yes_prob": round(max(0.0, min(100.0, p_yes * 100.0)), 1),
+                    "change_24h_pts": chg_pts,
+                    "volume_24h": round(vol24, 2),
+                    "total_volume": round(tot_vol, 2),
+                    "liquidity": round(oi, 2),
+                    "end_date": str(m.get("close_time") or "") or None,
+                    "url": f"https://kalshi.com/markets/{ev_ticker.lower()}",
+                    "source": "Kalshi",
+                }
+            )
+        return out[:20], False
+    except Exception:
+        return [], True
+
+
 def fetch_polymarket_markets(
     conn: sqlite3.Connection,
     theater: str = "all",
@@ -236,6 +328,7 @@ def fetch_polymarket_markets(
         raw_events, degraded = _fetch_gamma_events("geopolitics", limit=60)
         if not degraded and not raw_events:
             raw_events, degraded = _fetch_gamma_events("world", limit=60)
+        kalshi_items, _ = _fetch_kalshi_markets(limit=60)
 
         parsed: List[Dict[str, Any]] = []
         seen_events: set[str] = set()
@@ -255,8 +348,13 @@ def fetch_polymarket_markets(
         if len(significant) >= 6:
             parsed = significant
 
+        for k_item in kalshi_items:
+            if k_item["id"] not in seen_events:
+                seen_events.add(k_item["id"])
+                parsed.append(k_item)
+
         parsed.sort(key=lambda m: (m["volume_24h"], m["total_volume"]), reverse=True)
-        parsed = parsed[:45]
+        parsed = parsed[:55]
 
         if parsed and not degraded:
             _save_polymarket_snapshot(conn, parsed, now)

@@ -1,12 +1,18 @@
 from datetime import datetime, timezone
-from typing import List
+from typing import List, Optional
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile
 
 from ...core.database import get_connection
 from ...core.llm import require_gemini_key
+from .acled import (
+    get_acled_map_points,
+    import_acled_bytes,
+    sync_acled_aggregated,
+)
 from .ai_brief import (
     analyze_sitroom_video,
+    augment_global_brief,
     generate_global_brief,
     generate_theater_sitrep,
     get_cached_global_brief,
@@ -19,6 +25,27 @@ from .watches import (
     delete_watch_rule,
     evaluate_watch_alerts,
     toggle_watch_rule,
+)
+from .telemetry import (
+    get_federal_register_documents,
+    get_internet_outages,
+    get_mil_air,
+    get_physical_hazards,
+    get_telemetry_pulse,
+)
+from .crosscheck import (
+    get_all_theaters_crosscheck,
+    get_destination_travel_advisory,
+    get_symbol_geopolitical_exposure,
+    get_threat_crosscheck,
+)
+from .domestic_intel import (
+    analyze_directive_dossier,
+    fetch_local_safety_watch,
+    get_acled_config,
+    get_domestic_intel_overview,
+    save_acled_config,
+    save_local_safety_watch_config,
 )
 from .intel import (
     _get_rss_updated_at,
@@ -36,24 +63,44 @@ from .intel import (
     toggle_rss_feed,
 )
 from .models import (
+    AcledConfigRequest,
+    AcledConfigResponse,
+    AcledMapPointsResponse,
+    AcledSyncRequest,
+    AcledSyncResponse,
+    AcledUploadResponse,
     CustomTheaterCreate,
     CustomTheaterItem,
+    DirectiveAnalyzeRequest,
+    DirectiveDossierResponse,
+    DomesticOverviewResponse,
+    FederalRegisterResponse,
     FlashpointsResponse,
     GlobalBriefResponse,
     GlobalBriefStatusResponse,
+    InternetOutagesResponse,
     LocalOsintTriageResponse,
     LocalOsintTriageStatusResponse,
+    LocalSafetyWatchConfigRequest,
+    LocalSafetyWatchResponse,
     MapResponse,
     MarketImpactResponse,
+    MilAirResponse,
     NewsResponse,
+    PhysicalHazardsResponse,
     PredictionMarketsResponse,
     RssFeedCreate,
     RssFeedItem,
     RssFeedToggle,
     SitRepResponse,
     SitRoomRefreshStatusResponse,
+    SymbolGeoExposureResponse,
+    TelemetryPulseResponse,
     TheaterDetailResponse,
     TheaterSummary,
+    ThreatCrossCheckOverviewResponse,
+    ThreatCrossCheckResponse,
+    TravelAdvisoryResponse,
     VideoAnalysisResponse,
     VideoAnalyzeRequest,
     WatchAlertsResponse,
@@ -154,18 +201,78 @@ def read_theater_detail(theater_id: str, force: bool = Query(False)):
         )["markets"]
         detail["sitrep"] = get_cached_sitrep(conn, theater_id)
         detail["has_gemini_key"] = _has_gemini(conn)
+        try:
+            mkt = get_market_impact(conn, force=False)
+            alpha_locked = bool(mkt.get("alpha_locked"))
+            detail["alpha_locked"] = alpha_locked
+            if not alpha_locked:
+                detail["exposed_holdings"] = [
+                    h
+                    for h in (mkt.get("portfolio_exposures") or [])
+                    if theater_id == "global" or theater_id in (h.get("theaters") or [])
+                ][:8]
+            else:
+                detail["exposed_holdings"] = []
+        except Exception:
+            detail["exposed_holdings"] = []
+            detail["alpha_locked"] = False
         return detail
     finally:
         conn.close()
 
 
+@router.get("/threat-crosscheck", response_model=ThreatCrossCheckResponse)
+def read_threat_crosscheck(
+    theater: str = Query("global"),
+    force: bool = Query(False),
+):
+    conn = get_connection()
+    try:
+        if theater not in get_theater_map(conn):
+            raise HTTPException(status_code=404, detail=f"Theater '{theater}' not found.")
+        return get_threat_crosscheck(conn, theater=theater, force=force)
+    finally:
+        conn.close()
+
+
+@router.get("/threat-crosscheck/overview", response_model=ThreatCrossCheckOverviewResponse)
+def read_threat_crosscheck_overview(force: bool = Query(False)):
+    conn = get_connection()
+    try:
+        return get_all_theaters_crosscheck(conn, force=force)
+    finally:
+        conn.close()
+
+
+@router.get("/exposure/{symbol}", response_model=SymbolGeoExposureResponse)
+def read_symbol_geopolitical_exposure(symbol: str):
+    conn = get_connection()
+    try:
+        return get_symbol_geopolitical_exposure(conn, symbol)
+    finally:
+        conn.close()
+
+
+@router.get("/travel-advisory", response_model=TravelAdvisoryResponse)
+def read_destination_travel_advisory(destination: str = Query(..., min_length=1)):
+    conn = get_connection()
+    try:
+        return get_destination_travel_advisory(conn, destination)
+    finally:
+        conn.close()
+
+
 @router.post("/theaters/{theater_id}/sitrep", response_model=SitRepResponse)
-def create_theater_sitrep(theater_id: str, force: bool = Query(False)):
+def create_theater_sitrep(
+    theater_id: str,
+    force: bool = Query(False),
+    local_only: bool = Query(False),
+):
     conn = get_connection()
     try:
         if theater_id not in get_theater_map(conn):
             raise HTTPException(status_code=404, detail=f"Theater '{theater_id}' not found.")
-        return generate_theater_sitrep(conn, theater_id, force=force)
+        return generate_theater_sitrep(conn, theater_id, force=force, local_only=local_only)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     finally:
@@ -369,10 +476,24 @@ def read_global_brief():
 
 
 @router.post("/global-brief", response_model=GlobalBriefResponse)
-def create_global_brief(force: bool = Query(False)):
+def create_global_brief(
+    force: bool = Query(False),
+    local_only: bool = Query(False),
+):
     conn = get_connection()
     try:
-        return generate_global_brief(conn, force=force)
+        return generate_global_brief(conn, force=force, local_only=local_only)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    finally:
+        conn.close()
+
+
+@router.post("/global-brief/update", response_model=GlobalBriefResponse)
+def update_global_brief(local_only: bool = Query(False)):
+    conn = get_connection()
+    try:
+        return augment_global_brief(conn, local_only=local_only)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     finally:
@@ -439,5 +560,204 @@ def trigger_local_osint_triage(force: bool = Query(True)):
         return run_local_osint_triage(conn, force=force)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    finally:
+        conn.close()
+
+
+@router.get("/domestic/overview", response_model=DomesticOverviewResponse)
+def read_domestic_overview(
+    window: str = Query("90d"),
+    force: bool = Query(False),
+):
+    conn = get_connection()
+    try:
+        return get_domestic_intel_overview(conn, window=window, force=force)
+    finally:
+        conn.close()
+
+
+@router.post("/domestic/directives/analyze", response_model=DirectiveDossierResponse)
+def analyze_domestic_directive(payload: DirectiveAnalyzeRequest):
+    conn = get_connection()
+    try:
+        return analyze_directive_dossier(
+            conn,
+            title=payload.title,
+            directive_id=payload.directive_id or "",
+            url=payload.url or "",
+            source_tier=payload.source_tier or "",
+            summary=payload.summary or "",
+            force=payload.force,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    finally:
+        conn.close()
+
+
+@router.get("/domestic/acled-config", response_model=AcledConfigResponse)
+def read_acled_config():
+    conn = get_connection()
+    try:
+        return get_acled_config(conn, include_secret=False)
+    finally:
+        conn.close()
+
+
+@router.post("/domestic/acled-config", response_model=AcledConfigResponse)
+def write_acled_config(payload: AcledConfigRequest):
+    conn = get_connection()
+    try:
+        return save_acled_config(
+            conn,
+            email=payload.email,
+            api_key=payload.api_key,
+            password=payload.password,
+            regions=payload.regions,
+            auto_sync_enabled=payload.auto_sync_enabled,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    finally:
+        conn.close()
+
+
+@router.get("/acled/status", response_model=AcledConfigResponse)
+def read_acled_status():
+    conn = get_connection()
+    try:
+        return get_acled_config(conn, include_secret=False)
+    finally:
+        conn.close()
+
+
+@router.post("/acled/sync", response_model=AcledSyncResponse)
+def trigger_acled_sync(payload: Optional[AcledSyncRequest] = None):
+    conn = get_connection()
+    try:
+        return sync_acled_aggregated(conn, regions=payload.regions if payload else None)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    finally:
+        conn.close()
+
+
+@router.post("/acled/upload", response_model=AcledUploadResponse)
+async def upload_acled_dataset(
+    file: UploadFile = File(...),
+    dataset_slug: str = Form("manual_upload"),
+):
+    raw = await file.read()
+    if not raw:
+        raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+    if len(raw) > 50 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="Uploaded file exceeds 50 MB limit.")
+    conn = get_connection()
+    try:
+        return import_acled_bytes(
+            conn,
+            raw,
+            filename=file.filename or "upload.csv",
+            dataset_slug=dataset_slug or "manual_upload",
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    finally:
+        conn.close()
+
+
+@router.get("/acled/map-points", response_model=AcledMapPointsResponse)
+def read_acled_map_points(
+    theater: str = Query("global"),
+    weeks: int = Query(4, ge=1, le=52),
+):
+    conn = get_connection()
+    try:
+        return get_acled_map_points(conn, theater=theater, weeks=weeks)
+    finally:
+        conn.close()
+
+
+@router.get("/domestic/local-watch", response_model=LocalSafetyWatchResponse)
+def read_local_safety_watch(force: bool = Query(False)):
+    conn = get_connection()
+    try:
+        return fetch_local_safety_watch(conn, force=force)
+    finally:
+        conn.close()
+
+
+@router.post("/domestic/local-watch/config", response_model=LocalSafetyWatchResponse)
+def write_local_safety_watch_config(payload: LocalSafetyWatchConfigRequest):
+    conn = get_connection()
+    try:
+        save_local_safety_watch_config(
+            conn,
+            state_code=payload.state_code,
+            locations=payload.locations,
+            authority_links=[lk.model_dump() for lk in (payload.authority_links or [])],
+        )
+        return fetch_local_safety_watch(conn, force=True)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    finally:
+        conn.close()
+
+
+@router.get("/telemetry/mil-air", response_model=MilAirResponse)
+def read_telemetry_mil_air(
+    theater: str = Query("global"),
+    force: bool = Query(False),
+):
+    conn = get_connection()
+    try:
+        return get_mil_air(conn, theater=theater, force=force)
+    finally:
+        conn.close()
+
+
+@router.get("/telemetry/hazards", response_model=PhysicalHazardsResponse)
+def read_telemetry_hazards(
+    theater: str = Query("global"),
+    force: bool = Query(False),
+):
+    conn = get_connection()
+    try:
+        return get_physical_hazards(conn, theater=theater, force=force)
+    finally:
+        conn.close()
+
+
+@router.get("/telemetry/outages", response_model=InternetOutagesResponse)
+def read_telemetry_outages(
+    theater: str = Query("global"),
+    force: bool = Query(False),
+):
+    conn = get_connection()
+    try:
+        return get_internet_outages(conn, theater=theater, force=force)
+    finally:
+        conn.close()
+
+
+@router.get("/telemetry/federal-register", response_model=FederalRegisterResponse)
+def read_telemetry_federal_register(force: bool = Query(False)):
+    conn = get_connection()
+    try:
+        return get_federal_register_documents(conn, force=force)
+    finally:
+        conn.close()
+
+
+@router.get("/telemetry/pulse", response_model=TelemetryPulseResponse)
+def read_telemetry_pulse(
+    theater: str = Query("global"),
+    force: bool = Query(False),
+):
+    conn = get_connection()
+    try:
+        return get_telemetry_pulse(conn, theater=theater, force=force)
     finally:
         conn.close()

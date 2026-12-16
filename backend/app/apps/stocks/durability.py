@@ -869,6 +869,7 @@ def get_stock_durability(
         eco=eco,
         cycle_risk_level=risk,
         stock_metrics=stock_metrics,
+        durability_score=score,
     )
 
     has_signal = (

@@ -598,3 +598,138 @@ class SidequestCompendiumEntry(BaseModel):
     tags: List[str] = Field(default_factory=list)
 
 
+class SidequestSteamSettingsSaveRequest(BaseModel):
+    steam_api_key: Optional[str] = None
+    steam_id: Optional[str] = None
+    extra_steam_paths: Optional[str] = None
+    clear_api_key: bool = False
+    igdb_client_id: Optional[str] = None
+    igdb_client_secret: Optional[str] = None
+    clear_igdb: bool = False
+
+
+class SidequestAchievementsSyncRequest(BaseModel):
+    limit: int = Field(default=20, ge=1, le=50)
+
+
+class SidequestIgdbEnrichRequest(BaseModel):
+    limit: int = Field(default=40, ge=1, le=120)
+    igdb_client_id: Optional[str] = None
+    igdb_client_secret: Optional[str] = None
+    appids: Optional[List[int]] = None
+
+
+class SidequestEnrichJobStartRequest(BaseModel):
+    include_steam: bool = True
+    include_igdb: bool = True
+    include_achievements: bool = True
+
+
+class SidequestSteamSyncRequest(BaseModel):
+    steam_api_key: Optional[str] = None
+    steam_id: Optional[str] = None
+    extra_steam_paths: Optional[str] = None
+
+
+class SidequestEnrichRequest(BaseModel):
+    limit: int = Field(default=40, ge=1, le=120)
+    appids: Optional[List[int]] = None
+
+
+class SidequestLibraryCreateRequest(BaseModel):
+    title: str = Field(..., min_length=1, max_length=160)
+    platform: str = "pc"
+    steam_appid: Optional[int] = None
+    status: str = "backlog"
+    genres: List[str] = Field(default_factory=list)
+    tags: List[str] = Field(default_factory=list)
+    collections: List[str] = Field(default_factory=list)
+    installed: bool = False
+    notes: str = ""
+
+
+class SidequestLibraryUpdateRequest(BaseModel):
+    status: Optional[str] = None
+    priority: Optional[int] = None
+    user_rating: Optional[int] = Field(default=None, ge=0, le=5)
+    tags: Optional[List[str]] = None
+    collections: Optional[List[str]] = None
+    notes: Optional[str] = None
+    hidden: Optional[bool] = None
+
+
+class SidequestLibraryBulkRequest(BaseModel):
+    item_ids: List[int] = Field(..., min_length=1)
+    status: Optional[str] = None
+    add_collection: str = ""
+    remove_collection: str = ""
+    add_tag: str = ""
+    hidden: Optional[bool] = None
+
+
+class SidequestPromoteRequest(BaseModel):
+    mode: str = "manual"
+    focus_notes: str = ""
+    local_only: bool = False
+
+
+class SidequestWishlistCreateRequest(BaseModel):
+    title: str = Field(..., min_length=1, max_length=160)
+    steam_appid: Optional[int] = None
+    release_date: str = ""
+    is_coming_soon: bool = False
+    price_formatted: str = ""
+    discount_pct: int = 0
+    notes: str = ""
+    priority: int = 1
+
+
+class SidequestWishlistUpdateRequest(BaseModel):
+    notes: Optional[str] = None
+    priority: Optional[int] = None
+
+
+class SidequestPlayTonightRequest(BaseModel):
+    mood: str = ""
+    installed_only: bool = False
+    unplayed_only: bool = False
+    include_curated_lists: bool = True
+    local_only: bool = False
+
+
+class SidequestOrganizeRequest(BaseModel):
+    scope: str = "unorganized"
+    limit: int = Field(default=60, ge=5, le=90)
+    local_only: bool = False
+
+
+class SidequestVideoChannelCreate(BaseModel):
+    query: str = Field(..., min_length=1, max_length=240)
+    category: str = "Creators"
+
+
+class SidequestVideoChannelUpdate(BaseModel):
+    enabled: Optional[bool] = None
+    category: Optional[str] = None
+
+
+class SidequestWatchLaterCreate(BaseModel):
+    video_key: str = Field(..., min_length=1, max_length=240)
+    source: str = "youtube"
+    title: str = Field(..., min_length=1, max_length=240)
+    channel_name: str = ""
+    thumbnail_url: str = ""
+    watch_url: str = ""
+    embed_kind: str = ""
+    embed_target: str = ""
+    fallback_mp4_url: str = ""
+    published_at: str = ""
+    matched_game_title: str = ""
+    matched_library_id: Optional[int] = None
+    matched_steam_appid: Optional[int] = None
+    matched_companion_game_id: str = ""
+    matched_status: str = ""
+    notes: str = ""
+
+
+

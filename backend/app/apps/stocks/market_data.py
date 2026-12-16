@@ -28,7 +28,7 @@ from .charts import (
     compute_performance_from_candles,
     fetch_chart_series,
 )
-from .schema import get_settings, record_score_snapshot
+from .schema import get_settings, record_score_snapshot, upsert_company_profile
 from .scoring import score_stock
 from .technicals import compute_technicals
 
@@ -241,6 +241,7 @@ def fetch_yahoo_ticker_data(yahoo_symbol: str) -> Dict[str, Any]:
 
         # Drop None values so snapshot data isn't overwritten by missing Yahoo fields
         result["fields"] = {k: v for k, v in fields.items() if v is not None}
+        result["company_profile"] = _extract_company_profile(info)
         result["ok"] = bool(result["fields"]) or bool(candles)
         return result
     except Exception as exc:
@@ -312,6 +313,7 @@ def refresh_single_stock(conn: sqlite3.Connection, symbol: str) -> Tuple[bool, O
             merged.get("price"),
             merged.get("signal_tier"),
         )
+    upsert_company_profile(conn, merged["symbol"], fetched.get("company_profile"), commit=False)
     conn.commit()
     try:
         if merged.get("model_updated_at") is None:
@@ -327,6 +329,127 @@ def refresh_single_stock(conn: sqlite3.Connection, symbol: str) -> Tuple[bool, O
     except Exception:
         pass
     return True, merged
+
+
+def _format_bar_date(idx_val: Any) -> str:
+    try:
+        if hasattr(idx_val, "strftime"):
+            return str(idx_val.strftime("%Y-%m-%d"))
+    except Exception:
+        pass
+    s = str(idx_val or "").strip()
+    return s[:10] if len(s) >= 10 else ""
+
+
+def _iso_to_et_date_str(iso_str: Optional[str]) -> Optional[str]:
+    if not iso_str:
+        return None
+    try:
+        dt = datetime.fromisoformat(str(iso_str).replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        try:
+            et_tz: Any = ZoneInfo("America/New_York")
+        except Exception:
+            et_tz = timezone(timedelta(hours=-5))
+        return dt.astimezone(et_tz).date().isoformat()
+    except Exception:
+        return None
+
+
+def _clean_download_frame(raw_df: Any) -> Any:
+    """Drop empty rows while tagging any trailing NaN daily bar date in attrs."""
+    trailing_nan_date: Optional[str] = None
+    try:
+        if raw_df is not None and not raw_df.empty and "Close" in raw_df.columns and len(raw_df) >= 2:
+            closes = raw_df["Close"]
+            last_close = _safe_num(closes.iloc[-1])
+            if last_close is None:
+                cand_date = _format_bar_date(raw_df.index[-1])
+                last_valid_date: Optional[str] = None
+                for pos in range(len(closes) - 2, -1, -1):
+                    if _safe_num(closes.iloc[pos]) is not None:
+                        last_valid_date = _format_bar_date(raw_df.index[pos])
+                        break
+                if cand_date and last_valid_date and cand_date > last_valid_date:
+                    trailing_nan_date = cand_date
+    except Exception:
+        trailing_nan_date = None
+
+    df = raw_df.dropna(how="all")
+    if trailing_nan_date and not df.empty:
+        df.attrs["trailing_nan_date"] = trailing_nan_date
+    return df
+
+
+def _detect_trailing_nan_date(df: Any) -> Optional[str]:
+    """Detect trailing NaN daily bar date from cleaned attrs or raw Close series."""
+    try:
+        attr_val = df.attrs.get("trailing_nan_date") if hasattr(df, "attrs") else None
+        if isinstance(attr_val, str) and attr_val:
+            return attr_val
+        if df is not None and not df.empty and "Close" in df.columns and len(df) >= 2:
+            closes = df["Close"]
+            if _safe_num(closes.iloc[-1]) is None:
+                cand_date = _format_bar_date(df.index[-1])
+                for pos in range(len(closes) - 2, -1, -1):
+                    if _safe_num(closes.iloc[pos]) is not None:
+                        last_valid_date = _format_bar_date(df.index[pos])
+                        if cand_date and last_valid_date and cand_date > last_valid_date:
+                            return cand_date
+                        break
+    except Exception:
+        pass
+    return None
+
+
+def _load_priority_symbols(conn: sqlite3.Connection) -> set[str]:
+    """Return uppercase symbols in holdings, pre-buy staging, or benchmarks."""
+    rows = conn.execute(
+        """
+        SELECT symbol FROM portfolio_holdings
+        UNION
+        SELECT symbol FROM prebuy_items
+        UNION
+        SELECT symbol FROM stocks WHERE is_benchmark = 1
+        """
+    ).fetchall()
+    return {str(r[0]).strip().upper() for r in rows if r and r[0]}
+
+
+def _repair_priority_nan_quotes(
+    conn: sqlite3.Connection,
+    frames_by_sym: Dict[str, Any],
+    targets: List[Tuple[str, str]],
+) -> Tuple[Dict[str, str], Dict[str, Dict[str, Any]]]:
+    """Detect trailing-NaN bars across frames and batch-fetch live quotes for priority symbols."""
+    trailing_nan_by_sym: Dict[str, str] = {}
+    for sym, _ in targets:
+        df = frames_by_sym.get(sym)
+        if df is not None and not df.empty:
+            nan_dt = _detect_trailing_nan_date(df)
+            if nan_dt:
+                trailing_nan_by_sym[sym] = nan_dt
+
+    repaired_quotes: Dict[str, Dict[str, Any]] = {}
+    if trailing_nan_by_sym:
+        priority_syms = _load_priority_symbols(conn)
+        sym_to_ysym = {str(s).upper(): (ys or s) for s, ys in targets}
+        repair_req: List[Tuple[str, str]] = []
+        for sym in trailing_nan_by_sym:
+            up = str(sym).upper()
+            if up in priority_syms:
+                repair_req.append((up, sym_to_ysym.get(up, up)))
+        if repair_req:
+            try:
+                raw_q = fetch_extended_quotes([ys for _, ys in repair_req], force_refresh=True)
+                for sym_up, ysym in repair_req:
+                    q = raw_q.get(str(ysym).upper()) or raw_q.get(sym_up)
+                    if q:
+                        repaired_quotes[sym_up] = q
+            except Exception:
+                repaired_quotes = {}
+    return trailing_nan_by_sym, repaired_quotes
 
 
 def _download_chunk_frames(
@@ -357,11 +480,11 @@ def _download_chunk_frames(
                 lvl0 = set(raw.columns.get_level_values(0))
                 for ysym, sym in ysym_to_sym.items():
                     if ysym in lvl0:
-                        df = raw[ysym].dropna(how="all")
+                        df = _clean_download_frame(raw[ysym])
                         if not df.empty:
                             out[sym] = df
             elif len(chunk) == 1:
-                df = raw.dropna(how="all")
+                df = _clean_download_frame(raw)
                 if not df.empty:
                     out[chunk[0][0]] = df
         except Exception:
@@ -393,6 +516,7 @@ def _refresh_watchlist_batched(
     failed: List[str] = []
 
     frames_by_sym = _download_chunk_frames(targets, period="1y", chunk_size=80)
+    trailing_nan_by_sym, repaired_quotes = _repair_priority_nan_quotes(conn, frames_by_sym, targets)
 
     # Fetch SPY benchmark 3-month return once for Relative Strength calculation
     spy_3m_ret: Optional[float] = None
@@ -417,12 +541,12 @@ def _refresh_watchlist_batched(
         if not row:
             continue
 
-        close_s = df["Close"].dropna().astype(float)
-        if close_s.empty:
+        valid = df.dropna(subset=["Close"])
+        if valid.empty:
             failed.append(sym)
             continue
 
-        tech = compute_technicals(df)
+        tech = compute_technicals(valid)
         latest_tech = tech.get("latest", {})
         candles = tech.get("series", {}).get("candles", [])
         if not candles:
@@ -434,33 +558,76 @@ def _refresh_watchlist_batched(
         prev_close = float(candles[-2]["close"]) if len(candles) >= 2 else None
         change = (price - prev_close) if prev_close else None
         change_pct = (change / prev_close) if (change is not None and prev_close) else None
+        open_p = float(last_c["open"])
+        day_lo = float(last_c["low"])
+        day_hi = float(last_c["high"])
+        vol_v = float(last_c["volume"])
+        w52_high = max(float(c["high"]) for c in candles)
+        w52_low = min(float(c["low"]) for c in candles)
+
+        existing = dict(row)
+        nan_date = trailing_nan_by_sym.get(sym)
+        last_bar_date = _format_bar_date(valid.index[-1])
+        repaired_applied = False
+        preserve_existing_quote = False
+        if nan_date:
+            q = repaired_quotes.get(str(sym).upper())
+            q_px = _safe_num(q.get("regular_price")) if q else None
+            q_dt = str(q.get("regular_market_date") or "") if q else ""
+            if q and q_px is not None and q_px > 0 and (not q_dt or not last_bar_date or q_dt > last_bar_date):
+                price = q_px
+                q_prev = _safe_num(q.get("regular_prev_close"))
+                if q_prev is not None and q_prev > 0:
+                    prev_close = q_prev
+                q_chg = _safe_num(q.get("regular_change"))
+                if q_chg is not None:
+                    change = q_chg
+                elif prev_close is not None and prev_close > 0:
+                    change = price - prev_close
+                q_chg_pct = _safe_num(q.get("regular_change_pct"))
+                if q_chg_pct is not None:
+                    change_pct = q_chg_pct
+                elif change is not None and prev_close is not None and prev_close > 0:
+                    change_pct = change / prev_close
+                open_p = _safe_num(q.get("regular_open")) or _safe_num(existing.get("open_price")) or open_p
+                day_hi = _safe_num(q.get("regular_day_high")) or _safe_num(existing.get("day_high")) or max(price, day_hi)
+                day_lo = _safe_num(q.get("regular_day_low")) or _safe_num(existing.get("day_low")) or min(price, day_lo)
+                vol_v = _safe_num(q.get("regular_volume")) or _safe_num(existing.get("volume")) or vol_v
+                w52_high = max(w52_high, day_hi, price)
+                w52_low = min(w52_low, day_lo, price)
+                repaired_applied = True
+            else:
+                db_upd_date = _iso_to_et_date_str(existing.get("last_updated"))
+                db_px = _safe_num(existing.get("price"))
+                if db_px is not None and db_px > 0 and db_upd_date and db_upd_date >= nan_date:
+                    preserve_existing_quote = True
 
         vols = [float(c["volume"]) for c in candles[-20:] if c.get("volume") is not None]
         avg_vol = (sum(vols) / len(vols)) if vols else None
-        w52_high = max(float(c["high"]) for c in candles)
-        w52_low = min(float(c["low"]) for c in candles)
 
         perf_3m = None
         if len(candles) >= 64 and candles[-64]["close"] > 0:
             perf_3m = (price - candles[-64]["close"]) / candles[-64]["close"]
 
-        existing = dict(row)
         merged = dict(existing)
         updates: Dict[str, Any] = {
-            "price": price,
-            "change": change,
-            "change_pct": change_pct,
-            "volume": float(last_c["volume"]),
             "avg_vol": avg_vol,
-            "prev_close": prev_close,
-            "open_price": float(last_c["open"]),
-            "day_low": float(last_c["low"]),
-            "day_high": float(last_c["high"]),
-            "week52_low": w52_low,
-            "week52_high": w52_high,
+            "week52_low": min(w52_low, _safe_num(existing.get("week52_low")) or w52_low),
+            "week52_high": max(w52_high, _safe_num(existing.get("week52_high")) or w52_high),
             "last_updated": now,
             **{k: v for k, v in latest_tech.items() if v is not None},
         }
+        if not preserve_existing_quote or repaired_applied:
+            updates.update({
+                "price": price,
+                "change": change,
+                "change_pct": change_pct,
+                "volume": vol_v,
+                "prev_close": prev_close,
+                "open_price": open_p,
+                "day_low": day_lo,
+                "day_high": day_hi,
+            })
         if perf_3m is not None:
             updates["perf_3m"] = perf_3m
         if perf_3m is not None and spy_3m_ret is not None:
@@ -523,6 +690,7 @@ def _apply_5d_price_frames(
     if not targets:
         return [], []
     frames_by_sym = _download_chunk_frames(targets, period="5d", chunk_size=180)
+    trailing_nan_by_sym, repaired_quotes = _repair_priority_nan_quotes(conn, frames_by_sym, targets)
     existing_by_sym: Dict[str, sqlite3.Row] = {}
     sym_list = [sym for sym, _ in targets]
     for idx in range(0, len(sym_list), 400):
@@ -530,7 +698,8 @@ def _apply_5d_price_frames(
         ph = ",".join("?" for _ in sub)
         for r in conn.execute(
             f"""
-            SELECT symbol, prev_close, open_price, day_high, day_low, volume, week52_high, week52_low
+            SELECT symbol, price, change, change_pct, prev_close, open_price,
+                   day_high, day_low, volume, week52_high, week52_low, last_updated
             FROM stocks WHERE symbol IN ({ph})
             """,
             sub,
@@ -579,6 +748,39 @@ def _apply_5d_price_frames(
         prev_close = _safe_num(valid.iloc[-2].get("Close")) if len(valid) >= 2 else _safe_num(row["prev_close"])
         change = (price - prev_close) if (prev_close is not None and prev_close > 0) else None
         change_pct = (change / prev_close) if (change is not None and prev_close is not None and prev_close > 0) else None
+
+        nan_date = trailing_nan_by_sym.get(sym)
+        if nan_date:
+            last_bar_date = _format_bar_date(valid.index[-1])
+            q = repaired_quotes.get(str(sym).upper())
+            q_px = _safe_num(q.get("regular_price")) if q else None
+            q_dt = str(q.get("regular_market_date") or "") if q else ""
+            if q and q_px is not None and q_px > 0 and (not q_dt or not last_bar_date or q_dt > last_bar_date):
+                price = q_px
+                q_prev = _safe_num(q.get("regular_prev_close"))
+                if q_prev is not None and q_prev > 0:
+                    prev_close = q_prev
+                q_chg = _safe_num(q.get("regular_change"))
+                if q_chg is not None:
+                    change = q_chg
+                elif prev_close is not None and prev_close > 0:
+                    change = price - prev_close
+                q_chg_pct = _safe_num(q.get("regular_change_pct"))
+                if q_chg_pct is not None:
+                    change_pct = q_chg_pct
+                elif change is not None and prev_close is not None and prev_close > 0:
+                    change_pct = change / prev_close
+                open_price = _safe_num(q.get("regular_open")) or _safe_num(row["open_price"]) or open_price
+                day_high = _safe_num(q.get("regular_day_high")) or _safe_num(row["day_high"]) or day_high
+                day_low = _safe_num(q.get("regular_day_low")) or _safe_num(row["day_low"]) or day_low
+                volume = _safe_num(q.get("regular_volume")) or _safe_num(row["volume"]) or volume
+            else:
+                db_upd_date = _iso_to_et_date_str(row["last_updated"])
+                db_px = _safe_num(row["price"])
+                if db_px is not None and db_px > 0 and db_upd_date and db_upd_date >= nan_date:
+                    # Do not roll a fresh quote back to an older bar when Yahoo emits trailing NaN
+                    refreshed.append(sym)
+                    continue
 
         existing_w52_high = _safe_num(row["week52_high"])
         existing_w52_low = _safe_num(row["week52_low"])
@@ -925,6 +1127,7 @@ def fetch_yahoo_fundamentals_only(yahoo_symbol: str) -> Dict[str, Any]:
             "next_earnings_date": _extract_next_earnings_date(ticker, info),
         }
         result["fields"] = {k: v for k, v in fields.items() if v is not None}
+        result["company_profile"] = _extract_company_profile(info)
         result["ok"] = bool(result["fields"])
         return result
     except Exception as exc:
@@ -1018,6 +1221,7 @@ def _hydrate_worker(targets: List[Tuple[str, str]]) -> None:
                                 merged.get("price"),
                                 merged.get("signal_tier"),
                             )
+                            upsert_company_profile(conn, sym, fetched.get("company_profile"), commit=False)
                             conn.commit()
                             ok = True
                 except Exception:
@@ -1129,8 +1333,20 @@ def _fetch_single_extended_quote(symbol: str) -> Dict[str, Any]:
     """Fetch regular + extended-hours (pre/post) or 23x5 futures quote via Yahoo Finance."""
     try:
         tk = yf.Ticker(symbol)
-        info = tk.info or {}
-        if not info:
+        info: Dict[str, Any] = {}
+        try:
+            info = tk.info or {}
+        except Exception:
+            info = {}
+
+        fi: Dict[str, Any] = {}
+        if not info or _pick_first(info.get("regularMarketPrice"), info.get("currentPrice")) is None:
+            try:
+                fi = dict(tk.fast_info)
+            except Exception:
+                fi = {}
+
+        if not info and not fi:
             return {}
 
         market_state = str(info.get("marketState") or "").strip().upper() or None
@@ -1151,8 +1367,21 @@ def _fetch_single_extended_quote(symbol: str) -> Dict[str, Any]:
                 )
             except Exception:
                 reg_market_date = None
-        reg_price = _pick_first(info.get("regularMarketPrice"), info.get("currentPrice"))
-        reg_prev = _pick_first(info.get("regularMarketPreviousClose"), info.get("previousClose"))
+        reg_price = _pick_first(
+            info.get("regularMarketPrice"),
+            info.get("currentPrice"),
+            fi.get("lastPrice"),
+        )
+        reg_prev = _pick_first(
+            info.get("regularMarketPreviousClose"),
+            info.get("previousClose"),
+            fi.get("regularMarketPreviousClose"),
+            fi.get("previousClose"),
+        )
+        reg_open = _pick_first(info.get("regularMarketOpen"), info.get("open"), fi.get("open"))
+        reg_high = _pick_first(info.get("regularMarketDayHigh"), info.get("dayHigh"), fi.get("dayHigh"))
+        reg_low = _pick_first(info.get("regularMarketDayLow"), info.get("dayLow"), fi.get("dayLow"))
+        reg_vol = _pick_first(info.get("regularMarketVolume"), info.get("volume"), fi.get("lastVolume"))
 
         if reg_price is not None and reg_prev is not None and reg_prev > 0:
             reg_change: Optional[float] = reg_price - reg_prev
@@ -1199,6 +1428,10 @@ def _fetch_single_extended_quote(symbol: str) -> Dict[str, Any]:
             "regular_prev_close": round(reg_prev, 4) if reg_prev is not None else None,
             "regular_change": round(reg_change, 4) if reg_change is not None else None,
             "regular_change_pct": round(reg_change_pct, 6) if reg_change_pct is not None else None,
+            "regular_open": round(reg_open, 4) if reg_open is not None else None,
+            "regular_day_high": round(reg_high, 4) if reg_high is not None else None,
+            "regular_day_low": round(reg_low, 4) if reg_low is not None else None,
+            "regular_volume": reg_vol,
             "ext_session": ext_session,
             "ext_price": round(ext_price, 4) if ext_price is not None else None,
             "ext_change": round(ext_change, 4) if ext_change is not None else None,

@@ -234,6 +234,7 @@ def _fetch_rss_feed(publisher: str, category: str, url: str) -> List[Dict[str, A
     try:
         safe_url = validate_outbound_url(url)
         resp = requests.get(safe_url, headers=_HEADERS, timeout=(3.0, 4.5))
+        resp.encoding = "utf-8"
         if resp.status_code != 200 or not resp.text:
             return []
         items = parse_feed_xml(resp.text, publisher=publisher, category=category)
@@ -804,6 +805,7 @@ def _resolve_handle_with_fallback(raw: str) -> Optional[Tuple[str, str, Optional
         try:
             handle = raw if raw.startswith("@") else f"@{raw}"
             resp = requests.get(f"https://www.youtube.com/{handle}", headers=_HEADERS, timeout=(3.0, 4.5))
+            resp.encoding = "utf-8"
             if resp.status_code == 200 and resp.text:
                 m = _CANONICAL_CHANNEL_RE.search(resp.text)
                 if m:
@@ -902,6 +904,7 @@ def _fetch_bb_channel_videos(ch: Dict[str, Any]) -> List[Dict[str, Any]]:
     url = f"https://www.youtube.com/feeds/videos.xml?channel_id={cid}"
     try:
         resp = requests.get(url, headers=_HEADERS, timeout=(3.0, 4.5))
+        resp.encoding = "utf-8"
         if resp.status_code != 200 or not resp.text:
             return []
         return parse_youtube_atom(

@@ -52,6 +52,7 @@ export const MetisGlobalWidget: React.FC<Props> = ({
     window.dispatchEvent(
       new CustomEvent("metis:status-update", {
         detail: {
+          open,
           liveStatus: controller.liveStatus,
           wakeListening: controller.wakeListening,
           unreadCount: controller.unreadNudgeCount + controller.pendingActions.length,
@@ -59,6 +60,7 @@ export const MetisGlobalWidget: React.FC<Props> = ({
       })
     );
   }, [
+    open,
     controller.liveStatus,
     controller.wakeListening,
     controller.unreadNudgeCount,

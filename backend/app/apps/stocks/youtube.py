@@ -25,6 +25,7 @@ from .schema import get_settings
 from .news import _load_watchlist_pairs, _parse_pubdate, tag_articles_with_watchlist
 
 CACHE_TTL_SECONDS = 600
+_STOCKS_YT_DB_CACHE_KEY = "stocks_youtube_feed_cache_json"
 _YT_CACHE: Dict[str, Any] = {"ts": None, "data": None}
 
 _HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
@@ -35,9 +36,69 @@ _OG_TITLE_RE = re.compile(r'<meta\s+property="og:title"\s+content="([^"]+)"', re
 _WS_RE = re.compile(r"\s+")
 
 
-def invalidate_youtube_cache() -> None:
+def invalidate_youtube_cache(conn: Optional[sqlite3.Connection] = None) -> None:
     _YT_CACHE["ts"] = None
     _YT_CACHE["data"] = None
+    if conn is not None:
+        try:
+            conn.execute("DELETE FROM ai_cache WHERE cache_key = ?", (_STOCKS_YT_DB_CACHE_KEY,))
+            conn.commit()
+        except Exception:
+            pass
+
+
+def _load_persisted_stocks_yt_cache(
+    conn: sqlite3.Connection,
+) -> Tuple[Optional[datetime], Optional[Dict[str, Any]]]:
+    try:
+        row = conn.execute(
+            "SELECT payload_json FROM ai_cache WHERE cache_key = ?",
+            (_STOCKS_YT_DB_CACHE_KEY,),
+        ).fetchone()
+    except Exception:
+        return None, None
+    if not row or not row["payload_json"]:
+        return None, None
+    try:
+        payload = json.loads(row["payload_json"])
+        ts_raw = str(payload.get("updated_at") or "")
+        vids = payload.get("videos")
+        if not ts_raw or not isinstance(vids, list):
+            return None, None
+        dt = datetime.fromisoformat(ts_raw.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt, {
+            "videos": [dict(v) for v in vids if isinstance(v, dict)],
+            "updated_at": ts_raw,
+        }
+    except Exception:
+        return None, None
+
+
+def _save_persisted_stocks_yt_cache(
+    conn: sqlite3.Connection,
+    ts_dt: datetime,
+    videos: List[Dict[str, Any]],
+) -> None:
+    try:
+        payload = {
+            "videos": [dict(v) for v in videos[:200]],
+            "updated_at": ts_dt.isoformat(),
+        }
+        conn.execute(
+            """
+            INSERT INTO ai_cache (cache_key, payload_json, model_used, created_at)
+            VALUES (?, ?, 'system', ?)
+            ON CONFLICT(cache_key) DO UPDATE SET
+                payload_json = excluded.payload_json,
+                created_at = excluded.created_at
+            """,
+            (_STOCKS_YT_DB_CACHE_KEY, json.dumps(payload), ts_dt.isoformat()),
+        )
+        conn.commit()
+    except Exception:
+        pass
 
 
 def _local_tag(tag: str) -> str:
@@ -313,6 +374,27 @@ def get_youtube_feed(
             "has_gemini_key": has_gemini_key,
         }
 
+    stale_fallback: Optional[Dict[str, Any]] = None
+    if not force_refresh:
+        p_ts, p_data = _load_persisted_stocks_yt_cache(conn)
+        if p_ts is not None and p_data is not None:
+            if (now - p_ts).total_seconds() < CACHE_TTL_SECONDS:
+                _YT_CACHE["ts"] = p_ts
+                _YT_CACHE["data"] = p_data
+                updated_videos = []
+                for v in p_data["videos"]:
+                    v_copy = dict(v)
+                    v_copy["analysis"] = analyses_map.get(v["video_id"])
+                    updated_videos.append(v_copy)
+                return {
+                    "channels": channels,
+                    "videos": updated_videos,
+                    "updated_at": p_data["updated_at"],
+                    "has_gemini_key": has_gemini_key,
+                }
+            if p_data.get("videos"):
+                stale_fallback = p_data
+
     raw_videos: List[Dict[str, Any]] = []
     with ThreadPoolExecutor(max_workers=8) as executor:
         futures = [executor.submit(_fetch_channel_videos, ch) for ch in channels]
@@ -343,10 +425,19 @@ def get_youtube_feed(
         for v, t in zip(unique_videos, temp_items):
             v["tickers"] = t.get("tickers", [])
 
-    if unique_videos or not channels:
+    if unique_videos:
         _YT_CACHE["ts"] = now
         _YT_CACHE["data"] = {
             "videos": unique_videos,
+            "updated_at": now.isoformat(),
+        }
+        _save_persisted_stocks_yt_cache(conn, now, unique_videos)
+    elif stale_fallback and not force_refresh:
+        unique_videos = stale_fallback["videos"]
+    elif not channels:
+        _YT_CACHE["ts"] = now
+        _YT_CACHE["data"] = {
+            "videos": [],
             "updated_at": now.isoformat(),
         }
 

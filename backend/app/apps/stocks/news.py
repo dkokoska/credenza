@@ -27,6 +27,7 @@ NEWS_FEEDS: List[Tuple[str, str, str]] = [
     ("FT", "Business", "https://www.ft.com/companies?format=rss"),
     ("FT", "World", "https://www.ft.com/world?format=rss"),
     ("Fed", "Economy", "https://www.federalreserve.gov/feeds/press_all.xml"),
+    ("SEC EDGAR", "Filings", "https://www.sec.gov/cgi-bin/browse-edgar?action=getcurrent&CIK=&type=10-Q&company=&dateb=&owner=include&start=0&count=40&output=atom"),
     ("SEC EDGAR", "Filings", "https://www.sec.gov/cgi-bin/browse-edgar?action=getcurrent&CIK=&type=8-K&company=&dateb=&owner=include&start=0&count=40&output=atom"),
     ("SEC EDGAR", "Filings", "https://www.sec.gov/cgi-bin/browse-edgar?action=getcurrent&CIK=&type=4&company=&dateb=&owner=only&start=0&count=40&output=atom"),
 ]

@@ -20,15 +20,22 @@ def sitroom_client(tmp_path, monkeypatch):
     monkeypatch.setattr(database, "DB_PATH", db_file)
     database.init_db(db_file)
 
-    from app.apps.sitroom import intel, polymarket, youtube_feed
+    from app.apps.sitroom import intel, polymarket, telemetry, youtube_feed
 
     empty_pm = MagicMock()
     empty_pm.status_code = 200
     empty_pm.json.return_value = []
     monkeypatch.setattr(polymarket.requests, "get", lambda *a, **kw: empty_pm)
 
+    empty_tel = MagicMock()
+    empty_tel.status_code = 200
+    empty_tel.headers = {}
+    empty_tel.json.return_value = {}
+    monkeypatch.setattr(telemetry.requests, "get", lambda *a, **kw: empty_tel)
+
     intel.invalidate_sitroom_intel_caches()
     youtube_feed.invalidate_sitroom_youtube_cache()
+    telemetry.invalidate_telemetry_caches()
     return db_file, TestClient(main.app)
 
 
@@ -79,12 +86,17 @@ def test_sitroom_schema_seeds_defaults(sitroom_client):
     r_feeds = client.get("/api/sitroom/rss-feeds")
     assert r_feeds.status_code == 200
     feeds = r_feeds.json()
-    assert len(feeds) == 24
+    assert len(feeds) == 29
     assert any("38 North" == f["name"] for f in feeds)
     assert any("Ukrainska Pravda" == f["name"] for f in feeds)
     assert any("Times of Israel" == f["name"] for f in feeds)
     assert any("BBC Latin America" == f["name"] for f in feeds)
     assert any("BBC US & Canada" == f["name"] for f in feeds)
+    assert any("CISA Cybersecurity Advisories" == f["name"] for f in feeds)
+    assert any("gCaptain Maritime" == f["name"] for f in feeds)
+    assert any("International Crisis Group" == f["name"] for f in feeds)
+    assert any("Bellingcat" == f["name"] for f in feeds)
+    assert any("Foreign Policy" == f["name"] for f in feeds)
 
     r_ch = client.get("/api/sitroom/youtube/channels")
     assert r_ch.status_code == 200
@@ -1262,3 +1274,1932 @@ def test_sitroom_americas_us_theaters_custom_crud_and_emerging_discovery(sitroom
     assert r_del.status_code == 200
     assert r_del.json()["deleted"] is True
     assert client.get(f"/api/sitroom/theaters/{cid}").status_code == 404
+
+
+def test_sitroom_threat_crosscheck_triangulation_verdicts_and_degradation(sitroom_client, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    from app.apps.sitroom import crosscheck, intel, polymarket
+
+    _, client = sitroom_client
+
+    today_iso = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    old_iso = (datetime.now(timezone.utc) - timedelta(days=30)).strftime("%Y-%m-%d")
+
+    state_rss = """<?xml version="1.0" encoding="UTF-8"?>
+    <rss version="2.0"><channel>
+      <item><title>Iran - Level 4: Do Not Travel</title><link>https://travel.state.gov/iran</link><pubDate>Thu, 10 Dec 2026 12:00:00 GMT</pubDate></item>
+      <item><title>Ukraine - Level 4: Do Not Travel</title><link>https://travel.state.gov/ukraine</link><pubDate>Thu, 10 Dec 2026 12:00:00 GMT</pubDate></item>
+      <item><title>Japan - Level 1: Exercise Normal Precautions</title><link>https://travel.state.gov/japan</link><pubDate>Thu, 10 Dec 2026 12:00:00 GMT</pubDate></item>
+    </channel></rss>"""
+
+    gdacs_rss = """<?xml version="1.0" encoding="UTF-8"?>
+    <rss version="2.0" xmlns:gdacs="http://www.gdacs.org"><channel>
+      <item>
+        <title>Orange earthquake alert in Iran</title>
+        <link>https://www.gdacs.org/report/1</link>
+        <gdacs:country>Iran</gdacs:country>
+        <gdacs:alertlevel>Orange</gdacs:alertlevel>
+      </item>
+    </channel></rss>"""
+
+    reliefweb_json = {
+        "data": [
+            {
+                "fields": {
+                    "title": "Humanitarian Situation Report: Lebanon and Iran Border",
+                    "url": "https://reliefweb.int/report/1",
+                    "date": {"created": f"{today_iso}T08:00:00+00:00"},
+                    "country": [{"name": "Lebanon", "iso3": "LBN"}, {"name": "Iran", "iso3": "IRN"}],
+                }
+            },
+            {
+                "fields": {
+                    "title": "Middle East Emergency Medical Logistics Update",
+                    "url": "https://reliefweb.int/report/2",
+                    "date": {"created": f"{today_iso}T09:00:00+00:00"},
+                    "country": [{"name": "Israel", "iso3": "ISR"}],
+                }
+            },
+            {
+                "fields": {
+                    "title": "Regional Escalation Aid Readiness Bulletin",
+                    "url": "https://reliefweb.int/report/3",
+                    "date": {"created": f"{today_iso}T10:00:00+00:00"},
+                    "country": [{"name": "Yemen", "iso3": "YEM"}],
+                }
+            },
+        ]
+    }
+
+    cisa_json = {
+        "vulnerabilities": [
+            {"cveID": "CVE-2026-1001", "vendorProject": "Cisco", "product": "IOS", "dateAdded": today_iso, "knownRansomwareCampaignUse": "Known"},
+            {"cveID": "CVE-2026-1002", "vendorProject": "Ivanti", "product": "VPN", "dateAdded": today_iso, "knownRansomwareCampaignUse": "Unknown"},
+            {"cveID": "CVE-2026-1003", "vendorProject": "Fortinet", "product": "FortiOS", "dateAdded": today_iso, "knownRansomwareCampaignUse": "Known"},
+            {"cveID": "CVE-2025-0001", "vendorProject": "OldVendor", "product": "OldApp", "dateAdded": old_iso, "knownRansomwareCampaignUse": "Unknown"},
+        ]
+    }
+
+    def fake_cc_get(url, headers=None, timeout=8, **_kw):
+        r = MagicMock()
+        r.status_code = 200
+        if "travel.state.gov" in url:
+            r.text = state_rss
+        elif "gdacs.org" in url:
+            r.text = gdacs_rss
+        elif "reliefweb.int" in url:
+            r.json.return_value = reliefweb_json
+        elif "cisa.gov" in url:
+            r.json.return_value = cisa_json
+        else:
+            r.status_code = 404
+            r.text = ""
+        return r
+
+    monkeypatch.setattr(crosscheck.requests, "get", fake_cc_get)
+    monkeypatch.setattr(
+        crosscheck,
+        "get_polymarket_payload",
+        lambda conn, theater="all", limit=12, force=False: {
+            "markets": (
+                [
+                    {"title": "Hormuz closure before Q2?", "yes_prob": 72.0, "change_24h_pts": 8.0},
+                    {"title": "Israel-Hezbollah escalation?", "yes_prob": 64.0, "change_24h_pts": 5.0},
+                ]
+                if theater in ("iran_me", "global")
+                else []
+            )
+        },
+    )
+    monkeypatch.setattr(
+        crosscheck,
+        "get_market_impact",
+        lambda conn, force=False: {
+            "proxies": [
+                {"symbol": "^VIX", "price": 24.5, "change_pct": 0.06, "theaters": ["global", "iran_me", "us_domestic"]},
+                {"symbol": "BZ=F", "price": 86.2, "change_pct": 0.032, "theaters": ["iran_me", "ukraine"]},
+            ]
+        },
+    )
+    monkeypatch.setattr(
+        crosscheck,
+        "get_theater_summaries",
+        lambda conn, force=False: [
+            {
+                "id": "global",
+                "name": "Global Overview",
+                "escalation_score": 68,
+                "alert_level": "HIGH",
+                "events_24h": 18,
+                "surge_pct_24h": 32.0,
+            },
+            {
+                "id": "iran_me",
+                "name": "Iran & Middle East",
+                "escalation_score": 71,
+                "alert_level": "HIGH",
+                "events_24h": 14,
+                "surge_pct_24h": 45.0,
+            },
+            {
+                "id": "us_domestic",
+                "name": "US Domestic & Infrastructure",
+                "escalation_score": 34,
+                "alert_level": "WATCH",
+                "events_24h": 4,
+                "surge_pct_24h": -5.0,
+            },
+        ],
+    )
+
+    # 1. Iran & ME triangulation combines all 4 pillars and external sources
+    r_iran = client.get("/api/sitroom/threat-crosscheck?theater=iran_me&force=true")
+    assert r_iran.status_code == 200, r_iran.text
+    iran_cc = r_iran.json()
+    assert iran_cc["theater"] == "iran_me"
+    assert iran_cc["media_score"] == 71
+    assert iran_cc["external_consensus_score"] is not None
+    assert iran_cc["verdict"] == "CONFIRMED_HIGH"
+    assert [p["key"] for p in iran_cc["pillars"]] == ["media", "polymarket", "markets", "external"]
+    assert all(p["available"] for p in iran_cc["pillars"])
+    src_ids = {s["id"]: s for s in iran_cc["external_sources"]}
+    assert src_ids["state_dept"]["badge"] == "Level 4"
+    assert src_ids["reliefweb"]["badge"] == "3 reports"
+    assert "Orange" in src_ids["gdacs"]["badge"]
+    assert "cisa_kev" not in src_ids
+
+    # 2. US Domestic includes CISA KEV 14d metrics
+    r_us = client.get("/api/sitroom/threat-crosscheck?theater=us_domestic")
+    assert r_us.status_code == 200
+    us_cc = r_us.json()
+    us_srcs = {s["id"]: s for s in us_cc["external_sources"]}
+    assert "cisa_kev" in us_srcs
+    assert us_srcs["cisa_kev"]["badge"] == "3 in 14d"
+    assert "2 ransomware-linked" in us_srcs["cisa_kev"]["summary"]
+
+    # 3. Overview endpoint returns global_check + regional theaters; unknown theater returns 404
+    r_ov = client.get("/api/sitroom/threat-crosscheck/overview")
+    assert r_ov.status_code == 200
+    ov = r_ov.json()
+    assert ov["global_check"]["theater"] == "global"
+    assert any(t["theater"] == "iran_me" for t in ov["theaters"])
+    assert client.get("/api/sitroom/threat-crosscheck?theater=nonexistent").status_code == 404
+
+    # 4. Verdict classifier covers all divergence & alignment states
+    assert crosscheck._classify_verdict(82, 42, 60, "Test")[0] == "MEDIA_NOISE"
+    assert crosscheck._classify_verdict(28, 66, 49, "Test")[0] == "SILENT_BUILDUP"
+    assert crosscheck._classify_verdict(72, 68, 70, "Test")[0] == "CONFIRMED_HIGH"
+    assert crosscheck._classify_verdict(36, 38, 37, "Test")[0] == "ALIGNED"
+    assert crosscheck._classify_verdict(45, None, 45, "Test")[0] == "UNVERIFIED"
+
+    # 5. Graceful degradation if external feeds fail
+    def fail_get(url, headers=None, timeout=8, **_kw):
+        raise RuntimeError("network offline")
+
+    monkeypatch.setattr(crosscheck.requests, "get", fail_get)
+    r_deg = client.get("/api/sitroom/threat-crosscheck?theater=iran_me&force=true")
+    assert r_deg.status_code == 200
+    deg_cc = r_deg.json()
+    assert set(deg_cc["degraded_sources"]) == {"state_dept", "reliefweb", "gdacs", "cisa_kev"}
+    ext_pillar = next(p for p in deg_cc["pillars"] if p["key"] == "external")
+    assert ext_pillar["available"] is False
+
+
+def test_sitroom_market_impact_gates_portfolio_when_alpha_locked(sitroom_client):
+    from datetime import datetime, timezone
+    from app.apps.sitroom import intel
+    from app.core.database import get_connection
+
+    _, client = sitroom_client
+
+    conn = get_connection()
+    try:
+        intel._save_snapshot(
+            conn,
+            "market_proxies",
+            [
+                {
+                    "symbol": "^VIX",
+                    "name": "CBOE Volatility Index",
+                    "group": "Risk",
+                    "theaters": ["global"],
+                    "price": 18.5,
+                    "change_pct": 0.02,
+                }
+            ],
+            datetime.now(timezone.utc),
+        )
+        conn.execute(
+            "INSERT INTO portfolio_holdings (symbol, shares, avg_cost, notes, updated_at) VALUES ('XOM', 100, 105.0, '', '2026-12-10T00:00:00Z')"
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    # Enable Alpha PIN Lock (owner gets unlock cookie)
+    r_pin = client.post("/api/alpha-lock/setup", json={"pin": "2468"})
+    assert r_pin.status_code == 200
+
+    # Unlocked -> portfolio exposures visible
+    r_open = client.get("/api/sitroom/market-impact")
+    assert r_open.status_code == 200
+    d_open = r_open.json()
+    assert d_open["alpha_locked"] is False
+    assert any(h["symbol"] == "XOM" for h in d_open["portfolio_exposures"])
+    assert d_open["portfolio_total_exposed_value"] > 0
+    assert len(d_open["proxies"]) >= 1
+
+    # Family session (no unlock cookie) -> macro proxies still returned, holdings & values stripped
+    client.cookies.clear()
+    r_locked = client.get("/api/sitroom/market-impact")
+    assert r_locked.status_code == 200
+    d_locked = r_locked.json()
+    assert d_locked["alpha_locked"] is True
+    assert d_locked["portfolio_exposures"] == []
+    assert d_locked["portfolio_total_exposed_value"] == 0.0
+    assert len(d_locked["proxies"]) >= 1
+
+
+def test_sitroom_watch_rule_allows_custom_theater(sitroom_client):
+    _, client = sitroom_client
+
+    r_th = client.post(
+        "/api/sitroom/theaters/custom",
+        json={
+            "theater_id": "custom_arctic",
+            "name": "Arctic & High North",
+            "short_name": "Arctic",
+            "description": "Northern sea routes & subsea cables",
+            "center_lat": 71.0,
+            "center_lng": 25.0,
+            "keywords": ["svalbard", "murmansk", "arctic"],
+            "gdelt_query": "svalbard OR murmansk",
+        },
+    )
+    assert r_th.status_code == 200
+
+    r_rule = client.post(
+        "/api/sitroom/watches",
+        json={"keyword": "Svalbard", "theater": "custom_arctic", "min_severity": "moderate"},
+    )
+    assert r_rule.status_code == 200
+    rule = r_rule.json()
+    assert rule["theater"] == "custom_arctic"
+
+
+def test_sitroom_symbol_exposure_endpoint(sitroom_client):
+    _, client = sitroom_client
+
+    r_xom = client.get("/api/sitroom/exposure/XOM")
+    assert r_xom.status_code == 200
+    xom = r_xom.json()
+    assert xom["symbol"] == "XOM"
+    assert xom["exposed"] is True
+    assert xom["channel"] == "Energy & Hormuz Transit"
+    assert len(xom["theaters"]) >= 1
+    assert xom["highest_theater"] is not None
+
+    r_none = client.get("/api/sitroom/exposure/AAPL")
+    assert r_none.status_code == 200
+    assert r_none.json()["exposed"] is False
+
+
+def test_sitroom_travel_advisory_endpoint(sitroom_client):
+    from datetime import datetime, timezone
+    from app.apps.sitroom import intel
+    from app.core.database import get_connection
+
+    _, client = sitroom_client
+
+    conn = get_connection()
+    try:
+        intel._save_snapshot(
+            conn,
+            "crosscheck_external_v1",
+            {
+                "state_dept": [
+                    {
+                        "country": "Mexico",
+                        "country_lower": "mexico",
+                        "level": 3,
+                        "title": "Mexico - Level 3: Reconsider Travel",
+                        "url": "https://travel.state.gov/mexico",
+                        "published_at": "2026-12-10",
+                    }
+                ],
+                "gdacs": [
+                    {
+                        "title": "Orange Earthquake Alert in Japan",
+                        "url": "https://www.gdacs.org/jp",
+                        "country": "Japan",
+                        "country_lower": "japan",
+                        "alert_level": "Orange",
+                        "published_at": "2026-12-10",
+                    }
+                ],
+                "reliefweb": [],
+                "cisa_kev": {"recent_14d": 0, "ransomware_14d": 0, "total_count": 0, "recent_items": []},
+                "degraded_sources": [],
+                "updated_at": datetime.now(timezone.utc).isoformat(),
+            },
+            datetime.now(timezone.utc),
+        )
+    finally:
+        conn.close()
+
+    r_mex = client.get("/api/sitroom/travel-advisory?destination=Cancun,%20Mexico")
+    assert r_mex.status_code == 200
+    mex = r_mex.json()
+    assert mex["matched"] is True
+    assert mex["advisory_level"] == 3
+    assert mex["severity"] == "high"
+    assert mex["theater_id"] == "americas_latam"
+
+    r_jpn = client.get("/api/sitroom/travel-advisory?destination=Tokyo,%20Japan")
+    assert r_jpn.status_code == 200
+    jpn = r_jpn.json()
+    assert jpn["matched"] is True
+    assert jpn["severity"] == "high"
+    assert len(jpn["gdacs_alerts"]) == 1
+    assert jpn["theater_id"] == "indo_pacific"
+
+    r_none = client.get("/api/sitroom/travel-advisory?destination=NowhereLand")
+    assert r_none.status_code == 200
+    assert r_none.json()["matched"] is False
+
+
+def test_sitroom_metis_queries_and_proactive_watch_nudge(sitroom_client):
+    from datetime import datetime, timezone
+    from app.apps.sitroom import intel, watches
+    from app.core.database import get_connection
+    from app.core.metis_agent import compose_executive_briefing, execute_metis_tool, run_metis_proactive_pulse
+
+    _, client = sitroom_client
+
+    now = datetime.now(timezone.utc)
+    conn = get_connection()
+    try:
+        rule = watches.add_watch_rule(conn, "blockade", theater="iran_me", min_severity="high")
+        assert rule["keyword"] == "blockade"
+
+        sig_rows = intel.list_rss_feeds(conn)
+        sig_list = [f"{r['id']}:{r['url']}:{r['theater']}" for r in sig_rows if r["enabled"]]
+        intel._save_snapshot(
+            conn,
+            "rss_articles",
+            {
+                "sig": sig_list,
+                "articles": [
+                    {
+                        "id": "art-hormuz-1",
+                        "title": "Tanker escorted through Strait of Hormuz amid naval blockade warning",
+                        "summary": "Naval standoff escalates near Hormuz chokepoint.",
+                        "link": "https://example.org/hormuz",
+                        "publisher": "TestWire",
+                        "theater": "iran_me",
+                        "category": "maritime",
+                        "severity": "critical",
+                        "location_name": "Strait of Hormuz",
+                        "lat": 26.5,
+                        "lng": 56.3,
+                        "published_at": now.isoformat(),
+                    }
+                ],
+            },
+            now,
+        )
+        intel._save_snapshot(
+            conn,
+            "crosscheck_external_v1",
+            {
+                "state_dept": [
+                    {
+                        "country": "Iran",
+                        "country_lower": "iran",
+                        "level": 4,
+                        "title": "Iran - Level 4: Do Not Travel",
+                        "url": "https://travel.state.gov/iran",
+                        "published_at": "2026-12-10",
+                    }
+                ],
+                "gdacs": [],
+                "reliefweb": [],
+                "cisa_kev": {"recent_14d": 1, "ransomware_14d": 0, "total_count": 10, "recent_items": []},
+                "degraded_sources": [],
+                "updated_at": now.isoformat(),
+            },
+            now,
+        )
+
+        # 1. query_suite_app actions: watches & crosscheck
+        cards = {}
+        w_res, w_sum = execute_metis_tool(
+            conn, "query_suite_app", {"app_id": "sitroom", "action": "watches"}, cards
+        )
+        assert w_res["total_matches"] >= 1
+        assert any(m["keyword"] == "blockade" for m in w_res["matches"])
+        assert "Watch Alerts" in w_sum
+
+        cc_res, cc_sum = execute_metis_tool(
+            conn, "query_suite_app", {"app_id": "sitroom", "action": "crosscheck"}, cards
+        )
+        assert "global_check" in cc_res
+        assert len(cc_res["theaters"]) >= 1
+        assert "Cross-Check" in cc_sum
+
+        # 2. compose_executive_briefing includes 1-line Briefcase context
+        brief = compose_executive_briefing(conn, brief_type="morning")
+        assert "Briefcase:" in brief["body"]
+
+        # 3. run_metis_proactive_pulse creates sitroom_watch nudge outside quiet hours
+        pulse = run_metis_proactive_pulse(conn, now_utc=datetime(2026, 12, 10, 15, 0, tzinfo=timezone.utc))
+        created = pulse.get("nudges") or []
+        assert any(n.get("category") == "sitroom_watch" for n in created)
+    finally:
+        conn.close()
+
+
+def test_sitroom_domestic_ground_truth_directives_and_chatter_quarantine(sitroom_client, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    from app.apps.sitroom import crosscheck, domestic_intel
+
+    _, client = sitroom_client
+    domestic_intel.invalidate_domestic_intel_caches()
+
+    today = datetime.now(timezone.utc)
+    today_iso = today.strftime("%Y-%m-%d")
+    d_minus_2 = (today - timedelta(days=2)).strftime("%Y-%m-%d")
+    d_minus_12 = (today - timedelta(days=12)).strftime("%Y-%m-%d")
+
+    fema_json = {
+        "DisasterDeclarationsSummaries": [
+            {
+                "disasterNumber": "4901",
+                "state": "FL",
+                "declarationType": "DR",
+                "incidentType": "Hurricane",
+                "declarationTitle": "Severe Storm Recovery",
+                "declarationDate": f"{d_minus_2}T00:00:00.000Z",
+                "designatedArea": "Pinellas County",
+            },
+            {
+                "disasterNumber": "3620",
+                "state": "CA",
+                "declarationType": "EM",
+                "incidentType": "Wildfire",
+                "declarationTitle": "Emergency Fire Suppression",
+                "declarationDate": f"{today_iso}T00:00:00.000Z",
+                "designatedArea": "Los Angeles County",
+            },
+        ]
+    }
+    ntas_xml = """<?xml version="1.0" encoding="UTF-8"?>
+    <ntas><alert type="Bulletin" start="2026-12-01T00:00:00Z" end="2026-12-30T00:00:00Z">
+      <title>DHS NTAS Summary of Terrorism Threat</title>
+      <summary>Heightened baseline vigilance around public venues; no specific credible plot.</summary>
+      <link>https://www.dhs.gov/ntas</link>
+    </alert></ntas>"""
+    ics_xml = _mock_rss_xml(
+        "Siemens SCALANCE Power Grid Controller Advisory",
+        "https://www.cisa.gov/ics-advisories/icsa-26-100-01",
+        pub_date=today.strftime("%a, %d %b %Y %H:%M:%S GMT"),
+    )
+    acled_json = {
+        "data": [
+            {
+                "event_id_cnty": "USA1001",
+                "event_date": today_iso,
+                "sub_event_type": "Peaceful protest",
+                "actor1": "Civic Transit Union",
+                "admin1": "Illinois",
+                "location": "Chicago",
+                "latitude": "41.8781",
+                "longitude": "-87.6298",
+                "fatalities": "0",
+                "notes": "Peaceful transit march downtown.",
+            },
+            {
+                "event_id_cnty": "USA1002",
+                "event_date": d_minus_2,
+                "sub_event_type": "Peaceful protest",
+                "actor1": "Students Coalition",
+                "admin1": "New York",
+                "location": "New York",
+                "latitude": "40.7128",
+                "longitude": "-74.0060",
+                "fatalities": "0",
+                "notes": "Rally in lower Manhattan.",
+            },
+            {
+                "event_id_cnty": "USA1003",
+                "event_date": d_minus_12,
+                "sub_event_type": "Violent demonstration",
+                "actor1": "Unnamed Rioters",
+                "admin1": "Oregon",
+                "location": "Portland",
+                "latitude": "45.5152",
+                "longitude": "-122.6784",
+                "fatalities": "0",
+                "notes": "Clashes outside federal building; arrests reported.",
+            },
+        ]
+    }
+    reddit_posts = [
+        {
+            "data": {
+                "title": f"Everyone prepping 3-day food supply kit right now? #{i}",
+                "permalink": f"/r/PrepperIntel/comments/{i}/prep",
+                "created_utc": today.timestamp(),
+                "score": 450,
+                "num_comments": 120,
+            }
+        }
+        for i in range(12)
+    ]
+    bsky_posts = {
+        "posts": [
+            {
+                "uri": f"at://did:plc:123/app.bsky.feed.post/{i}",
+                "author": {"handle": "observer.bsky.social"},
+                "record": {"text": f"Power grid rumor & 72-hour food supply talk #{i}", "createdAt": today.isoformat()},
+                "likeCount": 180,
+                "repostCount": 60,
+                "replyCount": 25,
+            }
+            for i in range(12)
+        ]
+    }
+
+    def fake_dom_get(url, params=None, headers=None, timeout=8, stream=False, **_kw):
+        resp = MagicMock()
+        resp.status_code = 200
+        if "fema.gov/api/open" in url:
+            resp.json.return_value = fema_json
+        elif "dhs.gov/ntas" in url:
+            resp.text = ntas_xml
+        elif "cisa.gov/cybersecurity-advisories/ics-advisories.xml" in url:
+            resp.text = ics_xml
+        elif "cisa.gov/cybersecurity-advisories/all.xml" in url:
+            resp.text = ics_xml
+        elif "dhs.gov/news-releases" in url:
+            resp.text = _mock_rss_xml(
+                "Ready.gov 72-Hour Family Emergency Plan Update",
+                "https://www.ready.gov/kit",
+                pub_date=today.strftime("%a, %d %b %Y %H:%M:%S GMT"),
+            )
+        elif "api.acleddata.com" in url:
+            resp.json.return_value = acled_json
+        elif "crowd-counting-consortium" in url:
+            resp.status_code = 404
+            resp.iter_content.return_value = []
+        elif "api.gdeltproject.org/api/v2/doc/doc" in url:
+            resp.json.return_value = {
+                "timeline": [
+                    {
+                        "data": [
+                            {"date": (today - timedelta(days=20)).strftime("%Y%m%dT000000Z"), "value": 4},
+                            {"date": (today - timedelta(days=5)).strftime("%Y%m%dT000000Z"), "value": 3},
+                            {"date": today.strftime("%Y%m%dT000000Z"), "value": 4},
+                        ]
+                    }
+                ]
+            }
+        elif "api.gdeltproject.org/api/v2/geo/geo" in url:
+            resp.json.return_value = {"type": "FeatureCollection", "features": []}
+        elif "news.google.com/rss/search" in url:
+            if "site%3Afema.gov" in url or "site:fema.gov" in url or "site:dhs.gov" in url:
+                resp.text = _mock_rss_xml(
+                    "EU Preparedness Union 72-Hour Household Resilience Strategy",
+                    "https://ec.europa.eu/preparedness",
+                    pub_date=today.strftime("%a, %d %b %Y %H:%M:%S GMT"),
+                )
+            else:
+                resp.text = _mock_rss_xml(
+                    "Government tells citizens to stockpile 3-day food supply in survival kits!",
+                    "https://tabloid.example.com/3-day-supply",
+                    pub_date=today.strftime("%a, %d %b %Y %H:%M:%S GMT"),
+                )
+        elif "reddit.com/r/" in url:
+            resp.json.return_value = {"data": {"children": reddit_posts[:6]}}
+        elif "public.api.bsky.app" in url:
+            resp.json.return_value = bsky_posts
+        else:
+            resp.status_code = 404
+            resp.text = ""
+            resp.json.return_value = {}
+        return resp
+
+    monkeypatch.setattr(domestic_intel.requests, "get", fake_dom_get)
+
+    # 1. ACLED config saves securely and never leaks raw key
+    r_cfg_set = client.post(
+        "/api/sitroom/domestic/acled-config",
+        json={"email": "analyst@example.org", "api_key": "secret-acled-key-999"},
+    )
+    assert r_cfg_set.status_code == 200
+    cfg_set = r_cfg_set.json()
+    assert cfg_set["configured"] is True
+    assert "secret-acled-key" not in json.dumps(cfg_set)
+    r_cfg_get = client.get("/api/sitroom/domestic/acled-config")
+    assert r_cfg_get.status_code == 200
+    assert r_cfg_get.json()["configured"] is True
+    assert "api_key" not in r_cfg_get.json()
+
+    # 2. Domestic overview integrates FEMA, NTAS, CISA ICS, ACLED actors/cities, directives, and chatter quarantine
+    r_ov = client.get("/api/sitroom/domestic/overview?window=90d&force=true")
+    assert r_ov.status_code == 200, r_ov.text
+    ov = r_ov.json()
+    gt = ov["ground_truth"]
+    assert gt["acled_configured"] is True
+    assert gt["peaceful_count"] == 2
+    assert gt["violent_count"] == 1
+    assert gt["peaceful_pct"] == pytest.approx(66.7, abs=0.2)
+    assert gt["fema_summary"]["count_30d"] == 2
+    assert gt["ntas_status"]["status"] == "elevated"
+    assert gt["cisa_ics_summary"]["grid_energy_14d"] >= 1
+    assert any(c["city"] == "Portland" and c["violent"] == 1 for c in gt["top_cities"])
+    assert any(a["actor"] == "Civic Transit Union" for a in gt["top_actors"])
+
+    dirs = ov["directives"]
+    assert any(d["source_tier"] == "media_echo" and d["is_recycled_guidance"] is True for d in dirs)
+    assert any(d["source_tier"] == "primary_agency" for d in dirs)
+
+    chatter = ov["chatter"]
+    assert chatter["quarantined"] is True
+    assert chatter["chatter_index"] >= 55
+    assert any(t["topic"] == "3-Day / 72-Hour Supply" and t["corroborated"] is False for t in chatter["top_chatter_topics"])
+
+    # Verify chatter quarantine verdict: high online chatter vs calm ground truth -> ONLINE_HYPE
+    v_code, _, _ = domestic_intel.classify_chatter_reality_verdict(chatter_index=80, ground_truth_index=32)
+    assert v_code == "ONLINE_HYPE"
+
+    # 3. 5-Box Dossier works deterministically without Gemini key and caches in SQLite
+    r_dos = client.post(
+        "/api/sitroom/domestic/directives/analyze",
+        json={"title": "Why are governments recommending a 3-day supply of food and water?"},
+    )
+    assert r_dos.status_code == 200, r_dos.text
+    dos = r_dos.json()
+    assert dos["model"] == "deterministic-rubric"
+    assert "72-hour" in dos["origin_and_provenance"].lower() or "ready.gov" in dos["origin_and_provenance"].lower()
+    assert dos["why_now"]
+    assert dos["threat_vector_and_actors"]
+    assert dos["severity_vs_baseline"]
+    assert dos["what_to_expect"]
+
+    r_dos_cached = client.post(
+        "/api/sitroom/domestic/directives/analyze",
+        json={"title": "Why are governments recommending a 3-day supply of food and water?"},
+    )
+    assert r_dos_cached.status_code == 200
+    assert r_dos_cached.json()["cached"] is True
+
+    # 4. Also verify Gemini JSON path when Gemini key is configured
+    monkeypatch.setattr(domestic_intel, "require_gemini_key", lambda _c: "fake-gem-key")
+    monkeypatch.setattr(
+        domestic_intel,
+        "call_gemini_json",
+        lambda *_a, **_kw: {
+            "tier": "standing_policy",
+            "source_tier": "media_echo",
+            "origin_and_provenance": "FEMA Ready.gov & EU Preparedness Union doctrine.",
+            "why_now": "Routine disaster restoration window (48-72h).",
+            "threat_vector_and_actors": "Weather outages & CISA ICS grid resilience.",
+            "severity_vs_baseline": "Routine baseline; not an acute alarm.",
+            "what_to_expect": "Keep basic 3-day shelf-stable supplies without panic buying.",
+            "confidence_note": "Primary-source verified.",
+        },
+    )
+    r_dos_gem = client.post(
+        "/api/sitroom/domestic/directives/analyze",
+        json={"title": "Custom Gemini Check 72h Directive", "force": True},
+    )
+    assert r_dos_gem.status_code == 200
+    assert "Ready.gov" in r_dos_gem.json()["origin_and_provenance"]
+
+    # 5. us_domestic Threat Cross-Check includes cached OpenFEMA, DHS NTAS & US Unrest Ground Truth
+    monkeypatch.setattr(crosscheck.requests, "get", fake_dom_get)
+    r_cc = client.get("/api/sitroom/threat-crosscheck?theater=us_domestic&force=true")
+    assert r_cc.status_code == 200
+    cc_ids = {s["id"] for s in r_cc.json()["external_sources"]}
+    assert {"cisa_kev", "openfema", "dhs_ntas", "us_unrest_gt"}.issubset(cc_ids)
+
+
+def test_domestic_stale_while_revalidate_and_local_safety_watch(sitroom_client, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    from unittest.mock import MagicMock
+
+    from app.apps.sitroom import domestic_intel
+    from app.core import database
+
+    db_path, client = sitroom_client
+    domestic_intel.invalidate_domestic_intel_caches()
+
+    # 1. Seed 45-minute-old snapshots in SQLite with all sources "ok" -> must return instantly with stale_refreshing=True & 0 HTTP calls
+    stale_ts = (datetime.now(timezone.utc) - timedelta(minutes=45)).isoformat()
+    gt_snap = {
+        "ground_truth_index": 24,
+        "events_7d": 3,
+        "events_30d": 10,
+        "baseline_weekly_avg_90d": 2.5,
+        "vs_baseline_pct": 20.0,
+        "peaceful_count": 3,
+        "intervention_count": 0,
+        "violent_count": 0,
+        "peaceful_pct": 100.0,
+        "top_cities": [],
+        "top_actors": [],
+        "daily_series": [{"date": "2026-12-13", "verified_events": 3, "violent_events": 0, "baseline_avg": 1.0, "chatter_volume": 0}],
+        "fema_summary": {"count_30d": 1, "monthly_avg_90d": 1.0, "recent": []},
+        "ntas_status": {"status": "quiet", "level": "No Active Alert", "headline": "Quiet", "url": "https://www.dhs.gov", "alerts": []},
+        "cisa_ics_summary": {"count_14d": 1, "grid_energy_14d": 0},
+        "acled_configured": False,
+        "sources_status": {"openfema": "ok", "dhs_ntas": "ok", "cisa_ics": "ok", "ccc": "ok", "gdelt_us": "ok", "acled": "not_configured"},
+        "events": [],
+        "updated_at": stale_ts,
+    }
+    ch_snap = {
+        "chatter_index": 20,
+        "verdict": "CALM_BASELINE",
+        "verdict_label": "Calm Baseline",
+        "verdict_summary": "Routine.",
+        "quarantined": True,
+        "top_chatter_topics": [],
+        "posts": [],
+        "polymarket_markets": [],
+        "sources_status": {"reddit": "ok", "bluesky": "ok", "polymarket": "quiet"},
+        "updated_at": stale_ts,
+    }
+    conn = database.get_connection(db_path)
+    try:
+        conn.execute(
+            "INSERT OR REPLACE INTO sitroom_snapshot_cache (cache_key, payload_json, updated_at) VALUES (?, ?, ?)",
+            ("domestic_ground_truth_v1", json.dumps(gt_snap), stale_ts),
+        )
+        conn.execute(
+            "INSERT OR REPLACE INTO sitroom_snapshot_cache (cache_key, payload_json, updated_at) VALUES (?, ?, ?)",
+            ("domestic_directives_v1", json.dumps([]), stale_ts),
+        )
+        conn.execute(
+            "INSERT OR REPLACE INTO sitroom_snapshot_cache (cache_key, payload_json, updated_at) VALUES (?, ?, ?)",
+            ("domestic_chatter_v2", json.dumps(ch_snap), stale_ts),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    http_calls = []
+    monkeypatch.setattr(domestic_intel.requests, "get", lambda url, *a, **kw: http_calls.append(url))
+
+    r_stale = client.get("/api/sitroom/domestic/overview?window=90d")
+    assert r_stale.status_code == 200, r_stale.text
+    assert r_stale.json()["stale_refreshing"] is True
+    assert r_stale.json()["ground_truth"]["ground_truth_index"] == 24
+    assert http_calls == []
+
+    # Verify fresh ground truth load does NOT wrongly mark all-"ok" sources as degraded
+    fresh_ts = (datetime.now(timezone.utc) - timedelta(minutes=2)).isoformat()
+    conn = database.get_connection(db_path)
+    try:
+        conn.execute(
+            "UPDATE sitroom_snapshot_cache SET updated_at = ? WHERE cache_key = 'domestic_ground_truth_v1'",
+            (fresh_ts,),
+        )
+        conn.commit()
+        domestic_intel.fetch_us_domestic_ground_truth(conn, force=False)
+        assert domestic_intel._GROUND_TRUTH_CACHE["degraded"] is False
+    finally:
+        conn.close()
+
+    # 2. Local & Campus Breaking Safety Watch: NWS CAP + 24h RSS (filters out sports shooting false positives)
+    nws_json = {
+        "features": [
+            {
+                "id": "nws-weather-1",
+                "properties": {
+                    "@id": "https://api.weather.gov/alerts/w1",
+                    "event": "Winter Weather Advisory",
+                    "severity": "Minor",
+                    "urgency": "Expected",
+                    "headline": "Snow showers in Central Indiana",
+                    "areaDesc": "Monroe County",
+                    "sent": "2026-12-13T16:00:00Z",
+                },
+            },
+            {
+                "id": "nws-civil-1",
+                "properties": {
+                    "@id": "https://api.weather.gov/alerts/c1",
+                    "event": "Law Enforcement Warning",
+                    "severity": "Severe",
+                    "urgency": "Immediate",
+                    "headline": "Shelter in place advisory near Bloomington campus",
+                    "areaDesc": "Monroe County, IN",
+                    "sent": "2026-12-13T18:10:00Z",
+                },
+            },
+        ]
+    }
+    local_rss_xml = """<?xml version="1.0" encoding="UTF-8"?>
+    <rss version="2.0"><channel><title>Google News</title>
+      <item>
+        <title>Indiana shooting percentage surges past Big Ten rival</title>
+        <link>https://example.org/sports-false-pos</link>
+        <pubDate>Sun, 13 Dec 2026 17:00:00 GMT</pubDate>
+        <source>Sports Desk</source>
+        <description>Hoosiers shot 54% field-goal shooting in win.</description>
+      </item>
+      <item>
+        <title>Active shooter alert issued at Indiana University Bloomington; shelter in place</title>
+        <link>https://indianapublicmedia.org/news/iu-alert-2026</link>
+        <pubDate>Sun, 13 Dec 2026 18:15:00 GMT</pubDate>
+        <source>Indiana Public Media</source>
+        <description>IU Notify issued shelter-in-place and lockdown guidance for campus.</description>
+      </item>
+    </channel></rss>"""
+
+    def fake_local_get(url, *a, **kw):
+        resp = MagicMock()
+        if "api.weather.gov" in str(url):
+            resp.status_code = 200
+            resp.json.return_value = nws_json
+            resp.text = json.dumps(nws_json)
+        elif "news.google.com/rss/search" in str(url):
+            resp.status_code = 200
+            resp.text = local_rss_xml
+        else:
+            resp.status_code = 404
+            resp.text = ""
+        return resp
+
+    monkeypatch.setattr(domestic_intel.requests, "get", fake_local_get)
+
+    r_cfg = client.post(
+        "/api/sitroom/domestic/local-watch/config",
+        json={
+            "state_code": "IN",
+            "locations": ["Indiana University", "Bloomington, IN"],
+            "authority_links": [
+                {"title": "NWS IN Active Alerts", "url": "https://alerts.weather.gov/search?area=IN"},
+            ],
+        },
+    )
+    assert r_cfg.status_code == 200, r_cfg.text
+    lw = r_cfg.json()
+    assert lw["config"]["state_code"] == "IN"
+    assert any("emergency.iu.edu" in lk["url"] for lk in lw["authority_links"])
+    assert not any("alerts.weather.gov" in lk["url"] for lk in lw["authority_links"])
+    assert any("forecast.weather.gov/MapClick.php" in lk["url"] for lk in lw["authority_links"])
+    assert lw["nws_alerts"][0]["event"] == "Law Enforcement Warning"
+    assert lw["nws_alerts"][0]["category"] == "civil_emergency"
+    assert len(lw["breaking_items"]) == 1
+    assert lw["breaking_items"][0]["severity"] == "critical"
+    assert "Indiana University Bloomington" in lw["breaking_items"][0]["title"]
+    assert lw["active_critical_count"] == 2
+
+
+def test_acled_myacled_config_masking_region_update_and_clear(sitroom_client):
+    _, client = sitroom_client
+    r_save = client.post(
+        "/api/sitroom/domestic/acled-config",
+        json={
+            "email": "david.osint@example.org",
+            "password": "super-secret-acled-pass",
+            "regions": ["us_canada", "middle_east"],
+            "auto_sync_enabled": False,
+        },
+    )
+    assert r_save.status_code == 200, r_save.text
+    cfg = r_save.json()
+    assert cfg["configured"] is True
+    assert cfg["auth_mode"] == "myacled_web"
+    assert cfg["has_password"] is True
+    assert cfg["auto_sync_enabled"] is False
+    assert cfg["regions"] == ["us_canada", "middle_east"]
+    assert "super-secret-acled-pass" not in json.dumps(cfg)
+
+    # Update regions + opt-in auto-sync without re-sending password -> preserves stored password
+    r_upd = client.post(
+        "/api/sitroom/domestic/acled-config",
+        json={
+            "regions": ["us_canada", "europe_central_asia"],
+            "auto_sync_enabled": True,
+        },
+    )
+    assert r_upd.status_code == 200, r_upd.text
+    upd = r_upd.json()
+    assert upd["configured"] is True
+    assert upd["has_password"] is True
+    assert upd["auto_sync_enabled"] is True
+    assert upd["regions"] == ["us_canada", "europe_central_asia"]
+
+    r_status = client.get("/api/sitroom/acled/status")
+    assert r_status.status_code == 200
+    assert r_status.json()["has_password"] is True
+    assert "super-secret-acled-pass" not in r_status.text
+
+    # Clear credentials completely
+    r_clr = client.post(
+        "/api/sitroom/domestic/acled-config",
+        json={"email": "", "password": "", "api_key": ""},
+    )
+    assert r_clr.status_code == 200
+    clr = r_clr.json()
+    assert clr["configured"] is False
+    assert clr["auth_mode"] == "none"
+    assert clr["has_password"] is False
+
+
+def test_acled_csv_xlsx_upload_and_population_max_invariant(sitroom_client, monkeypatch):
+    from datetime import datetime, timezone
+    import io
+    import openpyxl
+    from app.apps.sitroom import acled, crosscheck, domestic_intel
+
+    _, client = sitroom_client
+
+    assert acled.map_country_to_theater("Ukraine") == "ukraine"
+    assert acled.map_country_to_theater("Iran") == "iran_me"
+    assert acled.map_country_to_theater("United States") == "us_domestic"
+    assert acled.map_country_to_theater("Taiwan") == "indo_pacific"
+    assert acled.map_country_to_theater("Sudan") == "africa_other"
+    assert acled.map_country_to_theater("Haiti") == "americas_latam"
+
+    # CSV upload with multiple sub-event rows + multiple weeks for Kyiv & Donbas and US states
+    # Verify population_exposure is NEVER summed across sub-events OR weeks (max = 950000, not 2700000)
+    csv_body = (
+        "WEEK,REGION,COUNTRY,ADMIN1,DISORDER_TYPE,EVENT_TYPE,SUB_EVENT_TYPE,EVENTS,FATALITIES,POPULATION_EXPOSURE,CENTROID_LATITUDE,CENTROID_LONGITUDE\n"
+        "2026-12-05,Europe,Ukraine,Kyiv,Political violence,Explosions/Remote violence,Air/drone strike,14,3,950000,50.45,30.52\n"
+        "2026-12-05,Europe,Ukraine,Kyiv,Demonstrations,Protests,Peaceful protest,4,0,850000,50.45,30.52\n"
+        "2026-11-28,Europe,Ukraine,Kyiv,Political violence,Explosions/Remote violence,Air/drone strike,8,1,900000,50.45,30.52\n"
+        "2026-11-28,North America,United States,Indiana,Demonstrations,Protests,Peaceful protest,5,0,210000,39.85,-86.26\n"
+        "2026-12-05,North America,United States,Oregon,Political violence,Riots,Violent demonstration,3,1,320000,44.57,-122.07\n"
+    ).encode("utf-8")
+
+    r_up_csv = client.post(
+        "/api/sitroom/acled/upload",
+        data={"dataset_slug": "manual_upload"},
+        files={"file": ("acled_weekly_test.csv", csv_body, "text/csv")},
+    )
+    assert r_up_csv.status_code == 200, r_up_csv.text
+    csv_res = r_up_csv.json()
+    assert csv_res["imported_rows"] == 5
+    assert csv_res["latest_week"] == "2026-12-05"
+
+    # Check map-points aggregation for ukraine: events=26, fatalities=4, max_population_exposure=950000 (NOT summed!)
+    r_pts = client.get("/api/sitroom/acled/map-points?theater=ukraine&weeks=4")
+    assert r_pts.status_code == 200, r_pts.text
+    pts = r_pts.json()
+    assert pts["total_events"] == 26
+    assert pts["total_fatalities"] == 4
+    kyiv = next(p for p in pts["points"] if p["admin1"] == "Kyiv")
+    assert kyiv["events"] == 26
+    assert kyiv["fatalities"] == 4
+    assert kyiv["max_population_exposure"] == 950000
+
+    # Also test XLSX upload for Middle East
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Aggregated"
+    ws.append([
+        "WEEK", "REGION", "COUNTRY", "ADMIN1", "DISORDER_TYPE", "EVENT_TYPE",
+        "SUB_EVENT_TYPE", "EVENTS", "FATALITIES", "POPULATION_BEST",
+        "CENTROID_LATITUDE", "CENTROID_LONGITUDE",
+    ])
+    ws.append(["2026-12-05", "Middle East", "Iran", "Tehran", "Demonstrations", "Protests", "Peaceful protest", 7, 0, 1400000, 35.69, 51.39])
+    buf = io.BytesIO()
+    wb.save(buf)
+    r_up_xlsx = client.post(
+        "/api/sitroom/acled/upload",
+        data={"dataset_slug": "middle_east"},
+        files={"file": ("acled_me.xlsx", buf.getvalue(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
+    )
+    assert r_up_xlsx.status_code == 200, r_up_xlsx.text
+    assert r_up_xlsx.json()["imported_rows"] == 1
+
+    r_me_pts = client.get("/api/sitroom/acled/map-points?theater=iran_me&weeks=4")
+    assert r_me_pts.status_code == 200
+    assert r_me_pts.json()["points"][0]["admin1"] == "Tehran"
+
+    # Threat Cross-Check includes acled_weekly external benchmark offline without hitting live network
+    monkeypatch.setattr(crosscheck, "_fetch_state_dept_advisories", lambda: ([], False))
+    monkeypatch.setattr(crosscheck, "_fetch_reliefweb_reports", lambda: ([], False))
+    monkeypatch.setattr(crosscheck, "_fetch_gdacs_alerts", lambda: ([], False))
+    monkeypatch.setattr(crosscheck, "_fetch_cisa_kev", lambda: ({}, False))
+    monkeypatch.setattr(
+        crosscheck,
+        "get_polymarket_payload",
+        lambda conn, theater="all", limit=8, force=False: {"markets": [], "movers": [], "degraded": False},
+    )
+    monkeypatch.setattr(
+        crosscheck,
+        "get_market_impact",
+        lambda conn, force=False: {"proxies": [], "degraded": False},
+    )
+    monkeypatch.setattr(
+        crosscheck,
+        "get_theater_summaries",
+        lambda conn, force=False: [{"id": "ukraine", "escalation_score": 68, "alert_level": "HIGH", "surge_pct_24h": 15.0}],
+    )
+    crosscheck.invalidate_crosscheck_caches()
+    r_cc = client.get("/api/sitroom/threat-crosscheck?theater=ukraine&force=true")
+    assert r_cc.status_code == 200, r_cc.text
+    ext_srcs = r_cc.json()["external_sources"]
+    assert any(s["id"] == "acled_weekly" and s["available"] is True for s in ext_srcs)
+
+    # Domestic Intel consumes US rows from sitroom_acled_weekly directly with zero external ACLED API calls
+    monkeypatch.setattr(domestic_intel, "_fetch_openfema_declarations", lambda now: ({"count_30d": 0, "count_90d": 0, "monthly_avg_90d": 0.0, "recent": []}, [], False))
+    monkeypatch.setattr(domestic_intel, "_fetch_dhs_ntas", lambda now: ({"status": "quiet", "active_count": 0, "level": "Quiet", "headline": "None", "url": "https://www.dhs.gov"}, [], False))
+    monkeypatch.setattr(domestic_intel, "_fetch_cisa_ics", lambda now: ({"count_14d": 0, "grid_energy_14d": 0, "recent": []}, [], False))
+    monkeypatch.setattr(domestic_intel, "_fetch_ccc_csv_events", lambda now: ([], False))
+    monkeypatch.setattr(domestic_intel, "_fetch_gdelt_us_unrest", lambda now: ([], [], False))
+    monkeypatch.setattr(domestic_intel, "fetch_civil_directives", lambda conn, ground_truth=None, force=False: [])
+    monkeypatch.setattr(
+        domestic_intel,
+        "fetch_us_chatter_vs_reality",
+        lambda conn, ground_truth=None, directives=None, force=False: {
+            "chatter_index": 20,
+            "verdict": "CALM_BASELINE",
+            "verdict_label": "Calm Baseline",
+            "verdict_summary": "Calm",
+            "top_chatter_topics": [],
+            "quarantined": True,
+            "posts": [],
+            "sources_status": {"reddit": "ok", "bluesky": "ok"},
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+        },
+    )
+    domestic_intel.invalidate_domestic_intel_caches()
+    r_dom = client.get("/api/sitroom/domestic/overview?window=90d&force=true")
+    assert r_dom.status_code == 200, r_dom.text
+    gt = r_dom.json()["ground_truth"]
+    assert gt["sources_status"]["acled"] == "ok"
+    assert any(ev["source"] == "ACLED" and ev["city"] == "Oregon" for ev in gt["events"])
+
+
+def test_acled_myacled_login_html_link_discovery_and_sync(sitroom_client, monkeypatch):
+    import requests
+    from app.apps.sitroom import acled
+
+    _, client = sitroom_client
+    monkeypatch.setattr(acled, "_REGION_REQUEST_DELAY_S", 0.0)
+
+    class FakeSession:
+        def __init__(self):
+            self.cookies = requests.cookies.RequestsCookieJar()
+            self.posted_data = None
+
+        def get(self, url, **kwargs):
+            resp = MagicMock()
+            resp.url = str(url)
+            resp.headers = {}
+            if "/user/login" in str(url):
+                resp.status_code = 200
+                resp.text = (
+                    '<html><form id="user-login-form" action="/user/login" method="post">'
+                    '<input type="hidden" name="form_build_id" value="build-xyz">'
+                    '<input type="hidden" name="form_id" value="user_login_form">'
+                    '<input type="email" name="name" value="">'
+                    '<input type="password" name="pass" value="">'
+                    '<input type="text" name="url" value="">'
+                    '<input type="submit" name="op" value="Log in">'
+                    "</form></html>"
+                )
+            elif "aggregated-data-united-states-canada" in str(url):
+                # Direct CSV download response
+                resp.status_code = 200
+                resp.headers = {
+                    "Content-Type": "text/csv; charset=utf-8",
+                    "Content-Disposition": 'attachment; filename="usa_canada_weekly.csv"',
+                }
+                resp.content = (
+                    b"week,region,country,admin1,disorder_type,event_type,sub_event_type,events,fatalities,population_exposure,centroid_latitude,centroid_longitude\n"
+                    b"2026-12-05,North America,United States,Texas,Demonstrations,Protests,Peaceful protest,9,0,540000,31.05,-97.56\n"
+                )
+                resp.text = resp.content.decode("utf-8")
+            elif "aggregated-data-middle-east" in str(url):
+                # HTML landing page exposing a /sites/default/files/*.csv link
+                resp.status_code = 200
+                resp.headers = {"Content-Type": "text/html; charset=utf-8"}
+                resp.text = (
+                    '<html><body><h1>Middle East Aggregated</h1>'
+                    '<a href="/sites/default/files/middle_east_weekly.csv">Download Aggregated CSV</a>'
+                    "</body></html>"
+                )
+            elif "/sites/default/files/middle_east_weekly.csv" in str(url):
+                resp.status_code = 200
+                resp.headers = {"Content-Type": "text/csv; charset=utf-8"}
+                resp.content = (
+                    b"week,region,country,admin1,disorder_type,event_type,sub_event_type,events,fatalities,population_exposure,centroid_latitude,centroid_longitude\n"
+                    b"2026-12-05,Middle East,Lebanon,South,Political violence,Explosions/Remote violence,Shelling/artillery/missile attack,12,4,310000,33.27,35.20\n"
+                )
+                resp.text = resp.content.decode("utf-8")
+            else:
+                resp.status_code = 404
+                resp.text = ""
+            return resp
+
+        def post(self, url, data=None, **kwargs):
+            self.posted_data = data
+            self.cookies.set("SSESS1234", "valid-session-token")
+            resp = MagicMock()
+            resp.status_code = 200
+            resp.url = "https://acleddata.com/user/123"
+            resp.headers = {"Content-Type": "text/html"}
+            resp.text = "<html><body>Welcome to myACLED</body></html>"
+            return resp
+
+    fake_sess = FakeSession()
+    monkeypatch.setattr(acled.requests, "Session", lambda: fake_sess)
+
+    client.post(
+        "/api/sitroom/domestic/acled-config",
+        json={
+            "email": "analyst@example.org",
+            "password": "my-secret-password",
+            "regions": ["us_canada", "middle_east"],
+        },
+    )
+
+    r_sync = client.post("/api/sitroom/acled/sync", json={})
+    assert r_sync.status_code == 200, r_sync.text
+    sync_data = r_sync.json()
+    assert sync_data["status"] == "ok"
+    assert sync_data["imported_rows"] == 2
+    assert sync_data["latest_week"] == "2026-12-05"
+    assert fake_sess.posted_data["form_build_id"] == "build-xyz"
+    assert fake_sess.posted_data["url"] == ""
+
+    r_pts = client.get("/api/sitroom/acled/map-points?theater=iran_me&weeks=4")
+    assert r_pts.status_code == 200
+    assert any(p["country"] == "Lebanon" and p["events"] == 12 for p in r_pts.json()["points"])
+
+
+def test_acled_antibot_refusal_and_429_cooldown_persistence(sitroom_client, monkeypatch):
+    import requests
+    from app.apps.sitroom import acled
+
+    _, client = sitroom_client
+    monkeypatch.setattr(acled, "_REGION_REQUEST_DELAY_S", 0.0)
+
+    client.post(
+        "/api/sitroom/domestic/acled-config",
+        json={
+            "email": "analyst@example.org",
+            "password": "my-secret-password",
+            "regions": ["us_canada"],
+        },
+    )
+
+    # 1. Anti-bot Cloudflare Turnstile detection -> immediately refuses without bypassing
+    class TurnstileSession:
+        def __init__(self):
+            self.cookies = requests.cookies.RequestsCookieJar()
+
+        def get(self, url, **kwargs):
+            resp = MagicMock()
+            resp.status_code = 403
+            resp.url = str(url)
+            resp.headers = {"Content-Type": "text/html"}
+            resp.text = '<div class="cf-turnstile" data-sitekey="abc"></div>Verify you are human'
+            return resp
+
+    monkeypatch.setattr(acled.requests, "Session", lambda: TurnstileSession())
+    r_bot = client.post("/api/sitroom/acled/sync", json={})
+    assert r_bot.status_code == 200
+    assert r_bot.json()["status"] == "anti_bot_blocked"
+
+    # 2. HTTP 429 during sync -> persists cooldown and short-circuits next attempt
+    call_counter = {"n": 0}
+
+    class RateLimitedSession:
+        def __init__(self):
+            self.cookies = requests.cookies.RequestsCookieJar()
+
+        def get(self, url, **kwargs):
+            call_counter["n"] += 1
+            resp = MagicMock()
+            resp.status_code = 429
+            resp.url = str(url)
+            resp.headers = {"Retry-After": "900"}
+            resp.text = "Too Many Requests"
+            return resp
+
+    monkeypatch.setattr(acled.requests, "Session", lambda: RateLimitedSession())
+    r_429 = client.post("/api/sitroom/acled/sync", json={})
+    assert r_429.status_code == 200
+    assert r_429.json()["status"] == "rate_limited"
+    assert r_429.json()["cooldown_until"] is not None
+    assert call_counter["n"] == 1
+
+    # Immediate second call respects persisted SQLite cooldown and does zero HTTP requests
+    r_cached_cd = client.post("/api/sitroom/acled/sync", json={})
+    assert r_cached_cd.status_code == 200
+    assert r_cached_cd.json()["status"] == "rate_limited"
+    assert call_counter["n"] == 1
+
+
+def test_acled_xlsx_bad_dimension_a1_reset():
+    import io
+    import re
+    import zipfile
+    import openpyxl
+    from app.apps.sitroom import acled
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Sheet1"
+    ws.append([
+        "WEEK", "REGION", "COUNTRY", "ADMIN1", "EVENT_TYPE", "SUB_EVENT_TYPE",
+        "EVENTS", "FATALITIES", "POPULATION_EXPOSURE", "DISORDER_TYPE",
+        "CENTROID_LATITUDE", "CENTROID_LONGITUDE",
+    ])
+    ws.append([
+        "2026-11-28", "North America", "United States", "Indiana", "Protests",
+        "Peaceful protest", 6, 0, 250000, "Demonstrations", 39.85, -86.26,
+    ])
+    orig_buf = io.BytesIO()
+    wb.save(orig_buf)
+
+    # Corrupt <dimension ref="..."/> to <dimension ref="A1"/> like R's writexl/openxlsx exports
+    patched_buf = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(orig_buf.getvalue()), "r") as zin, zipfile.ZipFile(
+        patched_buf, "w", compression=zipfile.ZIP_DEFLATED
+    ) as zout:
+        for item in zin.infolist():
+            content = zin.read(item.filename)
+            if item.filename == "xl/worksheets/sheet1.xml":
+                xml_txt = content.decode("utf-8")
+                xml_txt = re.sub(r'<dimension\s+ref="[^"]+"\s*/>', '<dimension ref="A1"/>', xml_txt)
+                content = xml_txt.encode("utf-8")
+            zout.writestr(item, content)
+
+    rows = acled.parse_acled_aggregated_bytes(
+        patched_buf.getvalue(),
+        filename="US-and-Canada_aggregated.xlsx",
+        dataset_slug="us_canada",
+    )
+    assert len(rows) == 1
+    assert rows[0]["country"] == "United States"
+    assert rows[0]["admin1"] == "Indiana"
+    assert rows[0]["events"] == 6
+    assert rows[0]["population_exposure"] == 250000
+
+
+def test_sitroom_living_pdb_update_and_local_mode(sitroom_client, monkeypatch):
+    from app.apps.sitroom import ai_brief, intel
+
+    def mock_get(url, params=None, headers=None, timeout=10):
+        resp = MagicMock()
+        resp.status_code = 200
+        if "doc/doc" in url:
+            resp.json.return_value = {"timeline": [{"data": [{"date": "20261207T000000Z", "value": 30}]}]}
+        else:
+            resp.text = _mock_rss_xml(
+                "Naval escort standoff escalates near Hormuz shipping channel",
+                "https://example.com/hormuz-pdb-update",
+            )
+        return resp
+
+    monkeypatch.setattr(intel.requests, "get", mock_get)
+    monkeypatch.setattr(intel.yf, "download", lambda *a, **kw: pd.DataFrame())
+
+    db_file, client = sitroom_client
+    conn = database.get_connection(db_file)
+    try:
+        database.save_core_settings(conn, {"gemini_api_key": "fake-key"})
+        conn.execute(
+            "INSERT INTO stocks (symbol, yahoo_symbol, name, price, sector, industry, is_benchmark, in_watchlist) VALUES ('LMT', 'LMT', 'Lockheed Martin', 510.0, 'Industrials', 'Aerospace & Defense', 0, 1)"
+        )
+        conn.execute(
+            "INSERT INTO portfolio_holdings (symbol, shares, avg_cost, notes, updated_at) VALUES ('LMT', 5, 470.0, '', '2026-12-07T00:00:00Z')"
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    cloud_calls = {"n": 0}
+    local_calls = {"n": 0}
+
+    def fake_cloud_pdb(*a, **kw):
+        cloud_calls["n"] += 1
+        return {
+            "headline": "Morning Baseline: Strait Readiness Elevated",
+            "overall_posture": "ELEVATED",
+            "executive_summary": "Baseline shipping watch across Hormuz and Red Sea.",
+            "theater_bullets": [
+                {"theater": "Iran & Middle East", "status": "ELEVATED", "summary": "Patrol density above normal."},
+            ],
+            "top_escalation_risks": ["Tanker interdiction"],
+            "portfolio_action_notes": ["LMT holds defensive hedge value"],
+            "watch_next_24h": ["CENTCOM transit advisories"],
+            "confidence_note": "Cloud Gemini baseline.",
+        }
+
+    def fake_local_update(*a, **kw):
+        local_calls["n"] += 1
+        if local_calls["n"] == 1:
+            return (
+                {
+                    "headline": "Intraday Escalation: Hormuz Escort Confrontation",
+                    "overall_posture": "HIGH",
+                    "what_changed": ["Direct escort standoff near Hormuz Strait"],
+                    "action_watch": ["Monitor UKMTO maritime alert updates"],
+                },
+                "local:gemma-4-test",
+            )
+        return (
+            {
+                "headline": "Fresh Local Baseline",
+                "overall_posture": "GUARDED",
+                "executive_summary": "Local Gemma 4 full baseline rebuild.",
+                "theater_bullets": [],
+                "top_escalation_risks": ["Routine monitoring"],
+                "portfolio_action_notes": [],
+                "watch_next_24h": ["Overnight radar tracks"],
+                "confidence_note": "Local Gemma 4 baseline.",
+            },
+            "local:gemma-4-test",
+        )
+
+    monkeypatch.setattr(ai_brief, "call_gemini_json", fake_cloud_pdb)
+    monkeypatch.setattr(ai_brief, "call_local_loaded_json", fake_local_update)
+
+    # Bump iran_me theater score for check-in so deltas_vs_baseline records +8
+    orig_get_flashpoints = ai_brief.get_flashpoints_radar
+    bump_flag = {"on": False}
+
+    def bumped_flashpoints(c, *, force=False):
+        res = orig_get_flashpoints(c, force=force)
+        if bump_flag["on"]:
+            for a in res.get("alerts") or []:
+                if a.get("theater") == "iran_me":
+                    a["escalation_score"] = int(a.get("escalation_score") or 0) + 8
+        return res
+
+    monkeypatch.setattr(ai_brief, "get_flashpoints_radar", bumped_flashpoints)
+
+    # 1. Morning baseline (Cloud)
+    r_base = client.post("/api/sitroom/global-brief")
+    assert r_base.status_code == 200, r_base.text
+    b0 = r_base.json()
+    assert b0["overall_posture"] == "ELEVATED"
+    assert b0["current_posture"] == "ELEVATED"
+    assert b0["updates"] == []
+    assert b0["baseline_snapshot"] is not None
+    assert cloud_calls["n"] == 1
+
+    bump_flag["on"] = True
+
+    # 2. Append intraday check-in via Local Gemma 4
+    r_upd = client.post("/api/sitroom/global-brief/update?local_only=true")
+    assert r_upd.status_code == 200, r_upd.text
+    u_data = r_upd.json()
+    assert local_calls["n"] == 1
+    assert u_data["headline"] == "Morning Baseline: Strait Readiness Elevated"
+    assert u_data["overall_posture"] == "ELEVATED"
+    assert u_data["current_headline"] == "Intraday Escalation: Hormuz Escort Confrontation"
+    assert u_data["current_posture"] == "HIGH"
+    assert len(u_data["updates"]) == 1
+    upd = u_data["updates"][0]
+    assert upd["posture_shifted"] is True
+    assert upd["overall_posture"] == "HIGH"
+    assert upd["action_watch"] == ["Monitor UKMTO maritime alert updates"]
+    assert upd["model"] == "local:gemma-4-test"
+    assert upd["deltas_vs_baseline"]["theater_score_deltas"].get("iran_me") == 8
+
+    # 3. Persisted on GET /api/sitroom/global-brief
+    r_get = client.get("/api/sitroom/global-brief")
+    assert r_get.status_code == 200
+    cached_brief = r_get.json()["brief"]
+    assert len(cached_brief["updates"]) == 1
+    assert cached_brief["current_posture"] == "HIGH"
+
+    # 4. Full rebuild in local_only mode
+    r_local_full = client.post("/api/sitroom/global-brief?force=true&local_only=true")
+    assert r_local_full.status_code == 200, r_local_full.text
+    assert local_calls["n"] == 2
+    assert r_local_full.json()["headline"] == "Fresh Local Baseline"
+    assert r_local_full.json()["model"] == "local:gemma-4-test"
+    assert r_local_full.json()["updates"] == []
+
+
+def test_sitroom_theater_detail_exposed_holdings_and_alpha_lock(sitroom_client):
+    _, client = sitroom_client
+    from app.core.database import get_connection
+
+    conn = get_connection()
+    try:
+        conn.execute(
+            "INSERT INTO stocks (symbol, yahoo_symbol, name, price, sector, industry, is_benchmark, in_watchlist) VALUES ('TSM', 'TSM', 'TSMC', 190.0, 'Technology', 'Semiconductors', 0, 1)"
+        )
+        conn.execute(
+            "INSERT INTO portfolio_holdings (symbol, shares, avg_cost, notes, updated_at) VALUES ('TSM', 20, 150.0, '', '2026-12-10T00:00:00Z')"
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    r_pin = client.post("/api/alpha-lock/setup", json={"pin": "2468"})
+    assert r_pin.status_code == 200
+
+    # Unlocked -> exposed holdings for indo_pacific includes TSM
+    r_open = client.get("/api/sitroom/theaters/indo_pacific")
+    assert r_open.status_code == 200, r_open.text
+    d_open = r_open.json()
+    assert d_open["alpha_locked"] is False
+    assert any(h["symbol"] == "TSM" for h in d_open["exposed_holdings"])
+
+    # Locked -> stripped
+    client.cookies.clear()
+    r_locked = client.get("/api/sitroom/theaters/indo_pacific")
+    assert r_locked.status_code == 200
+    d_locked = r_locked.json()
+    assert d_locked["alpha_locked"] is True
+    assert d_locked["exposed_holdings"] == []
+
+
+def test_sitroom_telemetry_mil_air_parsing_and_ratelimit_persistence(sitroom_client, monkeypatch):
+    from app.apps.sitroom import telemetry
+
+    _, client = sitroom_client
+    telemetry.invalidate_telemetry_caches()
+    calls = {"n": 0}
+
+    def fake_adsb_get(url, headers=None, timeout=10):
+        calls["n"] += 1
+        resp = MagicMock()
+        resp.status_code = 200
+        resp.headers = {
+            "x-ratelimit-remaining": "3",  # < 8 triggers persisted cooldown
+            "x-ratelimit-reset": "600",
+        }
+        resp.json.return_value = {
+            "ac": [
+                {
+                    "hex": "ae01a1",
+                    "flight": "FORTE11 ",
+                    "r": "10-2045",
+                    "t": "RQ4",
+                    "alt_baro": 52000,
+                    "gs": 325.4,
+                    "true_heading": 115.0,
+                    "squawk": "5421",
+                    "lat": 44.2,
+                    "lon": 31.8,  # ukraine / Black Sea
+                },
+                {
+                    "hex": "ae02b2",
+                    "flight": "LAGR220",
+                    "r": "62-3540",
+                    "t": "K35R",
+                    "alt_baro": 28000,
+                    "gs": 440.0,
+                    "track": 90.0,
+                    "lat": 26.8,
+                    "lon": 54.0,  # iran_me
+                },
+                {
+                    "hex": "nopos",
+                    "flight": "NODATA",
+                },
+            ]
+        }
+        return resp
+
+    monkeypatch.setattr(telemetry.requests, "get", fake_adsb_get)
+
+    r1 = client.get("/api/sitroom/telemetry/mil-air?theater=global")
+    assert r1.status_code == 200, r1.text
+    d1 = r1.json()
+    assert d1["total"] == 2
+    assert d1["by_theater"]["ukraine"] == 1
+    assert d1["by_theater"]["iran_me"] == 1
+    assert d1["by_role"]["recon"] == 1
+    assert d1["by_role"]["tanker"] == 1
+    assert d1["rate_limited"] is True
+    assert calls["n"] == 1
+
+    # Theater filter
+    r_ukr = client.get("/api/sitroom/telemetry/mil-air?theater=ukraine")
+    assert r_ukr.status_code == 200
+    assert len(r_ukr.json()["aircraft"]) == 1
+    assert r_ukr.json()["aircraft"][0]["callsign"] == "FORTE11"
+    assert calls["n"] == 1  # served from cache
+
+    # Forced refresh after memory invalidation still respects SQLite persisted cooldown & skips HTTP
+    telemetry.invalidate_telemetry_caches()
+    r_cd = client.get("/api/sitroom/telemetry/mil-air?theater=global&force=true")
+    assert r_cd.status_code == 200
+    assert r_cd.json()["rate_limited"] is True
+    assert r_cd.json()["total"] == 2
+    assert calls["n"] == 1
+
+
+def test_sitroom_telemetry_hazards_usgs_eonet_noaa_and_fab_zone(sitroom_client, monkeypatch):
+    from app.apps.sitroom import telemetry
+
+    _, client = sitroom_client
+    telemetry.invalidate_telemetry_caches()
+
+    def fake_haz_get(url, params=None, headers=None, timeout=10):
+        resp = MagicMock()
+        resp.status_code = 200
+        resp.headers = {}
+        if "earthquake.usgs.gov" in url:
+            resp.json.return_value = {
+                "features": [
+                    {
+                        "id": "us_hualien",
+                        "properties": {
+                            "mag": 5.8,
+                            "place": "14 km ENE of Hualien, Taiwan",
+                            "time": 1797367855000,
+                            "tsunami": 0,
+                            "url": "https://earthquake.usgs.gov/earthquakes/eventpage/us_hualien",
+                        },
+                        "geometry": {"coordinates": [121.65, 24.02, 18.4]},
+                    },
+                    {
+                        "id": "us_ak",
+                        "properties": {
+                            "mag": 4.7,
+                            "place": "120 km S of Anchorage, Alaska",
+                            "time": 1797360000000,
+                            "tsunami": 0,
+                            "url": "https://earthquake.usgs.gov/earthquakes/eventpage/us_ak",
+                        },
+                        "geometry": {"coordinates": [-149.8, 60.1, 35.0]},
+                    },
+                ]
+            }
+        elif "eonet.gsfc.nasa.gov" in url:
+            resp.json.return_value = {
+                "events": [
+                    {
+                        "id": "EONET_991",
+                        "title": "California Canyon Wildfire",
+                        "categories": [{"id": "wildfires", "title": "Wildfires"}],
+                        "sources": [{"id": "InciWeb", "url": "https://inciweb.wildfire.gov/"}],
+                        "geometry": [{"type": "Point", "coordinates": [-118.4, 34.2], "date": "2026-12-15T12:00:00Z"}],
+                    }
+                ]
+            }
+        elif "noaa-planetary-k-index" in url:
+            resp.json.return_value = [
+                {"time_tag": "2026-12-15T15:00:00", "Kp": 6.33},
+                {"time_tag": "2026-12-15T18:00:00", "Kp": 5.67},
+            ]
+        elif "products/alerts.json" in url:
+            resp.json.return_value = [
+                {
+                    "product_id": "K06A",
+                    "issue_datetime": "2026-12-15 16:00:00",
+                    "message": "Space Weather Message Code: ALTK06\r\nALERT: Geomagnetic K-index of 6\r\nCategory: G2 Moderate",
+                }
+            ]
+        else:
+            resp.json.return_value = {}
+        return resp
+
+    monkeypatch.setattr(telemetry.requests, "get", fake_haz_get)
+
+    r = client.get("/api/sitroom/telemetry/hazards?theater=global")
+    assert r.status_code == 200, r.text
+    d = r.json()
+    assert d["earthquake_count"] == 2
+    assert d["eonet_count"] == 1
+    assert len(d["fab_zone_alerts"]) == 1
+    assert d["fab_zone_alerts"][0]["fab_zone_name"] == "Taiwan Fab Corridor"
+    assert d["space_weather"]["storm_scale"] == "G2"
+    assert "G2" in d["space_weather"]["storm_label"]
+    assert d["space_weather"]["alerts"][0]["product_id"] == "K06A"
+
+
+def test_sitroom_telemetry_ioda_outages_and_federal_register_directives(sitroom_client, monkeypatch):
+    from datetime import datetime, timezone
+    from app.apps.sitroom import crosscheck, domestic_intel, telemetry
+
+    _, client = sitroom_client
+    telemetry.invalidate_telemetry_caches()
+    domestic_intel.invalidate_domestic_intel_caches()
+
+    now_epoch = int(datetime.now(timezone.utc).timestamp())
+
+    def fake_ext_get(url, params=None, headers=None, timeout=10):
+        resp = MagicMock()
+        resp.status_code = 200
+        resp.headers = {}
+        if "ioda.inetintel" in url:
+            resp.json.return_value = {
+                "data": [
+                    {
+                        "datasource": "bgp",
+                        "entity": {"code": "IR", "name": "Iran", "type": "country"},
+                        "time": now_epoch - 600,
+                        "level": "critical",
+                        "condition": "< 0.25",
+                        "value": 12.0,
+                        "historyValue": 95.0,
+                    },
+                    {
+                        "datasource": "merit-nt",
+                        "entity": {"code": "DE", "name": "Germany", "type": "country"},
+                        "time": now_epoch - 300,
+                        "level": "normal",
+                        "condition": "normal",
+                    },
+                ]
+            }
+        elif "federalregister.gov" in url:
+            if (params or {}).get("conditions[presidential_document_type][]") == "executive_order":
+                resp.json.return_value = {
+                    "results": [
+                        {
+                            "document_number": "2026-29001",
+                            "title": "Executive Order on Critical Energy Grid Resilience",
+                            "type": "Presidential Document",
+                            "abstract": "Directs agencies on grid defense.",
+                            "html_url": "https://www.federalregister.gov/d/2026-29001",
+                            "publication_date": "2026-12-15",
+                            "agencies": [{"name": "Executive Office of the President"}],
+                        }
+                    ]
+                }
+            else:
+                resp.json.return_value = {
+                    "results": [
+                        {
+                            "document_number": "2026-29002",
+                            "title": "Notice on Semiconductor Export Control Entity List Update",
+                            "type": "Rule",
+                            "abstract": "BIS adds entities under Export Administration Regulations.",
+                            "html_url": "https://www.federalregister.gov/d/2026-29002",
+                            "publication_date": "2026-12-15",
+                            "agencies": [{"name": "Industry and Security Bureau"}],
+                        }
+                    ]
+                }
+        else:
+            resp.status_code = 404
+            resp.text = ""
+            resp.json.return_value = {}
+        return resp
+
+    monkeypatch.setattr(telemetry.requests, "get", fake_ext_get)
+    monkeypatch.setattr(crosscheck.requests, "get", fake_ext_get)
+    monkeypatch.setattr(domestic_intel.requests, "get", fake_ext_get)
+
+    r_out = client.get("/api/sitroom/telemetry/outages?theater=iran_me")
+    assert r_out.status_code == 200, r_out.text
+    out_d = r_out.json()
+    assert out_d["total_active"] == 1
+    assert out_d["alerts"][0]["country_code"] == "IR"
+    assert out_d["alerts"][0]["level"] == "critical"
+
+    # CrossCheck reflects IODA outage for iran_me
+    r_cc = client.get("/api/sitroom/threat-crosscheck?theater=iran_me")
+    assert r_cc.status_code == 200
+    ioda_srcs = [s for s in r_cc.json()["external_sources"] if s["id"] == "ioda_outages"]
+    assert len(ioda_srcs) == 1
+    assert ioda_srcs[0]["available"] is True
+    assert "Iran" in ioda_srcs[0]["summary"]
+
+    # Federal Register filings appear via dedicated endpoint AND Domestic Primary Agency Directives
+    r_fr = client.get("/api/sitroom/telemetry/federal-register")
+    assert r_fr.status_code == 200
+    assert r_fr.json()["total"] == 2
+    cats = {d["document_number"]: d["category"] for d in r_fr.json()["documents"]}
+    assert cats["2026-29001"] == "executive_order"
+    assert cats["2026-29002"] == "bis_export_control"
+
+    r_dom = client.get("/api/sitroom/domestic/overview?window=90d")
+    assert r_dom.status_code == 200
+    dirs = r_dom.json()["directives"]
+    assert any(
+        d["agency_or_source"] == "BIS (Commerce)"
+        and "Semiconductor Export Control" in d["title"]
+        and d["source_tier"] == "primary_agency"
+        for d in dirs
+    )
+
+
+def test_sitroom_kalshi_merges_with_polymarket_and_filters_sports(sitroom_client, monkeypatch):
+    from app.apps.sitroom import polymarket
+
+    _, client = sitroom_client
+    polymarket.invalidate_polymarket_cache()
+
+    poly_events = [
+        {
+            "id": "ev_poly_taiwan",
+            "slug": "taiwan-blockade-test",
+            "title": "Taiwan naval blockade in 2026?",
+            "description": "PLA military blockade",
+            "markets": [
+                {
+                    "id": "pm_tw",
+                    "question": "Taiwan blockade?",
+                    "outcomes": '["Yes", "No"]',
+                    "outcomePrices": '["0.15", "0.85"]',
+                    "oneDayPriceChange": 0.03,
+                    "volume24hr": 150000.0,
+                    "volumeNum": 600000.0,
+                    "liquidityNum": 50000.0,
+                    "active": True,
+                    "closed": False,
+                }
+            ],
+        }
+    ]
+    kalshi_resp = {
+        "events": [
+            {
+                "event_ticker": "KXTARIFFCHINA-26",
+                "title": "US imposes additional tariffs on China semiconductors in 2026?",
+                "category": "Economics",
+                "markets": [
+                    {
+                        "ticker": "KXTARIFFCHINA-26-Y",
+                        "title": "Will US impose new China chip tariffs?",
+                        "yes_sub_title": "By Dec 2026",
+                        "last_price_dollars": "0.6200",
+                        "previous_price_dollars": "0.5100",
+                        "volume_24h_fp": "85000.00",
+                        "volume_fp": "210000.00",
+                        "open_interest_fp": "44000.00",
+                        "close_time": "2026-12-31T00:00:00Z",
+                    }
+                ],
+            },
+            {
+                "event_ticker": "KXNBA-FINAL",
+                "title": "Who wins the NBA finals?",
+                "category": "Sports",
+                "markets": [
+                    {
+                        "ticker": "KXNBA-FINAL-BOS",
+                        "title": "Boston Celtics win?",
+                        "last_price_dollars": "0.3500",
+                        "volume_24h_fp": "900000.00",
+                        "volume_fp": "2000000.00",
+                    }
+                ],
+            },
+        ]
+    }
+
+    def fake_pm_get(url, params=None, headers=None, timeout=10):
+        resp = MagicMock()
+        resp.status_code = 200
+        if "kalshi.com" in url:
+            resp.json.return_value = kalshi_resp
+        else:
+            resp.json.return_value = poly_events
+        return resp
+
+    monkeypatch.setattr(polymarket.requests, "get", fake_pm_get)
+
+    r = client.get("/api/sitroom/prediction-markets?force=true")
+    assert r.status_code == 200, r.text
+    mkts = r.json()["markets"]
+    assert len(mkts) == 2  # Sports contract filtered out
+    by_src = {m["source"]: m for m in mkts}
+    assert "Polymarket" in by_src
+    assert "Kalshi" in by_src
+    k = by_src["Kalshi"]
+    assert k["yes_prob"] == pytest.approx(62.0)
+    assert k["change_24h_pts"] == pytest.approx(11.0)
+    assert k["volume_24h"] == pytest.approx(85000.0)
+
+
+def test_sitroom_domestic_chatter_lemmy_mastodon_hn_fallback(sitroom_client, monkeypatch):
+    from datetime import datetime, timezone
+    from app.apps.sitroom import domestic_intel
+
+    _, client = sitroom_client
+    domestic_intel.invalidate_domestic_intel_caches()
+    now_iso = datetime.now(timezone.utc).isoformat()
+
+    def fake_get(url, params=None, headers=None, timeout=8, **_kw):
+        resp = MagicMock()
+        resp.status_code = 200
+        if "reddit.com" in url or "bsky.app" in url:
+            resp.status_code = 403
+            resp.text = "Forbidden"
+            resp.json.return_value = {}
+        elif "lemmy.world" in url:
+            resp.json.return_value = {
+                "posts": [
+                    {
+                        "post": {
+                            "id": 9001,
+                            "name": "National guard deployments discussed ahead of citywide protest",
+                            "ap_id": "https://lemmy.world/post/9001",
+                            "published": now_iso,
+                        },
+                        "counts": {"score": 140, "comments": 35},
+                        "community": {"name": "news"},
+                    }
+                ]
+            }
+        elif "mastodon.social" in url:
+            resp.json.return_value = [
+                {
+                    "id": "masto-77",
+                    "language": "en",
+                    "created_at": now_iso,
+                    "url": "https://mastodon.social/@civic/77",
+                    "content": "<p>Unconfirmed power grid substation rumors spreading online tonight</p>",
+                    "account": {"acct": "civic@mastodon.social"},
+                    "favourites_count": 42,
+                    "reblogs_count": 19,
+                    "replies_count": 6,
+                }
+            ]
+        elif "hn.algolia.com" in url:
+            resp.json.return_value = {
+                "hits": [
+                    {
+                        "objectID": "44110",
+                        "title": "CISA warns of critical cyberattack campaign targeting utilities",
+                        "url": "https://example.org/cisa-hn",
+                        "author": "secanalyst",
+                        "points": 210,
+                        "num_comments": 55,
+                        "created_at": now_iso,
+                    }
+                ]
+            }
+        elif "fema.gov/api/open" in url:
+            resp.json.return_value = {"DisasterDeclarationsSummaries": []}
+        elif "dhs.gov/ntas" in url or "dhs.gov/news-releases" in url or "cisa.gov" in url or "news.google.com" in url:
+            resp.text = "<rss><channel></channel></rss>"
+        elif "api.acleddata.com" in url or "api.gdeltproject.org" in url:
+            resp.json.return_value = {}
+        else:
+            resp.status_code = 404
+            resp.text = ""
+            resp.json.return_value = {}
+        return resp
+
+    monkeypatch.setattr(domestic_intel.requests, "get", fake_get)
+
+    r = client.get("/api/sitroom/domestic/overview?window=90d")
+    assert r.status_code == 200, r.text
+    ch = r.json()["chatter"]
+    platforms = {p["platform"] for p in ch["posts"]}
+    assert {"Lemmy", "Mastodon", "Hacker News"}.issubset(platforms)
+    assert ch["sources_status"]["lemmy"] == "ok"
+    assert ch["sources_status"]["mastodon"] == "ok"
+    assert ch["sources_status"]["hacker_news"] == "ok"
+    assert ch["sources_status"]["reddit"] == "degraded"
+    assert ch["sources_status"]["bluesky"] == "degraded"
+    assert len(ch["top_chatter_topics"]) >= 1
+
+
+def test_sitroom_reliefweb_rss_parsing_and_kyiv_independent_migration(tmp_path, monkeypatch):
+    from app.apps.sitroom import crosscheck, schema
+
+    rss_xml = """<?xml version="1.0" encoding="utf-8"?>
+    <rss version="2.0"><channel>
+      <item>
+        <title>Ukraine Flash Update: Energy Infrastructure Needs</title>
+        <link>https://reliefweb.int/report/ukraine/ukraine-flash-update-1</link>
+        <pubDate>Tue, 15 Dec 2026 20:00:00 +0000</pubDate>
+      </item>
+    </channel></rss>"""
+    mock_resp = MagicMock()
+    mock_resp.status_code = 200
+    mock_resp.text = rss_xml
+    monkeypatch.setattr(crosscheck.requests, "get", lambda *a, **kw: mock_resp)
+
+    items, deg = crosscheck._fetch_reliefweb_reports()
+    assert deg is False
+    assert len(items) == 1
+    assert "ukraine" in items[0]["countries"]
+    assert items[0]["created_at"].startswith("2026-12-15T20:00:00")
+
+    # Legacy DB migration replaces dead kyivindependent.com/feed/ with site:kyivindependent.com RSS
+    db_file = tmp_path / "legacy_migrate.db"
+    database.init_db(db_file)
+    conn = database.get_connection(db_file)
+    try:
+        conn.execute(
+            "UPDATE sitroom_rss_feeds SET url = 'https://kyivindependent.com/feed/' WHERE name = 'Kyiv Independent'"
+        )
+        conn.execute("DELETE FROM sitroom_snapshot_cache WHERE cache_key = 'meta:feeds_kyiv_ind_v1_migrated'")
+        conn.commit()
+
+        schema.init_sitroom_schema(conn)
+        row = conn.execute("SELECT url FROM sitroom_rss_feeds WHERE name = 'Kyiv Independent'").fetchone()
+        assert row is not None
+        assert "site:kyivindependent.com" in row["url"]
+    finally:
+        conn.close()
+
+
+
+
+
+

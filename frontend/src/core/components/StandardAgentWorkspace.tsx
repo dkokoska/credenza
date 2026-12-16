@@ -14,6 +14,7 @@ import {
   Trash2,
 } from "lucide-react";
 import type { AppId } from "../types";
+import { FormattedMarkdown } from "./FormattedMarkdown";
 import { LiveVoicePanel } from "./LiveVoicePanel";
 
 export interface AgentSamplePrompt {
@@ -537,7 +538,9 @@ export const StandardAgentWorkspace: React.FC<Props> = ({
                     </div>
                   )}
 
-                  <div className="text-slate-200 whitespace-pre-wrap leading-relaxed">{m.content}</div>
+                  <div className="text-slate-200 leading-relaxed">
+                    <FormattedMarkdown content={m.content} size="drawer" onNavigateHash={onNavigateHash} />
+                  </div>
 
                   {m.cards.length > 0 && (
                     <div className="pt-2 border-t border-slate-800 grid grid-cols-1 md:grid-cols-2 gap-2">

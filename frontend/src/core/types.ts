@@ -1,12 +1,26 @@
 import type React from "react";
 
-export type AppId = "stocks" | "baseball" | "chef" | "photos" | "sitroom" | "watchroom" | "trips" | "games" | "sidequest";
+export type AppId =
+  | "stocks"
+  | "baseball"
+  | "chef"
+  | "photos"
+  | "sitroom"
+  | "watchroom"
+  | "trips"
+  | "games"
+  | "sidequest"
+  | (string & {});
+
+export type AppCategory = "command" | "home" | "play";
+export type JobLane = "fast" | "batch_gpu";
 
 export interface AppNavItem {
   id: string;
   label: string;
   hash: string;
   icon: React.ReactNode;
+  section?: string;
 }
 
 export interface AppShellProps {
@@ -17,6 +31,7 @@ export interface AppShellProps {
 
 export interface AppManifest {
   id: AppId;
+  category: AppCategory;
   name: string;
   subtitle: string;
   pageTitle: string;
@@ -35,6 +50,7 @@ export interface RegisteredAppMeta {
   name: string;
   subtitle: string;
   description: string;
+  category?: AppCategory;
   default_enabled: boolean;
 }
 
@@ -43,6 +59,7 @@ export interface RegisteredJobMeta {
   app_id: string;
   name: string;
   description: string;
+  lane?: JobLane;
   default_enabled: boolean;
   requires_local_llm?: boolean;
   default_interval_sec?: number;
@@ -68,6 +85,7 @@ export interface BackgroundJobRuntimeStatus {
   app_id: string;
   name: string;
   description: string;
+  lane?: JobLane;
   requires_local_llm: boolean;
   enabled: boolean;
   parent_app_enabled: boolean;
@@ -96,6 +114,8 @@ export interface BackgroundJobsStatusResponse {
   market_refresh_schedule: MarketRefreshScheduleConfig;
   local_llm_enabled: boolean;
   local_llm_interactive_busy: boolean;
+  batch_gpu_lane_paused?: boolean;
+  active_batch_gpu_job?: string | null;
   jobs: BackgroundJobRuntimeStatus[];
   generated_at: string;
 }
@@ -159,12 +179,14 @@ export interface SystemSettingsResponse {
   ticketmaster_api_key_masked?: string;
   home_city?: string;
   home_airport?: string;
+  ui_theme?: string;
   enabled_apps: Record<string, boolean>;
   background_jobs: Record<string, boolean>;
   job_intervals_sec?: Record<string, number>;
   chef_flux_batch_size?: number;
   chef_flux_gpu_batch_size?: number;
   photos_vision_batch_size?: number;
+  batch_gpu_lane_paused?: boolean;
   market_refresh_schedule?: MarketRefreshScheduleConfig;
   registered_apps: RegisteredAppMeta[];
   registered_jobs: RegisteredJobMeta[];
@@ -189,12 +211,14 @@ export interface SystemSettingsUpdate {
   clear_ticketmaster_api_key?: boolean;
   home_city?: string;
   home_airport?: string;
+  ui_theme?: string;
   enabled_apps?: Record<string, boolean>;
   background_jobs?: Record<string, boolean>;
   job_intervals_sec?: Record<string, number>;
   chef_flux_batch_size?: number;
   chef_flux_gpu_batch_size?: number;
   photos_vision_batch_size?: number;
+  batch_gpu_lane_paused?: boolean;
   market_refresh_schedule?: Partial<MarketRefreshScheduleConfig>;
 }
 
@@ -223,24 +247,6 @@ export interface DeskWeatherResponse {
   daily: DeskWeatherDay[];
   updated_at: string;
   source: string;
-}
-
-export interface DeskAskMessage {
-  role: "user" | "assistant";
-  text: string;
-  model_used?: string;
-}
-
-export interface DeskAskRequest {
-  question: string;
-  history?: { role: "user" | "assistant"; text: string }[];
-  provider?: "auto" | "local" | "cloud";
-}
-
-export interface DeskAskResponse {
-  answer: string;
-  model_used: string;
-  provider_used: string;
 }
 
 export interface DeskWindowDockRequest {
@@ -486,8 +492,10 @@ export interface ServerStatusResponse {
 export interface ServerLogsResponse {
   stdout: string[];
   stderr: string[];
+  control?: string[];
   stdout_path: string;
   stderr_path: string;
+  control_path?: string;
 }
 
 export interface ServerActionResponse {
@@ -504,4 +512,290 @@ export interface SchedulerControlResponse {
   action: "start" | "stop" | string;
   scheduler_running: boolean;
   message: string;
+}
+
+export interface AlphaLockStatus {
+  enabled: boolean;
+  unlocked: boolean;
+}
+
+export interface AlphaTrustedDevice {
+  ip: string;
+  label: string;
+}
+
+export interface AlphaLockSettingsResponse {
+  enabled: boolean;
+  bypass_localhost: boolean;
+  trusted_ips?: AlphaTrustedDevice[];
+  client_ip?: string;
+}
+
+export interface DailyBriefingEditorialNote {
+  date_et: string;
+  headline: string;
+  deck: string;
+  body: string;
+  bullets: string[];
+  generated_at: string;
+  model: string;
+  provider: string;
+  alpha_locked: boolean;
+  cached?: boolean;
+}
+
+export interface DailyBriefingResponse {
+  meta: {
+    generated_at: string;
+    date_et?: string;
+    date_label: string;
+    greeting: string;
+    alpha_locked: boolean;
+    telegram_ready: boolean;
+  };
+  alpha: {
+    enabled: boolean;
+    locked: boolean;
+    regime?: string;
+    indices?: Array<{
+      symbol: string;
+      name: string;
+      price: number | null;
+      change_pct: number | null;
+    }>;
+    commodities?: Array<{
+      symbol: string;
+      name: string;
+      price: number | null;
+      change_pct: number | null;
+    }>;
+    tactical?: {
+      composite_score?: number | null;
+      regime?: string;
+    } | null;
+    portfolio?: {
+      total_value: number;
+      cash: number;
+      day_pnl: number;
+      day_pnl_pct: number | null;
+      holding_count: number;
+      top_movers: Array<{
+        symbol: string;
+        price: number | null;
+        change_pct: number | null;
+      }>;
+    };
+    prebuy?: {
+      in_buy_zone_count: number;
+      in_buy_zone: Array<{
+        symbol: string;
+        current_price: number | null;
+        target_price: number | null;
+        distance_pct: number | null;
+      }>;
+    };
+  };
+  briefcase: {
+    enabled: boolean;
+    global_brief: {
+      headline: string;
+      summary: string;
+      alert_level: string;
+      generated_at: string;
+    } | null;
+    osint_triage: {
+      cluster_count: number;
+      watch_alert_count: number;
+      summary: string;
+      generated_at: string;
+    } | null;
+    theater_deltas: Array<{
+      theater: string;
+      escalation_score: number;
+      delta: number;
+      high_crit_count: number;
+      article_count: number;
+      metric_date: string;
+    }>;
+    top_headlines?: Array<{
+      title: string;
+      source: string;
+      theater: string;
+      severity: string;
+      url: string;
+    }>;
+    watch_rules_count: number;
+    domestic_headline: string;
+    domestic_updated_at: string | null;
+  };
+  chef: {
+    enabled: boolean;
+    today_meals: Array<{
+      id: number;
+      plan_date: string;
+      meal_slot: string;
+      recipe_id: number | null;
+      title: string;
+      servings: number;
+      prep_reminder_time: string;
+      prep_reminder_text: string;
+    }>;
+    tomorrow_meals: Array<{
+      id: number;
+      plan_date: string;
+      meal_slot: string;
+      recipe_id: number | null;
+      title: string;
+      servings: number;
+      prep_reminder_time: string;
+      prep_reminder_text: string;
+    }>;
+    expiring_pantry: Array<{
+      id: number;
+      name: string;
+      location: string;
+      quantity_text: string;
+      expires_on: string | null;
+      days_until_expiry: number | null;
+      expiry_status: string;
+    }>;
+    pantry_count: number;
+    expiring_soon_count: number;
+    unchecked_groceries_count: number;
+  };
+  watchroom: {
+    enabled: boolean;
+    favorite_teams_count: number;
+    live_games: Array<{
+      id: string;
+      league: string;
+      name: string;
+      status_detail: string;
+      broadcasts: string[];
+    }>;
+    upcoming_games: Array<{
+      id: string;
+      league: string;
+      name: string;
+      status_detail: string;
+      broadcasts: string[];
+    }>;
+    queue_items: Array<{
+      id: number;
+      title: string;
+      media_type: string;
+      status: string;
+      year: string | number | null;
+      services: string[];
+    }>;
+    slate_loaded: boolean;
+  };
+  [extraSection: string]: unknown;
+  trips?: {
+    enabled: boolean;
+    upcoming: Array<{
+      id: number;
+      name: string;
+      destination_city: string;
+      destination_state: string;
+      start_date: string;
+      end_date: string;
+      days_until: number;
+    }>;
+  };
+  photos?: {
+    enabled: boolean;
+    total_photos: number;
+    featured: {
+      id: number;
+      mode: "on_this_day" | "featured" | string;
+      years_ago: number | null;
+      filename: string;
+      captured_date: string;
+      location_label: string;
+      ai_caption: string;
+      favorite: boolean;
+      thumb_url: string;
+    } | null;
+  };
+  games?: {
+    enabled: boolean;
+    total_games: number;
+    daily_streak: number;
+    played_today: string[];
+    recent_game: {
+      game_type: string;
+      title: string;
+      outcome: string;
+      completed_at: string;
+    } | null;
+    daily_puzzles: Array<{
+      id: string;
+      label: string;
+      hash: string;
+      played_today: boolean;
+    }>;
+  };
+  editorial?: DailyBriefingEditorialNote | null;
+  suite: {
+    nudges: Array<{
+      id: number;
+      category: string;
+      severity: string;
+      title: string;
+      body: string;
+      action_hash: string;
+      created_at: string;
+    }>;
+    jobs: {
+      total_jobs: number;
+      enabled_jobs: number;
+      running_jobs: string[];
+      errored_jobs: Array<{ id: string; name: string; error: string }>;
+      batch_gpu_lane_paused: boolean;
+    };
+    tasks?: {
+      open_count: number;
+      overdue_count: number;
+      due_today_count: number;
+      upcoming_count: number;
+      todo_count: number;
+      overdue_items: Array<{
+        id: number;
+        title: string;
+        due_at: string | null;
+        is_overdue: boolean;
+      }>;
+      due_today_items: Array<{
+        id: number;
+        title: string;
+        due_at: string | null;
+        is_overdue: boolean;
+      }>;
+      upcoming_items: Array<{
+        id: number;
+        title: string;
+        due_at: string | null;
+        is_overdue: boolean;
+      }>;
+      todos: Array<{
+        id: number;
+        title: string;
+        due_at: string | null;
+      }>;
+    };
+  };
+}
+
+export interface DailyBriefingSpokenScriptResponse {
+  date_et: string;
+  alpha_locked: boolean;
+  script: string;
+}
+
+export interface DailyBriefingTelegramResponse {
+  ok: boolean;
+  skipped: string;
+  sent_chunks: number;
+  preview: string;
 }

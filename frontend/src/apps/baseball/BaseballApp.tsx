@@ -40,7 +40,7 @@ const LeagueDataHubPage = React.lazy(() =>
   import("./pages/LeagueDataHubPage").then((m) => ({ default: m.LeagueDataHubPage }))
 );
 
-export const BaseballApp: React.FC<AppShellProps> = ({ activeTab, onNavigateHash }) => {
+export const BaseballApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigateHash }) => {
   const [source, setSource] = useState("consensus");
   const [dataVersion, setDataVersion] = useState(0);
   const [selectedPlayerId, setSelectedPlayerId] = useState<number | null>(null);
@@ -49,6 +49,17 @@ export const BaseballApp: React.FC<AppShellProps> = ({ activeTab, onNavigateHash
   const [compareIds, setCompareIds] = useState<number[]>([]);
   const [compareOpen, setCompareOpen] = useState(false);
   const [selectedDepthTeam, setSelectedDepthTeam] = useState<string | null>(null);
+  const [dataHubTab, setDataHubTab] = useState<"projections" | "settings">(() =>
+    hash.startsWith("#/baseball/settings") ? "settings" : "projections"
+  );
+
+  useEffect(() => {
+    if (hash.startsWith("#/baseball/settings")) {
+      setDataHubTab("settings");
+    } else if (hash.startsWith("#/baseball/projections")) {
+      setDataHubTab("projections");
+    }
+  }, [hash]);
 
   const [drafts, setDrafts] = useState<DraftSummary[]>([]);
   const [activeDraftId, setActiveDraftId] = useState<number | undefined>(() => {
@@ -158,9 +169,19 @@ export const BaseballApp: React.FC<AppShellProps> = ({ activeTab, onNavigateHash
     [onNavigateHash]
   );
 
+  const showDraftSwitcher =
+    drafts.length > 0 &&
+    [
+      "baseball_draft",
+      "baseball_portfolio",
+      "baseball_scratchpad",
+      "baseball_rater",
+      "baseball_radar",
+    ].includes(activeTab);
+
   return (
     <main className="flex-1 p-4 lg:p-6 max-w-[1600px] w-full mx-auto">
-      {drafts.length > 0 && (
+      {showDraftSwitcher && (
         <DraftSwitcherBar
           drafts={drafts}
           activeDraftId={activeDraftId}
@@ -190,14 +211,54 @@ export const BaseballApp: React.FC<AppShellProps> = ({ activeTab, onNavigateHash
           />
         )}
 
-        {activeTab === "baseball_projections" && (
-          <ProjectionsLabPage
-            dataVersion={dataVersion}
-            onSelectPlayer={setSelectedPlayerId}
-            onDataChanged={triggerRefresh}
-            taggedMap={taggedMap}
-            onQuickTag={handleQuickTag}
-          />
+        {activeTab === "baseball_data_hub" && (
+          <div className="space-y-4">
+            <div className="inline-flex rounded-xl bg-[#0d1424] border border-slate-800 p-1 text-xs">
+              <button
+                type="button"
+                onClick={() => {
+                  setDataHubTab("projections");
+                  onNavigateHash("#/baseball/projections");
+                }}
+                className={`px-3.5 py-1.5 rounded-lg font-semibold transition ${
+                  dataHubTab === "projections"
+                    ? "bg-amber-500/20 text-amber-300 border border-amber-500/35"
+                    : "text-slate-400 hover:text-slate-200 border border-transparent"
+                }`}
+              >
+                Projections &amp; Consensus
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setDataHubTab("settings");
+                  onNavigateHash("#/baseball/settings");
+                }}
+                className={`px-3.5 py-1.5 rounded-lg font-semibold transition ${
+                  dataHubTab === "settings"
+                    ? "bg-amber-500/20 text-amber-300 border border-amber-500/35"
+                    : "text-slate-400 hover:text-slate-200 border border-transparent"
+                }`}
+              >
+                MLB Sync &amp; League Rules
+              </button>
+            </div>
+
+            {dataHubTab === "projections" ? (
+              <ProjectionsLabPage
+                dataVersion={dataVersion}
+                onSelectPlayer={setSelectedPlayerId}
+                onDataChanged={triggerRefresh}
+                taggedMap={taggedMap}
+                onQuickTag={handleQuickTag}
+              />
+            ) : (
+              <LeagueDataHubPage
+                dataVersion={dataVersion}
+                onDataChanged={triggerRefresh}
+              />
+            )}
+          </div>
         )}
 
         {activeTab === "baseball_radar" && (
@@ -276,13 +337,6 @@ export const BaseballApp: React.FC<AppShellProps> = ({ activeTab, onNavigateHash
             source={source}
             draftId={activeDraftId}
             onSelectPlayer={setSelectedPlayerId}
-            onDataChanged={triggerRefresh}
-          />
-        )}
-
-        {activeTab === "baseball_settings" && (
-          <LeagueDataHubPage
-            dataVersion={dataVersion}
             onDataChanged={triggerRefresh}
           />
         )}

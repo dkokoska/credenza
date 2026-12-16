@@ -1,7 +1,22 @@
 import React, { useEffect, useState } from "react";
-import { ChevronDown, ChevronUp, RefreshCw, Sparkles } from "lucide-react";
+import {
+  ChevronDown,
+  ChevronRight,
+  ChevronUp,
+  Clock,
+  Cloud,
+  Cpu,
+  Plus,
+  RefreshCw,
+  Sparkles,
+} from "lucide-react";
 import { api } from "../api";
-import type { MorningBriefResponse } from "../types";
+import type {
+  BriefActionCall,
+  BriefIntradayUpdate,
+  BriefSnapshot,
+  MorningBriefResponse,
+} from "../types";
 
 interface Props {
   onSelectStock: (symbol: string) => void;
@@ -20,16 +35,178 @@ function regimeBadge(regime: string): string {
   }
 }
 
+function actionBadge(action: string): string {
+  const low = action.toLowerCase();
+  if (low.includes("buy") || low.includes("stage")) {
+    return "bg-emerald-500/15 border-emerald-500/40 text-emerald-300";
+  }
+  if (low.includes("trim") || low.includes("stop") || low.includes("sell")) {
+    return "bg-rose-500/15 border-rose-500/40 text-rose-300";
+  }
+  if (low.includes("hold") || low.includes("wait")) {
+    return "bg-amber-500/15 border-amber-500/40 text-amber-300";
+  }
+  return "bg-cyan-500/15 border-cyan-500/40 text-cyan-300";
+}
+
+function isLocalModel(modelUsed?: string | null): boolean {
+  const m = (modelUsed || "").toLowerCase();
+  return m.startsWith("local") || m.includes("gemma");
+}
+
+function fmtSignedPct(val?: number | null, digits = 2): string | null {
+  if (val === null || val === undefined || Number.isNaN(val)) return null;
+  const sign = val > 0 ? "+" : "";
+  return `${sign}${val.toFixed(digits)}%`;
+}
+
+function fmtSignedUsd(val?: number | null): string | null {
+  if (val === null || val === undefined || Number.isNaN(val)) return null;
+  const sign = val > 0 ? "+" : val < 0 ? "-" : "";
+  return `${sign}$${Math.round(Math.abs(val)).toLocaleString()}`;
+}
+
+function fmtShortTime(iso?: string | null): string {
+  if (!iso) return "";
+  try {
+    return new Date(iso).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  } catch {
+    return "";
+  }
+}
+
+const ActionCallsList: React.FC<{
+  calls: BriefActionCall[];
+  onSelectStock: (symbol: string) => void;
+}> = ({ calls, onSelectStock }) => {
+  if (!calls || calls.length === 0) return null;
+  return (
+    <div className="space-y-1.5">
+      {calls.map((call, idx) => (
+        <div
+          key={`${call.action}-${call.symbol || "gen"}-${idx}`}
+          className="flex items-start gap-2 rounded-lg bg-slate-950/60 border border-slate-800/80 px-2.5 py-2"
+        >
+          <span
+            className={`shrink-0 px-1.5 py-0.5 rounded border text-[10px] font-bold uppercase tracking-wide ${actionBadge(
+              call.action
+            )}`}
+          >
+            {call.action}
+          </span>
+          {call.symbol && (
+            <button
+              type="button"
+              onClick={() => onSelectStock(call.symbol!)}
+              className="shrink-0 px-1.5 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/35 text-cyan-300 text-[10px] font-bold transition"
+            >
+              {call.symbol}
+            </button>
+          )}
+          <span className="text-xs text-slate-200 leading-snug">{call.rationale}</span>
+        </div>
+      ))}
+    </div>
+  );
+};
+
+const TickerPills: React.FC<{
+  tickers: string[];
+  label?: string;
+  onSelectStock: (symbol: string) => void;
+}> = ({ tickers, label = "Tickers:", onSelectStock }) => {
+  if (!tickers || tickers.length === 0) return null;
+  return (
+    <div className="flex flex-wrap items-center gap-1.5 pt-1">
+      <span className="text-[10px] uppercase tracking-wider text-slate-500 mr-1">{label}</span>
+      {tickers.map((sym) => (
+        <button
+          key={sym}
+          type="button"
+          onClick={() => onSelectStock(sym)}
+          className="px-2 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/35 text-cyan-300 text-[11px] font-semibold transition"
+        >
+          {sym}
+        </button>
+      ))}
+    </div>
+  );
+};
+
+const SnapshotChips: React.FC<{
+  snapshot?: BriefSnapshot | null;
+  deltas?: Record<string, number | null> | null;
+}> = ({ snapshot, deltas }) => {
+  if (!snapshot) return null;
+  const chips: { label: string; value: string; delta?: string | null }[] = [];
+
+  const spx = fmtSignedPct(snapshot.spx_chg_pct);
+  const spxD = deltas?.spx_delta_pp;
+  if (spx) {
+    chips.push({
+      label: "SPX",
+      value: spx,
+      delta: spxD !== null && spxD !== undefined && spxD !== 0 ? fmtSignedPct(spxD) : null,
+    });
+  }
+  if (snapshot.tactical_score !== null && snapshot.tactical_score !== undefined) {
+    const tacD = deltas?.tactical_delta;
+    chips.push({
+      label: "2-5D",
+      value: `${snapshot.tactical_score > 0 ? "+" : ""}${snapshot.tactical_score}`,
+      delta:
+        tacD !== null && tacD !== undefined && tacD !== 0
+          ? `${tacD > 0 ? "+" : ""}${tacD}`
+          : null,
+    });
+  }
+  const book = fmtSignedUsd(snapshot.portfolio_day_pnl);
+  if (book) {
+    const bookD = deltas?.portfolio_day_pnl_delta;
+    chips.push({
+      label: "Book",
+      value: book,
+      delta: bookD !== null && bookD !== undefined && Math.abs(bookD) >= 1 ? fmtSignedUsd(bookD) : null,
+    });
+  }
+  if (snapshot.in_buy_zone_count !== null && snapshot.in_buy_zone_count !== undefined) {
+    chips.push({
+      label: "Buy Zone",
+      value: String(snapshot.in_buy_zone_count),
+    });
+  }
+  if (chips.length === 0) return null;
+
+  return (
+    <div className="flex flex-wrap items-center gap-1.5">
+      {chips.map((c) => (
+        <span
+          key={c.label}
+          className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-900/90 border border-slate-800 text-[10px] font-mono text-slate-300"
+        >
+          <span className="text-slate-500">{c.label}</span>
+          <span className="font-semibold text-slate-100">{c.value}</span>
+          {c.delta && <span className="text-cyan-300">({c.delta})</span>}
+        </span>
+      ))}
+    </div>
+  );
+};
+
 export const MorningBriefCard: React.FC<Props> = ({
   onSelectStock,
   collapsed: controlledCollapsed,
   onToggleCollapsed,
 }) => {
   const [brief, setBrief] = useState<MorningBriefResponse | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [internalCollapsed, setInternalCollapsed] = useState(true);
+  const [busyAction, setBusyAction] = useState<"generate" | "update" | "rebuild" | null>(null);
+  const [localOnly, setLocalOnly] = useState(false);
+  const [internalCollapsed, setInternalCollapsed] = useState(false);
+  const [showBaseline, setShowBaseline] = useState(false);
+  const [showHistory, setShowHistory] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const loading = busyAction !== null;
   const collapsed = controlledCollapsed ?? internalCollapsed;
   const setCollapsed = (next: boolean | ((prev: boolean) => boolean)) => {
     const resolved = typeof next === "function" ? next(collapsed) : next;
@@ -50,18 +227,56 @@ export const MorningBriefCard: React.FC<Props> = ({
   }, []);
 
   const handleGenerate = async (forceRefresh = false) => {
-    setLoading(true);
+    setBusyAction(forceRefresh ? "rebuild" : "generate");
     setError(null);
     try {
-      const res = await api.generateMorningBrief(forceRefresh);
+      const res = await api.generateMorningBrief(forceRefresh, localOnly);
       setBrief(res);
+      setShowBaseline(true);
+      setShowHistory(false);
       setCollapsed(false);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to generate morning brief");
     } finally {
-      setLoading(false);
+      setBusyAction(null);
     }
   };
+
+  const handleUpdate = async () => {
+    setBusyAction("update");
+    setError(null);
+    try {
+      const res = await api.augmentMorningBrief(localOnly);
+      setBrief(res);
+      setShowBaseline(false);
+      setCollapsed(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to update brief");
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const modelToggleButton = (
+    <button
+      type="button"
+      onClick={() => setLocalOnly((v) => !v)}
+      disabled={loading}
+      title={
+        localOnly
+          ? "Using Local Gemma 4 GPU — click to switch back to Gemini Cloud"
+          : "Using Gemini Cloud (default) — click to use Local Gemma 4 GPU"
+      }
+      className={`inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border text-[11px] font-medium transition disabled:opacity-50 ${
+        localOnly
+          ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/25"
+          : "bg-slate-900 border-slate-700/80 text-slate-300 hover:bg-slate-800"
+      }`}
+    >
+      {localOnly ? <Cpu className="w-3 h-3" /> : <Cloud className="w-3 h-3 text-cyan-400" />}
+      <span>{localOnly ? "Local" : "Cloud"}</span>
+    </button>
+  );
 
   if (!brief) {
     return (
@@ -70,29 +285,116 @@ export const MorningBriefCard: React.FC<Props> = ({
           <Sparkles className="w-4 h-4 text-cyan-400 shrink-0" />
           <div className="min-w-0">
             <div className="text-xs font-bold uppercase tracking-wider text-slate-100">
-              AI Morning Brief
+              AI Desk Brief
             </div>
             <div className="text-[11px] text-slate-400 truncate">
-              Synthesize global markets, sentiment, news &amp; Strong Buy setups
+              Morning baseline + intraday check-ins tied to your Portfolio, Pre-Buy &amp; Tactical tape
             </div>
           </div>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 shrink-0">
           {error && <span className="text-xs text-rose-400">{error}</span>}
+          {modelToggleButton}
           <button
             type="button"
-            onClick={() => handleGenerate(false)}
+            onClick={() => void handleGenerate(false)}
             disabled={loading}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-cyan-300 text-xs font-semibold disabled:opacity-50 transition"
           >
-            <Sparkles className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
-            {loading ? "Generating..." : "Generate Brief"}
+            <Sparkles className={`w-3.5 h-3.5 ${busyAction === "generate" ? "animate-spin" : ""}`} />
+            {busyAction === "generate" ? "Generating..." : "Generate Brief"}
           </button>
         </div>
       </div>
     );
   }
+
+  const updates: BriefIntradayUpdate[] = brief.updates ?? [];
+  const latestUpdate = updates.length > 0 ? updates[updates.length - 1] : null;
+  const earlierUpdates = updates.length > 1 ? updates.slice(0, -1).reverse() : [];
+  const liveHeadline = brief.current_headline || latestUpdate?.headline || brief.headline;
+  const liveRegime = brief.current_regime || latestUpdate?.regime || brief.regime;
+  const liveTime = brief.last_updated_at || latestUpdate?.generated_at || brief.generated_at;
+  const latestModel = latestUpdate?.model_used || brief.model_used;
+  const shifted = Boolean(latestUpdate && liveRegime !== brief.regime);
+  const baselineActions = brief.action_calls ?? [];
+
+  const renderMorningBaselineBody = () => (
+    <div className="space-y-3">
+      {latestUpdate && (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="text-xs font-semibold text-slate-100">{brief.headline}</div>
+          <SnapshotChips snapshot={brief.baseline_snapshot} />
+        </div>
+      )}
+
+      <p className="text-xs text-slate-300 leading-relaxed">{brief.macro_summary}</p>
+
+      {brief.portfolio_pulse && latestUpdate && (
+        <div className="bg-slate-900/70 border border-slate-800 rounded-lg px-3 py-2 text-xs text-slate-300">
+          <span className="text-[10px] font-bold uppercase tracking-wider text-cyan-400 mr-2">
+            Morning Book Pulse:
+          </span>
+          {brief.portfolio_pulse}
+        </div>
+      )}
+
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+        <div className="bg-slate-900/70 border border-slate-800 rounded-lg p-3 space-y-1.5">
+          <div className="text-[11px] font-bold uppercase tracking-wider text-cyan-400">
+            Key Macro Themes
+          </div>
+          <ul className="space-y-1 text-xs text-slate-300 list-disc pl-4">
+            {brief.key_themes.map((item, idx) => (
+              <li key={idx}>{item}</li>
+            ))}
+          </ul>
+        </div>
+
+        <div className="bg-slate-900/70 border border-slate-800 rounded-lg p-3 space-y-1.5">
+          <div className="text-[11px] font-bold uppercase tracking-wider text-emerald-400">
+            Watchlist Highlights
+          </div>
+          <ul className="space-y-1 text-xs text-slate-300 list-disc pl-4">
+            {brief.watchlist_highlights.map((item, idx) => (
+              <li key={idx}>{item}</li>
+            ))}
+          </ul>
+        </div>
+
+        <div className="bg-slate-900/70 border border-slate-800 rounded-lg p-3 space-y-1.5">
+          <div className="text-[11px] font-bold uppercase tracking-wider text-rose-400">
+            Risks to Watch
+          </div>
+          <ul className="space-y-1 text-xs text-slate-300 list-disc pl-4">
+            {brief.risks_to_watch.map((item, idx) => (
+              <li key={idx}>{item}</li>
+            ))}
+          </ul>
+        </div>
+      </div>
+
+      {brief.bargain_highlights && brief.bargain_highlights.length > 0 && (
+        <div className="bg-emerald-500/[0.06] border border-emerald-500/30 rounded-lg p-3 space-y-1.5">
+          <div className="text-[11px] font-bold uppercase tracking-wider text-emerald-300">
+            Unstaged Bargain Radar Highlights
+          </div>
+          <ul className="space-y-1 text-xs text-slate-200 list-disc pl-4">
+            {brief.bargain_highlights.map((item, idx) => (
+              <li key={idx}>{item}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      <TickerPills
+        tickers={brief.featured_tickers}
+        label="Featured Tickers:"
+        onSelectStock={onSelectStock}
+      />
+    </div>
+  );
 
   return (
     <div className="bg-[#0d1424] border border-cyan-500/30 rounded-xl p-4 space-y-3">
@@ -101,34 +403,60 @@ export const MorningBriefCard: React.FC<Props> = ({
           <div className="flex flex-wrap items-center gap-2">
             <Sparkles className="w-4 h-4 text-cyan-400 shrink-0" />
             <span className="text-xs font-bold uppercase tracking-wider text-cyan-300">
-              AI Morning Brief
+              AI Desk Brief
             </span>
             <span
               className={`px-2 py-0.5 rounded border text-[10px] font-bold ${regimeBadge(
-                brief.regime
+                liveRegime
               )}`}
             >
-              {brief.regime}
+              {shifted ? `${brief.regime} → ${liveRegime}` : liveRegime}
             </span>
-            <span className="text-[11px] text-slate-500">
-              {new Date(brief.generated_at).toLocaleTimeString()}
+            <span className="inline-flex items-center gap-1 text-[11px] text-slate-400">
+              <Clock className="w-3 h-3 text-slate-500" />
+              {latestUpdate
+                ? `${latestUpdate.session_label} · +${updates.length} · ${fmtShortTime(liveTime)}`
+                : `${brief.session_label || "Morning"} · ${fmtShortTime(liveTime)}`}
             </span>
+            {isLocalModel(latestModel) && (
+              <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-[10px] font-semibold text-emerald-300">
+                Local
+              </span>
+            )}
           </div>
-          <h2 className={`text-xs font-semibold text-slate-200 ${collapsed ? "truncate" : "text-sm font-bold text-slate-100"}`}>
-            {brief.headline}
+          <h2
+            className={`text-xs font-semibold text-slate-200 ${
+              collapsed ? "truncate" : "text-sm font-bold text-slate-100"
+            }`}
+          >
+            {liveHeadline}
           </h2>
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
-          {error && <span className="text-xs text-rose-400">{error}</span>}
+          {error && <span className="text-xs text-rose-400 max-w-[200px] truncate" title={error}>{error}</span>}
+          {modelToggleButton}
           <button
             type="button"
-            onClick={() => handleGenerate(true)}
+            onClick={() => void handleUpdate()}
             disabled={loading}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-medium text-slate-200 disabled:opacity-50"
+            title="Append an intraday check-in using live tape, Portfolio P&L, Pre-Buy queue, and 2-5D Tactical Outlook"
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-[11px] font-semibold text-cyan-300 disabled:opacity-50 transition"
           >
-            <RefreshCw className={`w-3 h-3 ${loading ? "animate-spin" : ""}`} />
-            {loading ? "Refreshing..." : "Regenerate"}
+            <Plus className={`w-3.5 h-3.5 ${busyAction === "update" ? "animate-spin" : ""}`} />
+            {busyAction === "update" ? "Updating..." : "Update"}
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleGenerate(true)}
+            disabled={loading}
+            title="Full Rebuild — regenerates Morning Baseline from scratch and clears today's intraday updates"
+            className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-medium text-slate-300 disabled:opacity-50"
+          >
+            <RefreshCw className={`w-3 h-3 ${busyAction === "rebuild" ? "animate-spin" : ""}`} />
+            <span className="hidden sm:inline">
+              {busyAction === "rebuild" ? "Rebuilding..." : "Rebuild"}
+            </span>
           </button>
           <button
             type="button"
@@ -142,75 +470,160 @@ export const MorningBriefCard: React.FC<Props> = ({
       </div>
 
       {!collapsed && (
-        <>
-          <p className="text-xs text-slate-300 leading-relaxed">{brief.macro_summary}</p>
-
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-            <div className="bg-slate-900/70 border border-slate-800 rounded-lg p-3 space-y-1.5">
-              <div className="text-[11px] font-bold uppercase tracking-wider text-cyan-400">
-                Key Macro Themes
+        <div className="space-y-3 pt-1">
+          {latestUpdate ? (
+            <div className="rounded-xl border border-cyan-500/35 bg-cyan-500/[0.04] p-3.5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-cyan-300">
+                    {latestUpdate.session_label} Check-In · {fmtShortTime(latestUpdate.generated_at)}
+                  </span>
+                  {isLocalModel(latestUpdate.model_used) && (
+                    <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-[10px] font-semibold text-emerald-300">
+                      Local GPU
+                    </span>
+                  )}
+                </div>
+                <SnapshotChips
+                  snapshot={latestUpdate.snapshot}
+                  deltas={latestUpdate.deltas_vs_baseline}
+                />
               </div>
-              <ul className="space-y-1 text-xs text-slate-300 list-disc pl-4">
-                {brief.key_themes.map((item, idx) => (
-                  <li key={idx}>{item}</li>
-                ))}
-              </ul>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <div className="space-y-1.5">
+                  <div className="text-[11px] font-bold uppercase tracking-wider text-emerald-400">
+                    What to Do Now
+                  </div>
+                  {latestUpdate.action_calls.length > 0 ? (
+                    <ActionCallsList
+                      calls={latestUpdate.action_calls}
+                      onSelectStock={onSelectStock}
+                    />
+                  ) : (
+                    <div className="text-xs text-slate-400 italic">
+                      No urgent trade actions flagged for this check-in.
+                    </div>
+                  )}
+                </div>
+
+                <div className="bg-slate-900/60 border border-slate-800 rounded-lg p-3 space-y-1.5">
+                  <div className="text-[11px] font-bold uppercase tracking-wider text-cyan-400">
+                    What Shifted
+                  </div>
+                  <ul className="space-y-1 text-xs text-slate-200 list-disc pl-4">
+                    {latestUpdate.what_changed.map((item, idx) => (
+                      <li key={idx}>{item}</li>
+                    ))}
+                  </ul>
+                  <TickerPills
+                    tickers={latestUpdate.featured_tickers}
+                    label="Focus:"
+                    onSelectStock={onSelectStock}
+                  />
+                </div>
+              </div>
             </div>
-
-            <div className="bg-slate-900/70 border border-slate-800 rounded-lg p-3 space-y-1.5">
-              <div className="text-[11px] font-bold uppercase tracking-wider text-emerald-400">
-                Watchlist Highlights
+          ) : (
+            (baselineActions.length > 0 || brief.portfolio_pulse) && (
+              <div className="rounded-xl border border-cyan-500/30 bg-cyan-500/[0.04] p-3.5 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-400">
+                    What to Do Now &amp; Book Pulse
+                  </span>
+                  <SnapshotChips snapshot={brief.baseline_snapshot} />
+                </div>
+                {brief.portfolio_pulse && (
+                  <p className="text-xs text-slate-200 leading-relaxed">{brief.portfolio_pulse}</p>
+                )}
+                <ActionCallsList calls={baselineActions} onSelectStock={onSelectStock} />
               </div>
-              <ul className="space-y-1 text-xs text-slate-300 list-disc pl-4">
-                {brief.watchlist_highlights.map((item, idx) => (
-                  <li key={idx}>{item}</li>
-                ))}
-              </ul>
-            </div>
+            )
+          )}
 
-            <div className="bg-slate-900/70 border border-slate-800 rounded-lg p-3 space-y-1.5">
-              <div className="text-[11px] font-bold uppercase tracking-wider text-rose-400">
-                Risks to Watch
-              </div>
-              <ul className="space-y-1 text-xs text-slate-300 list-disc pl-4">
-                {brief.risks_to_watch.map((item, idx) => (
-                  <li key={idx}>{item}</li>
-                ))}
-              </ul>
-            </div>
-          </div>
-
-          {brief.bargain_highlights && brief.bargain_highlights.length > 0 && (
-            <div className="bg-emerald-500/[0.06] border border-emerald-500/30 rounded-lg p-3 space-y-1.5">
-              <div className="text-[11px] font-bold uppercase tracking-wider text-emerald-300">
-                Unstaged Bargain Radar Highlights
-              </div>
-              <ul className="space-y-1 text-xs text-slate-200 list-disc pl-4">
-                {brief.bargain_highlights.map((item, idx) => (
-                  <li key={idx}>{item}</li>
-                ))}
-              </ul>
+          {earlierUpdates.length > 0 && (
+            <div className="border border-slate-800 rounded-lg bg-slate-900/40">
+              <button
+                type="button"
+                onClick={() => setShowHistory((s) => !s)}
+                className="w-full flex items-center justify-between px-3 py-2 text-left text-[11px] font-semibold text-slate-300 hover:text-slate-100"
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  {showHistory ? (
+                    <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+                  ) : (
+                    <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
+                  )}
+                  Earlier Today ({earlierUpdates.length} check-in{earlierUpdates.length > 1 ? "s" : ""})
+                </span>
+                <span className="text-[10px] text-slate-500">Timeline</span>
+              </button>
+              {showHistory && (
+                <div className="border-t border-slate-800 p-3 space-y-2.5">
+                  {earlierUpdates.map((upd) => (
+                    <div
+                      key={upd.id}
+                      className="rounded-lg border border-slate-800/90 bg-slate-950/60 p-2.5 space-y-1.5"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <span className="text-[10px] font-bold uppercase tracking-wider text-cyan-400">
+                            {upd.session_label} · {fmtShortTime(upd.generated_at)}
+                          </span>
+                          <span
+                            className={`px-1.5 py-0.5 rounded border text-[9px] font-bold ${regimeBadge(
+                              upd.regime
+                            )}`}
+                          >
+                            {upd.regime}
+                          </span>
+                        </div>
+                        <SnapshotChips snapshot={upd.snapshot} deltas={upd.deltas_vs_baseline} />
+                      </div>
+                      <div className="text-xs font-semibold text-slate-200">{upd.headline}</div>
+                      {upd.what_changed.length > 0 && (
+                        <ul className="space-y-0.5 text-[11px] text-slate-300 list-disc pl-4">
+                          {upd.what_changed.map((w, i) => (
+                            <li key={i}>{w}</li>
+                          ))}
+                        </ul>
+                      )}
+                      {upd.action_calls.length > 0 && (
+                        <ActionCallsList calls={upd.action_calls} onSelectStock={onSelectStock} />
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           )}
 
-          {brief.featured_tickers.length > 0 && (
-            <div className="flex flex-wrap items-center gap-1.5 pt-1">
-              <span className="text-[10px] uppercase tracking-wider text-slate-500 mr-1">
-                Featured Tickers:
-              </span>
-              {brief.featured_tickers.map((sym) => (
-                <button
-                  key={sym}
-                  type="button"
-                  onClick={() => onSelectStock(sym)}
-                  className="px-2 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/35 text-cyan-300 text-[11px] font-semibold transition"
-                >
-                  {sym}
-                </button>
-              ))}
+          {latestUpdate ? (
+            <div className="border border-slate-800 rounded-lg bg-slate-900/40">
+              <button
+                type="button"
+                onClick={() => setShowBaseline((s) => !s)}
+                className="w-full flex items-center justify-between px-3 py-2 text-left text-[11px] font-semibold text-slate-300 hover:text-slate-100"
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  {showBaseline ? (
+                    <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+                  ) : (
+                    <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
+                  )}
+                  Morning Baseline · {brief.session_label || "Morning"} ·{" "}
+                  {fmtShortTime(brief.generated_at)} · {brief.regime}
+                </span>
+                <span className="text-[10px] text-slate-500">Full Thesis</span>
+              </button>
+              {showBaseline && (
+                <div className="border-t border-slate-800 p-3">{renderMorningBaselineBody()}</div>
+              )}
             </div>
+          ) : (
+            renderMorningBaselineBody()
           )}
-        </>
+        </div>
       )}
     </div>
   );

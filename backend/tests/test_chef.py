@@ -1537,6 +1537,397 @@ def test_chef_cuisine_backfill_placeholder_cleanup_and_orphan_media_pruning(chef
         conn.close()
 
 
+def test_chef_kitchen_school_videos_guides_reference_and_recipe_video(chef_client, monkeypatch):
+    from app.apps.chef import school
+    from app.apps.stocks import youtube as stocks_yt
+
+    _, c_db, client = chef_client
+    school.invalidate_chef_video_cache()
+
+    # 1. Seed counts: 12 culinary YouTube channels & 16 guides + idempotency
+    conn = chef_db.get_chef_connection(c_db)
+    try:
+        ch_count = conn.execute("SELECT COUNT(*) FROM chef_youtube_channels").fetchone()[0]
+        g_count = conn.execute("SELECT COUNT(*) FROM chef_guides").fetchone()[0]
+        assert ch_count == 12
+        assert g_count == 16
+        chef_db.init_chef_db(c_db)
+        assert conn.execute("SELECT COUNT(*) FROM chef_youtube_channels").fetchone()[0] == 12
+        assert conn.execute("SELECT COUNT(*) FROM chef_guides").fetchone()[0] == 16
+    finally:
+        conn.close()
+
+    # 2. Kitchen reference charts non-empty
+    r_ref = client.get("/api/chef/school/reference")
+    assert r_ref.status_code == 200
+    ref = r_ref.json()
+    for key in ("temperatures", "substitutions", "ratios", "conversions", "rescues"):
+        assert len(ref[key]) > 0
+
+    # 3. Channel add/delete & self-healing RSS feed on stale channel ID
+    monkeypatch.setattr(
+        stocks_yt,
+        "resolve_youtube_channel",
+        lambda raw: (
+            "UCaaaaaaaaaaaaaaaaaaaaaa" if "newchef" in raw.lower() else "UChealed1234567890123456",
+            "Healed Culinary Creator" if "helen" in raw.lower() else "New Culinary Creator",
+            "@helenrennie" if "helen" in raw.lower() else "@newchef",
+        ),
+    )
+
+    r_add = client.post(
+        "/api/chef/school/channels",
+        json={"channel_input": "@newchef", "style": "French"},
+    )
+    assert r_add.status_code == 200, r_add.text
+    assert r_add.json()["channel_id"] == "UCaaaaaaaaaaaaaaaaaaaaaa"
+
+    r_del = client.delete("/api/chef/school/channels/UCaaaaaaaaaaaaaaaaaaaaaa")
+    assert r_del.status_code == 200
+    assert r_del.json()["deleted"] == "UCaaaaaaaaaaaaaaaaaaaaaa"
+
+    atom_template = """<?xml version="1.0" encoding="UTF-8"?>
+    <feed xmlns="http://www.w3.org/2005/Atom" xmlns:yt="http://www.youtube.com/xml/schemas/2015" xmlns:media="http://search.yahoo.com/mrss/">
+      <entry>
+        <yt:videoId>{vid}</yt:videoId>
+        <title>Perfect {tag} Pan Sauce</title>
+        <link rel="alternate" href="https://www.youtube.com/watch?v={vid}" />
+        <published>2026-12-01T12:00:00Z</published>
+        <media:group>
+          <media:description>Deglaze the skillet cleanly.</media:description>
+        </media:group>
+      </entry>
+    </feed>"""
+
+    class _MockResp:
+        def __init__(self, status_code: int, text: str = ""):
+            self.status_code = status_code
+            self.text = text
+
+    def _mock_requests_get(url, *args, **kwargs):
+        if "UCdTLhjAGVI_XDAuXrobtI6Q" in url:
+            return _MockResp(404, "")
+        if "UChealed1234567890123456" in url:
+            return _MockResp(200, atom_template.format(vid="HealVid1234", tag="Healed"))
+        if "UCqqJQ_cXSat0KIAVfIfKkVA" in url:
+            return _MockResp(200, atom_template.format(vid="KenjiVid123", tag="Kenji"))
+        return _MockResp(200, '<?xml version="1.0" encoding="UTF-8"?><feed xmlns="http://www.w3.org/2005/Atom"></feed>')
+
+    monkeypatch.setattr(school.requests, "get", _mock_requests_get)
+    r_feed = client.get("/api/chef/school/videos?force_refresh=true")
+    assert r_feed.status_code == 200, r_feed.text
+    feed = r_feed.json()
+    vids_returned = {v["video_id"] for v in feed["videos"]}
+    assert "HealVid1234" in vids_returned
+    assert "KenjiVid123" in vids_returned
+    healed_ch_ids = {c["channel_id"] for c in feed["channels"]}
+    assert "UChealed1234567890123456" in healed_ch_ids
+    assert "UCdTLhjAGVI_XDAuXrobtI6Q" not in healed_ch_ids
+
+    # 4. Bookmark save, saved_only filter, and delete
+    monkeypatch.setattr(
+        stocks_yt,
+        "_fetch_video_oembed",
+        lambda vid: {
+            "title": f"Video {vid}",
+            "channel_name": "Test Kitchen",
+            "thumbnail_url": f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg",
+        },
+    )
+    r_save = client.post(
+        "/api/chef/school/videos/save",
+        json={"video_url": "https://youtu.be/dQw4w9WgXcQ", "style": "Italian"},
+    )
+    assert r_save.status_code == 200, r_save.text
+    assert r_save.json()["video_id"] == "dQw4w9WgXcQ"
+    assert r_save.json()["is_saved"] is True
+
+    r_saved_feed = client.get("/api/chef/school/videos?saved_only=true")
+    assert r_saved_feed.status_code == 200
+    assert [v["video_id"] for v in r_saved_feed.json()["videos"]] == ["dQw4w9WgXcQ"]
+
+    assert client.delete("/api/chef/school/videos/save/dQw4w9WgXcQ").status_code == 200
+    assert client.get("/api/chef/school/videos?saved_only=true").json()["videos"] == []
+
+    # 5. 1-click extract recipe from video with step timestamps
+    monkeypatch.setattr(
+        ingest,
+        "_fetch_timestamped_transcript_text",
+        lambda vid: "[00:00] Sear chicken thighs. [01:30] Deglaze pan with white wine.",
+    )
+    monkeypatch.setattr(
+        ingest,
+        "_call_chef_llm_json",
+        lambda core_conn, prompt, **kwargs: (
+            {
+                "title": "YouTube Pan-Roasted Chicken",
+                "subtitle": "Crispy thighs & pan sauce",
+                "cuisine": "French",
+                "category": "Dinner",
+                "servings": 4,
+                "prep_minutes": 10,
+                "cook_minutes": 25,
+                "ingredients": [
+                    {"amount": 2, "unit": "lb", "item": "chicken thighs", "aisle": "Meat & Seafood"},
+                    {"amount": 0.5, "unit": "cup", "item": "dry white wine", "aisle": "Pantry & Dry Goods"},
+                ],
+                "steps": [
+                    {"step_num": 1, "instruction": "Sear skin-side down 6 minutes.", "duration_sec": 360, "video_timestamp_sec": 12},
+                    {"step_num": 2, "instruction": "Deglaze pan with white wine for 2 minutes.", "duration_sec": 120, "video_timestamp_sec": 90},
+                ],
+            },
+            "mock-model",
+        ),
+    )
+
+    r_ext = client.post(
+        "/api/chef/school/videos/extract-recipe",
+        json={"video_url": "https://www.youtube.com/watch?v=KenjiVid123", "auto_save": True, "style": "Technique & Science"},
+    )
+    assert r_ext.status_code == 200, r_ext.text
+    ext = r_ext.json()
+    saved_rec = ext["recipe"]
+    assert saved_rec is not None
+    assert saved_rec["video_url"] == "https://www.youtube.com/watch?v=KenjiVid123"
+    assert saved_rec["steps"][1]["video_timestamp_sec"] == 90
+
+    r_feed2 = client.get("/api/chef/school/videos")
+    kenji_items = [v for v in r_feed2.json()["videos"] if v["video_id"] == "KenjiVid123"]
+    assert len(kenji_items) == 1
+    assert kenji_items[0]["linked_recipe_id"] == saved_rec["id"]
+
+    # 6. Guide CRUD + pinning YouTube video + AI generation
+    r_g_create = client.post(
+        "/api/chef/school/guides",
+        json={
+            "title": "Pan-Sealing Scallops",
+            "track": "Heat & Methods",
+            "summary": "Dry surface + smoking oil equals caramel crust.",
+            "why_it_works": "Steam prevents browning above 212F.",
+            "steps": [{"step_num": 1, "title": "Pat Dry", "detail": "Press between paper towels.", "sensory_cue": "Dry sheen"}],
+            "mistakes": [{"mistake": "Wet scallops", "fix": "Dry twice before salting."}],
+            "keywords": ["scallops", "caramel crust"],
+        },
+    )
+    assert r_g_create.status_code == 200, r_g_create.text
+    gid = r_g_create.json()["id"]
+
+    r_g_upd = client.put(
+        f"/api/chef/school/guides/{gid}",
+        json={"video_url": "https://youtu.be/Scallop1234", "favorite": True},
+    )
+    assert r_g_upd.status_code == 200, r_g_upd.text
+    assert r_g_upd.json()["video_url"] == "https://www.youtube.com/watch?v=Scallop1234"
+    assert r_g_upd.json()["favorite"] is True
+
+    monkeypatch.setattr(
+        school,
+        "_call_chef_llm_json",
+        lambda core_conn, prompt, **kwargs: (
+            {
+                "title": "Classic French Omelette",
+                "track": "Heat & Methods",
+                "difficulty": "Intermediate",
+                "read_minutes": 4,
+                "summary": "Pale-gold curds with zero browning.",
+                "why_it_works": "Constant agitation keeps egg curds microscopic.",
+                "steps": [{"step_num": 1, "title": "Beat Smooth", "detail": "Whisk eggs with salt until zero streaks.", "sensory_cue": "Even yellow ribbon"}],
+                "mistakes": [{"mistake": "Too hot pan", "fix": "Keep over medium-low heat."}],
+                "keywords": ["french omelette", "omelette"],
+            },
+            "mock-model",
+        ),
+    )
+    r_g_ai = client.post(
+        "/api/chef/school/guides/generate",
+        json={"topic": "Classic French Omelette", "track": "Heat & Methods"},
+    )
+    assert r_g_ai.status_code == 200, r_g_ai.text
+    assert r_g_ai.json()["title"] == "Classic French Omelette"
+    assert r_g_ai.json()["is_custom"] is True
+
+    assert client.delete(f"/api/chef/school/guides/{gid}").status_code == 200
+    assert client.delete(f"/api/chef/school/guides/{r_g_ai.json()['id']}").status_code == 200
+
+    # 7. Attach, validate & clear recipe video_url
+    rid = saved_rec["id"]
+    r_bad_vid = client.put(f"/api/chef/recipes/{rid}", json={"video_url": "https://example.com/not-youtube"})
+    assert r_bad_vid.status_code == 400
+
+    r_new_vid = client.put(f"/api/chef/recipes/{rid}", json={"video_url": "https://youtu.be/NewClip9876"})
+    assert r_new_vid.status_code == 200
+    assert r_new_vid.json()["video_url"] == "https://www.youtube.com/watch?v=NewClip9876"
+
+    r_clr_vid = client.put(f"/api/chef/recipes/{rid}", json={"video_url": ""})
+    assert r_clr_vid.status_code == 200
+    # Note: cleared video_url on a youtube-sourced recipe stays empty when video_url column is empty ONLY if source_type != youtube,
+    # or check raw DB column was cleared:
+    conn2 = chef_db.get_chef_connection(c_db)
+    try:
+        raw_v = conn2.execute("SELECT video_url FROM chef_recipes WHERE id = ?", (rid,)).fetchone()["video_url"]
+        assert raw_v == ""
+
+        # 8. Cold-start persistence in chef_settings & invalidation on channel add/delete
+        cached_row = conn2.execute(
+            "SELECT value FROM chef_settings WHERE key = ?",
+            (school._CHEF_VIDEO_DB_CACHE_KEY,),
+        ).fetchone()
+        assert cached_row is not None and len(cached_row["value"]) > 10
+    finally:
+        conn2.close()
+
+    # Clear in-memory cache and simulate offline/blocked requests.get — must still hydrate from SQLite
+    school.invalidate_chef_video_cache()
+    monkeypatch.setattr(school.requests, "get", lambda *a, **kw: (_ for _ in ()).throw(AssertionError("Should hydrate from SQLite cache without HTTP fetch")))
+    r_cold = client.get("/api/chef/school/videos")
+    assert r_cold.status_code == 200
+    assert "KenjiVid123" in {v["video_id"] for v in r_cold.json()["videos"]}
+
+    # Channel add clears both in-memory and SQLite persisted feed cache
+    assert client.post("/api/chef/school/channels", json={"channel_input": "@newchef2", "style": "Italian"}).status_code == 200
+    conn3 = chef_db.get_chef_connection(c_db)
+    try:
+        cleared_row = conn3.execute(
+            "SELECT value FROM chef_settings WHERE key = ?",
+            (school._CHEF_VIDEO_DB_CACHE_KEY,),
+        ).fetchone()
+        assert cleared_row is None
+    finally:
+        conn3.close()
+
+
+def test_chef_pantry_crud_grocery_transfer_and_tonight_matching(chef_client):
+    from datetime import date, timedelta
+    from app.apps.chef import search_engine
+
+    _, c_db, client = chef_client
+
+    # 1. Create Pantry item expiring soon (2 days) & an expired item
+    soon_date = (date.today() + timedelta(days=2)).isoformat()
+    old_date = (date.today() - timedelta(days=1)).isoformat()
+
+    r_p1 = client.post(
+        "/api/chef/pantry",
+        json={"item_name": "white miso paste", "amount": 1, "unit": "tub", "location": "Fridge", "expires_on": soon_date},
+    )
+    assert r_p1.status_code == 200, r_p1.text
+    p1 = r_p1.json()
+    assert p1["expiry_status"] == "soon"
+
+    # Restocking same item + unit + location merges amount instead of duplicating
+    r_p1_merge = client.post(
+        "/api/chef/pantry",
+        json={"item_name": "white miso paste", "amount": 2, "unit": "tub", "location": "Fridge"},
+    )
+    assert r_p1_merge.status_code == 200
+    assert r_p1_merge.json()["amount"] == 3.0
+
+    r_p2 = client.post(
+        "/api/chef/pantry",
+        json={"item_name": "baby spinach", "location": "Fridge", "expires_on": old_date},
+    )
+    assert r_p2.status_code == 200
+    assert r_p2.json()["expiry_status"] == "expired"
+
+    # Overview reflects live pantry_count and expiring_soon_count
+    ov = client.get("/api/chef/overview").json()
+    assert ov["pantry_count"] == 2
+    assert ov["expiring_soon_count"] == 2
+
+    # Filtering by expiring_within_days works
+    r_exp = client.get("/api/chef/pantry?expiring_within_days=3")
+    assert r_exp.status_code == 200
+    assert len(r_exp.json()) == 2
+
+    # Update & Delete
+    r_upd = client.put(f"/api/chef/pantry/{p1['id']}", json={"location": "Pantry", "notes": "Sealed"})
+    assert r_upd.status_code == 200
+    assert r_upd.json()["location"] == "Pantry"
+    assert client.delete(f"/api/chef/pantry/{p1['id']}").status_code == 200
+
+    # 2. Add groceries, check off one, and Stock to Pantry
+    g1 = client.post("/api/chef/groceries", json={"item_name": "salmon fillets", "amount": 2, "unit": "lb"}).json()
+    g2 = client.post("/api/chef/groceries", json={"item_name": "fresh parsley", "amount": 1, "unit": "bunch"}).json()
+    client.put(f"/api/chef/groceries/{g1['id']}", json={"checked": True})
+
+    r_move = client.post("/api/chef/groceries/move-to-pantry")
+    assert r_move.status_code == 200, r_move.text
+    moved = r_move.json()
+    assert moved["moved_count"] == 1
+    assert [it["id"] for it in moved["grocery_items"]] == [g2["id"]]
+    salmon_pantry = next(it for it in moved["pantry_items"] if "salmon" in it["item_name"].lower())
+    assert salmon_pantry["location"] == "Fridge"
+    assert salmon_pantry["expires_on"] != ""
+
+    # 3. Tonight matching automatically credits live chef_pantry_items when use_pantry=True
+    conn = chef_db.get_chef_connection(c_db)
+    try:
+        chef_db.add_or_merge_pantry_item(conn, item_name="broccolini")
+        chef_db.add_or_merge_pantry_item(conn, item_name="honey")
+        chef_db.add_or_merge_pantry_item(conn, item_name="white miso paste")
+        matched = search_engine.match_vault_recipes_indexed(
+            conn,
+            ingredients=["salmon fillets"],
+            use_pantry=True,
+            limit=5,
+        )
+        assert len(matched["matches"]) > 0
+        miso_match = next(
+            (m for m in matched["matches"] if "Miso" in m["recipe"]["title"]),
+            matched["matches"][0],
+        )
+        assert any("broccolini" in x.lower() for x in miso_match["pantry_matched"])
+    finally:
+        conn.close()
+
+
+def test_chef_cook_deduct_pantry_closed_loop(chef_client):
+    _, c_db, client = chef_client
+
+    rec = client.post(
+        "/api/chef/recipes",
+        json={
+            "title": "Seared Skirt Steak & Spinach",
+            "cuisine": "American",
+            "category": "Dinner",
+            "servings": 2,
+            "ingredients": [
+                {"item": "skirt steak", "amount": 1.0, "unit": "lb", "prep": ""},
+                {"item": "baby spinach", "amount": 4.0, "unit": "oz", "prep": "washed"},
+                {"item": "kosher salt", "amount": 1.0, "unit": "tsp", "prep": ""},
+            ],
+            "steps": [{"step_num": 1, "instruction": "Sear steak and wilt spinach."}],
+        },
+    ).json()
+
+    # Stock pantry: 2.5 lb skirt steak (partial deduct -> 1.5), 4 oz baby spinach (fully used -> removed), kosher salt (different unit tsp vs jar -> preserved? exact match w/ tsp deducts or keep unit bottle!)
+    p1 = client.post("/api/chef/pantry", json={"item_name": "skirt steak", "amount": 2.5, "unit": "lb"}).json()
+    p2 = client.post("/api/chef/pantry", json={"item_name": "baby spinach", "amount": 4.0, "unit": "oz"}).json()
+    p3 = client.post("/api/chef/pantry", json={"item_name": "kosher salt", "amount": 1.0, "unit": "jar"}).json()
+
+    r_ded = client.post(
+        f"/api/chef/recipes/{rec['id']}/cook-deduct",
+        json={"servings": 2, "log_cook": True},
+    )
+    assert r_ded.status_code == 200, r_ded.text
+    ded = r_ded.json()
+    assert ded["cook_log_id"] is not None
+    assert len(ded["updated_items"]) == 1
+    assert ded["updated_items"][0]["id"] == p1["id"]
+    assert ded["updated_items"][0]["new_amount"] == pytest.approx(1.5)
+    assert any(r["id"] == p2["id"] for r in ded["removed_items"])
+
+    pantry_after = client.get("/api/chef/pantry").json()
+    by_id = {it["id"]: it for it in pantry_after}
+    assert by_id[p1["id"]]["amount"] == pytest.approx(1.5)
+    assert p2["id"] not in by_id
+    assert p3["id"] in by_id
+    rec_after = client.get(f"/api/chef/recipes/{rec['id']}").json()
+    assert rec_after["cook_count"] == 1
+
+
+
+
 
 
 

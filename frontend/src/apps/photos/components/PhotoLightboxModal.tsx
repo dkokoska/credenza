@@ -6,6 +6,7 @@ import {
   Flag,
   Heart,
   MapPin,
+  RotateCcw,
   Sliders,
   Sparkles,
   Star,
@@ -91,6 +92,26 @@ export const PhotoLightboxModal: React.FC<Props> = ({
   const handleTrash = async () => {
     await photosApi.batchUpdate({ photo_ids: [item.id], action: "trash" });
     onTrashed(item.id);
+  };
+
+  const handleRestoreFromTrash = async () => {
+    setSaving(true);
+    try {
+      await photosApi.batchUpdate({ photo_ids: [item.id], action: "restore" });
+      onTrashed(item.id);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handlePermanentDelete = async () => {
+    setSaving(true);
+    try {
+      await photosApi.batchUpdate({ photo_ids: [item.id], action: "permanent_delete" });
+      onTrashed(item.id);
+    } finally {
+      setSaving(false);
+    }
   };
 
   useEffect(() => {
@@ -305,14 +326,37 @@ export const PhotoLightboxModal: React.FC<Props> = ({
             </button>
           </div>
 
-          <button
-            type="button"
-            onClick={() => void handleTrash()}
-            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-700 bg-slate-900 text-slate-300 hover:text-rose-300 hover:border-rose-500/40"
-          >
-            <Trash2 className="w-3.5 h-3.5" />
-            Move to Trash
-          </button>
+          {item.trashed ? (
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => void handleRestoreFromTrash()}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-emerald-500/45 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25 font-semibold disabled:opacity-50"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                Restore
+              </button>
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => void handlePermanentDelete()}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-rose-500/45 bg-rose-500/15 text-rose-200 hover:bg-rose-500/25 font-semibold disabled:opacity-50"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                Delete Permanently
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => void handleTrash()}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-700 bg-slate-900 text-slate-300 hover:text-rose-300 hover:border-rose-500/40"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              Move to Trash
+            </button>
+          )}
         </div>
       </div>
 

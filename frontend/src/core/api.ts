@@ -1,9 +1,9 @@
 import { request } from "./http";
 import type {
+  AlphaLockSettingsResponse,
+  AlphaLockStatus,
   BackgroundJobRunResponse,
   BackgroundJobsStatusResponse,
-  DeskAskRequest,
-  DeskAskResponse,
   DeskLiveStreamPreset,
   DeskLiveStreamResolveRequest,
   DeskLiveStreamResolveResponse,
@@ -72,12 +72,6 @@ export const coreApi = {
     const suffix = qs.toString() ? `?${qs.toString()}` : "";
     return request<DeskWeatherResponse>(`/api/system/weather${suffix}`);
   },
-  askDeskAi: (payload: DeskAskRequest) =>
-    request<DeskAskResponse>("/api/system/desk-ask", {
-      method: "POST",
-      body: JSON.stringify(payload),
-      timeoutMs: 65_000,
-    }),
   dockDeskWindow: (payload?: DeskWindowDockRequest) =>
     request<DeskWindowDockResponse>("/api/system/desk-window/dock", {
       method: "POST",
@@ -185,7 +179,10 @@ export const coreApi = {
     return request<SpotifyMusicVideoResponse>(`/api/system/spotify/music-video?${qs.toString()}`);
   },
   getHealth: () =>
-    request<ServerHealthResponse>("/api/health", { timeoutMs: 2500 }),
+    request<ServerHealthResponse>(`/api/health?_t=${Date.now()}`, {
+      timeoutMs: 2500,
+      cache: "no-store",
+    }),
   getServerStatus: () =>
     request<ServerStatusResponse>("/api/system/server/status"),
   getServerLogs: (lines = 80) =>
@@ -200,12 +197,145 @@ export const coreApi = {
       method: "POST",
       body: JSON.stringify({ action }),
     }),
+  getAlphaLockStatus: () =>
+    request<AlphaLockStatus>("/api/alpha-lock/status"),
+  getAlphaLockSettings: () =>
+    request<AlphaLockSettingsResponse>("/api/alpha-lock/settings"),
+  setAlphaLocalhostBypass: (enabled: boolean) =>
+    request<AlphaLockSettingsResponse>("/api/alpha-lock/localhost-bypass", {
+      method: "POST",
+      body: JSON.stringify({ enabled }),
+    }),
+  addAlphaTrustedIp: (ip: string, label = "") =>
+    request<{ trusted_ips: import("./types").AlphaTrustedDevice[] }>(
+      "/api/alpha-lock/trusted-ips",
+      {
+        method: "POST",
+        body: JSON.stringify({ ip, label }),
+      }
+    ),
+  removeAlphaTrustedIp: (ip: string) =>
+    request<{ trusted_ips: import("./types").AlphaTrustedDevice[] }>(
+      `/api/alpha-lock/trusted-ips/${encodeURIComponent(ip)}`,
+      { method: "DELETE" }
+    ),
+  setupAlphaPin: (pin: string, currentPin?: string) =>
+    request<AlphaLockStatus>("/api/alpha-lock/setup", {
+      method: "POST",
+      body: JSON.stringify({ pin, ...(currentPin ? { current_pin: currentPin } : {}) }),
+    }),
+  unlockAlpha: (pin: string) =>
+    request<AlphaLockStatus>("/api/alpha-lock/unlock", {
+      method: "POST",
+      body: JSON.stringify({ pin }),
+    }),
+  lockAlpha: () =>
+    request<AlphaLockStatus>("/api/alpha-lock/lock", {
+      method: "POST",
+    }),
+  disableAlphaPin: (currentPin: string) =>
+    request<AlphaLockStatus>("/api/alpha-lock/disable", {
+      method: "POST",
+      body: JSON.stringify({ current_pin: currentPin }),
+    }),
+  getDailyBriefing: (liveSports = false) =>
+    request<import("./types").DailyBriefingResponse>(
+      `/api/system/daily-briefing?live_sports=${liveSports ? "true" : "false"}`
+    ),
+  sendDailyBriefingTelegram: (liveSports = true) =>
+    request<import("./types").DailyBriefingTelegramResponse>(
+      `/api/system/daily-briefing/telegram?live_sports=${liveSports ? "true" : "false"}`,
+      { method: "POST" }
+    ),
+  generateDailyBriefingEditorsNote: (opts?: {
+    force?: boolean;
+    liveSports?: boolean;
+    provider?: "auto" | "local" | "cloud";
+  }) => {
+    const qs = new URLSearchParams({
+      force: opts?.force ? "true" : "false",
+      live_sports: opts?.liveSports ? "true" : "false",
+      provider: opts?.provider || "auto",
+    });
+    return request<import("./types").DailyBriefingEditorialNote>(
+      `/api/system/daily-briefing/editors-note?${qs.toString()}`,
+      { method: "POST", timeoutMs: 65_000 }
+    );
+  },
+  actOnDailyBriefingPhoto: (photoId: number, action: "skip" | "reject") =>
+    request<NonNullable<import("./types").DailyBriefingResponse["photos"]>>(
+      "/api/system/daily-briefing/photo/action",
+      {
+        method: "POST",
+        body: JSON.stringify({ photo_id: photoId, action }),
+      }
+    ),
+  getDailyBriefingSpokenScript: (liveSports = false) =>
+    request<import("./types").DailyBriefingSpokenScriptResponse>(
+      `/api/system/daily-briefing/spoken-script?live_sports=${liveSports ? "true" : "false"}`
+    ),
+  fetchDailyBriefingAudio: async (opts?: {
+    voice?: string;
+    force?: boolean;
+    liveSports?: boolean;
+  }): Promise<{ blob: Blob; model: string; voice: string; cached: boolean }> => {
+    const qs = new URLSearchParams({
+      voice: opts?.voice || "Charon",
+      force: opts?.force ? "true" : "false",
+      live_sports: opts?.liveSports ? "true" : "false",
+    });
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 65_000);
+    try {
+      const resp = await fetch(`/api/system/daily-briefing/audio?${qs.toString()}`, {
+        method: "POST",
+        credentials: "include",
+        signal: controller.signal,
+      });
+      if (!resp.ok) {
+        let detail = `TTS request failed (HTTP ${resp.status})`;
+        try {
+          const errJson = (await resp.json()) as { detail?: string };
+          if (errJson?.detail) detail = errJson.detail;
+        } catch {
+          // ignore non-JSON error
+        }
+        throw new Error(detail);
+      }
+      const blob = await resp.blob();
+      return {
+        blob,
+        model: resp.headers.get("X-Audio-Model") || "gemini-3.8-flash-tts",
+        voice: resp.headers.get("X-Audio-Voice") || (opts?.voice || "Charon"),
+        cached: (resp.headers.get("X-Audio-Cached") || "").toLowerCase() === "true",
+      };
+    } finally {
+      window.clearTimeout(timer);
+    }
+  },
 };
+
+export function notifyAlphaLockChanged(status?: AlphaLockStatus): void {
+  try {
+    window.dispatchEvent(new CustomEvent("alpha:lock-changed", { detail: status ?? null }));
+  } catch {
+    // ignore window event failure
+  }
+  if (typeof BroadcastChannel !== "undefined") {
+    try {
+      const ch = new BroadcastChannel("credenza-companion");
+      ch.postMessage({ type: "alpha_lock_changed", status: status ?? null });
+      ch.close();
+    } catch {
+      // ignore BroadcastChannel failure
+    }
+  }
+}
 
 /** Poll /api/health until a new server process (distinct boot_id) comes online. */
 export async function waitForServerReboot(
   previousBootId: string,
-  maxWaitMs = 45_000,
+  maxWaitMs = 75_000,
   onTick?: (elapsedSec: number) => void
 ): Promise<ServerHealthResponse | null> {
   const startedAt = Date.now();

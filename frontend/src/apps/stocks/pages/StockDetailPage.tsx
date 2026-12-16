@@ -3,15 +3,18 @@ import {
   Activity,
   AlertTriangle,
   ArrowLeft,
-  ArrowUp,
   BarChart3,
   Briefcase,
   Calculator,
   Calendar,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   ExternalLink,
   Eye,
   EyeOff,
+  GraduationCap,
+  HelpCircle,
   Pencil,
   Plus,
   Radar,
@@ -24,6 +27,9 @@ import {
   Youtube,
 } from "lucide-react";
 import { api } from "../api";
+import type { AcademyMetricContext } from "../components/AcademyMetricDrawer";
+import { sitroomApi } from "../../sitroom/api";
+import type { SymbolGeoExposureResponse } from "../../sitroom/types";
 import { AiRatingBadge, hasQuantAiDivergence } from "../components/AiRatingBadge";
 import { AiStockMemoCard } from "../components/AiStockMemoCard";
 import { AnalystTargetsCard } from "../components/AnalystTargetsCard";
@@ -95,6 +101,8 @@ interface Props {
   ) => Promise<void> | void;
   onOpenPreBuyPad?: () => void;
   onPortfolioChanged?: () => Promise<void> | void;
+  onExplainMetric?: (ctx: AcademyMetricContext) => void;
+  onOpenTickerLab?: (symbol: string) => void;
 }
 
 type DetailTab = "overview" | "technicals" | "valuation" | "catalysts";
@@ -118,13 +126,14 @@ export const StockDetailPage: React.FC<Props> = ({
   onUpdatePreBuyPlan,
   onOpenPreBuyPad,
   onPortfolioChanged,
+  onExplainMetric,
+  onOpenTickerLab,
 }) => {
-  const headerRef = useRef<HTMLDivElement | null>(null);
   const mountedRef = useRef(true);
   const detailReqIdRef = useRef(0);
   const prevRefreshVerRef = useRef(refreshVersion);
   const prevPriceRefreshVerRef = useRef(priceRefreshVersion);
-  const [showStickyBar, setShowStickyBar] = useState(false);
+  const [guardExpanded, setGuardExpanded] = useState(true);
   const [detailTab, setDetailTab] = useState<DetailTab>("overview");
   const [period, setPeriod] = useState("1Y");
   const [detail, setDetail] = useState<StockDetailResponse | null>(null);
@@ -156,6 +165,7 @@ export const StockDetailPage: React.FC<Props> = ({
   const [savingPreBuy, setSavingPreBuy] = useState(false);
   const [symbolGuard, setSymbolGuard] = useState<SymbolEntryGuard | null>(null);
   const [autoStagingGuard, setAutoStagingGuard] = useState(false);
+  const [geoExposure, setGeoExposure] = useState<SymbolGeoExposureResponse | null>(null);
   const guardReqIdRef = useRef(0);
 
   useEffect(() => {
@@ -189,7 +199,6 @@ export const StockDetailPage: React.FC<Props> = ({
     setFairValuePrice(null);
     setCachedMemo(null);
     setEditingPreBuy(false);
-    setShowStickyBar(false);
     setOfficialYoutube(null);
     setSymbolGuard(null);
   }, [symbol]);
@@ -216,10 +225,13 @@ export const StockDetailPage: React.FC<Props> = ({
   }, [symbol, refreshVersion, detail?.stock?.is_benchmark]);
 
   useEffect(() => {
-    if (!catalystsSettled) return;
+    if (!catalystsSettled && !detail?.company_profile?.website) return;
     let active = true;
     api
-      .getOfficialYouTube(symbol, catalysts?.company_profile?.website ?? null)
+      .getOfficialYouTube(
+        symbol,
+        catalysts?.company_profile?.website ?? detail?.company_profile?.website ?? null
+      )
       .then((res) => {
         if (active && mountedRef.current) setOfficialYoutube(res);
       })
@@ -229,20 +241,21 @@ export const StockDetailPage: React.FC<Props> = ({
     return () => {
       active = false;
     };
-  }, [symbol, catalystsSettled, catalysts?.company_profile?.website]);
+  }, [symbol, catalystsSettled, catalysts?.company_profile?.website, detail?.company_profile?.website]);
 
   useEffect(() => {
-    const el = headerRef.current;
-    if (!el || typeof IntersectionObserver === "undefined") return;
-    const obs = new IntersectionObserver(
-      ([entry]) => {
-        setShowStickyBar(!entry.isIntersecting);
-      },
-      { rootMargin: "-56px 0px 0px 0px", threshold: 0 }
-    );
-    obs.observe(el);
-    return () => obs.disconnect();
-  }, [symbol, Boolean(detail)]);
+    let active = true;
+    setGeoExposure(null);
+    sitroomApi
+      .getSymbolExposure(symbol)
+      .then((res) => {
+        if (active && res?.exposed) setGeoExposure(res);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [symbol]);
 
   useEffect(() => {
     loadDetail(period);
@@ -463,7 +476,8 @@ export const StockDetailPage: React.FC<Props> = ({
   }
 
   const s = detail.stock;
-  const displayName = catalysts?.company_profile?.company_name || s.name;
+  const effectiveProfile = catalysts?.company_profile ?? detail.company_profile ?? null;
+  const displayName = effectiveProfile?.company_name || s.name;
   const aiVerdict = cachedMemo?.verdict ?? s.ai_verdict;
   const aiConviction = cachedMemo?.conviction ?? s.ai_conviction;
   const aiDiverges = hasQuantAiDivergence(s.signal_tier, aiVerdict);
@@ -623,142 +637,51 @@ export const StockDetailPage: React.FC<Props> = ({
     }
   };
 
-  const MetricRow: React.FC<{ label: string; value: string; highlight?: string }> = ({
-    label,
-    value,
-    highlight,
-  }) => (
+  const MetricRow: React.FC<{
+    label: string;
+    value: string;
+    highlight?: string;
+    metricKey?: string;
+  }> = ({ label, value, highlight, metricKey }) => (
     <div className="flex items-center justify-between py-1.5 border-b border-slate-800/60 text-xs last:border-b-0">
-      <span className="text-slate-400">{label}</span>
+      <span className="inline-flex items-center gap-1 text-slate-400">
+        <span>{label}</span>
+        {metricKey && onExplainMetric && (
+          <button
+            type="button"
+            onClick={() =>
+              onExplainMetric({
+                metricKey,
+                symbol: s?.symbol || symbol,
+                metricLabel: label,
+                metricValue: value,
+              })
+            }
+            className="text-slate-600 hover:text-cyan-300 transition p-0.5"
+            title={`Learn ${label} in Alpha Academy`}
+            aria-label={`Explain ${label}`}
+          >
+            <HelpCircle className="w-3 h-3" />
+          </button>
+        )}
+      </span>
       <span className={`tabular-nums font-medium ${highlight || "text-slate-200"}`}>{value}</span>
     </div>
   );
 
   return (
-    <div className="relative">
-      {/* Zero-flow-shift Sticky Mini-Header on Scroll */}
-      <div className="sticky top-14 z-30 h-0 overflow-visible pointer-events-none">
-        <div
-          className={`transition-[opacity,transform] duration-150 ease-out bg-[#0d1424]/95 border border-slate-700/80 rounded-xl px-4 py-2 shadow-xl shadow-black/50 flex flex-wrap items-center justify-between gap-3 ${
-            showStickyBar
-              ? "opacity-100 translate-y-0 pointer-events-auto"
-              : "opacity-0 -translate-y-2 pointer-events-none"
-          }`}
-          aria-hidden={!showStickyBar}
-        >
-          <div className="flex flex-wrap items-center gap-2.5">
+    <div className="space-y-4">
+      {/* Sticky Compact Header + Tabular Sub-Navigation */}
+      <div className="sticky top-14 z-[15] -mx-1 px-1 pt-1 pb-1 bg-[#0b1120]/95 backdrop-blur-md">
+        <div className="bg-slate-900/95 border border-slate-800 rounded-xl shadow-lg shadow-black/40 overflow-hidden">
+          {/* Top Utility Bar: Back Navigation (left) + Action Buttons (right) */}
+          <div className="px-4 py-1.5 border-b border-slate-800/70 flex flex-wrap items-center justify-between gap-2">
             <button
-              type="button"
               onClick={onBack}
-              className="inline-flex items-center gap-1 text-xs text-cyan-400 hover:text-cyan-300"
-              title={`Back to ${backLabel}`}
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-cyan-400 hover:text-cyan-300 transition shrink-0"
             >
-              <ArrowLeft className="w-3.5 h-3.5" />
+              <ArrowLeft className="w-3.5 h-3.5" /> {backLabel}
             </button>
-            <span className="text-sm font-bold text-slate-100">{s.symbol}</span>
-            <span className="text-sm font-bold tabular-nums text-slate-100">{fmtPrice(s.price)}</span>
-            <span className={`text-xs tabular-nums font-medium ${up ? "text-emerald-400" : "text-rose-400"}`}>
-              {fmtPct(s.change_pct, true)}
-            </span>
-            <span className="px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-[11px] font-bold tabular-nums">
-              Score{" "}
-              <span className={scoreTextColor(s.composite_score)}>
-                {s.composite_score?.toFixed(1) ?? "—"}
-              </span>
-            </span>
-            {aiVerdict && (
-              <AiRatingBadge
-                compact
-                verdict={aiVerdict}
-                conviction={aiConviction}
-                generatedAt={cachedMemo?.generated_at ?? s.ai_memo_at}
-              />
-            )}
-            {watchouts.length > 0 && (
-              <span
-                title={watchouts.map((w) => w.label).join(" · ")}
-                className="inline-flex items-center gap-1 px-2 py-0.5 rounded border bg-amber-500/15 border-amber-500/40 text-amber-300 text-[10px] font-bold"
-              >
-                <AlertTriangle className="w-3 h-3" />
-                {watchouts.length} flag{watchouts.length > 1 ? "s" : ""}
-              </span>
-            )}
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            {onStagePreBuy && onRemovePreBuy && (
-              <PreBuyPillButton
-                compact
-                symbol={s.symbol}
-                item={prebuyItem}
-                onStage={onStagePreBuy}
-                onRemove={onRemovePreBuy}
-              />
-            )}
-            <button
-              type="button"
-              onClick={() => setHoldingModalOpen(true)}
-              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md border text-[11px] font-semibold transition ${
-                holding
-                  ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-300"
-                  : "bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200"
-              }`}
-            >
-              <Briefcase className="w-3 h-3" />
-              {holding ? "Edit Pos" : "+ Position"}
-            </button>
-            <button
-              type="button"
-              onClick={() => window.scrollTo({ top: 0, behavior: "smooth" })}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] text-slate-300"
-              title="Scroll back to top"
-            >
-              <ArrowUp className="w-3 h-3" />
-              Top
-            </button>
-          </div>
-        </div>
-      </div>
-
-      <div className="space-y-5">
-        {/* Header + Integrated Sub-Navigation */}
-      <div ref={headerRef} className="bg-slate-900/70 border border-slate-800 rounded-xl">
-        <div className="p-5 pb-4 space-y-3.5">
-          {/* Top Utility Bar: Back Navigation + Watchouts (left/center) + Action Buttons (right) */}
-          <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-800/70">
-            <div className="flex flex-wrap items-center gap-3 min-w-0">
-              <button
-                onClick={onBack}
-                className="inline-flex items-center gap-1.5 text-xs font-medium text-cyan-400 hover:text-cyan-300 transition shrink-0"
-              >
-                <ArrowLeft className="w-3.5 h-3.5" /> {backLabel}
-              </button>
-
-              {watchouts.length > 0 && (
-                <>
-                  <span className="hidden sm:inline-block h-4 w-px bg-slate-800" />
-                  <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                    <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-amber-300">
-                      <AlertTriangle className="w-3.5 h-3.5" />
-                      Watchouts
-                    </span>
-                    {watchouts.map((w) => (
-                      <span
-                        key={w.id}
-                        title={w.title}
-                        className={`px-2 py-0.5 rounded border text-[11px] font-semibold ${
-                          w.tone === "rose"
-                            ? "bg-rose-500/15 border-rose-500/40 text-rose-300"
-                            : "bg-amber-500/15 border-amber-500/40 text-amber-300"
-                        }`}
-                      >
-                        {w.label}
-                      </span>
-                    ))}
-                  </div>
-                </>
-              )}
-            </div>
 
             <div className="flex flex-wrap items-center gap-2 shrink-0">
               {!s.is_benchmark && (
@@ -766,7 +689,7 @@ export const StockDetailPage: React.FC<Props> = ({
                   type="button"
                   onClick={() => void handleToggleWatchlist()}
                   disabled={togglingWatchlist}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border text-xs font-semibold disabled:opacity-50 transition ${
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-xs font-semibold disabled:opacity-50 transition ${
                     s.in_watchlist === 1
                       ? "bg-slate-900/90 hover:bg-rose-500/15 border-slate-700 hover:border-rose-500/40 text-slate-300 hover:text-rose-200"
                       : "bg-cyan-500/15 hover:bg-cyan-500/25 border-cyan-500/40 text-cyan-200"
@@ -800,7 +723,7 @@ export const StockDetailPage: React.FC<Props> = ({
               <button
                 type="button"
                 onClick={() => setHoldingModalOpen(true)}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border text-xs font-semibold transition ${
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-xs font-semibold transition ${
                   holding
                     ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/25"
                     : "bg-slate-900/90 hover:bg-slate-800 border-slate-700 text-slate-200"
@@ -815,7 +738,7 @@ export const StockDetailPage: React.FC<Props> = ({
                 type="button"
                 onClick={handleRefreshTicker}
                 disabled={refreshing}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-slate-900/90 hover:bg-slate-800 border border-slate-700 text-slate-200 text-xs font-semibold disabled:opacity-50 transition"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-slate-900/90 hover:bg-slate-800 border border-slate-700 text-slate-200 text-xs font-semibold disabled:opacity-50 transition"
                 title={`Refresh this ticker (Source: ${s.data_source ?? "snapshot"})`}
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? "animate-spin" : ""}`} />
@@ -824,62 +747,48 @@ export const StockDetailPage: React.FC<Props> = ({
             </div>
           </div>
 
-          {/* Main Identity + Badges (left) | Unified KPI Metric Strip (right) */}
-          <div className="flex flex-wrap items-center justify-between gap-4">
-            <div className="space-y-2 min-w-0">
-              <div className="flex flex-wrap items-center gap-2.5">
-                <h1 className="text-2xl font-bold tracking-tight text-slate-100">{s.symbol}</h1>
-                {displayName && displayName !== s.symbol && (
-                  <span className="text-sm font-medium text-slate-400">{displayName}</span>
-                )}
-                <span className={`px-2.5 py-0.5 rounded-md border text-xs font-semibold ${tierStyle(s.signal_tier)}`}>
-                  {s.signal_tier || "Unrated"}
+          {/* Compact Identity (left) | Unified KPI Metric Strip (right) */}
+          <div className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2.5 min-w-0">
+              <h1 className="text-xl font-bold tracking-tight text-slate-100">{s.symbol}</h1>
+              {displayName && displayName !== s.symbol && (
+                <span className="text-sm font-medium text-slate-400 truncate max-w-[260px]">
+                  {displayName}
                 </span>
-                {holding && (
-                  <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md border bg-emerald-500/15 border-emerald-500/40 text-emerald-300 text-xs font-semibold tabular-nums">
-                    <Briefcase className="w-3 h-3" />
-                    Owned: {holding.shares.toLocaleString("en-US", { maximumFractionDigits: 4 })} sh · $
-                    {holding.market_value.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                    {holding.total_pnl_pct != null ? ` (${fmtPct(holding.total_pnl_pct, true)})` : ""}
-                  </span>
-                )}
-              </div>
-
-              {headerBubbles.length > 0 && (
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {headerBubbles.map((b) => (
-                    <span
-                      key={b.id}
-                      title={b.title}
-                      className={`px-2 py-0.5 rounded border text-[10px] font-bold tracking-tight whitespace-nowrap ${b.cls}`}
-                    >
-                      {b.label}
-                    </span>
-                  ))}
-                </div>
+              )}
+              <span className={`px-2 py-0.5 rounded-md border text-xs font-semibold ${tierStyle(s.signal_tier)}`}>
+                {s.signal_tier || "Unrated"}
+              </span>
+              {holding && (
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md border bg-emerald-500/15 border-emerald-500/40 text-emerald-300 text-xs font-semibold tabular-nums">
+                  <Briefcase className="w-3 h-3" />
+                  Owned: {holding.shares.toLocaleString("en-US", { maximumFractionDigits: 4 })} sh · $
+                  {holding.market_value.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  {holding.total_pnl_pct != null ? ` (${fmtPct(holding.total_pnl_pct, true)})` : ""}
+                </span>
               )}
             </div>
 
             <div className="flex flex-wrap items-stretch rounded-xl bg-slate-950/90 border border-slate-800 divide-y sm:divide-y-0 sm:divide-x divide-slate-800">
-              <div className="px-4 py-2.5 flex flex-col justify-center text-right min-w-[126px]">
+              <div className="px-3.5 py-1.5 flex flex-col justify-center text-right min-w-[118px]">
                 <div className="text-[10px] uppercase tracking-wider text-slate-500 font-semibold">Price</div>
-                <div className="text-xl font-bold tabular-nums text-slate-100 leading-tight mt-0.5">
+                <div className="text-lg font-bold tabular-nums text-slate-100 leading-tight">
                   {fmtPrice(s.price)}
                 </div>
-                <div className={`text-[11px] tabular-nums font-medium mt-0.5 ${up ? "text-emerald-400" : "text-rose-400"}`}>
+                <div className={`text-[10.5px] tabular-nums font-medium ${up ? "text-emerald-400" : "text-rose-400"}`}>
                   {s.change !== null && s.change !== undefined ? `${s.change >= 0 ? "+" : ""}${s.change.toFixed(2)} ` : ""}
                   ({fmtPct(s.change_pct, true)})
                 </div>
               </div>
 
-              <div className="px-4 py-2.5 flex flex-col justify-center items-center text-center min-w-[104px]">
+              <div className="px-3.5 py-1.5 flex flex-col justify-center items-center text-center min-w-[96px]">
                 <div className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">Buy Score</div>
-                <div className={`text-xl font-bold tabular-nums leading-tight mt-0.5 ${scoreTextColor(s.composite_score)}`}>
+                <div className={`text-lg font-bold tabular-nums leading-tight ${scoreTextColor(s.composite_score)}`}>
                   {s.composite_score?.toFixed(1) ?? "—"}
                 </div>
                 {s.score_delta_7d != null ? (
                   <div
-                    className={`text-[10px] font-semibold tabular-nums mt-0.5 ${
+                    className={`text-[10px] font-semibold tabular-nums ${
                       s.score_delta_7d >= 0 ? "text-emerald-400" : "text-rose-400"
                     }`}
                   >
@@ -887,7 +796,7 @@ export const StockDetailPage: React.FC<Props> = ({
                     {s.score_delta_7d.toFixed(1)} (7D)
                   </div>
                 ) : (
-                  <div className="text-[10px] text-slate-500 mt-0.5">/ 100</div>
+                  <div className="text-[10px] text-slate-500">/ 100</div>
                 )}
               </div>
 
@@ -903,7 +812,7 @@ export const StockDetailPage: React.FC<Props> = ({
                           ?.scrollIntoView({ behavior: "smooth", block: "start" });
                       }, 50);
                     }}
-                    className={`px-4 py-2.5 flex flex-col justify-center items-center text-center hover:bg-indigo-500/10 transition min-w-[114px] ${
+                    className={`px-3.5 py-1.5 flex flex-col justify-center items-center text-center hover:bg-indigo-500/10 transition min-w-[106px] ${
                       !aiVerdict ? "rounded-r-xl" : ""
                     }`}
                     title={`Cycle-adjusted Base Target (Bear ${fmtPrice(
@@ -915,7 +824,7 @@ export const StockDetailPage: React.FC<Props> = ({
                       Model PT
                     </div>
                     <div
-                      className={`text-xl font-bold tabular-nums leading-tight mt-0.5 ${
+                      className={`text-lg font-bold tabular-nums leading-tight ${
                         durability.price_target.upside_to_base_pct >= 0.08
                           ? "text-emerald-400"
                           : durability.price_target.upside_to_base_pct <= -0.05
@@ -926,7 +835,7 @@ export const StockDetailPage: React.FC<Props> = ({
                       {fmtPrice(durability.price_target.base_target)}
                     </div>
                     <div
-                      className={`text-[10px] font-semibold tabular-nums mt-0.5 ${
+                      className={`text-[10px] font-semibold tabular-nums ${
                         durability.price_target.upside_to_base_pct >= 0
                           ? "text-emerald-400"
                           : "text-rose-400"
@@ -938,7 +847,7 @@ export const StockDetailPage: React.FC<Props> = ({
                   </button>
                 ) : (
                   <div
-                    className={`px-4 py-2.5 flex flex-col justify-center items-center text-center min-w-[114px] ${
+                    className={`px-3.5 py-1.5 flex flex-col justify-center items-center text-center min-w-[106px] ${
                       !aiVerdict ? "rounded-r-xl" : ""
                     }`}
                   >
@@ -960,14 +869,14 @@ export const StockDetailPage: React.FC<Props> = ({
                       document.getElementById("ai-stock-memo")?.scrollIntoView({ behavior: "smooth", block: "center" });
                     }, 50);
                   }}
-                  className="px-4 py-2.5 flex flex-col justify-center items-center text-center hover:bg-cyan-500/10 rounded-r-xl transition min-w-[118px]"
+                  className="px-3.5 py-1.5 flex flex-col justify-center items-center text-center hover:bg-cyan-500/10 rounded-r-xl transition min-w-[112px]"
                   title="Jump to AI Investment Memo"
                 >
                   <div className="flex items-center justify-center gap-1 text-[10px] uppercase tracking-wider text-cyan-300 font-semibold">
                     <Sparkles className="w-2.5 h-2.5" />
                     AI Memo
                   </div>
-                  <div className="mt-1.5">
+                  <div className="mt-1">
                     <AiRatingBadge verdict={aiVerdict} conviction={aiConviction} generatedAt={cachedMemo?.generated_at ?? s.ai_memo_at} />
                   </div>
                 </button>
@@ -975,9 +884,74 @@ export const StockDetailPage: React.FC<Props> = ({
             </div>
           </div>
 
-        {/* Pre-Buy Status Strip + Inline Plan Editor */}
-        {prebuyItem && (
-          <div className="pt-3 border-t border-slate-800/70 space-y-2.5 text-xs">
+          {/* Folder-Style Tabular Sub-Navigation */}
+          <div
+            role="tablist"
+            aria-label="Stock detail views"
+            className="px-4 pt-1.5 bg-slate-950/75 border-t border-slate-800/80 flex flex-wrap items-end gap-1"
+          >
+            {(
+              [
+                { id: "overview", label: "Overview", icon: <BarChart3 className="w-3.5 h-3.5" /> },
+                { id: "technicals", label: "Technicals", icon: <Activity className="w-3.5 h-3.5" /> },
+                { id: "valuation", label: "Valuation & Score", icon: <Calculator className="w-3.5 h-3.5" /> },
+                { id: "catalysts", label: "Earnings & News", icon: <Calendar className="w-3.5 h-3.5" /> },
+              ] as const
+            ).map((tab) => {
+              const active = detailTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => setDetailTab(tab.id)}
+                  className={`inline-flex items-center gap-2 px-4 py-2 rounded-t-lg text-xs font-semibold border-t border-x border-b-2 -mb-px transition ${
+                    active
+                      ? "bg-slate-900 border-t-slate-700/90 border-x-slate-700/90 border-b-cyan-400 text-cyan-300 shadow-sm"
+                      : "bg-transparent border-t-transparent border-x-transparent border-b-transparent text-slate-400 hover:text-slate-200 hover:bg-slate-800/45"
+                  }`}
+                >
+                  {tab.icon}
+                  {tab.label}
+                  {tab.id === "technicals" && aiVerdict && (
+                    <span
+                      className="w-1.5 h-1.5 rounded-full bg-cyan-400"
+                      title={`Cached AI Memo: ${aiVerdict}`}
+                    />
+                  )}
+                  {tab.id === "catalysts" && ytMentions.length > 0 && (
+                    <span className="px-1.5 py-0.5 rounded bg-rose-500/20 border border-rose-500/35 text-rose-300 text-[10px] font-bold leading-none tabular-nums">
+                      {ytMentions.length} video{ytMentions.length > 1 ? "s" : ""}
+                    </span>
+                  )}
+                  {tab.id === "catalysts" && s.has_recent_form4 && (
+                    <span className="px-1.5 py-0.5 rounded bg-violet-500/20 border border-violet-500/35 text-violet-300 text-[10px] font-bold leading-none">
+                      Form 4
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+            {onOpenTickerLab && (
+              <button
+                type="button"
+                onClick={() => onOpenTickerLab(s.symbol)}
+                className="ml-auto mb-1.5 inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-semibold border border-indigo-500/35 bg-indigo-500/10 text-indigo-200 hover:bg-indigo-500/20 transition"
+                title={`Inspect ${s.symbol} metrics in Alpha Academy Live Ticker Lab`}
+              >
+                <GraduationCap className="w-3.5 h-3.5" />
+                <span>Ticker Lab</span>
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Scrollable Pre-Buy Status Strip & 52-Week Price Range Card */}
+      {(prebuyItem || has52wRange) && (
+        <div className="bg-slate-900/65 border border-slate-800 rounded-xl px-4 py-2.5 space-y-2.5">
+          {prebuyItem && (
+            <div className="space-y-2.5 text-xs">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-2.5 tabular-nums">
                 <span className="px-2 py-0.5 rounded bg-cyan-500/15 border border-cyan-500/40 text-cyan-300 text-[11px] font-bold uppercase">
@@ -1153,7 +1127,7 @@ export const StockDetailPage: React.FC<Props> = ({
 
           {/* 52-Week Price Range Bar */}
           {has52wRange && (
-            <div className="pt-3 border-t border-slate-800/70 flex flex-wrap items-center gap-3 text-xs">
+            <div className={`${prebuyItem ? "pt-2.5 border-t border-slate-800/70 " : ""}flex flex-wrap items-center gap-3 text-xs`}>
               <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
                 52W Range
               </span>
@@ -1184,149 +1158,190 @@ export const StockDetailPage: React.FC<Props> = ({
             </div>
           )}
         </div>
+      )}
 
-        {/* Detail Sub-Navigation Tabs (Integrated Header Footer) */}
-        <div className="px-4 py-2.5 bg-slate-950/60 border-t border-slate-800/80 rounded-b-xl flex flex-wrap items-center gap-1.5">
-          {(
-            [
-              { id: "overview", label: "Overview", icon: <BarChart3 className="w-3.5 h-3.5" /> },
-              { id: "technicals", label: "Technicals", icon: <Activity className="w-3.5 h-3.5" /> },
-              { id: "valuation", label: "Valuation & Score", icon: <Calculator className="w-3.5 h-3.5" /> },
-              { id: "catalysts", label: "Earnings & News", icon: <Calendar className="w-3.5 h-3.5" /> },
-            ] as const
-          ).map((tab) => {
-            const active = detailTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                onClick={() => setDetailTab(tab.id)}
-                className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-semibold border transition ${
-                  active
-                    ? "bg-cyan-500/15 border-cyan-500/40 text-cyan-300 shadow-sm"
-                    : "bg-transparent border-transparent text-slate-400 hover:text-slate-200 hover:bg-slate-800/60"
-                }`}
-              >
-                {tab.icon}
-                {tab.label}
-                {tab.id === "technicals" && aiVerdict && (
-                  <span
-                    className="w-1.5 h-1.5 rounded-full bg-cyan-400"
-                    title={`Cached AI Memo: ${aiVerdict}`}
-                  />
-                )}
-                {tab.id === "catalysts" && ytMentions.length > 0 && (
-                  <span className="px-1.5 py-0.5 rounded bg-rose-500/20 border border-rose-500/35 text-rose-300 text-[10px] font-bold leading-none tabular-nums">
-                    {ytMentions.length} video{ytMentions.length > 1 ? "s" : ""}
-                  </span>
-                )}
-                {tab.id === "catalysts" && s.has_recent_form4 && (
-                  <span className="px-1.5 py-0.5 rounded bg-violet-500/20 border border-violet-500/35 text-violet-300 text-[10px] font-bold leading-none">
-                    Form 4
-                  </span>
-                )}
-              </button>
-            );
-          })}
-        </div>
-      </div>
-
-      {/* Tactical Entry & Capitulation Strip */}
-      {!s.is_benchmark && symbolGuard && (
-        <div
-          className={`rounded-xl border px-4 py-3 space-y-2 ${
-            symbolGuard.knife_status === "stabilized"
+      {/* Unified Signals & Tactical Entry Guard Strip */}
+      {((!s.is_benchmark && symbolGuard) ||
+        watchouts.length > 0 ||
+        Boolean(geoExposure?.exposed) ||
+        headerBubbles.length > 0) && (() => {
+        const seenLabels = new Set<string>();
+        for (const w of watchouts) seenLabels.add(w.label.trim().toLowerCase());
+        for (const b of headerBubbles) seenLabels.add(b.label.trim().toLowerCase());
+        const guardTriggers = (!s.is_benchmark && symbolGuard?.triggers ? symbolGuard.triggers : []).filter(
+          (tr) => !seenLabels.has(tr.label.trim().toLowerCase())
+        );
+        const hasGuardDetails = Boolean(
+          !s.is_benchmark &&
+            symbolGuard &&
+            (symbolGuard.guard_headline || symbolGuard.guard_reasons.length > 0)
+        );
+        const guardCardTone =
+          !s.is_benchmark && symbolGuard
+            ? symbolGuard.knife_status === "stabilized"
               ? "bg-emerald-500/[0.05] border-emerald-500/35"
               : symbolGuard.knife_status === "falling_knife"
               ? "bg-rose-500/[0.06] border-rose-500/35"
               : "bg-slate-900/75 border-slate-800"
-          }`}
-        >
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-2 min-w-0">
-              <Radar className="w-4 h-4 text-emerald-400 shrink-0" />
-              <span className="text-[11px] font-bold uppercase tracking-wider text-slate-200">
-                Tactical Entry Guard
-              </span>
-              <span
-                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[10px] font-bold ${
-                  symbolGuard.knife_status === "stabilized"
-                    ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-300"
-                    : symbolGuard.knife_status === "falling_knife"
-                    ? "bg-rose-500/15 border-rose-500/40 text-rose-300"
-                    : "bg-amber-500/15 border-amber-500/40 text-amber-300"
-                }`}
-              >
-                {symbolGuard.knife_status === "stabilized" ? (
-                  <CheckCircle2 className="w-3 h-3" />
-                ) : symbolGuard.knife_status === "falling_knife" ? (
-                  <ShieldAlert className="w-3 h-3" />
-                ) : (
-                  <AlertTriangle className="w-3 h-3" />
+            : "bg-slate-900/75 border-slate-800";
+
+        return (
+          <div className={`rounded-xl border px-4 py-2.5 space-y-2 ${guardCardTone}`}>
+            <div className="flex flex-wrap items-center justify-between gap-2.5">
+              <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                <Radar className="w-4 h-4 text-emerald-400 shrink-0" />
+                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-200 mr-0.5">
+                  Signals &amp; Guard
+                </span>
+
+                {!s.is_benchmark && symbolGuard && (
+                  <>
+                    <span
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[10.5px] font-bold ${
+                        symbolGuard.knife_status === "stabilized"
+                          ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-300"
+                          : symbolGuard.knife_status === "falling_knife"
+                          ? "bg-rose-500/15 border-rose-500/40 text-rose-300"
+                          : "bg-amber-500/15 border-amber-500/40 text-amber-300"
+                      }`}
+                    >
+                      {symbolGuard.knife_status === "stabilized" ? (
+                        <CheckCircle2 className="w-3 h-3" />
+                      ) : symbolGuard.knife_status === "falling_knife" ? (
+                        <ShieldAlert className="w-3 h-3" />
+                      ) : (
+                        <AlertTriangle className="w-3 h-3" />
+                      )}
+                      {symbolGuard.knife_label} · {symbolGuard.recommended_tranche_label}
+                    </span>
+                    <span className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-[10.5px] font-extrabold text-emerald-300 tabular-nums">
+                      Bargain {symbolGuard.bargain_score ?? 0}/100
+                    </span>
+                  </>
                 )}
-                {symbolGuard.knife_label} · {symbolGuard.recommended_tranche_label}
-              </span>
-              <span className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-[10px] font-extrabold text-emerald-300 tabular-nums">
-                Bargain {symbolGuard.bargain_score ?? 0}/100
-              </span>
-              <span className="text-xs text-slate-300">{symbolGuard.guard_headline}</span>
+
+                {watchouts.map((w) => (
+                  <span
+                    key={w.id}
+                    title={w.title}
+                    className={`px-2 py-0.5 rounded border text-[10.5px] font-semibold ${
+                      w.tone === "rose"
+                        ? "bg-rose-500/15 border-rose-500/40 text-rose-300"
+                        : "bg-amber-500/15 border-amber-500/40 text-amber-300"
+                    }`}
+                  >
+                    {w.label}
+                  </span>
+                ))}
+
+                {geoExposure?.exposed && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      window.location.hash = `#/sitroom/theaters${
+                        geoExposure.highest_theater
+                          ? `?theater=${encodeURIComponent(geoExposure.highest_theater)}`
+                          : ""
+                      }`;
+                    }}
+                    title={geoExposure.summary || `${geoExposure.channel} (${geoExposure.sensitivity})`}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-cyan-500/40 bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-200 text-[10.5px] font-semibold transition"
+                  >
+                    <ShieldAlert className="w-3 h-3" />
+                    Geo: {geoExposure.channel}
+                    {geoExposure.highest_score > 0 && (
+                      <span className="text-[10px] text-cyan-300 tabular-nums">
+                        · {geoExposure.highest_score}
+                      </span>
+                    )}
+                  </button>
+                )}
+
+                {headerBubbles.map((b) => (
+                  <span
+                    key={b.id}
+                    title={b.title}
+                    className={`px-2 py-0.5 rounded border text-[10.5px] font-bold tracking-tight whitespace-nowrap ${b.cls}`}
+                  >
+                    {b.label}
+                  </span>
+                ))}
+
+                {guardTriggers.map((tr) => (
+                  <span
+                    key={tr.key}
+                    title={tr.detail}
+                    className={`px-2 py-0.5 rounded border text-[10.5px] font-semibold ${
+                      tr.tone === "bearish"
+                        ? "bg-rose-500/10 border-rose-500/30 text-rose-300"
+                        : tr.tone === "warning"
+                        ? "bg-amber-500/10 border-amber-500/30 text-amber-300"
+                        : "bg-emerald-500/10 border-emerald-500/30 text-emerald-300"
+                    }`}
+                  >
+                    {tr.label}
+                  </span>
+                ))}
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                {hasGuardDetails && (
+                  <button
+                    type="button"
+                    onClick={() => setGuardExpanded((prev) => !prev)}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-slate-700/80 bg-slate-900/70 hover:bg-slate-800 text-[11px] font-semibold text-slate-300 hover:text-white transition"
+                    title={guardExpanded ? "Collapse Entry Guard details" : "Expand Entry Guard details"}
+                  >
+                    <span>{guardExpanded ? "Hide" : "Why"}</span>
+                    {guardExpanded ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
+                  </button>
+                )}
+
+                {!s.is_benchmark && symbolGuard && !prebuyItem && (onStageAndAutoPlan || onStagePreBuy) && (
+                  <button
+                    type="button"
+                    disabled={autoStagingGuard}
+                    onClick={async () => {
+                      const fn = onStageAndAutoPlan ?? onStagePreBuy;
+                      if (!fn || autoStagingGuard) return;
+                      setAutoStagingGuard(true);
+                      try {
+                        await fn(
+                          s.symbol,
+                          symbolGuard.knife_status === "stabilized" ? "ready" : "pullback"
+                        );
+                      } finally {
+                        if (mountedRef.current) setAutoStagingGuard(false);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-cyan-200 text-xs font-semibold disabled:opacity-50 transition"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    {autoStagingGuard
+                      ? "Staging..."
+                      : onStageAndAutoPlan
+                      ? "Stage & Auto-Plan"
+                      : "Stage in Pre-Buy"}
+                  </button>
+                )}
+              </div>
             </div>
 
-            {!prebuyItem && (onStageAndAutoPlan || onStagePreBuy) && (
-              <button
-                type="button"
-                disabled={autoStagingGuard}
-                onClick={async () => {
-                  const fn = onStageAndAutoPlan ?? onStagePreBuy;
-                  if (!fn || autoStagingGuard) return;
-                  setAutoStagingGuard(true);
-                  try {
-                    await fn(
-                      s.symbol,
-                      symbolGuard.knife_status === "stabilized" ? "ready" : "pullback"
-                    );
-                  } finally {
-                    if (mountedRef.current) setAutoStagingGuard(false);
-                  }
-                }}
-                className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-cyan-200 text-xs font-semibold disabled:opacity-50 transition shrink-0"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                {autoStagingGuard
-                  ? "Staging..."
-                  : onStageAndAutoPlan
-                  ? "Stage & Auto-Plan"
-                  : "Stage in Pre-Buy"}
-              </button>
+            {guardExpanded && hasGuardDetails && symbolGuard && (
+              <div className="pt-2 border-t border-slate-800/70 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs">
+                {symbolGuard.guard_headline && (
+                  <span className="text-slate-200 font-medium">{symbolGuard.guard_headline}</span>
+                )}
+                {symbolGuard.guard_reasons.map((reason, idx) => (
+                  <span key={idx} className="text-[11px] text-slate-400">
+                    · {reason}
+                  </span>
+                ))}
+              </div>
             )}
           </div>
-
-          {((symbolGuard.triggers && symbolGuard.triggers.length > 0) ||
-            symbolGuard.guard_reasons.length > 0) && (
-            <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
-              {(symbolGuard.triggers ?? []).map((tr) => (
-                <span
-                  key={tr.key}
-                  title={tr.detail}
-                  className={`px-1.5 py-0.5 rounded border font-medium ${
-                    tr.tone === "bearish"
-                      ? "bg-rose-500/10 border-rose-500/30 text-rose-300"
-                      : tr.tone === "warning"
-                      ? "bg-amber-500/10 border-amber-500/30 text-amber-300"
-                      : "bg-emerald-500/10 border-emerald-500/30 text-emerald-300"
-                  }`}
-                >
-                  {tr.label}
-                </span>
-              ))}
-              {symbolGuard.guard_reasons.map((reason, idx) => (
-                <span key={idx} className="text-slate-400">
-                  · {reason}
-                </span>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
+        );
+      })()}
 
       {/* TAB 1: Overview */}
       {detailTab === "overview" && (
@@ -1335,9 +1350,9 @@ export const StockDetailPage: React.FC<Props> = ({
             symbol={s.symbol}
             companyName={displayName}
             sector={s.sector}
-            profile={catalysts?.company_profile}
+            profile={effectiveProfile}
             officialYouTubeUrl={officialYoutube?.channel_url}
-            loading={catalystsLoading}
+            loading={catalystsLoading && !effectiveProfile}
           />
 
           <CandlestickChart
@@ -1391,15 +1406,16 @@ export const StockDetailPage: React.FC<Props> = ({
                 <h3 className="text-xs font-semibold uppercase tracking-wider text-cyan-400 mb-2">
                   Valuation & Growth
                 </h3>
-                <MetricRow label="Market Cap" value={fmtCompact(s.market_cap, true)} />
-                <MetricRow label="Forward P/E" value={fmtNum(s.pe_fwd, 2, "x")} />
-                <MetricRow label="PEG Forward" value={fmtNum(s.peg_fwd, 2)} />
-                <MetricRow label="Price / Cash Flow" value={fmtNum(s.price_to_cf, 2, "x")} />
-                <MetricRow label="EPS Growth (FWD)" value={fmtPct(s.eps_growth_fwd)} />
-                <MetricRow label="Revenue Growth (FWD)" value={fmtPct(s.revenue_fwd)} />
-                <MetricRow label="EBITDA Growth (FWD)" value={fmtPct(s.ebitda_fwd)} />
+                <MetricRow label="Market Cap" value={fmtCompact(s.market_cap, true)} metricKey="market_cap" />
+                <MetricRow label="Forward P/E" value={fmtNum(s.pe_fwd, 2, "x")} metricKey="pe_fwd" />
+                <MetricRow label="PEG Forward" value={fmtNum(s.peg_fwd, 2)} metricKey="peg_fwd" />
+                <MetricRow label="Price / Cash Flow" value={fmtNum(s.price_to_cf, 2, "x")} metricKey="price_to_cf" />
+                <MetricRow label="EPS Growth (FWD)" value={fmtPct(s.eps_growth_fwd)} metricKey="eps_growth_fwd" />
+                <MetricRow label="Revenue Growth (FWD)" value={fmtPct(s.revenue_fwd)} metricKey="revenue_fwd" />
+                <MetricRow label="EBITDA Growth (FWD)" value={fmtPct(s.ebitda_fwd)} metricKey="ebitda_fwd" />
                 <MetricRow
                   label="EPS Actual vs Est"
+                  metricKey="eps_actual"
                   value={
                     s.eps_actual !== null && s.eps_estimate !== null
                       ? `${fmtNum(s.eps_actual)} vs ${fmtNum(s.eps_estimate)}`
@@ -1412,15 +1428,16 @@ export const StockDetailPage: React.FC<Props> = ({
                 <h3 className="text-xs font-semibold uppercase tracking-wider text-emerald-400 mb-2">
                   Balance Sheet & Dividends
                 </h3>
-                <MetricRow label="Total Cash" value={fmtCompact(s.total_cash, true)} />
-                <MetricRow label="Debt / FCF" value={fmtNum(s.debt_to_fcf, 2, "x")} />
-                <MetricRow label="LT Debt / Capital" value={fmtPct(s.lt_debt_to_cap)} />
-                <MetricRow label="24M Beta" value={fmtNum(s.beta_24m, 2)} />
-                <MetricRow label="Short Interest" value={fmtPct(s.short_interest)} />
-                <MetricRow label="Insider Ownership" value={fmtPct(s.insider_pct)} />
-                <MetricRow label="Div Yield (FWD / 4Y)" value={`${fmtPct(s.yield_fwd)} / ${fmtPct(s.yield_4y_avg)}`} />
+                <MetricRow label="Total Cash" value={fmtCompact(s.total_cash, true)} metricKey="total_cash" />
+                <MetricRow label="Debt / FCF" value={fmtNum(s.debt_to_fcf, 2, "x")} metricKey="debt_to_fcf" />
+                <MetricRow label="LT Debt / Capital" value={fmtPct(s.lt_debt_to_cap)} metricKey="lt_debt_to_cap" />
+                <MetricRow label="24M Beta" value={fmtNum(s.beta_24m, 2)} metricKey="beta_24m" />
+                <MetricRow label="Short Interest" value={fmtPct(s.short_interest)} metricKey="short_interest" />
+                <MetricRow label="Insider Ownership" value={fmtPct(s.insider_pct)} metricKey="insider_pct" />
+                <MetricRow label="Div Yield (FWD / 4Y)" value={`${fmtPct(s.yield_fwd)} / ${fmtPct(s.yield_4y_avg)}`} metricKey="yield_fwd" />
                 <MetricRow
                   label="Payout / Growth Yrs"
+                  metricKey="payout_ratio"
                   value={`${fmtPct(s.payout_ratio)} / ${s.div_years_growth ?? "—"} yrs`}
                 />
               </div>
@@ -1727,7 +1744,6 @@ export const StockDetailPage: React.FC<Props> = ({
           }}
         />
       )}
-      </div>
     </div>
   );
 };

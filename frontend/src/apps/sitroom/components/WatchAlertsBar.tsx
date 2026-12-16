@@ -1,14 +1,21 @@
-import React, { useCallback, useEffect, useState } from "react";
-import { Bell, ChevronDown, ChevronUp, ExternalLink, Plus, Trash2 } from "lucide-react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { Bell, ChevronDown, ChevronUp, ExternalLink, MapPin, Plus, ShieldAlert, Trash2 } from "lucide-react";
 import { THEATER_LABELS, formatRelativeTime, severityBadgeStyle, sitroomApi } from "../api";
-import type { WatchAlertsResponse, WatchRuleItem } from "../types";
+import type { TheaterSummary, WatchAlertsResponse, WatchRuleItem } from "../types";
 
 interface Props {
   refreshRevision?: number;
+  onLocateOnMap?: (theaterId: string) => void;
+  onOpenSitRep?: (theaterId: string) => void;
 }
 
-export const WatchAlertsBar: React.FC<Props> = ({ refreshRevision = 0 }) => {
+export const WatchAlertsBar: React.FC<Props> = ({
+  refreshRevision = 0,
+  onLocateOnMap,
+  onOpenSitRep,
+}) => {
   const [data, setData] = useState<WatchAlertsResponse | null>(null);
+  const [theaters, setTheaters] = useState<TheaterSummary[]>([]);
   const [open, setOpen] = useState(false);
   const [keyword, setKeyword] = useState("");
   const [theater, setTheater] = useState("all");
@@ -17,12 +24,29 @@ export const WatchAlertsBar: React.FC<Props> = ({ refreshRevision = 0 }) => {
 
   const loadWatches = useCallback(async () => {
     try {
-      const res = await sitroomApi.getWatches(false);
+      const [res, thRes] = await Promise.all([
+        sitroomApi.getWatches(false),
+        sitroomApi.getTheaters(false).catch(() => []),
+      ]);
       setData(res);
+      if (thRes.length > 0) setTheaters(thRes);
     } catch {
       // non-fatal
     }
   }, []);
+
+  const theaterOptions = useMemo(() => {
+    if (theaters.length > 0) {
+      return theaters.map((t) => ({ id: t.id, name: t.name }));
+    }
+    return Object.entries(THEATER_LABELS).map(([id, name]) => ({ id, name }));
+  }, [theaters]);
+
+  const theaterNameMap = useMemo(() => {
+    const map: Record<string, string> = { ...THEATER_LABELS };
+    for (const t of theaters) map[t.id] = t.name;
+    return map;
+  }, [theaters]);
 
   useEffect(() => {
     void loadWatches();
@@ -149,15 +173,43 @@ export const WatchAlertsBar: React.FC<Props> = ({ refreshRevision = 0 }) => {
                     </div>
                     <div className="text-slate-200 line-clamp-1">{m.title}</div>
                   </div>
-                  <a
-                    href={m.link}
-                    target="_blank"
-                    rel="noreferrer"
-                    title="Open report"
-                    className="p-1 text-cyan-300 hover:text-cyan-200 shrink-0"
-                  >
-                    <ExternalLink className="w-3.5 h-3.5" />
-                  </a>
+                  <div className="flex items-center gap-1 shrink-0">
+                    {onLocateOnMap && (
+                      <button
+                        type="button"
+                        title="Locate theater on Command Map"
+                        onClick={() => {
+                          onLocateOnMap(m.theater === "all" ? "global" : m.theater);
+                          setOpen(false);
+                        }}
+                        className="p-1 text-cyan-300 hover:text-cyan-200"
+                      >
+                        <MapPin className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                    {onOpenSitRep && m.theater !== "all" && (
+                      <button
+                        type="button"
+                        title="Open Theater SitRep"
+                        onClick={() => {
+                          onOpenSitRep(m.theater);
+                          setOpen(false);
+                        }}
+                        className="p-1 text-rose-300 hover:text-rose-200"
+                      >
+                        <ShieldAlert className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                    <a
+                      href={m.link}
+                      target="_blank"
+                      rel="noreferrer"
+                      title="Open report"
+                      className="p-1 text-cyan-300 hover:text-cyan-200"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                    </a>
+                  </div>
                 </div>
               ))}
               {(data?.matches ?? []).length === 0 && (
@@ -205,9 +257,9 @@ export const WatchAlertsBar: React.FC<Props> = ({ refreshRevision = 0 }) => {
                 className="col-span-4 px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-700 text-[11px] text-slate-300"
               >
                 <option value="all">Theater Scope: All Theaters</option>
-                {Object.entries(THEATER_LABELS).map(([k, v]) => (
-                  <option key={k} value={k}>
-                    {v}
+                {theaterOptions.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.name}
                   </option>
                 ))}
               </select>
@@ -230,7 +282,7 @@ export const WatchAlertsBar: React.FC<Props> = ({ refreshRevision = 0 }) => {
                     />
                     <span className="font-medium text-slate-200 truncate">{r.keyword}</span>
                     <span className="text-[10px] text-slate-500 shrink-0">
-                      {r.theater === "all" ? "All" : THEATER_LABELS[r.theater] || r.theater} · {r.min_severity}+
+                      {r.theater === "all" ? "All" : theaterNameMap[r.theater] || r.theater} · {r.min_severity}+
                     </span>
                   </label>
                   <button

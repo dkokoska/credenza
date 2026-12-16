@@ -1,5 +1,9 @@
 import { request } from "../../core/http";
 import type {
+  AcademyGuideItem,
+  AcademyReferenceData,
+  AcademyTickerLabResponse,
+  AcademyTickerWalkthrough,
   CatalystsResponse,
   CopilotMessage,
   CopilotResponse,
@@ -11,6 +15,10 @@ import type {
   EndgameScenarioItem,
   EndgameWorkspaceResponse,
   FilingBriefResponse,
+  GuardrailSettings,
+  GuardrailStatusResponse,
+  GuardrailVerifyRequest,
+  GuardrailVerifyResponse,
   HydrationStatus,
   InsiderFeedResponse,
   InsiderTransactionItem,
@@ -36,6 +44,7 @@ import type {
   PreBuyTradeImpactResponse,
   SecFilingDiffResponse,
   SecFilingsResponse,
+  SecQuarterlyFilingsFeedResponse,
   SettingsModel,
   StockAlertsResponse,
   StockDetailResponse,
@@ -144,6 +153,7 @@ export const api = {
     request<NewsDigestResponse>("/api/news/digest", {
       method: "POST",
       body: JSON.stringify({ force_refresh }),
+      timeoutMs: 180_000,
     }),
   getYouTubeFeed: (forceRefresh = false) =>
     request<YouTubeFeedResponse>(`/api/youtube/feed?force_refresh=${forceRefresh ? "true" : "false"}`),
@@ -160,6 +170,7 @@ export const api = {
     request<YouTubeAnalysis>("/api/youtube/analyze", {
       method: "POST",
       body: JSON.stringify({ url, force_refresh }),
+      timeoutMs: 180_000,
     }),
   getYouTubeAnalyses: () => request<YouTubeAnalysis[]>("/api/youtube/analyses"),
   getYouTubeAnalysesForStock: (symbol: string) =>
@@ -170,10 +181,17 @@ export const api = {
     }),
   getHydrateStatus: () => request<HydrationStatus>("/api/stocks/hydrate-status"),
   getCachedMorningBrief: () => request<MorningBriefResponse | null>("/api/ai/brief"),
-  generateMorningBrief: (force_refresh = false) =>
+  generateMorningBrief: (force_refresh = false, local_only = false) =>
     request<MorningBriefResponse>("/api/ai/brief", {
       method: "POST",
-      body: JSON.stringify({ force_refresh }),
+      body: JSON.stringify({ force_refresh, local_only }),
+      timeoutMs: 180_000,
+    }),
+  augmentMorningBrief: (local_only = false) =>
+    request<MorningBriefResponse>("/api/ai/brief/update", {
+      method: "POST",
+      body: JSON.stringify({ force_refresh: true, local_only }),
+      timeoutMs: 180_000,
     }),
   getCachedLocalWatchlistDigest: () =>
     request<LocalWatchlistDigestResponse | null>("/api/ai/local-watchlist-digest"),
@@ -181,6 +199,7 @@ export const api = {
     request<LocalWatchlistDigestResponse>("/api/ai/local-watchlist-digest", {
       method: "POST",
       body: JSON.stringify({ force_refresh }),
+      timeoutMs: 180_000,
     }),
   getCachedStockMemo: (symbol: string) =>
     request<StockMemoResponse | null>(`/api/ai/memo/${encodeURIComponent(symbol)}`),
@@ -188,6 +207,7 @@ export const api = {
     request<StockMemoResponse>(`/api/ai/memo/${encodeURIComponent(symbol)}`, {
       method: "POST",
       body: JSON.stringify({ force_refresh }),
+      timeoutMs: 180_000,
     }),
   askCopilot: (
     question: string,
@@ -197,6 +217,7 @@ export const api = {
     request<CopilotResponse>("/api/ai/copilot", {
       method: "POST",
       body: JSON.stringify({ question, history, active_symbol: active_symbol || undefined }),
+      timeoutMs: 180_000,
     }),
   getCachedPeerComparison: (symbols: string[]) =>
     request<PeerCompareAiResponse | null>(`/api/ai/compare?symbols=${encodeURIComponent(symbols.join(","))}`),
@@ -204,6 +225,7 @@ export const api = {
     request<PeerCompareAiResponse>("/api/ai/compare", {
       method: "POST",
       body: JSON.stringify({ symbols, force_refresh }),
+      timeoutMs: 180_000,
     }),
   getStockAlerts: () => request<StockAlertsResponse>("/api/stocks/alerts"),
   dismissStockAlert: (alertId: string) =>
@@ -276,6 +298,18 @@ export const api = {
       { method: "DELETE" }
     );
   },
+  autoPlanPortfolioLevels: (
+    payload: {
+      symbol?: string;
+      atr_multiplier?: number;
+      overwrite?: boolean;
+    } = {}
+  ) =>
+    request<PortfolioSummaryResponse>("/api/portfolio/holdings/auto-plan", {
+      method: "POST",
+      body: JSON.stringify(payload),
+      timeoutMs: 60_000,
+    }),
   updatePortfolioCash: (cash: number, cash_apy_pct?: number) =>
     request<PortfolioSummaryResponse>("/api/portfolio/cash", {
       method: "PUT",
@@ -316,11 +350,16 @@ export const api = {
     request<PortfolioAiReviewResponse>("/api/portfolio/ai-review", {
       method: "POST",
       body: JSON.stringify({ force_refresh, local_only }),
+      timeoutMs: 180_000,
     }),
   getInsiderFeed: (forceRefresh = false) =>
     request<InsiderFeedResponse>(`/api/insider/feed?force_refresh=${forceRefresh ? "true" : "false"}`),
   getInsiderForStock: (symbol: string) =>
     request<InsiderTransactionItem[]>(`/api/insider/stock/${encodeURIComponent(symbol)}`),
+  getQuarterlyFilingsFeed: (forceRefresh = false) =>
+    request<SecQuarterlyFilingsFeedResponse>(
+      `/api/news/filings/feed?force_refresh=${forceRefresh ? "true" : "false"}`
+    ),
   getPreBuy: (includeExtended = false, forceExtended = false) => {
     const params = new URLSearchParams();
     if (includeExtended) params.set("include_extended", "true");
@@ -399,13 +438,15 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
-  getCachedPreBuyRanker: () =>
-    request<PreBuyAiRankResponse | null>("/api/prebuy/ai-rank"),
-  generatePreBuyRanker: (force_refresh = false, local_only = false) =>
+  getCachedPreBuyRanker: (includePortfolio = true) =>
+    request<PreBuyAiRankResponse | null>(
+      `/api/prebuy/ai-rank?include_portfolio=${includePortfolio ? "true" : "false"}`
+    ),
+  generatePreBuyRanker: (force_refresh = false, local_only = false, include_portfolio = true) =>
     request<PreBuyAiRankResponse>("/api/prebuy/ai-rank", {
       method: "POST",
-      body: JSON.stringify({ force_refresh, local_only }),
-      timeoutMs: local_only ? 120_000 : 90_000,
+      body: JSON.stringify({ force_refresh, local_only, include_portfolio }),
+      timeoutMs: 180_000,
     }),
   getSecFilings: (symbol: string, forceRefresh = false) =>
     request<SecFilingsResponse>(
@@ -420,11 +461,13 @@ export const api = {
       filing_url: string;
       filing_date?: string | null;
       force_refresh?: boolean;
+      local_only?: boolean;
     }
   ) =>
     request<FilingBriefResponse>(`/api/stocks/${encodeURIComponent(symbol)}/filings/summarize`, {
       method: "POST",
       body: JSON.stringify(payload),
+      timeoutMs: 180_000,
     }),
   getCachedEarningsCall: (symbol: string) =>
     request<EarningsCallAnalysisResponse | null>(`/api/stocks/${encodeURIComponent(symbol)}/earnings-call`),
@@ -440,6 +483,7 @@ export const api = {
     request<EarningsCallAnalysisResponse>(`/api/stocks/${encodeURIComponent(symbol)}/earnings-call`, {
       method: "POST",
       body: JSON.stringify(payload),
+      timeoutMs: 180_000,
     }),
   getOfficialYouTube: (symbol: string, website?: string | null, forceRefresh = false) => {
     const params = new URLSearchParams();
@@ -460,11 +504,12 @@ export const api = {
     ),
   diffSecFilings: (
     symbol: string,
-    payload: { form: "10-Q" | "10-K"; force_refresh?: boolean }
+    payload: { form: "10-Q" | "10-K"; force_refresh?: boolean; local_only?: boolean }
   ) =>
     request<SecFilingDiffResponse>(`/api/stocks/${encodeURIComponent(symbol)}/filings/diff`, {
       method: "POST",
       body: JSON.stringify(payload),
+      timeoutMs: 180_000,
     }),
   getEndgame: () => request<EndgameWorkspaceResponse>("/api/endgame"),
   saveEndgamePlan: (plan: EndgamePlan) =>
@@ -520,4 +565,60 @@ export const api = {
     const qs = params.toString();
     return request<TacticalSignalsResponse>(`/api/stocks/tactical-signals${qs ? `?${qs}` : ""}`);
   },
+  listAcademyGuides: (params?: {
+    track?: string;
+    level?: string;
+    q?: string;
+    metric_key?: string;
+    favorite_only?: boolean;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.track && params.track !== "All") qs.set("track", params.track);
+    if (params?.level && params.level !== "All") qs.set("level", params.level);
+    if (params?.q) qs.set("q", params.q);
+    if (params?.metric_key) qs.set("metric_key", params.metric_key);
+    if (params?.favorite_only) qs.set("favorite_only", "true");
+    const tail = qs.toString();
+    return request<AcademyGuideItem[]>(`/api/stocks/academy/guides${tail ? `?${tail}` : ""}`);
+  },
+  generateAcademyGuide: (payload: { topic: string; track?: string; level?: string }) =>
+    request<AcademyGuideItem>("/api/stocks/academy/guides/generate", {
+      method: "POST",
+      body: JSON.stringify(payload),
+      timeoutMs: 180_000,
+    }),
+  updateAcademyGuide: (
+    guideId: number,
+    payload: Partial<{ favorite: boolean; title: string; summary: string }>
+  ) =>
+    request<AcademyGuideItem>(`/api/stocks/academy/guides/${guideId}`, {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+  deleteAcademyGuide: (guideId: number) =>
+    request<{ deleted: number }>(`/api/stocks/academy/guides/${guideId}`, {
+      method: "DELETE",
+    }),
+  getAcademyReference: () => request<AcademyReferenceData>("/api/stocks/academy/reference"),
+  getAcademyTickerLab: (symbol: string) =>
+    request<AcademyTickerLabResponse>(`/api/stocks/academy/ticker-lab/${encodeURIComponent(symbol)}`),
+  generateAcademyWalkthrough: (symbol: string, force = false) =>
+    request<AcademyTickerWalkthrough>(
+      `/api/stocks/academy/ticker-lab/${encodeURIComponent(symbol)}/walkthrough?force=${force ? "true" : "false"}`,
+      { method: "POST", timeoutMs: 180_000 }
+    ),
+  getGuardrailsStatus: () =>
+    request<GuardrailStatusResponse>("/api/stocks/guardrails/status"),
+  getGuardrailDefaults: () =>
+    request<GuardrailSettings>("/api/stocks/guardrails/defaults"),
+  saveGuardrailDefaults: (payload: GuardrailSettings) =>
+    request<GuardrailSettings>("/api/stocks/guardrails/defaults", {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+  verifyGuardrails: (payload: GuardrailVerifyRequest) =>
+    request<GuardrailVerifyResponse>("/api/stocks/guardrails/verify", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
 };

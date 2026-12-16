@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { Check, ChevronsUpDown, Loader2, Menu, Monitor, PanelLeftClose, PanelLeftOpen, PauseCircle, PlayCircle, Plus, Power, RotateCw, Server, Sparkles, Tv, Wrench, X } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, ChevronsUpDown, Lock, Menu, Monitor, Newspaper, PanelLeftClose, PanelLeftOpen, Plus, Power, Sparkles, Tv, Wrench, X } from "lucide-react";
 
 interface MetisSidebarStatus {
+  open: boolean;
   liveStatus: string;
   wakeListening: boolean;
   unreadCount: number;
@@ -9,6 +10,7 @@ interface MetisSidebarStatus {
 
 const SidebarMetisButton: React.FC<{ onClick?: () => void }> = ({ onClick }) => {
   const [status, setStatus] = useState<MetisSidebarStatus>({
+    open: false,
     liveStatus: "idle",
     wakeListening: false,
     unreadCount: 0,
@@ -19,6 +21,7 @@ const SidebarMetisButton: React.FC<{ onClick?: () => void }> = ({ onClick }) => 
       const detail = (ev as CustomEvent<Partial<MetisSidebarStatus>>).detail;
       if (!detail) return;
       setStatus({
+        open: Boolean(detail.open),
         liveStatus: detail.liveStatus ?? "idle",
         wakeListening: Boolean(detail.wakeListening),
         unreadCount: Number(detail.unreadCount ?? 0),
@@ -37,7 +40,11 @@ const SidebarMetisButton: React.FC<{ onClick?: () => void }> = ({ onClick }) => 
         onClick?.();
       }}
       title='Open Metis Mentor ("Metis" wake-word / Ctrl+Space voice)'
-      className="w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-[13px] font-medium text-left transition text-slate-300 hover:text-violet-200 hover:bg-violet-500/10 border border-transparent hover:border-violet-500/25"
+      className={`w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-[13px] font-medium text-left transition ${
+        status.open
+          ? "bg-violet-500/15 text-violet-200 border border-violet-500/35"
+          : "text-slate-300 hover:text-violet-200 hover:bg-violet-500/10 border border-transparent hover:border-violet-500/25"
+      }`}
     >
       <span className="flex items-center gap-2.5 min-w-0">
         <span className={`shrink-0 ${liveActive ? "text-emerald-400" : status.wakeListening ? "text-cyan-400" : "text-violet-400"}`}>
@@ -66,16 +73,20 @@ const SidebarMetisButton: React.FC<{ onClick?: () => void }> = ({ onClick }) => 
 };
 
 const SIDEBAR_COLLAPSED_KEY = "app_suite_sidebar_collapsed";
+const SIDEBAR_GROUPS_COLLAPSED_KEY = "credenza_sidebar_groups_collapsed";
 import { useWatchRoomTvDevices } from "../../apps/watchroom/tvStore";
-import { coreApi, waitForServerReboot } from "../api";
-import type { AppManifest, LocalLlmProbeResponse, ServerStatusResponse, SystemSettingsResponse } from "../types";
+import { coreApi } from "../api";
+import { APP_CATEGORIES } from "../registry";
+import type { AppManifest, LocalLlmProbeResponse, SystemSettingsResponse } from "../types";
 
 interface Props {
   apps: AppManifest[];
   activeApp: AppManifest;
   activeTab: string;
   isSystemActive: boolean;
+  isBriefingActive?: boolean;
   systemSettings?: SystemSettingsResponse | null;
+  alphaLocked?: boolean;
   onNavigateHash: (hash: string) => void;
   onSwitchApp: (app: AppManifest) => void;
   onToggleSystem?: () => void;
@@ -366,7 +377,9 @@ export const Sidebar: React.FC<Props> = ({
   activeApp,
   activeTab,
   isSystemActive,
+  isBriefingActive = false,
   systemSettings,
+  alphaLocked = false,
   onNavigateHash,
   onSwitchApp,
   onToggleSystem,
@@ -382,6 +395,55 @@ export const Sidebar: React.FC<Props> = ({
     }
   });
   const switcherRef = useRef<HTMLDivElement>(null);
+  const [deskOpen, setDeskOpen] = useState(false);
+  const deskPopupRef = useRef<Window | null>(null);
+  const lastCompanionHeartbeatRef = useRef<number>(0);
+
+  useEffect(() => {
+    if (typeof BroadcastChannel === "undefined") return;
+    let ch: BroadcastChannel | null = null;
+    try {
+      ch = new BroadcastChannel("credenza-companion");
+      ch.onmessage = (ev: MessageEvent) => {
+        if (ev.data?.type === "companion_presence") {
+          if (ev.data.open === true) {
+            lastCompanionHeartbeatRef.current = Date.now();
+            setDeskOpen(true);
+          } else if (ev.data.open === false) {
+            lastCompanionHeartbeatRef.current = 0;
+            deskPopupRef.current = null;
+            setDeskOpen(false);
+          }
+        }
+      };
+      ch.postMessage({ type: "companion_ping" });
+      return () => {
+        ch?.close();
+      };
+    } catch {
+      return undefined;
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!deskOpen) return;
+    const timer = window.setInterval(() => {
+      if (deskPopupRef.current && deskPopupRef.current.closed) {
+        deskPopupRef.current = null;
+        lastCompanionHeartbeatRef.current = 0;
+        setDeskOpen(false);
+        return;
+      }
+      if (
+        lastCompanionHeartbeatRef.current > 0 &&
+        Date.now() - lastCompanionHeartbeatRef.current > 12000
+      ) {
+        lastCompanionHeartbeatRef.current = 0;
+        setDeskOpen(false);
+      }
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, [deskOpen]);
 
   const toggleCollapsed = () => {
     setCollapsed((prev) => {
@@ -425,79 +487,44 @@ export const Sidebar: React.FC<Props> = ({
     [apps]
   );
 
-  const [serverPopoverOpen, setServerPopoverOpen] = useState(false);
-  const [serverStatus, setServerStatus] = useState<ServerStatusResponse | null>(null);
-  const [serverBusy, setServerBusy] = useState<"" | "restarting" | "stopped" | "scheduler">("");
-  const [serverNote, setServerNote] = useState("");
-  const [confirmSidebarStop, setConfirmSidebarStop] = useState(false);
-  const serverPopoverRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    if (!serverPopoverOpen) return;
-    coreApi.getServerStatus().then(setServerStatus).catch(() => {});
-    const onDocDown = (e: MouseEvent) => {
-      if (serverPopoverRef.current && !serverPopoverRef.current.contains(e.target as Node)) {
-        setServerPopoverOpen(false);
-        setConfirmSidebarStop(false);
+  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>(() => {
+    try {
+      const raw = localStorage.getItem(SIDEBAR_GROUPS_COLLAPSED_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === "object") return parsed as Record<string, boolean>;
       }
-    };
-    document.addEventListener("mousedown", onDocDown);
-    return () => document.removeEventListener("mousedown", onDocDown);
-  }, [serverPopoverOpen]);
+    } catch {
+      // ignore storage failures
+    }
+    return {};
+  });
 
-  const handleQuickRestart = async () => {
-    setServerBusy("restarting");
-    setServerNote("Restarting server...");
-    try {
-      const res = await coreApi.triggerServerAction({ action: "restart" });
-      const booted = await waitForServerReboot(res.previous_boot_id, 45_000, (s) =>
-        setServerNote(`Reconnecting (${s}s)...`)
-      );
-      if (booted) {
-        setServerNote("Back online! Reloading...");
-        window.setTimeout(() => window.location.reload(), 600);
-      } else {
-        setServerBusy("");
-        setServerNote("Timed out waiting for restart.");
+  const toggleGroupCollapsed = (groupId: string) => {
+    setCollapsedGroups((prev) => {
+      const next = { ...prev, [groupId]: !prev[groupId] };
+      try {
+        localStorage.setItem(SIDEBAR_GROUPS_COLLAPSED_KEY, JSON.stringify(next));
+      } catch {
+        // ignore storage failures
       }
-    } catch (err) {
-      setServerBusy("");
-      setServerNote(err instanceof Error ? err.message : "Restart failed");
-    }
+      return next;
+    });
   };
 
-  const handleQuickStop = async () => {
-    setConfirmSidebarStop(false);
-    setServerBusy("stopped");
-    setServerNote("Server stopping...");
-    try {
-      await coreApi.triggerServerAction({ action: "stop" });
-      setServerNote("Stopped. Run .\\start.ps1 on host.");
-    } catch (err) {
-      setServerBusy("");
-      setServerNote(err instanceof Error ? err.message : "Stop failed");
-    }
-  };
+  const groupedApps = useMemo(
+    () =>
+      APP_CATEGORIES.map((cat) => ({
+        ...cat,
+        apps: sortedApps.filter((a) => (a.category || "home") === cat.id),
+      })).filter((g) => g.apps.length > 0),
+    [sortedApps]
+  );
 
-  const handleQuickToggleScheduler = async () => {
-    setServerBusy("scheduler");
+  const openSystemTab = (tabId: "server" | "ai") => {
+    setMobileOpen(false);
     try {
-      const nextAct = serverStatus?.scheduler_running ? "stop" : "start";
-      const res = await coreApi.controlScheduler(nextAct);
-      setServerNote(res.message);
-      const st = await coreApi.getServerStatus();
-      setServerStatus(st);
-    } catch (err) {
-      setServerNote(err instanceof Error ? err.message : "Toggle failed");
-    } finally {
-      setServerBusy("");
-    }
-  };
-
-  const openServerSettingsTab = () => {
-    setServerPopoverOpen(false);
-    try {
-      sessionStorage.setItem("credenza_system_tab", "server");
+      sessionStorage.setItem("credenza_system_tab", tabId);
     } catch {
       // ignore storage error
     }
@@ -505,7 +532,7 @@ export const Sidebar: React.FC<Props> = ({
       onNavigateHash("#/system");
     }
     window.setTimeout(() => {
-      window.dispatchEvent(new CustomEvent("credenza:open-system-tab", { detail: "server" }));
+      window.dispatchEvent(new CustomEvent("credenza:open-system-tab", { detail: tabId }));
     }, 30);
   };
 
@@ -560,68 +587,132 @@ export const Sidebar: React.FC<Props> = ({
                 </button>
               </div>
 
-              <div className="p-3 border-b border-slate-800 space-y-1">
-                <div className="px-1 pb-1 text-[10px] font-bold uppercase tracking-wider text-slate-500">
+              <div className="p-3 border-b border-slate-800 space-y-2">
+                <div className="px-1 text-[10px] font-bold uppercase tracking-wider text-slate-500">
                   Switch App ({sortedApps.length})
                 </div>
-                {sortedApps.map((app) => {
-                  const isSelected = app.id === activeApp.id && !isSystemActive;
+                {groupedApps.map((group) => {
+                  const isCollapsed = Boolean(collapsedGroups[group.id]);
+                  const hasActiveApp = !isSystemActive && !isBriefingActive && group.apps.some((a) => a.id === activeApp.id);
                   return (
-                    <button
-                      key={app.id}
-                      type="button"
-                      onClick={() => {
-                        setMobileOpen(false);
-                        onSwitchApp(app);
-                      }}
-                      className={`w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg text-left transition ${
-                        isSelected
-                          ? "bg-cyan-500/15 border border-cyan-500/35 text-slate-100"
-                          : "hover:bg-slate-800/70 border border-transparent text-slate-300"
-                      }`}
-                    >
-                      <div className="flex items-center gap-2 min-w-0">
-                        <div
-                          className={`w-6 h-6 rounded-md bg-gradient-to-br ${app.badgeCls} flex items-center justify-center font-bold shrink-0`}
-                        >
-                          {app.icon}
-                        </div>
-                        <span className="text-xs font-semibold truncate">{app.name}</span>
-                      </div>
-                      {isSelected && <Check className="w-3.5 h-3.5 text-cyan-400 shrink-0" />}
-                    </button>
+                    <div key={group.id} className="space-y-0.5">
+                      <button
+                        type="button"
+                        onClick={() => toggleGroupCollapsed(group.id)}
+                        className="w-full flex items-center justify-between px-1.5 py-1 rounded-md text-[10px] font-bold uppercase tracking-wider text-slate-400 hover:text-slate-200 hover:bg-slate-800/50 transition"
+                      >
+                        <span className="flex items-center gap-1.5 min-w-0">
+                          {isCollapsed ? (
+                            <ChevronRight className="w-3 h-3 text-slate-500 shrink-0" />
+                          ) : (
+                            <ChevronDown className="w-3 h-3 text-slate-500 shrink-0" />
+                          )}
+                          <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${group.dotCls}`} />
+                          <span className="truncate">{group.label}</span>
+                        </span>
+                        <span className="flex items-center gap-1.5 shrink-0">
+                          {isCollapsed && hasActiveApp && (
+                            <span className="w-1.5 h-1.5 rounded-full bg-cyan-400" title="Active workspace inside" />
+                          )}
+                          <span className="text-[9.5px] font-mono text-slate-500">{group.apps.length}</span>
+                        </span>
+                      </button>
+                      {!isCollapsed &&
+                        group.apps.map((app) => {
+                          const isSelected = app.id === activeApp.id && !isSystemActive && !isBriefingActive;
+                          return (
+                            <button
+                              key={app.id}
+                              type="button"
+                              onClick={() => {
+                                setMobileOpen(false);
+                                onSwitchApp(app);
+                              }}
+                              className={`w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg text-left transition ${
+                                isSelected
+                                  ? "bg-cyan-500/15 border border-cyan-500/35 text-slate-100"
+                                  : "hover:bg-slate-800/70 border border-transparent text-slate-300"
+                              }`}
+                            >
+                              <div className="flex items-center gap-2 min-w-0">
+                                <div
+                                  className={`w-6 h-6 rounded-md bg-gradient-to-br ${app.badgeCls} flex items-center justify-center font-bold shrink-0`}
+                                >
+                                  {app.icon}
+                                </div>
+                                <span className="text-xs font-semibold truncate">{app.name}</span>
+                                {app.id === "stocks" && alphaLocked && (
+                                  <span title="Alpha is PIN-locked">
+                                    <Lock className="w-3 h-3 text-amber-400 shrink-0" />
+                                  </span>
+                                )}
+                              </div>
+                              {isSelected && <Check className="w-3.5 h-3.5 text-cyan-400 shrink-0" />}
+                            </button>
+                          );
+                        })}
+                    </div>
                   );
                 })}
               </div>
 
               <nav className="p-3 space-y-1">
-                {activeApp.navItems.map((item) => {
-                  const active = !isSystemActive && activeTab === item.id;
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      onClick={() => {
-                        setMobileOpen(false);
-                        onNavigateHash(item.hash);
-                      }}
-                      className={`w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-[13px] font-medium text-left transition ${
-                        active
-                          ? activeApp.activeNavCls
-                          : "text-slate-400 hover:text-slate-100 hover:bg-slate-800/70 border border-transparent"
-                      }`}
-                    >
-                      <span className="flex items-center gap-2.5 min-w-0">
-                        <span className="shrink-0">{item.icon}</span>
-                        <span className="leading-snug text-left">{item.label}</span>
-                      </span>
-                    </button>
-                  );
-                })}
+                {!isSystemActive && !isBriefingActive && activeApp.id === "stocks" && alphaLocked ? (
+                  <div className="px-2.5 py-2 rounded-lg bg-amber-500/10 border border-amber-500/30 text-[11px] text-amber-200 flex items-center gap-2">
+                    <Lock className="w-3.5 h-3.5 shrink-0" />
+                    <span>Locked · Enter PIN to view</span>
+                  </div>
+                ) : (
+                  activeApp.navItems.map((item) => {
+                    const active = !isSystemActive && !isBriefingActive && activeTab === item.id;
+                    return (
+                      <React.Fragment key={item.id}>
+                        {item.section && (
+                          <div className="px-2.5 pt-3 pb-1 text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                            {item.section}
+                          </div>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMobileOpen(false);
+                            onNavigateHash(item.hash);
+                          }}
+                          className={`w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-[13px] font-medium text-left transition ${
+                            active
+                              ? activeApp.activeNavCls
+                              : "text-slate-400 hover:text-slate-100 hover:bg-slate-800/70 border border-transparent"
+                          }`}
+                        >
+                          <span className="flex items-center gap-2.5 min-w-0">
+                            <span className="shrink-0">{item.icon}</span>
+                            <span className="leading-snug text-left">{item.label}</span>
+                          </span>
+                        </button>
+                      </React.Fragment>
+                    );
+                  })
+                )}
               </nav>
             </div>
 
             <div className="p-3 border-t border-slate-800 space-y-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileOpen(false);
+                  onNavigateHash("#/");
+                }}
+                title="Open The Credenza Chronicle Front Page (#/)"
+                className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-[13px] font-medium text-left transition ${
+                  isBriefingActive
+                    ? "bg-amber-500/15 text-amber-200 border border-amber-500/35"
+                    : "text-slate-300 hover:text-amber-200 hover:bg-amber-500/10 border border-transparent hover:border-amber-500/25"
+                }`}
+              >
+                <Newspaper className="w-4 h-4 shrink-0 text-amber-400" />
+                <span>Front Page</span>
+              </button>
               <SidebarMetisButton onClick={() => setMobileOpen(false)} />
               <button
                 type="button"
@@ -639,6 +730,26 @@ export const Sidebar: React.FC<Props> = ({
                 <Wrench className="w-4 h-4 shrink-0" />
                 <span>System Settings</span>
               </button>
+              <div className="pt-2 px-1 text-[11px] text-slate-500 flex items-center justify-between gap-2 border-t border-slate-800/80">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <span>Credenza</span>
+                  <span
+                    title={__APP_COMMIT__ ? `Credenza ${__APP_VERSION__} (${__APP_COMMIT__})` : `Credenza ${__APP_VERSION__}`}
+                    className="rounded border border-slate-700/80 bg-slate-900/80 px-1.5 py-0.5 font-mono text-[9.5px] font-semibold text-slate-400"
+                  >
+                    {__APP_VERSION__}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => openSystemTab("server")}
+                  title="Server Control (System Settings → Server)"
+                  aria-label="Open Server Control in System Settings"
+                  className="p-1 rounded-md border border-transparent text-slate-400 hover:text-cyan-300 hover:bg-slate-800 transition"
+                >
+                  <Power className="w-3.5 h-3.5" />
+                </button>
+              </div>
             </div>
           </div>
         </div>
@@ -684,8 +795,13 @@ export const Sidebar: React.FC<Props> = ({
                 {activeApp.icon}
               </div>
               <div className="min-w-0">
-                <div className="text-sm font-bold tracking-tight text-slate-100 truncate">
-                  {activeApp.name}
+                <div className="text-sm font-bold tracking-tight text-slate-100 truncate flex items-center gap-1.5">
+                  <span className="truncate">{activeApp.name}</span>
+                  {activeApp.id === "stocks" && alphaLocked && (
+                    <span title="Alpha is PIN-locked">
+                      <Lock className="w-3 h-3 text-amber-400 shrink-0" />
+                    </span>
+                  )}
                 </div>
                 <div className="text-[10px] text-slate-400 truncate">
                   {activeApp.subtitle}
@@ -709,36 +825,73 @@ export const Sidebar: React.FC<Props> = ({
               <div className="px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-500">
                 Switch App ({sortedApps.length})
               </div>
-              <div className="max-h-[calc(100vh-5rem)] overflow-y-auto space-y-0.5">
-                {sortedApps.map((app) => {
-                  const isSelected = app.id === activeApp.id && !isSystemActive;
+              <div className="max-h-[calc(100vh-5rem)] overflow-y-auto space-y-2">
+                {groupedApps.map((group) => {
+                  const isCollapsed = Boolean(collapsedGroups[group.id]);
+                  const hasActiveApp = !isSystemActive && !isBriefingActive && group.apps.some((a) => a.id === activeApp.id);
                   return (
-                    <button
-                      key={app.id}
-                      type="button"
-                      onClick={() => {
-                        setSwitcherOpen(false);
-                        onSwitchApp(app);
-                      }}
-                      className={`w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg text-left transition ${
-                        isSelected
-                          ? "bg-cyan-500/15 border border-cyan-500/35 text-slate-100"
-                          : "hover:bg-slate-800/70 border border-transparent text-slate-300"
-                      }`}
-                    >
-                      <div className="flex items-center gap-2 min-w-0">
-                        <div
-                          className={`w-7 h-7 rounded-md bg-gradient-to-br ${app.badgeCls} flex items-center justify-center font-bold shrink-0`}
-                        >
-                          {app.icon}
-                        </div>
-                        <div className="min-w-0">
-                          <div className="text-xs font-semibold truncate">{app.name}</div>
-                          <div className="text-[10px] text-slate-400 truncate">{app.subtitle}</div>
-                        </div>
-                      </div>
-                      {isSelected && <Check className="w-3.5 h-3.5 text-cyan-400 shrink-0" />}
-                    </button>
+                    <div key={group.id} className="space-y-0.5">
+                      <button
+                        type="button"
+                        onClick={() => toggleGroupCollapsed(group.id)}
+                        className="w-full flex items-center justify-between px-2 py-1 rounded-md text-[10px] font-bold uppercase tracking-wider text-slate-400 hover:text-slate-200 hover:bg-slate-800/60 transition"
+                      >
+                        <span className="flex items-center gap-1.5 min-w-0">
+                          {isCollapsed ? (
+                            <ChevronRight className="w-3 h-3 text-slate-500 shrink-0" />
+                          ) : (
+                            <ChevronDown className="w-3 h-3 text-slate-500 shrink-0" />
+                          )}
+                          <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${group.dotCls}`} />
+                          <span className="truncate">{group.label}</span>
+                        </span>
+                        <span className="flex items-center gap-1.5 shrink-0">
+                          {isCollapsed && hasActiveApp && (
+                            <span className="w-1.5 h-1.5 rounded-full bg-cyan-400" title="Active workspace inside" />
+                          )}
+                          <span className="text-[9.5px] font-mono text-slate-500">{group.apps.length}</span>
+                        </span>
+                      </button>
+                      {!isCollapsed &&
+                        group.apps.map((app) => {
+                          const isSelected = app.id === activeApp.id && !isSystemActive && !isBriefingActive;
+                          return (
+                            <button
+                              key={app.id}
+                              type="button"
+                              onClick={() => {
+                                setSwitcherOpen(false);
+                                onSwitchApp(app);
+                              }}
+                              className={`w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg text-left transition ${
+                                isSelected
+                                  ? "bg-cyan-500/15 border border-cyan-500/35 text-slate-100"
+                                  : "hover:bg-slate-800/70 border border-transparent text-slate-300"
+                              }`}
+                            >
+                              <div className="flex items-center gap-2 min-w-0">
+                                <div
+                                  className={`w-7 h-7 rounded-md bg-gradient-to-br ${app.badgeCls} flex items-center justify-center font-bold shrink-0`}
+                                >
+                                  {app.icon}
+                                </div>
+                                <div className="min-w-0">
+                                  <div className="text-xs font-semibold truncate flex items-center gap-1.5">
+                                    <span className="truncate">{app.name}</span>
+                                    {app.id === "stocks" && alphaLocked && (
+                                      <span title="Alpha is PIN-locked">
+                                        <Lock className="w-3 h-3 text-amber-400 shrink-0" />
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="text-[10px] text-slate-400 truncate">{app.subtitle}</div>
+                                </div>
+                              </div>
+                              {isSelected && <Check className="w-3.5 h-3.5 text-cyan-400 shrink-0" />}
+                            </button>
+                          );
+                        })}
+                    </div>
                   );
                 })}
               </div>
@@ -747,25 +900,38 @@ export const Sidebar: React.FC<Props> = ({
         </div>
 
         <nav className="p-3 space-y-1">
-          {activeApp.navItems.map((item) => {
-            const active = !isSystemActive && activeTab === item.id;
-            return (
-              <button
-                key={item.id}
-                onClick={() => onNavigateHash(item.hash)}
-                className={`w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-[13px] font-medium text-left transition ${
-                  active
-                    ? activeApp.activeNavCls
-                    : "text-slate-400 hover:text-slate-100 hover:bg-slate-800/70 border border-transparent"
-                }`}
-              >
-                <span className="flex items-center gap-2.5 min-w-0">
-                  <span className="shrink-0">{item.icon}</span>
-                  <span className="leading-snug text-left">{item.label}</span>
-                </span>
-              </button>
-            );
-          })}
+          {!isSystemActive && !isBriefingActive && activeApp.id === "stocks" && alphaLocked ? (
+            <div className="px-2.5 py-2 rounded-lg bg-amber-500/10 border border-amber-500/30 text-[11px] text-amber-200 flex items-center gap-2">
+              <Lock className="w-3.5 h-3.5 shrink-0" />
+              <span>Locked · Enter PIN to view</span>
+            </div>
+          ) : (
+            activeApp.navItems.map((item) => {
+              const active = !isSystemActive && !isBriefingActive && activeTab === item.id;
+              return (
+                <React.Fragment key={item.id}>
+                  {item.section && (
+                    <div className="px-2.5 pt-3 pb-1 text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                      {item.section}
+                    </div>
+                  )}
+                  <button
+                    onClick={() => onNavigateHash(item.hash)}
+                    className={`w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-[13px] font-medium text-left transition ${
+                      active
+                        ? activeApp.activeNavCls
+                        : "text-slate-400 hover:text-slate-100 hover:bg-slate-800/70 border border-transparent"
+                    }`}
+                  >
+                    <span className="flex items-center gap-2.5 min-w-0">
+                      <span className="shrink-0">{item.icon}</span>
+                      <span className="leading-snug text-left">{item.label}</span>
+                    </span>
+                  </button>
+                </React.Fragment>
+              );
+            })
+          )}
         </nav>
 
         {activeApp.id === "watchroom" && (
@@ -798,11 +964,33 @@ export const Sidebar: React.FC<Props> = ({
       </div>
 
       <div className="mt-auto">
-        <div className="px-3 pb-3 space-y-1">
+        <div className="px-3 pt-3 pb-3 border-t border-slate-800/80 space-y-1">
+          <button
+            type="button"
+            onClick={() => onNavigateHash("#/")}
+            title="Open The Credenza Chronicle Front Page (#/)"
+            className={`w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-[13px] font-medium text-left transition ${
+              isBriefingActive
+                ? "bg-amber-500/15 text-amber-200 border border-amber-500/35"
+                : "text-slate-300 hover:text-amber-200 hover:bg-amber-500/10 border border-transparent hover:border-amber-500/25"
+            }`}
+          >
+            <span className="flex items-center gap-2.5 min-w-0">
+              <span className="shrink-0 text-amber-400">
+                <Newspaper className="w-4 h-4" />
+              </span>
+              <span className="leading-snug text-left">Front Page</span>
+            </span>
+          </button>
           <SidebarMetisButton />
           <button
             type="button"
             onClick={() => {
+              if (deskPopupRef.current && !deskPopupRef.current.closed) {
+                deskPopupRef.current.focus();
+                setDeskOpen(true);
+                return;
+              }
               const params = new URLSearchParams({ popout: "1", app: activeApp.id, automove: "1" });
               const url = `${window.location.origin}${window.location.pathname}#/companion?${params.toString()}`;
               const popupWidth = Math.min(2560, Math.max(1280, window.screen.availWidth - 40));
@@ -811,19 +999,38 @@ export const Sidebar: React.FC<Props> = ({
                 "credenza-desk-companion",
                 `popup=yes,width=${popupWidth},height=680,menubar=no,toolbar=no,location=no,status=no,resizable=yes`
               );
-              if (pop) pop.focus();
+              if (pop) {
+                deskPopupRef.current = pop;
+                lastCompanionHeartbeatRef.current = Date.now();
+                setDeskOpen(true);
+                pop.focus();
+              }
             }}
-            title="Open 2560x720 Desk Companion pop-out window (Clock, Weather, Timer, Tickers & Auto-Follow)"
-            className="w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-[13px] font-medium text-left transition text-slate-300 hover:text-cyan-200 hover:bg-cyan-500/10 border border-transparent hover:border-cyan-500/25"
+            title={
+              deskOpen
+                ? "Focus open Desk Companion window"
+                : "Open 2560x720 Desk Companion pop-out window (Clock, Weather, Timer, Tickers & Auto-Follow)"
+            }
+            className={`w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-[13px] font-medium text-left transition ${
+              deskOpen
+                ? "bg-cyan-500/15 text-cyan-300 border border-cyan-500/30"
+                : "text-slate-300 hover:text-cyan-200 hover:bg-cyan-500/10 border border-transparent hover:border-cyan-500/25"
+            }`}
           >
             <span className="flex items-center gap-2.5 min-w-0">
-              <span className="shrink-0 text-cyan-400">
+              <span className={`shrink-0 ${deskOpen ? "text-cyan-300" : "text-cyan-400"}`}>
                 <Monitor className="w-4 h-4" />
               </span>
               <span className="leading-snug text-left">Desk Companion</span>
             </span>
-            <span className="text-[9.5px] uppercase tracking-wider px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">
-              Pop Out
+            <span
+              className={`text-[9.5px] uppercase tracking-wider px-1.5 py-0.5 rounded border ${
+                deskOpen
+                  ? "bg-cyan-500/20 text-cyan-200 border-cyan-500/35"
+                  : "bg-slate-800/60 text-slate-500 border-slate-700/60"
+              }`}
+            >
+              {deskOpen ? "Open" : "Pop Out"}
             </span>
           </button>
 
@@ -850,122 +1057,29 @@ export const Sidebar: React.FC<Props> = ({
             activeAppId={activeApp.id}
             isSystemActive={isSystemActive}
             systemSettings={systemSettings}
-            onOpenSettings={handleSystemClick}
+            onOpenSettings={() => openSystemTab("ai")}
           />
-          <div ref={serverPopoverRef} className="relative px-1 text-[11px] text-slate-500 flex items-center justify-between gap-2">
-            <span>Credenza</span>
-            <div className="flex items-center gap-1.5">
-              <span className="text-slate-600">Local SQLite</span>
+          <div className="px-1 text-[11px] text-slate-500 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span>Credenza</span>
+              <span
+                title={__APP_COMMIT__ ? `Credenza ${__APP_VERSION__} (${__APP_COMMIT__})` : `Credenza ${__APP_VERSION__}`}
+                className="rounded border border-slate-700/80 bg-slate-900/80 px-1.5 py-0.5 font-mono text-[9.5px] font-semibold text-slate-400"
+              >
+                {__APP_VERSION__}
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
               <button
                 type="button"
-                onClick={() => setServerPopoverOpen((v) => !v)}
-                title="Server Control (Restart / Stop / Engine)"
-                className={`p-1 rounded-md border transition ${
-                  serverBusy === "restarting"
-                    ? "border-cyan-500/50 bg-cyan-500/15 text-cyan-300"
-                    : serverBusy === "stopped"
-                    ? "border-rose-500/50 bg-rose-500/15 text-rose-300"
-                    : serverPopoverOpen
-                    ? "border-cyan-500/40 bg-slate-800 text-cyan-300"
-                    : "border-transparent text-slate-400 hover:text-slate-200 hover:bg-slate-800"
-                }`}
+                onClick={() => openSystemTab("server")}
+                title="Server Control (System Settings → Server)"
+                aria-label="Open Server Control in System Settings"
+                className="p-1 rounded-md border border-transparent text-slate-400 hover:text-cyan-300 hover:bg-slate-800 transition"
               >
-                {serverBusy === "restarting" ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <Power className="w-3.5 h-3.5" />
-                )}
+                <Power className="w-3.5 h-3.5" />
               </button>
             </div>
-
-            {serverPopoverOpen && (
-              <div className="absolute bottom-full right-0 mb-2 w-60 rounded-xl border border-slate-700 bg-[#0d1424] shadow-2xl p-2.5 space-y-1.5 z-50 text-xs">
-                <div className="px-1.5 py-1 flex items-center justify-between border-b border-slate-800">
-                  <span className="font-bold text-slate-200 flex items-center gap-1.5">
-                    <Server className="w-3.5 h-3.5 text-cyan-400" />
-                    Server Control
-                  </span>
-                  {serverStatus && (
-                    <span className="font-mono text-[10px] text-slate-400">
-                      PID {serverStatus.pid}
-                    </span>
-                  )}
-                </div>
-
-                {serverNote && (
-                  <div className="px-2 py-1 rounded bg-slate-900 border border-slate-800 text-[10.5px] text-cyan-200">
-                    {serverNote}
-                  </div>
-                )}
-
-                <button
-                  type="button"
-                  disabled={serverBusy !== ""}
-                  onClick={() => void handleQuickRestart()}
-                  className="w-full flex items-center gap-2 px-2 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/35 text-cyan-200 font-semibold disabled:opacity-50"
-                >
-                  <RotateCw className="w-3.5 h-3.5" />
-                  Restart Server
-                </button>
-
-                <button
-                  type="button"
-                  disabled={serverBusy !== "" && serverBusy !== "scheduler"}
-                  onClick={() => void handleQuickToggleScheduler()}
-                  className="w-full flex items-center gap-2 px-2 py-1.5 rounded-lg hover:bg-slate-800 text-slate-200"
-                >
-                  {serverStatus?.scheduler_running ? (
-                    <>
-                      <PauseCircle className="w-3.5 h-3.5 text-amber-400" />
-                      Stop Background Engine
-                    </>
-                  ) : (
-                    <>
-                      <PlayCircle className="w-3.5 h-3.5 text-emerald-400" />
-                      Start Background Engine
-                    </>
-                  )}
-                </button>
-
-                <button
-                  type="button"
-                  onClick={openServerSettingsTab}
-                  className="w-full flex items-center gap-2 px-2 py-1.5 rounded-lg hover:bg-slate-800 text-slate-300"
-                >
-                  <Server className="w-3.5 h-3.5 text-slate-400" />
-                  Server Console &amp; Logs...
-                </button>
-
-                {!confirmSidebarStop ? (
-                  <button
-                    type="button"
-                    disabled={serverBusy !== ""}
-                    onClick={() => setConfirmSidebarStop(true)}
-                    className="w-full flex items-center gap-2 px-2 py-1.5 rounded-lg hover:bg-rose-500/15 text-rose-300 disabled:opacity-50"
-                  >
-                    <Power className="w-3.5 h-3.5" />
-                    Stop Server...
-                  </button>
-                ) : (
-                  <div className="flex gap-1 pt-0.5">
-                    <button
-                      type="button"
-                      onClick={() => void handleQuickStop()}
-                      className="flex-1 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-bold text-[11px]"
-                    >
-                      Confirm Stop
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setConfirmSidebarStop(false)}
-                      className="px-2 py-1 rounded-lg bg-slate-800 text-slate-300 text-[11px]"
-                    >
-                      Cancel
-                    </button>
-                  </div>
-                )}
-              </div>
-            )}
           </div>
         </div>
       </div>

@@ -55,7 +55,7 @@ def add_youtube_channel(payload: YouTubeChannelCreate):
             (cid, name, handle, cat, now_iso),
         )
         conn.commit()
-        invalidate_youtube_cache()
+        invalidate_youtube_cache(conn)
         row = conn.execute(
             "SELECT channel_id, name, handle, category, added_at FROM youtube_channels WHERE channel_id = ?",
             (cid,),
@@ -74,7 +74,7 @@ def delete_youtube_channel(channel_id: str):
         conn.commit()
         if res.rowcount == 0:
             raise HTTPException(status_code=404, detail=f"Channel {cid} not found")
-        invalidate_youtube_cache()
+        invalidate_youtube_cache(conn)
         return {"removed": cid}
     finally:
         conn.close()

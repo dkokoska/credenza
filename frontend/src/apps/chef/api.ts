@@ -1,17 +1,26 @@
 import { request } from "../../core/http";
 import type {
   ChefEnrichResult,
+  ChefGuideItem,
+  ChefGuideMistake,
+  ChefGuideStep,
   ChefLibraryStats,
   ChefOverview,
   ChefPhotoBatchStatus,
+  ChefReferenceData,
   ChefSettings,
+  ChefVideoItem,
+  ChefVideosFeedResponse,
+  ChefYouTubeChannel,
   CollectionItem,
+  CookDeductPantryResponse,
   CookLogItem,
   DatasetImportResponse,
   DatasetPreviewResponse,
   DiscoveryResponse,
   GroceryItem,
   MealPlanEntryItem,
+  PantryItem,
   PolishRecipeDraft,
   RecipeDraft,
   RecipeItem,
@@ -307,6 +316,7 @@ export const chefApi = {
     use_pantry?: boolean;
     include_ai?: boolean;
     skip_vault?: boolean;
+    include_curated_lists?: boolean;
   }) =>
     request<TonightMatchResponse>("/api/chef/tonight", {
       method: "POST",
@@ -465,5 +475,186 @@ export const chefApi = {
     request<{ ok: boolean }>("/api/metis/timer", {
       method: "POST",
       body: JSON.stringify({ action: "start", minutes, label, emit_ui_command: true }),
+    }),
+
+  // Kitchen School (Videos, Guides & Reference)
+  getSchoolVideos: (params?: {
+    style?: string;
+    channel_id?: string;
+    q?: string;
+    saved_only?: boolean;
+    force_refresh?: boolean;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.style && params.style !== "all") qs.set("style", params.style);
+    if (params?.channel_id && params.channel_id !== "all") qs.set("channel_id", params.channel_id);
+    if (params?.q) qs.set("q", params.q);
+    if (params?.saved_only) qs.set("saved_only", "true");
+    if (params?.force_refresh) qs.set("force_refresh", "true");
+    const tail = qs.toString();
+    return request<ChefVideosFeedResponse>(`/api/chef/school/videos${tail ? `?${tail}` : ""}`);
+  },
+
+  addSchoolChannel: (payload: { channel_input: string; style?: string; description?: string }) =>
+    request<ChefYouTubeChannel>("/api/chef/school/channels", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  deleteSchoolChannel: (channelId: string) =>
+    request<{ deleted: string }>(`/api/chef/school/channels/${encodeURIComponent(channelId)}`, {
+      method: "DELETE",
+    }),
+
+  saveSchoolVideo: (payload: {
+    video_url: string;
+    title?: string;
+    channel_name?: string;
+    channel_id?: string;
+    style?: string;
+    thumbnail_url?: string;
+    published_at?: string;
+    notes?: string;
+    recipe_id?: number | null;
+  }) =>
+    request<ChefVideoItem>("/api/chef/school/videos/save", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  deleteSavedSchoolVideo: (videoId: string) =>
+    request<{ deleted: string }>(`/api/chef/school/videos/save/${encodeURIComponent(videoId)}`, {
+      method: "DELETE",
+    }),
+
+  extractRecipeFromVideo: (payload: { video_url: string; auto_save?: boolean; style?: string }) =>
+    request<{ recipe: RecipeItem | null; draft: RecipeDraft; video_id: string }>(
+      "/api/chef/school/videos/extract-recipe",
+      {
+        method: "POST",
+        body: JSON.stringify({ auto_save: true, ...payload }),
+        timeoutMs: 120_000,
+      }
+    ),
+
+  listSchoolGuides: (params?: { track?: string; q?: string; favorite_only?: boolean }) => {
+    const qs = new URLSearchParams();
+    if (params?.track && params.track !== "all") qs.set("track", params.track);
+    if (params?.q) qs.set("q", params.q);
+    if (params?.favorite_only) qs.set("favorite_only", "true");
+    const tail = qs.toString();
+    return request<ChefGuideItem[]>(`/api/chef/school/guides${tail ? `?${tail}` : ""}`);
+  },
+
+  createSchoolGuide: (payload: {
+    title: string;
+    track?: string;
+    difficulty?: string;
+    read_minutes?: number;
+    summary?: string;
+    why_it_works?: string;
+    steps?: ChefGuideStep[];
+    mistakes?: ChefGuideMistake[];
+    keywords?: string[];
+    video_url?: string;
+    video_title?: string;
+    favorite?: boolean;
+  }) =>
+    request<ChefGuideItem>("/api/chef/school/guides", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  updateSchoolGuide: (
+    guideId: number,
+    payload: Partial<{
+      title: string;
+      track: string;
+      difficulty: string;
+      read_minutes: number;
+      summary: string;
+      why_it_works: string;
+      steps: ChefGuideStep[];
+      mistakes: ChefGuideMistake[];
+      keywords: string[];
+      video_url: string;
+      video_title: string;
+      favorite: boolean;
+    }>
+  ) =>
+    request<ChefGuideItem>(`/api/chef/school/guides/${guideId}`, {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+
+  deleteSchoolGuide: (guideId: number) =>
+    request<{ deleted: number }>(`/api/chef/school/guides/${guideId}`, {
+      method: "DELETE",
+    }),
+
+  generateSchoolGuide: (payload: { topic: string; track?: string; video_url?: string }) =>
+    request<ChefGuideItem>("/api/chef/school/guides/generate", {
+      method: "POST",
+      body: JSON.stringify(payload),
+      timeoutMs: 90_000,
+    }),
+
+  getSchoolReference: () => request<ChefReferenceData>("/api/chef/school/reference"),
+
+  // Fridge & Pantry Inventory
+  listPantry: (params?: { location?: string; expiring_within_days?: number | null }) => {
+    const qs = new URLSearchParams();
+    if (params?.location && params.location !== "all") qs.set("location", params.location);
+    if (params?.expiring_within_days != null) {
+      qs.set("expiring_within_days", String(params.expiring_within_days));
+    }
+    const tail = qs.toString();
+    return request<PantryItem[]>(`/api/chef/pantry${tail ? `?${tail}` : ""}`);
+  },
+
+  addPantryItem: (payload: {
+    item_name: string;
+    amount?: number | null;
+    unit?: string;
+    location?: string;
+    aisle?: string;
+    expires_on?: string | null;
+    notes?: string;
+  }) =>
+    request<PantryItem>("/api/chef/pantry", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  updatePantryItem: (
+    itemId: number,
+    payload: Partial<{
+      item_name: string;
+      amount: number | null;
+      unit: string;
+      location: string;
+      aisle: string;
+      expires_on: string;
+      notes: string;
+    }>
+  ) =>
+    request<PantryItem>(`/api/chef/pantry/${itemId}`, {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+
+  deletePantryItem: (itemId: number) =>
+    request<{ deleted: number }>(`/api/chef/pantry/${itemId}`, { method: "DELETE" }),
+
+  moveCheckedGroceriesToPantry: () =>
+    request<{ moved_count: number; pantry_items: PantryItem[]; grocery_items: GroceryItem[] }>(
+      "/api/chef/groceries/move-to-pantry",
+      { method: "POST" }
+    ),
+
+  cookAndDeductPantry: (recipeId: number, payload?: { servings?: number; log_cook?: boolean }) =>
+    request<CookDeductPantryResponse>(`/api/chef/recipes/${recipeId}/cook-deduct`, {
+      method: "POST",
+      body: JSON.stringify(payload || { log_cook: true }),
     }),
 };

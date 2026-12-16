@@ -199,15 +199,18 @@ def _tail_lines(path: Path, limit: int) -> List[str]:
 
 
 def read_server_logs(tail_lines: int = 80) -> Dict[str, Any]:
-    """Read tail lines of .run/server.log and .run/server.err.log."""
+    """Read tail lines of .run/server.log, .run/server.err.log, and .run/control_action.log."""
     n = min(max(10, int(tail_lines)), 300)
     out_path = RUN_DIR / "server.log"
     err_path = RUN_DIR / "server.err.log"
+    ctrl_path = RUN_DIR / "control_action.log"
     return {
         "stdout": _tail_lines(out_path, n),
         "stderr": _tail_lines(err_path, n),
+        "control": _tail_lines(ctrl_path, n),
         "stdout_path": str(out_path),
         "stderr_path": str(err_path),
+        "control_path": str(ctrl_path),
     }
 
 
@@ -217,15 +220,38 @@ def _spawn_manage_action(action: str, port: int, force: bool = False) -> None:
     if not MANAGE_PS1.exists():
         raise RuntimeError(f"Server manager script not found at {MANAGE_PS1}")
 
+    RUN_DIR.mkdir(parents=True, exist_ok=True)
+    control_log = RUN_DIR / "control_action.log"
+    caller_pid = os.getpid()
+    try:
+        control_log.write_text(
+            f"[{datetime.now(timezone.utc).isoformat()}] Launching manage.ps1 -Action {action} -Port {int(port)} -CallerPid {caller_pid}\n",
+            encoding="utf-8",
+        )
+    except Exception:
+        pass
     ps_script = (
-        f"Start-Sleep -Milliseconds 700; "
-        f"& '{str(MANAGE_PS1)}' -Action {action} -Port {int(port)}"
+        f"Start-Sleep -Milliseconds 600; "
+        f"& '{str(MANAGE_PS1)}' -Action {action} -Port {int(port)} -CallerPid {caller_pid}"
         + (" -Force" if force else "")
+        + f" *> '{str(control_log)}'"
     )
-    cmd = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps_script]
+    cmd = [
+        "powershell",
+        "-NoProfile",
+        "-NonInteractive",
+        "-InputFormat",
+        "None",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-Command",
+        ps_script,
+    ]
+    # Note: Windows PowerShell 5.1 exits immediately with no output when spawned with
+    # DETACHED_PROCESS from a console-less hidden parent; CREATE_NO_WINDOW preserves
+    # reliable execution and full child autonomy.
     creationflags = (
         getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-        | getattr(subprocess, "DETACHED_PROCESS", 0)
         | getattr(subprocess, "CREATE_NO_WINDOW", 0)
     )
     subprocess.Popen(

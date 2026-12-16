@@ -13,20 +13,20 @@
 
 | App | Domain | Works Out of the Box (Keyless) | Optional AI / API Enhancements |
 |---|---|---|---|
-| **Alpha** | Quantitative Equity Terminal | S&P 500 screening & Quant Heatmap, multi-factor composite scoring, multi-anchor Price Target engine, 23×5 Opening Tape, Endgame scenarios, 2–5D Tactical Outlook & Bargain Radar, synced OHLCV charts, technical S/R levels, SEC EDGAR Form 4 & filings, multi-tranche Pre-Buy Pad, Portfolio P&L w/ next dividend dates, Closed Trades scorecard & 2-tier 60s/5m refresh | Local LLM / Gemini AI memos, copilot, YouTube video & AI News Pulse triage |
-| **Briefcase** | Global Conflict & OSINT Tracker | Interactive Leaflet tactical map, Global + Americas/LatAm & US Domestic theaters, emerging theater discovery, custom theaters, geocoded OSINT pins, watch-rule escalation tracking & market proxy impact | Local LLM / Gemini 2-Minute President's Daily Brief & theater SitRep regeneration |
+| **Alpha** | Quantitative Equity Terminal | S&P 500 screening & Quant Heatmap, multi-factor composite scoring, multi-anchor Price Target engine, 23×5 Opening Tape, Endgame scenarios, 2–5D Tactical Outlook & Bargain Radar, 1W–1Y OHLCV charts, technical S/R levels, SEC EDGAR Form 4 & 10-Q/10-K filings, multi-tranche Pre-Buy Pad, Portfolio P&L w/ next dividend dates, Closed Trades scorecard & Alpha Lock w/ trusted LAN devices | Local LLM / Gemini Living Day Brief (morning + intraday check-ins), background GPU 10-Q/10-K analyzer, memos, copilot, YouTube video & AI News Pulse triage |
+| **Briefcase** | Global Conflict & OSINT Tracker | Interactive Leaflet tactical map, 5-hub situation flow (Global, Theaters, Flashpoints, Domestic + Local & Campus tab, OSINT Wires), live Stage 2 telemetry (ADS-B military flights, USGS seismic, NASA EONET, NOAA SWPC, IODA blackouts, Federal Register EO/OFAC/BIS, Kalshi/Polymarket odds), Lemmy/Mastodon/HN Domestic Chatter, Cross-Check triangulation & market proxy impact | Local LLM / Gemini Living 2-Minute PDB (`+ Check-In` / `Reset Baseline`) & theater SitRep regeneration |
 | **Bullpen** | Roto Draft & Statcast Lab | Blended preseason projections, 5x5 Roto auction dollars, live Snake / NFBC Draft Champions board, Statcast Breakout Radar & Scratch Pad | Gemini draft-room advisor & YouTube transcript breakdowns |
-| **Chef** | Recipe Vault & Kitchen Companion | Full-text FTS5 search across bulk GitHub / Kaggle / JSON / URL recipe imports, What's for Dinner smart filters (cuisine, prep time, calories, favorites), editable Quick Add, tablet-friendly Cook Mode, grocery list & pantry staples | Local Ollama + FLUX Schnell batch dish photography & Gemini meal-pitch / recipe builder |
-| **Darkroom** | Photo Archive, Studio & AI Lab | Configurable local vault root, RAW/HEIC/MP4 support, multi-axis sort & loupe viewer, parallel move-tracking vault rescan, 60fps non-destructive canvas recipes, offline GPS reverse geocoding, keyless Esri/OSM Photo Map, perceptual `dHash` burst culling, Wi-Fi QR phone drop w/ live upload progress & Takeout importer | Local Gemma 4 E4B Vision/OCR & burst picker (configurable batch size), Nano Banana 2.1 AI Lab, Wayfinder scrapbooks, Parlor photo packs & Tube TV cast |
+| **Chef** | Recipe Vault & Kitchen Companion | Full-text FTS5 search across bulk GitHub / Kaggle / JSON / URL recipe imports, pantry staples & grocery lists, What's for Dinner smart filters, editorial **Curated Lists** matching, editable Quick Add & tablet-friendly Cook Mode | Local Ollama + FLUX Schnell batch dish photography & Gemini meal-pitch / recipe builder |
+| **Darkroom** | Photo Archive, Studio & AI Lab | Configurable local vault root, RAW/HEIC/MP4 support, multi-axis sort & loupe viewer, parallel move-tracking vault rescan, 60fps non-destructive canvas recipes, offline GPS reverse geocoding, keyless Esri/OSM Photo Map, perceptual `dHash` & blur/blank culling, Wi-Fi QR phone drop & Takeout importer | Local Gemma 4 E4B Vision/OCR, local Face Indexer & burst picker, Nano Banana 2.1 AI Lab, Wayfinder scrapbooks, Parlor photo packs & Tube TV cast |
 | **Parlor** | Couch Puzzles & 2-Device Wi-Fi Play | 7 real-time 2-device Wi-Fi games (**Connections**, **Crosswords** w/ picture packs, **Spectrum**, **Sudoku**, **Trivia Duel**, **Word Hunt**, **Wordle**) | Gemini Custom Theme Studio & spoiler-free Game Master coach |
-| **Sidequest** | Game Maps, Crafting & Steam Atlas | Multi-game interactive world maps, custom glowing pins, live player telemetry, crafting dependency trees, tech tree, quest log, compendium & Steam library scanner | Gemini spoiler-free Guide Agent & AI game bootstrapper |
-| **Tube** | Streaming Hub & Living Room Remotes | TVMaze discovery, live ESPN favorite-team tickers & GameCenter, queue/backlog manager & Fire TV (ADB) / Google TV remotes | TMDB catalog, US In Theaters, watch-provider tags & Watch Agent |
+| **Sidequest** | Full Game Hub, Steam Atlas & Video Zone | Steam library & wishlist sync, bulk backlog organizer, interactive world maps, glowing pins, crafting trees, quests, achievement/patch/PCGamingWiki specs & **Curated Lists** | Twitch/IGDB time-to-beat & critic enrichment, Video Zone (1080p HLS Steam trailers, YouTube creators, Twitch live/clips) & spoiler-free Guide Agent |
+| **Tube** | Streaming Hub & Living Room Remotes | TVMaze discovery, live ESPN favorite-team tickers & GameCenter, editorial **Curated Lists**, queue/backlog manager & Fire TV (ADB) / Google TV remotes | TMDB catalog, US In Theaters, watch-provider tags & Watch Agent |
 | **Wayfinder** | U.S. Vacation & Attractions Planner | Multi-day itinerary builder, OSRM route geometry & Leaflet maps, Open-Meteo climate/forecast, MLB/MiLB/ESPN game finder & `.ics` export | Google Places, Ticketmaster live events & Gemini Live Voice |
 
 ### Suite Platform Layer
-- **Metis Mentor (Sidebar & `#/companion`):** Suite-wide AI Chief-of-Staff with SSE token streaming, context-aware dynamic tool pruning, Fast/Deep mode toggle, scaled Dock typography, interactive nudge response capture, `"Metis"` / `"Good morning, Metis"` / `"How was our day, Metis"` wake triggers, Gemini Live Voice, offline audio synthesis, synced Desk timers, self-updating memory, and optional Gmail (IMAP/SMTP or OAuth2) + Telegram Bot comms.
-- **Credenza Companion Deck (`#/companion`):** Secondary-display experience (tuned for `2560×720`) featuring Desk Fallback (clock, weather, synced timer, portfolio/sports tickers, Ask AI), 24/7 Live Video Hub, lossless Spotify Music cockpit, panoramic Darkroom Frame (triptych/filmstrip), and live Sidequest companion map.
-- **Local AI & Unified Scheduler:** Native **Ollama** adapter (supporting models such as **Gemma 4 E4B**) with per-app local/cloud routing, configurable background batch sizes (Chef FLUX photography & Darkroom Vision tagging), and SQLite-persisted job telemetry across restarts.
+- **Metis Mentor & Reminders (Sidebar & `#/companion`):** Suite-wide AI Chief-of-Staff with SSE token streaming, Reminders & To-Dos (`new reminder - "..."` zero-LLM quick capture, due nudges, Dock Tasks toggle), Daily Briefing Hub (`The Credenza Chronicle`), `"Metis"` / `"Good morning, Metis"` / `"How was our day, Metis"` wake triggers, Gemini Live Voice, synced Desk timers, and optional Gmail (IMAP/SMTP or OAuth2) + Telegram Bot comms.
+- **Credenza Companion Deck (`#/companion`):** Secondary-display experience (tuned for `2560×720`) featuring Desk Fallback (clock, weather, synced timer, portfolio/sports tickers, Ask AI), 24/7 Live Video Hub (incl. Sidequest Gaming streams/trailers), lossless Spotify Music cockpit, panoramic Darkroom Frame, and live Sidequest companion map.
+- **Local AI & Unified Scheduler:** Native **Ollama** adapter (supporting models such as **Gemma 4 E4B**) with per-app local/cloud routing, two-lane fast/batch-GPU scheduling, and SQLite-persisted job telemetry across restarts.
 
 ---
 
@@ -142,7 +142,7 @@ credenza/
 │   │   ├── main.py          # FastAPI entrypoint, lifespan SQLite init, SPA serving
 │   │   ├── core/            # Shared settings, SQLite helpers, Metis mentor, Gemini toolkits & Live Voice
 │   │   └── apps/            # stocks, sitroom, baseball, chef, photos, games, sidequest, watchroom, trips
-│   ├── tests/               # 233 pytest unit & FastAPI integration tests
+│   ├── tests/               # pytest unit & FastAPI integration tests
 │   └── requirements.txt
 ├── frontend/
 │   ├── src/
@@ -157,7 +157,7 @@ credenza/
 
 Run the backend test suite and frontend build locally:
 ```bash
-# Backend tests (233 tests)
+# Backend tests
 cd backend
 pytest -v
 

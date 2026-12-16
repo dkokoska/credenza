@@ -16,15 +16,18 @@ import zipfile
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from .db import (
+    get_photos_auto_trash_on_scan,
     get_photos_connection,
     init_photos_db,
     photos_thumbs_dir,
     resolve_photos_root,
     row_to_photo_item,
     sync_photo_fts,
+    trash_photo_by_id,
 )
 from .geocoder import reverse_geocode_offline
 from .imaging import classify_media_type, extract_exif_metadata, generate_thumbnails, render_thumbnails_to_bytes
+from .quality import classify_auto_trash_candidate
 
 _SAFE_NAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
 
@@ -321,6 +324,7 @@ _SCAN_PROGRESS: Dict[str, Any] = {
     "moved": 0,
     "unchanged": 0,
     "removed": 0,
+    "auto_trashed": 0,
     "orphan_thumbs_removed": 0,
     "total": 0,
     "eta_sec": None,
@@ -427,6 +431,7 @@ def start_background_scan(root: Optional[Path] = None, force_rehash: bool = Fals
                 "moved": 0,
                 "unchanged": 0,
                 "removed": 0,
+                "auto_trashed": 0,
                 "orphan_thumbs_removed": 0,
                 "total": int(_SCAN_PROGRESS.get("total") or 0),
                 "eta_sec": None,
@@ -475,6 +480,7 @@ def scan_photos_library(
                 moved=0,
                 unchanged=0,
                 removed=0,
+                auto_trashed=0,
                 orphan_thumbs_removed=0,
                 eta_sec=None,
                 started_at=datetime.now(timezone.utc).isoformat(),
@@ -491,8 +497,10 @@ def scan_photos_library(
         moved = 0
         unchanged = 0
         removed = 0
+        auto_trashed = 0
         orphan_thumbs_removed = 0
         seen_ids: set[int] = set()
+        newly_added_photo_ids: List[int] = []
 
         try:
             pre_rows = conn.execute(
@@ -726,6 +734,8 @@ def scan_photos_library(
                     _write_thumb_pair(thumbs_dir, photo_id, res["sm_bytes"], res["lg_bytes"])
                     sync_photo_fts(conn, photo_id)
                     seen_ids.add(photo_id)
+                    if res["media_type"] == "photo":
+                        newly_added_photo_ids.append(photo_id)
                     added += 1
 
                 processed += 1
@@ -789,6 +799,21 @@ def scan_photos_library(
                             except OSError:
                                 pass
 
+            # Optional opt-in auto-trash for newly added blank / severely blurred photos
+            if newly_added_photo_ids and get_photos_auto_trash_on_scan():
+                for chunk_start in range(0, len(newly_added_photo_ids), 200):
+                    id_chunk = newly_added_photo_ids[chunk_start : chunk_start + 200]
+                    ph = ",".join("?" for _ in id_chunk)
+                    added_rows = conn.execute(
+                        f"SELECT * FROM photos WHERE id IN ({ph})",
+                        id_chunk,
+                    ).fetchall()
+                    for ar in added_rows:
+                        cand = classify_auto_trash_candidate(ar, include_ai_blur=False)
+                        if cand is not None:
+                            if trash_photo_by_id(conn, active_root, int(ar["id"]), reason=cand[0]):
+                                auto_trashed += 1
+
             conn.commit()
             total = int(conn.execute("SELECT COUNT(*) FROM photos WHERE trashed = 0").fetchone()[0])
             result = {
@@ -798,6 +823,7 @@ def scan_photos_library(
                 "moved": moved,
                 "unchanged": unchanged,
                 "removed": removed,
+                "auto_trashed": auto_trashed,
                 "orphan_thumbs_removed": orphan_thumbs_removed,
                 "total": total,
             }
@@ -806,6 +832,7 @@ def scan_photos_library(
                 phase="done",
                 processed=total_candidates,
                 removed=removed,
+                auto_trashed=auto_trashed,
                 orphan_thumbs_removed=orphan_thumbs_removed,
                 total=total,
                 eta_sec=0.0,

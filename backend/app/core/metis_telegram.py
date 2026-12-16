@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+import html as html_lib
 import logging
+import re
 import sqlite3
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import requests
 
@@ -121,12 +123,65 @@ def pair_latest_telegram_chat(conn: sqlite3.Connection) -> Dict[str, Any]:
     return {"ok": True, "chat_id": chat_id, "chat_label": chat_label}
 
 
+def _markdown_to_telegram_html(text: str) -> str:
+    """Convert Metis Markdown into Telegram-safe HTML while keeping links and emphasis crisp."""
+    raw = str(text or "")
+    placeholders: List[str] = []
+
+    def _stash(html_fragment: str) -> str:
+        token = f"\x00TGPH{len(placeholders)}\x00"
+        placeholders.append(html_fragment)
+        return token
+
+    raw = re.sub(
+        r"```[a-zA-Z0-9_+-]*\n?([\s\S]*?)```",
+        lambda m: _stash(f"<pre><code>{html_lib.escape(m.group(1).strip())}</code></pre>"),
+        raw,
+    )
+    raw = re.sub(
+        r"`([^`\n]+)`",
+        lambda m: _stash(f"<code>{html_lib.escape(m.group(1))}</code>"),
+        raw,
+    )
+    raw = re.sub(
+        r"\[([^\]\n]+)\]\((https?://[^\s)]+)\)",
+        lambda m: _stash(
+            f'<a href="{html_lib.escape(m.group(2), quote=True)}">{html_lib.escape(m.group(1))}</a>'
+        ),
+        raw,
+    )
+
+    escaped = html_lib.escape(raw, quote=False)
+    lines: List[str] = []
+    for ln in escaped.splitlines():
+        hm = re.match(r"^\s{0,3}#{1,6}\s+(.+)$", ln)
+        if hm:
+            lines.append(f"<b>{hm.group(1).strip()}</b>")
+            continue
+        bm = re.match(r"^\s*[-*]\s+(.+)$", ln)
+        if bm:
+            lines.append(f"• {bm.group(1)}")
+            continue
+        lines.append(ln)
+    formatted = "\n".join(lines)
+
+    formatted = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", formatted)
+    formatted = re.sub(r"__(.+?)__", r"<b>\1</b>", formatted)
+    formatted = re.sub(r"(?<!\*)\*(?!\s)([^*\n]+?)(?<!\s)\*(?!\*)", r"<i>\1</i>", formatted)
+
+    for idx, frag in enumerate(placeholders):
+        formatted = formatted.replace(f"\x00TGPH{idx}\x00", frag)
+    return formatted
+
+
 def send_telegram_push(
     conn: sqlite3.Connection,
     text: str,
     *,
     silent: bool = False,
     pending_action_id: Optional[int] = None,
+    task_id: Optional[int] = None,
+    parse_mode: Optional[str] = "HTML",
 ) -> Dict[str, Any]:
     """Push a text message (with optional inline Approve/Reject buttons) to the paired Telegram chat."""
     cfg = get_metis_config(conn)
@@ -141,14 +196,18 @@ def send_telegram_push(
     if not clean_text:
         return {"ok": False, "skipped": "Empty message"}
 
-    chunks: List[str] = [clean_text[i : i + 3900] for i in range(0, len(clean_text), 3900)]
+    use_html = str(parse_mode or "").strip().upper() == "HTML"
+    chunk_size = 3400 if use_html else 3900
+    chunks: List[str] = [clean_text[i : i + chunk_size] for i in range(0, len(clean_text), chunk_size)]
     sent_count = 0
     for idx, chunk in enumerate(chunks):
         body: Dict[str, Any] = {
             "chat_id": chat_id,
-            "text": chunk,
+            "text": _markdown_to_telegram_html(chunk) if use_html else chunk,
             "disable_notification": bool(silent),
         }
+        if use_html:
+            body["parse_mode"] = "HTML"
         if pending_action_id is not None and idx == len(chunks) - 1:
             body["reply_markup"] = {
                 "inline_keyboard": [
@@ -158,7 +217,26 @@ def send_telegram_push(
                     ]
                 ]
             }
-        _tg_call(token, "sendMessage", http_method="POST", json_body=body, timeout=12)
+        elif task_id is not None and idx == len(chunks) - 1:
+            body["reply_markup"] = {
+                "inline_keyboard": [
+                    [
+                        {"text": "✅ Done", "callback_data": f"task_done:{int(task_id)}"},
+                        {"text": "💤 1h", "callback_data": f"task_snooze_1h:{int(task_id)}"},
+                        {"text": "⏰ Tomorrow", "callback_data": f"task_snooze_tmrw:{int(task_id)}"},
+                    ]
+                ]
+            }
+        try:
+            _tg_call(token, "sendMessage", http_method="POST", json_body=body, timeout=12)
+        except ValueError as exc:
+            if use_html and ("parse" in str(exc).lower() or "http 400" in str(exc).lower()):
+                fallback_body = dict(body)
+                fallback_body.pop("parse_mode", None)
+                fallback_body["text"] = chunk
+                _tg_call(token, "sendMessage", http_method="POST", json_body=fallback_body, timeout=12)
+            else:
+                raise
         sent_count += 1
     return {"ok": True, "sent_chunks": sent_count}
 
@@ -221,6 +299,37 @@ def process_telegram_update(conn: sqlite3.Connection, upd: Dict[str, Any]) -> Op
                         pass
                 send_telegram_push(conn, reply_msg, silent=False)
                 return {"status": "callback_resolved", "message": reply_msg}
+            if verb in ("task_done", "task_snooze_1h", "task_snooze_tmrw") and raw_aid.isdigit():
+                from .metis_db import format_due_label_et, push_ui_command, snooze_task, update_task
+
+                tid = int(raw_aid)
+                try:
+                    if verb == "task_done":
+                        updated = update_task(conn, tid, status="done")
+                        reply_msg = f"✅ Completed #{tid}: {updated['title']}"
+                    elif verb == "task_snooze_1h":
+                        updated = snooze_task(conn, tid, "1h")
+                        reply_msg = f"💤 Snoozed #{tid} 1h → {format_due_label_et(updated.get('due_at'))}"
+                    else:
+                        updated = snooze_task(conn, tid, "tomorrow")
+                        reply_msg = f"⏰ Snoozed #{tid} → {format_due_label_et(updated.get('due_at'))}"
+                    push_ui_command({"type": "tasks_changed", "action": verb, "task": updated})
+                except Exception as exc:
+                    reply_msg = f"Could not update task #{tid}: {exc}"
+
+                if token and cb_id:
+                    try:
+                        _tg_call(
+                            token,
+                            "answerCallbackQuery",
+                            http_method="POST",
+                            json_body={"callback_query_id": cb_id, "text": reply_msg[:180]},
+                            timeout=8,
+                        )
+                    except Exception:
+                        pass
+                send_telegram_push(conn, reply_msg, silent=False)
+                return {"status": "callback_resolved", "message": reply_msg}
         return {"status": "ignored", "reason": "Unrecognized callback_data"}
 
     msg = upd.get("message")
@@ -236,9 +345,13 @@ def process_telegram_update(conn: sqlite3.Connection, upd: Dict[str, Any]) -> Op
 
     if text.lower() in ("/start", "/help"):
         help_txt = (
-            "Hi, I'm Metis. Ask me about your portfolio, Opening Tape futures, Endgame retirement, "
-            "Desk Timer (e.g. 'set a 15 minute timer for tea'), Gmail inbox, Sidequest maps/crafting, "
-            "or say 'let's play trivia'. Send /new to start a fresh thread."
+            "Hi, I'm **Metis**. Ask me about your portfolio, Opening Tape futures, Endgame retirement, "
+            "Chef recipes, Desk Timer (e.g. 'set a 15 minute timer for tea'), Gmail inbox, Sidequest maps/crafting, "
+            "or say 'let's play trivia'.\n\n"
+            "Shortcuts:\n"
+            "- `/web <query>` — Fast Web direct live search\n"
+            "- `/deep <query>` — Full multi-tool Deep reasoning\n"
+            "- `/new` — Start a fresh thread"
         )
         send_telegram_push(conn, help_txt, silent=False)
         return {"status": "replied", "reply": help_txt}
@@ -248,6 +361,25 @@ def process_telegram_update(conn: sqlite3.Connection, upd: Dict[str, Any]) -> Op
         reset_msg = "Started a fresh Metis conversation thread!"
         send_telegram_push(conn, reset_msg, silent=False)
         return {"status": "reset", "reply": reset_msg}
+
+    tg_speed_mode = "fast"
+    clean_query = text
+    m_web = re.match(r"^/web(?:@\w+)?(?:\s+(.*))?$", text, flags=re.IGNORECASE | re.DOTALL)
+    m_deep = re.match(r"^/deep(?:@\w+)?(?:\s+(.*))?$", text, flags=re.IGNORECASE | re.DOTALL)
+    if m_web:
+        clean_query = str(m_web.group(1) or "").strip()
+        if not clean_query:
+            usage_msg = "Usage: `/web <your search question>`"
+            send_telegram_push(conn, usage_msg, silent=False)
+            return {"status": "replied", "reply": usage_msg}
+        tg_speed_mode = "web"
+    elif m_deep:
+        clean_query = str(m_deep.group(1) or "").strip()
+        if not clean_query:
+            usage_msg = "Usage: `/deep <your question>`"
+            send_telegram_push(conn, usage_msg, silent=False)
+            return {"status": "replied", "reply": usage_msg}
+        tg_speed_mode = "deep"
 
     active_tid: Optional[int] = None
     saved_tid = int(cfg.get("telegram_active_thread_id") or 0)
@@ -274,7 +406,13 @@ def process_telegram_update(conn: sqlite3.Connection, upd: Dict[str, Any]) -> Op
 
     from .metis_agent import run_metis_turn
 
-    turn_res = run_metis_turn(conn, text, thread_id=active_tid, channel="telegram")
+    turn_res = run_metis_turn(
+        conn,
+        clean_query,
+        thread_id=active_tid,
+        channel="telegram",
+        speed_mode=tg_speed_mode,
+    )
     if turn_res.get("thread_id"):
         from datetime import datetime, timezone
 
@@ -299,9 +437,10 @@ def _poll_telegram_once_sync() -> Tuple[bool, str]:
         if not cfg.get("enabled", True) or not cfg.get("telegram_enabled"):
             return False, "disabled"
         try:
-            from .metis_agent import check_and_notify_desk_timer_completion
+            from .metis_agent import check_and_notify_desk_timer_completion, check_and_notify_due_tasks
 
             check_and_notify_desk_timer_completion(conn)
+            check_and_notify_due_tasks(conn)
         except Exception:
             pass
         token = str(cfg.get("telegram_bot_token") or "").strip()

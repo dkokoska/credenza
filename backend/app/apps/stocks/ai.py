@@ -22,9 +22,11 @@ from ...core.metis_telegram import send_telegram_push
 from .insider import INSIDER_FEED_CACHE_KEY
 from .schema import (
     compute_live_model_metrics,
+    get_cached_company_profile,
     get_score_deltas_7d,
     get_score_history,
     get_settings,
+    upsert_company_profile,
 )
 from .market_data import fetch_chart_series, fetch_extended_quotes, fetch_stock_catalysts
 from .markets import get_markets_overview, summarize_opening_tape_for_ai
@@ -79,42 +81,254 @@ def _save_cached_ai(
     conn.commit()
 
 
+def _now_et() -> datetime:
+    """Return current US/Eastern timestamp using portfolio's timezone/DST helper."""
+    from .portfolio import _us_eastern_tz
+
+    now_utc = datetime.now(timezone.utc)
+    return now_utc.astimezone(_us_eastern_tz(now_utc))
+
+
+def _et_session_label(now_et: datetime) -> str:
+    """Classify an Eastern timestamp into an equity session window."""
+    if now_et.weekday() >= 5:
+        return "Weekend"
+    hm = (now_et.hour, now_et.minute)
+    if hm < (9, 30):
+        return "Premarket"
+    if hm < (11, 0):
+        return "Opening Hour"
+    if hm < (14, 30):
+        return "Midday"
+    if hm < (16, 0):
+        return "Power Hour"
+    return "After Hours"
+
+
 def _today_brief_key() -> str:
+    return f"brief:{_now_et().strftime('%Y-%m-%d')}"
+
+
+def _legacy_utc_brief_key() -> str:
     return f"brief:{datetime.now(timezone.utc).strftime('%Y-%m-%d')}"
 
 
+def _normalize_regime(val: Any) -> str:
+    regime = str(val or "Neutral").strip()
+    if regime not in ("Risk-On", "Neutral", "Risk-Off"):
+        return "Neutral"
+    return regime
+
+
+def _clean_action_calls(val: Any, limit: int = 4) -> List[Dict[str, Any]]:
+    """Normalize structured action calls returned by the LLM."""
+    if not isinstance(val, list):
+        return []
+    out: List[Dict[str, Any]] = []
+    for item in val:
+        if isinstance(item, dict):
+            raw_act = str(item.get("action") or "").strip().lower()
+            raw_sym = item.get("symbol")
+            rationale = str(item.get("rationale") or item.get("text") or "").strip()
+        elif isinstance(item, str):
+            raw_act = ""
+            raw_sym = None
+            rationale = item.strip()
+        else:
+            continue
+        if not rationale:
+            continue
+
+        if any(k in raw_act for k in ("buy", "stage", "add", "enter")):
+            action = "Buy / Stage"
+        elif any(k in raw_act for k in ("trim", "sell", "stop", "reduce", "cut")):
+            action = "Trim / Watch Stop"
+        elif any(k in raw_act for k in ("hold", "wait", "sit", "cash", "defensive", "pass")):
+            action = "Hold / Wait"
+        else:
+            action = "Watch"
+
+        sym: Optional[str] = None
+        if raw_sym is not None:
+            cleaned_sym = re.sub(r"[^A-Z0-9.-]", "", str(raw_sym).upper())
+            if cleaned_sym and cleaned_sym not in ("NONE", "NULL", "NA", "N/A"):
+                sym = cleaned_sym
+
+        out.append({"action": action, "symbol": sym, "rationale": rationale})
+        if len(out) >= limit:
+            break
+    return out
+
+
+def _normalize_brief_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
+    """Ensure legacy cached briefs satisfy the Living Day Brief schema."""
+    out = dict(payload)
+    updates = out.get("updates")
+    norm_updates: List[Dict[str, Any]] = []
+    if isinstance(updates, list):
+        for idx, upd in enumerate(updates):
+            if not isinstance(upd, dict):
+                continue
+            u = dict(upd)
+            u.setdefault("id", f"upd-{idx + 1}")
+            u.setdefault("session_label", "Intraday")
+            u.setdefault("generated_at", out.get("generated_at") or "")
+            u["headline"] = str(u.get("headline") or "").strip()
+            u["regime"] = _normalize_regime(u.get("regime"))
+            u["regime_shifted"] = bool(u.get("regime_shifted", False))
+            u["what_changed"] = _str_list(u.get("what_changed"), 5)
+            u["action_calls"] = _clean_action_calls(u.get("action_calls"), 4)
+            u["featured_tickers"] = _clean_tickers(u.get("featured_tickers"), 8)
+            u.setdefault("model_used", out.get("model_used") or "")
+            norm_updates.append(u)
+
+    latest = norm_updates[-1] if norm_updates else None
+    out["regime"] = _normalize_regime(out.get("regime"))
+    out["action_calls"] = _clean_action_calls(out.get("action_calls"), 4)
+    out["bargain_highlights"] = _str_list(out.get("bargain_highlights"), 4)
+    out["updates"] = norm_updates
+    out["current_headline"] = str(
+        out.get("current_headline") or (latest or {}).get("headline") or out.get("headline") or ""
+    ).strip()
+    out["current_regime"] = _normalize_regime(
+        out.get("current_regime") or (latest or {}).get("regime") or out.get("regime")
+    )
+    out["last_updated_at"] = str(
+        out.get("last_updated_at") or (latest or {}).get("generated_at") or out.get("generated_at") or ""
+    )
+    return out
+
+
 def get_cached_morning_brief(conn: sqlite3.Connection) -> Optional[Dict[str, Any]]:
-    return _get_cached_ai(conn, _today_brief_key())
+    et_key = _today_brief_key()
+    cached = _get_cached_ai(conn, et_key)
+    if not cached:
+        utc_key = _legacy_utc_brief_key()
+        if utc_key != et_key:
+            cached = _get_cached_ai(conn, utc_key)
+    return _normalize_brief_payload(cached) if cached else None
 
 
-def generate_morning_brief(
-    conn: sqlite3.Connection,
-    force_refresh: bool = False,
-    local_only: bool = False,
+def _round_opt(val: Any, digits: int = 2) -> Optional[float]:
+    if val is None:
+        return None
+    try:
+        return round(float(val), digits)
+    except (TypeError, ValueError):
+        return None
+
+
+def _to_pct_points(val: Any, digits: int = 2) -> Optional[float]:
+    if val is None:
+        return None
+    try:
+        return round(float(val) * 100.0, digits)
+    except (TypeError, ValueError):
+        return None
+
+
+def _build_brief_snapshot(
+    now_et: datetime,
+    markets_ctx: Dict[str, Any],
+    tactical_ctx: Optional[Dict[str, Any]],
+    portfolio_ctx: Optional[Dict[str, Any]],
+    prebuy_ctx: Optional[Dict[str, Any]],
 ) -> Dict[str, Any]:
-    cache_key = _today_brief_key()
-    if not force_refresh:
-        cached = _get_cached_ai(conn, cache_key)
-        if cached:
-            return cached
+    """Capture numeric market, tactical, portfolio, and prebuy state for delta tracking."""
+    indices = markets_ctx.get("us_indices") or []
 
-    api_key = "" if local_only else _require_gemini_key(conn)
+    def _find_index(candidates: tuple[str, ...]) -> Optional[Dict[str, Any]]:
+        for item in indices:
+            sym = str(item.get("symbol") or "").upper()
+            name = str(item.get("name") or "").upper()
+            if any(c in sym or c in name for c in candidates):
+                return item
+        return None
+
+    spx = _find_index(("SPX", "S&P 500", "^GSPC"))
+    ixic = _find_index(("IXIC", "NASDAQ", "^IXIC"))
+    vix = _find_index(("VIX", "^VIX"))
+    us10y = _find_index(("US10Y", "10-YR", "10Y", "^TNX"))
+    sent = markets_ctx.get("sentiment") or {}
+
+    return {
+        "captured_at": datetime.now(timezone.utc).isoformat(),
+        "session_label": _et_session_label(now_et),
+        "spx_chg_pct": spx.get("chg_1d_pct") if spx else None,
+        "ixic_chg_pct": ixic.get("chg_1d_pct") if ixic else None,
+        "vix_price": _round_opt(vix.get("price"), 2) if vix else None,
+        "us10y_price": _round_opt(us10y.get("price"), 2) if us10y else None,
+        "sentiment_score": sent.get("score"),
+        "tactical_score": (tactical_ctx or {}).get("composite_score"),
+        "tactical_regime": (tactical_ctx or {}).get("regime"),
+        "portfolio_day_pnl": (portfolio_ctx or {}).get("day_pnl"),
+        "portfolio_day_pnl_pct": (portfolio_ctx or {}).get("day_pnl_pct"),
+        "cash_pct": (portfolio_ctx or {}).get("cash_pct"),
+        "in_buy_zone_count": (prebuy_ctx or {}).get("in_buy_zone_count"),
+    }
+
+
+def _compute_snapshot_deltas(
+    prev_snap: Optional[Dict[str, Any]],
+    curr_snap: Optional[Dict[str, Any]],
+) -> Dict[str, Any]:
+    """Compute numeric diffs between two brief snapshots for non-null pairs."""
+    if not prev_snap or not curr_snap:
+        return {}
+    pairs = (
+        ("spx_chg_pct", "spx_delta_pp", 2),
+        ("ixic_chg_pct", "ixic_delta_pp", 2),
+        ("vix_price", "vix_delta", 2),
+        ("us10y_price", "us10y_delta", 2),
+        ("sentiment_score", "sentiment_delta", 1),
+        ("tactical_score", "tactical_delta", 0),
+        ("portfolio_day_pnl", "portfolio_day_pnl_delta", 2),
+        ("portfolio_day_pnl_pct", "portfolio_day_pnl_pct_delta_pp", 2),
+        ("in_buy_zone_count", "in_buy_zone_delta", 0),
+    )
+    deltas: Dict[str, Any] = {}
+    for src_key, dst_key, digits in pairs:
+        a = prev_snap.get(src_key)
+        b = curr_snap.get(src_key)
+        if a is None or b is None:
+            continue
+        try:
+            diff = float(b) - float(a)
+            deltas[dst_key] = int(round(diff)) if digits == 0 else round(diff, digits)
+        except (TypeError, ValueError):
+            continue
+    return deltas
+
+
+def _collect_brief_context(
+    conn: sqlite3.Connection,
+    force_refresh_live: bool = False,
+) -> Dict[str, Any]:
+    """Collect live markets, news, YouTube, watchlist, tactical, portfolio, and prebuy context."""
+    now_et = _now_et()
 
     # 1. Markets & Sentiment
     markets_ctx: Dict[str, Any] = {}
     try:
-        ov = get_markets_overview(force_refresh=False)
+        try:
+            ov = get_markets_overview(force_refresh=force_refresh_live)
+        except Exception:
+            if not force_refresh_live:
+                raise
+            ov = get_markets_overview(force_refresh=False)
+
         def _slim(arr: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
             return [
                 {
                     "symbol": x.get("display_symbol"),
                     "name": x.get("name"),
                     "price": x.get("price"),
-                    "chg_1d_pct": round((x["change_pct"] or 0) * 100, 2) if x.get("change_pct") is not None else None,
-                    "chg_1w_pct": round((x["perf_1w"] or 0) * 100, 2) if x.get("perf_1w") is not None else None,
+                    "chg_1d_pct": _to_pct_points(x.get("change_pct")),
+                    "chg_1w_pct": _to_pct_points(x.get("perf_1w")),
                 }
                 for x in arr
             ]
+
         sent = ov.get("sentiment") or {}
         opening_tape_ctx = summarize_opening_tape_for_ai(ov)
         markets_ctx = {
@@ -131,13 +345,19 @@ def generate_morning_brief(
     # 2. Recent Multi-Source News
     news_ctx: List[Dict[str, Any]] = []
     try:
-        nf = get_wsj_news(conn=conn, force_refresh=False)
+        try:
+            nf = get_wsj_news(conn=conn, force_refresh=force_refresh_live)
+        except Exception:
+            if not force_refresh_live:
+                raise
+            nf = get_wsj_news(conn=conn, force_refresh=False)
         for art in nf.get("articles", [])[:15]:
             news_ctx.append({
                 "source": art.get("publisher"),
                 "category": art.get("category"),
                 "title": art.get("title"),
                 "tickers": art.get("tickers", []),
+                "published_at": art.get("published_at"),
             })
     except Exception:
         pass
@@ -171,7 +391,8 @@ def generate_morning_brief(
     deltas = get_score_deltas_7d(conn)
     top_movers = sorted(deltas.items(), key=lambda kv: abs(kv[1]), reverse=True)[:8]
 
-    # 5. Unstaged Bargain & Capitulation Setups
+    # 5. 2-5D Tactical Outlook & Unstaged Bargain Setups
+    tactical_ctx: Optional[Dict[str, Any]] = None
     unstaged_bargains: List[Dict[str, Any]] = []
     try:
         from .markets import get_cached_markets_state
@@ -179,6 +400,15 @@ def generate_morning_brief(
 
         ov_b, frames_b = get_cached_markets_state()
         outlook_b = compute_tactical_horizon(conn, frames=frames_b, overview=ov_b)
+        if outlook_b:
+            tactical_ctx = {
+                "composite_score": outlook_b.get("composite_score"),
+                "regime": outlook_b.get("regime"),
+                "horizon_bias": outlook_b.get("horizon_bias"),
+                "probability_up_pct": outlook_b.get("probability_up_pct"),
+                "tranche_label": outlook_b.get("tranche_label"),
+                "action_posture": outlook_b.get("action_posture"),
+            }
         radar_b = scan_bargain_radar(conn, tactical_outlook=outlook_b, limit=20)
         for b in radar_b.get("bargains") or []:
             if b.get("is_owned") or b.get("in_prebuy") or b.get("knife_status") == "falling_knife":
@@ -196,17 +426,179 @@ def generate_morning_brief(
             if len(unstaged_bargains) >= 6:
                 break
     except Exception:
+        tactical_ctx = None
         unstaged_bargains = []
+
+    # 6. Live Portfolio Book (pure SQLite snapshot; avoid network fetches)
+    portfolio_ctx: Optional[Dict[str, Any]] = None
+    try:
+        from .portfolio import get_portfolio_summary
+
+        ps = get_portfolio_summary(conn, include_extended=False)
+        holdings = ps.get("holdings") or []
+        total_val = float(ps.get("total_value") or 0.0)
+        cash_val = float(ps.get("cash") or 0.0)
+        cash_pct = round((cash_val / total_val) * 100.0, 1) if total_val > 0 else None
+
+        movers_sorted = sorted(
+            holdings,
+            key=lambda h: abs(float(h.get("day_pnl") or 0.0)),
+            reverse=True,
+        )[:5]
+        top_day_movers = [
+            {
+                "symbol": h.get("symbol"),
+                "price": h.get("price"),
+                "day_pnl": h.get("day_pnl"),
+                "day_pnl_pct": _to_pct_points(h.get("day_pnl_pct")),
+                "weight_pct": h.get("weight_pct"),
+                "knife_label": h.get("knife_label"),
+                "risk_flags": h.get("risk_flags") or [],
+            }
+            for h in movers_sorted
+        ]
+
+        alerts: List[Dict[str, Any]] = []
+        for h in holdings:
+            s_dist = h.get("stop_distance_pct")
+            t_dist = h.get("target_distance_pct")
+            r_flags = h.get("risk_flags") or []
+            if (
+                (s_dist is not None and s_dist <= 0.05)
+                or (t_dist is not None and t_dist <= 0.05)
+                or bool(r_flags)
+            ):
+                alerts.append({
+                    "symbol": h.get("symbol"),
+                    "price": h.get("price"),
+                    "stop_loss": h.get("stop_loss"),
+                    "stop_distance_pct": _to_pct_points(s_dist, 1),
+                    "price_target": h.get("price_target"),
+                    "target_distance_pct": _to_pct_points(t_dist, 1),
+                    "knife_label": h.get("knife_label"),
+                    "risk_flags": r_flags,
+                })
+        alerts = alerts[:6]
+
+        portfolio_ctx = {
+            "total_value": ps.get("total_value"),
+            "equities_value": ps.get("equities_value"),
+            "cash": ps.get("cash"),
+            "cash_pct": cash_pct,
+            "day_pnl": ps.get("day_pnl"),
+            "day_pnl_pct": _to_pct_points(ps.get("day_pnl_pct")),
+            "equities_day_pnl_pct": _to_pct_points(ps.get("equities_day_pnl_pct")),
+            "total_pnl": ps.get("total_pnl"),
+            "total_pnl_pct": _to_pct_points(ps.get("total_pnl_pct")),
+            "weighted_score": ps.get("weighted_score"),
+            "weighted_beta": ps.get("weighted_beta"),
+            "holdings_count": len(holdings),
+            "top_day_movers": top_day_movers,
+            "stop_or_target_alerts": alerts,
+        }
+    except Exception:
+        portfolio_ctx = None
+
+    # 7. Live Pre-Buy Staged Queue (pure SQLite snapshot)
+    prebuy_ctx: Optional[Dict[str, Any]] = None
+    try:
+        from .prebuy import get_prebuy_summary
+
+        pb = get_prebuy_summary(conn, include_extended=False)
+        pb_items = pb.get("items") or []
+        pb_sorted = sorted(
+            pb_items,
+            key=lambda x: (
+                0 if x.get("in_buy_zone") else 1,
+                0 if x.get("near_buy_zone") else 1,
+                0 if str(x.get("stage") or "").lower() == "ready" else 1,
+                abs(float(x["pct_to_entry"])) if x.get("pct_to_entry") is not None else 999.0,
+            ),
+        )[:8]
+        prebuy_ctx = {
+            "total_count": pb.get("total_count", 0),
+            "in_buy_zone_count": pb.get("in_buy_zone_count", 0),
+            "near_buy_zone_count": pb.get("near_buy_zone_count", 0),
+            "ready_count": pb.get("ready_count", 0),
+            "total_planned_amount": pb.get("total_planned_amount"),
+            "actionable_items": [
+                {
+                    "symbol": x.get("symbol"),
+                    "stage": x.get("stage"),
+                    "price": x.get("price"),
+                    "target_entry": x.get("target_entry"),
+                    "pct_to_entry": x.get("pct_to_entry"),
+                    "in_buy_zone": bool(x.get("in_buy_zone")),
+                    "near_buy_zone": bool(x.get("near_buy_zone")),
+                    "knife_label": x.get("knife_label"),
+                    "recommended_tranche_label": x.get("recommended_tranche_label"),
+                    "earnings_days": x.get("earnings_days"),
+                    "planned_amount": x.get("planned_amount"),
+                }
+                for x in pb_sorted
+            ],
+        }
+    except Exception:
+        prebuy_ctx = None
+
+    snapshot = _build_brief_snapshot(now_et, markets_ctx, tactical_ctx, portfolio_ctx, prebuy_ctx)
+    return {
+        "now_et": now_et,
+        "market_date_et": now_et.strftime("%Y-%m-%d"),
+        "session_label": _et_session_label(now_et),
+        "markets": markets_ctx,
+        "headlines": news_ctx,
+        "youtube_analyses": yt_ctx,
+        "top_scored_stocks": top_stocks,
+        "top_7d_score_movers": top_movers,
+        "tactical_outlook": tactical_ctx,
+        "unstaged_bargains": unstaged_bargains,
+        "portfolio": portfolio_ctx,
+        "prebuy": prebuy_ctx,
+        "snapshot": snapshot,
+    }
+
+
+def generate_morning_brief(
+    conn: sqlite3.Connection,
+    force_refresh: bool = False,
+    local_only: bool = False,
+) -> Dict[str, Any]:
+    cache_key = _today_brief_key()
+    if not force_refresh:
+        cached = get_cached_morning_brief(conn)
+        if cached:
+            return cached
+
+    api_key = "" if local_only else _require_gemini_key(conn)
+    ctx = _collect_brief_context(conn, force_refresh_live=force_refresh)
+
+    data_payload = {
+        "market_date_et": ctx["market_date_et"],
+        "session_label": ctx["session_label"],
+        "markets": ctx["markets"],
+        "tactical_outlook": ctx["tactical_outlook"],
+        "portfolio": ctx["portfolio"],
+        "prebuy": ctx["prebuy"],
+        "headlines": ctx["headlines"],
+        "youtube_analyses": ctx["youtube_analyses"],
+        "top_scored_stocks": ctx["top_scored_stocks"],
+        "top_7d_score_movers": ctx["top_7d_score_movers"],
+        "unstaged_bargains": ctx["unstaged_bargains"],
+    }
 
     prompt = (
         "You are a senior macro strategist and equity portfolio manager writing the morning briefing for an institutional terminal.\n"
-        "Synthesize today's global market action, 23x5 US equity futures / opening_tape regime, sentiment internals, financial news, macro YouTube analyses, top quant-scored watchlist setups, and top unstaged Bargain & Capitulation setups.\n"
-        "Whenever opening_tape.session is 'premarket', 'overnight', or 'afterhours', lead with live 23x5 US equity futures (ES/NQ/YM/RTY) and overnight Europe/Asia/VIX/10Y drivers to frame the expected opening posture rather than only recapping the prior cash close.\n\n"
-        f"Data Context:\n{json.dumps({'markets': markets_ctx, 'headlines': news_ctx, 'youtube_analyses': yt_ctx, 'top_scored_stocks': top_stocks, 'top_7d_score_movers': top_movers, 'unstaged_bargains': unstaged_bargains}, default=str)}\n\n"
+        "Synthesize today's global market action, 23x5 US equity futures / opening_tape regime, sentiment internals, 2-5D tactical_outlook, financial news, macro YouTube analyses, top quant-scored watchlist setups, unstaged Bargain & Capitulation setups, AND the user's live portfolio book and Pre-Buy staged entries.\n"
+        "Whenever opening_tape.session is 'premarket', 'overnight', or 'afterhours', lead with live 23x5 US equity futures (ES/NQ/YM/RTY) and overnight Europe/Asia/VIX/10Y drivers to frame the expected opening posture rather than only recapping the prior cash close.\n"
+        "Ground your action_calls in concrete portfolio stop/target alerts, cash cushion, tactical tranche sizing, and Pre-Buy proximity — explicitly recommend 'Hold / Wait' when discipline favors sitting on hands.\n\n"
+        f"Data Context:\n{json.dumps(data_payload, default=str)}\n\n"
         "Return a valid JSON object with these exact keys:\n"
         '- "headline": crisp 1-sentence morning headline\n'
         '- "regime": one of "Risk-On", "Neutral", or "Risk-Off"\n'
         '- "macro_summary": 2-3 sentences tying together 23x5 US futures / opening tape, US/Europe/Asia indices, yields/VIX, sentiment, news, and macro video themes\n'
+        '- "portfolio_pulse": 1-2 sentences summarizing portfolio P&L/cash posture, top risk alerts, and Pre-Buy queue readiness relative to the tactical outlook\n'
+        '- "action_calls": array of 2-4 objects with keys {"action": one of "Buy / Stage"|"Trim / Watch Stop"|"Hold / Wait"|"Watch", "symbol": uppercase ticker or null, "rationale": crisp 1-sentence instruction}\n'
         '- "key_themes": array of 3-4 concise bullet strings on dominant macro or sector themes\n'
         '- "watchlist_highlights": array of 3-4 concise bullet strings calling out standout Strong Buy setups or 7D score movers from the watchlist context\n'
         '- "risks_to_watch": array of 2-3 concise bullet strings covering key near-term macro or market risks\n'
@@ -219,13 +611,11 @@ def generate_morning_brief(
     else:
         parsed = call_gemini_json(api_key, prompt, temperature=0.25)
         actual_model = get_last_llm_model_used() or DEFAULT_GEMINI_MODEL
-    regime = str(parsed.get("regime") or "Neutral").strip()
-    if regime not in ("Risk-On", "Neutral", "Risk-Off"):
-        regime = "Neutral"
-
+    regime = _normalize_regime(parsed.get("regime"))
+    headline = str(parsed.get("headline") or "Daily Market & Watchlist Brief").strip()
     now_iso = datetime.now(timezone.utc).isoformat()
     result = {
-        "headline": str(parsed.get("headline") or "Daily Market & Watchlist Brief").strip(),
+        "headline": headline,
         "regime": regime,
         "macro_summary": str(parsed.get("macro_summary") or "").strip(),
         "key_themes": _str_list(parsed.get("key_themes"), 5),
@@ -235,9 +625,124 @@ def generate_morning_brief(
         "bargain_highlights": _str_list(parsed.get("bargain_highlights"), 4),
         "model_used": actual_model,
         "generated_at": now_iso,
+        "market_date_et": ctx["market_date_et"],
+        "session_label": ctx["session_label"],
+        "action_calls": _clean_action_calls(parsed.get("action_calls"), 4),
+        "portfolio_pulse": str(parsed.get("portfolio_pulse") or "").strip() or None,
+        "baseline_snapshot": ctx["snapshot"],
+        "updates": [],
+        "current_headline": headline,
+        "current_regime": regime,
+        "last_updated_at": now_iso,
     }
     _save_cached_ai(conn, cache_key, result, actual_model)
     return result
+
+
+def augment_morning_brief(
+    conn: sqlite3.Connection,
+    local_only: bool = False,
+) -> Dict[str, Any]:
+    """Append an intraday check-in update to today's morning brief without overwriting baseline."""
+    cached = get_cached_morning_brief(conn)
+    if not cached:
+        return generate_morning_brief(conn, force_refresh=True, local_only=local_only)
+
+    api_key = "" if local_only else _require_gemini_key(conn)
+    ctx = _collect_brief_context(conn, force_refresh_live=True)
+
+    prior_updates = list(cached.get("updates") or [])
+    last_snap = (
+        prior_updates[-1].get("snapshot")
+        if prior_updates and prior_updates[-1].get("snapshot")
+        else cached.get("baseline_snapshot")
+    )
+    deltas_vs_baseline = _compute_snapshot_deltas(cached.get("baseline_snapshot"), ctx["snapshot"])
+    deltas_vs_previous = _compute_snapshot_deltas(last_snap, ctx["snapshot"])
+    previous_regime = _normalize_regime(cached.get("current_regime") or cached.get("regime"))
+
+    prior_checkins_ctx = [
+        {
+            "session_label": u.get("session_label"),
+            "generated_at": u.get("generated_at"),
+            "headline": u.get("headline"),
+            "regime": u.get("regime"),
+            "what_changed": u.get("what_changed") or [],
+            "action_calls": u.get("action_calls") or [],
+        }
+        for u in prior_updates[-3:]
+    ]
+
+    update_payload = {
+        "session_label": ctx["session_label"],
+        "morning_baseline": {
+            "session_label": cached.get("session_label"),
+            "generated_at": cached.get("generated_at"),
+            "headline": cached.get("headline"),
+            "regime": cached.get("regime"),
+            "macro_summary": cached.get("macro_summary"),
+            "action_calls": cached.get("action_calls") or [],
+            "snapshot": cached.get("baseline_snapshot"),
+        },
+        "prior_updates": prior_checkins_ctx,
+        "deltas_vs_baseline": deltas_vs_baseline,
+        "deltas_vs_previous": deltas_vs_previous,
+        "live_markets": ctx["markets"],
+        "tactical_outlook": ctx["tactical_outlook"],
+        "portfolio": ctx["portfolio"],
+        "prebuy": ctx["prebuy"],
+        "unstaged_bargains": ctx["unstaged_bargains"],
+        "headlines": ctx["headlines"][:12],
+    }
+
+    prompt = (
+        "You are a senior equity desk strategist giving an intraday desk check-in to augment today's Morning Brief.\n"
+        "Compare the live tape, tactical_outlook, portfolio P&L / stop-target risk alerts, Pre-Buy queue, and latest headlines against the morning_baseline and prior_updates.\n"
+        "Explain clearly how the session has evolved since the morning / last check-in and give 2-4 concrete 'What to Do Now' action_calls tied to real holdings, cash %, tactical sizing, or Pre-Buy targets. Explicitly recommend 'Hold / Wait' when discipline or Bearish Drift / Falling Knife guards say to sit on hands.\n\n"
+        f"Intraday Context:\n{json.dumps(update_payload, default=str)}\n\n"
+        "Return a valid JSON object with these exact keys:\n"
+        '- "headline": crisp 1-sentence intraday update headline reflecting what shifted\n'
+        '- "regime": current regime, one of "Risk-On", "Neutral", or "Risk-Off"\n'
+        '- "what_changed": array of 2-4 concise bullets detailing key market, tactical, news, or book shifts vs. morning/last check-in\n'
+        '- "action_calls": array of 2-4 objects with keys {"action": one of "Buy / Stage"|"Trim / Watch Stop"|"Hold / Wait"|"Watch", "symbol": uppercase ticker or null, "rationale": crisp 1-sentence instruction}\n'
+        '- "featured_tickers": array of 2-6 uppercase ticker symbols central to this check-in\n'
+    )
+
+    if local_only:
+        parsed, actual_model = call_local_loaded_json(conn, prompt, temperature=0.25, timeout=75)
+    else:
+        parsed = call_gemini_json(api_key, prompt, temperature=0.25)
+        actual_model = get_last_llm_model_used() or DEFAULT_GEMINI_MODEL
+
+    new_regime = _normalize_regime(parsed.get("regime"))
+    new_headline = str(parsed.get("headline") or f"{ctx['session_label']} Desk Check-In").strip()
+    now_iso = datetime.now(timezone.utc).isoformat()
+    new_update = {
+        "id": f"upd-{len(prior_updates) + 1}-{int(datetime.now(timezone.utc).timestamp())}",
+        "session_label": ctx["session_label"],
+        "generated_at": now_iso,
+        "headline": new_headline,
+        "regime": new_regime,
+        "regime_shifted": new_regime != previous_regime,
+        "previous_regime": previous_regime,
+        "what_changed": _str_list(parsed.get("what_changed"), 4),
+        "action_calls": _clean_action_calls(parsed.get("action_calls"), 4),
+        "featured_tickers": _clean_tickers(parsed.get("featured_tickers"), 6),
+        "snapshot": ctx["snapshot"],
+        "deltas_vs_baseline": deltas_vs_baseline,
+        "model_used": actual_model,
+    }
+
+    updates = (prior_updates + [new_update])[-12:]
+    updated = _normalize_brief_payload({
+        **cached,
+        "updates": updates,
+        "current_headline": new_headline,
+        "current_regime": new_regime,
+        "last_updated_at": now_iso,
+    })
+    _save_cached_ai(conn, _today_brief_key(), updated, actual_model)
+    return updated
 
 
 def get_cached_stock_memo(conn: sqlite3.Connection, symbol: str) -> Optional[Dict[str, Any]]:
@@ -333,7 +838,10 @@ def generate_stock_memo(
     financials_annual: List[Dict[str, Any]] = (cat.get("financials_annual") or [])[:4]
     financials_quarterly: List[Dict[str, Any]] = (cat.get("financials_quarterly") or [])[:4]
     company_profile_ctx: Optional[Dict[str, Any]] = None
-    raw_prof = cat.get("company_profile") or {}
+    live_prof = cat.get("company_profile")
+    if live_prof:
+        upsert_company_profile(conn, sym, live_prof, commit=True)
+    raw_prof = live_prof or get_cached_company_profile(conn, sym) or {}
     if raw_prof:
         company_profile_ctx = {
             k: raw_prof.get(k)
@@ -1585,7 +2093,9 @@ def run_stocks_local_intelligence_sweep(
             it for it in (pb.get("items") or []) if it.get("in_buy_zone") or it.get("near_buy_zone")
         ]
         if active_zone:
-            generate_prebuy_ranker(conn, force_refresh=True, local_only=True)
+            generate_prebuy_ranker(
+                conn, force_refresh=True, local_only=True, include_portfolio=True
+            )
             prebuy_ranker_refreshed = True
     except Exception:
         prebuy_ranker_refreshed = False

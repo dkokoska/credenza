@@ -1,4 +1,4 @@
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Union
 from pydantic import BaseModel, Field
 
 
@@ -110,7 +110,7 @@ class StockSummary(BaseModel):
 
 
 class CandlePoint(BaseModel):
-    time: str
+    time: Union[str, int]
     open: float
     high: float
     low: float
@@ -119,12 +119,12 @@ class CandlePoint(BaseModel):
 
 
 class IndicatorPoint(BaseModel):
-    time: str
+    time: Union[str, int]
     value: Optional[float] = None
 
 
 class MacdPoint(BaseModel):
-    time: str
+    time: Union[str, int]
     macd: Optional[float] = None
     signal: Optional[float] = None
     hist: Optional[float] = None
@@ -204,12 +204,43 @@ class ScoreHistoryPoint(BaseModel):
     model_base_target: Optional[float] = None
 
 
+class CompanyOfficer(BaseModel):
+    name: str
+    title: str = ""
+
+
+class CompanyProfile(BaseModel):
+    company_name: Optional[str] = None
+    description: Optional[str] = None
+    sector: Optional[str] = None
+    industry: Optional[str] = None
+    website: Optional[str] = None
+    headquarters: Optional[str] = None
+    country: Optional[str] = None
+    employees: Optional[int] = None
+    exchange: Optional[str] = None
+    quote_type: Optional[str] = None
+    ceo: Optional[str] = None
+    officers: List[CompanyOfficer] = Field(default_factory=list)
+    gross_margin: Optional[float] = None
+    operating_margin: Optional[float] = None
+    profit_margin: Optional[float] = None
+    roe: Optional[float] = None
+    roa: Optional[float] = None
+    total_revenue: Optional[float] = None
+    free_cashflow: Optional[float] = None
+    ev_to_ebitda: Optional[float] = None
+    price_to_book: Optional[float] = None
+    institutional_pct: Optional[float] = None
+
+
 class StockDetailResponse(BaseModel):
     stock: StockSummary
     chart: ChartSeries
     performance: PerformanceMetrics = Field(default_factory=PerformanceMetrics)
     technical_overview: TechnicalOverview = Field(default_factory=TechnicalOverview)
     score_history: List[ScoreHistoryPoint] = Field(default_factory=list)
+    company_profile: Optional[CompanyProfile] = None
 
 
 class NotesUpdate(BaseModel):
@@ -229,11 +260,20 @@ class SignalThresholds(BaseModel):
     hold: float = 45
 
 
+class GuardrailSettings(BaseModel):
+    max_position_pct: float = Field(default=15.0, ge=1.0, le=100.0)
+    min_cash_buffer_usd: float = Field(default=0.0, ge=0.0)
+    min_rr: float = Field(default=1.5, ge=0.5, le=20.0)
+    endgame_cash_months: int = Field(default=24, ge=0, le=120)
+    endgame_irmaa_cliff_usd: float = Field(default=212000.0, ge=0.0)
+
+
 class SettingsModel(BaseModel):
     weights: PillarWeights = Field(default_factory=PillarWeights)
     thresholds: SignalThresholds = Field(default_factory=SignalThresholds)
     refresh_interval_minutes: int = 15
     gemini_api_key: Optional[str] = None
+    guardrails: GuardrailSettings = Field(default_factory=GuardrailSettings)
 
 
 class ScreenerFilters(BaseModel):
@@ -272,36 +312,6 @@ class AnalystTargets(BaseModel):
     analyst_count: Optional[int] = None
     recommendation: Optional[str] = None
     upside_pct: Optional[float] = None
-
-
-class CompanyOfficer(BaseModel):
-    name: str
-    title: str = ""
-
-
-class CompanyProfile(BaseModel):
-    company_name: Optional[str] = None
-    description: Optional[str] = None
-    sector: Optional[str] = None
-    industry: Optional[str] = None
-    website: Optional[str] = None
-    headquarters: Optional[str] = None
-    country: Optional[str] = None
-    employees: Optional[int] = None
-    exchange: Optional[str] = None
-    quote_type: Optional[str] = None
-    ceo: Optional[str] = None
-    officers: List[CompanyOfficer] = Field(default_factory=list)
-    gross_margin: Optional[float] = None
-    operating_margin: Optional[float] = None
-    profit_margin: Optional[float] = None
-    roe: Optional[float] = None
-    roa: Optional[float] = None
-    total_revenue: Optional[float] = None
-    free_cashflow: Optional[float] = None
-    ev_to_ebitda: Optional[float] = None
-    price_to_book: Optional[float] = None
-    institutional_pct: Optional[float] = None
 
 
 class FinancialPeriodPoint(BaseModel):
@@ -618,6 +628,10 @@ class AiBriefRequest(BaseModel):
     local_only: bool = False
 
 
+class PreBuyAiRankRequest(AiBriefRequest):
+    include_portfolio: bool = True
+
+
 class LocalTickerSignal(BaseModel):
     symbol: str
     stance: str = "Neutral"
@@ -636,6 +650,28 @@ class LocalWatchlistDigestResponse(BaseModel):
     cached: bool = False
 
 
+class BriefActionCall(BaseModel):
+    action: str = "Watch"
+    symbol: Optional[str] = None
+    rationale: str
+
+
+class BriefIntradayUpdate(BaseModel):
+    id: str
+    session_label: str
+    generated_at: str
+    headline: str
+    regime: str = "Neutral"
+    regime_shifted: bool = False
+    previous_regime: Optional[str] = None
+    what_changed: List[str] = Field(default_factory=list)
+    action_calls: List[BriefActionCall] = Field(default_factory=list)
+    featured_tickers: List[str] = Field(default_factory=list)
+    snapshot: Optional[Dict[str, Any]] = None
+    deltas_vs_baseline: Optional[Dict[str, Any]] = None
+    model_used: str = ""
+
+
 class MorningBriefResponse(BaseModel):
     headline: str
     regime: str = "Neutral"
@@ -647,6 +683,15 @@ class MorningBriefResponse(BaseModel):
     bargain_highlights: List[str] = Field(default_factory=list)
     model_used: str
     generated_at: str
+    market_date_et: Optional[str] = None
+    session_label: Optional[str] = None
+    action_calls: List[BriefActionCall] = Field(default_factory=list)
+    portfolio_pulse: Optional[str] = None
+    baseline_snapshot: Optional[Dict[str, Any]] = None
+    updates: List[BriefIntradayUpdate] = Field(default_factory=list)
+    current_headline: Optional[str] = None
+    current_regime: Optional[str] = None
+    last_updated_at: Optional[str] = None
 
 
 class StockMemoResponse(BaseModel):
@@ -712,6 +757,12 @@ class PortfolioTradeRequest(BaseModel):
     target_weight_pct: Optional[float] = None
     notes: str = ""
     exit_tag: str = ""
+
+
+class PortfolioAutoPlanLevelsRequest(BaseModel):
+    symbol: Optional[str] = None
+    atr_multiplier: float = Field(default=2.0, ge=1.0, le=4.0)
+    overwrite: bool = False
 
 
 class PortfolioCashUpdate(BaseModel):
@@ -1257,6 +1308,10 @@ class PreBuyAiRankItem(BaseModel):
     suggested_allocation: Optional[float] = None
     rationale: str = ""
     risk_flag: str = ""
+    source: str = "prebuy"
+    in_portfolio: bool = False
+    in_prebuy: bool = True
+    current_weight_pct: Optional[float] = None
 
 
 class PreBuyAiRankResponse(BaseModel):
@@ -1267,6 +1322,7 @@ class PreBuyAiRankResponse(BaseModel):
     cash_plan: str = ""
     model_used: str
     generated_at: str
+    include_portfolio: bool = False
 
 
 class SecFilingItem(BaseModel):
@@ -1313,6 +1369,44 @@ class SecFilingSummarizeRequest(BaseModel):
     filing_url: str
     filing_date: Optional[str] = None
     force_refresh: bool = False
+    local_only: bool = False
+
+
+class SecQuarterlyFilingFeedItem(BaseModel):
+    symbol: str
+    company_name: str = ""
+    cik: Optional[str] = None
+    accession_number: str
+    form: str
+    form_group: str = "10-Q"
+    filing_date: str
+    filed_at: Optional[str] = None
+    report_date: Optional[str] = None
+    primary_document: str = ""
+    description: str = ""
+    filing_url: str
+    index_url: str
+    source: str = "book"
+    is_owned: bool = False
+    in_prebuy: bool = False
+    in_watchlist: bool = False
+    has_summary: bool = False
+    summary_tone: Optional[str] = None
+    summary_headline: Optional[str] = None
+    has_diff: bool = False
+    risk_drift: Optional[str] = None
+
+
+class SecQuarterlyFilingsFeedResponse(BaseModel):
+    filings: List[SecQuarterlyFilingFeedItem] = Field(default_factory=list)
+    total_filings: int = 0
+    count_10q: int = 0
+    count_10k: int = 0
+    portfolio_matches: int = 0
+    prebuy_matches: int = 0
+    watchlist_matches: int = 0
+    analyzed_count: int = 0
+    updated_at: str = ""
 
 
 class EarningsCallAnalyzeRequest(BaseModel):
@@ -1533,6 +1627,7 @@ class StockDurabilityResponse(BaseModel):
 class SecFilingDiffRequest(BaseModel):
     form: str = "10-Q"
     force_refresh: bool = False
+    local_only: bool = False
 
 
 class SecFilingDiffResponse(BaseModel):
@@ -1554,6 +1649,67 @@ class SecFilingDiffResponse(BaseModel):
     removed_or_eased_risks: List[str] = Field(default_factory=list)
     model_used: str
     generated_at: str
+
+
+class GuardrailPlanInput(BaseModel):
+    entry_usd: float
+    stop_usd: float
+    target_usd: float
+    min_rr_bps: int = Field(default=15000, ge=0)
+
+
+class GuardrailEndgameInput(BaseModel):
+    cash_reserve_usd: float
+    annual_spend_usd: float = Field(ge=0)
+    min_cash_months: int = Field(default=24, ge=0)
+    projected_magi_usd: float = Field(default=0.0, ge=0)
+    roth_conversion_usd: float = Field(default=0.0, ge=0)
+    irmaa_cliff_usd: float = Field(default=212000.0, ge=0)
+
+
+class GuardrailVerifyRequest(BaseModel):
+    symbol: str = "PORTFOLIO"
+    use_live_portfolio: bool = False
+    cash_usd: Optional[float] = None
+    portfolio_total_usd: Optional[float] = None
+    existing_position_usd: Optional[float] = None
+    trade_amount_usd: float = Field(default=0.0, ge=0)
+    max_position_bps: Optional[int] = Field(default=None, ge=0, le=10000)
+    min_cash_buffer_usd: Optional[float] = Field(default=None, ge=0)
+    plan: Optional[GuardrailPlanInput] = None
+    endgame: Optional[GuardrailEndgameInput] = None
+    use_live_endgame: bool = False
+    min_cash_months: Optional[int] = Field(default=None, ge=0)
+    irmaa_cliff_usd: Optional[float] = Field(default=None, ge=0)
+
+
+class GuardrailViolationItem(BaseModel):
+    rule: str
+    message: str
+    theorem_ref: str
+
+
+class GuardrailVerifyResponse(BaseModel):
+    passed: bool
+    engine: str
+    violations: List[GuardrailViolationItem] = Field(default_factory=list)
+    checked_sections: List[str] = Field(default_factory=list)
+    inputs_cents: Dict[str, Any] = Field(default_factory=dict)
+    audited_year: Optional[int] = None
+    audited_primary_age: Optional[int] = None
+
+
+class GuardrailTheoremInfo(BaseModel):
+    name: str
+    domain: str
+    summary: str
+
+
+class GuardrailStatusResponse(BaseModel):
+    engine: str
+    binary_available: bool
+    binary_path: Optional[str] = None
+    proved_theorems: List[GuardrailTheoremInfo] = Field(default_factory=list)
 
 
 

@@ -1344,7 +1344,7 @@ def test_metis_tool_pruning_compact_outputs_thinking_timings_and_sse_stream(meti
     assert "play_interactive_game" not in alpha_names
 
     deep_tools = metis_agent.select_metis_tools("How are you doing today?", speed_mode="deep")
-    assert len(deep_tools) == len(metis_agent.METIS_TOOLS) == 18
+    assert len(deep_tools) == len(metis_agent.METIS_TOOLS) == 21
 
     # 2. Compact tool payload pruning stays well under 6,000 char budget
     huge_payload = {
@@ -1410,8 +1410,8 @@ def test_metis_tool_pruning_compact_outputs_thinking_timings_and_sse_stream(meti
 
         res_deep = metis_agent.run_metis_turn(conn, "What is a Sharpe ratio?", speed_mode="deep")
         assert res_deep["timings"]["speed_mode"] == "deep"
-        assert res_deep["timings"]["tools_offered"] == 18
-        assert seen_calls[-1] == {"tool_count": 18, "thinking_level": None}
+        assert res_deep["timings"]["tools_offered"] == 21
+        assert seen_calls[-1] == {"tool_count": 21, "thinking_level": None}
 
         # 4. POST /api/metis/chat/stream emits status, delta, and done SSE events + persists thread
         def fake_stream_turn(api_key, *, contents, **kw):
@@ -1460,3 +1460,495 @@ def test_metis_tool_pruning_compact_outputs_thinking_timings_and_sse_stream(meti
             assert any(e.get("event") == "done" for e in cross_events)
     finally:
         conn.close()
+
+
+def test_metis_controlled_web_search_pruning_kill_switch_and_fallback(metis_client, monkeypatch):
+    from app.core import metis_agent
+
+    _, _, client = metis_client
+
+    # 1. Default web_search_enabled is True, and Comms & Rules kill switch persists cleanly
+    cfg_r = client.get("/api/metis/config")
+    assert cfg_r.status_code == 200
+    assert cfg_r.json()["web_search_enabled"] is True
+
+    off_r = client.put("/api/metis/config", json={"web_search_enabled": False})
+    assert off_r.status_code == 200
+    assert off_r.json()["web_search_enabled"] is False
+    assert client.get("/api/metis/config").json()["web_search_enabled"] is False
+
+    # 2. Fast-mode pruning & Deep-mode exposure respect web_search_enabled + intent
+    fast_local = metis_agent.select_metis_tools("how is my portfolio?", {"active_app": "stocks"}, speed_mode="fast", web_search_enabled=True)
+    assert "search_web" not in {t["name"] for t in fast_local}
+
+    fast_web_on = metis_agent.select_metis_tools("look up why HBAN dropped today", {}, speed_mode="fast", web_search_enabled=True)
+    assert "search_web" in {t["name"] for t in fast_web_on}
+
+    fast_web_off = metis_agent.select_metis_tools("look up why HBAN dropped today", {}, speed_mode="fast", web_search_enabled=False)
+    assert "search_web" not in {t["name"] for t in fast_web_off}
+
+    deep_on = metis_agent.select_metis_tools("general check", {}, speed_mode="deep", web_search_enabled=True)
+    assert "search_web" in {t["name"] for t in deep_on}
+
+    deep_off = metis_agent.select_metis_tools("general check", {}, speed_mode="deep", web_search_enabled=False)
+    assert "search_web" not in {t["name"] for t in deep_off}
+
+    # 3. Tool execution refuses when disabled
+    with database.get_connection() as conn:
+        cards: Dict[str, Dict[str, Any]] = {}
+        out_off, _ = metis_agent.execute_metis_tool(conn, "search_web", {"query": "HBAN news"}, cards)
+        assert out_off["enabled"] is False
+        assert "disabled" in out_off["error"].lower()
+
+        # Re-enable and verify Gemini Google Search grounding path when Gemini key exists
+        assert client.put("/api/metis/config", json={"web_search_enabled": True}).status_code == 200
+        database.save_core_settings(conn, {"gemini_api_key": "fake-gemini-key", "local_llm_enabled": False})
+
+        monkeypatch.setattr(
+            metis_agent,
+            "call_gemini_grounded_json",
+            lambda key, prompt, temperature=0.1, timeout=30: {
+                "summary": "HBAN disclosed a vendor incident.",
+                "key_facts": ["Fact 1", "Fact 2"],
+                "as_of": "2026-12-11",
+                "_grounding_urls": [
+                    {"title": "Reuters", "uri": "https://www.reuters.com/markets/hban"},
+                    {"title": "Bad Local", "uri": "http://127.0.0.1:8080/internal"},
+                ],
+            },
+        )
+        cards_cloud: Dict[str, Dict[str, Any]] = {}
+        out_cloud, _ = metis_agent.execute_metis_tool(conn, "search_web", {"query": "HBAN news", "focus": "finance"}, cards_cloud)
+        assert out_cloud["provider"] == "gemini_google_search"
+        assert len(out_cloud["sources"]) == 1
+        assert out_cloud["sources"][0]["url"] == "https://www.reuters.com/markets/hban"
+        assert "web-1" in cards_cloud
+        assert cards_cloud["web-1"]["badge"] == "Web"
+
+        # 4. Keyless / local_only path falls back to DuckDuckGo snippets cleanly
+        database.save_core_settings(
+            conn,
+            {"local_llm_enabled": True, "local_llm_routing": "local_only"},
+        )
+        monkeypatch.setattr(
+            metis_agent,
+            "_duckduckgo_snippet_search",
+            lambda q, max_results=5: [
+                {"title": "IRS RMD Rules", "url": "https://www.irs.gov/rmd", "snippet": "Age 73 RMD start age."}
+            ],
+        )
+        cards_ddg: Dict[str, Dict[str, Any]] = {}
+        out_ddg, _ = metis_agent.execute_metis_tool(conn, "search_web", {"query": "IRS RMD rules"}, cards_ddg)
+        assert out_ddg["provider"] == "duckduckgo_snippets"
+        assert out_ddg["results"][0]["title"] == "IRS RMD Rules"
+        assert cards_ddg["web-1"]["action_hash"] == "https://www.irs.gov/rmd"
+
+
+def test_metis_fast_web_direct_mode_sync_stream_and_kill_switch(metis_client, monkeypatch):
+    from app.core import metis_agent
+
+    _, _, client = metis_client
+
+    # 1. select_metis_tools honors speed_mode="web" and web_search_enabled kill switch
+    web_on = metis_agent.select_metis_tools("any query", {}, speed_mode="web", web_search_enabled=True)
+    assert [t["name"] for t in web_on] == ["search_web"]
+    web_off = metis_agent.select_metis_tools("any query", {}, speed_mode="web", web_search_enabled=False)
+    assert web_off == []
+
+    assert client.put("/api/metis/config", json={"web_search_enabled": True}).status_code == 200
+
+    with database.get_connection() as conn:
+        database.save_core_settings(conn, {"gemini_api_key": "fake-gemini-key", "local_llm_enabled": False})
+
+        grounded_calls: List[str] = []
+        ddg_calls: List[str] = []
+
+        def fake_grounded(key, prompt, temperature=0.1, timeout=30):
+            grounded_calls.append(prompt)
+            return {
+                "summary": "2026 IRS RMD rules keep start age 73 under SECURE 2.0.",
+                "key_facts": ["Age 73 start", "April 1 deadline for first RMD"],
+                "as_of": "2026-12-11",
+                "_grounding_urls": [
+                    {"title": "IRS RMD Guide", "uri": "https://www.irs.gov/retirement-plans/plan-participant-employee/retirement-topics-required-minimum-distributions-rmds"},
+                ],
+            }
+
+        def fake_ddg(query, max_results=5):
+            ddg_calls.append(query)
+            return []
+
+        monkeypatch.setattr(metis_agent, "call_gemini_grounded_json", fake_grounded)
+        monkeypatch.setattr(metis_agent, "_duckduckgo_snippet_search", fake_ddg)
+
+        captured_sync: List[Dict[str, Any]] = []
+
+        def fake_sync_turn(
+            api_key,
+            *,
+            contents,
+            function_declarations,
+            system_instruction,
+            temperature=0.3,
+            timeout=65,
+            thinking_level=None,
+        ):
+            captured_sync.append(
+                {
+                    "function_declarations": function_declarations,
+                    "contents": contents,
+                    "thinking_level": thinking_level,
+                }
+            )
+            return {
+                "text": "RMDs start at age 73 per [IRS RMD Guide](https://www.irs.gov/retirement-plans/plan-participant-employee/retirement-topics-required-minimum-distributions-rmds).",
+                "function_calls": [],
+                "content": {"role": "model", "parts": []},
+                "model": "gemini-fast-web-test",
+            }
+
+        monkeypatch.setattr(metis_agent, "call_gemini_tool_turn", fake_sync_turn)
+
+        # 2. Direct sync Fast Web turn: 1 LLM call, 0 tools offered, Web card + LOW thinking
+        res = metis_agent.run_metis_turn(conn, "What are 2026 IRS RMD rules?", speed_mode="web")
+        assert len(grounded_calls) == 1
+        assert len(captured_sync) == 1
+        assert captured_sync[0]["function_declarations"] == []
+        assert captured_sync[0]["thinking_level"] == "LOW"
+        assert "DIRECT LIVE WEB SEARCH RESULTS ALREADY LOADED" in captured_sync[0]["contents"][-1]["parts"][0]["text"]
+        assert res["timings"]["speed_mode"] == "web"
+        assert res["timings"]["tools_offered"] == 0
+        assert res["timings"]["llm_calls"] == 1
+        assert res["tool_steps"][0]["tool"] == "search_web"
+        assert res["tool_steps"][0]["status"] == "ok"
+        assert any(c.get("badge") == "Web" for c in res["cards"])
+
+        # 3. Streaming Fast Web turn via SSE endpoint
+        captured_stream: List[Dict[str, Any]] = []
+
+        def fake_stream_web(
+            api_key,
+            *,
+            contents,
+            system_instruction,
+            temperature=0.3,
+            timeout=65,
+            thinking_level=None,
+        ):
+            captured_stream.append({"contents": contents, "thinking_level": thinking_level})
+            yield {"type": "delta", "text": "The Fed held "}
+            yield {"type": "delta", "text": "rates steady."}
+            yield {"type": "done", "text": "The Fed held rates steady.", "model": "gemini-fast-web-stream"}
+
+        monkeypatch.setattr(metis_agent, "stream_gemini_text_turn", fake_stream_web)
+        with client.stream(
+            "POST",
+            "/api/metis/chat/stream",
+            json={"message": "Latest Fed rate decision", "speed_mode": "web"},
+        ) as resp:
+            assert resp.status_code == 200
+            raw_sse = "".join(resp.iter_text())
+
+        assert "Searching the web..." in raw_sse
+        assert "Synthesizing web results..." in raw_sse
+        assert "event: tool_done" in raw_sse
+        assert "search_web" in raw_sse
+        assert "event: delta" in raw_sse
+        done_blocks = [b for b in raw_sse.strip().split("\n\n") if "event: done" in b]
+        assert len(done_blocks) == 1
+        done_line = next(ln for ln in done_blocks[0].splitlines() if ln.startswith("data:"))
+        done_obj = json.loads(done_line[5:].strip())
+        assert done_obj["timings"]["speed_mode"] == "web"
+        assert done_obj["timings"]["streamed"] is True
+        assert done_obj["timings"]["tools_offered"] == 0
+        assert done_obj["timings"]["llm_calls"] == 1
+        assert any(c.get("badge") == "Web" for c in done_obj["cards"])
+        assert captured_stream[0]["thinking_level"] == "LOW"
+
+        # 4. Kill switch disabled -> zero outbound search calls & search_web step recorded as error
+        assert client.put("/api/metis/config", json={"web_search_enabled": False}).status_code == 200
+        grounded_calls.clear()
+        ddg_calls.clear()
+        captured_sync.clear()
+        res_off = metis_agent.run_metis_turn(conn, "Latest Fed rate decision", speed_mode="web")
+        assert grounded_calls == []
+        assert ddg_calls == []
+        assert res_off["tool_steps"][0]["tool"] == "search_web"
+        assert res_off["tool_steps"][0]["status"] == "error"
+        assert "LIVE WEB SEARCH IS CURRENTLY DISABLED" in captured_sync[0]["contents"][-1]["parts"][0]["text"]
+
+
+def test_metis_flow_hardening_active_app_pulse_live_voice_audio_and_telegram(metis_client, monkeypatch):
+    import base64
+    from app.apps.stocks import markets as stocks_markets
+    from app.apps.watchroom import sports as watchroom_sports
+    from app.core import metis_router
+
+    core_db, _, client = metis_client
+
+    # 1. select_metis_tools honors 'active_app' (in addition to 'app')
+    chef_tools = metis_agent.select_metis_tools("what's for dinner?", {"active_app": "chef"}, speed_mode="fast")
+    assert "manage_chef_kitchen" in {t["name"] for t in chef_tools}
+    stocks_tools = metis_agent.select_metis_tools("check my positions", {"active_app": "stocks"}, speed_mode="fast")
+    assert "query_alpha_and_endgame" in {t["name"] for t in stocks_tools}
+
+    # 2. search_web participates in parallel/streaming/status fast-mode tables
+    assert "search_web" in metis_agent._PARALLEL_SAFE_METIS_TOOLS
+    assert "search_web" in metis_agent._DIRECT_STREAM_TOOLS_AFTER_STEP
+    assert metis_agent._METIS_TOOL_STATUS_LABELS.get("search_web") == "Searching the web..."
+
+    # 3. Proactive pulse manual brief isolation, sports quiet hours, and timer telegram_nudge_filter='off'
+    monkeypatch.setattr(
+        stocks_markets,
+        "summarize_opening_tape_for_ai",
+        lambda: {"regime": "Balanced Open", "avg_futures_chg_pct_pts": 0.1},
+    )
+    monkeypatch.setattr(
+        watchroom_sports,
+        "get_my_teams_slate",
+        lambda conn, days_ahead=2, force=False: {
+            "events": [],
+            "live_games": [{"id": "esp-live-1", "short_name": "BOS @ NYY", "league": "mlb", "status_detail": "Top 5th"}],
+        },
+    )
+
+    conn = database.get_connection(core_db)
+    try:
+        now_iso = datetime.now(timezone.utc).isoformat()
+        conn.execute("INSERT INTO stocks (symbol, name, price) VALUES ('MSFT', 'Microsoft', 400.0)")
+        conn.execute(
+            "INSERT INTO prebuy_items (symbol, stage, target_entry, added_at, updated_at) VALUES ('MSFT', 'ready', 420.0, ?, ?)",
+            (now_iso, now_iso),
+        )
+        conn.commit()
+
+        # Targeted manual morning brief must not fire unrelated prebuy or sports nudges
+        manual_pulse = metis_agent.run_metis_proactive_pulse(
+            conn,
+            force_brief=True,
+            brief_type="morning",
+            now_utc=datetime(2026, 6, 15, 14, 0, tzinfo=timezone.utc),
+        )
+        assert {n["category"] for n in manual_pulse["nudges"]} == {"morning_brief"}
+
+        # Live sports alerts are suppressed during Quiet Hours (06:00 UTC = 02:00 ET)
+        quiet_sports_pulse = metis_agent.run_metis_proactive_pulse(
+            conn,
+            now_utc=datetime(2026, 6, 15, 6, 0, tzinfo=timezone.utc),
+        )
+        assert "sports_live" not in {n["category"] for n in quiet_sports_pulse["nudges"]}
+
+        # Desk Timer skips Telegram push when telegram_nudge_filter == "off"
+        timer_tg: List[str] = []
+        monkeypatch.setattr(
+            metis_telegram,
+            "_tg_call",
+            lambda token, method, **kw: timer_tg.append(str((kw.get("json_body") or {}).get("text") or ""))
+            or {"ok": True, "result": {}},
+        )
+        assert client.put(
+            "/api/metis/config",
+            json={
+                "telegram_enabled": True,
+                "telegram_bot_token": "111222:timer_tok",
+                "telegram_allowed_chat_id": "555888",
+                "telegram_nudge_filter": "off",
+            },
+        ).status_code == 200
+        start_out = metis_db.control_desk_timer(conn, action="start", minutes=5, label="Pasta")
+        future_ms = int(start_out["ends_at_epoch_ms"]) + 5000
+        done_timer, timer_nudge = metis_agent.check_and_notify_desk_timer_completion(conn, now_ms=future_ms)
+        assert done_timer["status"] == "done"
+        assert timer_nudge is not None
+        assert timer_tg == []
+
+        # 4. Telegram HTML formatting + /web & /deep shortcuts
+        html_out = metis_telegram._markdown_to_telegram_html(
+            "### Headline\n- **NVDA** [Reuters](https://www.reuters.com/nvda) & more"
+        )
+        assert "<b>Headline</b>" in html_out
+        assert "• <b>NVDA</b>" in html_out
+        assert '<a href="https://www.reuters.com/nvda">Reuters</a>' in html_out
+        assert "&amp; more" in html_out
+
+        tg_sent: List[Dict[str, Any]] = []
+        monkeypatch.setattr(
+            metis_telegram,
+            "_tg_call",
+            lambda token, method, **kw: tg_sent.append(kw.get("json_body") or {}) or {"ok": True, "result": {}},
+        )
+        tg_turns: List[Dict[str, Any]] = []
+
+        def _fake_tg_turn(_conn, msg: str, *, thread_id=None, channel="web", active_context=None, screen_image_b64=None, speed_mode="fast"):
+            tg_turns.append({"msg": msg, "speed_mode": speed_mode, "channel": channel})
+            return {"reply": f"**Mode={speed_mode}** for {msg}", "thread_id": 12, "pending_actions": []}
+
+        monkeypatch.setattr(metis_agent, "run_metis_turn", _fake_tg_turn)
+        metis_telegram.process_telegram_update(
+            conn,
+            {"update_id": 9101, "message": {"chat": {"id": 555888}, "text": "/web latest Fed rate cut"}},
+        )
+        metis_telegram.process_telegram_update(
+            conn,
+            {"update_id": 9102, "message": {"chat": {"id": 555888}, "text": "/deep stress test MSFT"}},
+        )
+        assert tg_turns == [
+            {"msg": "latest Fed rate cut", "speed_mode": "web", "channel": "telegram"},
+            {"msg": "stress test MSFT", "speed_mode": "deep", "channel": "telegram"},
+        ]
+        assert tg_sent[0]["parse_mode"] == "HTML"
+        assert "<b>Mode=web</b>" in tg_sent[0]["text"]
+    finally:
+        conn.close()
+
+    # 5. Live Voice omits search_web when web_search_enabled=False
+    assert client.put("/api/metis/config", json={"web_search_enabled": False}).status_code == 200
+    _, decls_off, _ = live_router._build_live_session_spec("metis", None, "", "")
+    assert "search_web" not in {d["name"] for d in decls_off}
+    assert client.put("/api/metis/config", json={"web_search_enabled": True}).status_code == 200
+    _, decls_on, _ = live_router._build_live_session_spec("metis", None, "", "")
+    assert "search_web" in {d["name"] for d in decls_on}
+
+    # 6. Local audio forwards speed_mode to run_metis_turn
+    monkeypatch.setattr(
+        metis_router,
+        "call_local_audio_json",
+        lambda _conn, _prompt, _wav, **_kw: ({"transcript": "Search 2026 IRS RMD updates"}, "local:gemma-4-E4B-it"),
+    )
+    audio_calls: List[Dict[str, Any]] = []
+
+    def _fake_audio_turn(_conn, message: str, **kw):
+        audio_calls.append({"message": message, "speed_mode": kw.get("speed_mode")})
+        return {
+            "reply": "Checked RMD updates.",
+            "model": "gemini-fast-web",
+            "thread_id": 15,
+            "thread": {"id": 15, "app_id": "metis", "title": "Voice Web", "message_count": 2, "created_at": "", "updated_at": ""},
+            "message": {"id": 101, "thread_id": 15, "role": "assistant", "content": "Checked RMD updates.", "tool_steps": [], "cards": [], "model": "gemini-fast-web", "created_at": ""},
+            "tool_steps": [],
+            "cards": [],
+            "ui_commands": [],
+            "pending_actions": [],
+            "active_game": None,
+        }
+
+    monkeypatch.setattr(metis_router, "run_metis_turn", _fake_audio_turn)
+    fake_wav = b"RIFF\x24\x00\x00\x00WAVEfmt " + b"\x00" * 64
+    wav_b64 = base64.b64encode(fake_wav).decode("ascii")
+    res_aud = client.post(
+        "/api/metis/local-audio",
+        json={"audio_wav_b64": wav_b64, "mode": "chat", "speed_mode": "web"},
+    )
+    assert res_aud.status_code == 200, res_aud.text
+    assert audio_calls == [{"message": "Search 2026 IRS RMD updates", "speed_mode": "web"}]
+
+
+def test_metis_desk_pad_persistence_api_and_tool(metis_client):
+    from app.core import alpha_lock
+
+    _, _, client = metis_client
+
+    # 1. Initial empty state
+    r0 = client.get("/api/metis/desk-pad")
+    assert r0.status_code == 200, r0.text
+    d0 = r0.json()
+    assert d0["content"] == ""
+    assert d0["version"] == 0
+
+    # 2. POST replace persists + exposes desk_pad & UI command in /api/metis/state
+    st0 = client.get("/api/metis/state").json()
+    seq_before = st0["cmd_seq"]
+
+    r1 = client.post(
+        "/api/metis/desk-pad",
+        json={"action": "replace", "content": "Call pharmacy at 3pm"},
+    )
+    assert r1.status_code == 200, r1.text
+    p1 = r1.json()["pad"]
+    assert p1["content"] == "Call pharmacy at 3pm"
+    assert p1["version"] == 1
+    assert p1["char_count"] == len("Call pharmacy at 3pm")
+
+    st1 = client.get(f"/api/metis/state?after_cmd_seq={seq_before}").json()
+    assert st1["desk_pad"]["content"] == "Call pharmacy at 3pm"
+    assert st1["desk_pad"]["version"] == 1
+    assert any(c.get("type") == "desk_pad" and c["pad"]["version"] == 1 for c in st1["commands"])
+
+    # 3. Fast-mode tool selection includes manage_desk_pad even when Alpha is locked
+    fast_tools = metis_agent.select_metis_tools("jot down buy milk on my desk pad", speed_mode="fast")
+    assert "manage_desk_pad" in {t["name"] for t in fast_tools}
+
+    tok = alpha_lock.set_alpha_unlocked_context(False)
+    try:
+        locked_tools = metis_agent.select_metis_tools("jot down buy milk on my desk pad", speed_mode="fast")
+        assert "manage_desk_pad" in {t["name"] for t in locked_tools}
+    finally:
+        alpha_lock.reset_alpha_unlocked_context(tok)
+
+    # 4. Tool execution: read, append, prepend, replace, clear + system prompt preview
+    conn = database.get_connection()
+    try:
+        cards_read: Dict[str, Dict[str, Any]] = {}
+        cmds_read: List[Dict[str, Any]] = []
+        res_read, _ = metis_agent.execute_metis_tool(
+            conn,
+            "manage_desk_pad",
+            {"action": "read"},
+            cards_read,
+            ui_cmds_out=cmds_read,
+        )
+        assert res_read["pad"]["content"] == "Call pharmacy at 3pm"
+        assert cmds_read == []
+        assert "metis-desk-pad" in cards_read
+
+        cards_app: Dict[str, Dict[str, Any]] = {}
+        cmds_app: List[Dict[str, Any]] = []
+        res_app, _ = metis_agent.execute_metis_tool(
+            conn,
+            "manage_desk_pad",
+            {"action": "append", "content": "Buy milk"},
+            cards_app,
+            ui_cmds_out=cmds_app,
+        )
+        assert res_app["pad"]["content"] == "Call pharmacy at 3pm\nBuy milk"
+        assert res_app["pad"]["updated_by"] == "metis"
+        assert res_app["pad"]["version"] == 2
+        assert any(c.get("type") == "desk_pad" for c in cmds_app)
+
+        res_pre, _ = metis_agent.execute_metis_tool(
+            conn,
+            "manage_desk_pad",
+            {"action": "prepend", "content": "TOP PRIORITY:"},
+            {},
+            ui_cmds_out=[],
+        )
+        assert res_pre["pad"]["content"] == "TOP PRIORITY:\nCall pharmacy at 3pm\nBuy milk"
+
+        prompt = metis_agent.build_metis_system_instruction(conn)
+        assert "DESK PAD:" in prompt
+        assert "Call pharmacy at 3pm" in prompt
+
+        res_rep, _ = metis_agent.execute_metis_tool(
+            conn,
+            "manage_desk_pad",
+            {"action": "replace", "content": "Fresh note"},
+            {},
+            ui_cmds_out=[],
+        )
+        assert res_rep["pad"]["content"] == "Fresh note"
+
+        res_clr, _ = metis_agent.execute_metis_tool(
+            conn,
+            "manage_desk_pad",
+            {"action": "clear"},
+            {},
+            ui_cmds_out=[],
+        )
+        assert res_clr["pad"]["content"] == ""
+        assert metis_db.get_desk_pad(conn)["char_count"] == 0
+    finally:
+        conn.close()
+
+
+
+

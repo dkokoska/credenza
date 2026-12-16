@@ -43,17 +43,26 @@ from .tactical import (
 
 VALID_PREBUY_STAGES = {"ready", "pullback", "researching"}
 PREBUY_RANKER_CACHE_KEY = "prebuy_ai_ranker"
+PREBUY_RANKER_WITH_PORTFOLIO_CACHE_KEY = "prebuy_ai_ranker_with_portfolio"
 STAGE_PRIORITY = {"ready": 0, "pullback": 1, "researching": 2}
 VALID_RANKER_ACTIONS = {
     "Buy Now",
+    "Add to Position",
     "Starter Position",
     "Wait for Pullback",
     "Hold Off / Risk",
 }
 
 
+def _ranker_cache_key(include_portfolio: bool) -> str:
+    return PREBUY_RANKER_WITH_PORTFOLIO_CACHE_KEY if include_portfolio else PREBUY_RANKER_CACHE_KEY
+
+
 def _invalidate_prebuy_ranker(conn: sqlite3.Connection) -> None:
-    conn.execute("DELETE FROM ai_cache WHERE cache_key = ?", (PREBUY_RANKER_CACHE_KEY,))
+    conn.execute(
+        "DELETE FROM ai_cache WHERE cache_key IN (?, ?)",
+        (PREBUY_RANKER_CACHE_KEY, PREBUY_RANKER_WITH_PORTFOLIO_CACHE_KEY),
+    )
 
 
 def _days_until_date(date_str: Optional[str]) -> Optional[int]:
@@ -932,8 +941,12 @@ def promote_prebuy_to_portfolio(
             conn.execute("DELETE FROM prebuy_items WHERE symbol = ?", (sym,))
 
         conn.execute(
-            "DELETE FROM ai_cache WHERE cache_key IN (?, ?)",
-            (PREBUY_RANKER_CACHE_KEY, PORTFOLIO_REVIEW_CACHE_KEY),
+            "DELETE FROM ai_cache WHERE cache_key IN (?, ?, ?)",
+            (
+                PREBUY_RANKER_CACHE_KEY,
+                PREBUY_RANKER_WITH_PORTFOLIO_CACHE_KEY,
+                PORTFOLIO_REVIEW_CACHE_KEY,
+            ),
         )
         record_portfolio_snapshot(conn, commit=False)
         conn.commit()
@@ -1188,17 +1201,22 @@ def get_prebuy_scorecard(conn: sqlite3.Connection) -> Dict[str, Any]:
     }
 
 
-def get_cached_prebuy_ranker(conn: sqlite3.Connection) -> Optional[Dict[str, Any]]:
-    return _get_cached_ai(conn, PREBUY_RANKER_CACHE_KEY)
+def get_cached_prebuy_ranker(
+    conn: sqlite3.Connection,
+    include_portfolio: bool = False,
+) -> Optional[Dict[str, Any]]:
+    return _get_cached_ai(conn, _ranker_cache_key(include_portfolio))
 
 
 def generate_prebuy_ranker(
     conn: sqlite3.Connection,
     force_refresh: bool = False,
     local_only: bool = False,
+    include_portfolio: bool = False,
 ) -> Dict[str, Any]:
+    cache_key = _ranker_cache_key(include_portfolio)
     if not force_refresh:
-        cached = _get_cached_ai(conn, PREBUY_RANKER_CACHE_KEY)
+        cached = _get_cached_ai(conn, cache_key)
         if cached:
             return cached
 
@@ -1206,14 +1224,27 @@ def generate_prebuy_ranker(
         prebuy = get_prebuy_summary(conn, include_extended=True)
     except Exception:
         prebuy = get_prebuy_summary(conn, include_extended=False)
-    if not prebuy["items"]:
-        raise ValueError("Add at least one stock to your Pre-Buy Pad before running the AI Ranker.")
+
+    if include_portfolio:
+        try:
+            portfolio = get_portfolio_summary(conn, include_extended=True)
+        except Exception:
+            portfolio = get_portfolio_summary(conn)
+    else:
+        portfolio = get_portfolio_summary(conn)
+
+    if not prebuy["items"] and not (include_portfolio and portfolio["holdings"]):
+        raise ValueError(
+            "Add at least one stock to your Pre-Buy Pad or Portfolio before running the AI Ranker."
+        )
 
     api_key = "" if local_only else _require_gemini_key(conn)
-    portfolio = get_portfolio_summary(conn)
 
     sector_weights: Dict[str, float] = {}
+    holding_by_sym: Dict[str, Dict[str, Any]] = {}
     for h in portfolio["holdings"]:
+        sym_h = str(h["symbol"]).upper()
+        holding_by_sym[sym_h] = h
         sec = h.get("sector") or "Other / ETF"
         sector_weights[sec] = round(sector_weights.get(sec, 0.0) + h["weight_pct"], 2)
 
@@ -1228,11 +1259,17 @@ def generate_prebuy_ranker(
         pass
 
     memo_map = get_cached_memo_ratings(conn)
-    staged_ctx = [
-        {
-            "symbol": it["symbol"],
+    prebuy_syms = {str(it["symbol"]).upper() for it in prebuy["items"]}
+
+    staged_ctx: List[Dict[str, Any]] = []
+    for it in prebuy["items"]:
+        sym_pb = str(it["symbol"]).upper()
+        held_h = holding_by_sym.get(sym_pb)
+        entry_ctx: Dict[str, Any] = {
+            "symbol": sym_pb,
             "name": it["name"],
             "sector": it["sector"],
+            "candidate_source": "both" if held_h else "prebuy",
             "stage": it["stage"],
             "price": it["price"],
             "target_entry": it["target_entry"],
@@ -1266,22 +1303,91 @@ def generate_prebuy_ranker(
             "cycle_risk_level": it.get("cycle_risk_level"),
             "durability_score": it.get("durability_score"),
             "notes": it["notes"],
-            **(
-                {
-                    "cached_ai_memo": {
-                        "verdict": m["ai_verdict"],
-                        "conviction": m["ai_conviction"],
-                        "executive_summary": m["executive_summary"],
-                        "bull_case": m["bull_case"][:2],
-                        "bear_case": m["bear_case"][:2],
-                    }
-                }
-                if (m := memo_map.get(it["symbol"]))
-                else {}
-            ),
         }
-        for it in prebuy["items"]
-    ]
+        if held_h:
+            entry_ctx["current_weight_pct"] = held_h.get("weight_pct")
+            entry_ctx["target_weight_pct"] = held_h.get("target_weight_pct")
+            entry_ctx["avg_cost"] = held_h.get("avg_cost")
+            entry_ctx["total_pnl_pct"] = (
+                round(float(held_h["total_pnl_pct"]) * 100.0, 2)
+                if held_h.get("total_pnl_pct") is not None
+                else None
+            )
+        if m := memo_map.get(sym_pb):
+            entry_ctx["cached_ai_memo"] = {
+                "verdict": m["ai_verdict"],
+                "conviction": m["ai_conviction"],
+                "executive_summary": m["executive_summary"],
+                "bull_case": m["bull_case"][:2],
+                "bear_case": m["bear_case"][:2],
+            }
+        staged_ctx.append(entry_ctx)
+
+    if include_portfolio:
+        for h in portfolio["holdings"]:
+            sym_h = str(h["symbol"]).upper()
+            if sym_h in prebuy_syms:
+                continue
+            earnings_days = _days_until_date(h.get("next_earnings_date"))
+            earnings_soon = bool(earnings_days is not None and 0 <= earnings_days <= 7)
+            held_ctx: Dict[str, Any] = {
+                "symbol": sym_h,
+                "name": h.get("name"),
+                "sector": h.get("sector"),
+                "candidate_source": "portfolio",
+                "stage": "portfolio_holding",
+                "in_portfolio": True,
+                "current_weight_pct": h.get("weight_pct"),
+                "target_weight_pct": h.get("target_weight_pct"),
+                "weight_drift_pct": h.get("weight_drift_pct"),
+                "avg_cost": h.get("avg_cost"),
+                "market_value": h.get("market_value"),
+                "total_pnl_pct": (
+                    round(float(h["total_pnl_pct"]) * 100.0, 2)
+                    if h.get("total_pnl_pct") is not None
+                    else None
+                ),
+                "price": h.get("price"),
+                "target_entry": None,
+                "pct_to_entry": None,
+                "in_buy_zone": False,
+                "ext_session": h.get("ext_session"),
+                "ext_price": h.get("ext_price"),
+                "ext_chg_pct_pts": (
+                    round(float(h["ext_change_pct"]) * 100.0, 2)
+                    if h.get("ext_change_pct") is not None
+                    else None
+                ),
+                "ext_in_buy_zone": False,
+                "ext_pct_to_entry": None,
+                "stop_loss": h.get("stop_loss"),
+                "price_target": h.get("price_target"),
+                "reward_risk": None,
+                "planned_amount": None,
+                "composite_score": h.get("composite_score"),
+                "signal_tier": h.get("signal_tier"),
+                "rsi_14": h.get("rsi_14"),
+                "earnings_days": earnings_days,
+                "earnings_soon": earnings_soon,
+                "knife_status": h.get("knife_status"),
+                "bargain_score": h.get("bargain_score"),
+                "model_bear_target": h.get("model_bear_target"),
+                "model_base_target": h.get("model_base_target"),
+                "model_upside_pct": h.get("model_upside_pct"),
+                "model_asymmetry_rr": h.get("model_asymmetry_rr"),
+                "cycle_risk_level": h.get("cycle_risk_level"),
+                "durability_score": h.get("durability_score"),
+                "notes": h.get("notes") or "",
+            }
+            if m := memo_map.get(sym_h):
+                held_ctx["cached_ai_memo"] = {
+                    "verdict": m["ai_verdict"],
+                    "conviction": m["ai_conviction"],
+                    "executive_summary": m["executive_summary"],
+                    "bull_case": m["bull_case"][:2],
+                    "bear_case": m["bear_case"][:2],
+                }
+            staged_ctx.append(held_ctx)
 
     portfolio_ctx = {
         "cash": portfolio["cash"],
@@ -1301,27 +1407,45 @@ def generate_prebuy_ranker(
         ],
     }
 
+    portfolio_scope_note = (
+        "This is a COMPREHENSIVE opportunity-cost ranking: prebuy_candidates includes BOTH staged Pre-Buy ideas (candidate_source: 'prebuy' or 'both') AND current portfolio holdings (candidate_source: 'portfolio'). "
+        "Compare adding to high-conviction existing holdings vs. initiating new staged positions. "
+        "Use action 'Add to Position' when an existing holding offers attractive risk-reward to scale up. "
+        "Respect single-name concentration (current_weight_pct vs target_weight_pct): avoid adding to full or overweight positions (use 'Wait for Pullback' or 'Hold Off / Risk' with suggested_allocation 0 or null and note the weight in risk_flag).\n"
+        if include_portfolio
+        else ""
+    )
+
     prompt = (
         "You are an institutional equity portfolio manager ranking a trader's Pre-Buy Watch Queue.\n"
         "Compare the staged Pre-Buy candidates against the trader's current portfolio holdings, sector concentration, available cash, valuations, cycle-adjusted Model Price Targets (model_upside_pct, model_asymmetry_rr, cycle_risk_level, durability_score), technical setup, buy-zone status, reward-to-risk, upcoming earnings risk, any cached_ai_memo deep-dive verdicts, the 23x5 opening_tape regime, and live extended-hours triggers (ext_in_buy_zone / ext_pct_to_entry). "
-        "Favor high-asymmetry positive-upside setups with manageable cycle risk. Factor opening_tape (e.g., Risk-Off Open / Soft Open vs Risk-On Open) and any ext_in_buy_zone triggers into action selection and cash_plan pacing (such as staging tranches into opening volatility rather than deploying 100% at the bell or chasing gap-ups).\n\n"
-        f"Context:\n{json.dumps({'prebuy_candidates': staged_ctx, 'total_planned_amount': prebuy['total_planned_amount'], 'extended_in_buy_zone_count': prebuy.get('extended_in_buy_zone_count', 0), 'portfolio': portfolio_ctx, 'market_sentiment': sentiment_ctx, 'opening_tape': opening_tape_ctx}, default=str)}\n\n"
+        "Favor high-asymmetry positive-upside setups with manageable cycle risk. Factor opening_tape (e.g., Risk-Off Open / Soft Open vs Risk-On Open) and any ext_in_buy_zone triggers into action selection and cash_plan pacing (such as staging tranches into opening volatility rather than deploying 100% at the bell or chasing gap-ups).\n"
+        f"{portfolio_scope_note}\n"
+        f"Context:\n{json.dumps({'prebuy_candidates': staged_ctx, 'total_planned_amount': prebuy['total_planned_amount'], 'extended_in_buy_zone_count': prebuy.get('extended_in_buy_zone_count', 0), 'include_portfolio': include_portfolio, 'portfolio': portfolio_ctx, 'market_sentiment': sentiment_ctx, 'opening_tape': opening_tape_ctx}, default=str)}\n\n"
         "Return a valid JSON object with these exact keys:\n"
         '- "headline": crisp 1-sentence actionable takeaway summarizing top priority buy(s)\n'
         '- "summary": 2-3 sentences evaluating queue quality, buy-zone readiness, sector overlap vs existing holdings, and cash pacing\n'
         '- "ranked_picks": array ordering ALL prebuy_candidates from best immediate buy (rank 1) to lowest priority, each item an object:\n'
-        '  {"rank": 1, "symbol": "TICKER", "action": "Buy Now" | "Starter Position" | "Wait for Pullback" | "Hold Off / Risk", "suggested_allocation": number or null (USD dollar allocation fitting cash), "rationale": "1-2 sentences citing score, entry distance, R:R, or sector fit", "risk_flag": "short warning e.g. Earnings in 3d or Tech overlap, or empty string"}\n'
+        '  {"rank": 1, "symbol": "TICKER", "action": "Buy Now" | "Add to Position" | "Starter Position" | "Wait for Pullback" | "Hold Off / Risk", "suggested_allocation": number or null (USD dollar allocation fitting cash), "rationale": "1-2 sentences citing score, entry distance, R:R, weight, or sector fit", "risk_flag": "short warning e.g. Earnings in 3d or Already 8.5% weight, or empty string"}\n'
         '- "portfolio_fit_notes": array of 2-4 crisp bullet strings on how these buys reshape sector weights, beta, or cash buffer\n'
         '- "cash_plan": 1-2 sentences recommending capital deployment pacing given portfolio_cash vs total_planned_amount\n'
     )
 
     if local_only:
-        parsed, actual_model = call_local_loaded_json(conn, prompt, temperature=0.25, timeout=90)
+        parsed, actual_model = call_local_loaded_json(
+            conn, prompt, temperature=0.25, timeout=120 if include_portfolio else 90
+        )
     else:
-        parsed = call_gemini_json(api_key, prompt, temperature=0.25)
+        parsed = call_gemini_json(
+            api_key,
+            prompt,
+            temperature=0.25,
+            timeout=150,
+            thinking_level="MEDIUM",
+        )
         actual_model = get_last_llm_model_used() or DEFAULT_GEMINI_MODEL
 
-    valid_syms = {it["symbol"] for it in prebuy["items"]}
+    valid_syms = {str(c["symbol"]).upper() for c in staged_ctx}
     raw_picks = parsed.get("ranked_picks") if isinstance(parsed.get("ranked_picks"), list) else []
     ranked_picks: List[Dict[str, Any]] = []
     seen_syms = set()
@@ -1342,6 +1466,9 @@ def generate_prebuy_ranker(
         alloc = _to_float_opt(entry.get("suggested_allocation"))
         if alloc is not None and alloc < 0:
             alloc = 0.0
+        in_pb = sym in prebuy_syms
+        in_pf = sym in holding_by_sym
+        held_row = holding_by_sym.get(sym)
         ranked_picks.append(
             {
                 "rank": rank_num,
@@ -1350,6 +1477,10 @@ def generate_prebuy_ranker(
                 "suggested_allocation": round(alloc, 2) if alloc is not None else None,
                 "rationale": str(entry.get("rationale") or "").strip(),
                 "risk_flag": str(entry.get("risk_flag") or "").strip(),
+                "source": "both" if (in_pb and in_pf) else ("portfolio" if in_pf else "prebuy"),
+                "in_portfolio": in_pf,
+                "in_prebuy": in_pb,
+                "current_weight_pct": held_row.get("weight_pct") if held_row else None,
             }
         )
 
@@ -1366,6 +1497,7 @@ def generate_prebuy_ranker(
         "cash_plan": str(parsed.get("cash_plan") or "").strip(),
         "model_used": actual_model,
         "generated_at": now_iso,
+        "include_portfolio": bool(include_portfolio),
     }
-    _save_cached_ai(conn, PREBUY_RANKER_CACHE_KEY, result, actual_model)
+    _save_cached_ai(conn, cache_key, result, actual_model)
     return result

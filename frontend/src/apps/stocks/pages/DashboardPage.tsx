@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowDown, ArrowUp, ArrowUpDown, ChevronLeft, ChevronRight, Database, Filter, GitCompare, Globe, Plus, RefreshCw, RotateCcw, Search, SlidersHorizontal, X } from "lucide-react";
+import { ArrowDown, ArrowUp, ArrowUpDown, ChevronDown, ChevronLeft, ChevronRight, Database, GitCompare, Globe, HelpCircle, Plus, RefreshCw, RotateCcw, Search, SlidersHorizontal, X } from "lucide-react";
 import { api } from "../api";
+import type { AcademyMetricContext } from "../components/AcademyMetricDrawer";
 import { AiRatingBadge } from "../components/AiRatingBadge";
 import { daysUntil } from "../components/CatalystsPanel";
 import { PreBuyPillButton } from "../components/PreBuyPillButton";
@@ -18,7 +19,6 @@ import {
   fmtNum,
   fmtPct,
   fmtPrice,
-  scoreColor,
   scoreTextColor,
   tierStyle,
 } from "../utils/format";
@@ -33,6 +33,7 @@ interface Props {
   onSelectStock: (symbol: string) => void;
   onCompareSymbols?: (symbols: string[]) => void;
   onRefreshWatchlist: () => Promise<void> | void;
+  onExplainMetric?: (ctx: AcademyMetricContext) => void;
 }
 
 type SortKey =
@@ -232,6 +233,21 @@ function parseNum(s: string): number | null {
   return Number.isFinite(n) ? n : null;
 }
 
+function shortTierLabel(tier?: string | null): string {
+  if (!tier) return "—";
+  if (tier === "Strong Buy") return "SB";
+  if (tier === "Hold / Watch") return "Hold";
+  if (tier === "Caution") return "Caut";
+  return tier;
+}
+
+function shortCycleLabel(level?: string | null): string {
+  if (!level) return "Est";
+  if (level === "Moderate") return "Mod";
+  if (level === "Elevated") return "Elev";
+  return level;
+}
+
 export const DashboardPage: React.FC<Props> = ({
   stocks,
   ownedSymbols,
@@ -241,6 +257,7 @@ export const DashboardPage: React.FC<Props> = ({
   onSelectStock,
   onCompareSymbols,
   onRefreshWatchlist,
+  onExplainMetric,
 }) => {
   const [search, setSearch] = useState("");
   const [tierFilter, setTierFilter] = useState<string>("ALL");
@@ -250,7 +267,10 @@ export const DashboardPage: React.FC<Props> = ({
   const [earningsWithin14d, setEarningsWithin14d] = useState<boolean>(false);
   const [excludeHighCycleRisk, setExcludeHighCycleRisk] = useState<boolean>(false);
   const [hideFallingKnives, setHideFallingKnives] = useState<boolean>(false);
+  const [hideOwned, setHideOwned] = useState<boolean>(false);
   const [prebuyOnly, setPrebuyOnly] = useState<boolean>(false);
+  const [showDataTools, setShowDataTools] = useState<boolean>(false);
+  const dataToolsRef = useRef<HTMLDivElement | null>(null);
   const [alphaFilter, setAlphaFilter] = useState<"rs_leader" | "vol_accum" | "bb_squeeze" | null>(null);
   const [bubbleFilter, setBubbleFilter] = useState<string | null>(null);
   const [aiMemoFilter, setAiMemoFilter] = useState<"all" | "has_memo" | "high_conviction">("all");
@@ -316,12 +336,13 @@ export const DashboardPage: React.FC<Props> = ({
       (earningsWithin14d ? 1 : 0) +
       (excludeHighCycleRisk ? 1 : 0) +
       (hideFallingKnives ? 1 : 0) +
+      (hideOwned ? 1 : 0) +
       (prebuyOnly ? 1 : 0) +
       activeExtraCount +
       (alphaFilter ? 1 : 0) +
       (bubbleFilter ? 1 : 0) +
       (aiMemoFilter !== "all" ? 1 : 0),
-    [rangeFilters, earningsWithin14d, excludeHighCycleRisk, hideFallingKnives, prebuyOnly, activeExtraCount, alphaFilter, bubbleFilter, aiMemoFilter]
+    [rangeFilters, earningsWithin14d, excludeHighCycleRisk, hideFallingKnives, hideOwned, prebuyOnly, activeExtraCount, alphaFilter, bubbleFilter, aiMemoFilter]
   );
 
   const hasAnyResettableFilter =
@@ -373,6 +394,15 @@ export const DashboardPage: React.FC<Props> = ({
         label: "Hide Falling Knives",
         onClear: () => {
           setHideFallingKnives(false);
+        },
+      });
+    }
+    if (hideOwned) {
+      rules.push({
+        id: "hideOwned",
+        label: "Hide Owned",
+        onClear: () => {
+          setHideOwned(false);
         },
       });
     }
@@ -458,7 +488,7 @@ export const DashboardPage: React.FC<Props> = ({
       });
     }
     return rules;
-  }, [excludeHighCycleRisk, hideFallingKnives, earningsWithin14d, alphaFilter, presetExtra]);
+  }, [excludeHighCycleRisk, hideFallingKnives, hideOwned, earningsWithin14d, alphaFilter, presetExtra]);
 
   const applyStrategyPreset = (id: string) => {
     if (activePreset === id) {
@@ -506,6 +536,24 @@ export const DashboardPage: React.FC<Props> = ({
     api.getHydrateStatus().then(setHydration).catch(() => {});
     api.getCyclePtUpgradeStatus().then(setPtUpgrade).catch(() => {});
   }, []);
+
+  useEffect(() => {
+    if (!showDataTools) return;
+    const onDown = (e: MouseEvent) => {
+      if (dataToolsRef.current && !dataToolsRef.current.contains(e.target as Node)) {
+        setShowDataTools(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setShowDataTools(false);
+    };
+    window.addEventListener("mousedown", onDown);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("mousedown", onDown);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [showDataTools]);
 
   useEffect(() => {
     api.getUniversePacks().then(setPacks).catch(() => {});
@@ -600,12 +648,14 @@ export const DashboardPage: React.FC<Props> = ({
     let strongBuy = 0;
     let buy = 0;
     let hold = 0;
+    let caution = 0;
     for (const s of universeStocks) {
       if (s.signal_tier === "Strong Buy") strongBuy++;
       else if (s.signal_tier === "Buy") buy++;
       else if (s.signal_tier === "Hold / Watch") hold++;
+      else if (s.signal_tier === "Caution") caution++;
     }
-    return { total: universeStocks.length, strongBuy, buy, hold };
+    return { total: universeStocks.length, strongBuy, buy, hold, caution };
   }, [universeStocks]);
 
   const filtered = useMemo(() => {
@@ -666,6 +716,7 @@ export const DashboardPage: React.FC<Props> = ({
         if ((s.bargain_score ?? 0) < 35 || !hasWashout) return false;
       }
       if (hideFallingKnives && s.knife_status === "falling_knife") return false;
+      if (hideOwned && ownedSymbols?.has(s.symbol)) return false;
       if (epsGrMin !== null && (s.eps_growth_fwd == null || s.eps_growth_fwd * 100 < epsGrMin)) return false;
       if (rsiMin !== null && (s.rsi_14 == null || s.rsi_14 < rsiMin)) return false;
       if (rsiMax !== null && (s.rsi_14 == null || s.rsi_14 > rsiMax)) return false;
@@ -715,11 +766,11 @@ export const DashboardPage: React.FC<Props> = ({
       return sortAsc ? va - vb : vb - va;
     });
     return list;
-  }, [universeStocks, search, tierFilter, sectorFilter, rangeFilters, earningsWithin14d, excludeHighCycleRisk, hideFallingKnives, presetExtra, prebuyOnly, prebuyMap, alphaFilter, bubbleFilter, aiMemoFilter, bubblesBySymbol, sortKey, sortAsc]);
+  }, [universeStocks, search, tierFilter, sectorFilter, rangeFilters, earningsWithin14d, excludeHighCycleRisk, hideFallingKnives, hideOwned, ownedSymbols, presetExtra, prebuyOnly, prebuyMap, alphaFilter, bubbleFilter, aiMemoFilter, bubblesBySymbol, sortKey, sortAsc]);
 
   useEffect(() => {
     setPage(1);
-  }, [universeFilter, search, tierFilter, sectorFilter, rangeFilters, earningsWithin14d, excludeHighCycleRisk, hideFallingKnives, presetExtra, prebuyOnly, alphaFilter, bubbleFilter, aiMemoFilter, pageSize]);
+  }, [universeFilter, search, tierFilter, sectorFilter, rangeFilters, earningsWithin14d, excludeHighCycleRisk, hideFallingKnives, hideOwned, presetExtra, prebuyOnly, alphaFilter, bubbleFilter, aiMemoFilter, pageSize]);
 
   const allBaselineCandidates = useMemo(
     () => filtered.filter((s) => !s.cycle_risk_level).map((s) => s.symbol),
@@ -813,59 +864,30 @@ export const DashboardPage: React.FC<Props> = ({
     return sortAsc ? <ArrowUp className="w-3 h-3 text-cyan-400" /> : <ArrowDown className="w-3 h-3 text-cyan-400" />;
   };
 
-  return (
-    <div className="space-y-5">
-      {/* KPI Cards */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-4">
-          <div className="text-xs text-slate-400">Tracked Watchlist</div>
-          <div className="text-2xl font-bold tabular-nums text-slate-100 mt-1">{counts.total}</div>
-          <div className="text-[11px] text-slate-500 mt-0.5">Equities evaluated</div>
-        </div>
-        <button
-          onClick={() => setTierFilter(tierFilter === "Strong Buy" ? "ALL" : "Strong Buy")}
-          className="text-left bg-slate-900/70 hover:bg-slate-900 border border-emerald-500/30 rounded-xl p-4 transition"
-        >
-          <div className="text-xs text-emerald-300">Strong Buy (≥ 80)</div>
-          <div className="text-2xl font-bold tabular-nums text-emerald-400 mt-1">{counts.strongBuy}</div>
-          <div className="text-[11px] text-slate-500 mt-0.5">Click to filter</div>
-        </button>
-        <button
-          onClick={() => setTierFilter(tierFilter === "Buy" ? "ALL" : "Buy")}
-          className="text-left bg-slate-900/70 hover:bg-slate-900 border border-cyan-500/30 rounded-xl p-4 transition"
-        >
-          <div className="text-xs text-cyan-300">Buy Signals (65–79)</div>
-          <div className="text-2xl font-bold tabular-nums text-cyan-400 mt-1">{counts.buy}</div>
-          <div className="text-[11px] text-slate-500 mt-0.5">Click to filter</div>
-        </button>
-        <button
-          onClick={() => setTierFilter(tierFilter === "Hold / Watch" ? "ALL" : "Hold / Watch")}
-          className="text-left bg-slate-900/70 hover:bg-slate-900 border border-amber-500/30 rounded-xl p-4 transition"
-        >
-          <div className="text-xs text-amber-300">Hold / Watch (45–64)</div>
-          <div className="text-2xl font-bold tabular-nums text-amber-400 mt-1">{counts.hold}</div>
-          <div className="text-[11px] text-slate-500 mt-0.5">Click to filter</div>
-        </button>
-      </div>
+  const dataJobRunning = Boolean(hydration?.running || ptUpgrade?.running);
+  const dataAttentionCount =
+    (hydration?.missing_count ?? 0) > 0 || staleCycleCandidates.length > 0 ? 1 : 0;
 
-      {/* Controls */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-2.5">
+  return (
+    <div className="space-y-3">
+      {/* Row 1: Search, Quick Filters, Compare & Data Tools Popover */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <div className="relative">
-            <Search className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
+            <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
             <input
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Filter watchlist by symbol or name..."
-              className="w-64 pl-9 pr-3 py-1.5 text-xs rounded-lg bg-slate-900 border border-slate-700 text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-cyan-500"
+              placeholder="Filter ticker or company..."
+              className="w-52 sm:w-56 pl-8 pr-2.5 py-1.5 text-xs rounded-lg bg-slate-900 border border-slate-700 text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-cyan-500"
             />
           </div>
 
           <select
             value={sectorFilter}
             onChange={(e) => setSectorFilter(e.target.value)}
-            className="px-3 py-1.5 text-xs rounded-lg bg-slate-900 border border-slate-700 text-slate-200 focus:outline-none focus:border-cyan-500"
+            className="px-2.5 py-1.5 text-xs rounded-lg bg-slate-900 border border-slate-700 text-slate-200 focus:outline-none focus:border-cyan-500"
           >
             <option value="ALL">All Sectors ({sectors.length})</option>
             {sectors.map((sec) => (
@@ -878,7 +900,7 @@ export const DashboardPage: React.FC<Props> = ({
           <select
             value={bubbleFilter ?? "ALL"}
             onChange={(e) => setBubbleFilter(e.target.value === "ALL" ? null : e.target.value)}
-            className={`px-3 py-1.5 text-xs rounded-lg border focus:outline-none focus:border-cyan-500 ${
+            className={`px-2.5 py-1.5 text-xs rounded-lg border focus:outline-none focus:border-cyan-500 ${
               bubbleFilter
                 ? "bg-cyan-500/15 border-cyan-500/40 text-cyan-200 font-medium"
                 : "bg-slate-900 border-slate-700 text-slate-200"
@@ -896,7 +918,7 @@ export const DashboardPage: React.FC<Props> = ({
           <select
             value={aiMemoFilter}
             onChange={(e) => setAiMemoFilter(e.target.value as "all" | "has_memo" | "high_conviction")}
-            className={`px-3 py-1.5 text-xs rounded-lg border focus:outline-none focus:border-cyan-500 ${
+            className={`px-2.5 py-1.5 text-xs rounded-lg border focus:outline-none focus:border-cyan-500 ${
               aiMemoFilter !== "all"
                 ? "bg-cyan-500/15 border-cyan-500/40 text-cyan-200 font-medium"
                 : "bg-slate-900 border-slate-700 text-slate-200"
@@ -909,8 +931,9 @@ export const DashboardPage: React.FC<Props> = ({
           </select>
 
           <button
+            type="button"
             onClick={() => setShowFilters((v) => !v)}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-medium transition ${
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition ${
               showFilters || activeFilterCount > 0
                 ? "bg-cyan-500/15 border-cyan-500/40 text-cyan-300"
                 : "bg-slate-900 border-slate-700 text-slate-300 hover:bg-slate-800"
@@ -922,11 +945,13 @@ export const DashboardPage: React.FC<Props> = ({
 
           {hasAnyResettableFilter && (
             <button
+              type="button"
               onClick={() => {
                 setRangeFilters(EMPTY_RANGE_FILTERS);
                 setEarningsWithin14d(false);
                 setExcludeHighCycleRisk(false);
                 setHideFallingKnives(false);
+                setHideOwned(false);
                 setPrebuyOnly(false);
                 setPresetExtra(null);
                 setAlphaFilter(null);
@@ -951,7 +976,7 @@ export const DashboardPage: React.FC<Props> = ({
               <button
                 type="button"
                 onClick={() => onCompareSymbols(selectedCompare)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 hover:bg-cyan-500/25 text-cyan-200 text-xs font-semibold transition"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 hover:bg-cyan-500/25 text-cyan-200 text-xs font-semibold transition"
               >
                 <GitCompare className="w-3.5 h-3.5" />
                 Compare ({selectedCompare.length})
@@ -966,91 +991,162 @@ export const DashboardPage: React.FC<Props> = ({
               </button>
             </div>
           )}
+        </div>
 
+        {/* Data Tools Popover */}
+        <div className="relative" ref={dataToolsRef}>
           <button
-            onClick={handleHydrate}
-            disabled={Boolean(hydration?.running)}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 text-xs font-medium disabled:opacity-50 transition"
-            title="Fetch full Yahoo Finance fundamentals (P/E, PEG, EPS Growth, Market Cap, Yield) and rescore all stocks"
+            type="button"
+            onClick={() => setShowDataTools((v) => !v)}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition ${
+              dataJobRunning
+                ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-200"
+                : showDataTools
+                ? "bg-slate-800 border-slate-600 text-slate-100"
+                : "bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-300"
+            }`}
+            title="Hydrate Yahoo fundamentals or batch-upgrade Cycle-Adjusted Price Targets"
           >
-            {hydration?.running ? (
-              <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+            {dataJobRunning ? (
+              <RefreshCw className="w-3.5 h-3.5 animate-spin text-emerald-300" />
             ) : (
-              <Database className="w-3.5 h-3.5" />
+              <Database className="w-3.5 h-3.5 text-slate-400" />
             )}
-            {hydration?.running
-              ? `Hydrating ${hydration.completed}/${hydration.total}...`
-              : (hydration?.missing_count ?? 0) > 0
-              ? `Hydrate Fundamentals (${hydration?.missing_count})`
-              : "Re-hydrate Fundamentals"}
+            <span>
+              {hydration?.running
+                ? `Hydrating ${hydration.completed}/${hydration.total}`
+                : ptUpgrade?.running
+                ? `PTs ${ptUpgrade.completed}/${ptUpgrade.total}`
+                : "Data Tools"}
+            </span>
+            {!dataJobRunning && dataAttentionCount > 0 && (
+              <span className="w-1.5 h-1.5 rounded-full bg-amber-400" />
+            )}
+            <ChevronDown className="w-3 h-3 text-slate-400" />
           </button>
 
-          {(allBaselineCandidates.length > 0 || staleCycleCandidates.length > 0 || ptUpgrade?.running) && (
-            <div className="inline-flex items-center rounded-lg border border-indigo-500/35 bg-indigo-500/10 overflow-hidden">
-              {(allBaselineCandidates.length > 0 || ptUpgrade?.running) && (
-                <button
-                  type="button"
-                  onClick={handleUpgradeCyclePts}
-                  disabled={Boolean(ptUpgrade?.running) || selectedUpgradeCandidates.length === 0}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 hover:bg-indigo-500/20 text-indigo-200 text-xs font-medium disabled:opacity-50 transition"
-                  title="Upgrade filtered stocks from Baseline (Est) to full SEC XBRL + Consensus Revision Cycle-Adjusted PTs"
-                >
-                  <RefreshCw className={`w-3.5 h-3.5 ${ptUpgrade?.running ? "animate-spin" : ""}`} />
-                  {ptUpgrade?.running
-                    ? `Upgrading PTs ${ptUpgrade.completed}/${ptUpgrade.total}...`
-                    : `Upgrade Cycle PTs (${selectedUpgradeCandidates.length})`}
-                </button>
-              )}
-              {staleCycleCandidates.length > 0 && !ptUpgrade?.running && (
-                <button
-                  type="button"
-                  onClick={handleRefreshStalePts}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 border-l border-indigo-500/30 bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 text-xs font-medium transition"
-                  title="Force-refresh filtered Cycle-Adjusted PTs whose model_updated_at is older than 7 days using the selected batch size"
-                >
-                  <RefreshCw className="w-3.5 h-3.5" />
-                  Refresh Stale PTs ({selectedStaleCandidates.length})
-                </button>
-              )}
-              <select
-                aria-label="Cycle PT batch size"
-                value={ptBatchLimit}
-                disabled={Boolean(ptUpgrade?.running)}
-                onChange={(e) => setPtBatchLimit(Number(e.target.value))}
-                className="bg-slate-950/70 border-l border-indigo-500/30 px-2 py-1.5 text-[11px] font-medium text-indigo-200 focus:outline-none disabled:opacity-50"
-                title="Choose how many filtered stocks to upgrade or refresh in this batch"
+          {showDataTools && (
+            <div className="absolute right-0 mt-1.5 z-40 w-72 rounded-xl bg-[#0b1120] border border-slate-700 shadow-2xl p-3 space-y-2.5 text-xs">
+              <div className="flex items-center justify-between text-[11px] text-slate-400">
+                <span className="font-semibold text-slate-200 uppercase tracking-wider text-[10px]">
+                  Watchlist Data Jobs
+                </span>
+                <span className="tabular-nums">
+                  {filtered.length} filtered
+                </span>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  void handleHydrate();
+                  setShowDataTools(false);
+                }}
+                disabled={Boolean(hydration?.running)}
+                className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-300 font-medium disabled:opacity-50 transition"
               >
-                <option value={25}>25</option>
-                <option value={50}>50</option>
-                <option value={100}>100</option>
-                <option value={250}>250</option>
-                <option value={0}>
-                  All ({Math.max(allBaselineCandidates.length, staleCycleCandidates.length)})
-                </option>
-              </select>
+                <Database className="w-3.5 h-3.5" />
+                {hydration?.running
+                  ? `Hydrating ${hydration.completed}/${hydration.total}...`
+                  : (hydration?.missing_count ?? 0) > 0
+                  ? `Hydrate Fundamentals (${hydration?.missing_count} missing)`
+                  : "Re-hydrate Fundamentals"}
+              </button>
+
+              {(allBaselineCandidates.length > 0 || staleCycleCandidates.length > 0 || ptUpgrade?.running) && (
+                <div className="pt-2 border-t border-slate-800 space-y-2">
+                  <div className="flex items-center justify-between text-[11px] text-slate-400">
+                    <span>Batch Size</span>
+                    <select
+                      aria-label="Cycle PT batch size"
+                      value={ptBatchLimit}
+                      disabled={Boolean(ptUpgrade?.running)}
+                      onChange={(e) => setPtBatchLimit(Number(e.target.value))}
+                      className="bg-slate-950 border border-slate-700 rounded px-2 py-0.5 text-[11px] text-indigo-200 focus:outline-none disabled:opacity-50"
+                    >
+                      <option value={25}>25</option>
+                      <option value={50}>50</option>
+                      <option value={100}>100</option>
+                      <option value={250}>250</option>
+                      <option value={0}>
+                        All ({Math.max(allBaselineCandidates.length, staleCycleCandidates.length)})
+                      </option>
+                    </select>
+                  </div>
+
+                  {(allBaselineCandidates.length > 0 || ptUpgrade?.running) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void handleUpgradeCyclePts();
+                        setShowDataTools(false);
+                      }}
+                      disabled={Boolean(ptUpgrade?.running) || selectedUpgradeCandidates.length === 0}
+                      className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/35 text-indigo-200 font-medium disabled:opacity-50 transition"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${ptUpgrade?.running ? "animate-spin" : ""}`} />
+                      {ptUpgrade?.running
+                        ? `Upgrading PTs ${ptUpgrade.completed}/${ptUpgrade.total}...`
+                        : `Upgrade Cycle PTs (${selectedUpgradeCandidates.length})`}
+                    </button>
+                  )}
+
+                  {staleCycleCandidates.length > 0 && !ptUpgrade?.running && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void handleRefreshStalePts();
+                        setShowDataTools(false);
+                      }}
+                      className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-amber-200 font-medium transition"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      Refresh Stale PTs ({selectedStaleCandidates.length})
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
           )}
         </div>
+      </div>
 
-        <div className="flex flex-wrap items-center gap-1.5 text-xs">
-          <Filter className="w-3.5 h-3.5 text-slate-500 mr-1" />
-          {["ALL", "Strong Buy", "Buy", "Hold / Watch", "Caution"].map((t) => (
-            <button
-              key={t}
-              onClick={() => setTierFilter(t)}
-              className={`px-2.5 py-1 rounded-md border font-medium transition ${
-                tierFilter === t
-                  ? "bg-cyan-500/20 border-cyan-500/50 text-cyan-200"
-                  : "bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200"
-              }`}
-            >
-              {t}
-            </button>
-          ))}
+      {/* Row 2: Tier Filter Pills (with KPI counts) + Decision Toggles */}
+      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {[
+            { id: "ALL", label: "All", count: counts.total, activeCls: "bg-cyan-500/20 border-cyan-500/50 text-cyan-200" },
+            { id: "Strong Buy", label: "Strong Buy", count: counts.strongBuy, activeCls: "bg-emerald-500/20 border-emerald-500/50 text-emerald-200", numCls: "text-emerald-400" },
+            { id: "Buy", label: "Buy", count: counts.buy, activeCls: "bg-cyan-500/20 border-cyan-500/50 text-cyan-200", numCls: "text-cyan-400" },
+            { id: "Hold / Watch", label: "Hold", count: counts.hold, activeCls: "bg-amber-500/20 border-amber-500/50 text-amber-200", numCls: "text-amber-300" },
+            { id: "Caution", label: "Caution", count: counts.caution, activeCls: "bg-rose-500/20 border-rose-500/50 text-rose-200", numCls: "text-rose-400" },
+          ].map((t) => {
+            const active = tierFilter === t.id;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => setTierFilter(active && t.id !== "ALL" ? "ALL" : t.id)}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border font-semibold transition ${
+                  active
+                    ? t.activeCls
+                    : "bg-slate-900/80 border-slate-800 text-slate-400 hover:text-slate-200 hover:border-slate-700"
+                }`}
+              >
+                <span>{t.label}</span>
+                <span className={`px-1 rounded bg-slate-950/75 text-[10px] tabular-nums ${!active && t.numCls ? t.numCls : ""}`}>
+                  {t.count}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
           <button
             type="button"
             onClick={() => setHideFallingKnives((v) => !v)}
-            className={`px-2.5 py-1 rounded-md border font-semibold transition ${
+            className={`px-2.5 py-1 rounded-lg border font-semibold transition ${
               hideFallingKnives
                 ? "bg-rose-500/15 border-rose-500/45 text-rose-200"
                 : "bg-slate-900 border-slate-800 text-slate-400 hover:text-rose-200"
@@ -1059,11 +1155,25 @@ export const DashboardPage: React.FC<Props> = ({
           >
             Hide Falling Knives
           </button>
+          {(ownedSymbols?.size ?? 0) > 0 && (
+            <button
+              type="button"
+              onClick={() => setHideOwned((v) => !v)}
+              className={`px-2.5 py-1 rounded-lg border font-semibold transition ${
+                hideOwned
+                  ? "bg-emerald-500/15 border-emerald-500/45 text-emerald-200"
+                  : "bg-slate-900 border-slate-800 text-slate-400 hover:text-emerald-200"
+              }`}
+              title="Hide positions you already hold in Portfolio"
+            >
+              Hide Owned
+            </button>
+          )}
           {onStagePreBuy && (
             <button
               type="button"
               onClick={() => setPrebuyOnly((v) => !v)}
-              className={`ml-auto px-2.5 py-1 rounded-md border font-semibold transition ${
+              className={`px-2.5 py-1 rounded-lg border font-semibold transition ${
                 prebuyOnly
                   ? "bg-cyan-500/20 border-cyan-400 text-cyan-200"
                   : "bg-slate-900 border-slate-800 text-slate-400 hover:text-cyan-300"
@@ -1078,15 +1188,15 @@ export const DashboardPage: React.FC<Props> = ({
 
       {/* Universe Packs Bar */}
       {packs.length > 0 && (
-        <div className="flex flex-wrap items-center gap-1.5 text-xs">
-          <span className="inline-flex items-center gap-1 text-[11px] uppercase tracking-wider text-slate-500 mr-1">
+        <div className="flex flex-wrap items-center gap-1 text-xs">
+          <span className="inline-flex items-center gap-1 text-[10px] uppercase tracking-wider text-slate-500 mr-1">
             <Globe className="w-3 h-3" />
             Universe:
           </span>
           <button
             type="button"
             onClick={() => setUniverseFilter("all_equities")}
-            className={`px-2.5 py-1 rounded-md border text-[11px] transition ${
+            className={`px-2 py-0.5 rounded-md border text-[11px] transition ${
               universeFilter === "all_equities"
                 ? "bg-indigo-500/20 border-indigo-400/60 text-indigo-200 font-semibold"
                 : "bg-slate-900/70 hover:bg-slate-800 border-slate-800 text-slate-300"
@@ -1110,7 +1220,7 @@ export const DashboardPage: React.FC<Props> = ({
                     ? `${pack.description} (Click to filter)`
                     : `Click to add ${pack.total_symbols} ${pack.label} tickers and fetch live quotes: ${pack.description}`
                 }
-                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md border text-[11px] transition disabled:opacity-60 ${
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] transition disabled:opacity-60 ${
                   isActive
                     ? "bg-indigo-500/25 border-indigo-400 text-indigo-100 font-semibold"
                     : isSeeded
@@ -1133,8 +1243,8 @@ export const DashboardPage: React.FC<Props> = ({
       )}
 
       {/* 1-Click Strategy Screen Presets */}
-      <div className="flex flex-wrap items-center gap-1.5 text-xs">
-        <span className="text-[11px] uppercase tracking-wider text-slate-500 mr-1">
+      <div className="flex flex-wrap items-center gap-1 text-xs">
+        <span className="text-[10px] uppercase tracking-wider text-slate-500 mr-1">
           Screens:
         </span>
         {STRATEGY_PRESETS.map((preset) => {
@@ -1145,7 +1255,7 @@ export const DashboardPage: React.FC<Props> = ({
               type="button"
               onClick={() => applyStrategyPreset(preset.id)}
               title={preset.description}
-              className={`px-2.5 py-1 rounded-md border text-[11px] transition ${
+              className={`px-2 py-0.5 rounded-md border text-[11px] transition ${
                 isActive
                   ? "bg-cyan-500/20 border-cyan-500/50 text-cyan-300 font-semibold"
                   : "bg-slate-900/70 hover:bg-slate-800 border-slate-800 text-slate-300"
@@ -1435,60 +1545,155 @@ export const DashboardPage: React.FC<Props> = ({
         </div>
       )}
 
-      {/* Main Table */}
+      {/* Compact 10-Column Screening Table */}
       <div className="bg-slate-900/70 border border-slate-800 rounded-xl overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-xs text-left">
             <thead>
               <tr className="border-b border-slate-800 bg-slate-950/60 text-slate-400 uppercase text-[10px] tracking-wider">
                 {onCompareSymbols && (
-                  <th className="py-3 pl-3 pr-1 w-8 text-center" title="Select up to 4 stocks to compare">
+                  <th className="py-2 pl-2.5 pr-1 w-7 text-center" title="Select up to 4 stocks to compare">
                     Cmp
                   </th>
                 )}
-                <th className="py-3 px-4 cursor-pointer" onClick={() => handleSort("symbol")}>
-                  <span className="inline-flex items-center gap-1">Symbol <SortIcon col="symbol" /></span>
+                <th className="py-2 px-2.5">
+                  <div className="inline-flex items-center gap-2">
+                    <button type="button" onClick={() => handleSort("symbol")} className="inline-flex items-center gap-1 hover:text-slate-200">
+                      Symbol <SortIcon col="symbol" />
+                    </button>
+                    <button type="button" onClick={() => handleSort("market_cap")} className="inline-flex items-center gap-0.5 text-slate-500 hover:text-slate-200">
+                      Cap <SortIcon col="market_cap" />
+                    </button>
+                  </div>
                 </th>
-                <th className="py-3 px-3">Signal</th>
-                <th className="py-3 px-3 cursor-pointer" onClick={() => handleSort("composite_score")}>
-                  <span className="inline-flex items-center gap-1">Buy Score <SortIcon col="composite_score" /></span>
+                <th className="py-2 px-2.5 text-right">
+                  <div className="inline-flex items-center justify-end gap-1.5">
+                    <button type="button" onClick={() => handleSort("price")} className="inline-flex items-center gap-0.5 hover:text-slate-200">
+                      Price <SortIcon col="price" />
+                    </button>
+                    <button type="button" onClick={() => handleSort("change_pct")} className="inline-flex items-center gap-0.5 text-slate-500 hover:text-slate-200">
+                      1D <SortIcon col="change_pct" />
+                    </button>
+                  </div>
+                </th>
+                <th className="py-2 px-2.5 text-right">
+                  <div className="inline-flex items-center justify-end gap-1">
+                    <button type="button" onClick={() => handleSort("composite_score")} className="inline-flex items-center gap-1 hover:text-slate-200">
+                      Quant &amp; AI <SortIcon col="composite_score" />
+                    </button>
+                    {onExplainMetric && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onExplainMetric({ metricKey: "composite_score", metricLabel: "Alpha Buy Score & 4 Pillars" });
+                        }}
+                        className="text-slate-600 hover:text-cyan-300 transition"
+                        title="Explain Alpha Buy Score & 4-Pillar Scoring"
+                        aria-label="Explain Alpha Buy Score"
+                      >
+                        <HelpCircle className="w-3 h-3" />
+                      </button>
+                    )}
+                  </div>
+                </th>
+                <th className="py-2 px-2.5 text-right cursor-pointer" onClick={() => handleSort("model_upside_pct")}>
+                  <span className="inline-flex items-center justify-end gap-1">Model PT <SortIcon col="model_upside_pct" /></span>
                 </th>
                 <th
-                  className="py-3 px-3 cursor-pointer"
+                  className="py-2 px-2.5 cursor-pointer"
                   onClick={() => handleSort("bargain_score")}
                   title="Bargain Radar Conviction Score & Anti-Knife Entry Guard"
                 >
-                  <span className="inline-flex items-center gap-1">Bargain / Guard <SortIcon col="bargain_score" /></span>
+                  <span className="inline-flex items-center gap-1">
+                    Entry / Guard
+                    {onExplainMetric && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onExplainMetric({ metricKey: "bargain_score", metricLabel: "Bargain Radar & Entry Guard" });
+                        }}
+                        className="text-slate-600 hover:text-cyan-300 transition"
+                        title="Explain Bargain Radar & Entry Guard"
+                        aria-label="Explain Bargain Radar"
+                      >
+                        <HelpCircle className="w-3 h-3" />
+                      </button>
+                    )}
+                    <SortIcon col="bargain_score" />
+                  </span>
                 </th>
-                <th className="py-3 px-3 text-right cursor-pointer" onClick={() => handleSort("model_upside_pct")}>
-                  <span className="inline-flex items-center justify-end gap-1">Model PT <SortIcon col="model_upside_pct" /></span>
+                <th className="py-2 px-2.5 text-right">
+                  <div className="inline-flex items-center justify-end gap-1.5">
+                    <button type="button" onClick={() => handleSort("pe_fwd")} className="inline-flex items-center gap-0.5 hover:text-slate-200">
+                      P/E <SortIcon col="pe_fwd" />
+                    </button>
+                    <button type="button" onClick={() => handleSort("peg_fwd")} className="inline-flex items-center gap-0.5 text-slate-500 hover:text-slate-200">
+                      PEG <SortIcon col="peg_fwd" />
+                    </button>
+                    {onExplainMetric && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onExplainMetric({ metricKey: "peg_fwd", metricLabel: "Forward P/E & PEG Ratio" });
+                        }}
+                        className="text-slate-600 hover:text-cyan-300 transition"
+                        title="Explain Forward P/E & PEG"
+                        aria-label="Explain Valuation"
+                      >
+                        <HelpCircle className="w-3 h-3" />
+                      </button>
+                    )}
+                  </div>
                 </th>
-                <th className="py-3 px-3 text-center">Pillars (V / G / H / T)</th>
-                <th className="py-3 px-3 text-right cursor-pointer" onClick={() => handleSort("price")}>
-                  <span className="inline-flex items-center justify-end gap-1">Price <SortIcon col="price" /></span>
+                <th className="py-2 px-2.5 text-right">
+                  <div className="inline-flex items-center justify-end gap-1.5">
+                    <button type="button" onClick={() => handleSort("eps_growth_fwd")} className="inline-flex items-center gap-0.5 hover:text-slate-200">
+                      EPS <SortIcon col="eps_growth_fwd" />
+                    </button>
+                    <button type="button" onClick={() => handleSort("yield_fwd")} className="inline-flex items-center gap-0.5 text-slate-500 hover:text-slate-200">
+                      Yld <SortIcon col="yield_fwd" />
+                    </button>
+                    {onExplainMetric && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onExplainMetric({ metricKey: "eps_growth_fwd", metricLabel: "Forward EPS Growth & Yield" });
+                        }}
+                        className="text-slate-600 hover:text-cyan-300 transition"
+                        title="Explain EPS Growth & Yield"
+                        aria-label="Explain Growth and Yield"
+                      >
+                        <HelpCircle className="w-3 h-3" />
+                      </button>
+                    )}
+                  </div>
                 </th>
-                <th className="py-3 px-3 text-right cursor-pointer" onClick={() => handleSort("change_pct")}>
-                  <span className="inline-flex items-center justify-end gap-1">Day % <SortIcon col="change_pct" /></span>
+                <th className="py-2 px-2.5 text-right w-28">
+                  <div className="inline-flex items-center justify-end gap-1">
+                    <button type="button" onClick={() => handleSort("rsi_14")} className="inline-flex items-center gap-0.5 hover:text-slate-200">
+                      Tech / 52W <SortIcon col="rsi_14" />
+                    </button>
+                    {onExplainMetric && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onExplainMetric({ metricKey: "rsi_14", metricLabel: "RSI (14-Day) & 52W Range" });
+                        }}
+                        className="text-slate-600 hover:text-cyan-300 transition"
+                        title="Explain RSI-14"
+                        aria-label="Explain RSI"
+                      >
+                        <HelpCircle className="w-3 h-3" />
+                      </button>
+                    )}
+                  </div>
                 </th>
-                <th className="py-3 px-3 w-32">52W Range</th>
-                <th className="py-3 px-3 text-right cursor-pointer" onClick={() => handleSort("pe_fwd")}>
-                  <span className="inline-flex items-center justify-end gap-1">P/E FWD <SortIcon col="pe_fwd" /></span>
-                </th>
-                <th className="py-3 px-3 text-right cursor-pointer" onClick={() => handleSort("peg_fwd")}>
-                  <span className="inline-flex items-center justify-end gap-1">PEG <SortIcon col="peg_fwd" /></span>
-                </th>
-                <th className="py-3 px-3 text-right cursor-pointer" onClick={() => handleSort("eps_growth_fwd")}>
-                  <span className="inline-flex items-center justify-end gap-1">EPS Gr <SortIcon col="eps_growth_fwd" /></span>
-                </th>
-                <th className="py-3 px-3 text-right cursor-pointer" onClick={() => handleSort("rsi_14")}>
-                  <span className="inline-flex items-center justify-end gap-1">RSI <SortIcon col="rsi_14" /></span>
-                </th>
-                <th className="py-3 px-3 text-right cursor-pointer" onClick={() => handleSort("yield_fwd")}>
-                  <span className="inline-flex items-center justify-end gap-1">Yield <SortIcon col="yield_fwd" /></span>
-                </th>
-                <th className="py-3 px-4 text-right cursor-pointer" onClick={() => handleSort("market_cap")}>
-                  <span className="inline-flex items-center justify-end gap-1">Mkt Cap <SortIcon col="market_cap" /></span>
-                </th>
+                <th className="py-2 px-3">Signals</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800/70">
@@ -1502,6 +1707,9 @@ export const DashboardPage: React.FC<Props> = ({
                   s.price && wLow !== null && wLow !== undefined && wHigh !== null && wHigh !== undefined && wHigh > wLow
                     ? Math.max(0, Math.min(100, ((s.price - wLow) / (wHigh - wLow)) * 100))
                     : null;
+                const rowBubbles = bubblesBySymbol.get(s.symbol) ?? [];
+                const visibleBubbles = rowBubbles.slice(0, 2);
+                const hiddenBubbles = rowBubbles.slice(2);
 
                 return (
                   <tr
@@ -1511,7 +1719,7 @@ export const DashboardPage: React.FC<Props> = ({
                   >
                     {onCompareSymbols && (
                       <td
-                        className="py-3 pl-3 pr-1 text-center"
+                        className="py-1.5 pl-2.5 pr-1 text-center"
                         onClick={(e) => {
                           e.stopPropagation();
                           toggleCompareSym(s.symbol);
@@ -1526,13 +1734,15 @@ export const DashboardPage: React.FC<Props> = ({
                         />
                       </td>
                     )}
-                    <td className="py-3 px-4">
-                      <div className="flex items-center gap-1.5 flex-wrap">
+
+                    {/* 1. Symbol + inline OWNED/Pre-Buy/Ern badges + Name · Cap */}
+                    <td className="py-1.5 px-2.5">
+                      <div className="flex items-center gap-1 whitespace-nowrap">
                         <span className="font-bold text-slate-100">{s.symbol}</span>
                         {ownedSymbols?.has(s.symbol) && (
                           <span
                             title="Held in Portfolio"
-                            className="px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-[9px] font-bold tracking-wide"
+                            className="px-1 py-0.2 rounded bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-[8.5px] font-bold tracking-wide"
                           >
                             OWNED
                           </span>
@@ -1549,113 +1759,152 @@ export const DashboardPage: React.FC<Props> = ({
                         {showErn && (
                           <span
                             title={`Next earnings: ${s.next_earnings_date}`}
-                            className={`px-1.5 py-0.5 rounded text-[9px] font-semibold tabular-nums border ${
+                            className={`px-1 py-0.2 rounded text-[8.5px] font-semibold tabular-nums border ${
                               ernDays <= 14
                                 ? "bg-amber-500/15 border-amber-500/40 text-amber-300"
                                 : "bg-slate-800 border-slate-700 text-slate-400"
                             }`}
                           >
-                            Ern {ernDays}d
+                            E {ernDays}d
                           </span>
                         )}
                       </div>
-                      <div className="text-[11px] text-slate-500 truncate max-w-[140px]">
-                        {s.name && s.name !== s.symbol ? s.name : s.sector || s.data_source}
-                      </div>
-                      {(() => {
-                        const rowBubbles = bubblesBySymbol.get(s.symbol) ?? [];
-                        if (rowBubbles.length === 0) return null;
-                        const visible = rowBubbles.slice(0, 4);
-                        const hidden = rowBubbles.slice(4);
-                        return (
-                          <div className="flex flex-wrap items-center gap-1 mt-1">
-                            {visible.map((b) => {
-                              const active = bubbleFilter === b.id;
-                              return (
-                                <button
-                                  key={b.id}
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    setBubbleFilter(active ? null : b.id);
-                                  }}
-                                  title={`${b.title} (click to filter)`}
-                                  className={`px-1 py-0.2 rounded border text-[9px] font-semibold tabular-nums transition ${
-                                    b.cls
-                                  } ${active ? "ring-1 ring-white/70" : "hover:brightness-125"}`}
-                                >
-                                  {b.label}
-                                </button>
-                              );
-                            })}
-                            {hidden.length > 0 && (
-                              <span
-                                title={hidden.map((h) => `${h.label}: ${h.title}`).join(" | ")}
-                                className="px-1 py-0.2 rounded bg-slate-800 border border-slate-700 text-slate-400 text-[9px] font-semibold tabular-nums"
-                              >
-                                +{hidden.length}
-                              </span>
-                            )}
-                          </div>
-                        );
-                      })()}
-                    </td>
-                    <td className="py-3 px-3">
-                      <div className="flex flex-col items-start gap-1">
-                        <span
-                          className={`inline-block px-2 py-0.5 rounded-md border text-[11px] font-semibold whitespace-nowrap ${tierStyle(
-                            s.signal_tier
-                          )}`}
-                        >
-                          {s.signal_tier || "—"}
+                      <div className="text-[10px] text-slate-500 flex items-center gap-1 tabular-nums leading-tight mt-0.5">
+                        <span className="truncate max-w-[110px]">
+                          {s.name && s.name !== s.symbol ? s.name : s.sector || s.data_source}
                         </span>
-                        {s.ai_verdict && (
-                          <AiRatingBadge
-                            compact
-                            verdict={s.ai_verdict}
-                            conviction={s.ai_conviction}
-                            generatedAt={s.ai_memo_at}
-                          />
+                        {s.market_cap != null && (
+                          <>
+                            <span>·</span>
+                            <span className="text-slate-400 whitespace-nowrap">
+                              {fmtCompact(s.market_cap, true)}
+                            </span>
+                          </>
                         )}
                       </div>
                     </td>
-                    <td className="py-3 px-3">
-                      <div className="flex items-center gap-2 min-w-[120px]">
-                        <span className={`font-bold tabular-nums w-8 ${scoreTextColor(s.composite_score)}`}>
-                          {s.composite_score?.toFixed(1) ?? "—"}
-                        </span>
-                        {s.score_delta_7d !== null &&
-                          s.score_delta_7d !== undefined &&
-                          Math.abs(s.score_delta_7d) >= 0.1 && (
+
+                    {/* 2. Price / 1D */}
+                    <td className="py-1.5 px-2.5 text-right tabular-nums leading-tight">
+                      <div className="font-semibold text-slate-100 whitespace-nowrap">
+                        {fmtPrice(s.price)}
+                      </div>
+                      <div
+                        className={`text-[10px] font-medium ${
+                          up ? "text-emerald-400" : "text-rose-400"
+                        }`}
+                      >
+                        {fmtPct(s.change_pct, true)}
+                      </div>
+                    </td>
+
+                    {/* 3. Quant & AI (Score + 7D delta + Tier + AiRatingBadge + V/G/H/T) */}
+                    <td className="py-1.5 px-2.5 text-right leading-tight">
+                      <div className="inline-flex flex-col items-end gap-0.5">
+                        <div className="flex items-center gap-1 whitespace-nowrap">
+                          <span className={`font-bold tabular-nums ${scoreTextColor(s.composite_score)}`}>
+                            {s.composite_score?.toFixed(1) ?? "—"}
+                          </span>
+                          {s.score_delta_7d !== null &&
+                            s.score_delta_7d !== undefined &&
+                            Math.abs(s.score_delta_7d) >= 0.1 && (
+                              <span
+                                title="7D Buy Score Change"
+                                className={`text-[9.5px] font-semibold tabular-nums ${
+                                  s.score_delta_7d >= 0 ? "text-emerald-400" : "text-rose-400"
+                                }`}
+                              >
+                                {s.score_delta_7d >= 0
+                                  ? `+${s.score_delta_7d.toFixed(1)}`
+                                  : s.score_delta_7d.toFixed(1)}
+                              </span>
+                            )}
+                          {s.signal_tier && (
                             <span
-                              title="7D Buy Score Change"
-                              className={`text-[10px] font-semibold tabular-nums whitespace-nowrap ${
-                                s.score_delta_7d >= 0 ? "text-emerald-400" : "text-rose-400"
-                              }`}
+                              title={s.signal_tier}
+                              className={`px-1 py-0.2 rounded border text-[9px] font-semibold ${tierStyle(
+                                s.signal_tier
+                              )}`}
                             >
-                              {s.score_delta_7d >= 0
-                                ? `▲+${s.score_delta_7d.toFixed(1)}`
-                                : `▼${s.score_delta_7d.toFixed(1)}`}
+                              {shortTierLabel(s.signal_tier)}
                             </span>
                           )}
-                        <div className="flex-1 h-1.5 bg-slate-800 rounded-full overflow-hidden">
-                          <div
-                            className={`h-full rounded-full ${scoreColor(s.composite_score)}`}
-                            style={{ width: `${Math.min(100, Math.max(0, s.composite_score ?? 0))}%` }}
-                          />
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          {s.ai_verdict && (
+                            <AiRatingBadge
+                              compact
+                              verdict={s.ai_verdict}
+                              conviction={s.ai_conviction}
+                              generatedAt={s.ai_memo_at}
+                            />
+                          )}
+                          <span
+                            className="text-[9.5px] tabular-nums text-slate-400"
+                            title="Pillars: Valuation / Growth / Health / Technical"
+                          >
+                            {Math.round(s.valuation_score ?? 50)}/{Math.round(s.growth_score ?? 50)}/
+                            {Math.round(s.health_score ?? 50)}/{Math.round(s.technical_score ?? 50)}
+                          </span>
                         </div>
                       </div>
                     </td>
-                    <td className="py-3 px-3">
+
+                    {/* 4. Model PT */}
+                    <td className="py-1.5 px-2.5 text-right tabular-nums leading-tight">
+                      {s.model_base_target != null ? (
+                        <div className="inline-flex flex-col items-end gap-0.5">
+                          <div className="font-semibold text-slate-100 whitespace-nowrap">
+                            {fmtPrice(s.model_base_target)}
+                          </div>
+                          <div className="flex items-center gap-1 whitespace-nowrap">
+                            {s.model_upside_pct != null && (
+                              <span
+                                className={`text-[10px] font-semibold ${
+                                  s.model_upside_pct >= 0 ? "text-emerald-400" : "text-rose-400"
+                                }`}
+                              >
+                                {fmtPct(s.model_upside_pct, true)}
+                              </span>
+                            )}
+                            <span
+                              title={
+                                s.cycle_risk_level
+                                  ? `Cycle risk: ${s.cycle_risk_level}`
+                                  : "Baseline 2-anchor estimate (Forward P/E + 5Y Fade DCF)"
+                              }
+                              className={`px-1 py-0.2 rounded text-[9px] font-semibold border ${
+                                s.cycle_risk_level === "Low"
+                                  ? "bg-emerald-500/15 border-emerald-500/35 text-emerald-300"
+                                  : s.cycle_risk_level === "Moderate"
+                                  ? "bg-cyan-500/15 border-cyan-500/35 text-cyan-300"
+                                  : s.cycle_risk_level === "Elevated"
+                                  ? "bg-amber-500/15 border-amber-500/35 text-amber-300"
+                                  : s.cycle_risk_level
+                                  ? "bg-rose-500/15 border-rose-500/35 text-rose-300"
+                                  : "bg-slate-800 border-slate-700 text-slate-400"
+                              }`}
+                            >
+                              {shortCycleLabel(s.cycle_risk_level)}
+                            </span>
+                          </div>
+                        </div>
+                      ) : (
+                        <span className="text-slate-600">—</span>
+                      )}
+                    </td>
+
+                    {/* 5. Entry / Guard */}
+                    <td className="py-1.5 px-2.5 leading-tight">
                       {s.bargain_score != null && (s.bargain_score > 0 || s.knife_status === "falling_knife" || s.knife_status === "stretched_high") ? (
                         <div
                           className="flex flex-col items-start gap-0.5"
                           title={[s.tactical_top_trigger || s.knife_label, s.recommended_tranche_label].filter(Boolean).join(" · ")}
                         >
-                          <div className="flex items-center gap-1.5">
+                          <div className="flex items-center gap-1 whitespace-nowrap">
                             {s.bargain_score > 0 && (
                               <span
-                                className={`px-1.5 py-0.2 rounded border text-[10px] font-bold tabular-nums ${
+                                className={`px-1 py-0.2 rounded border text-[9.5px] font-bold tabular-nums ${
                                   s.bargain_score >= 60
                                     ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-300"
                                     : s.bargain_score >= 35
@@ -1667,7 +1916,7 @@ export const DashboardPage: React.FC<Props> = ({
                               </span>
                             )}
                             <span
-                              className={`px-1.5 py-0.2 rounded border text-[9px] font-semibold whitespace-nowrap ${
+                              className={`px-1.5 py-0.2 rounded border text-[9px] font-semibold ${
                                 s.knife_status === "stabilized"
                                   ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-300"
                                   : s.knife_status === "falling_knife"
@@ -1689,7 +1938,7 @@ export const DashboardPage: React.FC<Props> = ({
                             </span>
                           </div>
                           {s.tactical_top_trigger && (
-                            <span className="text-[9px] text-slate-400 truncate max-w-[115px]">
+                            <span className="text-[9.5px] text-slate-400 truncate max-w-[115px]">
                               {s.tactical_top_trigger}
                             </span>
                           )}
@@ -1698,120 +1947,118 @@ export const DashboardPage: React.FC<Props> = ({
                         <span className="text-slate-600">—</span>
                       )}
                     </td>
-                    <td className="py-3 px-3 text-right tabular-nums">
-                      {s.model_base_target != null ? (
-                        <div className="inline-flex flex-col items-end gap-0.5">
-                          <div className="font-semibold text-slate-100">{fmtPrice(s.model_base_target)}</div>
-                          <div className="flex items-center gap-1">
-                            {s.model_upside_pct != null && (
-                              <span
-                                className={`text-[10px] font-semibold ${
-                                  s.model_upside_pct >= 0 ? "text-emerald-400" : "text-rose-400"
-                                }`}
+
+                    {/* 6. Valuation (P/E FWD + PEG) */}
+                    <td className="py-1.5 px-2.5 text-right tabular-nums leading-tight">
+                      <div className="text-slate-200 whitespace-nowrap">
+                        {s.pe_fwd != null ? `${fmtNum(s.pe_fwd, 1, "x")} PE` : "—"}
+                      </div>
+                      <div
+                        className={`text-[10px] whitespace-nowrap ${
+                          s.peg_fwd != null && s.peg_fwd > 0 && s.peg_fwd <= 1.2
+                            ? "text-emerald-400 font-medium"
+                            : "text-slate-400"
+                        }`}
+                      >
+                        {s.peg_fwd != null ? `${fmtNum(s.peg_fwd, 2)} PEG` : "—"}
+                      </div>
+                    </td>
+
+                    {/* 7. Growth / Yld (EPS Gr + Yield) */}
+                    <td className="py-1.5 px-2.5 text-right tabular-nums leading-tight">
+                      <div
+                        className={`whitespace-nowrap ${
+                          (s.eps_growth_fwd ?? 0) >= 0.15 ? "text-emerald-400 font-medium" : "text-slate-200"
+                        }`}
+                      >
+                        {s.eps_growth_fwd != null ? `${fmtPct(s.eps_growth_fwd)} EPS` : "—"}
+                      </div>
+                      <div className="text-[10px] text-slate-400 whitespace-nowrap">
+                        {s.yield_fwd != null && s.yield_fwd > 0 ? `${fmtPct(s.yield_fwd)} Yld` : "—"}
+                      </div>
+                    </td>
+
+                    {/* 8. Tech / 52W (RSI + 52W range dot bar) */}
+                    <td
+                      className="py-1.5 px-2.5 text-right tabular-nums leading-tight"
+                      title={
+                        wLow != null && wHigh != null
+                          ? `52W Range: ${fmtPrice(wLow)} – ${fmtPrice(wHigh)}`
+                          : undefined
+                      }
+                    >
+                      <div className="flex items-center justify-end gap-1.5 text-[10.5px]">
+                        <span
+                          className={
+                            s.rsi_14 !== null && s.rsi_14 !== undefined && s.rsi_14 <= 35
+                              ? "text-emerald-400 font-semibold"
+                              : s.rsi_14 !== null && s.rsi_14 !== undefined && s.rsi_14 >= 70
+                              ? "text-rose-400 font-semibold"
+                              : "text-slate-300"
+                          }
+                        >
+                          RSI {fmtNum(s.rsi_14, 0)}
+                        </span>
+                        {pos52 !== null && (
+                          <span className="text-[9.5px] text-slate-500">
+                            {Math.round(pos52)}%
+                          </span>
+                        )}
+                      </div>
+                      {pos52 !== null ? (
+                        <div className="mt-1 h-1.5 bg-slate-800 rounded-full relative">
+                          <div
+                            className="w-2 h-2 rounded-full bg-cyan-400 absolute top-1/2 -translate-y-1/2 -translate-x-1/2"
+                            style={{ left: `${pos52}%` }}
+                          />
+                        </div>
+                      ) : (
+                        <div className="text-[10px] text-slate-600">—</div>
+                      )}
+                    </td>
+
+                    {/* 9. Signals (up to 2 clickable bubbles + overflow badge) */}
+                    <td className="py-1.5 px-3">
+                      {rowBubbles.length > 0 ? (
+                        <div className="flex flex-wrap items-center gap-1 max-w-[140px]">
+                          {visibleBubbles.map((b) => {
+                            const active = bubbleFilter === b.id;
+                            return (
+                              <button
+                                key={b.id}
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setBubbleFilter(active ? null : b.id);
+                                }}
+                                title={`${b.title} (click to filter)`}
+                                className={`px-1 py-0.2 rounded border text-[9px] font-semibold tabular-nums transition ${
+                                  b.cls
+                                } ${active ? "ring-1 ring-white/70" : "hover:brightness-125"}`}
                               >
-                                {fmtPct(s.model_upside_pct, true)}
-                              </span>
-                            )}
-                            {s.cycle_risk_level ? (
-                              <span
-                                className={`px-1 py-0.2 rounded text-[9px] font-semibold border ${
-                                  s.cycle_risk_level === "Low"
-                                    ? "bg-emerald-500/15 border-emerald-500/35 text-emerald-300"
-                                    : s.cycle_risk_level === "Moderate"
-                                    ? "bg-cyan-500/15 border-cyan-500/35 text-cyan-300"
-                                    : s.cycle_risk_level === "Elevated"
-                                    ? "bg-amber-500/15 border-amber-500/35 text-amber-300"
-                                    : "bg-rose-500/15 border-rose-500/35 text-rose-300"
-                                }`}
-                              >
-                                {s.cycle_risk_level === "Moderate"
-                                  ? "Mod"
-                                  : s.cycle_risk_level === "Elevated"
-                                  ? "Elev"
-                                  : s.cycle_risk_level}
-                              </span>
-                            ) : (
-                              <span
-                                title="Baseline 2-anchor estimate (Forward P/E + 5Y Fade DCF). Open ticker or click Upgrade Cycle PTs for full SEC XBRL & consensus adjustments."
-                                className="px-1 py-0.2 rounded text-[9px] font-semibold border bg-slate-800 border-slate-700 text-slate-400"
-                              >
-                                Est
-                              </span>
-                            )}
-                          </div>
+                                {b.label}
+                              </button>
+                            );
+                          })}
+                          {hiddenBubbles.length > 0 && (
+                            <span
+                              title={hiddenBubbles.map((h) => `${h.label}: ${h.title}`).join(" | ")}
+                              className="px-1 py-0.2 rounded bg-slate-800 border border-slate-700 text-slate-400 text-[9px] font-semibold tabular-nums"
+                            >
+                              +{hiddenBubbles.length}
+                            </span>
+                          )}
                         </div>
                       ) : (
                         <span className="text-slate-600">—</span>
                       )}
-                    </td>
-                    <td className="py-3 px-3 text-center tabular-nums text-[11px] text-slate-300">
-                      {Math.round(s.valuation_score ?? 50)} / {Math.round(s.growth_score ?? 50)} /{" "}
-                      {Math.round(s.health_score ?? 50)} / {Math.round(s.technical_score ?? 50)}
-                    </td>
-                    <td className="py-3 px-3 text-right tabular-nums font-semibold text-slate-100">
-                      {fmtPrice(s.price)}
-                    </td>
-                    <td
-                      className={`py-3 px-3 text-right tabular-nums font-medium ${
-                        up ? "text-emerald-400" : "text-rose-400"
-                      }`}
-                    >
-                      {fmtPct(s.change_pct, true)}
-                    </td>
-                    <td className="py-3 px-3">
-                      {pos52 !== null ? (
-                        <div className="space-y-1">
-                          <div className="h-1.5 bg-slate-800 rounded-full relative">
-                            <div
-                              className="w-2 h-2 rounded-full bg-cyan-400 absolute top-1/2 -translate-y-1/2 -translate-x-1/2"
-                              style={{ left: `${pos52}%` }}
-                            />
-                          </div>
-                          <div className="flex justify-between text-[10px] text-slate-500 tabular-nums">
-                            <span>{fmtNum(wLow, 0)}</span>
-                            <span>{fmtNum(wHigh, 0)}</span>
-                          </div>
-                        </div>
-                      ) : (
-                        <span className="text-slate-500">—</span>
-                      )}
-                    </td>
-                    <td className="py-3 px-3 text-right tabular-nums text-slate-300">
-                      {fmtNum(s.pe_fwd, 1, "x")}
-                    </td>
-                    <td className="py-3 px-3 text-right tabular-nums text-slate-300">
-                      {fmtNum(s.peg_fwd, 2)}
-                    </td>
-                    <td
-                      className={`py-3 px-3 text-right tabular-nums ${
-                        (s.eps_growth_fwd ?? 0) >= 0.15 ? "text-emerald-400" : "text-slate-300"
-                      }`}
-                    >
-                      {fmtPct(s.eps_growth_fwd)}
-                    </td>
-                    <td
-                      className={`py-3 px-3 text-right tabular-nums ${
-                        s.rsi_14 !== null && s.rsi_14 !== undefined && s.rsi_14 <= 35
-                          ? "text-emerald-400 font-semibold"
-                          : s.rsi_14 !== null && s.rsi_14 !== undefined && s.rsi_14 >= 70
-                          ? "text-rose-400"
-                          : "text-slate-300"
-                      }`}
-                    >
-                      {fmtNum(s.rsi_14, 1)}
-                    </td>
-                    <td className="py-3 px-3 text-right tabular-nums text-slate-300">
-                      {fmtPct(s.yield_fwd)}
-                    </td>
-                    <td className="py-3 px-4 text-right tabular-nums text-slate-300">
-                      {fmtCompact(s.market_cap, true)}
                     </td>
                   </tr>
                 );
               })}
               {filtered.length === 0 && (
                 <tr>
-                  <td colSpan={onCompareSymbols ? 16 : 15} className="py-10 text-center text-slate-500">
+                  <td colSpan={onCompareSymbols ? 10 : 9} className="py-10 text-center text-slate-500">
                     No stocks match the current filter.
                   </td>
                 </tr>

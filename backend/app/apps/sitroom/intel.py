@@ -12,6 +12,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import requests
 import yfinance as yf
 
+from ...core.alpha_lock import is_alpha_unlocked_in_context
 from ...core.url_safety import validate_outbound_url
 from ..stocks.news import parse_feed_xml
 from .polymarket import fetch_polymarket_markets, get_polymarket_updated_at, invalidate_polymarket_cache
@@ -101,6 +102,9 @@ MARKET_PROXIES: List[Dict[str, Any]] = [
     {"symbol": "SMH", "name": "VanEck Semiconductor", "group": "Semis / Indo-Pacific", "theaters": ["indo_pacific", "korea"]},
     {"symbol": "TSM", "name": "TSMC ADR", "group": "Semis / Indo-Pacific", "theaters": ["indo_pacific"]},
     {"symbol": "WEAT", "name": "Teucrium Wheat ETF", "group": "Agriculture", "theaters": ["ukraine", "americas_latam"]},
+    {"symbol": "BDRY", "name": "Breakwave Dry Bulk Shipping ETF", "group": "Shipping / Freight", "theaters": ["iran_me", "africa_other", "indo_pacific", "ukraine"]},
+    {"symbol": "ZIM", "name": "ZIM Integrated Shipping", "group": "Shipping / Freight", "theaters": ["iran_me", "africa_other", "indo_pacific"]},
+    {"symbol": "NG=F", "name": "Henry Hub Natural Gas", "group": "Energy", "theaters": ["ukraine", "iran_me", "us_domestic"]},
 ]
 
 
@@ -122,6 +126,18 @@ def invalidate_sitroom_intel_caches() -> None:
         _MARKET_PROXY_CACHE.update({"ts": None, "data": None})
         _FEED_HEALTH.clear()
     invalidate_polymarket_cache()
+    try:
+        from .crosscheck import invalidate_crosscheck_caches
+
+        invalidate_crosscheck_caches()
+    except Exception:
+        pass
+    try:
+        from .domestic_intel import invalidate_domestic_intel_caches
+
+        invalidate_domestic_intel_caches()
+    except Exception:
+        pass
     with _REFRESH_LOCK:
         if not _REFRESH_STATE["running"]:
             _REFRESH_STATE.clear()
@@ -1012,9 +1028,38 @@ def get_map_payload(
 
     osint_events = _events_from_rss(articles)
 
+    domestic_events: List[Dict[str, Any]] = []
+    if th_id == "us_domestic":
+        try:
+            snap = _load_snapshot(conn, "domestic_ground_truth_v1")
+            if snap is not None and isinstance(snap[1], dict):
+                for dev in (snap[1].get("events") or [])[:40]:
+                    domestic_events.append(
+                        {
+                            "id": str(dev.get("id") or ""),
+                            "title": str(dev.get("title") or ""),
+                            "summary": dev.get("summary") or "",
+                            "theater": "us_domestic",
+                            "category": str(dev.get("category") or "general"),
+                            "severity": str(dev.get("severity") or "moderate"),
+                            "severity_score": int(dev.get("severity_score") or 35),
+                            "lat": float(dev.get("lat") or 38.9),
+                            "lng": float(dev.get("lng") or -97.0),
+                            "location_name": f"{dev.get('city', 'US')}, {dev.get('state', 'US')}".strip(", "),
+                            "source": str(dev.get("source") or "Domestic Intel"),
+                            "source_type": "domestic_gt",
+                            "url": str(dev.get("url") or ""),
+                            "published_at": dev.get("published_at"),
+                            "mention_count": 1,
+                            "related_links": [],
+                        }
+                    )
+        except Exception:
+            domestic_events = []
+
     merged: List[Dict[str, Any]] = []
     seen: set[str] = set()
-    for ev in gdelt_events + osint_events:
+    for ev in gdelt_events + osint_events + domestic_events:
         dedupe_key = f"{round(ev['lat'], 1)}:{round(ev['lng'], 1)}:{ev['title'][:36].lower()}"
         if dedupe_key in seen:
             continue
@@ -1270,50 +1315,53 @@ def get_market_impact(conn: sqlite3.Connection, force: bool = False) -> Dict[str
         with _INTEL_LOCK:
             _MARKET_PROXY_CACHE.update({"ts": now, "data": proxies})
 
+    alpha_unlocked = is_alpha_unlocked_in_context()
     exposures: List[Dict[str, Any]] = []
     total_exposed = 0.0
-    try:
-        holdings = conn.execute(
-            """
-            SELECT h.symbol, h.shares, h.avg_cost, s.name, s.price, s.sector, s.industry
-            FROM portfolio_holdings h
-            LEFT JOIN stocks s ON UPPER(s.symbol) = UPPER(h.symbol)
-            WHERE h.shares > 0
-            ORDER BY h.symbol ASC
-            """
-        ).fetchall()
-        for h in holdings:
-            sym = str(h["symbol"]).upper()
-            match = _classify_holding_exposure(sym, h["sector"] or "", h["industry"] or "")
-            if not match:
-                continue
-            channel, sensitivity, theaters = match
-            shares = float(h["shares"])
-            avg_cost = float(h["avg_cost"] or 0.0)
-            px = float(h["price"]) if h["price"] is not None else (avg_cost if avg_cost > 0 else None)
-            mkt_val = round(shares * px, 2) if px is not None else None
-            if mkt_val:
-                total_exposed += mkt_val
-            pnl_pct = round((px / avg_cost) - 1.0, 4) if (px is not None and avg_cost > 0) else None
-            exposures.append({
-                "symbol": sym,
-                "name": h["name"] or sym,
-                "shares": shares,
-                "price": round(px, 2) if px is not None else None,
-                "market_value": mkt_val,
-                "unrealized_pnl_pct": pnl_pct,
-                "channel": channel,
-                "sensitivity": sensitivity,
-                "theaters": theaters,
-            })
-        exposures.sort(key=lambda e: e.get("market_value") or 0.0, reverse=True)
-    except Exception:
-        pass
+    if alpha_unlocked:
+        try:
+            holdings = conn.execute(
+                """
+                SELECT h.symbol, h.shares, h.avg_cost, s.name, s.price, s.sector, s.industry
+                FROM portfolio_holdings h
+                LEFT JOIN stocks s ON UPPER(s.symbol) = UPPER(h.symbol)
+                WHERE h.shares > 0
+                ORDER BY h.symbol ASC
+                """
+            ).fetchall()
+            for h in holdings:
+                sym = str(h["symbol"]).upper()
+                match = _classify_holding_exposure(sym, h["sector"] or "", h["industry"] or "")
+                if not match:
+                    continue
+                channel, sensitivity, theaters = match
+                shares = float(h["shares"])
+                avg_cost = float(h["avg_cost"] or 0.0)
+                px = float(h["price"]) if h["price"] is not None else (avg_cost if avg_cost > 0 else None)
+                mkt_val = round(shares * px, 2) if px is not None else None
+                if mkt_val:
+                    total_exposed += mkt_val
+                pnl_pct = round((px / avg_cost) - 1.0, 4) if (px is not None and avg_cost > 0) else None
+                exposures.append({
+                    "symbol": sym,
+                    "name": h["name"] or sym,
+                    "shares": shares,
+                    "price": round(px, 2) if px is not None else None,
+                    "market_value": mkt_val,
+                    "unrealized_pnl_pct": pnl_pct,
+                    "channel": channel,
+                    "sensitivity": sensitivity,
+                    "theaters": theaters,
+                })
+            exposures.sort(key=lambda e: e.get("market_value") or 0.0, reverse=True)
+        except Exception:
+            pass
 
     return {
         "proxies": proxies,
         "portfolio_exposures": exposures,
         "portfolio_total_exposed_value": round(total_exposed, 2),
+        "alpha_locked": not alpha_unlocked,
         "updated_at": (market_ts or now).isoformat(),
     }
 
@@ -1409,6 +1457,13 @@ def _run_refresh_pipeline(
             summary["polymarket_degraded"] = pm_deg
         except Exception:
             summary["polymarket_degraded"] = True
+
+        try:
+            from .crosscheck import warm_crosscheck_feeds
+
+            warm_crosscheck_feeds(conn, force=False)
+        except Exception:
+            pass
 
         if include_gdelt:
             with _REFRESH_LOCK:

@@ -11,6 +11,7 @@ sys.path.insert(0, str(BACKEND_DIR))
 
 from app import main
 from app.core import database, llm
+from app.core.plugins import discover_app_plugins
 from app.core.url_safety import validate_local_llm_url
 
 
@@ -41,11 +42,15 @@ def test_system_settings_defaults_and_updates(system_client):
     assert body["enabled_apps"]["chef"] is True
     assert body["enabled_apps"]["watchroom"] is True
     assert body["background_jobs"]["stocks_watchlist_refresh"] is True
-    assert {a["id"] for a in body["registered_apps"]} == {"stocks", "baseball", "chef", "sitroom", "watchroom", "trips", "games", "sidequest", "photos"}
-    assert {j["id"] for j in body["registered_jobs"]} == {
+    plugins = discover_app_plugins()
+    expected_apps = {"stocks", "baseball", "chef", "sitroom", "watchroom", "trips", "games", "sidequest", "photos"} | {
+        p.app_id for p in plugins
+    }
+    expected_jobs = {
         "stocks_ticker_pulse",
         "stocks_watchlist_refresh",
         "stocks_local_digest",
+        "stocks_local_filings",
         "sitroom_intel_refresh",
         "sitroom_local_triage",
         "baseball_local_scout",
@@ -55,7 +60,13 @@ def test_system_settings_defaults_and_updates(system_client):
         "chef_local_photo_painter",
         "metis_proactive_pulse",
     }
+    for plugin in plugins:
+        if plugin.app_definition is not None:
+            expected_jobs.update(j.id for j in plugin.app_definition.background_jobs)
+    assert {a["id"] for a in body["registered_apps"]} == expected_apps
+    assert {j["id"] for j in body["registered_jobs"]} == expected_jobs
     assert body["background_jobs"]["stocks_local_digest"] is False
+    assert body["background_jobs"]["stocks_local_filings"] is False
     assert body["background_jobs"]["sitroom_local_triage"] is False
     assert body["background_jobs"]["baseball_local_scout"] is False
     assert body["job_intervals_sec"]["sitroom_intel_refresh"] == 1800
@@ -141,9 +152,12 @@ def test_system_settings_defaults_and_updates(system_client):
 def test_system_settings_forbids_disabling_all_apps(system_client):
     _, client = system_client
 
+    disabled_apps = {"stocks": False, "baseball": False, "chef": False, "sitroom": False, "watchroom": False, "trips": False, "games": False, "sidequest": False, "photos": False}
+    for plugin in discover_app_plugins():
+        disabled_apps[plugin.app_id] = False
     r_bad = client.put(
         "/api/system/settings",
-        json={"enabled_apps": {"stocks": False, "baseball": False, "chef": False, "sitroom": False, "watchroom": False, "trips": False, "games": False, "sidequest": False, "photos": False}},
+        json={"enabled_apps": disabled_apps},
     )
     assert r_bad.status_code == 400
     assert "At least one app" in r_bad.json()["detail"]
@@ -681,80 +695,12 @@ def test_system_desk_weather_endpoint_mocked(system_client, monkeypatch):
     assert len(calls) == 5
 
 
-def test_system_desk_ask_endpoint_mocked(system_client, monkeypatch):
-    from app.core import system_router
-
-    _, client = system_client
-
-    # Empty question rejected with 400
-    assert client.post("/api/system/desk-ask", json={"question": "   "}).status_code == 400
-    assert (
-        client.post("/api/system/desk-ask", json={"question": "Hi", "provider": "invalid"}).status_code
-        == 400
-    )
-
-    assert client.put("/api/system/settings", json={"local_llm_enabled": True}).status_code == 200
-
-    local_calls = []
-    cloud_calls = []
-
-    def fake_local(conn, prompt, temperature=0.2, timeout=60):
-        local_calls.append(prompt)
-        if "TRIGGER_LOCAL_FAIL" in prompt:
-            raise RuntimeError("Local model offline")
-        return {"answer": "Local reply!"}, "local:phi-4-mini"
-
-    def fake_cloud(conn, prompt, temperature=0.2, timeout=45):
-        cloud_calls.append(prompt)
-        return {"answer": "Cloud reply!"}, "gemini-2.5-flash"
-
-    monkeypatch.setattr(system_router, "call_local_loaded_json", fake_local)
-    monkeypatch.setattr(system_router, "call_gemini_cloud_only_json", fake_cloud)
-
-    # provider="auto" uses local when enabled and healthy
-    r_auto = client.post(
-        "/api/system/desk-ask",
-        json={
-            "question": "What is P/E?",
-            "history": [{"role": "user", "text": "Prev Q"}, {"role": "assistant", "text": "Prev A"}],
-            "provider": "auto",
-        },
-    )
-    assert r_auto.status_code == 200, r_auto.text
-    d_auto = r_auto.json()
-    assert d_auto["answer"] == "Local reply!"
-    assert d_auto["model_used"] == "local:phi-4-mini"
-    assert d_auto["provider_used"] == "local"
-    assert len(local_calls) == 1
-    assert "Prev Q" in local_calls[0]
-
-    # provider="auto" falls back to cloud if local fails
-    r_fb = client.post(
-        "/api/system/desk-ask",
-        json={"question": "TRIGGER_LOCAL_FAIL", "provider": "auto"},
-    )
-    assert r_fb.status_code == 200
-    d_fb = r_fb.json()
-    assert d_fb["answer"] == "Cloud reply!"
-    assert d_fb["model_used"] == "gemini-2.5-flash"
-    assert d_fb["provider_used"] == "cloud"
-
-    # Explicit local & cloud routing
-    r_loc = client.post("/api/system/desk-ask", json={"question": "Hi local", "provider": "local"})
-    assert r_loc.status_code == 200
-    assert r_loc.json()["provider_used"] == "local"
-
-    r_cld = client.post("/api/system/desk-ask", json={"question": "Hi cloud", "provider": "cloud"})
-    assert r_cld.status_code == 200
-    assert r_cld.json()["provider_used"] == "cloud"
-
-
 def test_system_desk_weather_current_location_mocked(system_client, monkeypatch):
-    from app.core import system_router
+    from app.core import desk_weather, system_router
 
     _, client = system_client
     system_router._WEATHER_CACHE.clear()
-    system_router._IP_LOC_CACHE = None
+    desk_weather.clear_ip_loc_cache()
 
     class _FakeResp:
         def __init__(self, status_code, payload):
@@ -1555,6 +1501,164 @@ def test_server_control_status_logs_scheduler_and_actions(system_client, tmp_pat
     assert r_resume.json()["scheduler_running"] is True
     assert set(started_called) == {"sched", "tg"}
     server_control.clear_runtime_handles()
+
+
+def test_spawn_manage_action_logs_and_manage_ps1_only_protects_self_tree(tmp_path, monkeypatch):
+    import os
+    import subprocess
+    from app.core import server_control
+
+    run_dir = tmp_path / ".run"
+    manage_stub = tmp_path / "manage.ps1"
+    manage_stub.write_text("# stub", encoding="utf-8")
+
+    monkeypatch.setattr(server_control, "RUN_DIR", run_dir)
+    monkeypatch.setattr(server_control, "MANAGE_PS1", manage_stub)
+    real_manage = Path(__file__).resolve().parents[2] / "manage.ps1"
+
+    with monkeypatch.context() as mp:
+        mp.setattr(server_control.os, "name", "nt")
+        mp.setattr(server_control.subprocess, "CREATE_NO_WINDOW", 0x08000000, raising=False)
+        mp.setattr(server_control.subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200, raising=False)
+        mp.setattr(server_control.subprocess, "DETACHED_PROCESS", 0x00000008, raising=False)
+
+        popen_calls = []
+
+        def _fake_popen(cmd, **kwargs):
+            popen_calls.append((cmd, kwargs))
+            return None
+
+        mp.setattr(server_control.subprocess, "Popen", _fake_popen)
+        server_control._spawn_manage_action("restart", 8080, force=True)
+
+        assert len(popen_calls) == 1
+        cmd, kwargs = popen_calls[0]
+        ps_cmd = cmd[-1]
+        assert "-NonInteractive" in cmd
+        assert "-InputFormat" in cmd
+        assert "None" in cmd
+        assert "control_action.log" in ps_cmd
+        assert f"-Action restart -Port 8080 -CallerPid {os.getpid()} -Force" in ps_cmd
+        assert kwargs["close_fds"] is True
+        flags = kwargs["creationflags"]
+        assert flags & server_control.subprocess.CREATE_NO_WINDOW
+        assert flags & server_control.subprocess.CREATE_NEW_PROCESS_GROUP
+        assert not (flags & getattr(server_control.subprocess, "DETACHED_PROCESS", 0))
+        assert (run_dir / "control_action.log").exists()
+
+    logs = server_control.read_server_logs(20)
+    assert len(logs["control"]) >= 1
+    assert "Launching manage.ps1" in logs["control"][0]
+
+    manage_text = real_manage.read_text(encoding="utf-8")
+    assert "[int]$CallerPid = 0" in manage_text
+    assert "Get-ProtectedSelfTreePids" in manage_text
+    assert "Get-ProtectedAncestorPids" not in manage_text
+    assert "return ,$protected" in manage_text
+    assert "return $pids.ToArray()" in manage_text
+    assert "@(Get-PortListeners -TargetPort $TargetPort)" in manage_text
+    assert "return ,$pids.ToArray()" not in manage_text
+
+
+def test_app_categories_and_scheduler_lane_isolation_serialization(system_client, monkeypatch):
+    from app.core import scheduler
+
+    _, client = system_client
+    scheduler.reset_scheduler_state()
+
+    # 1. Settings exposes category on all registered apps and lane on all jobs
+    s_resp = client.get("/api/system/settings")
+    assert s_resp.status_code == 200, s_resp.text
+    s_data = s_resp.json()
+    plugins = discover_app_plugins()
+    assert len(s_data["registered_apps"]) == 9 + len(plugins)
+    for app_meta in s_data["registered_apps"]:
+        assert app_meta["category"] in ("command", "home", "play")
+    app_cats = {a["id"]: a["category"] for a in s_data["registered_apps"]}
+    assert app_cats["stocks"] == "command"
+    assert app_cats["sitroom"] == "command"
+    assert app_cats["baseball"] == "command"
+    assert app_cats["chef"] == "home"
+    assert app_cats["photos"] == "home"
+    for plugin in plugins:
+        if plugin.app_definition is not None:
+            assert app_cats[plugin.app_id] == plugin.app_definition.category
+    assert app_cats["watchroom"] == "home"
+    assert app_cats["games"] == "play"
+    assert app_cats["sidequest"] == "play"
+    assert app_cats["trips"] == "play"
+
+    job_lanes = {j["id"]: j["lane"] for j in s_data["registered_jobs"]}
+    assert job_lanes["stocks_ticker_pulse"] == "fast"
+    assert job_lanes["stocks_watchlist_refresh"] == "fast"
+    assert job_lanes["sitroom_intel_refresh"] == "fast"
+    assert job_lanes["metis_proactive_pulse"] == "fast"
+    for batch_id in (
+        "stocks_local_digest",
+        "stocks_local_filings",
+        "sitroom_local_triage",
+        "baseball_local_scout",
+        "chef_local_photo_painter",
+        "photos_library_scan",
+        "photos_local_vision",
+        "photos_local_faces",
+    ):
+        assert job_lanes[batch_id] == "batch_gpu"
+
+    # 2. Pausing batch_gpu_lane_paused pauses enabled batch_gpu jobs while keeping fast-lane jobs active
+    put_pause = client.put(
+        "/api/system/settings",
+        json={
+            "local_llm_enabled": True,
+            "background_jobs": {"chef_local_photo_painter": True},
+            "batch_gpu_lane_paused": True,
+        },
+    )
+    assert put_pause.status_code == 200, put_pause.text
+    assert put_pause.json()["batch_gpu_lane_paused"] is True
+
+    j_resp = client.get("/api/system/jobs")
+    assert j_resp.status_code == 200, j_resp.text
+    j_data = j_resp.json()
+    assert j_data["batch_gpu_lane_paused"] is True
+    by_id = {j["id"]: j for j in j_data["jobs"]}
+    assert by_id["photos_library_scan"]["can_run"] is False
+    assert by_id["photos_library_scan"]["effective_state"] == "paused_lane"
+    assert by_id["chef_local_photo_painter"]["can_run"] is False
+    assert by_id["chef_local_photo_painter"]["effective_state"] == "paused_lane"
+    for fast_id in (
+        "stocks_ticker_pulse",
+        "stocks_watchlist_refresh",
+        "sitroom_intel_refresh",
+        "metis_proactive_pulse",
+    ):
+        assert by_id[fast_id]["can_run"] is True
+
+    # Resume Batch/GPU lane before testing serialization lock
+    assert client.put("/api/system/settings", json={"batch_gpu_lane_paused": False}).status_code == 200
+
+    # 3. Simulated active Batch/GPU lock defers another scheduled batch_gpu job without blocking fast-lane jobs
+    monkeypatch.setattr(
+        scheduler,
+        "_execute_job_handler",
+        lambda job_id, conn, plan, manual=False: f"ok:{job_id}",
+    )
+
+    assert scheduler._BATCH_GPU_SERIAL_LOCK.acquire(blocking=False) is True
+    scheduler._ACTIVE_BATCH_GPU_JOB = "Chef Local FLUX Dish Photo Painter"
+    try:
+        batch_res = scheduler.execute_job_sync("photos_library_scan", manual=False)
+        assert batch_res["status"] == "deferred"
+        assert batch_res["retry_in_sec"] == 30
+        assert "Batch/GPU lane busy" in batch_res["telemetry"]["last_summary"]
+
+        fast_res = scheduler.execute_job_sync("sitroom_intel_refresh", manual=False)
+        assert fast_res["status"] == "ok"
+        assert fast_res["telemetry"]["last_summary"] == "ok:sitroom_intel_refresh"
+    finally:
+        scheduler._ACTIVE_BATCH_GPU_JOB = None
+        scheduler._BATCH_GPU_SERIAL_LOCK.release()
+
 
 
 

@@ -78,6 +78,13 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "gemini_api_key": "",
     "portfolio_cash": 0.0,
     "portfolio_cash_apy_pct": 3.25,
+    "guardrails": {
+        "max_position_pct": 15.0,
+        "min_cash_buffer_usd": 0.0,
+        "min_rr": 1.5,
+        "endgame_cash_months": 24,
+        "endgame_irmaa_cliff_usd": 212000.0,
+    },
 }
 
 DEFAULT_YOUTUBE_CHANNELS: List[tuple[str, str, str, str]] = [
@@ -332,6 +339,40 @@ def init_schema(conn: sqlite3.Connection) -> None:
 
         CREATE INDEX IF NOT EXISTS idx_stocks_watchlist ON stocks(in_watchlist, is_benchmark);
         CREATE INDEX IF NOT EXISTS idx_score_history_symbol_date ON score_history(symbol, date);
+
+        CREATE TABLE IF NOT EXISTS stock_company_profiles (
+            symbol TEXT PRIMARY KEY,
+            profile_json TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS alpha_academy_guides (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            slug TEXT NOT NULL UNIQUE,
+            title TEXT NOT NULL,
+            track TEXT NOT NULL,
+            level TEXT NOT NULL DEFAULT 'Foundations',
+            difficulty TEXT NOT NULL DEFAULT 'Beginner',
+            read_minutes INTEGER NOT NULL DEFAULT 4,
+            summary TEXT NOT NULL DEFAULT '',
+            formula TEXT NOT NULL DEFAULT '',
+            healthy_range TEXT NOT NULL DEFAULT '',
+            metric_keys_json TEXT NOT NULL DEFAULT '[]',
+            steps_json TEXT NOT NULL DEFAULT '[]',
+            red_flags_json TEXT NOT NULL DEFAULT '[]',
+            keywords_json TEXT NOT NULL DEFAULT '[]',
+            favorite INTEGER NOT NULL DEFAULT 0,
+            is_builtin INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS alpha_academy_walkthrough_cache (
+            symbol TEXT PRIMARY KEY,
+            walkthrough_json TEXT NOT NULL,
+            model TEXT NOT NULL DEFAULT '',
+            generated_at TEXT NOT NULL
+        );
         """
     )
 
@@ -424,6 +465,14 @@ def get_settings(conn: sqlite3.Connection) -> Dict[str, Any]:
         except Exception:
             result[row["key"]] = row["value"]
 
+    raw_gr = result.get("guardrails")
+    merged_gr = dict(DEFAULT_SETTINGS["guardrails"])
+    if isinstance(raw_gr, dict):
+        for k, v in raw_gr.items():
+            if k in merged_gr and v is not None:
+                merged_gr[k] = v
+    result["guardrails"] = merged_gr
+
     core_cfg = get_core_settings(conn)
     core_key = str(core_cfg.get("gemini_api_key") or "").strip()
     if core_key:
@@ -475,6 +524,35 @@ def save_settings(conn: sqlite3.Connection, payload: Dict[str, Any], commit: boo
     return get_settings(conn)
 
 
+def _default_eastern_trading_date() -> str:
+    from datetime import timedelta
+
+    now_utc = datetime.now(timezone.utc)
+    try:
+        from zoneinfo import ZoneInfo
+
+        et_tz: Any = ZoneInfo("America/New_York")
+    except Exception:
+        yr = now_utc.year
+        mar_first_wday = datetime(yr, 3, 1, tzinfo=timezone.utc).weekday()
+        dst_start_day = 1 + (6 - mar_first_wday) % 7 + 7
+        nov_first_wday = datetime(yr, 11, 1, tzinfo=timezone.utc).weekday()
+        dst_end_day = 1 + (6 - nov_first_wday) % 7
+        dst_start = datetime(yr, 3, dst_start_day, 7, 0, tzinfo=timezone.utc)
+        dst_end = datetime(yr, 11, dst_end_day, 6, 0, tzinfo=timezone.utc)
+        et_tz = timezone(timedelta(hours=-4 if dst_start <= now_utc < dst_end else -5))
+    now_et = now_utc.astimezone(et_tz)
+    d = now_et.date()
+    wday = d.weekday()
+    if wday == 5:
+        d = d - timedelta(days=1)
+    elif wday == 6:
+        d = d - timedelta(days=2)
+    elif (now_et.hour, now_et.minute) < (9, 30):
+        d = d - timedelta(days=3 if wday == 0 else 1)
+    return d.isoformat()
+
+
 def record_score_snapshot(
     conn: sqlite3.Connection,
     symbol: str,
@@ -487,7 +565,7 @@ def record_score_snapshot(
     if composite_score is None:
         return
     sym = symbol.upper()
-    snap_date = snapshot_date or datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    snap_date = snapshot_date or _default_eastern_trading_date()
     if model_base_target is None:
         try:
             row = conn.execute(
@@ -758,3 +836,79 @@ def get_cached_memo_ratings(conn: sqlite3.Connection) -> Dict[str, Dict[str, Any
             "bear_case": parsed.get("bear_case") or [],
         }
     return out
+
+
+def get_cached_company_profile(
+    conn: sqlite3.Connection,
+    symbol: str,
+    max_age_days: Optional[int] = None,
+) -> Optional[Dict[str, Any]]:
+    """Return the persisted CompanyProfile dict for a symbol, or None if missing/expired."""
+    sym = (symbol or "").strip().upper()
+    if not sym:
+        return None
+    try:
+        row = conn.execute(
+            "SELECT profile_json, updated_at FROM stock_company_profiles WHERE symbol = ?",
+            (sym,),
+        ).fetchone()
+    except sqlite3.OperationalError:
+        return None
+    if not row:
+        return None
+
+    if max_age_days is not None:
+        raw_ts = str(row["updated_at"] or "").strip()
+        if not raw_ts:
+            return None
+        try:
+            ts = datetime.fromisoformat(raw_ts.replace("Z", "+00:00"))
+            if ts.tzinfo is None:
+                ts = ts.replace(tzinfo=timezone.utc)
+            if (datetime.now(timezone.utc) - ts).total_seconds() > max_age_days * 86400:
+                return None
+        except Exception:
+            return None
+
+    try:
+        parsed = json.loads(row["profile_json"])
+    except Exception:
+        return None
+    if not isinstance(parsed, dict) or not any(v is not None and v != "" and v != [] for v in parsed.values()):
+        return None
+    return parsed
+
+
+def upsert_company_profile(
+    conn: sqlite3.Connection,
+    symbol: str,
+    profile: Optional[Any],
+    commit: bool = True,
+) -> None:
+    """Persist a non-empty CompanyProfile dict/model to SQLite."""
+    sym = (symbol or "").strip().upper()
+    if not sym or profile is None:
+        return
+    if hasattr(profile, "model_dump"):
+        payload = profile.model_dump()
+    elif isinstance(profile, dict):
+        payload = dict(profile)
+    else:
+        return
+
+    if not any(v is not None and v != "" and v != [] for v in payload.values()):
+        return
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    try:
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO stock_company_profiles (symbol, profile_json, updated_at)
+            VALUES (?, ?, ?)
+            """,
+            (sym, json.dumps(payload), now_iso),
+        )
+        if commit:
+            conn.commit()
+    except sqlite3.OperationalError:
+        pass

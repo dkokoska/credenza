@@ -11,6 +11,8 @@ photos_vault/
 chef_media/
 sidequest_maps/
 sidequest_icons/
+*_media/
+*_covers/
 tools/sidequest-ue-extract/bin/
 tools/sidequest-ue-extract/obj/
 tools/sidequest-ue-extract/exports/
@@ -47,3 +49,6 @@ Thumbs.db
 *.log
 .vscode/
 .idea/
+
+# Lean 4
+backend/lean_guardrails/.lake/

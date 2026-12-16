@@ -17,6 +17,13 @@ from ..apps.trips.agent import (
 from ..apps.trips.db import get_trips_connection
 from .agent_runtime import MAX_ACTION_CARDS, get_app_agent_spec
 from .agent_toolkits import register_builtin_app_agents
+from .alpha_lock import (
+    ALPHA_LOCKED_METIS_TOOLS,
+    ALPHA_SESSION_COOKIE,
+    is_alpha_unlocked_for_cookie,
+    reset_alpha_unlocked_context,
+    set_alpha_unlocked_context,
+)
 from .database import get_connection
 from .llm import get_active_gemini_live_model, require_gemini_key
 
@@ -56,6 +63,8 @@ def _build_live_session_spec(
     trip_id: Optional[int],
     smiles: str,
     compound_name: str,
+    *,
+    alpha_unlocked: bool = True,
 ) -> Tuple[str, List[Dict[str, Any]], Callable[[str, Dict[str, Any]], Tuple[Dict[str, Any], str, bool, Dict[str, Any]]]]:
     clean_app = (app_id or "trips").strip().lower()
 
@@ -107,20 +116,37 @@ def _build_live_session_spec(
     register_builtin_app_agents()
 
     if clean_app == "metis":
-        from .metis_agent import METIS_TOOLS, build_metis_system_instruction, execute_metis_tool
+        from .metis_agent import (
+            METIS_TOOLS,
+            _prune_tool_output_for_llm,
+            build_metis_system_instruction,
+            execute_metis_tool,
+        )
+        from .metis_db import get_metis_config
 
         mconn = get_connection()
+        alpha_tok = set_alpha_unlocked_context(alpha_unlocked)
         try:
+            mcfg = get_metis_config(mconn)
             sys_inst = build_metis_system_instruction(mconn, voice_mode=True)
         finally:
+            reset_alpha_unlocked_context(alpha_tok)
             mconn.close()
-        decls = _as_non_blocking_declarations(METIS_TOOLS)
+        live_tools = (
+            list(METIS_TOOLS)
+            if bool(mcfg.get("web_search_enabled", True))
+            else [t for t in METIS_TOOLS if t.get("name") != "search_web"]
+        )
+        if not alpha_unlocked:
+            live_tools = [t for t in live_tools if t.get("name") not in ALPHA_LOCKED_METIS_TOOLS]
+        decls = _as_non_blocking_declarations(live_tools)
 
         def run_metis_live_tool(fn: str, args: Dict[str, Any]) -> Tuple[Dict[str, Any], str, bool, Dict[str, Any]]:
             cards: Dict[str, Dict[str, Any]] = {}
             ui_cmds: List[Dict[str, Any]] = []
             pending_items: List[Dict[str, Any]] = []
             cconn = get_connection()
+            run_tok = set_alpha_unlocked_context(alpha_unlocked)
             try:
                 out_obj, sum_txt = execute_metis_tool(
                     cconn,
@@ -138,8 +164,10 @@ def _build_live_session_spec(
                     "ui_commands": ui_cmds,
                     "pending_actions": pending_items,
                 }
-                return out_obj, sum_txt, mutated, extras
+                pruned_out = _prune_tool_output_for_llm(fn, out_obj)
+                return pruned_out, sum_txt, mutated, extras
             finally:
+                reset_alpha_unlocked_context(run_tok)
                 cconn.close()
 
         return sys_inst, decls, run_metis_live_tool
@@ -181,6 +209,7 @@ async def gemini_live_websocket(
     await websocket.accept()
 
     core_conn = get_connection()
+    alpha_unlocked = True
     try:
         try:
             api_key = require_gemini_key(core_conn)
@@ -188,12 +217,24 @@ async def gemini_live_websocket(
             await websocket.send_json({"type": "error", "message": str(exc)})
             await websocket.close(code=1008)
             return
+        alpha_unlocked = is_alpha_unlocked_for_cookie(
+            core_conn,
+            websocket.cookies.get(ALPHA_SESSION_COOKIE),
+            client_host=websocket.client.host if websocket.client else None,
+            headers=websocket.headers,
+        )
     finally:
         core_conn.close()
 
     live_model = get_active_gemini_live_model()
     clean_voice = voice if voice in LIVE_VOICES else "Aoede"
-    sys_inst, decls, tool_runner = _build_live_session_spec(app, trip_id, smiles.strip(), name.strip())
+    sys_inst, decls, tool_runner = _build_live_session_spec(
+        app,
+        trip_id,
+        smiles.strip(),
+        name.strip(),
+        alpha_unlocked=alpha_unlocked,
+    )
 
     gen_cfg: Dict[str, Any] = {
         "responseModalities": ["AUDIO"],

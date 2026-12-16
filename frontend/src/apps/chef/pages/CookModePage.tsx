@@ -5,6 +5,7 @@ import {
   Check,
   ChefHat,
   Flame,
+  GraduationCap,
   Loader2,
   Mic,
   MicOff,
@@ -15,14 +16,20 @@ import {
   RotateCcw,
   Sparkles,
   Timer,
+  Video,
   Volume2,
   X,
 } from "lucide-react";
 import { chefApi } from "../api";
-import type { RecipeItem } from "../types";
+import { GuideDrawerModal } from "../components/GuideDrawerModal";
+import type { ChefGuideItem, RecipeItem } from "../types";
 import {
+  buildYouTubeEmbedUrl,
+  extractYouTubeVideoId,
   formatDurationCompact,
   formatKitchenAmount,
+  formatVideoTimestamp,
+  matchGuidesInText,
   parseTimersFromText,
   scaleIngredientAmount,
 } from "../utils";
@@ -110,6 +117,13 @@ export const CookModePage: React.FC<Props> = ({ recipeId, onExit }) => {
   const [askReply, setAskReply] = useState<{ answer: string; tip: string } | null>(null);
   const [askBusy, setAskBusy] = useState(false);
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
+  const [deductingPantry, setDeductingPantry] = useState(false);
+
+  // Kitchen School video & guide integration
+  const [schoolGuides, setSchoolGuides] = useState<ChefGuideItem[]>([]);
+  const [activeGuide, setActiveGuide] = useState<ChefGuideItem | null>(null);
+  const [showVideoDrawer, setShowVideoDrawer] = useState(false);
+  const [videoStartSec, setVideoStartSec] = useState<number | null>(null);
 
   const wakeLockRef = useRef<WakeLockSentinelLike | null>(null);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
@@ -127,6 +141,13 @@ export const CookModePage: React.FC<Props> = ({ recipeId, onExit }) => {
       .catch((err) => setError(err instanceof Error ? err.message : "Failed to load recipe"))
       .finally(() => setLoading(false));
   }, [recipeId]);
+
+  useEffect(() => {
+    chefApi
+      .listSchoolGuides()
+      .then(setSchoolGuides)
+      .catch(() => {});
+  }, []);
 
   // Screen Wake Lock
   const acquireWakeLock = useCallback(async () => {
@@ -473,6 +494,54 @@ export const CookModePage: React.FC<Props> = ({ recipeId, onExit }) => {
             Ingredients
           </button>
 
+          {extractYouTubeVideoId(recipe.video_url || recipe.source_url) && (
+            <button
+              type="button"
+              onClick={() => setShowVideoDrawer((v) => !v)}
+              className={`px-3.5 py-2 rounded-xl border text-xs sm:text-sm font-semibold flex items-center gap-1.5 transition ${
+                showVideoDrawer
+                  ? "bg-rose-500/20 border-rose-500/50 text-rose-200"
+                  : "bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200"
+              }`}
+            >
+              <Video className="w-4 h-4 text-rose-400" />
+              Video
+            </button>
+          )}
+
+          <button
+            type="button"
+            disabled={deductingPantry}
+            onClick={() => {
+              setDeductingPantry(true);
+              void chefApi
+                .cookAndDeductPantry(recipe.id, { servings, log_cook: true })
+                .then((res) => {
+                  const summaryParts = [
+                    ...res.removed_items.map((r) => `${r.item_name} (used up)`),
+                    ...res.updated_items.map((u) => `${u.item_name} -> ${u.new_amount} ${u.unit}`.trim()),
+                  ];
+                  setSyncNotice(
+                    summaryParts.length > 0
+                      ? `Logged cook · Deducted ${res.matched_count} pantry item(s): ${summaryParts.slice(0, 5).join(", ")}`
+                      : `Logged cook (${res.servings} servings) — no matching items found in Pantry & Fridge.`
+                  );
+                })
+                .catch((err) => {
+                  setSyncNotice(err instanceof Error ? err.message : "Failed to deduct pantry");
+                })
+                .finally(() => setDeductingPantry(false));
+            }}
+            className={`px-3.5 py-2 rounded-xl border text-xs sm:text-sm font-bold flex items-center gap-1.5 transition ${
+              stepIdx >= steps.length - 1
+                ? "bg-emerald-500 border-emerald-400 text-slate-950 hover:bg-emerald-400"
+                : "bg-emerald-500/15 hover:bg-emerald-500/25 border-emerald-500/45 text-emerald-200"
+            } disabled:opacity-50`}
+          >
+            {deductingPantry ? <Loader2 className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4" />}
+            Cooked This → Deduct Pantry
+          </button>
+
           <button
             type="button"
             onClick={toggleVoice}
@@ -507,6 +576,57 @@ export const CookModePage: React.FC<Props> = ({ recipeId, onExit }) => {
           </button>
         </div>
       )}
+
+      {/* Collapsible Video Drawer */}
+      {showVideoDrawer && (() => {
+        const vid = extractYouTubeVideoId(recipe.video_url || recipe.source_url);
+        if (!vid) return null;
+        return (
+          <div className="px-4 sm:px-6 pt-4 max-w-[1600px] w-full mx-auto">
+            <div className="bg-[#0d1424] border border-rose-500/35 rounded-2xl p-3 sm:p-4 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="font-bold text-rose-200 flex items-center gap-1.5">
+                  <Video className="w-4 h-4 text-rose-400" />
+                  Recipe Video Reference
+                  {videoStartSec != null && videoStartSec > 0 && (
+                    <span className="font-mono text-amber-300">
+                      (at {formatVideoTimestamp(videoStartSec)})
+                    </span>
+                  )}
+                </span>
+                <div className="flex items-center gap-2">
+                  {currentStep?.video_timestamp_sec != null && (
+                    <button
+                      type="button"
+                      onClick={() => setVideoStartSec(currentStep.video_timestamp_sec ?? 0)}
+                      className="px-2.5 py-1 rounded-lg bg-orange-500/20 hover:bg-orange-500/30 border border-orange-500/40 text-orange-200 font-semibold"
+                    >
+                      Jump to Step {stepIdx + 1} ({formatVideoTimestamp(currentStep.video_timestamp_sec)})
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setShowVideoDrawer(false)}
+                    className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+              <div className="max-w-2xl mx-auto aspect-video rounded-xl overflow-hidden bg-black border border-slate-800">
+                <iframe
+                  key={`${vid}-${videoStartSec ?? 0}`}
+                  src={buildYouTubeEmbedUrl(vid, videoStartSec, videoStartSec != null)}
+                  title={recipe.title}
+                  className="w-full h-full"
+                  allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                  allowFullScreen
+                />
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Main Split Workspace */}
       <main className="flex-1 grid grid-cols-1 lg:grid-cols-12 gap-5 p-4 sm:p-6 max-w-[1600px] w-full mx-auto">
@@ -625,7 +745,9 @@ export const CookModePage: React.FC<Props> = ({ recipeId, onExit }) => {
                   </div>
                 )}
 
-                {stepTimers.length > 0 && (
+                {(stepTimers.length > 0 ||
+                  (extractYouTubeVideoId(recipe.video_url || recipe.source_url) &&
+                    currentStep.video_timestamp_sec != null)) && (
                   <div className="flex flex-wrap items-center gap-3 pt-2">
                     {stepTimers.map((t, i) => (
                       <button
@@ -640,8 +762,42 @@ export const CookModePage: React.FC<Props> = ({ recipeId, onExit }) => {
                         Start {t.label} Timer
                       </button>
                     ))}
+                    {extractYouTubeVideoId(recipe.video_url || recipe.source_url) &&
+                      currentStep.video_timestamp_sec != null && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setVideoStartSec(currentStep.video_timestamp_sec ?? 0);
+                            setShowVideoDrawer(true);
+                          }}
+                          className="px-4 py-3 rounded-2xl bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-rose-200 font-bold text-sm sm:text-base flex items-center gap-2 transition"
+                        >
+                          <Video className="w-5 h-5 text-rose-400" />
+                          Watch Step ({formatVideoTimestamp(currentStep.video_timestamp_sec)})
+                        </button>
+                      )}
                   </div>
                 )}
+
+                {(() => {
+                  const matched = matchGuidesInText(currentStep.instruction, schoolGuides, 3);
+                  if (!matched.length) return null;
+                  return (
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      {matched.map((g) => (
+                        <button
+                          key={g.id}
+                          type="button"
+                          onClick={() => setActiveGuide(g)}
+                          className="px-3 py-1.5 rounded-full bg-cyan-500/10 hover:bg-cyan-500/20 border border-cyan-500/35 text-xs sm:text-sm text-cyan-200 inline-flex items-center gap-1.5 transition"
+                        >
+                          <GraduationCap className="w-4 h-4 text-cyan-300" />
+                          Technique: {g.title}
+                        </button>
+                      ))}
+                    </div>
+                  );
+                })()}
               </div>
             ) : (
               <div className="py-12 text-center text-slate-400">No steps listed for this recipe.</div>
@@ -792,6 +948,18 @@ export const CookModePage: React.FC<Props> = ({ recipeId, onExit }) => {
           ))}
         </div>
       </footer>
+
+      <GuideDrawerModal
+        guide={activeGuide}
+        onClose={() => setActiveGuide(null)}
+        onUpdated={(updated) => {
+          setActiveGuide(updated);
+          setSchoolGuides((prev) => prev.map((g) => (g.id === updated.id ? updated : g)));
+        }}
+        onDeleted={(gid) => {
+          setSchoolGuides((prev) => prev.filter((g) => g.id !== gid));
+        }}
+      />
     </div>
   );
 };

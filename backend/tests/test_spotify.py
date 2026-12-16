@@ -16,10 +16,11 @@ from app.core import database, spotify_router
 
 
 class _DummyResp:
-    def __init__(self, status_code=200, json_data=None, text="", content=None):
+    def __init__(self, status_code=200, json_data=None, text="", content=None, headers=None):
         self.status_code = status_code
         self._json_data = json_data
         self.text = text
+        self.headers = dict(headers or {})
         if content is not None:
             self.content = content
         elif status_code == 204:
@@ -845,3 +846,53 @@ def test_spotify_player_and_devices_caching_and_invalidation(spotify_client, mon
     p4 = spotify_client.get("/api/system/spotify/player")
     assert p4.status_code == 200
     assert counts["player"] == 3
+
+
+def test_spotify_rate_limit_cooldown_respects_retry_after(spotify_client, monkeypatch):
+    conn = database.get_connection()
+    try:
+        spotify_router._ensure_spotify_table(conn)
+        conn.execute(
+            """
+            UPDATE spotify_auth
+            SET client_id = 'cid_12345678',
+                access_token = 'tok_429_1',
+                refresh_token = 'ref_429_1',
+                expires_at = ?,
+                user_display_name = 'David',
+                user_product = 'premium'
+            WHERE id = 1
+            """,
+            (int(time.time()) + 3600,),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    call_count = {"n": 0}
+
+    def fake_request(method, url, headers=None, params=None, json=None, timeout=12):
+        call_count["n"] += 1
+        if call_count["n"] == 1:
+            return _DummyResp(429, {"error": {"status": 429, "message": "Rate limit exceeded"}}, headers={"Retry-After": "25"})
+        return _DummyResp(200, {"items": []})
+
+    monkeypatch.setattr(spotify_router.requests, "request", fake_request)
+
+    r1 = spotify_client.get("/api/system/spotify/player")
+    assert r1.status_code == 429
+    assert "25s" in r1.json()["detail"]
+    assert call_count["n"] == 1
+
+    # Immediate follow-up call must short-circuit locally without making an HTTP request
+    r2 = spotify_client.get("/api/system/spotify/playlists")
+    assert r2.status_code == 429
+    assert "backing off" in r2.json()["detail"].lower()
+    assert call_count["n"] == 1
+
+    # Clearing cooldown allows traffic again
+    spotify_router.clear_spotify_cooldown()
+    r3 = spotify_client.get("/api/system/spotify/playlists")
+    assert r3.status_code == 200
+    assert call_count["n"] == 2
+

@@ -94,8 +94,8 @@ def _to_et_date(iso_str: Optional[str]) -> Optional[date]:
 
 def _invalidate_portfolio_review(conn: sqlite3.Connection) -> None:
     conn.execute(
-        "DELETE FROM ai_cache WHERE cache_key IN (?, ?)",
-        (PORTFOLIO_REVIEW_CACHE_KEY, "prebuy_ai_ranker"),
+        "DELETE FROM ai_cache WHERE cache_key IN (?, ?, ?)",
+        (PORTFOLIO_REVIEW_CACHE_KEY, "prebuy_ai_ranker", "prebuy_ai_ranker_with_portfolio"),
     )
 
 
@@ -273,8 +273,10 @@ def record_portfolio_snapshot(
     snap_sum = summary if summary is not None else get_portfolio_summary(conn)
     if not snap_sum["holdings"] and snap_sum["cash"] <= 0:
         return None
-    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    now_iso = datetime.now(timezone.utc).isoformat()
+    now_utc = _now_utc()
+    now_et = now_utc.astimezone(_us_eastern_tz(now_utc))
+    today = str(snap_sum.get("quote_date") or _infer_active_quote_date_et(now_et).isoformat())
+    now_iso = now_utc.isoformat()
     spy_row = conn.execute("SELECT price FROM stocks WHERE symbol IN ('SPY', '^GSPC') ORDER BY symbol DESC LIMIT 1").fetchone()
     spy_close = float(spy_row["price"]) if (spy_row and spy_row["price"] is not None) else None
     conn.execute(
@@ -404,14 +406,38 @@ def get_portfolio_summary(
         price_target = float(r["price_target"]) if r["price_target"] is not None else None
         target_wt = float(r["target_weight_pct"]) if r["target_weight_pct"] is not None else None
         cost_basis = shares * avg_cost
+        q_live = ext_map.get(str(r["symbol"]).upper()) if include_extended else None
         live_price = float(r["price"]) if r["price"] is not None else None
+        chg = float(r["change"]) if r["change"] is not None else None
+        chg_pct = float(r["change_pct"]) if r["change_pct"] is not None else None
+        day_low = float(r["day_low"]) if r["day_low"] is not None else None
+        day_high = float(r["day_high"]) if r["day_high"] is not None else None
+        if q_live:
+            q_reg_px = q_live.get("regular_price")
+            if q_reg_px is not None and float(q_reg_px) > 0:
+                live_price = float(q_reg_px)
+            if q_live.get("regular_change") is not None:
+                chg = float(q_live["regular_change"])
+            elif (
+                q_live.get("regular_prev_close") is not None
+                and float(q_live["regular_prev_close"]) > 0
+                and live_price is not None
+            ):
+                chg = live_price - float(q_live["regular_prev_close"])
+            if q_live.get("regular_change_pct") is not None:
+                chg_pct = float(q_live["regular_change_pct"])
+            elif chg is not None and q_live.get("regular_prev_close") is not None and float(q_live["regular_prev_close"]) > 0:
+                chg_pct = chg / float(q_live["regular_prev_close"])
+            if q_live.get("regular_day_low") is not None:
+                day_low = float(q_live["regular_day_low"])
+            if q_live.get("regular_day_high") is not None:
+                day_high = float(q_live["regular_day_high"])
+
         price = live_price if live_price is not None else avg_cost
         market_value = shares * price
         total_pnl = market_value - cost_basis
         total_pnl_pct = (total_pnl / cost_basis) if cost_basis > 0 else None
 
-        chg = float(r["change"]) if r["change"] is not None else None
-        chg_pct = float(r["change_pct"]) if r["change_pct"] is not None else None
         if chg is not None:
             per_share_chg = chg
         elif chg_pct is not None and (1.0 + chg_pct) > 0:
@@ -423,8 +449,6 @@ def get_portfolio_summary(
 
         lot_today = intraday_buys.get(r["symbol"])
         created_et = _to_et_date(r["created_at"] or r["updated_at"])
-        day_low = float(r["day_low"]) if r["day_low"] is not None else None
-        day_high = float(r["day_high"]) if r["day_high"] is not None else None
 
         if lot_today and lot_today["shares"] > 0:
             intraday_sh = min(shares, lot_today["shares"])
@@ -472,7 +496,7 @@ def get_portfolio_summary(
         m_bull = float(r["model_bull_target"]) if r["model_bull_target"] is not None else None
         dur_score = int(r["durability_score"]) if r["durability_score"] is not None else None
 
-        live_up, live_rr = compute_live_model_metrics(r["price"], r["model_bear_target"], r["model_base_target"])
+        live_up, live_rr = compute_live_model_metrics(live_price, r["model_bear_target"], r["model_base_target"])
         stored_rr = float(r["model_asymmetry_rr"]) if r["model_asymmetry_rr"] is not None else None
 
         stop_dist_pct: Optional[float] = None
@@ -551,7 +575,7 @@ def get_portfolio_summary(
             "target_distance_pct": target_dist_pct,
             "risk_flags": risk_flags,
             "notes": r["notes"] or "",
-            "price": round(float(r["price"]), 4) if r["price"] is not None else None,
+            "price": round(live_price, 4) if live_price is not None else None,
             "bargain_score": tac.get("bargain_score"),
             "knife_status": tac.get("knife_status"),
             "knife_label": tac.get("knife_label"),
@@ -946,6 +970,137 @@ def update_holding(
     record_portfolio_snapshot(conn, commit=False)
     conn.commit()
     return get_portfolio_summary(conn)
+
+
+def _fetch_atr_14(yahoo_symbol: str) -> Optional[float]:
+    try:
+        from .charts import fetch_chart_series
+
+        res = fetch_chart_series(yahoo_symbol, "3M")
+        atr = (res.get("technical_overview") or {}).get("atr_14")
+        if atr is None:
+            return None
+        val = float(atr)
+        if not math.isfinite(val) or val <= 0:
+            return None
+        return val
+    except Exception:
+        return None
+
+
+def auto_plan_portfolio_levels(
+    conn: sqlite3.Connection,
+    *,
+    symbol: Optional[str] = None,
+    atr_multiplier: float = 2.0,
+    overwrite: bool = False,
+) -> Dict[str, Any]:
+    clean_sym = (symbol or "").strip().upper() or None
+    mult = float(atr_multiplier)
+    if not math.isfinite(mult) or mult < 1.0 or mult > 4.0:
+        raise ValueError("atr_multiplier must be between 1.0 and 4.0.")
+
+    sql = """
+        SELECT h.symbol, h.avg_cost, h.stop_loss, h.price_target,
+               s.yahoo_symbol, s.price, s.beta_24m, s.sma_50, s.sma_200,
+               s.model_bear_target, s.model_base_target, s.model_bull_target
+        FROM portfolio_holdings h
+        LEFT JOIN stocks s ON UPPER(s.symbol) = UPPER(h.symbol)
+    """
+    params: List[Any] = []
+    if clean_sym:
+        sql += " WHERE UPPER(h.symbol) = ?"
+        params.append(clean_sym)
+
+    rows = conn.execute(sql, params).fetchall()
+    if clean_sym and not rows:
+        raise ValueError(f"{clean_sym} is not in your Portfolio.")
+
+    atr_targets: List[Tuple[str, str]] = []
+    for row in rows:
+        if row["stop_loss"] is None or overwrite:
+            sym = str(row["symbol"]).upper()
+            ysym = str(row["yahoo_symbol"] or sym).strip().upper()
+            atr_targets.append((sym, ysym))
+
+    atr_map: Dict[str, Optional[float]] = {}
+    if atr_targets:
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            futs = {pool.submit(_fetch_atr_14, ysym): sym for sym, ysym in atr_targets}
+            for fut, sym in futs.items():
+                try:
+                    atr_map[sym] = fut.result()
+                except Exception:
+                    atr_map[sym] = None
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    updated_any = False
+    for row in rows:
+        sym = str(row["symbol"]).upper()
+        live_price = float(row["price"]) if row["price"] is not None else None
+        avg_cost = float(row["avg_cost"])
+        px = live_price if (live_price is not None and live_price > 0) else avg_cost
+        if px is None or px <= 0:
+            continue
+
+        cur_stop = float(row["stop_loss"]) if row["stop_loss"] is not None else None
+        cur_target = float(row["price_target"]) if row["price_target"] is not None else None
+        if not overwrite and cur_stop is not None and cur_target is not None:
+            continue
+
+        sma_50 = float(row["sma_50"]) if row["sma_50"] is not None else None
+        sma_200 = float(row["sma_200"]) if row["sma_200"] is not None else None
+        m_bear = float(row["model_bear_target"]) if row["model_bear_target"] is not None else None
+        m_base = float(row["model_base_target"]) if row["model_base_target"] is not None else None
+        m_bull = float(row["model_bull_target"]) if row["model_bull_target"] is not None else None
+        beta_val = float(row["beta_24m"]) if row["beta_24m"] is not None else None
+
+        eff_stop = cur_stop
+        if eff_stop is None or overwrite:
+            min_stop = px * 0.85
+            max_stop = px * 0.95
+            atr_val = atr_map.get(sym)
+            if atr_val is not None and atr_val > 0:
+                raw_stop = px - mult * atr_val
+            else:
+                eff_beta = min(1.8, max(0.7, beta_val)) if (beta_val is not None and beta_val > 0) else 1.0
+                cushion_pct = min(0.15, max(0.05, 0.08 * eff_beta))
+                raw_stop = px * (1.0 - cushion_pct)
+            clamped_stop = min(max_stop, max(min_stop, raw_stop))
+            supports_in_band = [
+                a for a in (sma_50, sma_200, m_bear) if a is not None and min_stop <= a <= clamped_stop
+            ]
+            if supports_in_band:
+                chosen_stop = max(min_stop, min(max_stop, max(supports_in_band) * 0.99))
+            else:
+                chosen_stop = clamped_stop
+            eff_stop = round(max(0.01, chosen_stop), 2)
+
+        eff_target = cur_target
+        if eff_target is None or overwrite:
+            if m_base is not None and m_base >= px * 1.08:
+                eff_target = round(m_base, 2)
+            elif m_bull is not None and m_bull >= px * 1.08:
+                eff_target = round(m_bull, 2)
+            elif eff_stop is not None and px > eff_stop:
+                eff_target = round(px + 2.5 * (px - eff_stop), 2)
+            else:
+                eff_target = round(px * 1.20, 2)
+
+        conn.execute(
+            """
+            UPDATE portfolio_holdings
+            SET stop_loss = ?, price_target = ?, updated_at = ?
+            WHERE UPPER(symbol) = ?
+            """,
+            (eff_stop, eff_target, now_iso, sym),
+        )
+        updated_any = True
+
+    if updated_any:
+        _invalidate_portfolio_review(conn)
+        conn.commit()
+    return get_portfolio_summary(conn, include_extended=False)
 
 
 def execute_trade(

@@ -115,8 +115,10 @@ export interface UniversePackInfo {
   is_etf: boolean;
 }
 
+export type ChartTime = string | number;
+
 export interface CandlePoint {
-  time: string;
+  time: ChartTime;
   open: number;
   high: number;
   low: number;
@@ -125,12 +127,12 @@ export interface CandlePoint {
 }
 
 export interface IndicatorPoint {
-  time: string;
+  time: ChartTime;
   value: number | null;
 }
 
 export interface MacdPoint {
-  time: string;
+  time: ChartTime;
   macd: number | null;
   signal: number | null;
   hist: number | null;
@@ -216,6 +218,7 @@ export interface StockDetailResponse {
   performance?: PerformanceMetrics;
   technical_overview?: TechnicalOverview;
   score_history?: ScoreHistoryPoint[];
+  company_profile?: CompanyProfile | null;
 }
 
 export interface PillarWeights {
@@ -231,11 +234,20 @@ export interface SignalThresholds {
   hold: number;
 }
 
+export interface GuardrailSettings {
+  max_position_pct: number;
+  min_cash_buffer_usd: number;
+  min_rr: number;
+  endgame_cash_months: number;
+  endgame_irmaa_cliff_usd: number;
+}
+
 export interface SettingsModel {
   weights: PillarWeights;
   thresholds: SignalThresholds;
   refresh_interval_minutes: number;
   gemini_api_key?: string;
+  guardrails?: GuardrailSettings;
 }
 
 export interface EarningsQuarter {
@@ -594,6 +606,44 @@ export interface YouTubeFeedResponse {
   has_gemini_key: boolean;
 }
 
+export interface BriefActionCall {
+  action: string;
+  symbol?: string | null;
+  rationale: string;
+}
+
+export interface BriefSnapshot {
+  captured_at?: string;
+  session_label?: string;
+  spx_chg_pct?: number | null;
+  ixic_chg_pct?: number | null;
+  vix_price?: number | null;
+  us10y_price?: number | null;
+  sentiment_score?: number | null;
+  tactical_score?: number | null;
+  tactical_regime?: string | null;
+  portfolio_day_pnl?: number | null;
+  portfolio_day_pnl_pct?: number | null;
+  cash_pct?: number | null;
+  in_buy_zone_count?: number | null;
+}
+
+export interface BriefIntradayUpdate {
+  id: string;
+  session_label: string;
+  generated_at: string;
+  headline: string;
+  regime: string;
+  regime_shifted: boolean;
+  previous_regime?: string | null;
+  what_changed: string[];
+  action_calls: BriefActionCall[];
+  featured_tickers: string[];
+  snapshot?: BriefSnapshot | null;
+  deltas_vs_baseline?: Record<string, number | null> | null;
+  model_used: string;
+}
+
 export interface MorningBriefResponse {
   headline: string;
   regime: string;
@@ -605,6 +655,15 @@ export interface MorningBriefResponse {
   bargain_highlights?: string[];
   model_used: string;
   generated_at: string;
+  market_date_et?: string | null;
+  session_label?: string | null;
+  action_calls?: BriefActionCall[];
+  portfolio_pulse?: string | null;
+  baseline_snapshot?: BriefSnapshot | null;
+  updates?: BriefIntradayUpdate[];
+  current_headline?: string | null;
+  current_regime?: string | null;
+  last_updated_at?: string | null;
 }
 
 export interface StockMemoResponse {
@@ -1138,10 +1197,14 @@ export interface PreBuyPromoteResponse {
 export interface PreBuyAiRankItem {
   rank: number;
   symbol: string;
-  action: "Buy Now" | "Starter Position" | "Wait for Pullback" | "Hold Off / Risk" | string;
+  action: "Buy Now" | "Add to Position" | "Starter Position" | "Wait for Pullback" | "Hold Off / Risk" | string;
   suggested_allocation?: number | null;
   rationale: string;
   risk_flag: string;
+  source?: "prebuy" | "portfolio" | "both" | string;
+  in_portfolio?: boolean;
+  in_prebuy?: boolean;
+  current_weight_pct?: number | null;
 }
 
 export interface PreBuyAiRankResponse {
@@ -1152,6 +1215,7 @@ export interface PreBuyAiRankResponse {
   cash_plan: string;
   model_used: string;
   generated_at: string;
+  include_portfolio?: boolean;
 }
 
 export interface SecFilingItem {
@@ -1188,6 +1252,43 @@ export interface SecFilingsResponse {
   cik?: string | null;
   filings: SecFilingItem[];
   latest_brief?: FilingBriefResponse | null;
+  updated_at: string;
+}
+
+export interface SecQuarterlyFilingFeedItem {
+  symbol: string;
+  company_name: string;
+  cik?: string | null;
+  accession_number: string;
+  form: string;
+  form_group: string;
+  filing_date: string;
+  filed_at?: string | null;
+  report_date?: string | null;
+  primary_document: string;
+  description: string;
+  filing_url: string;
+  index_url: string;
+  source: string;
+  is_owned: boolean;
+  in_prebuy: boolean;
+  in_watchlist: boolean;
+  has_summary: boolean;
+  summary_tone?: string | null;
+  summary_headline?: string | null;
+  has_diff: boolean;
+  risk_drift?: string | null;
+}
+
+export interface SecQuarterlyFilingsFeedResponse {
+  filings: SecQuarterlyFilingFeedItem[];
+  total_filings: number;
+  count_10q: number;
+  count_10k: number;
+  portfolio_matches: number;
+  prebuy_matches: number;
+  watchlist_matches: number;
+  analyzed_count: number;
   updated_at: string;
 }
 
@@ -1687,6 +1788,173 @@ export interface EndgameWorkspaceResponse {
   projection: EndgameProjectionResponse;
   scenarios: EndgameScenarioItem[];
   cached_review?: EndgameAiReviewResponse | null;
+}
+
+export interface AcademyGuideStep {
+  title: string;
+  detail: string;
+}
+
+export interface AcademyGuideRedFlag {
+  mistake: string;
+  fix: string;
+}
+
+export interface AcademyGuideItem {
+  id: number;
+  slug: string;
+  title: string;
+  track: string;
+  level: "Foundations" | "Alpha Mastery" | string;
+  difficulty: string;
+  read_minutes: number;
+  summary: string;
+  formula: string;
+  healthy_range: string;
+  metric_keys: string[];
+  steps: AcademyGuideStep[];
+  red_flags: AcademyGuideRedFlag[];
+  keywords: string[];
+  favorite: boolean;
+  is_builtin: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AcademyReferenceData {
+  tracks: string[];
+  levels: string[];
+  ratio_benchmarks: Array<{
+    metric: string;
+    formula: string;
+    healthy: string;
+    caution: string;
+    guide_slug: string;
+  }>;
+  sec_forms: Array<{
+    form: string;
+    cadence: string;
+    what_it_is: string;
+    where_to_look: string;
+    guide_slug: string;
+  }>;
+  alpha_signals: Array<{
+    name: string;
+    meaning: string;
+    how_to_use: string;
+    guide_slug: string;
+  }>;
+}
+
+export interface AcademyTickerLabMetric {
+  key: string;
+  label: string;
+  display_value: string;
+  verdict: "strong" | "neutral" | "caution" | "missing" | string;
+  explanation: string;
+  guide_slug: string;
+}
+
+export interface AcademyTickerLabSection {
+  id: string;
+  title: string;
+  items: AcademyTickerLabMetric[];
+}
+
+export interface AcademyTickerWalkthrough {
+  headline: string;
+  plain_english_thesis: string;
+  valuation_take: string;
+  balance_sheet_take: string;
+  technical_take: string;
+  key_questions: string[];
+  model?: string;
+  generated_at?: string;
+  cached?: boolean;
+}
+
+export interface AcademyTickerLabResponse {
+  symbol: string;
+  name: string;
+  sector: string;
+  price?: number | null;
+  change_pct?: number | null;
+  market_cap: string;
+  composite_score?: number | null;
+  signal_tier: string;
+  pillars: {
+    valuation?: number | null;
+    growth?: number | null;
+    health?: number | null;
+    technical?: number | null;
+  };
+  held_shares: number;
+  prebuy_stage?: string | null;
+  sections: AcademyTickerLabSection[];
+  green_lights: string[];
+  watch_outs: string[];
+  walkthrough?: AcademyTickerWalkthrough | null;
+}
+
+export interface GuardrailPlanInput {
+  entry_usd: number;
+  stop_usd: number;
+  target_usd: number;
+  min_rr_bps?: number;
+}
+
+export interface GuardrailEndgameInput {
+  cash_reserve_usd: number;
+  annual_spend_usd: number;
+  min_cash_months?: number;
+  projected_magi_usd?: number;
+  roth_conversion_usd?: number;
+  irmaa_cliff_usd?: number;
+}
+
+export interface GuardrailVerifyRequest {
+  symbol?: string;
+  use_live_portfolio?: boolean;
+  cash_usd?: number;
+  portfolio_total_usd?: number;
+  existing_position_usd?: number;
+  trade_amount_usd?: number;
+  max_position_bps?: number;
+  min_cash_buffer_usd?: number;
+  plan?: GuardrailPlanInput;
+  endgame?: GuardrailEndgameInput;
+  use_live_endgame?: boolean;
+  min_cash_months?: number;
+  irmaa_cliff_usd?: number;
+}
+
+export interface GuardrailViolationItem {
+  rule: string;
+  message: string;
+  theorem_ref: string;
+}
+
+export interface GuardrailVerifyResponse {
+  passed: boolean;
+  engine: "lean4_verified" | "python_fallback" | string;
+  violations: GuardrailViolationItem[];
+  checked_sections: string[];
+  inputs_cents: Record<string, unknown>;
+  audited_year?: number | null;
+  audited_primary_age?: number | null;
+}
+
+export interface GuardrailTheoremInfo {
+  name: string;
+  domain: string;
+  summary: string;
+}
+
+export interface GuardrailStatusResponse {
+  engine: string;
+  binary_available: boolean;
+  binary_path?: string | null;
+  proved_theorems: GuardrailTheoremInfo[];
 }
 
 

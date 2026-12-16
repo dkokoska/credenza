@@ -1,5 +1,5 @@
-import React from "react";
-import { AlertTriangle, RefreshCw, Sparkles } from "lucide-react";
+import React, { useState } from "react";
+import { AlertTriangle, Cloud, Cpu, RefreshCw, Sparkles } from "lucide-react";
 import { alertBadgeStyle, formatRelativeTime } from "../api";
 import type { SitRepResponse } from "../types";
 
@@ -10,7 +10,7 @@ interface Props {
   loading: boolean;
   error: string | null;
   intelUpdatedAt?: string | null;
-  onGenerate: (force: boolean) => void;
+  onGenerate: (force: boolean, localOnly: boolean) => void;
 }
 
 export const SitRepCard: React.FC<Props> = ({
@@ -22,6 +22,7 @@ export const SitRepCard: React.FC<Props> = ({
   intelUpdatedAt,
   onGenerate,
 }) => {
+  const [localOnly, setLocalOnly] = useState(false);
   const intelMs = intelUpdatedAt ? Date.parse(intelUpdatedAt) : NaN;
   const genMs = sitrep?.generated_at ? Date.parse(sitrep.generated_at) : NaN;
   const hasNewerIntel =
@@ -71,7 +72,26 @@ export const SitRepCard: React.FC<Props> = ({
           <button
             type="button"
             disabled={loading}
-            onClick={() => onGenerate(Boolean(sitrep))}
+            onClick={() => setLocalOnly((v) => !v)}
+            title={
+              localOnly
+                ? "Using Local Gemma 4 GPU — click to switch to Gemini Cloud"
+                : "Using Gemini Cloud — click to use Local Gemma 4 GPU"
+            }
+            className={`inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border text-[11px] font-medium transition disabled:opacity-50 ${
+              localOnly
+                ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-300"
+                : "bg-slate-900 border-slate-700 text-slate-300 hover:bg-slate-800"
+            }`}
+          >
+            {localOnly ? <Cpu className="w-3 h-3" /> : <Cloud className="w-3 h-3 text-cyan-400" />}
+            <span>{localOnly ? "Local" : "Cloud"}</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={loading}
+            onClick={() => onGenerate(Boolean(sitrep), localOnly)}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-rose-200 text-xs font-semibold disabled:opacity-50 transition"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />

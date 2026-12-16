@@ -4,7 +4,13 @@ from fastapi import APIRouter, HTTPException, Query
 
 from ..ai import generate_news_digest, get_cached_news_digest
 from ....core.database import get_connection
-from ..models import AiBriefRequest, NewsDigestResponse, NewsFeedResponse
+from ..filings import get_quarterly_filings_feed
+from ..models import (
+    AiBriefRequest,
+    NewsDigestResponse,
+    NewsFeedResponse,
+    SecQuarterlyFilingsFeedResponse,
+)
 from ..news import get_wsj_news
 
 router = APIRouter(prefix="/api/news", tags=["news"])
@@ -39,5 +45,14 @@ def create_news_digest(payload: AiBriefRequest = AiBriefRequest()):
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.get("/filings/feed", response_model=SecQuarterlyFilingsFeedResponse)
+def read_quarterly_filings_feed(force_refresh: bool = Query(default=False)):
+    conn = get_connection()
+    try:
+        return get_quarterly_filings_feed(conn, force_refresh=force_refresh)
     finally:
         conn.close()

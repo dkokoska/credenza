@@ -633,6 +633,20 @@ def init_schema(conn: sqlite3.Connection) -> None:
                 (cid, name, handle, cat, now_iso),
             )
 
+    # Idempotent backfill: seed a baseline ADP snapshot if players already have ADP but history is empty
+    adp_hist_cnt = conn.execute("SELECT COUNT(*) AS cnt FROM baseball_adp_history").fetchone()
+    if int(adp_hist_cnt["cnt"]) == 0:
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO baseball_adp_history (
+                player_id, snapshot_date, source_name, adp, adp_min, adp_max
+            )
+            SELECT id, date('now'), 'NFBC ADP (baseline)', adp, adp_min, adp_max
+            FROM baseball_players
+            WHERE adp IS NOT NULL AND adp > 0 AND adp < 900
+            """
+        )
+
 
 def get_league_settings(conn: sqlite3.Connection) -> Dict[str, Any]:
     row = conn.execute("SELECT * FROM baseball_league_settings WHERE id = 1").fetchone()
