@@ -829,7 +829,7 @@ export const SidequestCompendiumView: React.FC<Props> = ({
                                   return (
                                     <span
                                       key={psId}
-                                      className={`px-1 py-0.2 rounded border text-[9px] ${
+                                      className={`px-1 py-0.5 rounded border text-[9px] ${
                                         PASSIVE_TIER_COLORS[psMeta?.tier ?? "Silver"]
                                       }`}
                                     >

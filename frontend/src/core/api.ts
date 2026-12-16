@@ -238,9 +238,18 @@ export const coreApi = {
       method: "POST",
       body: JSON.stringify({ current_pin: currentPin }),
     }),
-  getDailyBriefing: (liveSports = false) =>
+  getDailyBriefing: (liveSports = false, force = false) =>
     request<import("./types").DailyBriefingResponse>(
-      `/api/system/daily-briefing?live_sports=${liveSports ? "true" : "false"}`
+      `/api/system/daily-briefing?live_sports=${liveSports ? "true" : "false"}&force=${force ? "true" : "false"}`
+    ),
+  getDailyBriefingGreatReads: (force = false) =>
+    request<import("./types").DailyBriefingGreatReads>(
+      `/api/system/daily-briefing/great-reads?force=${force ? "true" : "false"}`
+    ),
+  cycleDailyBriefingGreatRead: () =>
+    request<import("./types").DailyBriefingGreatReads>(
+      "/api/system/daily-briefing/great-reads/cycle",
+      { method: "POST" }
     ),
   sendDailyBriefingTelegram: (liveSports = true) =>
     request<import("./types").DailyBriefingTelegramResponse>(
@@ -279,6 +288,9 @@ export const coreApi = {
     force?: boolean;
     liveSports?: boolean;
   }): Promise<{ blob: Blob; model: string; voice: string; cached: boolean }> => {
+    if (import.meta.env.VITE_DEMO_MODE === "true") {
+      throw new Error("Spoken audio narration requires a local Credenza server with Gemini TTS.");
+    }
     const qs = new URLSearchParams({
       voice: opts?.voice || "Charon",
       force: opts?.force ? "true" : "false",

@@ -123,7 +123,7 @@ export const GlobalBriefCard: React.FC<Props> = ({
                     {tb.theater}
                   </span>
                   <span
-                    className={`px-1.5 py-0.2 rounded border text-[9px] font-bold ${alertBadgeStyle(
+                    className={`px-1.5 py-0.5 rounded border text-[9px] font-bold ${alertBadgeStyle(
                       tb.status
                     )}`}
                   >
@@ -191,7 +191,7 @@ export const GlobalBriefCard: React.FC<Props> = ({
                     : `Generated ${formatRelativeTime(brief.generated_at)} · ${brief.model}`}
                 </span>
                 {hasNewerIntel && (
-                  <span className="px-1.5 py-0.2 rounded bg-amber-500/15 border border-amber-500/35 text-amber-300 text-[10px] font-medium">
+                  <span className="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/35 text-amber-300 text-[10px] font-medium">
                     Newer intel available
                   </span>
                 )}
@@ -393,7 +393,7 @@ export const GlobalBriefCard: React.FC<Props> = ({
                     <div key={upd.id} className="rounded-lg border border-slate-800 bg-slate-950/60 p-2.5 space-y-1">
                       <div className="flex items-center justify-between gap-2 text-[10px]">
                         <span className="text-cyan-300 font-semibold">{formatRelativeTime(upd.generated_at)}</span>
-                        <span className={`px-1.5 py-0.2 rounded border font-bold ${alertBadgeStyle(upd.overall_posture)}`}>
+                        <span className={`px-1.5 py-0.5 rounded border font-bold ${alertBadgeStyle(upd.overall_posture)}`}>
                           {upd.overall_posture}
                         </span>
                       </div>

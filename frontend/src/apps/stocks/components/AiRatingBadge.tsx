@@ -55,7 +55,7 @@ export const AiRatingBadge: React.FC<Props> = ({
       className={`inline-flex items-center gap-1 rounded border font-semibold whitespace-nowrap ${tierStyle(
         verdict
       )} ${
-        compact ? "px-1.5 py-0.2 text-[9px] leading-tight" : "px-2 py-0.5 text-[10px]"
+        compact ? "px-1.5 py-0.5 text-[9px] leading-tight" : "px-2 py-0.5 text-[10px]"
       }`}
     >
       <Sparkles className={compact ? "w-2.5 h-2.5 shrink-0" : "w-3 h-3 shrink-0"} />

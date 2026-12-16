@@ -239,6 +239,10 @@ export const LiveVoicePanel: React.FC<Props> = ({
 
   const startCall = async () => {
     if (status !== "idle") return;
+    if (import.meta.env.VITE_DEMO_MODE === "true") {
+      setErr("Live Voice streaming requires a local Credenza server with Gemini Live API.");
+      return;
+    }
     setErr(null);
     setSavedNotice(null);
     setStatus("connecting");

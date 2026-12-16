@@ -40,6 +40,7 @@ __pycache__/
 # Node / Frontend builds
 node_modules/
 dist/
+dist-demo/
 .vite/
 *.tsbuildinfo
 

@@ -891,7 +891,7 @@ export const StockListsPage: React.FC<Props> = ({
                         <div className="flex items-center gap-1.5 flex-wrap">
                           <span className="font-bold text-cyan-300">{s.symbol}</span>
                           {ownedSymbols?.has(s.symbol) && (
-                            <span className="px-1.5 py-0.2 rounded bg-cyan-500/20 border border-cyan-500/40 text-cyan-300 text-[9px] font-bold">
+                            <span className="px-1.5 py-0.5 rounded bg-cyan-500/20 border border-cyan-500/40 text-cyan-300 text-[9px] font-bold">
                               OWNED
                             </span>
                           )}
@@ -915,7 +915,7 @@ export const StockListsPage: React.FC<Props> = ({
                         </div>
                         {s.signal_tier && (
                           <span
-                            className={`inline-block mt-0.5 px-1.5 py-0.2 rounded border text-[9px] font-semibold ${tierStyle(
+                            className={`inline-block mt-0.5 px-1.5 py-0.5 rounded border text-[9px] font-semibold ${tierStyle(
                               s.signal_tier
                             )}`}
                           >

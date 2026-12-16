@@ -606,7 +606,7 @@ export const DraftBoardPage: React.FC<Props> = ({
                           <div className="flex items-center justify-between gap-1">
                             <span className="text-xs font-bold text-slate-100">{row.position}</span>
                             <span
-                              className={`px-1.5 py-0.2 rounded text-[9px] font-bold uppercase ${
+                              className={`px-1.5 py-0.5 rounded text-[9px] font-bold uppercase ${
                                 row.scarcity_tier === "critical"
                                   ? "bg-rose-500/20 text-rose-300"
                                   : row.scarcity_tier === "high"
@@ -918,7 +918,7 @@ export const DraftBoardPage: React.FC<Props> = ({
                               />
                               {p.likely_gone_before_next && (
                                 <span
-                                  className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded bg-amber-500/15 border border-amber-500/30 text-[9px] text-amber-300 font-semibold"
+                                  className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-[9px] text-amber-300 font-semibold"
                                   title="ADP is earlier than your next scheduled snake turn"
                                 >
                                   <AlertTriangle className="w-2.5 h-2.5" /> Likely Gone

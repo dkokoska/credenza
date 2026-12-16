@@ -368,7 +368,7 @@ export const PhotoCastModal: React.FC<Props> = ({
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="font-semibold text-slate-100 truncate">{dev.name}</span>
-                          <span className={`px-1.5 py-0.2 rounded border text-[10px] font-medium ${badge.cls}`}>
+                          <span className={`px-1.5 py-0.5 rounded border text-[10px] font-medium ${badge.cls}`}>
                             {badge.label}
                           </span>
                         </div>
@@ -474,7 +474,7 @@ export const PhotoCastModal: React.FC<Props> = ({
                           <div className="min-w-0">
                             <div className="flex items-center gap-2">
                               <span className="font-semibold text-slate-100 truncate">{d.name}</span>
-                              <span className={`px-1.5 py-0.2 rounded border text-[9.5px] ${badge.cls}`}>
+                              <span className={`px-1.5 py-0.5 rounded border text-[9.5px] ${badge.cls}`}>
                                 {badge.label}
                               </span>
                             </div>

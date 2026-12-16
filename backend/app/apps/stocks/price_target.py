@@ -962,6 +962,7 @@ def backfill_baseline_price_targets(conn: sqlite3.Connection) -> int:
         FROM stocks
         WHERE is_benchmark = 0
           AND model_updated_at IS NULL
+          AND COALESCE(model_pt_is_custom, 0) = 0
           AND price IS NOT NULL AND price > 0
           AND ((pe_fwd IS NOT NULL AND pe_fwd > 0) OR (price_to_cf IS NOT NULL AND price_to_cf > 0))
         """
@@ -1058,7 +1059,9 @@ def backfill_baseline_price_targets(conn: sqlite3.Connection) -> int:
                 model_base_target = ?,
                 model_bull_target = ?,
                 model_asymmetry_rr = ?
-            WHERE symbol = ? AND model_updated_at IS NULL
+            WHERE symbol = ?
+              AND model_updated_at IS NULL
+              AND COALESCE(model_pt_is_custom, 0) = 0
             """,
             updates,
         )

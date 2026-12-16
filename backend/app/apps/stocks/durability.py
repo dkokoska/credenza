@@ -729,7 +729,7 @@ def get_stock_durability(
                 if (now - ts).total_seconds() < _DURABILITY_TTL_SECONDS:
                     try:
                         chk = conn.execute(
-                            "SELECT model_updated_at FROM stocks WHERE symbol = ?",
+                            "SELECT model_updated_at, price FROM stocks WHERE symbol = ?",
                             (sym,),
                         ).fetchone()
                         if chk is not None and chk["model_updated_at"] is None:
@@ -741,6 +741,14 @@ def get_stock_durability(
                                 cached.get("price_target"),
                                 str(cached.get("updated_at") or now.isoformat()),
                             )
+                        from .pt_builder import apply_custom_pt_overlay
+
+                        out_cached = dict(cached)
+                        cur_px = _safe_float(chk["price"]) if chk is not None else None
+                        out_cached["price_target"] = apply_custom_pt_overlay(
+                            conn, sym, cur_px, cached.get("price_target")
+                        )
+                        return out_cached
                     except Exception:
                         pass
                     return cached
@@ -882,7 +890,7 @@ def get_stock_durability(
         _persist_durability_snapshot(conn, sym, score, risk, price_target, now.isoformat())
 
     target_history = get_price_target_history(conn, sym)
-    payload: Dict[str, Any] = {
+    cache_payload: Dict[str, Any] = {
         "symbol": sym,
         "durability_score": score,
         "cycle_risk_level": risk,
@@ -908,7 +916,17 @@ def get_stock_durability(
             while len(_DURABILITY_CACHE) >= _MAX_DURABILITY_ENTRIES:
                 oldest = min(_DURABILITY_CACHE, key=lambda k: _DURABILITY_CACHE[k][0])
                 _DURABILITY_CACHE.pop(oldest, None)
-            _DURABILITY_CACHE[sym] = (now, payload)
+            _DURABILITY_CACHE[sym] = (now, cache_payload)
+
+    payload = dict(cache_payload)
+    try:
+        from .pt_builder import apply_custom_pt_overlay
+
+        payload["price_target"] = apply_custom_pt_overlay(
+            conn, sym, current_price, price_target
+        )
+    except Exception:
+        pass
 
     return payload
 
@@ -922,7 +940,13 @@ def _persist_durability_snapshot(
     now_iso: str,
 ) -> None:
     try:
-        if price_target is not None:
+        cust_row = conn.execute(
+            "SELECT COALESCE(model_pt_is_custom, 0) AS is_custom FROM stocks WHERE symbol = ?",
+            (sym,),
+        ).fetchone()
+        is_custom = bool(cust_row and int(cust_row["is_custom"] or 0) == 1)
+
+        if price_target is not None and not is_custom:
             conn.execute(
                 """
                 UPDATE stocks

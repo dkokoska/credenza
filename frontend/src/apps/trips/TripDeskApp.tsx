@@ -257,6 +257,41 @@ export const TripDeskApp: React.FC<AppShellProps> = ({ activeTab, onNavigateHash
               )}
               <a
                 href={`/api/trips/${activeTrip.id}/export.ics`}
+                onClick={(e) => {
+                  if (import.meta.env.VITE_DEMO_MODE === "true") {
+                    e.preventDefault();
+                    const lines = [
+                      "BEGIN:VCALENDAR",
+                      "VERSION:2.0",
+                      "PRODID:-//Credenza//Wayfinder Demo//EN",
+                    ];
+                    const items = detail?.items || [];
+                    const baseDate = new Date(`${activeTrip.start_date}T00:00:00`);
+                    for (const it of items) {
+                      const d = new Date(baseDate.getTime() + Math.max(0, it.day_number - 1) * 86_400_000);
+                      const ymd = d.toISOString().slice(0, 10).replace(/-/g, "");
+                      const startHm = (it.start_time || "09:00").replace(/:/g, "").padEnd(4, "0").slice(0, 4);
+                      const endHm = (it.end_time || "11:00").replace(/:/g, "").padEnd(4, "0").slice(0, 4);
+                      lines.push(
+                        "BEGIN:VEVENT",
+                        `UID:credenza-trip-${activeTrip.id}-${it.id}@demo`,
+                        `DTSTART:${ymd}T${startHm}00`,
+                        `DTEND:${ymd}T${endHm}00`,
+                        `SUMMARY:${it.title}`,
+                        `LOCATION:${[it.venue_name, it.address].filter(Boolean).join(" - ")}`,
+                        "END:VEVENT"
+                      );
+                    }
+                    lines.push("END:VCALENDAR");
+                    const blob = new Blob([lines.join("\r\n")], { type: "text/calendar;charset=utf-8" });
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement("a");
+                    a.href = url;
+                    a.download = `${activeTrip.name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}.ics`;
+                    a.click();
+                    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+                  }
+                }}
                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200"
               >
                 <Calendar className="w-3.5 h-3.5" />

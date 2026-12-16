@@ -31,6 +31,7 @@ from .schema import (
 from .market_data import fetch_chart_series, fetch_extended_quotes, fetch_stock_catalysts
 from .markets import get_markets_overview, summarize_opening_tape_for_ai
 from .news import get_recent_form4_symbols, get_wsj_news, get_wsj_news_for_stock
+from .playbook import format_investor_profile_for_ai, format_investor_profile_prompt_block
 
 
 def _clean_tickers(val: Any, limit: int = 10) -> List[str]:
@@ -573,6 +574,10 @@ def generate_morning_brief(
     api_key = "" if local_only else _require_gemini_key(conn)
     ctx = _collect_brief_context(conn, force_refresh_live=force_refresh)
 
+    port_cash = (ctx.get("portfolio") or {}).get("cash") if isinstance(ctx.get("portfolio"), dict) else None
+    investor_ctx = format_investor_profile_for_ai(conn, cash=port_cash)
+    investor_block = format_investor_profile_prompt_block(conn, cash=port_cash)
+
     data_payload = {
         "market_date_et": ctx["market_date_et"],
         "session_label": ctx["session_label"],
@@ -580,6 +585,7 @@ def generate_morning_brief(
         "tactical_outlook": ctx["tactical_outlook"],
         "portfolio": ctx["portfolio"],
         "prebuy": ctx["prebuy"],
+        "investor_playbook": investor_ctx,
         "headlines": ctx["headlines"],
         "youtube_analyses": ctx["youtube_analyses"],
         "top_scored_stocks": ctx["top_scored_stocks"],
@@ -589,9 +595,11 @@ def generate_morning_brief(
 
     prompt = (
         "You are a senior macro strategist and equity portfolio manager writing the morning briefing for an institutional terminal.\n"
-        "Synthesize today's global market action, 23x5 US equity futures / opening_tape regime, sentiment internals, 2-5D tactical_outlook, financial news, macro YouTube analyses, top quant-scored watchlist setups, unstaged Bargain & Capitulation setups, AND the user's live portfolio book and Pre-Buy staged entries.\n"
+        "Synthesize today's global market action, 23x5 US equity futures / opening_tape regime, sentiment internals, 2-5D tactical_outlook, financial news, macro YouTube analyses, top quant-scored watchlist setups, unstaged Bargain & Capitulation setups, AND the user's live portfolio book, Pre-Buy staged entries, and personal investor_playbook.\n"
+        "Respect the Opportunistic Barbell cash buffer (distinguish permanent safety cash from deployable equity cash), holding sleeves (core vs swing vs turnaround), sector cap, target beta band, and minimum buy hurdles.\n"
         "Whenever opening_tape.session is 'premarket', 'overnight', or 'afterhours', lead with live 23x5 US equity futures (ES/NQ/YM/RTY) and overnight Europe/Asia/VIX/10Y drivers to frame the expected opening posture rather than only recapping the prior cash close.\n"
-        "Ground your action_calls in concrete portfolio stop/target alerts, cash cushion, tactical tranche sizing, and Pre-Buy proximity — explicitly recommend 'Hold / Wait' when discipline favors sitting on hands.\n\n"
+        "Ground your action_calls in concrete portfolio stop/target alerts, deployable cash cushion, tactical tranche sizing, and Pre-Buy proximity — explicitly recommend 'Hold / Wait' when discipline favors sitting on hands.\n\n"
+        f"{investor_block}\n\n"
         f"Data Context:\n{json.dumps(data_payload, default=str)}\n\n"
         "Return a valid JSON object with these exact keys:\n"
         '- "headline": crisp 1-sentence morning headline\n'
@@ -928,25 +936,27 @@ def generate_stock_memo(
         personal_ctx["personal_notes"] = stock.get("notes").strip()
     try:
         h_row = conn.execute(
-            "SELECT shares, avg_cost, notes FROM portfolio_holdings WHERE symbol = ?",
+            "SELECT shares, avg_cost, notes, COALESCE(sleeve, 'core') AS sleeve FROM portfolio_holdings WHERE symbol = ?",
             (sym,),
         ).fetchone()
         if h_row:
             personal_ctx["portfolio_position"] = {
                 "shares": float(h_row["shares"]),
                 "avg_cost": float(h_row["avg_cost"]),
+                "sleeve": h_row["sleeve"],
                 "notes": h_row["notes"] or "",
             }
     except Exception:
         pass
     try:
         pb_row = conn.execute(
-            "SELECT stage, target_entry, stop_loss, price_target, planned_amount, notes FROM prebuy_items WHERE symbol = ?",
+            "SELECT stage, COALESCE(sleeve, 'core') AS sleeve, target_entry, stop_loss, price_target, planned_amount, notes FROM prebuy_items WHERE symbol = ?",
             (sym,),
         ).fetchone()
         if pb_row:
             personal_ctx["prebuy_plan"] = {
                 "stage": pb_row["stage"],
+                "sleeve": pb_row["sleeve"],
                 "target_entry": pb_row["target_entry"],
                 "stop_loss": pb_row["stop_loss"],
                 "price_target": pb_row["price_target"],
@@ -1060,6 +1070,9 @@ def generate_stock_memo(
     except Exception:
         durability_ctx = {}
 
+    investor_block = format_investor_profile_prompt_block(conn)
+    investor_ctx = format_investor_profile_for_ai(conn)
+
     memo_context = {
         "fundamentals_and_scores": stock,
         "company_profile_and_margins": company_profile_ctx,
@@ -1070,6 +1083,7 @@ def generate_stock_memo(
         "sector_peers_context": sector_peers_ctx,
         "insider_activity": insider_ctx,
         "personal_context": personal_ctx,
+        "investor_playbook": investor_ctx,
         "score_trend": score_trend_ctx,
         "technical_levels": technical_levels_ctx,
         "market_sentiment": market_sentiment_ctx,
@@ -1086,8 +1100,9 @@ def generate_stock_memo(
 
     prompt = (
         f"You are an institutional equity research analyst writing a focused Investment Memo for {sym}.\n"
-        "Base your analysis strictly on the quantitative fundamentals, 4-pillar scores, financial trajectory & margins, EPS surprise history, sector peer medians, insider Form 4 filings, personal notes/trade plan, technical momentum, market sentiment, analyst targets, news, video commentary, durability/cycle-risk signals, and any SEC filing diffs below.\n"
-        "Explicitly evaluate multi-year/quarterly revenue, margin & FCF trajectory, consensus deceleration (0Y vs +1Y), estimate revision velocity, peak-margin vs mid-cycle P/E distortion, inventory/receivables trends, ecosystem customer capex trends, YoY filing language drift if available, our proprietary cycle-adjusted Bear/Base/Bull price_target (and how its dynamic anchor weighting compares vs Wall Street analyst_targets), relative valuation vs sector_peers_context, insider signals, and any user personal_context. Factor score_trend and market_sentiment into entry_timing.\n\n"
+        "Base your analysis strictly on the quantitative fundamentals, 4-pillar scores, financial trajectory & margins, EPS surprise history, sector peer medians, insider Form 4 filings, personal notes/trade plan/sleeve, personal investor_playbook hurdles, technical momentum, market sentiment, analyst targets, news, video commentary, durability/cycle-risk signals, and any SEC filing diffs below.\n"
+        "Explicitly evaluate multi-year/quarterly revenue, margin & FCF trajectory, consensus deceleration (0Y vs +1Y), estimate revision velocity, peak-margin vs mid-cycle P/E distortion, inventory/receivables trends, ecosystem customer capex trends, YoY filing language drift if available, our proprietary cycle-adjusted Bear/Base/Bull price_target (and how its dynamic anchor weighting compares vs Wall Street analyst_targets, including whether upside/R:R clears the user's minimum buy hurdles), relative valuation vs sector_peers_context, insider signals, and any user personal_context. Factor score_trend and market_sentiment into entry_timing.\n\n"
+        f"{investor_block}\n\n"
         f"Stock Data:\n{json.dumps(memo_context, default=str)}\n\n"
         "Return a valid JSON object with these exact keys:\n"
         '- "verdict": one of "Strong Buy", "Buy", "Hold / Watch", or "Avoid"\n'
@@ -1339,10 +1354,13 @@ def ask_copilot(
         if m.get("content")
     )
 
+    investor_block = format_investor_profile_prompt_block(conn, cash=portfolio_ctx.get("cash"))
+
     prompt = (
         "You are StockPicker Terminal AI, a sharp quantitative equity & macro research copilot.\n"
         "Answer the user's question accurately using ONLY the live database snapshot below (do not invent stock numbers not in the context).\n"
         "Keep answers concise, scannable, and data-backed.\n\n"
+        f"{investor_block}\n\n"
         f"Watchlist Summary ({len(all_stocks)} stocks): {json.dumps(tier_counts)}\n"
         + (f"Currently Open Stock Detail: {json.dumps(active_ctx, default=str)}\n" if active_ctx else "")
         + f"User Portfolio: {json.dumps(portfolio_ctx, default=str)}\n"

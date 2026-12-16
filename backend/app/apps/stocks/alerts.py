@@ -1,21 +1,33 @@
 from datetime import date, datetime, timedelta, timezone
 import json
 import sqlite3
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
+from zoneinfo import ZoneInfo
 
 from .portfolio import get_portfolio_summary
 from .prebuy import get_prebuy_summary
 from .schema import get_score_deltas_7d
 
+_ET_TZ = ZoneInfo("America/New_York")
+_PERSISTENT_DISMISSED_KEY = "alerts_dismissed_persistent"
+_PERSISTENT_ALERT_PREFIXES = ("FILING_ESCALATING:", "VIDEO_SIGNAL:", "NEWS_PULSE_FLIP:")
 
-def _today_dismissed_key() -> str:
-    return f"alerts_dismissed:{datetime.now(timezone.utc).strftime('%Y-%m-%d')}"
+
+def _today_dismissed_key(now_utc: Optional[datetime] = None) -> str:
+    base = now_utc or datetime.now(timezone.utc)
+    if base.tzinfo is None:
+        base = base.replace(tzinfo=timezone.utc)
+    return f"alerts_dismissed:{base.astimezone(_ET_TZ).strftime('%Y-%m-%d')}"
 
 
-def _load_dismissed_ids(conn: sqlite3.Connection) -> Set[str]:
+def _is_persistent_alert_id(alert_id: str) -> bool:
+    return str(alert_id or "").startswith(_PERSISTENT_ALERT_PREFIXES)
+
+
+def _load_id_set(conn: sqlite3.Connection, cache_key: str) -> Set[str]:
     row = conn.execute(
         "SELECT payload_json FROM ai_cache WHERE cache_key = ?",
-        (_today_dismissed_key(),),
+        (cache_key,),
     ).fetchone()
     if not row or not row["payload_json"]:
         return set()
@@ -30,7 +42,7 @@ def _load_dismissed_ids(conn: sqlite3.Connection) -> Set[str]:
     return set()
 
 
-def _save_dismissed_ids(conn: sqlite3.Connection, ids: Set[str]) -> None:
+def _save_id_set(conn: sqlite3.Connection, cache_key: str, ids: Set[str]) -> None:
     now_iso = datetime.now(timezone.utc).isoformat()
     conn.execute(
         """
@@ -40,9 +52,34 @@ def _save_dismissed_ids(conn: sqlite3.Connection, ids: Set[str]) -> None:
             payload_json = excluded.payload_json,
             created_at = excluded.created_at
         """,
-        (_today_dismissed_key(), json.dumps({"ids": sorted(ids)}), now_iso),
+        (cache_key, json.dumps({"ids": sorted(ids)}), now_iso),
     )
     conn.commit()
+
+
+def _load_dismissed_ids(conn: sqlite3.Connection) -> Set[str]:
+    return _load_id_set(conn, _today_dismissed_key()) | _load_id_set(conn, _PERSISTENT_DISMISSED_KEY)
+
+
+def _record_dismissed_ids(conn: sqlite3.Connection, new_ids: Iterable[str]) -> None:
+    clean = [str(x).strip() for x in new_ids if str(x or "").strip()]
+    if not clean:
+        return
+    daily_new = {x for x in clean if not _is_persistent_alert_id(x)}
+    persistent_new = {x for x in clean if _is_persistent_alert_id(x)}
+
+    if daily_new:
+        today_key = _today_dismissed_key()
+        existing_daily = _load_id_set(conn, today_key)
+        existing_daily.update(daily_new)
+        _save_id_set(conn, today_key, existing_daily)
+
+    if persistent_new:
+        existing_persistent = _load_id_set(conn, _PERSISTENT_DISMISSED_KEY)
+        existing_persistent.update(persistent_new)
+        if len(existing_persistent) > 500:
+            existing_persistent = set(sorted(existing_persistent)[-500:])
+        _save_id_set(conn, _PERSISTENT_DISMISSED_KEY, existing_persistent)
 
 
 def _days_until(date_str: Optional[str]) -> Optional[int]:
@@ -52,7 +89,7 @@ def _days_until(date_str: Optional[str]) -> Optional[int]:
     if len(raw) < 10:
         return None
     try:
-        return (date.fromisoformat(raw) - datetime.now(timezone.utc).date()).days
+        return (date.fromisoformat(raw) - datetime.now(_ET_TZ).date()).days
     except ValueError:
         return None
 
@@ -67,7 +104,7 @@ def get_stock_alerts(conn: sqlite3.Connection) -> Dict[str, Any]:
     deltas = get_score_deltas_7d(conn)
 
     # Pre-load cached SEC YoY filing diffs for portfolio holdings
-    filing_drift_map: Dict[str, str] = {}
+    filing_drift_map: Dict[str, Tuple[str, str]] = {}
     held_syms = [h["symbol"] for h in portfolio.get("holdings", [])]
     if held_syms:
         keys = [f"filing_diff_latest:{sym}" for sym in held_syms]
@@ -81,7 +118,13 @@ def get_stock_alerts(conn: sqlite3.Connection) -> Dict[str, Any]:
             try:
                 payload = json.loads(dr["payload_json"] or "{}")
                 if payload.get("risk_drift") == "Escalating":
-                    filing_drift_map[sym] = str(payload.get("headline") or "YoY risk language escalated")
+                    headline = str(payload.get("headline") or "YoY risk language escalated")
+                    version = str(
+                        payload.get("current_accession")
+                        or payload.get("current_filing_date")
+                        or ""
+                    ).strip()
+                    filing_drift_map[sym] = (headline, version)
             except Exception:
                 pass
 
@@ -116,9 +159,10 @@ def get_stock_alerts(conn: sqlite3.Connection) -> Dict[str, Any]:
             }
         )
 
-    # 1-6. Portfolio Holdings Discipline & Risk Alerts
+    # 1-6. Portfolio Holdings Discipline & Risk Alerts (sleeve-aware)
     for h in portfolio.get("holdings", []):
         sym = h["symbol"]
+        sleeve = str(h.get("sleeve") or "core").strip().lower()
         px = h.get("price")
         sl = h.get("stop_loss")
         pt = h.get("price_target")
@@ -140,16 +184,39 @@ def get_stock_alerts(conn: sqlite3.Connection) -> Dict[str, Any]:
                     "portfolio",
                 )
             elif stop_dist <= 0.03:
-                _push(
-                    f"NEAR_STOP:{sym}",
-                    sym,
-                    "NEAR_STOP",
-                    "warning",
-                    f"{sym} within {stop_dist * 100:.1f}% of stop",
-                    f"Live ${px:.2f} sits just above stop ${sl:.2f}.",
-                    f"+{stop_dist * 100:.1f}% buffer",
-                    "portfolio",
-                )
+                if sleeve == "core":
+                    _push(
+                        f"NEAR_STOP:{sym}",
+                        sym,
+                        "NEAR_STOP",
+                        "warning",
+                        f"{sym} (Core) near soft stop — verify thesis",
+                        f"Live ${px:.2f} sits {stop_dist * 100:.1f}% above ${sl:.2f}. Core compounder: confirm thesis vs trim.",
+                        f"+{stop_dist * 100:.1f}% buffer",
+                        "portfolio",
+                    )
+                elif sleeve == "turnaround":
+                    _push(
+                        f"NEAR_STOP:{sym}",
+                        sym,
+                        "NEAR_STOP",
+                        "warning",
+                        f"{sym} (Turnaround) near wide stop",
+                        f"Live ${px:.2f} sits {stop_dist * 100:.1f}% above ${sl:.2f}. Monitor turnaround milestones rather than hair-trigger stop.",
+                        f"+{stop_dist * 100:.1f}% buffer",
+                        "portfolio",
+                    )
+                else:
+                    _push(
+                        f"NEAR_STOP:{sym}",
+                        sym,
+                        "NEAR_STOP",
+                        "warning",
+                        f"{sym} within {stop_dist * 100:.1f}% of stop",
+                        f"Live ${px:.2f} sits just above stop ${sl:.2f}.",
+                        f"+{stop_dist * 100:.1f}% buffer",
+                        "portfolio",
+                    )
 
         if target_dist is not None and target_dist <= 0 and pt is not None and px is not None:
             _push(
@@ -162,7 +229,7 @@ def get_stock_alerts(conn: sqlite3.Connection) -> Dict[str, Any]:
                 f"Target ${pt:.2f}",
                 "portfolio",
             )
-        elif dur_score is not None and m_base is not None and px is not None and px >= m_base:
+        elif sleeve != "core" and dur_score is not None and m_base is not None and px is not None and px >= m_base:
             _push(
                 f"MODEL_BASE_HIT:{sym}",
                 sym,
@@ -188,7 +255,7 @@ def get_stock_alerts(conn: sqlite3.Connection) -> Dict[str, Any]:
             )
 
         rsi = h.get("rsi_14")
-        if rsi is not None and rsi >= 75.0:
+        if sleeve != "core" and rsi is not None and rsi >= 75.0:
             _push(
                 f"OVERBOUGHT:{sym}",
                 sym,
@@ -214,16 +281,36 @@ def get_stock_alerts(conn: sqlite3.Connection) -> Dict[str, Any]:
             )
 
         if sym in filing_drift_map:
+            headline, version = filing_drift_map[sym]
+            alert_id = f"FILING_ESCALATING:{sym}:{version}" if version else f"FILING_ESCALATING:{sym}"
             _push(
-                f"FILING_ESCALATING:{sym}",
+                f"FILING_ESCALATING:{sym}:{version}" if version else f"FILING_ESCALATING:{sym}",
                 sym,
                 "FILING_ESCALATING",
                 "warning",
                 f"{sym} 10-Q/K risk drift escalating",
-                filing_drift_map[sym],
+                headline,
                 "SEC Drift",
                 "detail",
             )
+
+    max_sec_pct = float(portfolio.get("max_sector_weight_pct") or 35.0)
+    sec_weight_lookup = {
+        str(sw.get("sector")): float(sw.get("weight_pct") or 0.0)
+        for sw in (portfolio.get("sector_weights") or [])
+    }
+    for sec_name in portfolio.get("sector_cap_breaches") or []:
+        wt = sec_weight_lookup.get(sec_name, max_sec_pct)
+        _push(
+            f"SECTOR_CAP_BREACH:{sec_name}",
+            sec_name.upper(),
+            "SECTOR_CAP",
+            "warning",
+            f"{sec_name} sector weight {wt:.1f}% > {max_sec_pct:.0f}% cap",
+            f"Holdings in {sec_name} exceed your {max_sec_pct:.0f}% sector cap. Avoid adding more sector exposure until rebalanced.",
+            f"{wt:.1f}%",
+            "portfolio",
+        )
 
     # 7-8. Pre-Buy Staging Alerts
     for it in prebuy.get("items", []):
@@ -415,7 +502,15 @@ def get_stock_alerts(conn: sqlite3.Connection) -> Dict[str, Any]:
 def dismiss_stock_alert(conn: sqlite3.Connection, alert_id: str) -> Dict[str, Any]:
     clean_id = (alert_id or "").strip()
     if clean_id:
-        dismissed = _load_dismissed_ids(conn)
-        dismissed.add(clean_id)
-        _save_dismissed_ids(conn, dismissed)
+        _record_dismissed_ids(conn, [clean_id])
+    return get_stock_alerts(conn)
+
+
+def dismiss_all_stock_alerts(conn: sqlite3.Connection) -> Dict[str, Any]:
+    for _ in range(3):
+        current = get_stock_alerts(conn)
+        active_ids = [str(a["id"]) for a in current.get("alerts") or [] if a.get("id")]
+        if not active_ids:
+            return current
+        _record_dismissed_ids(conn, active_ids)
     return get_stock_alerts(conn)

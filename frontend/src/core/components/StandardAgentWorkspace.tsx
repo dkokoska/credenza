@@ -13,6 +13,7 @@ import {
   Send,
   Trash2,
 } from "lucide-react";
+import { request } from "../http";
 import type { AppId } from "../types";
 import { FormattedMarkdown } from "./FormattedMarkdown";
 import { LiveVoicePanel } from "./LiveVoicePanel";
@@ -142,15 +143,7 @@ const LEVEL_BADGE: Record<string, string> = {
 };
 
 async function apiJson<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, {
-    headers: { "Content-Type": "application/json" },
-    ...init,
-  });
-  if (!res.ok) {
-    const body = await res.json().catch(() => ({}));
-    throw new Error(body.detail || `Request failed (${res.status})`);
-  }
-  return (await res.json()) as T;
+  return request<T>(url, init);
 }
 
 export const StandardAgentWorkspace: React.FC<Props> = ({

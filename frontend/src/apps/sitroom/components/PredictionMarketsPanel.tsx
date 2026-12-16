@@ -46,7 +46,7 @@ export const PredictionMarketsPanel: React.FC<Props> = ({
                 {title}
               </h3>
               {degraded && (
-                <span className="px-1.5 py-0.2 rounded bg-amber-500/15 border border-amber-500/35 text-[10px] text-amber-300">
+                <span className="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/35 text-[10px] text-amber-300">
                   Cached
                 </span>
               )}
@@ -131,7 +131,7 @@ export const PredictionMarketsPanel: React.FC<Props> = ({
                 <div className="space-y-1.5">
                   <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
                     <span
-                      className={`px-1.5 py-0.2 rounded border font-semibold ${
+                      className={`px-1.5 py-0.5 rounded border font-semibold ${
                         (m.source || "").toLowerCase() === "kalshi"
                           ? "bg-emerald-500/15 border-emerald-500/35 text-emerald-300"
                           : "bg-violet-500/15 border-violet-500/35 text-violet-300"
@@ -140,12 +140,12 @@ export const PredictionMarketsPanel: React.FC<Props> = ({
                       {m.source || "Polymarket"}
                     </span>
                     {showTheaterTag && (
-                      <span className="px-1.5 py-0.2 rounded bg-slate-800 border border-slate-700 text-slate-300">
+                      <span className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-300">
                         {THEATER_LABELS[m.theater] || m.theater}
                       </span>
                     )}
                     {m.outcome_label && (
-                      <span className="px-1.5 py-0.2 rounded bg-violet-500/15 border border-violet-500/35 text-violet-200 font-medium">
+                      <span className="px-1.5 py-0.5 rounded bg-violet-500/15 border border-violet-500/35 text-violet-200 font-medium">
                         {m.outcome_label}
                       </span>
                     )}
@@ -166,7 +166,7 @@ export const PredictionMarketsPanel: React.FC<Props> = ({
                     </div>
                     {hasDelta && delta != null && (
                       <span
-                        className={`px-1.5 py-0.2 rounded border text-[10px] font-semibold tabular-nums ${deltaClass}`}
+                        className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold tabular-nums ${deltaClass}`}
                       >
                         {delta > 0 ? "+" : ""}
                         {delta.toFixed(1)} pts 24h

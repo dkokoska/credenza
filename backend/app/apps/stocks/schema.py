@@ -85,6 +85,15 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
         "endgame_cash_months": 24,
         "endgame_irmaa_cliff_usd": 212000.0,
     },
+    "investor_profile": {
+        "permanent_cash_buffer_usd": 250000.0,
+        "max_sector_weight_pct": 35.0,
+        "target_beta_min": 0.85,
+        "target_beta_max": 1.15,
+        "min_upside_to_base_pct": 18.0,
+        "min_asymmetry_rr": 1.75,
+        "playbook_rules": [],
+    },
 }
 
 DEFAULT_YOUTUBE_CHANNELS: List[tuple[str, str, str, str]] = [
@@ -179,6 +188,7 @@ def init_schema(conn: sqlite3.Connection) -> None:
             cycle_risk_level TEXT,
             durability_score INTEGER,
             model_updated_at TEXT,
+            model_pt_is_custom INTEGER NOT NULL DEFAULT 0,
             last_updated TEXT
         );
 
@@ -261,6 +271,7 @@ def init_schema(conn: sqlite3.Connection) -> None:
             stop_loss REAL,
             price_target REAL,
             target_weight_pct REAL,
+            sleeve TEXT NOT NULL DEFAULT 'core',
             notes TEXT NOT NULL DEFAULT '',
             updated_at TEXT NOT NULL
         );
@@ -295,6 +306,7 @@ def init_schema(conn: sqlite3.Connection) -> None:
         CREATE TABLE IF NOT EXISTS prebuy_items (
             symbol TEXT PRIMARY KEY,
             stage TEXT NOT NULL DEFAULT 'ready',
+            sleeve TEXT NOT NULL DEFAULT 'core',
             target_entry REAL,
             stop_loss REAL,
             price_target REAL,
@@ -373,6 +385,37 @@ def init_schema(conn: sqlite3.Connection) -> None:
             model TEXT NOT NULL DEFAULT '',
             generated_at TEXT NOT NULL
         );
+
+        CREATE TABLE IF NOT EXISTS scoring_settings_history (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            changed_at TEXT NOT NULL,
+            preset_label TEXT NOT NULL DEFAULT 'Custom',
+            weights_json TEXT NOT NULL,
+            thresholds_json TEXT NOT NULL,
+            refresh_interval_minutes INTEGER NOT NULL DEFAULT 15,
+            summary TEXT NOT NULL DEFAULT '',
+            rescored_count INTEGER NOT NULL DEFAULT 0,
+            tier_counts_json TEXT NOT NULL DEFAULT '{}',
+            avg_score REAL
+        );
+        CREATE INDEX IF NOT EXISTS idx_scoring_settings_history_at
+            ON scoring_settings_history(changed_at DESC, id DESC);
+
+        CREATE TABLE IF NOT EXISTS custom_price_targets (
+            symbol TEXT PRIMARY KEY,
+            updated_at TEXT NOT NULL,
+            payload_json TEXT NOT NULL,
+            raw_pt REAL,
+            final_base_pt REAL NOT NULL,
+            bear_pt REAL NOT NULL,
+            bull_pt REAL NOT NULL,
+            asymmetry_rr REAL,
+            override_group TEXT,
+            cyclical_haircut_pct REAL NOT NULL DEFAULT 0,
+            mos_discount_pct REAL NOT NULL DEFAULT 0,
+            haircut_note TEXT NOT NULL DEFAULT '',
+            thesis_note TEXT NOT NULL DEFAULT ''
+        );
         """
     )
 
@@ -401,6 +444,8 @@ def init_schema(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE stocks ADD COLUMN durability_score INTEGER")
     if "model_updated_at" not in cols:
         conn.execute("ALTER TABLE stocks ADD COLUMN model_updated_at TEXT")
+    if "model_pt_is_custom" not in cols:
+        conn.execute("ALTER TABLE stocks ADD COLUMN model_pt_is_custom INTEGER NOT NULL DEFAULT 0")
     if "universe_pack" not in cols:
         conn.execute("ALTER TABLE stocks ADD COLUMN universe_pack TEXT DEFAULT 'sp500'")
 
@@ -411,6 +456,8 @@ def init_schema(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE portfolio_holdings ADD COLUMN price_target REAL")
     if "target_weight_pct" not in ph_cols:
         conn.execute("ALTER TABLE portfolio_holdings ADD COLUMN target_weight_pct REAL")
+    if "sleeve" not in ph_cols:
+        conn.execute("ALTER TABLE portfolio_holdings ADD COLUMN sleeve TEXT NOT NULL DEFAULT 'core'")
     if "created_at" not in ph_cols:
         conn.execute("ALTER TABLE portfolio_holdings ADD COLUMN created_at TEXT")
         conn.execute("UPDATE portfolio_holdings SET created_at = updated_at WHERE created_at IS NULL")
@@ -424,6 +471,8 @@ def init_schema(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE prebuy_items ADD COLUMN tranches_filled INTEGER NOT NULL DEFAULT 0")
     if "initial_planned_amount" not in pb_cols:
         conn.execute("ALTER TABLE prebuy_items ADD COLUMN initial_planned_amount REAL")
+    if "sleeve" not in pb_cols:
+        conn.execute("ALTER TABLE prebuy_items ADD COLUMN sleeve TEXT NOT NULL DEFAULT 'core'")
 
     for key, val in DEFAULT_SETTINGS.items():
         conn.execute(
@@ -472,6 +521,17 @@ def get_settings(conn: sqlite3.Connection) -> Dict[str, Any]:
             if k in merged_gr and v is not None:
                 merged_gr[k] = v
     result["guardrails"] = merged_gr
+
+    raw_prof = result.get("investor_profile")
+    merged_prof = {
+        **DEFAULT_SETTINGS["investor_profile"],
+        "playbook_rules": list(DEFAULT_SETTINGS["investor_profile"]["playbook_rules"]),
+    }
+    if isinstance(raw_prof, dict):
+        for k, v in raw_prof.items():
+            if k in merged_prof and v is not None:
+                merged_prof[k] = list(v) if k == "playbook_rules" and isinstance(v, list) else v
+    result["investor_profile"] = merged_prof
 
     core_cfg = get_core_settings(conn)
     core_key = str(core_cfg.get("gemini_api_key") or "").strip()
@@ -522,6 +582,253 @@ def save_settings(conn: sqlite3.Connection, payload: Dict[str, Any], commit: boo
     if commit:
         conn.commit()
     return get_settings(conn)
+
+
+SCORING_PRESETS: Tuple[Tuple[str, Tuple[int, int, int, int]], ...] = (
+    ("Balanced GARP", (30, 25, 20, 25)),
+    ("Value Focus", (45, 15, 25, 15)),
+    ("Growth & Momentum", (15, 45, 15, 25)),
+)
+_SIGNAL_TIERS = ("Strong Buy", "Buy", "Hold / Watch", "Caution")
+
+
+def _fmt_clean_num(val: Any) -> str:
+    try:
+        num = float(val)
+    except (TypeError, ValueError):
+        return str(val or 0)
+    if abs(num - round(num)) < 0.05:
+        return str(int(round(num)))
+    return f"{num:.1f}"
+
+
+def detect_scoring_preset(weights: Optional[Dict[str, Any]]) -> str:
+    if not isinstance(weights, dict):
+        return "Custom"
+    try:
+        tup = (
+            int(round(float(weights.get("valuation", 0)))),
+            int(round(float(weights.get("growth", 0)))),
+            int(round(float(weights.get("health", 0)))),
+            int(round(float(weights.get("technical", 0)))),
+        )
+    except (TypeError, ValueError):
+        return "Custom"
+    for label, target in SCORING_PRESETS:
+        if tup == target:
+            return label
+    return "Custom"
+
+
+def _query_scored_universe_stats(conn: sqlite3.Connection) -> Dict[str, Any]:
+    totals = conn.execute(
+        """
+        SELECT
+            COUNT(*) AS total_tracked,
+            COUNT(composite_score) AS scored_count,
+            ROUND(AVG(composite_score), 1) AS avg_score,
+            MAX(CASE WHEN composite_score IS NOT NULL THEN last_updated ELSE NULL END) AS last_scored_at
+        FROM stocks
+        WHERE is_benchmark = 0
+        """
+    ).fetchone()
+
+    tier_counts: Dict[str, int] = {tier: 0 for tier in _SIGNAL_TIERS}
+    tier_rows = conn.execute(
+        """
+        SELECT signal_tier, COUNT(*) AS cnt
+        FROM stocks
+        WHERE is_benchmark = 0 AND composite_score IS NOT NULL AND signal_tier IS NOT NULL
+        GROUP BY signal_tier
+        """
+    ).fetchall()
+    for tr in tier_rows:
+        tname = str(tr["signal_tier"] or "")
+        if tname in tier_counts:
+            tier_counts[tname] = int(tr["cnt"] or 0)
+
+    top_rows = conn.execute(
+        """
+        SELECT symbol, name, ROUND(composite_score, 1) AS composite_score, COALESCE(signal_tier, 'Hold / Watch') AS signal_tier, price
+        FROM stocks
+        WHERE is_benchmark = 0 AND composite_score IS NOT NULL
+        ORDER BY composite_score DESC, symbol ASC
+        LIMIT 5
+        """
+    ).fetchall()
+
+    return {
+        "total_tracked": int(totals["total_tracked"] or 0) if totals else 0,
+        "scored_count": int(totals["scored_count"] or 0) if totals else 0,
+        "avg_score": float(totals["avg_score"]) if totals and totals["avg_score"] is not None else None,
+        "last_scored_at": str(totals["last_scored_at"]) if totals and totals["last_scored_at"] else None,
+        "tier_counts": tier_counts,
+        "top_stocks": [
+            {
+                "symbol": str(r["symbol"]),
+                "name": str(r["name"] or ""),
+                "composite_score": float(r["composite_score"] or 0.0),
+                "signal_tier": str(r["signal_tier"] or "Hold / Watch"),
+                "price": float(r["price"]) if r["price"] is not None else None,
+            }
+            for r in top_rows
+        ],
+    }
+
+
+def list_scoring_settings_history(conn: sqlite3.Connection, limit: int = 20) -> List[Dict[str, Any]]:
+    lim = max(1, min(50, int(limit)))
+    rows = conn.execute(
+        """
+        SELECT id, changed_at, preset_label, weights_json, thresholds_json,
+               refresh_interval_minutes, summary, rescored_count, tier_counts_json, avg_score
+        FROM scoring_settings_history
+        ORDER BY id DESC
+        LIMIT ?
+        """,
+        (lim,),
+    ).fetchall()
+    out: List[Dict[str, Any]] = []
+    for r in rows:
+        try:
+            weights = json.loads(r["weights_json"] or "{}")
+        except Exception:
+            weights = dict(DEFAULT_SETTINGS["weights"])
+        try:
+            thresholds = json.loads(r["thresholds_json"] or "{}")
+        except Exception:
+            thresholds = dict(DEFAULT_SETTINGS["thresholds"])
+        try:
+            raw_tc = json.loads(r["tier_counts_json"] or "{}")
+        except Exception:
+            raw_tc = {}
+        tier_counts = {tier: int(raw_tc.get(tier, 0) or 0) for tier in _SIGNAL_TIERS}
+        out.append(
+            {
+                "id": int(r["id"]),
+                "changed_at": str(r["changed_at"] or ""),
+                "preset_label": str(r["preset_label"] or "Custom"),
+                "weights": weights,
+                "thresholds": thresholds,
+                "refresh_interval_minutes": int(r["refresh_interval_minutes"] or 15),
+                "summary": str(r["summary"] or ""),
+                "rescored_count": int(r["rescored_count"] or 0),
+                "tier_counts": tier_counts,
+                "avg_score": float(r["avg_score"]) if r["avg_score"] is not None else None,
+            }
+        )
+    return out
+
+
+def record_scoring_settings_change(
+    conn: sqlite3.Connection,
+    prev_cfg: Dict[str, Any],
+    new_cfg: Dict[str, Any],
+    rescored_count: int,
+) -> Dict[str, Any]:
+    prev_w = prev_cfg.get("weights") or dict(DEFAULT_SETTINGS["weights"])
+    new_w = new_cfg.get("weights") or dict(DEFAULT_SETTINGS["weights"])
+    prev_t = prev_cfg.get("thresholds") or dict(DEFAULT_SETTINGS["thresholds"])
+    new_t = new_cfg.get("thresholds") or dict(DEFAULT_SETTINGS["thresholds"])
+
+    diffs: List[str] = []
+    for key, label in (
+        ("valuation", "Val"),
+        ("growth", "Growth"),
+        ("health", "Health"),
+        ("technical", "Tech"),
+    ):
+        a = _fmt_clean_num(prev_w.get(key, 0))
+        b = _fmt_clean_num(new_w.get(key, 0))
+        if a != b:
+            diffs.append(f"{label} {a}% → {b}%")
+
+    for key, label in (
+        ("strong_buy", "Strong Buy"),
+        ("buy", "Buy"),
+        ("hold", "Hold"),
+    ):
+        a = _fmt_clean_num(prev_t.get(key, 0))
+        b = _fmt_clean_num(new_t.get(key, 0))
+        if a != b:
+            diffs.append(f"{label} {a} → {b}")
+
+    prev_int = int(prev_cfg.get("refresh_interval_minutes") or 15)
+    new_int = int(new_cfg.get("refresh_interval_minutes") or 15)
+    if prev_int != new_int:
+        diffs.append(f"Interval {prev_int}m → {new_int}m")
+
+    summary = " · ".join(diffs) if diffs else "Rescored with current settings"
+    preset_label = detect_scoring_preset(new_w)
+    stats = _query_scored_universe_stats(conn)
+    changed_at = datetime.now(timezone.utc).isoformat()
+
+    cur = conn.execute(
+        """
+        INSERT INTO scoring_settings_history (
+            changed_at, preset_label, weights_json, thresholds_json,
+            refresh_interval_minutes, summary, rescored_count, tier_counts_json, avg_score
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            changed_at,
+            preset_label,
+            json.dumps(new_w),
+            json.dumps(new_t),
+            new_int,
+            summary,
+            int(rescored_count),
+            json.dumps(stats["tier_counts"]),
+            stats["avg_score"],
+        ),
+    )
+    row_id = int(cur.lastrowid or 0)
+    conn.execute(
+        """
+        DELETE FROM scoring_settings_history
+        WHERE id NOT IN (
+            SELECT id FROM scoring_settings_history ORDER BY id DESC LIMIT 50
+        )
+        """
+    )
+    conn.commit()
+    return {
+        "id": row_id,
+        "changed_at": changed_at,
+        "preset_label": preset_label,
+        "weights": new_w,
+        "thresholds": new_t,
+        "refresh_interval_minutes": new_int,
+        "summary": summary,
+        "rescored_count": int(rescored_count),
+        "tier_counts": stats["tier_counts"],
+        "avg_score": stats["avg_score"],
+    }
+
+
+def get_scoring_overview(conn: sqlite3.Connection, limit: int = 20) -> Dict[str, Any]:
+    cfg = get_settings(conn)
+    stats = _query_scored_universe_stats(conn)
+    history = list_scoring_settings_history(conn, limit=limit)
+    weights = cfg.get("weights") or dict(DEFAULT_SETTINGS["weights"])
+    thresholds = cfg.get("thresholds") or dict(DEFAULT_SETTINGS["thresholds"])
+    return {
+        "current": {
+            "preset_label": detect_scoring_preset(weights),
+            "weights": weights,
+            "thresholds": thresholds,
+            "refresh_interval_minutes": int(cfg.get("refresh_interval_minutes") or 15),
+            "total_tracked": stats["total_tracked"],
+            "scored_count": stats["scored_count"],
+            "avg_score": stats["avg_score"],
+            "tier_counts": stats["tier_counts"],
+            "top_stocks": stats["top_stocks"],
+            "last_scored_at": stats["last_scored_at"],
+            "last_changed_at": history[0]["changed_at"] if history else None,
+        },
+        "history": history,
+    }
 
 
 def _default_eastern_trading_date() -> str:

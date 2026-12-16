@@ -496,19 +496,19 @@ export const OsintNewsPage: React.FC<Props> = ({ activeTheater, onChangeTheater,
                   </div>
                   {cl.summary && <p className="text-[11px] text-slate-300 leading-relaxed">{cl.summary}</p>}
                   <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-slate-400">
-                    <span className="px-1.5 py-0.2 rounded bg-slate-900 border border-slate-800 text-slate-300">
+                    <span className="px-1.5 py-0.5 rounded bg-slate-900 border border-slate-800 text-slate-300">
                       {THEATER_LABELS[cl.theater] || cl.theater}
                     </span>
-                    <span className="px-1.5 py-0.2 rounded bg-slate-900 border border-slate-800 tabular-nums">
+                    <span className="px-1.5 py-0.5 rounded bg-slate-900 border border-slate-800 tabular-nums">
                       {cl.source_count} source{cl.source_count === 1 ? "" : "s"}
                     </span>
                     {cl.actors.map((a) => (
-                      <span key={a} className="px-1.5 py-0.2 rounded bg-cyan-500/10 border border-cyan-500/25 text-cyan-300">
+                      <span key={a} className="px-1.5 py-0.5 rounded bg-cyan-500/10 border border-cyan-500/25 text-cyan-300">
                         {a}
                       </span>
                     ))}
                     {cl.locations.map((loc) => (
-                      <span key={loc} className="px-1.5 py-0.2 rounded bg-indigo-500/10 border border-indigo-500/25 text-indigo-300">
+                      <span key={loc} className="px-1.5 py-0.5 rounded bg-indigo-500/10 border border-indigo-500/25 text-indigo-300">
                         {loc}
                       </span>
                     ))}
@@ -648,16 +648,16 @@ export const OsintNewsPage: React.FC<Props> = ({ activeTheater, onChangeTheater,
                 <div className="space-y-1.5 flex-1 min-w-[260px]">
                   <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
                     <span
-                      className={`px-1.5 py-0.2 rounded border font-bold uppercase ${severityBadgeStyle(
+                      className={`px-1.5 py-0.5 rounded border font-bold uppercase ${severityBadgeStyle(
                         art.severity
                       )}`}
                     >
                       {art.severity}
                     </span>
-                    <span className="px-2 py-0.2 rounded bg-slate-800 border border-slate-700 text-slate-300">
+                    <span className="px-2 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-300">
                       {THEATER_LABELS[art.theater] || art.theater}
                     </span>
-                    <span className="px-2 py-0.2 rounded bg-slate-900 border border-slate-800 text-slate-400">
+                    <span className="px-2 py-0.5 rounded bg-slate-900 border border-slate-800 text-slate-400">
                       {CATEGORY_LABELS[art.category] || art.category}
                     </span>
                     <span className="text-slate-300 font-semibold">{art.publisher}</span>
@@ -669,7 +669,7 @@ export const OsintNewsPage: React.FC<Props> = ({ activeTheater, onChangeTheater,
                         onClick={() =>
                           setExpandedClusters((prev) => ({ ...prev, [art.id]: !prev[art.id] }))
                         }
-                        className="ml-1 inline-flex items-center gap-1 px-2 py-0.2 rounded bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-amber-200 font-semibold"
+                        className="ml-1 inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-amber-200 font-semibold"
                       >
                         +{similar.length} similar ({similar.map((s) => s.publisher).slice(0, 3).join(", ")}
                         {similar.length > 3 ? "…" : ""})

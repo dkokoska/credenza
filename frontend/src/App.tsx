@@ -6,6 +6,7 @@ import { MetisGlobalWidget } from "./core/components/MetisGlobalWidget";
 import { SystemSettingsPage, type SystemSettingsPageHandle } from "./core/pages/SystemSettingsPage";
 import { OPTIONAL_APP_PLUGINS } from "./core/plugins";
 import { APP_REGISTRY, resolveRoute } from "./core/registry";
+import { DemoBanner } from "./demo/DemoBanner";
 import {
   normalizeCredenzaTheme,
   readStoredCredenzaTheme,
@@ -411,6 +412,9 @@ export function App() {
   if (route.isCompanion) {
     return (
       <div className="h-screen w-screen overflow-hidden flex flex-col bg-[#060a13] text-slate-100">
+        {import.meta.env.VITE_DEMO_MODE === "true" && !isPopout && (
+          <DemoBanner compact onNavigateHash={navigateHash} />
+        )}
         <CompanionErrorBoundary>
           <Suspense
             fallback={<div className="py-16 text-center text-sm text-slate-400">Loading Desk Companion...</div>}
@@ -464,6 +468,9 @@ export function App() {
       />
 
       <div className="flex-1 flex flex-col min-w-0">
+        {import.meta.env.VITE_DEMO_MODE === "true" && (
+          <DemoBanner onNavigateHash={navigateHash} />
+        )}
         {route.isSystem ? (
           <main className="flex-1 p-4 lg:p-6 max-w-[1600px] w-full mx-auto">
             <SystemSettingsPage

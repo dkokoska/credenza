@@ -4,6 +4,7 @@ import {
   ArrowUp,
   ArrowUpDown,
   BarChart3,
+  BookOpen,
   Calendar,
   Check,
   ChevronDown,
@@ -35,6 +36,7 @@ import type {
   PortfolioAiReviewResponse,
   PortfolioHoldingItem,
   PortfolioSummaryResponse,
+  PositionSleeve,
   StockSummary,
 } from "../types";
 import { fmtNum, fmtPct, fmtPrice, scoreTextColor, tierStyle } from "../utils/format";
@@ -50,6 +52,7 @@ interface Props {
   portfolioVersion?: number;
   onSelectStock: (symbol: string) => void;
   onCompareSymbols?: (symbols: string[]) => void;
+  onOpenPlaybook?: () => void;
   onPortfolioChanged?: () => void;
 }
 
@@ -180,12 +183,36 @@ function gradeBadgeStyle(grade: string): string {
   return "bg-rose-500/15 border-rose-500/40 text-rose-300";
 }
 
+function sleeveBadge(sleeve?: string): { label: string; cls: string; title: string } {
+  const s = String(sleeve || "core").toLowerCase();
+  if (s === "swing") {
+    return {
+      label: "Swing",
+      cls: "bg-amber-500/15 border-amber-500/40 text-amber-300",
+      title: "Tactical Swing sleeve: strict stop & profit-target discipline",
+    };
+  }
+  if (s === "turnaround") {
+    return {
+      label: "Turn",
+      cls: "bg-violet-500/15 border-violet-500/40 text-violet-300",
+      title: "Turnaround / Income sleeve: wider stop tolerance through thesis reset",
+    };
+  }
+  return {
+    label: "Core",
+    cls: "bg-cyan-500/15 border-cyan-500/35 text-cyan-300",
+    title: "Core Compounder sleeve: tolerate normal pullbacks unless thesis or cap breaks",
+  };
+}
+
 export const PortfolioPage: React.FC<Props> = ({
   watchlist,
   refreshVersion = 0,
   portfolioVersion = 0,
   onSelectStock,
   onCompareSymbols,
+  onOpenPlaybook,
   onPortfolioChanged,
 }) => {
   const [data, setData] = useState<PortfolioSummaryResponse | null>(null);
@@ -206,6 +233,7 @@ export const PortfolioPage: React.FC<Props> = ({
   const [stopInput, setStopInput] = useState("");
   const [targetInput, setTargetInput] = useState("");
   const [targetWtInput, setTargetWtInput] = useState("");
+  const [sleeveInput, setSleeveInput] = useState<PositionSleeve>("core");
   const [notesInput, setNotesInput] = useState("");
   const [addAdjustCash, setAddAdjustCash] = useState(true);
   const [adding, setAdding] = useState(false);
@@ -217,6 +245,7 @@ export const PortfolioPage: React.FC<Props> = ({
   const [editStop, setEditStop] = useState("");
   const [editTarget, setEditTarget] = useState("");
   const [editTargetWt, setEditTargetWt] = useState("");
+  const [editSleeve, setEditSleeve] = useState<PositionSleeve>("core");
   const [editNotes, setEditNotes] = useState("");
   const [editAdjustCash, setEditAdjustCash] = useState(false);
   const [savingEdit, setSavingEdit] = useState(false);
@@ -501,6 +530,7 @@ export const PortfolioPage: React.FC<Props> = ({
         stop_loss,
         price_target,
         target_weight_pct,
+        sleeve: sleeveInput,
         notes: notesInput.trim(),
         adjust_cash: addAdjustCash,
       });
@@ -511,6 +541,7 @@ export const PortfolioPage: React.FC<Props> = ({
       setStopInput("");
       setTargetInput("");
       setTargetWtInput("");
+      setSleeveInput("core");
       setNotesInput("");
       setShowAddForm(false);
       if (review) setReviewStale(true);
@@ -531,8 +562,22 @@ export const PortfolioPage: React.FC<Props> = ({
     setEditStop(h.stop_loss != null ? String(h.stop_loss) : "");
     setEditTarget(h.price_target != null ? String(h.price_target) : "");
     setEditTargetWt(h.target_weight_pct != null ? String(h.target_weight_pct) : "");
+    const sl = String(h.sleeve || "core").toLowerCase();
+    setEditSleeve((sl === "swing" || sl === "turnaround" ? sl : "core") as PositionSleeve);
     setEditNotes(h.notes || "");
     setEditAdjustCash(false);
+  };
+
+  const handleQuickSleeveChange = async (sym: string, sleeve: PositionSleeve) => {
+    setError(null);
+    try {
+      const res = await api.updateHoldingSleeve(sym, sleeve);
+      syncCashFields(res);
+      if (review) setReviewStale(true);
+      onPortfolioChanged?.();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to update holding sleeve");
+    }
   };
 
   const handleSaveEdit = async (sym: string) => {
@@ -562,6 +607,7 @@ export const PortfolioPage: React.FC<Props> = ({
         stop_loss,
         price_target,
         target_weight_pct,
+        sleeve: editSleeve,
         notes: editNotes.trim(),
         adjust_cash: editAdjustCash,
       });
@@ -850,8 +896,15 @@ export const PortfolioPage: React.FC<Props> = ({
                     <div className="text-lg font-bold tabular-nums text-slate-100 leading-snug mt-0.5">
                       {fmtMoney(data.cash)}
                     </div>
-                    <div className="text-[10.5px] text-slate-400 tabular-nums truncate">
-                      {cashPct.toFixed(1)}% · {(data.cash_apy_pct ?? 3.25).toFixed(2)}% APY
+                    <div
+                      className="text-[10.5px] text-slate-400 tabular-nums truncate"
+                      title={`${cashPct.toFixed(1)}% cash · ${(data.cash_apy_pct ?? 3.25).toFixed(2)}% APY`}
+                    >
+                      {(data.permanent_cash_buffer_usd ?? 0) > 0
+                        ? `Deploy ${fmtMoney(data.deployable_cash_usd ?? 0)} · Res ${fmtMoney(
+                            data.permanent_cash_buffer_usd ?? 0
+                          )}`
+                        : `${cashPct.toFixed(1)}% · ${(data.cash_apy_pct ?? 3.25).toFixed(2)}% APY`}
                     </div>
                   </div>
 
@@ -877,16 +930,43 @@ export const PortfolioPage: React.FC<Props> = ({
                   </div>
 
                   {/* 6. Score & Beta */}
-                  <div className="px-3.5 py-2">
-                    <div className="text-[10.5px] uppercase tracking-wider text-slate-400 font-semibold leading-tight">
-                      Score &amp; Beta
+                  <div
+                    className="px-3.5 py-2"
+                    title={
+                      data.target_beta_min != null && data.target_beta_max != null
+                        ? `Target beta band: ${data.target_beta_min.toFixed(2)}–${data.target_beta_max.toFixed(
+                            2
+                          )} · Max sector cap: ${(data.max_sector_weight_pct ?? 35).toFixed(0)}%`
+                        : undefined
+                    }
+                  >
+                    <div className="text-[10.5px] uppercase tracking-wider text-slate-400 font-semibold leading-tight flex items-center justify-between gap-1">
+                      <span>Score &amp; Beta</span>
+                      {(data.sector_cap_breaches?.length ?? 0) > 0 && (
+                        <span className="px-1 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 text-[8.5px] text-amber-300 normal-case">
+                          Cap: {data.sector_cap_breaches?.[0]}
+                        </span>
+                      )}
                     </div>
                     <div className="flex items-baseline gap-2 leading-snug mt-0.5">
                       <span className={`text-lg font-bold tabular-nums ${scoreTextColor(data.weighted_score)}`}>
                         {data.weighted_score != null ? data.weighted_score.toFixed(1) : "—"}
                       </span>
                       <span className="text-[11px] text-slate-400 tabular-nums">
-                        β <strong className="text-slate-200">{fmtNum(data.weighted_beta, 2)}</strong>
+                        β{" "}
+                        <strong
+                          className={
+                            data.beta_band_status === "in_band"
+                              ? "text-emerald-300"
+                              : data.beta_band_status === "above"
+                              ? "text-amber-300"
+                              : data.beta_band_status === "below"
+                              ? "text-sky-300"
+                              : "text-slate-200"
+                          }
+                        >
+                          {fmtNum(data.weighted_beta, 2)}
+                        </strong>
                       </span>
                     </div>
                     <div className="text-[10.5px] text-slate-500 truncate">
@@ -911,7 +991,7 @@ export const PortfolioPage: React.FC<Props> = ({
                     >
                       <Table2 className="w-3.5 h-3.5" />
                       Holdings
-                      <span className="px-1.5 py-0.2 rounded bg-slate-950/80 text-[10px] text-slate-300 tabular-nums">
+                      <span className="px-1.5 py-0.5 rounded bg-slate-950/80 text-[10px] text-slate-300 tabular-nums">
                         {data.holdings.length}
                       </span>
                     </button>
@@ -938,7 +1018,7 @@ export const PortfolioPage: React.FC<Props> = ({
                       Closed / Sold
                       {Math.abs(data.realized_pnl_total ?? 0) >= 0.01 && (
                         <span
-                          className={`px-1.5 py-0.2 rounded bg-slate-950/80 text-[10px] font-semibold tabular-nums ${
+                          className={`px-1.5 py-0.5 rounded bg-slate-950/80 text-[10px] font-semibold tabular-nums ${
                             (data.realized_pnl_total ?? 0) >= 0 ? "text-emerald-400" : "text-rose-400"
                           }`}
                         >
@@ -956,7 +1036,7 @@ export const PortfolioPage: React.FC<Props> = ({
                     >
                       <History className="w-3.5 h-3.5" />
                       Activity
-                      <span className="px-1.5 py-0.2 rounded bg-slate-950/80 text-[10px] text-slate-300 tabular-nums">
+                      <span className="px-1.5 py-0.5 rounded bg-slate-950/80 text-[10px] text-slate-300 tabular-nums">
                         {txCount}
                       </span>
                     </button>
@@ -975,7 +1055,7 @@ export const PortfolioPage: React.FC<Props> = ({
                     >
                       <Calendar className="w-3.5 h-3.5" />
                       Dividends
-                      <span className="px-1.5 py-0.2 rounded bg-slate-950/80 text-[10px] text-slate-300 tabular-nums">
+                      <span className="px-1.5 py-0.5 rounded bg-slate-950/80 text-[10px] text-slate-300 tabular-nums">
                         {divCount}
                       </span>
                       {soonExDivCount > 0 && (
@@ -997,7 +1077,7 @@ export const PortfolioPage: React.FC<Props> = ({
                       AI Audit
                       {review && !reviewStale && (
                         <span
-                          className={`px-1.5 py-0.2 rounded border text-[10px] font-bold ${gradeBadgeStyle(
+                          className={`px-1.5 py-0.5 rounded border text-[10px] font-bold ${gradeBadgeStyle(
                             review.grade
                           )}`}
                         >
@@ -1087,6 +1167,19 @@ export const PortfolioPage: React.FC<Props> = ({
                               <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${autoPlanningLevels ? "animate-spin" : ""}`} />
                               <span>{autoPlanningLevels ? "Recalculating..." : "Recalc All SL/TP (2× ATR)"}</span>
                             </button>
+                            {onOpenPlaybook && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setToolsOpen(false);
+                                  onOpenPlaybook();
+                                }}
+                                className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-left text-cyan-200 hover:bg-cyan-500/15 font-medium"
+                              >
+                                <BookOpen className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                                <span>Investor Playbook &amp; Rules</span>
+                              </button>
+                            )}
                           </div>
                         )}
                       </div>
@@ -1302,6 +1395,19 @@ export const PortfolioPage: React.FC<Props> = ({
             placeholder="e.g. 5"
             className="w-20 px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-slate-100 tabular-nums focus:outline-none focus:border-cyan-500"
           />
+        </div>
+
+        <div className="space-y-1">
+          <label className="text-[11px] text-slate-400 block">Sleeve</label>
+          <select
+            value={sleeveInput}
+            onChange={(e) => setSleeveInput(e.target.value as PositionSleeve)}
+            className="px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-slate-100"
+          >
+            <option value="core">Core</option>
+            <option value="swing">Swing</option>
+            <option value="turnaround">Turnaround</option>
+          </select>
         </div>
 
         {data && data.total_value > 0 && (
@@ -1547,10 +1653,21 @@ export const PortfolioPage: React.FC<Props> = ({
                           >
                             {h.symbol}
                           </button>
+                          {(() => {
+                            const sb = sleeveBadge(h.sleeve);
+                            return (
+                              <span
+                                title={sb.title}
+                                className={`px-1 py-0.5 rounded border text-[8.5px] font-semibold whitespace-nowrap ${sb.cls}`}
+                              >
+                                {sb.label}
+                              </span>
+                            );
+                          })()}
                           {earnBadge && (
                             <span
                               title={`Next earnings: ${h.next_earnings_date}${dEarn !== null && dEarn >= 0 ? ` (${dEarn}d)` : ""}`}
-                              className={`px-1 py-0.2 rounded border text-[9px] tabular-nums whitespace-nowrap ${
+                              className={`px-1 py-0.5 rounded border text-[9px] tabular-nums whitespace-nowrap ${
                                 earnSoon
                                   ? "bg-amber-500/15 border-amber-500/45 text-amber-300 font-semibold"
                                   : "bg-slate-900 border-slate-700/80 text-slate-400"
@@ -1562,7 +1679,7 @@ export const PortfolioPage: React.FC<Props> = ({
                           {divSoon && nextDiv && (
                             <span
                               title={nextDiv.title}
-                              className="px-1 py-0.2 rounded border border-amber-500/40 bg-amber-500/15 text-[9px] font-semibold text-amber-300 whitespace-nowrap"
+                              className="px-1 py-0.5 rounded border border-amber-500/40 bg-amber-500/15 text-[9px] font-semibold text-amber-300 whitespace-nowrap"
                             >
                               {nextDiv.label}
                             </span>
@@ -1730,7 +1847,7 @@ export const PortfolioPage: React.FC<Props> = ({
                               {h.signal_tier && (
                                 <span
                                   title={h.signal_tier}
-                                  className={`px-1 py-0.2 rounded border text-[9px] font-semibold ${tierStyle(
+                                  className={`px-1 py-0.5 rounded border text-[9px] font-semibold ${tierStyle(
                                     h.signal_tier
                                   )} ${cautionTier ? "ring-1 ring-rose-500/40" : ""}`}
                                 >
@@ -1786,7 +1903,15 @@ export const PortfolioPage: React.FC<Props> = ({
                                 : undefined)
                             }
                           >
-                            <div className="font-semibold text-slate-100 whitespace-nowrap">
+                            <div className="font-semibold text-slate-100 whitespace-nowrap flex items-center justify-end gap-1">
+                              {h.model_pt_is_custom && (
+                                <span
+                                  className="px-1 py-0.5 rounded text-[9px] font-semibold bg-indigo-500/20 border border-indigo-500/40 text-indigo-300"
+                                  title="Custom published PT"
+                                >
+                                  Custom
+                                </span>
+                              )}
                               {fmtPrice(h.model_base_target)}
                             </div>
                             <div className="flex items-center gap-1">
@@ -1800,7 +1925,7 @@ export const PortfolioPage: React.FC<Props> = ({
                                 </span>
                               )}
                               <span
-                                className={`px-1 py-0.2 rounded text-[9px] font-semibold border ${
+                                className={`px-1 py-0.5 rounded text-[9px] font-semibold border ${
                                   h.cycle_risk_level === "Low"
                                     ? "bg-emerald-500/15 border-emerald-500/35 text-emerald-300"
                                     : h.cycle_risk_level === "Moderate"
@@ -1916,6 +2041,18 @@ export const PortfolioPage: React.FC<Props> = ({
                                   className="w-16 px-2 py-1 rounded bg-slate-900 border border-cyan-500/50 text-right text-slate-100 tabular-nums"
                                 />
                               </label>
+                              <label className="space-y-1">
+                                <span className="text-slate-400 block">Sleeve</span>
+                                <select
+                                  value={editSleeve}
+                                  onChange={(e) => setEditSleeve(e.target.value as PositionSleeve)}
+                                  className="px-2 py-1 rounded bg-slate-900 border border-slate-700 text-slate-100"
+                                >
+                                  <option value="core">Core</option>
+                                  <option value="swing">Swing</option>
+                                  <option value="turnaround">Turnaround</option>
+                                </select>
+                              </label>
                               <label className="space-y-1 flex-1 min-w-[160px]">
                                 <span className="text-slate-400 block">Notes</span>
                                 <input
@@ -1995,6 +2132,27 @@ export const PortfolioPage: React.FC<Props> = ({
                                   />
                                   Recalc 2× ATR
                                 </button>
+                                <div className="inline-flex items-center rounded-lg bg-slate-900 border border-slate-700 p-0.5 ml-1">
+                                  {(["core", "swing", "turnaround"] as const).map((slKey) => {
+                                    const active = (h.sleeve || "core").toLowerCase() === slKey;
+                                    const label =
+                                      slKey === "core" ? "Core" : slKey === "swing" ? "Swing" : "Turn";
+                                    return (
+                                      <button
+                                        key={slKey}
+                                        type="button"
+                                        onClick={() => void handleQuickSleeveChange(h.symbol, slKey)}
+                                        className={`px-1.5 py-0.5 rounded text-[10px] font-semibold transition ${
+                                          active
+                                            ? "bg-cyan-500/25 text-cyan-200"
+                                            : "text-slate-400 hover:text-slate-200"
+                                        }`}
+                                      >
+                                        {label}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
                                 {confirmDeleteSym === h.symbol ? (
                                   <div className="inline-flex items-center gap-1 ml-1">
                                     <button

@@ -341,7 +341,7 @@ export const PhotoFolderSidebar: React.FC<Props> = ({
             Audit &amp; Trash
           </span>
           {trashedCount > 0 && (
-            <span className="px-1.5 py-0.2 rounded bg-rose-500/15 text-rose-300 font-mono text-[9.5px]">
+            <span className="px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-300 font-mono text-[9.5px]">
               {trashedCount}
             </span>
           )}

@@ -117,6 +117,10 @@ export async function request<T>(
   url: string,
   options?: RequestInit & { timeoutMs?: number; cacheTtlMs?: number; noCache?: boolean }
 ): Promise<T> {
+  if (import.meta.env.VITE_DEMO_MODE === "true") {
+    const { handleDemoRequest } = await import("../demo/demoRouter");
+    return handleDemoRequest<T>(url, options);
+  }
   const { timeoutMs, cacheTtlMs: _ttlOpt, noCache: _noCacheOpt, ...fetchOptions } = options || {};
   const method = (fetchOptions.method || "GET").toUpperCase();
   const cacheTtl = shouldCacheGet(url, options);

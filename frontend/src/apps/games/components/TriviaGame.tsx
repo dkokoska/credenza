@@ -132,7 +132,7 @@ export const TriviaGame: React.FC<Props> = ({ room, playerId, onAction }) => {
                       : "Thinking..."}
                   </span>
                   {curStreak >= 2 && (
-                    <span className="px-1 py-0.2 rounded bg-amber-500/20 text-amber-300 text-[10px] font-bold">
+                    <span className="px-1 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[10px] font-bold">
                       {curStreak}x
                     </span>
                   )}

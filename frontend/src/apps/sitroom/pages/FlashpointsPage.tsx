@@ -482,11 +482,11 @@ export const FlashpointsPage: React.FC<Props> = ({
                 }`}
               >
                 <span>Flashpoint Radar</span>
-                <span className="px-1.5 py-0.2 rounded bg-slate-900 border border-slate-700 text-[10px] tabular-nums text-slate-300">
+                <span className="px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-[10px] tabular-nums text-slate-300">
                   {radar?.alerts.length ?? 0}
                 </span>
                 {untrackedEmerging.length > 0 && (
-                  <span className="px-1.5 py-0.2 rounded bg-emerald-500/15 border border-emerald-500/40 text-[10px] font-bold text-emerald-300">
+                  <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/40 text-[10px] font-bold text-emerald-300">
                     +{untrackedEmerging.length} new
                   </span>
                 )}
@@ -504,7 +504,7 @@ export const FlashpointsPage: React.FC<Props> = ({
                 <span>Cross-Check</span>
                 {globalCrossCheck?.verdict_label && (
                   <span
-                    className={`px-1.5 py-0.2 rounded border text-[10px] font-semibold ${crossCheckVerdictStyle(
+                    className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold ${crossCheckVerdictStyle(
                       globalCrossCheck.verdict
                     )}`}
                   >
@@ -523,7 +523,7 @@ export const FlashpointsPage: React.FC<Props> = ({
                 }`}
               >
                 <span>Prediction Odds</span>
-                <span className="px-1.5 py-0.2 rounded bg-slate-900 border border-slate-700 text-[10px] tabular-nums text-slate-300">
+                <span className="px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-[10px] tabular-nums text-slate-300">
                   {pmData?.markets.length ?? 0}
                 </span>
               </button>
@@ -538,7 +538,7 @@ export const FlashpointsPage: React.FC<Props> = ({
                 }`}
               >
                 <span>Markets &amp; Book</span>
-                <span className="px-1.5 py-0.2 rounded bg-slate-900 border border-slate-700 text-[10px] tabular-nums text-slate-300">
+                <span className="px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-[10px] tabular-nums text-slate-300">
                   {marketsTabCount}
                 </span>
               </button>
@@ -553,7 +553,7 @@ export const FlashpointsPage: React.FC<Props> = ({
                 }`}
               >
                 <span>Physical &amp; Filings</span>
-                <span className="px-1.5 py-0.2 rounded bg-slate-900 border border-slate-700 text-[10px] tabular-nums text-slate-300">
+                <span className="px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-[10px] tabular-nums text-slate-300">
                   {telemetryAlertBadge}
                 </span>
               </button>
@@ -650,7 +650,7 @@ export const FlashpointsPage: React.FC<Props> = ({
                               {cand.keywords.slice(0, 4).map((kw) => (
                                 <span
                                   key={kw}
-                                  className="px-1.5 py-0.2 rounded bg-slate-950 border border-slate-800 text-[10px] text-cyan-300"
+                                  className="px-1.5 py-0.5 rounded bg-slate-950 border border-slate-800 text-[10px] text-cyan-300"
                                 >
                                   {kw}
                                 </span>
@@ -715,7 +715,7 @@ export const FlashpointsPage: React.FC<Props> = ({
                                 <div className="flex items-center gap-1.5">
                                   <span className="font-semibold text-slate-100 truncate">{a.name}</span>
                                   {a.is_custom && (
-                                    <span className="px-1.5 py-0.2 rounded bg-cyan-500/15 border border-cyan-500/35 text-[9.5px] font-bold text-cyan-300 uppercase shrink-0">
+                                    <span className="px-1.5 py-0.5 rounded bg-cyan-500/15 border border-cyan-500/35 text-[9.5px] font-bold text-cyan-300 uppercase shrink-0">
                                       Custom
                                     </span>
                                   )}
@@ -916,7 +916,7 @@ export const FlashpointsPage: React.FC<Props> = ({
                         >
                           <div className="flex items-center justify-between gap-2 text-[10px]">
                             <span
-                              className={`px-1.5 py-0.2 rounded border font-semibold uppercase ${
+                              className={`px-1.5 py-0.5 rounded border font-semibold uppercase ${
                                 doc.category === "bis_export_control"
                                   ? "bg-rose-500/15 border-rose-500/35 text-rose-200"
                                   : doc.category === "ofac_sanctions"
@@ -975,7 +975,7 @@ export const FlashpointsPage: React.FC<Props> = ({
                                 {o.country_name} ({o.country_code})
                               </span>
                               <span
-                                className={`px-1.5 py-0.2 rounded border text-[9.5px] font-bold uppercase ${
+                                className={`px-1.5 py-0.5 rounded border text-[9.5px] font-bold uppercase ${
                                   o.level === "critical"
                                     ? "bg-rose-500/15 border-rose-500/40 text-rose-200"
                                     : "bg-amber-500/15 border-amber-500/40 text-amber-200"
@@ -1031,7 +1031,7 @@ export const FlashpointsPage: React.FC<Props> = ({
                             <div className="flex items-center gap-1.5 flex-wrap">
                               <span className="font-medium text-slate-100 truncate">{h.title}</span>
                               {h.fab_zone_risk && (
-                                <span className="px-1.5 py-0.2 rounded bg-rose-500/20 border border-rose-500/45 text-[9.5px] font-bold text-rose-200">
+                                <span className="px-1.5 py-0.5 rounded bg-rose-500/20 border border-rose-500/45 text-[9.5px] font-bold text-rose-200">
                                   FAB ZONE
                                 </span>
                               )}

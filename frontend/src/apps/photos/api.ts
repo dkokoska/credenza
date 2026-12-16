@@ -1,4 +1,5 @@
 import { request } from "../../core/http";
+import { getDemoFaceThumbUrl, getDemoPhotoUrl } from "../../demo/demoMedia";
 
 const apiFetch = request;
 const apiUrl = (path: string) => path;
@@ -52,18 +53,30 @@ export const DEFAULT_RECIPE: PhotoEditRecipe = {
 };
 
 export function photoThumbUrl(id: number, size: "sm" | "lg" = "sm", version = 1): string {
+  if (import.meta.env.VITE_DEMO_MODE === "true") {
+    return getDemoPhotoUrl(id);
+  }
   return apiUrl(`/api/photos/items/${id}/thumb?size=${size}&v=${version}`);
 }
 
 export function photoMediaUrl(id: number): string {
+  if (import.meta.env.VITE_DEMO_MODE === "true") {
+    return getDemoPhotoUrl(id);
+  }
   return apiUrl(`/api/photos/items/${id}/media`);
 }
 
 export function photoTvImageUrl(id: number, version = 1): string {
+  if (import.meta.env.VITE_DEMO_MODE === "true") {
+    return getDemoPhotoUrl(id);
+  }
   return apiUrl(`/api/photos/items/${id}/tv-image.jpg?v=${version}`);
 }
 
 export function faceThumbUrl(faceId: number): string {
+  if (import.meta.env.VITE_DEMO_MODE === "true") {
+    return getDemoFaceThumbUrl(faceId);
+  }
   return apiUrl(`/api/photos/faces/${faceId}/thumb`);
 }
 
@@ -255,6 +268,9 @@ export const photosApi = {
     items: PhotoItem[];
     errors: string[];
   }> => {
+    if (import.meta.env.VITE_DEMO_MODE === "true") {
+      throw new Error("Uploading files requires a local Credenza server.");
+    }
     const fd = new FormData();
     for (const f of files) fd.append("files", f);
     if (albumId != null) fd.append("album_id", String(albumId));
@@ -269,6 +285,9 @@ export const photosApi = {
     file: File,
     background = false
   ): Promise<ImportProgressStatus> => {
+    if (import.meta.env.VITE_DEMO_MODE === "true") {
+      throw new Error("Takeout ZIP import requires a local Credenza server.");
+    }
     const fd = new FormData();
     fd.append("file", file);
     const res = await fetch(

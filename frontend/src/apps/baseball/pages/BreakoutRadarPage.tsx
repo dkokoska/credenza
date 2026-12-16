@@ -326,12 +326,12 @@ export const BreakoutRadarPage: React.FC<Props> = ({
                 platoonNote={c.platoon_note}
               />
               {c.draft_status === "my_team" && (
-                <span className="px-1.5 py-0.2 rounded bg-emerald-500/20 border border-emerald-500/40 text-[9px] font-bold text-emerald-300">
+                <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/40 text-[9px] font-bold text-emerald-300">
                   MY TEAM
                 </span>
               )}
               {c.draft_status === "drafted" && (
-                <span className="px-1.5 py-0.2 rounded bg-rose-500/15 border border-rose-500/35 text-[9px] font-bold text-rose-300">
+                <span className="px-1.5 py-0.5 rounded bg-rose-500/15 border border-rose-500/35 text-[9px] font-bold text-rose-300">
                   TAKEN
                 </span>
               )}
@@ -342,7 +342,7 @@ export const BreakoutRadarPage: React.FC<Props> = ({
                 ownedDraftNames={c.owned_draft_names}
               />
               {c.adp !== null && c.adp !== undefined && (
-                <span className="px-1.5 py-0.2 rounded bg-slate-900 border border-slate-800 text-[10px] text-slate-300 tabular-nums">
+                <span className="px-1.5 py-0.5 rounded bg-slate-900 border border-slate-800 text-[10px] text-slate-300 tabular-nums">
                   ADP {c.adp.toFixed(1)}
                   {c.rank_vs_adp !== null && c.rank_vs_adp !== undefined && (
                     <span className={`ml-1 font-semibold ${c.rank_vs_adp >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
@@ -368,7 +368,7 @@ export const BreakoutRadarPage: React.FC<Props> = ({
                   return (
                     <span
                       key={arch}
-                      className={`px-1.5 py-0.2 rounded border text-[9px] font-bold uppercase ${meta.cls}`}
+                      className={`px-1.5 py-0.5 rounded border text-[9px] font-bold uppercase ${meta.cls}`}
                     >
                       {meta.label}
                     </span>
@@ -842,12 +842,12 @@ export const BreakoutRadarPage: React.FC<Props> = ({
                                 platoonNote={c.platoon_note}
                               />
                               {isMine && (
-                                <span className="px-1.5 py-0.2 rounded bg-emerald-500/20 border border-emerald-500/40 text-[9px] font-bold text-emerald-300">
+                                <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/40 text-[9px] font-bold text-emerald-300">
                                   MY TEAM
                                 </span>
                               )}
                               {isTaken && (
-                                <span className="px-1.5 py-0.2 rounded bg-rose-500/15 border border-rose-500/35 text-[9px] font-bold text-rose-300">
+                                <span className="px-1.5 py-0.5 rounded bg-rose-500/15 border border-rose-500/35 text-[9px] font-bold text-rose-300">
                                   TAKEN
                                 </span>
                               )}
@@ -866,7 +866,7 @@ export const BreakoutRadarPage: React.FC<Props> = ({
                                   return (
                                     <span
                                       key={arch}
-                                      className={`px-1.5 py-0.2 rounded border text-[9px] font-bold uppercase ${meta.cls}`}
+                                      className={`px-1.5 py-0.5 rounded border text-[9px] font-bold uppercase ${meta.cls}`}
                                     >
                                       {meta.label}
                                     </span>

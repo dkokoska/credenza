@@ -47,6 +47,9 @@ const AlphaAcademyPage = React.lazy(() =>
 const ComparePage = React.lazy(() =>
   import("./pages/ComparePage").then((m) => ({ default: m.ComparePage }))
 );
+const PtBuilderPage = React.lazy(() =>
+  import("./pages/PtBuilderPage").then((m) => ({ default: m.PtBuilderPage }))
+);
 const SettingsPage = React.lazy(() =>
   import("./pages/SettingsPage").then((m) => ({ default: m.SettingsPage }))
 );
@@ -67,6 +70,7 @@ export type StockTab =
   | "youtube"
   | "academy"
   | "compare"
+  | "pt_builder"
   | "stocks_agent"
   | "settings"
   | "detail";
@@ -84,6 +88,7 @@ const TAB_TO_HASH: Record<Exclude<StockTab, "detail">, string> = {
   youtube: "#/youtube",
   academy: "#/academy",
   compare: "#/compare",
+  pt_builder: "#/pt-builder",
   stocks_agent: "#/stocks/agent",
   settings: "#/settings",
 };
@@ -101,6 +106,7 @@ const TAB_LABELS: Record<StockTab, string> = {
   youtube: "Market Scoop",
   academy: "Alpha Academy",
   compare: "Comparison Tool",
+  pt_builder: "PT Builder",
   stocks_agent: "Quant Agent",
   settings: "Scoring Settings",
   detail: "Home",
@@ -121,6 +127,32 @@ export const StocksApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
   const [refreshMode, setRefreshMode] = useState<"prices" | "full" | null>(null);
   const [refreshToast, setRefreshToast] = useState<{ tone: "ok" | "err"; message: string } | null>(null);
   const [compareSeed, setCompareSeed] = useState<string[] | null>(null);
+  const [settingsSeed, setSettingsSeed] = useState<{ section?: string; nonce: number } | null>(() => {
+    const trimmed = (hash || "").trim();
+    const [pathOnly, queryStr] = trimmed.split("?");
+    if (/^#\/settings$/i.test(pathOnly) && queryStr) {
+      const sec = new URLSearchParams(queryStr).get("section")?.trim();
+      if (sec) return { section: sec, nonce: 1 };
+    }
+    return null;
+  });
+  const [ptBuilderSeed, setPtBuilderSeed] = useState<{ symbol?: string; nonce: number } | null>(() => {
+    const trimmed = (hash || "").trim();
+    const [pathOnly, queryStr] = trimmed.split("?");
+    const m = pathOnly.match(/^#\/pt-builder\/([^/?#]+)$/i);
+    if (m) {
+      try {
+        return { symbol: decodeURIComponent(m[1]).trim().toUpperCase(), nonce: 1 };
+      } catch {
+        return { symbol: m[1].trim().toUpperCase(), nonce: 1 };
+      }
+    }
+    if (/^#\/pt-builder$/i.test(pathOnly) && queryStr) {
+      const sym = new URLSearchParams(queryStr).get("symbol")?.trim().toUpperCase();
+      if (sym) return { symbol: sym, nonce: 1 };
+    }
+    return null;
+  });
   const [refreshVersion, setRefreshVersion] = useState(0);
   const [priceRefreshVersion, setPriceRefreshVersion] = useState(0);
   const [portfolioVersion, setPortfolioVersion] = useState(0);
@@ -216,6 +248,18 @@ export const StocksApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
       setScoopSeed((p) => ({ tab: "videos", nonce: p.nonce + 1 }));
     } else if (/^#\/news$/i.test(pathOnly)) {
       setScoopSeed((p) => ({ tab: "news", nonce: p.nonce + 1 }));
+    } else if (/^#\/pt-builder(\/([^/?#]+))?$/i.test(pathOnly)) {
+      const m = pathOnly.match(/^#\/pt-builder\/([^/?#]+)$/i);
+      const qSym = new URLSearchParams(queryStr || "").get("symbol")?.trim().toUpperCase();
+      const targetSym = m ? decodeURIComponent(m[1]).trim().toUpperCase() : qSym;
+      if (targetSym) {
+        setPtBuilderSeed((prev) => ({ symbol: targetSym, nonce: (prev?.nonce ?? 0) + 1 }));
+      }
+    } else if (/^#\/settings$/i.test(pathOnly) && queryStr) {
+      const sec = new URLSearchParams(queryStr).get("section")?.trim();
+      if (sec) {
+        setSettingsSeed((prev) => ({ section: sec, nonce: (prev?.nonce ?? 0) + 1 }));
+      }
     }
   }, [hash]);
 
@@ -386,6 +430,24 @@ export const StocksApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
     [onNavigateHash]
   );
 
+  const openPtBuilder = useCallback(
+    (symbol?: string) => {
+      const sym = symbol?.trim().toUpperCase();
+      if (sym) {
+        setPtBuilderSeed((prev) => ({ symbol: sym, nonce: (prev?.nonce ?? 0) + 1 }));
+        onNavigateHash(`#/pt-builder?symbol=${encodeURIComponent(sym)}`);
+      } else {
+        onNavigateHash("#/pt-builder");
+      }
+    },
+    [onNavigateHash]
+  );
+
+  const openPlaybook = useCallback(() => {
+    setSettingsSeed((prev) => ({ section: "playbook", nonce: (prev?.nonce ?? 0) + 1 }));
+    onNavigateHash("#/settings?section=playbook");
+  }, [onNavigateHash]);
+
   const openStockDetail = useCallback(
     (symbol: string) => {
       const sym = symbol.trim().toUpperCase();
@@ -448,10 +510,34 @@ export const StocksApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
     try {
       const next = await api.dismissStockAlert(alertId);
       setAlerts(next);
-    } catch {
-      // keep optimistic dismiss
+    } catch (err) {
+      showToast("err", err instanceof Error ? err.message : "Failed to dismiss alert");
+      void loadAlerts();
     }
-  }, []);
+  }, [showToast, loadAlerts]);
+
+  const handleDismissAllAlerts = useCallback(async () => {
+    mutationSeqRef.current += 1;
+    setAlerts((prev) =>
+      prev
+        ? {
+            ...prev,
+            alerts: [],
+            critical_count: 0,
+            warning_count: 0,
+            opportunity_count: 0,
+            total_count: 0,
+          }
+        : prev
+    );
+    try {
+      const next = await api.dismissAllStockAlerts();
+      setAlerts(next);
+    } catch (err) {
+      showToast("err", err instanceof Error ? err.message : "Failed to clear alerts");
+      void loadAlerts();
+    }
+  }, [showToast, loadAlerts]);
 
   const prebuyMap = useMemo(() => {
     const map: Record<string, PreBuyItem> = {};
@@ -562,6 +648,7 @@ export const StocksApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
         onRefresh={handleRefreshAll}
         onSearchTicker={openStockDetail}
         onDismissAlert={handleDismissAlert}
+        onDismissAllAlerts={handleDismissAllAlerts}
         onNavigateTab={navigateStockTab}
         onOpenMarkets={() => navigateStockTab("markets")}
         alphaPinEnabled={alphaPinEnabled}
@@ -605,6 +692,7 @@ export const StocksApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
                 onStagePreBuy={handleStagePreBuy}
                 onStageAndAutoPlan={handleStageAndAutoPlan}
                 onNavigate={navigateStockTab}
+                onOpenPlaybook={openPlaybook}
                 onDismissAlert={handleDismissAlert}
               />
             </div>
@@ -673,6 +761,7 @@ export const StocksApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
                 portfolioVersion={portfolioVersion}
                 onSelectStock={openStockDetail}
                 onCompareSymbols={openCompareWith}
+                onOpenPlaybook={openPlaybook}
                 onPortfolioChanged={handlePortfolioChanged}
               />
             </div>
@@ -694,6 +783,7 @@ export const StocksApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
                 ownedMap={ownedMap}
                 onSelectStock={openStockDetail}
                 onCompareSymbols={openCompareWith}
+                onOpenPlaybook={openPlaybook}
                 onPreBuyUpdated={handlePreBuyUpdated}
                 onPromoted={handlePromoted}
               />
@@ -774,6 +864,21 @@ export const StocksApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
             </div>
           )}
 
+          {visitedTabs.has("pt_builder") && (
+            <div className={activeTab === "pt_builder" ? "block" : "hidden"}>
+              <PtBuilderPage
+                watchlist={stocks}
+                initialSymbol={ptBuilderSeed?.symbol}
+                openNonce={ptBuilderSeed?.nonce}
+                onSelectStock={openStockDetail}
+                onPtPublished={async () => {
+                  await Promise.all([loadWatchlistAndBenchmarks(), handlePortfolioChanged()]);
+                  setRefreshVersion((v) => v + 1);
+                }}
+              />
+            </div>
+          )}
+
           {activeTab === "detail" && selectedSymbol && (
             <StockDetailPage
               key={selectedSymbol}
@@ -797,6 +902,7 @@ export const StocksApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
               onPortfolioChanged={handlePortfolioChanged}
               onExplainMetric={(ctx) => setAcademyDrawer(ctx)}
               onOpenTickerLab={(sym) => openAcademyTarget({ subTab: "lab", symbol: sym })}
+              onEditPt={(sym) => openPtBuilder(sym)}
             />
           )}
 
@@ -812,7 +918,12 @@ export const StocksApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
           )}
 
           {activeTab === "settings" && (
-            <SettingsPage onSaved={loadWatchlistAndBenchmarks} />
+            <SettingsPage
+              onSaved={loadWatchlistAndBenchmarks}
+              onSelectStock={openStockDetail}
+              focusSection={settingsSeed?.section}
+              focusNonce={settingsSeed?.nonce}
+            />
           )}
         </Suspense>
       </main>

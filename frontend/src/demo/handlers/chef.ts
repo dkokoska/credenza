@@ -1,0 +1,540 @@
+import type {
+  ChefGuideItem,
+  ChefLibraryStats,
+  ChefOverview,
+  ChefReferenceData,
+  ChefSettings,
+  CollectionItem,
+  DiscoveryResponse,
+  GroceryItem,
+  MealPlanEntryItem,
+  PantryItem,
+  RecipeDraft,
+  RecipeItem,
+  TonightMatchResponse,
+  ZeroWastePlanResponse,
+} from "../../apps/chef/types";
+import { getDemoCardSvg } from "../demoMedia";
+import {
+  type DemoParsedRequest,
+  loadSlice,
+  nextNumericId,
+  nowIso,
+  saveSlice,
+  todayIsoDate,
+} from "../demoStore";
+
+interface ChefDemoState {
+  recipes: RecipeItem[];
+  plan: MealPlanEntryItem[];
+  groceries: GroceryItem[];
+  pantry: PantryItem[];
+  collections: CollectionItem[];
+  guides: ChefGuideItem[];
+  settings: ChefSettings;
+}
+
+function buildInitialChefState(): ChefDemoState {
+  const now = nowIso();
+  const today = todayIsoDate();
+  const tomorrow = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
+
+  const recipes: RecipeItem[] = [
+    {
+      id: 1,
+      title: "Miso Butter Seared Salmon",
+      subtitle: "Crisp skin, caramelized white miso glaze & charred scallions",
+      description: "A 20-minute weeknight staple combining high heat searing with umami miso-maple butter.",
+      cuisine: "Japanese-American",
+      category: "Dinner",
+      servings: 2,
+      prep_minutes: 10,
+      cook_minutes: 10,
+      total_minutes: 20,
+      ingredients: [
+        { amount: 2, unit: "fillets", item: "salmon fillets", prep: "skin-on, patted dry", aisle: "Seafood" },
+        { amount: 2, unit: "tbsp", item: "white miso paste", prep: "", aisle: "International" },
+        { amount: 2, unit: "tbsp", item: "unsalted butter", prep: "softened", aisle: "Dairy" },
+        { amount: 1, unit: "tbsp", item: "maple syrup", prep: "", aisle: "Pantry" },
+        { amount: 4, unit: "stalks", item: "scallions", prep: "trimmed", aisle: "Produce" },
+      ],
+      steps: [
+        { step_num: 1, instruction: "Whisk softened butter, white miso, and maple syrup in a small bowl until glossy.", duration_sec: 120, tip: "Room-temp butter emulsifies cleanly." },
+        { step_num: 2, instruction: "Sear salmon skin-side down in a cast-iron skillet over medium-high heat for 4–5 minutes until crisp.", duration_sec: 270, tip: "Press gently for the first 15 seconds to keep skin flat." },
+        { step_num: 3, instruction: "Flip fillets, spoon miso butter on top, blister scallions alongside for 2 minutes, and baste before serving.", duration_sec: 150 },
+      ],
+      tags: ["High Protein", "30-Min", "Cast Iron"],
+      equipment: ["Cast Iron Skillet", "Fish Spatula"],
+      calories: 520,
+      protein_g: 42,
+      carbs_g: 12,
+      fat_g: 32,
+      source_type: "editorial",
+      source_url: "",
+      image_url: getDemoCardSvg("Miso Butter Salmon", "20 MIN · 42G PROTEIN", "#f59e0b"),
+      notes: "Serve over steamed jasmine rice or garlic bok choy.",
+      favorite: true,
+      rating: 5,
+      cook_count: 4,
+      last_cooked_at: now,
+      created_at: now,
+      updated_at: now,
+    },
+    {
+      id: 2,
+      title: "Rigatoni alla Vodka with Calabrian Chili",
+      subtitle: "Silky tomato cream emulsion with toasted garlic & basil",
+      description: "Restaurateur-style spicy vodka sauce built on double-concentrated tomato paste and starchy pasta water.",
+      cuisine: "Italian",
+      category: "Dinner",
+      servings: 4,
+      prep_minutes: 10,
+      cook_minutes: 18,
+      total_minutes: 28,
+      ingredients: [
+        { amount: 1, unit: "lb", item: "rigatoni", prep: "", aisle: "Pasta & Grains" },
+        { amount: 4.5, unit: "oz", item: "tomato paste", prep: "", aisle: "Canned Goods" },
+        { amount: 0.75, unit: "cup", item: "heavy cream", prep: "", aisle: "Dairy" },
+        { amount: 1, unit: "tsp", item: "Calabrian chili paste", prep: "", aisle: "Pantry" },
+        { amount: 0.5, unit: "cup", item: "parmesan cheese", prep: "finely grated", aisle: "Dairy" },
+      ],
+      steps: [
+        { step_num: 1, instruction: "Cook tomato paste and minced shallots in olive oil 5 minutes until darkened brick red.", duration_sec: 300 },
+        { step_num: 2, instruction: "Boil rigatoni 2 minutes short of al dente; reserve 1 cup pasta water.", duration_sec: 480 },
+        { step_num: 3, instruction: "Deglaze skillet with cream and pasta water, then toss rigatoni and grated parmesan off-heat.", duration_sec: 180 },
+      ],
+      tags: ["Pasta", "Crowd Pleaser", "30-Min"],
+      equipment: ["Dutch Oven", "Box Grater"],
+      calories: 610,
+      protein_g: 22,
+      carbs_g: 74,
+      fat_g: 24,
+      source_type: "editorial",
+      source_url: "",
+      image_url: getDemoCardSvg("Rigatoni alla Vodka", "ITALIAN · 28 MIN", "#fb7185"),
+      notes: "Do not skip emulsifying the parmesan off heat.",
+      favorite: true,
+      rating: 5,
+      cook_count: 3,
+      created_at: now,
+      updated_at: now,
+    },
+    {
+      id: 3,
+      title: "Crispy Skin Chicken Thighs & Herb Pan Jus",
+      subtitle: "Cold-pan start renders shatteringly crisp skin",
+      description: "Minimal-ingredient French bistro dinner pairing crispy thighs with a lemon-thyme pan sauce.",
+      cuisine: "French",
+      category: "Dinner",
+      servings: 4,
+      prep_minutes: 8,
+      cook_minutes: 24,
+      total_minutes: 32,
+      ingredients: [
+        { amount: 4, unit: "thighs", item: "bone-in chicken thighs", prep: "seasoned", aisle: "Meat" },
+        { amount: 0.5, unit: "cup", item: "chicken stock", prep: "", aisle: "Pantry" },
+        { amount: 2, unit: "sprigs", item: "fresh thyme", prep: "", aisle: "Produce" },
+        { amount: 1, unit: "tbsp", item: "cold butter", prep: "", aisle: "Dairy" },
+      ],
+      steps: [
+        { step_num: 1, instruction: "Place seasoned chicken skin-side down in a cold skillet and bring to medium heat for 16 minutes.", duration_sec: 960 },
+        { step_num: 2, instruction: "Flip and cook 5 minutes to 170°F; rest chicken and swirl stock, thyme, and cold butter into drippings.", duration_sec: 300 },
+      ],
+      tags: ["Cast Iron", "Gluten Free"],
+      equipment: ["Stainless Skillet"],
+      calories: 480,
+      protein_g: 38,
+      carbs_g: 4,
+      fat_g: 33,
+      source_type: "editorial",
+      source_url: "",
+      image_url: getDemoCardSvg("Crispy Herb Chicken", "BISTRO · 32 MIN", "#34d399"),
+      notes: "",
+      favorite: false,
+      rating: 4,
+      cook_count: 2,
+      created_at: now,
+      updated_at: now,
+    },
+    {
+      id: 4,
+      title: "Matcha Chia Overnight Oats",
+      subtitle: "Grab-and-go morning prep with toasted almonds",
+      description: "Creamy ceremonial matcha oat jar prepped in 5 minutes.",
+      cuisine: "Breakfast",
+      category: "Breakfast",
+      servings: 2,
+      prep_minutes: 5,
+      cook_minutes: 0,
+      total_minutes: 5,
+      ingredients: [
+        { amount: 1, unit: "cup", item: "rolled oats", prep: "", aisle: "Pantry" },
+        { amount: 1, unit: "tsp", item: "matcha powder", prep: "", aisle: "Pantry" },
+        { amount: 1.5, unit: "cup", item: "oat milk", prep: "", aisle: "Dairy" },
+      ],
+      steps: [{ step_num: 1, instruction: "Whisk matcha into warm splash of milk, stir in oats and chia seeds, chill overnight.", duration_sec: 120 }],
+      tags: ["Meal Prep", "Vegetarian"],
+      equipment: ["Mason Jar"],
+      calories: 340,
+      protein_g: 12,
+      carbs_g: 48,
+      fat_g: 10,
+      source_type: "editorial",
+      source_url: "",
+      image_url: getDemoCardSvg("Matcha Overnight Oats", "BREAKFAST · 5 MIN", "#2dd4bf"),
+      notes: "",
+      favorite: false,
+      rating: 4,
+      cook_count: 1,
+      created_at: now,
+      updated_at: now,
+    },
+  ];
+
+  const plan: MealPlanEntryItem[] = [
+    { id: 1, plan_date: today, meal_slot: "dinner", recipe_id: 1, custom_title: "Miso Butter Seared Salmon", servings: 2, prep_reminder_time: "17:45", prep_reminder_text: "Pat fillets dry 20 min before cooking", notes: "", created_at: now, updated_at: now, recipe: recipes[0] },
+    { id: 2, plan_date: tomorrow, meal_slot: "dinner", recipe_id: 2, custom_title: "Rigatoni alla Vodka with Calabrian Chili", servings: 4, prep_reminder_time: "18:00", prep_reminder_text: "Reserve pasta water", notes: "", created_at: now, updated_at: now, recipe: recipes[1] },
+  ];
+
+  const groceries: GroceryItem[] = [
+    { id: 1, item_name: "salmon fillets", amount: 2, unit: "fillets", aisle: "Seafood", checked: false, source_recipe_ids: [1], notes: "", created_at: now, updated_at: now },
+    { id: 2, item_name: "scallions", amount: 1, unit: "bunch", aisle: "Produce", checked: false, source_recipe_ids: [1], notes: "", created_at: now, updated_at: now },
+    { id: 3, item_name: "rigatoni", amount: 1, unit: "lb", aisle: "Pasta & Grains", checked: true, source_recipe_ids: [2], notes: "", created_at: now, updated_at: now },
+    { id: 4, item_name: "Calabrian chili paste", amount: 1, unit: "jar", aisle: "Pantry", checked: false, source_recipe_ids: [2], notes: "", created_at: now, updated_at: now },
+  ];
+
+  const pantry: PantryItem[] = [
+    { id: 1, item_name: "salmon fillets", amount: 2, unit: "fillets", location: "Fridge", aisle: "Seafood", expires_on: tomorrow, days_until_expiry: 1, expiry_status: "soon", notes: "Use tonight", created_at: now, updated_at: now },
+    { id: 2, item_name: "white miso paste", amount: 1, unit: "tub", location: "Fridge", aisle: "International", expires_on: "2027-03-01", days_until_expiry: 75, expiry_status: "fresh", notes: "", created_at: now, updated_at: now },
+    { id: 3, item_name: "parmesan cheese", amount: 8, unit: "oz", location: "Fridge", aisle: "Dairy", expires_on: "2027-01-15", days_until_expiry: 30, expiry_status: "fresh", notes: "", created_at: now, updated_at: now },
+    { id: 4, item_name: "heavy cream", amount: 1, unit: "pint", location: "Fridge", aisle: "Dairy", expires_on: tomorrow, days_until_expiry: 2, expiry_status: "soon", notes: "For vodka sauce", created_at: now, updated_at: now },
+  ];
+
+  const guides: ChefGuideItem[] = [
+    {
+      id: 1,
+      slug: "pan-sauce-emulsion",
+      title: "Building a Glossy Bistro Pan Sauce Without Splitting",
+      track: "Sauces & Heat",
+      difficulty: "Beginner",
+      read_minutes: 4,
+      summary: "How fond, wine reduction, and cold butter work together to coat poultry and fish cleanly.",
+      why_it_works: "Cold butter contains water droplets emulsified in milkfat; swirling off heat melts them into a stable glaze.",
+      steps: [
+        { step_num: 1, title: "Deglaze Over Medium Heat", detail: "Scrape browned fond bits with stock or dry wine until reduced by half.", sensory_cue: "Bubbles thicken slightly." },
+        { step_num: 2, title: "Monté au Beurre Off Heat", detail: "Kill the burner and swirl cold cubed butter one piece at a time." },
+      ],
+      mistakes: [{ mistake: "Boiling after butter goes in", fix: "Always drop to low or off-heat before mounting butter." }],
+      keywords: ["sauce", "butter", "pan"],
+      video_url: "",
+      video_title: "",
+      favorite: true,
+      is_custom: false,
+      created_at: now,
+      updated_at: now,
+    },
+  ];
+
+  return {
+    recipes,
+    plan,
+    groceries,
+    pantry,
+    collections: [
+      { id: 1, name: "Weeknight 30-Min Favorites", description: "Fast reliable dinners", color: "#f59e0b", recipe_count: 2, created_at: now },
+    ],
+    guides,
+    settings: {
+      default_servings: 2,
+      dietary_notes: "High protein, Mediterranean & Asian weeknights",
+      equipment: ["Cast Iron Skillet", "Dutch Oven", "Chef Knife", "Instant-Read Thermometer"],
+      pantry_staples: ["Olive oil", "Kosher salt", "Black pepper", "Garlic", "Butter"],
+      quick_add_ingredients: ["salmon", "chicken thighs", "pasta", "eggs", "spinach", "parmesan"],
+    },
+  };
+}
+
+function getChefState(): ChefDemoState {
+  return loadSlice("chef", buildInitialChefState);
+}
+
+function saveChefState(st: ChefDemoState): void {
+  saveSlice("chef", st);
+}
+
+export function handleChefDemoRequest(req: DemoParsedRequest): unknown | undefined {
+  const { path, method, query, body } = req;
+  if (!path.startsWith("/api/chef/")) return undefined;
+
+  const st = getChefState();
+
+  if (path === "/api/chef/overview") {
+    return {
+      recipe_count: st.recipes.length,
+      favorite_count: st.recipes.filter((r) => r.favorite).length,
+      planned_this_week_count: st.plan.length,
+      unchecked_grocery_count: st.groceries.filter((g) => !g.checked).length,
+      pantry_count: st.pantry.length,
+      expiring_soon_count: st.pantry.filter((p) => p.expiry_status === "soon").length,
+      settings: st.settings,
+      tonight_meals: st.plan,
+      recent_recipes: st.recipes.slice(0, 4),
+    } as ChefOverview;
+  }
+
+  if (path === "/api/chef/settings") {
+    if (method === "PUT") {
+      st.settings = { ...st.settings, ...(body as Partial<ChefSettings>) };
+      saveChefState(st);
+    }
+    return st.settings;
+  }
+
+  if (path === "/api/chef/recipes" && method === "GET") {
+    const q = (query.get("q") || "").toLowerCase();
+    const fav = query.get("favorite") === "true";
+    const list = st.recipes.filter((r) => {
+      if (fav && !r.favorite) return false;
+      if (q && !r.title.toLowerCase().includes(q) && !r.cuisine.toLowerCase().includes(q)) return false;
+      return true;
+    });
+    return { recipes: list, total: list.length };
+  }
+
+  if (path === "/api/chef/recipes" && method === "POST") {
+    const d = body as RecipeDraft;
+    const created: RecipeItem = {
+      id: nextNumericId(st.recipes, 10),
+      title: d.title || "Untitled Dish",
+      subtitle: d.subtitle || "",
+      description: d.description || "",
+      cuisine: d.cuisine || "American",
+      category: d.category || "Dinner",
+      servings: d.servings || 2,
+      prep_minutes: d.prep_minutes || 10,
+      cook_minutes: d.cook_minutes || 20,
+      total_minutes: (d.prep_minutes || 10) + (d.cook_minutes || 20),
+      ingredients: d.ingredients || [],
+      steps: d.steps || [],
+      tags: d.tags || [],
+      equipment: d.equipment || [],
+      calories: d.calories ?? 480,
+      protein_g: d.protein_g ?? 28,
+      carbs_g: d.carbs_g ?? 35,
+      fat_g: d.fat_g ?? 18,
+      source_type: d.source_type || "manual",
+      source_url: d.source_url || "",
+      image_url: d.image_url || getDemoCardSvg(d.title || "Custom Recipe", "VAULT", "#f59e0b"),
+      notes: d.notes || "",
+      favorite: Boolean(d.favorite),
+      rating: d.rating ?? null,
+      cook_count: 0,
+      created_at: nowIso(),
+      updated_at: nowIso(),
+    };
+    st.recipes.unshift(created);
+    saveChefState(st);
+    return created;
+  }
+
+  const cookMatch = path.match(/^\/api\/chef\/recipes\/(\d+)\/cook$/);
+  if (cookMatch && method === "POST") {
+    const rid = Number(cookMatch[1]);
+    const r = st.recipes.find((x) => x.id === rid);
+    if (r) {
+      r.cook_count += 1;
+      r.last_cooked_at = nowIso();
+      saveChefState(st);
+      return r;
+    }
+  }
+
+  const recMatch = path.match(/^\/api\/chef\/recipes\/(\d+)$/);
+  if (recMatch) {
+    const rid = Number(recMatch[1]);
+    if (method === "DELETE") {
+      st.recipes = st.recipes.filter((x) => x.id !== rid);
+      saveChefState(st);
+      return { deleted: true };
+    }
+    const r = st.recipes.find((x) => x.id === rid) ?? st.recipes[0];
+    if (method === "PUT" || method === "PATCH") {
+      Object.assign(r, body as Partial<RecipeItem>, { updated_at: nowIso() });
+      saveChefState(st);
+    }
+    return r;
+  }
+
+  if (path === "/api/chef/library/stats") {
+    return {
+      total_recipes: st.recipes.length,
+      cookbook_count: st.recipes.length,
+      library_count: st.recipes.length,
+      with_calories_count: st.recipes.length,
+      with_image_count: st.recipes.length,
+      indexed_fts_count: st.recipes.length,
+      indexed_ingredient_rows: 18,
+      editorial_count: st.recipes.length,
+      top_cuisines: [{ value: "Italian", count: 1 }, { value: "Japanese-American", count: 1 }],
+      top_sources: [{ value: "editorial", count: st.recipes.length }],
+      categories: [{ value: "Dinner", count: 3 }, { value: "Breakfast", count: 1 }],
+    } as ChefLibraryStats;
+  }
+
+  if (path === "/api/chef/discover") {
+    return {
+      shelves: [
+        { id: "fast", title: "30-Minute Weeknight Picks", subtitle: "Minimal prep, high flavor", recipes: st.recipes.slice(0, 3) },
+      ],
+    } as DiscoveryResponse;
+  }
+
+  if (path === "/api/chef/discover/roulette") {
+    return st.recipes[Math.floor(Math.random() * st.recipes.length)] ?? st.recipes[0];
+  }
+
+  if (path === "/api/chef/tonight") {
+    return {
+      vault_matches: st.recipes.slice(0, 3).map((recipe, idx) => ({
+        recipe,
+        match_pct: 92 - idx * 14,
+        matched_count: 3,
+        matched_ingredients: recipe.ingredients.slice(0, 3).map((i) => i.item),
+        pantry_matched: ["salmon fillets"],
+        missing_ingredients: recipe.ingredients.slice(3).map((i) => i.item),
+        missing_count: Math.max(0, recipe.ingredients.length - 3),
+      })),
+      searched_count: st.recipes.length,
+      pantry_used: true,
+      ai_suggestions: [
+        { title: "Miso Glazed Salmon Rice Bowl", tagline: "Uses salmon & scallions expiring soon in fridge", cuisine: "Japanese-American", est_minutes: 20, est_calories: 520, gear_used: ["Cast Iron Skillet"], missing_ingredients: [], why_it_works: "Clears your most urgent fridge protein cleanly." },
+      ],
+      model_used: "credenza-demo",
+    } as TonightMatchResponse;
+  }
+
+  if (path === "/api/chef/meal-plan/zero-waste") {
+    return {
+      entries: st.plan,
+      shared_perishables: [{ ingredient: "scallions", count: 2, recipe_titles: ["Miso Butter Seared Salmon", "Rigatoni alla Vodka"] }],
+      estimated_unique_groceries: 6,
+      savings_summary: "Overlap two fresh perishables across 3 dinners.",
+    } as ZeroWastePlanResponse;
+  }
+
+  if (path === "/api/chef/meal-plan") {
+    if (method === "POST") {
+      const p = body as { plan_date: string; meal_slot: string; recipe_id?: number; custom_title?: string; servings?: number };
+      const rec = st.recipes.find((r) => r.id === p.recipe_id);
+      const entry: MealPlanEntryItem = {
+        id: nextNumericId(st.plan, 1),
+        plan_date: p.plan_date || todayIsoDate(),
+        meal_slot: p.meal_slot || "dinner",
+        recipe_id: rec?.id ?? null,
+        custom_title: p.custom_title || rec?.title || "Planned Meal",
+        servings: p.servings || rec?.servings || 2,
+        prep_reminder_time: "",
+        prep_reminder_text: "",
+        notes: "",
+        created_at: nowIso(),
+        updated_at: nowIso(),
+        recipe: rec || null,
+      };
+      st.plan.push(entry);
+      saveChefState(st);
+      return entry;
+    }
+    return { entries: st.plan };
+  }
+  const mpDel = path.match(/^\/api\/chef\/meal-plan\/(\d+)$/);
+  if (mpDel && method === "DELETE") {
+    const id = Number(mpDel[1]);
+    st.plan = st.plan.filter((e) => e.id !== id);
+    saveChefState(st);
+    return { deleted: true };
+  }
+
+  if (path === "/api/chef/groceries") {
+    if (method === "POST") {
+      const p = body as { item_name: string; amount?: number; unit?: string; aisle?: string };
+      const item: GroceryItem = { id: nextNumericId(st.groceries, 1), item_name: p.item_name, amount: p.amount ?? 1, unit: p.unit || "", aisle: p.aisle || "Pantry", checked: false, source_recipe_ids: [], notes: "", created_at: nowIso(), updated_at: nowIso() };
+      st.groceries.unshift(item);
+      saveChefState(st);
+      return item;
+    }
+    return { items: st.groceries };
+  }
+  if (path === "/api/chef/groceries/clear-checked" && method === "POST") {
+    st.groceries = st.groceries.filter((g) => !g.checked);
+    saveChefState(st);
+    return { items: st.groceries };
+  }
+  const grocMatch = path.match(/^\/api\/chef\/groceries\/(\d+)$/);
+  if (grocMatch) {
+    const id = Number(grocMatch[1]);
+    if (method === "DELETE") {
+      st.groceries = st.groceries.filter((g) => g.id !== id);
+      saveChefState(st);
+      return { deleted: true };
+    }
+    const g = st.groceries.find((x) => x.id === id);
+    if (g && method === "PATCH") {
+      Object.assign(g, body as Partial<GroceryItem>, { updated_at: nowIso() });
+      saveChefState(st);
+      return g;
+    }
+  }
+
+  if (path === "/api/chef/pantry") {
+    if (method === "POST") {
+      const p = body as Partial<PantryItem>;
+      const item: PantryItem = { id: nextNumericId(st.pantry, 1), item_name: p.item_name || "Item", amount: p.amount ?? 1, unit: p.unit || "", location: p.location || "Fridge", aisle: p.aisle || "Pantry", expires_on: p.expires_on || "", days_until_expiry: 14, expiry_status: "fresh", notes: p.notes || "", created_at: nowIso(), updated_at: nowIso() };
+      st.pantry.unshift(item);
+      saveChefState(st);
+      return item;
+    }
+    return { items: st.pantry };
+  }
+  const panMatch = path.match(/^\/api\/chef\/pantry\/(\d+)$/);
+  if (panMatch) {
+    const id = Number(panMatch[1]);
+    if (method === "DELETE") {
+      st.pantry = st.pantry.filter((x) => x.id !== id);
+      saveChefState(st);
+      return { deleted: true };
+    }
+    const p = st.pantry.find((x) => x.id === id);
+    if (p && method === "PATCH") {
+      Object.assign(p, body as Partial<PantryItem>, { updated_at: nowIso() });
+      saveChefState(st);
+      return p;
+    }
+  }
+
+  if (path === "/api/chef/collections") return st.collections;
+  if (path === "/api/chef/school/reference") {
+    return {
+      temperatures: [
+        { item: "Salmon Fillet (Medium)", target_f: "125°F", pull_f: "120°F", notes: "Carryover warms center while resting." },
+        { item: "Chicken Thighs", target_f: "175°F", pull_f: "170°F", notes: "Breaks down connective tissue for juicy meat." },
+      ],
+      substitutions: [
+        { missing: "Buttermilk", substitute: "Whole milk + lemon juice", ratio: "1 cup + 1 tbsp", best_for: "Pancakes & marinades" },
+      ],
+      ratios: [
+        { name: "Classic Vinaigrette", ratio: "3 : 1", example: "3 tbsp olive oil : 1 tbsp vinegar", notes: "Add 1 tsp Dijon mustard to bind." },
+      ],
+      conversions: [
+        { measure: "1 tbsp butter", equivalent: "3 tsp", grams: "14 g", note: "1/8 stick" },
+      ],
+      rescues: [
+        { problem: "Broken pan sauce", diagnosis: "Heat too high after adding butter", immediate_fix: "Kill flame and whisk in 1 tbsp ice-cold water." },
+      ],
+    } as ChefReferenceData;
+  }
+  if (path === "/api/chef/school/guides") return st.guides;
+  if (path === "/api/chef/videos") return { channels: [], styles: ["Technique", "Weeknight"], videos: [], saved_count: 0, fetched_at: nowIso() };
+  if (path === "/api/chef/photos/status") return { ready: false, diffusers_installed: false, cuda_available: false, gpu_name: "Demo Browser", vram_total_gb: 0, vram_free_gb: 0, model_id: "", model_cached: false, pipeline_loaded: false, running: false, tier: "demo", total_target: 0, completed: 0, failed: 0, current_title: "", last_image_url: "", started_at: "", finished_at: "", avg_sec_per_image: 0, error: "", stop_requested: false, missing_cookbook_count: 0, missing_editorial_count: 0, total_with_photos_count: st.recipes.length };
+
+  return { ok: true };
+}

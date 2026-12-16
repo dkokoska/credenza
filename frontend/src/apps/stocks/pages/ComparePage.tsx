@@ -1079,7 +1079,7 @@ export const ComparePage: React.FC<Props> = ({
               <Layers className="w-3.5 h-3.5" />
               <span>Sector &amp; Lenses</span>
               {activeLens && (
-                <span className="px-1 py-0.2 rounded bg-cyan-500/20 text-[9.5px] text-cyan-200">
+                <span className="px-1 py-0.5 rounded bg-cyan-500/20 text-[9.5px] text-cyan-200">
                   {PEER_LENSES.find((l) => l.id === activeLens)?.label.split(" ")[0]}
                 </span>
               )}
@@ -1293,12 +1293,12 @@ export const ComparePage: React.FC<Props> = ({
                           {s.symbol}
                         </button>
                         {ownedSymbols?.has(s.symbol) && (
-                          <span className="px-1.5 py-0.2 rounded bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-[9px] font-bold">
+                          <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-[9px] font-bold">
                             OWNED
                           </span>
                         )}
                         {isTopPick && (
-                          <span className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded bg-emerald-500/20 border border-emerald-500/45 text-emerald-200 text-[9px] font-bold">
+                          <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/45 text-emerald-200 text-[9px] font-bold">
                             <Trophy className="w-2.5 h-2.5" />
                             TOP
                           </span>

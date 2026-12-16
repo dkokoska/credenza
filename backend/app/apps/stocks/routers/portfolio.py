@@ -14,6 +14,7 @@ from ..models import (
     PortfolioHistoryResponse,
     PortfolioHoldingCreate,
     PortfolioHoldingUpdate,
+    HoldingSleeveUpdate,
     PortfolioSummaryResponse,
     PortfolioTradeRequest,
     PortfolioTransactionItem,
@@ -33,6 +34,7 @@ from ..portfolio import (
     get_portfolio_summary,
     list_transactions,
     update_holding,
+    update_holding_sleeve,
     update_portfolio_cash,
     update_transaction_meta,
     upsert_holding,
@@ -69,6 +71,7 @@ def add_portfolio_holding(payload: PortfolioHoldingCreate):
             stop_loss=payload.stop_loss,
             price_target=payload.price_target,
             target_weight_pct=payload.target_weight_pct,
+            sleeve=payload.sleeve,
             adjust_cash=payload.adjust_cash,
             notes=payload.notes,
         )
@@ -90,12 +93,24 @@ def edit_portfolio_holding(symbol: str, payload: PortfolioHoldingUpdate):
             stop_loss=payload.stop_loss,
             price_target=payload.price_target,
             target_weight_pct=payload.target_weight_pct,
+            sleeve=payload.sleeve,
             adjust_cash=payload.adjust_cash,
             execution_price=payload.execution_price,
             notes=payload.notes,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.patch("/holdings/{symbol}/sleeve", response_model=PortfolioSummaryResponse)
+def patch_holding_sleeve(symbol: str, payload: HoldingSleeveUpdate):
+    conn = get_connection()
+    try:
+        return update_holding_sleeve(conn, symbol=symbol, sleeve=payload.sleeve)
+    except ValueError as exc:
+        raise HTTPException(status_code=404 if "not found" in str(exc).lower() else 400, detail=str(exc))
     finally:
         conn.close()
 

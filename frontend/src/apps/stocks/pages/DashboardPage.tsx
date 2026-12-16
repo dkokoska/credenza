@@ -1742,7 +1742,7 @@ export const DashboardPage: React.FC<Props> = ({
                         {ownedSymbols?.has(s.symbol) && (
                           <span
                             title="Held in Portfolio"
-                            className="px-1 py-0.2 rounded bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-[8.5px] font-bold tracking-wide"
+                            className="px-1 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-[8.5px] font-bold tracking-wide"
                           >
                             OWNED
                           </span>
@@ -1759,7 +1759,7 @@ export const DashboardPage: React.FC<Props> = ({
                         {showErn && (
                           <span
                             title={`Next earnings: ${s.next_earnings_date}`}
-                            className={`px-1 py-0.2 rounded text-[8.5px] font-semibold tabular-nums border ${
+                            className={`px-1 py-0.5 rounded text-[8.5px] font-semibold tabular-nums border ${
                               ernDays <= 14
                                 ? "bg-amber-500/15 border-amber-500/40 text-amber-300"
                                 : "bg-slate-800 border-slate-700 text-slate-400"
@@ -1822,7 +1822,7 @@ export const DashboardPage: React.FC<Props> = ({
                           {s.signal_tier && (
                             <span
                               title={s.signal_tier}
-                              className={`px-1 py-0.2 rounded border text-[9px] font-semibold ${tierStyle(
+                              className={`px-1 py-0.5 rounded border text-[9px] font-semibold ${tierStyle(
                                 s.signal_tier
                               )}`}
                             >
@@ -1854,7 +1854,15 @@ export const DashboardPage: React.FC<Props> = ({
                     <td className="py-1.5 px-2.5 text-right tabular-nums leading-tight">
                       {s.model_base_target != null ? (
                         <div className="inline-flex flex-col items-end gap-0.5">
-                          <div className="font-semibold text-slate-100 whitespace-nowrap">
+                          <div className="font-semibold text-slate-100 whitespace-nowrap flex items-center justify-end gap-1">
+                            {s.model_pt_is_custom && (
+                              <span
+                                className="px-1 py-0.5 rounded text-[9px] font-semibold bg-indigo-500/20 border border-indigo-500/40 text-indigo-300"
+                                title="Custom published PT"
+                              >
+                                Custom
+                              </span>
+                            )}
                             {fmtPrice(s.model_base_target)}
                           </div>
                           <div className="flex items-center gap-1 whitespace-nowrap">
@@ -1873,7 +1881,7 @@ export const DashboardPage: React.FC<Props> = ({
                                   ? `Cycle risk: ${s.cycle_risk_level}`
                                   : "Baseline 2-anchor estimate (Forward P/E + 5Y Fade DCF)"
                               }
-                              className={`px-1 py-0.2 rounded text-[9px] font-semibold border ${
+                              className={`px-1 py-0.5 rounded text-[9px] font-semibold border ${
                                 s.cycle_risk_level === "Low"
                                   ? "bg-emerald-500/15 border-emerald-500/35 text-emerald-300"
                                   : s.cycle_risk_level === "Moderate"
@@ -1904,7 +1912,7 @@ export const DashboardPage: React.FC<Props> = ({
                           <div className="flex items-center gap-1 whitespace-nowrap">
                             {s.bargain_score > 0 && (
                               <span
-                                className={`px-1 py-0.2 rounded border text-[9.5px] font-bold tabular-nums ${
+                                className={`px-1 py-0.5 rounded border text-[9.5px] font-bold tabular-nums ${
                                   s.bargain_score >= 60
                                     ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-300"
                                     : s.bargain_score >= 35
@@ -1916,7 +1924,7 @@ export const DashboardPage: React.FC<Props> = ({
                               </span>
                             )}
                             <span
-                              className={`px-1.5 py-0.2 rounded border text-[9px] font-semibold ${
+                              className={`px-1.5 py-0.5 rounded border text-[9px] font-semibold ${
                                 s.knife_status === "stabilized"
                                   ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-300"
                                   : s.knife_status === "falling_knife"
@@ -2032,7 +2040,7 @@ export const DashboardPage: React.FC<Props> = ({
                                   setBubbleFilter(active ? null : b.id);
                                 }}
                                 title={`${b.title} (click to filter)`}
-                                className={`px-1 py-0.2 rounded border text-[9px] font-semibold tabular-nums transition ${
+                                className={`px-1 py-0.5 rounded border text-[9px] font-semibold tabular-nums transition ${
                                   b.cls
                                 } ${active ? "ring-1 ring-white/70" : "hover:brightness-125"}`}
                               >
@@ -2043,7 +2051,7 @@ export const DashboardPage: React.FC<Props> = ({
                           {hiddenBubbles.length > 0 && (
                             <span
                               title={hiddenBubbles.map((h) => `${h.label}: ${h.title}`).join(" | ")}
-                              className="px-1 py-0.2 rounded bg-slate-800 border border-slate-700 text-slate-400 text-[9px] font-semibold tabular-nums"
+                              className="px-1 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-400 text-[9px] font-semibold tabular-nums"
                             >
                               +{hiddenBubbles.length}
                             </span>

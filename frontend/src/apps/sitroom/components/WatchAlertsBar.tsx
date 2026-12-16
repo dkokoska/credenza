@@ -114,11 +114,11 @@ export const WatchAlertsBar: React.FC<Props> = ({
                       rel="noreferrer"
                       className="inline-flex items-center gap-1.5 whitespace-nowrap text-[11px] text-slate-300 hover:text-cyan-200 transition"
                     >
-                      <span className="px-1.5 py-0.2 rounded bg-amber-500/15 border border-amber-500/40 text-amber-200 text-[9px] font-bold uppercase shrink-0">
+                      <span className="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/40 text-amber-200 text-[9px] font-bold uppercase shrink-0">
                         {m.keyword}
                       </span>
                       <span
-                        className={`px-1.5 py-0.2 rounded border text-[9px] font-bold uppercase shrink-0 ${severityBadgeStyle(
+                        className={`px-1.5 py-0.5 rounded border text-[9px] font-bold uppercase shrink-0 ${severityBadgeStyle(
                           m.severity
                         )}`}
                       >
@@ -158,11 +158,11 @@ export const WatchAlertsBar: React.FC<Props> = ({
                 <div key={`${m.rule_id}-${m.article_id}`} className="px-3 py-2 flex items-start justify-between gap-2 text-xs">
                   <div className="space-y-0.5 min-w-0">
                     <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
-                      <span className="px-1.5 py-0.2 rounded bg-amber-500/15 border border-amber-500/35 text-amber-200 font-bold">
+                      <span className="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/35 text-amber-200 font-bold">
                         {m.keyword}
                       </span>
                       <span
-                        className={`px-1.5 py-0.2 rounded border font-bold uppercase ${severityBadgeStyle(
+                        className={`px-1.5 py-0.5 rounded border font-bold uppercase ${severityBadgeStyle(
                           m.severity
                         )}`}
                       >

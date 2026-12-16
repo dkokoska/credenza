@@ -30,7 +30,7 @@ function renderInlineMarkdown(text: string): React.ReactNode[] {
     }
     if (part.startsWith("`") && part.endsWith("`") && part.length > 2) {
       return (
-        <code key={i} className="px-1 py-0.2 rounded bg-slate-900 text-cyan-300 font-mono text-[11px]">
+        <code key={i} className="px-1 py-0.5 rounded bg-slate-900 text-cyan-300 font-mono text-[11px]">
           {part.slice(1, -1)}
         </code>
       );
@@ -135,7 +135,7 @@ export const AiCopilotDrawer: React.FC<Props> = ({
               <div className="flex items-center gap-2">
                 <h2 className="text-sm font-bold text-slate-100">Alpha AI Copilot</h2>
                 {activeSymbol && (
-                  <span className="px-1.5 py-0.2 rounded bg-cyan-500/20 border border-cyan-500/40 text-[10px] font-bold text-cyan-300">
+                  <span className="px-1.5 py-0.5 rounded bg-cyan-500/20 border border-cyan-500/40 text-[10px] font-bold text-cyan-300">
                     Active: {activeSymbol}
                   </span>
                 )}

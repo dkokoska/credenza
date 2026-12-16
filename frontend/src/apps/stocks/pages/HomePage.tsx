@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import {
   ArrowRight,
+  BookOpen,
   Briefcase,
   Calendar,
   ChevronDown,
@@ -42,6 +43,7 @@ interface Props {
   onStagePreBuy?: (symbol: string, stage: PreBuyStage) => void;
   onStageAndAutoPlan?: (symbol: string, stage: PreBuyStage) => Promise<void> | void;
   onNavigate: (tab: StockTab) => void;
+  onOpenPlaybook?: () => void;
   onDismissAlert?: (alertId: string) => void;
 }
 
@@ -105,6 +107,7 @@ export const HomePage: React.FC<Props> = ({
   onStagePreBuy,
   onStageAndAutoPlan,
   onNavigate,
+  onOpenPlaybook,
 }) => {
   const [portfolio, setPortfolio] = useState<PortfolioSummaryResponse | null>(null);
   const [markets, setMarkets] = useState<MarketsOverviewResponse | null>(null);
@@ -240,16 +243,46 @@ export const HomePage: React.FC<Props> = ({
       {/* Row 1: Compact Executive Pulse Strip ("Look Here First" HUD) */}
       <div className="bg-[#0d1424] border border-slate-800 rounded-xl grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 divide-y sm:divide-y-0 xl:divide-x divide-slate-800/80 overflow-hidden">
         {/* Cell 1: Portfolio */}
-        <button
-          type="button"
+        <div
+          role="button"
+          tabIndex={0}
           onClick={() => onNavigate("portfolio")}
-          className="text-left px-3 py-2 hover:bg-slate-900/90 transition group flex flex-col justify-between gap-1 min-w-0"
+          onKeyDown={(e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              onNavigate("portfolio");
+            }
+          }}
+          title={
+            portfolio && (portfolio.permanent_cash_buffer_usd ?? 0) > 0
+              ? `Deployable cash: ${fmtMoney(portfolio.deployable_cash_usd ?? 0)} above ${fmtMoney(
+                  portfolio.permanent_cash_buffer_usd ?? 0
+                )} safety buffer`
+              : undefined
+          }
+          className="text-left px-3 py-2 hover:bg-slate-900/90 transition group flex flex-col justify-between gap-1 min-w-0 cursor-pointer"
         >
           <div className="flex items-center justify-between gap-2 text-[10px] text-slate-400">
-            <span className="inline-flex items-center gap-1 font-semibold uppercase tracking-wider text-slate-300 shrink-0">
-              <Briefcase className="w-3 h-3 text-cyan-400 shrink-0" />
-              Portfolio
-            </span>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <span className="inline-flex items-center gap-1 font-semibold uppercase tracking-wider text-slate-300 shrink-0">
+                <Briefcase className="w-3 h-3 text-cyan-400 shrink-0" />
+                Portfolio
+              </span>
+              {onOpenPlaybook && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onOpenPlaybook();
+                  }}
+                  title="Edit Investor Playbook, barbell cash buffer & buy hurdles"
+                  className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700/80 hover:border-cyan-500/50 text-[9px] font-semibold text-cyan-300 hover:text-cyan-200 transition normal-case tracking-normal"
+                >
+                  <BookOpen className="w-2.5 h-2.5" />
+                  Playbook
+                </button>
+              )}
+            </div>
             <span className="inline-flex items-center gap-1.5 min-w-0 truncate tabular-nums">
               {portfolio && (portfolio.holdings.length > 0 || portfolio.cash > 0) && (
                 <span className="truncate">
@@ -292,7 +325,7 @@ export const HomePage: React.FC<Props> = ({
                 : "No holdings yet — click to add"}
             </div>
           )}
-        </button>
+        </div>
 
         {/* Cell 2: Sentiment & Macro */}
         <button
@@ -527,7 +560,7 @@ export const HomePage: React.FC<Props> = ({
                       <div className="flex items-center justify-between gap-2">
                         <span className="text-xs font-bold text-cyan-300">{sig.symbol}</span>
                         <span
-                          className={`px-1.5 py-0.2 rounded border text-[10px] font-semibold ${stanceBadge(
+                          className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold ${stanceBadge(
                             sig.stance
                           )}`}
                         >
@@ -646,7 +679,7 @@ export const HomePage: React.FC<Props> = ({
                               {s.name ?? s.symbol}
                             </span>
                             {ownedSymbols.has(s.symbol) && (
-                              <span className="px-1.5 py-0.2 rounded bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 text-[9px] font-bold shrink-0">
+                              <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 text-[9px] font-bold shrink-0">
                                 OWNED
                               </span>
                             )}
@@ -699,7 +732,7 @@ export const HomePage: React.FC<Props> = ({
                   <div className="flex items-center gap-2 min-w-0">
                     <span className="font-bold text-slate-100 w-12 shrink-0">{s.symbol}</span>
                     {owned && (
-                      <span className="px-1.5 py-0.2 rounded bg-cyan-500/20 border border-cyan-500/40 text-cyan-300 text-[9px] font-bold shrink-0">
+                      <span className="px-1.5 py-0.5 rounded bg-cyan-500/20 border border-cyan-500/40 text-cyan-300 text-[9px] font-bold shrink-0">
                         OWNED
                       </span>
                     )}

@@ -797,14 +797,14 @@ export const PlayerRaterPage: React.FC<Props> = ({
                             platoonNote={p.platoon_note}
                           />
                           {p.draft_status === "my_team" && (
-                            <span className="px-1.5 py-0.2 rounded bg-emerald-500/20 border border-emerald-500/40 text-[9px] font-bold uppercase text-emerald-300 tabular-nums">
+                            <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/40 text-[9px] font-bold uppercase text-emerald-300 tabular-nums">
                               MY TEAM{p.drafted_pick ? ` · #${p.drafted_pick}` : ""}
                             </span>
                           )}
                           {localBadgeMap[p.player_id] && (
                             <span
                               title={`Local AI: ${localBadgeMap[p.player_id].note}`}
-                              className={`px-1.5 py-0.2 rounded border text-[9px] font-semibold ${
+                              className={`px-1.5 py-0.5 rounded border text-[9px] font-semibold ${
                                 localBadgeMap[p.player_id].severity === "high"
                                   ? "bg-rose-500/15 border-rose-500/35 text-rose-300"
                                   : localBadgeMap[p.player_id].severity === "positive"
@@ -816,7 +816,7 @@ export const PlayerRaterPage: React.FC<Props> = ({
                             </span>
                           )}
                           {isTaken && (
-                            <span className="px-1.5 py-0.2 rounded bg-rose-500/15 border border-rose-500/35 text-[9px] font-bold uppercase text-rose-300 tabular-nums">
+                            <span className="px-1.5 py-0.5 rounded bg-rose-500/15 border border-rose-500/35 text-[9px] font-bold uppercase text-rose-300 tabular-nums">
                               TAKEN{p.drafted_pick ? ` · #${p.drafted_pick}` : ""}
                             </span>
                           )}
@@ -828,7 +828,7 @@ export const PlayerRaterPage: React.FC<Props> = ({
                           />
                           {p.tag && (
                             <span
-                              className={`px-1.5 py-0.2 rounded text-[9px] font-bold uppercase ${
+                              className={`px-1.5 py-0.5 rounded text-[9px] font-bold uppercase ${
                                 p.tag === "target"
                                   ? "bg-amber-500/20 text-amber-300"
                                   : p.tag === "sleeper"

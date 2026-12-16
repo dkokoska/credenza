@@ -183,7 +183,7 @@ export const TheatersPage: React.FC<Props> = ({
                 >
                   <span>{t.label}</span>
                   {t.is_custom && (
-                    <span className="px-1 py-0.2 rounded bg-cyan-500/15 border border-cyan-500/35 text-[9px] font-bold text-cyan-300">
+                    <span className="px-1 py-0.5 rounded bg-cyan-500/15 border border-cyan-500/35 text-[9px] font-bold text-cyan-300">
                       CUSTOM
                     </span>
                   )}
@@ -294,7 +294,7 @@ export const TheatersPage: React.FC<Props> = ({
                 {summary.market_channels.slice(0, 3).map((ch) => (
                   <span
                     key={ch}
-                    className="px-1.5 py-0.2 rounded bg-slate-900 border border-slate-800 text-[10px] text-slate-400"
+                    className="px-1.5 py-0.5 rounded bg-slate-900 border border-slate-800 text-[10px] text-slate-400"
                   >
                     {ch}
                   </span>
@@ -341,7 +341,7 @@ export const TheatersPage: React.FC<Props> = ({
                     >
                       <span className="font-bold text-cyan-300">{h.symbol}</span>
                       <span className="text-slate-300">{h.channel}</span>
-                      <span className="px-1.5 py-0.2 rounded bg-amber-500/15 border border-amber-500/35 text-[10px] font-semibold text-amber-300">
+                      <span className="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/35 text-[10px] font-semibold text-amber-300">
                         {h.sensitivity}
                       </span>
                       {h.market_value != null && (
@@ -514,7 +514,7 @@ export const TheatersPage: React.FC<Props> = ({
                   <div className="space-y-1 flex-1 min-w-[240px]">
                     <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
                       <span
-                        className={`px-1.5 py-0.2 rounded border font-bold uppercase ${severityBadgeStyle(
+                        className={`px-1.5 py-0.5 rounded border font-bold uppercase ${severityBadgeStyle(
                           art.severity
                         )}`}
                       >

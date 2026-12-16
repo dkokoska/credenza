@@ -542,16 +542,32 @@ export const Sidebar: React.FC<Props> = ({
       <header className="md:hidden sticky top-0 z-40 h-12 bg-[#0d1424] border-b border-slate-800 px-3 flex items-center justify-between gap-2 shrink-0">
         <div className="flex items-center gap-2 min-w-0">
           <div
-            className={`w-7 h-7 rounded-md bg-gradient-to-br ${activeApp.badgeCls} flex items-center justify-center font-bold shrink-0`}
+            className={`w-7 h-7 rounded-md bg-gradient-to-br ${
+              isBriefingActive
+                ? "from-amber-400 to-orange-500 text-slate-950"
+                : isSystemActive
+                ? "from-slate-600 to-slate-700 text-slate-100"
+                : activeApp.badgeCls
+            } flex items-center justify-center font-bold shrink-0`}
           >
-            {activeApp.icon}
+            {isBriefingActive ? (
+              <Newspaper className="w-4 h-4" />
+            ) : isSystemActive ? (
+              <Wrench className="w-4 h-4" />
+            ) : (
+              activeApp.icon
+            )}
           </div>
           <div className="min-w-0">
             <div className="text-xs font-bold tracking-tight text-slate-100 truncate">
-              {isSystemActive ? "System Settings" : activeApp.name}
+              {isBriefingActive ? "Front Page" : isSystemActive ? "System Settings" : activeApp.name}
             </div>
             <div className="text-[10px] text-slate-400 truncate">
-              {activeApp.navItems.find((n) => n.id === activeTab)?.label ?? activeApp.subtitle}
+              {isBriefingActive
+                ? "The Credenza Chronicle"
+                : isSystemActive
+                ? "Preferences, AI & Jobs"
+                : activeApp.navItems.find((n) => n.id === activeTab)?.label ?? activeApp.subtitle}
             </div>
           </div>
         </div>
@@ -589,7 +605,7 @@ export const Sidebar: React.FC<Props> = ({
 
               <div className="p-3 border-b border-slate-800 space-y-2">
                 <div className="px-1 text-[10px] font-bold uppercase tracking-wider text-slate-500">
-                  Switch App ({sortedApps.length})
+                  Switch App
                 </div>
                 {groupedApps.map((group) => {
                   const isCollapsed = Boolean(collapsedGroups[group.id]);
@@ -610,12 +626,9 @@ export const Sidebar: React.FC<Props> = ({
                           <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${group.dotCls}`} />
                           <span className="truncate">{group.label}</span>
                         </span>
-                        <span className="flex items-center gap-1.5 shrink-0">
-                          {isCollapsed && hasActiveApp && (
-                            <span className="w-1.5 h-1.5 rounded-full bg-cyan-400" title="Active workspace inside" />
-                          )}
-                          <span className="text-[9.5px] font-mono text-slate-500">{group.apps.length}</span>
-                        </span>
+                        {isCollapsed && hasActiveApp && (
+                          <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 shrink-0" title="Active workspace inside" />
+                        )}
                       </button>
                       {!isCollapsed &&
                         group.apps.map((app) => {
@@ -724,10 +737,10 @@ export const Sidebar: React.FC<Props> = ({
                 className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-[13px] font-medium text-left transition ${
                   isSystemActive
                     ? "bg-cyan-500/15 text-cyan-300 border border-cyan-500/30"
-                    : "text-slate-400 hover:text-slate-100 hover:bg-slate-800/70 border border-transparent"
+                    : "text-slate-300 hover:text-slate-100 hover:bg-slate-800/70 border border-transparent hover:border-slate-700/60"
                 }`}
               >
-                <Wrench className="w-4 h-4 shrink-0" />
+                <Wrench className={`w-4 h-4 shrink-0 ${isSystemActive ? "text-cyan-300" : "text-slate-400"}`} />
                 <span>System Settings</span>
               </button>
               <div className="pt-2 px-1 text-[11px] text-slate-500 flex items-center justify-between gap-2 border-t border-slate-800/80">
@@ -823,7 +836,7 @@ export const Sidebar: React.FC<Props> = ({
           {switcherOpen && (
             <div className="absolute left-2 right-2 top-14 mt-1 z-50 bg-[#0b1120] border border-slate-700 rounded-xl shadow-2xl p-1.5 space-y-1">
               <div className="px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-500">
-                Switch App ({sortedApps.length})
+                Switch App
               </div>
               <div className="max-h-[calc(100vh-5rem)] overflow-y-auto space-y-2">
                 {groupedApps.map((group) => {
@@ -845,12 +858,9 @@ export const Sidebar: React.FC<Props> = ({
                           <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${group.dotCls}`} />
                           <span className="truncate">{group.label}</span>
                         </span>
-                        <span className="flex items-center gap-1.5 shrink-0">
-                          {isCollapsed && hasActiveApp && (
-                            <span className="w-1.5 h-1.5 rounded-full bg-cyan-400" title="Active workspace inside" />
-                          )}
-                          <span className="text-[9.5px] font-mono text-slate-500">{group.apps.length}</span>
-                        </span>
+                        {isCollapsed && hasActiveApp && (
+                          <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 shrink-0" title="Active workspace inside" />
+                        )}
                       </button>
                       {!isCollapsed &&
                         group.apps.map((app) => {
@@ -1021,16 +1031,7 @@ export const Sidebar: React.FC<Props> = ({
               <span className={`shrink-0 ${deskOpen ? "text-cyan-300" : "text-cyan-400"}`}>
                 <Monitor className="w-4 h-4" />
               </span>
-              <span className="leading-snug text-left">Desk Companion</span>
-            </span>
-            <span
-              className={`text-[9.5px] uppercase tracking-wider px-1.5 py-0.5 rounded border ${
-                deskOpen
-                  ? "bg-cyan-500/20 text-cyan-200 border-cyan-500/35"
-                  : "bg-slate-800/60 text-slate-500 border-slate-700/60"
-              }`}
-            >
-              {deskOpen ? "Open" : "Pop Out"}
+              <span className="leading-snug text-left truncate">Desk Companion</span>
             </span>
           </button>
 
@@ -1040,11 +1041,11 @@ export const Sidebar: React.FC<Props> = ({
             className={`w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-[13px] font-medium text-left transition ${
               isSystemActive
                 ? "bg-cyan-500/15 text-cyan-300 border border-cyan-500/30"
-                : "text-slate-400 hover:text-slate-100 hover:bg-slate-800/70 border border-transparent"
+                : "text-slate-300 hover:text-slate-100 hover:bg-slate-800/70 border border-transparent hover:border-slate-700/60"
             }`}
           >
             <span className="flex items-center gap-2.5 min-w-0">
-              <span className="shrink-0">
+              <span className={`shrink-0 ${isSystemActive ? "text-cyan-300" : "text-slate-400"}`}>
                 <Wrench className="w-4 h-4" />
               </span>
               <span className="leading-snug text-left">System Settings</span>

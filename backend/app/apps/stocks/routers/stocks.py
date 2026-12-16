@@ -8,7 +8,7 @@ from fastapi import APIRouter, HTTPException, Query
 
 from ....core import database
 from ....core.database import get_connection
-from ..alerts import dismiss_stock_alert, get_stock_alerts
+from ..alerts import dismiss_all_stock_alerts, dismiss_stock_alert, get_stock_alerts
 from ..durability import (
     cancel_valuation_upgrade_job,
     get_stock_durability,
@@ -117,6 +117,7 @@ def row_to_summary(row: sqlite3.Row | Dict[str, Any]) -> StockSummary:
     d["top_reasons"] = top_reasons
     d["notes"] = d.get("notes") or ""
     d["data_source"] = d.get("data_source") or "snapshot"
+    d["model_pt_is_custom"] = bool(d.get("model_pt_is_custom"))
     vol = d.get("volume")
     avg_vol = d.get("avg_vol")
     if vol is not None and avg_vol is not None and float(avg_vol) > 0:
@@ -334,6 +335,15 @@ def read_stock_alerts():
     conn = get_connection()
     try:
         return get_stock_alerts(conn)
+    finally:
+        conn.close()
+
+
+@router.post("/stocks/alerts/dismiss-all", response_model=StockAlertsResponse)
+def dismiss_all_alerts_endpoint():
+    conn = get_connection()
+    try:
+        return dismiss_all_stock_alerts(conn)
     finally:
         conn.close()
 

@@ -4,6 +4,7 @@ import {
   Archive,
   ArrowUpRight,
   Bell,
+  BookOpen,
   Camera,
   Check,
   ChefHat,
@@ -217,14 +218,30 @@ function buildDeterministicLead(data: DailyBriefingResponse | null): {
   };
 }
 
+const FRONT_PAGE_CACHE_KEY = "credenza_front_page_cache_v1";
+
+function loadCachedFrontPage(): DailyBriefingResponse | null {
+  try {
+    const raw = sessionStorage.getItem(FRONT_PAGE_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as DailyBriefingResponse;
+    return parsed && typeof parsed === "object" && parsed.meta ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
 export const DailyBriefingPage: React.FC<Props> = ({ enabledApps, onNavigateHash }) => {
-  const [data, setData] = useState<DailyBriefingResponse | null>(null);
+  const [data, setData] = useState<DailyBriefingResponse | null>(() => loadCachedFrontPage());
   const [weather, setWeather] = useState<DeskWeatherResponse | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(() => loadCachedFrontPage() === null);
   const [liveSports, setLiveSports] = useState(false);
   const [pushingTg, setPushingTg] = useState(false);
   const [generatingNote, setGeneratingNote] = useState(false);
   const [photoActionBusy, setPhotoActionBusy] = useState<"" | "skip" | "reject">("");
+  const [greatReadBusy, setGreatReadBusy] = useState<"" | "cycle" | "refresh">("");
+  const [greatReadImgFailed, setGreatReadImgFailed] = useState(false);
+  const greatReadAutoFetchedRef = useRef(false);
   const [statusMsg, setStatusMsg] = useState("");
   const [errMsg, setErrMsg] = useState("");
   const [noteErr, setNoteErr] = useState("");
@@ -251,12 +268,17 @@ export const DailyBriefingPage: React.FC<Props> = ({ enabledApps, onNavigateHash
   );
 
   const loadBriefing = useCallback(
-    async (withLiveSports = liveSports) => {
+    async (withLiveSports = liveSports, force = false) => {
       setLoading(true);
       setErrMsg("");
       try {
-        const res = await coreApi.getDailyBriefing(withLiveSports);
+        const res = await coreApi.getDailyBriefing(withLiveSports, force);
         setData(res);
+        try {
+          sessionStorage.setItem(FRONT_PAGE_CACHE_KEY, JSON.stringify(res));
+        } catch {
+          // ignore storage quota errors
+        }
       } catch (err) {
         setErrMsg(err instanceof Error ? err.message : "Failed to load Front Page briefing");
       } finally {
@@ -267,7 +289,7 @@ export const DailyBriefingPage: React.FC<Props> = ({ enabledApps, onNavigateHash
   );
 
   useEffect(() => {
-    void loadBriefing(false);
+    void loadBriefing(false, false);
     coreApi
       .getDeskWeather({})
       .then(setWeather)
@@ -313,10 +335,44 @@ export const DailyBriefingPage: React.FC<Props> = ({ enabledApps, onNavigateHash
   }, [data?.photos?.featured?.id]);
 
   useEffect(() => {
+    setGreatReadImgFailed(false);
+  }, [data?.great_reads?.featured?.id]);
+
+  useEffect(() => {
+    if (!data || greatReadAutoFetchedRef.current) return;
+    const gr = data.great_reads;
+    if (!gr || !gr.featured || gr.stale) {
+      greatReadAutoFetchedRef.current = true;
+      coreApi
+        .getDailyBriefingGreatReads(false)
+        .then((nextGr) => {
+          setData((prev) => {
+            if (!prev) return prev;
+            const merged = { ...prev, great_reads: nextGr };
+            try {
+              sessionStorage.setItem(FRONT_PAGE_CACHE_KEY, JSON.stringify(merged));
+            } catch {
+              // ignore storage errors
+            }
+            return merged;
+          });
+        })
+        .catch(() => {
+          // Great Read auto-hydration is best-effort
+        });
+    }
+  }, [data]);
+
+  useEffect(() => {
     const onLockChanged = () => {
       setNoteErr("");
       stopAudioPlayback(true);
-      void loadBriefing(liveSports);
+      try {
+        sessionStorage.removeItem(FRONT_PAGE_CACHE_KEY);
+      } catch {
+        // ignore storage errors
+      }
+      void loadBriefing(liveSports, true);
     };
     window.addEventListener("alpha:lock-changed", onLockChanged);
     return () => window.removeEventListener("alpha:lock-changed", onLockChanged);
@@ -324,7 +380,53 @@ export const DailyBriefingPage: React.FC<Props> = ({ enabledApps, onNavigateHash
 
   const handleLoadLiveSports = () => {
     setLiveSports(true);
-    void loadBriefing(true);
+    void loadBriefing(true, false);
+  };
+
+  const handleCycleGreatRead = async () => {
+    if (greatReadBusy) return;
+    setGreatReadBusy("cycle");
+    try {
+      const nextGr = await coreApi.cycleDailyBriefingGreatRead();
+      setGreatReadImgFailed(false);
+      setData((prev) => {
+        if (!prev) return prev;
+        const merged = { ...prev, great_reads: nextGr };
+        try {
+          sessionStorage.setItem(FRONT_PAGE_CACHE_KEY, JSON.stringify(merged));
+        } catch {
+          // ignore
+        }
+        return merged;
+      });
+    } catch {
+      // ignore transient errors
+    } finally {
+      setGreatReadBusy("");
+    }
+  };
+
+  const handleRefreshGreatReads = async () => {
+    if (greatReadBusy) return;
+    setGreatReadBusy("refresh");
+    try {
+      const nextGr = await coreApi.getDailyBriefingGreatReads(true);
+      setGreatReadImgFailed(false);
+      setData((prev) => {
+        if (!prev) return prev;
+        const merged = { ...prev, great_reads: nextGr };
+        try {
+          sessionStorage.setItem(FRONT_PAGE_CACHE_KEY, JSON.stringify(merged));
+        } catch {
+          // ignore
+        }
+        return merged;
+      });
+    } catch {
+      // ignore transient errors
+    } finally {
+      setGreatReadBusy("");
+    }
   };
 
   const handlePushTelegram = async () => {
@@ -544,6 +646,9 @@ export const DailyBriefingPage: React.FC<Props> = ({ enabledApps, onNavigateHash
   const photos = data?.photos;
   const games = data?.games;
   const editorial = data?.editorial;
+  const greatReads = data?.great_reads;
+  const greatFeatured = greatReads?.featured || null;
+  const greatMore = greatReads?.more_reads || [];
   const suite = data?.suite;
 
   const tapeQuotes = [...(alpha?.indices || []), ...(alpha?.commodities || [])];
@@ -555,124 +660,125 @@ export const DailyBriefingPage: React.FC<Props> = ({ enabledApps, onNavigateHash
     : [];
 
   return (
-    <main className="flex-1 px-4 py-4 lg:px-8 lg:py-6 max-w-[1600px] w-full mx-auto space-y-4 text-slate-100">
-      {/* 1. Top Utility Dateline Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] uppercase tracking-[0.14em] text-slate-400">
-        <div className="flex flex-wrap items-center gap-3">
-          <span className="font-semibold text-amber-300/90">Vol. I · Local Edition</span>
-          <span className="text-slate-600">|</span>
-          <span className="text-slate-200 font-medium">{meta?.date_label || "Today"}</span>
-          {weather && (
-            <>
-              <span className="text-slate-600 hidden sm:inline">|</span>
-              <span className="inline-flex items-center gap-1.5 text-slate-300 normal-case tracking-normal">
-                <Cloud className="h-3.5 w-3.5 text-sky-400" />
+    <main className="flex-1 px-4 py-4 lg:px-8 lg:py-5 max-w-[1600px] w-full mx-auto space-y-4 text-slate-100">
+      {/* 1. Three-Zone Broadsheet Masthead */}
+      <header className="space-y-2.5">
+        <div className="grid grid-cols-1 lg:grid-cols-12 items-end gap-3 pb-3 border-b border-slate-800/90">
+          <div className="lg:col-span-3 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] uppercase tracking-[0.14em] text-slate-400">
+            <span className="font-semibold text-amber-300/90">Local Edition</span>
+            <span className="text-slate-600">·</span>
+            <span className="text-slate-200 font-medium normal-case tracking-normal">
+              {meta?.date_label || "Today"}
+            </span>
+            {weather && (
+              <span className="inline-flex items-center gap-1 text-slate-300 normal-case tracking-normal w-full pt-0.5">
+                <Cloud className="h-3.5 w-3.5 text-sky-400 shrink-0" />
                 <span className="font-mono font-semibold text-slate-100 tabular-nums">
                   {Math.round(weather.temp_f)}°F
                 </span>
-                <span className="text-slate-400">
+                <span className="text-slate-400 truncate">
                   {weather.condition} · {weather.location_label}
                 </span>
               </span>
-            </>
-          )}
-        </div>
+            )}
+          </div>
 
-        <div className="flex flex-wrap items-center gap-2 normal-case tracking-normal no-print">
-          {meta?.alpha_locked && (
+          <div className="lg:col-span-6 text-center space-y-1">
+            <h1 className="font-broadsheet-display text-3xl sm:text-4xl lg:text-[2.85rem] font-bold tracking-tight text-slate-50 leading-none">
+              THE CREDENZA CHRONICLE
+            </h1>
+            <p className="font-broadsheet-body text-[11px] italic text-slate-400">
+              “All the Signal Fit to Command” · Personal Broadsheet
+            </p>
+          </div>
+
+          <div className="lg:col-span-3 flex flex-wrap items-center lg:justify-end gap-1.5 no-print">
+            {meta?.alpha_locked && (
+              <button
+                type="button"
+                onClick={() => onNavigateHash("#/home")}
+                className="inline-flex items-center gap-1 border border-amber-500/40 bg-amber-500/10 px-2 py-1 text-[11px] font-semibold text-amber-200 hover:bg-amber-500/20 transition"
+              >
+                <Lock className="h-3 w-3" /> Locked
+              </button>
+            )}
             <button
               type="button"
-              onClick={() => onNavigateHash("#/home")}
-              className="inline-flex items-center gap-1 border border-amber-500/40 bg-amber-500/10 px-2 py-1 text-[11px] font-semibold text-amber-200 hover:bg-amber-500/20 transition"
+              onClick={handleListenButtonClick}
+              disabled={audioLoading}
+              title="Listen to The Credenza Chronicle morning audio edition"
+              className={`inline-flex items-center gap-1 border px-2.5 py-1 text-[11px] font-semibold transition ${
+                audioPlaying
+                  ? "border-cyan-400/60 bg-cyan-500/20 text-cyan-200"
+                  : audioOpen
+                  ? "border-slate-500 bg-slate-800 text-slate-100"
+                  : "border-slate-700/80 bg-[#0d1424] text-slate-200 hover:border-cyan-500/50 hover:text-cyan-200"
+              }`}
             >
-              <Lock className="h-3 w-3" /> Alpha Locked
+              {audioLoading ? (
+                <Loader2 className="h-3 w-3 animate-spin" />
+              ) : audioPlaying ? (
+                <Volume2 className="h-3 w-3 text-cyan-300 animate-pulse" />
+              ) : (
+                <Headphones className="h-3 w-3 text-cyan-400" />
+              )}
+              <span>{audioPlaying ? "Listening" : "Listen"}</span>
             </button>
-          )}
-          <button
-            type="button"
-            onClick={() => void loadBriefing(liveSports)}
-            disabled={loading}
-            className="inline-flex items-center gap-1 border border-slate-700/80 bg-[#0d1424] px-2.5 py-1 text-[11px] font-medium text-slate-300 hover:border-slate-500 hover:text-white disabled:opacity-50 transition"
-          >
-            <RefreshCw className={`h-3 w-3 ${loading ? "animate-spin" : ""}`} />
-            Refresh
-          </button>
-          <button
-            type="button"
-            onClick={handlePushTelegram}
-            disabled={pushingTg || !meta?.telegram_ready}
-            title={
-              meta?.telegram_ready
-                ? "Dispatch Front Page digest to Telegram"
-                : "Enable Telegram in Metis settings to push digests"
-            }
-            className="inline-flex items-center gap-1 border border-slate-700/80 bg-[#0d1424] px-2.5 py-1 text-[11px] font-medium text-emerald-300 hover:border-emerald-500/50 disabled:opacity-45 transition"
-          >
-            <Send className="h-3 w-3" />
-            {pushingTg ? "Sending..." : "Telegram"}
-          </button>
-          <button
-            type="button"
-            onClick={handleListenButtonClick}
-            disabled={audioLoading}
-            title="Listen to The Credenza Chronicle morning audio edition"
-            className={`inline-flex items-center gap-1 border px-2.5 py-1 text-[11px] font-semibold transition ${
-              audioPlaying
-                ? "border-cyan-400/60 bg-cyan-500/20 text-cyan-200"
-                : audioOpen
-                ? "border-slate-500 bg-slate-800 text-slate-100"
-                : "border-slate-700/80 bg-[#0d1424] text-slate-200 hover:border-cyan-500/50 hover:text-cyan-200"
-            }`}
-          >
-            {audioLoading ? (
-              <Loader2 className="h-3 w-3 animate-spin" />
-            ) : audioPlaying ? (
-              <Volume2 className="h-3 w-3 text-cyan-300 animate-pulse" />
-            ) : (
-              <Headphones className="h-3 w-3 text-cyan-400" />
-            )}
-            <span>{audioPlaying ? "Listening" : "Listen"}</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => window.dispatchEvent(new CustomEvent("metis:toggle-drawer"))}
-            className="inline-flex items-center gap-1 border border-amber-500/45 bg-amber-500/15 px-2.5 py-1 text-[11px] font-semibold text-amber-200 hover:bg-amber-500/25 transition"
-          >
-            <Sparkles className="h-3 w-3" /> Ask Metis
-          </button>
+            <button
+              type="button"
+              onClick={() => window.dispatchEvent(new CustomEvent("metis:toggle-drawer"))}
+              className="inline-flex items-center gap-1 border border-amber-500/45 bg-amber-500/15 px-2.5 py-1 text-[11px] font-semibold text-amber-200 hover:bg-amber-500/25 transition"
+            >
+              <Sparkles className="h-3 w-3" /> Ask Metis
+            </button>
+            <button
+              type="button"
+              onClick={handlePushTelegram}
+              disabled={pushingTg || !meta?.telegram_ready}
+              title={
+                meta?.telegram_ready
+                  ? "Dispatch Front Page digest to Telegram"
+                  : "Enable Telegram in Metis settings to push digests"
+              }
+              className="inline-flex items-center gap-1 border border-slate-700/80 bg-[#0d1424] px-2 py-1 text-[11px] font-medium text-emerald-300 hover:border-emerald-500/50 disabled:opacity-45 transition"
+            >
+              <Send className="h-3 w-3" />
+              <span>{pushingTg ? "Sending..." : "Telegram"}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void loadBriefing(liveSports, true)}
+              disabled={loading}
+              title="Force fresh Front Page snapshot"
+              className="inline-flex items-center gap-1 border border-slate-700/80 bg-[#0d1424] px-2 py-1 text-[11px] font-medium text-slate-300 hover:border-slate-500 hover:text-white disabled:opacity-50 transition"
+            >
+              <RefreshCw className={`h-3 w-3 ${loading ? "animate-spin" : ""}`} />
+              <span>Refresh</span>
+            </button>
+          </div>
         </div>
-      </div>
 
-      {/* 2. Broadsheet Masthead */}
-      <header className="broadsheet-double-rule py-4 text-center space-y-1.5">
-        <h1 className="font-broadsheet-display text-3xl sm:text-4xl lg:text-[2.75rem] font-bold tracking-tight text-slate-50 leading-none">
-          THE CREDENZA CHRONICLE
-        </h1>
-        <p className="text-[10.5px] uppercase tracking-[0.26em] text-slate-400">
-          Personal Command · Markets · Intelligence · Home &amp; Vault
-        </p>
+        {/* 2. Double-Rule Section Navigation Strip */}
+        <nav
+          aria-label="Credenza sections"
+          className="broadsheet-double-rule py-1.5 flex items-center lg:justify-center gap-1 overflow-x-auto text-[11px] font-semibold uppercase tracking-[0.15em]"
+        >
+          {sectionApps.map((app) => (
+            <button
+              key={app.id}
+              type="button"
+              onClick={() => onNavigateHash(app.defaultHash)}
+              className="shrink-0 px-2.5 py-1 rounded text-slate-400 hover:text-amber-200 hover:bg-slate-800/60 transition"
+            >
+              {app.name}
+            </button>
+          ))}
+        </nav>
       </header>
 
-      {/* 3. Section Navigation Strip */}
-      <nav
-        aria-label="Credenza sections"
-        className="flex items-center gap-1 overflow-x-auto border-b border-slate-800 pb-2.5 text-[11px] font-semibold uppercase tracking-[0.14em]"
-      >
-        {sectionApps.map((app) => (
-          <button
-            key={app.id}
-            type="button"
-            onClick={() => onNavigateHash(app.defaultHash)}
-            className="shrink-0 px-2.5 py-1 rounded text-slate-400 hover:text-amber-200 hover:bg-slate-800/70 transition"
-          >
-            {app.name}
-          </button>
-        ))}
-      </nav>
-
-      {/* 4. Tape & Suite Status Ribbon */}
-      <div className="flex flex-wrap items-center justify-between gap-x-5 gap-y-2 border-b border-slate-800/90 bg-[#0d1424]/70 px-3 py-2 text-xs">
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+      {/* 3. Pure Market Tape Strip */}
+      <div className="flex flex-wrap items-center justify-between gap-x-5 gap-y-1.5 border-b border-slate-800/90 pb-2 text-xs">
+        <div className="flex flex-wrap items-center gap-x-5 gap-y-1">
           {alpha?.locked ? (
             <button
               type="button"
@@ -704,35 +810,11 @@ export const DailyBriefingPage: React.FC<Props> = ({ enabledApps, onNavigateHash
             </span>
           )}
         </div>
-
-        <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-400 font-mono tabular-nums">
-          {data &&
-            OPTIONAL_APP_PLUGINS.map((plugin) => {
-              const metric = plugin.getBriefingTickerMetric?.(data);
-              if (!metric) return null;
-              return (
-                <React.Fragment key={plugin.id}>
-                  <span>
-                    {metric.label} <strong className="text-slate-200">{metric.value}</strong>
-                  </span>
-                  <span className="text-slate-700">/</span>
-                </React.Fragment>
-              );
-            })}
-          <span>
-            Pantry Exp{" "}
-            <strong className={(chef?.expiring_soon_count ?? 0) > 0 ? "text-amber-300" : "text-slate-200"}>
-              {chef?.expiring_soon_count ?? 0}
-            </strong>
+        {!alpha?.locked && alpha?.regime && (
+          <span className="text-[10.5px] uppercase tracking-[0.16em] text-slate-400 font-semibold">
+            Tape: <span className="text-cyan-300">{alpha.regime}</span>
           </span>
-          <span className="text-slate-700">/</span>
-          <span>
-            Jobs{" "}
-            <strong className="text-slate-200">
-              {suite?.jobs.enabled_jobs ?? 0}/{suite?.jobs.total_jobs ?? 0}
-            </strong>
-          </span>
-        </div>
+        )}
       </div>
 
       {statusMsg && (
@@ -852,11 +934,588 @@ export const DailyBriefingPage: React.FC<Props> = ({ enabledApps, onNavigateHash
         </div>
       )}
 
-      {/* 5. Asymmetric 3-Column Broadsheet Layout */}
+      {/* 5. NYT-Style Broadsheet Grid (Main 8 cols + Right Rail 4 cols) */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-0 lg:divide-x lg:divide-slate-800/90 border-b border-slate-800 pb-6">
-        {/* LEFT COLUMN (3 cols): Markets & Situation Desk */}
-        <div className="lg:col-span-3 lg:pr-5 space-y-6">
-          {/* Markets & Portfolio */}
+        {/* MAIN EDITORIAL COLUMN (8 cols) */}
+        <div className="lg:col-span-8 lg:pr-7 space-y-6">
+          {/* Spread 1 (Above the Fold): Lead Story + Hero Darkroom Photograph */}
+          <div className="grid grid-cols-1 md:grid-cols-12 gap-6 items-start">
+            <article className="md:col-span-7 space-y-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[10.5px] font-bold uppercase tracking-[0.2em] text-amber-300">
+                  {editorial ? "Managing Editor's Desk" : deterministicLead.kicker}
+                </span>
+                {editorial ? (
+                  <div className="flex flex-wrap items-center gap-2 text-[10.5px] text-slate-400">
+                    {fmtEditorialTimestamp(editorial.generated_at) && (
+                      <span
+                        className="inline-flex items-center gap-1 font-mono text-slate-300"
+                        title={editorial.generated_at}
+                      >
+                        <Clock className="h-3 w-3 text-amber-400/80" />
+                        {fmtEditorialTimestamp(editorial.generated_at)}
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      disabled={generatingNote}
+                      onClick={() => void handleGenerateEditorial(true)}
+                      title={`Regenerate Editor's Note (${editorial.model || editorial.provider})`}
+                      className="inline-flex items-center gap-1 border border-slate-700 bg-slate-900 px-2 py-0.5 text-[10.5px] font-medium text-slate-300 hover:border-amber-500/40 hover:text-amber-200 disabled:opacity-50"
+                    >
+                      <RefreshCw className={`h-2.5 w-2.5 ${generatingNote ? "animate-spin" : ""}`} />
+                      Regenerate
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={generatingNote}
+                    onClick={() => void handleGenerateEditorial(false)}
+                    className="inline-flex items-center gap-1.5 border border-amber-500/50 bg-amber-500/15 px-3 py-1 text-[11px] font-bold text-amber-200 hover:bg-amber-500/25 disabled:opacity-50 transition"
+                  >
+                    <Sparkles className={`h-3 w-3 ${generatingNote ? "animate-pulse" : ""}`} />
+                    {generatingNote ? "Drafting Editor's Note..." : "Generate Editor's Note"}
+                  </button>
+                )}
+              </div>
+
+              {noteErr && (
+                <div className="border-l-2 border-rose-400 bg-rose-950/30 px-3 py-2 text-xs text-rose-200">
+                  {noteErr}
+                </div>
+              )}
+
+              {editorial ? (
+                <div className="space-y-3">
+                  <h2 className="font-broadsheet-display text-2xl sm:text-[2rem] font-bold text-white leading-[1.12]">
+                    {editorial.headline}
+                  </h2>
+                  {editorial.deck && (
+                    <p className="font-broadsheet-body text-base italic text-slate-300 leading-snug border-b border-slate-800/80 pb-3">
+                      {editorial.deck}
+                    </p>
+                  )}
+                  <div className="font-broadsheet-body text-[14.5px] leading-relaxed text-slate-200 space-y-3">
+                    {editorialParagraphs.map((para, idx) => (
+                      <p key={idx} className={idx === 0 ? "broadsheet-dropcap" : undefined}>
+                        {para}
+                      </p>
+                    ))}
+                  </div>
+                  {editorial.bullets.length > 0 && (
+                    <ul className="border-t border-slate-800/80 pt-3 space-y-1.5 text-xs text-slate-300">
+                      {editorial.bullets.map((b, i) => (
+                        <li key={i} className="flex items-start gap-2">
+                          <span className="mt-1.5 h-1.5 w-1.5 rounded-full bg-amber-400 shrink-0" />
+                          <span>{b}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  <h2 className="font-broadsheet-display text-2xl sm:text-[2rem] font-bold text-white leading-[1.12]">
+                    {deterministicLead.headline}
+                  </h2>
+                  <p className="font-broadsheet-body text-sm sm:text-[15.5px] italic text-slate-300 leading-snug border-b border-slate-800/80 pb-3">
+                    {deterministicLead.deck}
+                  </p>
+                  {deterministicLead.paragraphs.length > 0 && (
+                    <div className="font-broadsheet-body text-[14.5px] leading-relaxed text-slate-200 space-y-3">
+                      {deterministicLead.paragraphs.map((p, idx) => (
+                        <p key={idx} className={idx === 0 ? "broadsheet-dropcap" : undefined}>
+                          {p}
+                        </p>
+                      ))}
+                    </div>
+                  )}
+                  {deterministicLead.bullets.length > 0 && (
+                    <ul className="border-t border-slate-800/80 pt-3 space-y-1.5 text-xs text-slate-300">
+                      {deterministicLead.bullets.map((b, i) => (
+                        <li key={i} className="flex items-start gap-2">
+                          <span className="mt-1.5 h-1.5 w-1.5 rounded-full bg-amber-400 shrink-0" />
+                          <span>{b}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              )}
+            </article>
+
+            {/* Above-the-Fold Hero Photograph */}
+            <aside className="md:col-span-5 md:border-l md:border-slate-800/80 md:pl-5 space-y-2.5">
+              <div className="flex items-center justify-between border-b border-slate-800 pb-1.5">
+                <div className="flex items-center gap-1.5 text-[10.5px] font-bold uppercase tracking-[0.16em] text-amber-200">
+                  <Camera className="h-3.5 w-3.5 text-amber-400" />
+                  <span>From the Darkroom</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onNavigateHash("#/photos/explore")}
+                  className="text-[11px] text-slate-400 hover:text-amber-200 inline-flex items-center gap-0.5"
+                >
+                  Explore <ArrowUpRight className="h-3 w-3" />
+                </button>
+              </div>
+
+              {photos?.featured ? (
+                <div className="space-y-2">
+                  <button
+                    type="button"
+                    onClick={() => onNavigateHash("#/photos/timeline")}
+                    className="w-full block text-left group border border-slate-800 bg-[#0d1424] overflow-hidden"
+                  >
+                    {!photoImgFailed ? (
+                      <div className="relative aspect-[4/3] w-full bg-slate-950 overflow-hidden">
+                        <img
+                          src={photos.featured.thumb_url}
+                          alt={photos.featured.ai_caption || photos.featured.filename}
+                          onError={() => setPhotoImgFailed(true)}
+                          className="h-full w-full object-cover group-hover:scale-[1.02] transition-transform duration-300"
+                        />
+                        <span className="absolute top-2 left-2 bg-slate-950/85 border border-amber-500/40 px-2 py-0.5 text-[9.5px] font-bold uppercase tracking-wider text-amber-200">
+                          {photos.featured.mode === "on_this_day" && photos.featured.years_ago
+                            ? `On This Day · ${photos.featured.years_ago} Yr${photos.featured.years_ago === 1 ? "" : "s"} Ago`
+                            : "Archive Selection"}
+                        </span>
+                      </div>
+                    ) : (
+                      <div className="aspect-[4/3] w-full bg-slate-950 flex flex-col items-center justify-center text-slate-500 gap-1.5 p-4">
+                        <Camera className="h-6 w-6 text-slate-600" />
+                        <span className="text-[11px]">{photos.featured.filename}</span>
+                      </div>
+                    )}
+                  </button>
+                  <div className="space-y-1">
+                    <div className="font-broadsheet-body text-xs italic text-slate-200 leading-snug line-clamp-2">
+                      {photos.featured.ai_caption || photos.featured.filename}
+                    </div>
+                    <div className="flex items-center justify-between text-[10.5px] text-slate-400 font-mono">
+                      <span>{photos.featured.location_label || "Personal Archive"}</span>
+                      <span>{photos.featured.captured_date}</span>
+                    </div>
+                    <div className="pt-1 flex items-center justify-between gap-2 border-t border-slate-800/70 no-print">
+                      <button
+                        type="button"
+                        disabled={Boolean(photoActionBusy)}
+                        onClick={() => void handlePhotoAction("skip")}
+                        title="Skip this photo for today and pick the next best shot"
+                        className="inline-flex items-center gap-1 text-[10.5px] font-medium text-slate-400 hover:text-amber-200 disabled:opacity-45"
+                      >
+                        <RefreshCw className={`h-3 w-3 ${photoActionBusy === "skip" ? "animate-spin" : ""}`} />
+                        <span>{photoActionBusy === "skip" ? "Swapping..." : "Next photo"}</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={Boolean(photoActionBusy)}
+                        onClick={() => void handlePhotoAction("reject")}
+                        title="Mark this photo as rejected in Darkroom so it never surfaces on the Front Page"
+                        className="inline-flex items-center gap-1 text-[10.5px] font-medium text-slate-500 hover:text-rose-300 disabled:opacity-45"
+                      >
+                        <EyeOff className="h-3 w-3" />
+                        <span>{photoActionBusy === "reject" ? "Hiding..." : "Hide forever"}</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <div className="border border-slate-800 bg-[#0d1424] p-4 text-xs text-slate-400 flex items-center justify-between gap-2">
+                  <span>No indexed photographs in Darkroom yet.</span>
+                  <button
+                    type="button"
+                    onClick={() => onNavigateHash("#/photos/import")}
+                    className="text-amber-300 font-semibold hover:underline shrink-0"
+                  >
+                    Import →
+                  </button>
+                </div>
+              )}
+            </aside>
+          </div>
+
+          {/* Spread 2: The Great Read (Free Curated Feature Article) */}
+          <section className="border-t-2 border-slate-700/80 pt-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-1.5">
+              <div className="flex items-center gap-2 text-[10.5px] font-bold uppercase tracking-[0.18em]">
+                <BookOpen className="h-3.5 w-3.5 text-amber-400" />
+                <span className="text-amber-300">The Great Read</span>
+                {greatFeatured?.kicker && (
+                  <>
+                    <span className="text-slate-600">·</span>
+                    <span className="text-slate-400">{greatFeatured.kicker}</span>
+                  </>
+                )}
+              </div>
+              <div className="flex items-center gap-2 text-[11px] no-print">
+                {(greatReads?.pool_count ?? 0) > 1 && (
+                  <button
+                    type="button"
+                    disabled={Boolean(greatReadBusy)}
+                    onClick={() => void handleCycleGreatRead()}
+                    title="Cycle to another curated article in today's reading pool"
+                    className="inline-flex items-center gap-1 text-slate-300 hover:text-amber-200 disabled:opacity-45"
+                  >
+                    <span>
+                      {greatReadBusy === "cycle"
+                        ? "Next..."
+                        : `Next Read (${((greatReads?.cursor ?? 0) % (greatReads?.pool_count || 1)) + 1}/${
+                            greatReads?.pool_count ?? 1
+                          })`}
+                    </span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={Boolean(greatReadBusy)}
+                  onClick={() => void handleRefreshGreatReads()}
+                  title="Pull latest free articles from Quanta, Atlas Obscura, Aeon, Smithsonian & Public Domain Review"
+                  className="inline-flex items-center gap-1 border border-slate-700/80 bg-slate-900 px-2 py-0.5 text-[10.5px] text-slate-300 hover:border-amber-500/40 hover:text-amber-200 disabled:opacity-45"
+                >
+                  <RefreshCw className={`h-2.5 w-2.5 ${greatReadBusy === "refresh" ? "animate-spin" : ""}`} />
+                  <span>{greatReadBusy === "refresh" ? "Pulling..." : "Pull Fresh"}</span>
+                </button>
+              </div>
+            </div>
+
+            {greatFeatured ? (
+              <div className="space-y-4">
+                <div className="grid grid-cols-1 md:grid-cols-12 gap-5 items-start">
+                  <div className="md:col-span-7 space-y-2">
+                    <div className="flex flex-wrap items-center gap-2 text-[10.5px] uppercase tracking-[0.14em] text-slate-400">
+                      <span className="font-bold text-cyan-300">{greatFeatured.source}</span>
+                      {greatFeatured.author && (
+                        <>
+                          <span className="text-slate-600">·</span>
+                          <span className="text-slate-300 normal-case tracking-normal">
+                            By {greatFeatured.author}
+                          </span>
+                        </>
+                      )}
+                      <span className="text-slate-600">·</span>
+                      <span className="font-mono text-amber-200/90">{greatFeatured.read_minutes} min read</span>
+                    </div>
+                    <a
+                      href={greatFeatured.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="block group space-y-2"
+                    >
+                      <h3 className="font-broadsheet-display text-xl sm:text-2xl font-bold text-slate-50 group-hover:text-amber-200 leading-snug transition">
+                        {greatFeatured.title}
+                      </h3>
+                      {greatFeatured.deck && (
+                        <p className="font-broadsheet-body text-[14px] text-slate-300 leading-relaxed line-clamp-3">
+                          {greatFeatured.deck}
+                        </p>
+                      )}
+                      <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-300 group-hover:underline">
+                        Read at {greatFeatured.source} <ArrowUpRight className="h-3 w-3" />
+                      </span>
+                    </a>
+                  </div>
+
+                  <div className="md:col-span-5">
+                    <a
+                      href={greatFeatured.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="block group border border-slate-800 bg-[#0d1424] overflow-hidden"
+                    >
+                      {greatFeatured.image_url && !greatReadImgFailed ? (
+                        <div className="aspect-[16/10] w-full bg-slate-950 overflow-hidden">
+                          <img
+                            src={greatFeatured.image_url}
+                            alt={greatFeatured.title}
+                            onError={() => setGreatReadImgFailed(true)}
+                            className="h-full w-full object-cover group-hover:scale-[1.02] transition-transform duration-300"
+                          />
+                        </div>
+                      ) : (
+                        <div className="aspect-[16/10] w-full bg-slate-950/90 p-4 flex flex-col justify-between border border-slate-800/70">
+                          <span className="text-[10px] font-bold uppercase tracking-[0.18em] text-amber-300/80">
+                            {greatFeatured.source} · {greatFeatured.kicker}
+                          </span>
+                          <div className="font-broadsheet-display text-sm font-bold text-slate-200 line-clamp-3">
+                            {greatFeatured.title}
+                          </div>
+                          <span className="text-[10px] font-mono text-slate-400">
+                            Free edition · {greatFeatured.read_minutes} min read
+                          </span>
+                        </div>
+                      )}
+                    </a>
+                  </div>
+                </div>
+
+                {greatMore.length > 0 && (
+                  <div className="border-t border-slate-800/80 pt-3 grid grid-cols-1 sm:grid-cols-3 gap-4 sm:divide-x sm:divide-slate-800/80">
+                    {greatMore.slice(0, 3).map((art, idx) => (
+                      <a
+                        key={art.id}
+                        href={art.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className={`block group space-y-1 ${idx > 0 ? "sm:pl-4" : ""}`}
+                      >
+                        <div className="flex items-center justify-between gap-2 text-[10px] uppercase tracking-wider text-slate-400">
+                          <span className="font-bold text-slate-300 truncate">{art.source}</span>
+                          <span className="font-mono text-slate-500 shrink-0">{art.read_minutes}m</span>
+                        </div>
+                        <div className="font-broadsheet-body text-[12.5px] font-semibold text-slate-200 group-hover:text-amber-200 leading-snug line-clamp-2 transition">
+                          {art.title}
+                        </div>
+                      </a>
+                    ))}
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="py-3 flex items-center justify-between gap-3 text-xs text-slate-400 italic">
+                <span>
+                  {greatReadBusy
+                    ? "Curating today's free reading list..."
+                    : "Reading desk is idle — pull articles from Quanta, Atlas Obscura, Aeon & Smithsonian."}
+                </span>
+                <button
+                  type="button"
+                  disabled={Boolean(greatReadBusy)}
+                  onClick={() => void handleRefreshGreatReads()}
+                  className="not-italic text-[11px] font-semibold text-amber-300 hover:underline shrink-0"
+                >
+                  Fetch Reads →
+                </button>
+              </div>
+            )}
+          </section>
+
+          {/* Spread 3: Sub-Grid Dispatches (World Wire + Theater Ledger | What's News · Metis) */}
+          <div className="border-t border-slate-700 pt-5 grid grid-cols-1 md:grid-cols-2 gap-6 md:divide-x md:divide-slate-800/90">
+            {/* World & OSINT Wire + Theater Ledger */}
+            <section className="space-y-4">
+              <div className="space-y-3">
+                <div className="flex items-center justify-between border-b border-slate-800 pb-1.5">
+                  <div className="flex items-center gap-1.5 text-[10.5px] font-bold uppercase tracking-[0.16em] text-slate-200">
+                    <ShieldAlert className="h-3.5 w-3.5 text-rose-400" />
+                    <span>World &amp; Intelligence Wire</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onNavigateHash("#/sitroom/news")}
+                    className="text-[11px] text-slate-400 hover:text-rose-300 inline-flex items-center gap-0.5"
+                  >
+                    Wire <ArrowUpRight className="h-3 w-3" />
+                  </button>
+                </div>
+
+                {bc?.osint_triage && (
+                  <div className="text-[11px] text-slate-400 border-l-2 border-rose-500/45 pl-2.5 py-0.5">
+                    <span className="font-semibold text-slate-200">
+                      OSINT Triage: {bc.osint_triage.cluster_count} clusters · {bc.osint_triage.watch_alert_count} watch alerts
+                    </span>
+                    {bc.osint_triage.summary && (
+                      <p className="mt-0.5 text-slate-400 line-clamp-2">{bc.osint_triage.summary}</p>
+                    )}
+                  </div>
+                )}
+
+                {bc?.top_headlines && bc.top_headlines.length > 0 ? (
+                  <ul className="divide-y divide-slate-800/80 text-xs">
+                    {bc.top_headlines.map((hl, idx) => (
+                      <li key={idx} className="py-2 first:pt-0">
+                        <div className="flex items-center gap-2 text-[10px] uppercase tracking-wider text-slate-500 mb-0.5">
+                          {hl.source && <span className="text-slate-400 font-semibold">{hl.source}</span>}
+                          {hl.theater && <span>· {hl.theater.replace(/_/g, " ")}</span>}
+                          {hl.severity && (
+                            <span
+                              className={`ml-auto px-1 py-0.5 font-bold ${
+                                hl.severity === "critical" || hl.severity === "high"
+                                  ? "text-rose-300"
+                                  : "text-slate-400"
+                              }`}
+                            >
+                              {hl.severity}
+                            </span>
+                          )}
+                        </div>
+                        {hl.url ? (
+                          <a
+                            href={hl.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="font-broadsheet-body text-slate-200 hover:text-amber-200 leading-snug block"
+                          >
+                            {hl.title}
+                          </a>
+                        ) : (
+                          <div className="font-broadsheet-body text-slate-200 leading-snug">{hl.title}</div>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="text-xs text-slate-400 leading-relaxed">
+                    {bc?.domestic_headline || "No cached RSS wire items yet — open Briefcase OSINT Wire to pull latest dispatches."}
+                  </p>
+                )}
+              </div>
+
+              {/* Compact Theater Escalation Ledger */}
+              <div className="space-y-2 pt-3 border-t border-slate-800/80">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-[0.16em] text-rose-300">
+                    <Crosshair className="h-3 w-3" />
+                    <span>Theater Ledger</span>
+                    <span className="text-slate-500 font-mono">({bc?.watch_rules_count ?? 0} rules)</span>
+                  </div>
+                  <div className="flex items-center gap-2 text-[10.5px]">
+                    <button
+                      type="button"
+                      onClick={() => onNavigateHash("#/sitroom/domestic")}
+                      className="text-amber-300 hover:underline"
+                    >
+                      Domestic
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onNavigateHash("#/sitroom/map")}
+                      className="text-slate-400 hover:text-rose-300 inline-flex items-center gap-0.5"
+                    >
+                      Map <ArrowUpRight className="h-3 w-3" />
+                    </button>
+                  </div>
+                </div>
+                {bc?.theater_deltas && bc.theater_deltas.length > 0 ? (
+                  <div className="divide-y divide-slate-800/70 text-xs">
+                    {bc.theater_deltas.map((td) => (
+                      <div key={td.theater} className="py-1 flex items-center justify-between gap-2">
+                        <span className="text-slate-200 capitalize truncate">
+                          {td.theater.replace(/_/g, " ")}
+                          <span className="ml-1.5 text-[10px] text-slate-500">{td.high_crit_count} crit</span>
+                        </span>
+                        <span className="flex items-center gap-2 font-mono tabular-nums shrink-0">
+                          <strong className="text-slate-100">{td.escalation_score}</strong>
+                          <span
+                            className={`text-[11px] font-semibold w-8 text-right ${
+                              td.delta > 0 ? "text-rose-400" : td.delta < 0 ? "text-emerald-400" : "text-slate-500"
+                            }`}
+                          >
+                            {td.delta > 0 ? `+${td.delta}` : td.delta}
+                          </span>
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="text-[11px] text-slate-500 italic">No cached theater metrics yet.</div>
+                )}
+              </div>
+            </section>
+
+            {/* What's News (Metis Nudges + Reminders & To-Dos) */}
+            <section className="md:pl-6 space-y-4">
+              <div className="space-y-3">
+                <div className="flex items-center justify-between border-b border-slate-800 pb-1.5">
+                  <div className="flex items-center gap-1.5 text-[10.5px] font-bold uppercase tracking-[0.16em] text-indigo-300">
+                    <Bell className="h-3.5 w-3.5" />
+                    <span>What&apos;s News · Metis</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onNavigateHash("#/system")}
+                    className="text-[11px] text-slate-400 hover:text-indigo-300 inline-flex items-center gap-0.5"
+                  >
+                    System <ArrowUpRight className="h-3 w-3" />
+                  </button>
+                </div>
+
+                {suite?.nudges && suite.nudges.length > 0 ? (
+                  <ul className="divide-y divide-slate-800/80 text-xs">
+                    {suite.nudges.map((n) => (
+                      <li key={n.id} className="py-2 first:pt-0">
+                        <button
+                          type="button"
+                          onClick={() => n.action_hash && onNavigateHash(n.action_hash)}
+                          className="w-full text-left group"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-semibold text-slate-100 group-hover:text-amber-200 transition">
+                              {n.title}
+                            </span>
+                            <span className="text-[9.5px] uppercase tracking-wider text-indigo-300 shrink-0">
+                              {n.category}
+                            </span>
+                          </div>
+                          {n.body && <p className="mt-0.5 text-[11px] text-slate-400 line-clamp-2">{n.body}</p>}
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <div className="text-xs text-slate-400 leading-relaxed">
+                    No unread Metis dispatches at this hour. Background daemons are monitoring feeds on schedule.
+                  </div>
+                )}
+              </div>
+
+              {suite?.tasks && suite.tasks.open_count > 0 && (
+                <div className="border-t border-slate-800/80 pt-3 space-y-1.5">
+                  <div className="flex items-center justify-between text-[10.5px] font-bold uppercase tracking-[0.14em] text-cyan-300">
+                    <span className="inline-flex items-center gap-1.5">
+                      <ListTodo className="h-3.5 w-3.5" />
+                      <span>Reminders &amp; To-Dos</span>
+                    </span>
+                    <span className="font-mono text-[10px] normal-case tracking-normal text-slate-300">
+                      {suite.tasks.overdue_count > 0 && (
+                        <span className="text-rose-300 font-semibold mr-2">
+                          {suite.tasks.overdue_count} overdue
+                        </span>
+                      )}
+                      {suite.tasks.due_today_count > 0 && (
+                        <span className="text-amber-300 font-semibold mr-2">
+                          {suite.tasks.due_today_count} today
+                        </span>
+                      )}
+                      <span>{suite.tasks.todo_count} to-do</span>
+                    </span>
+                  </div>
+                  <ul className="space-y-1 text-xs">
+                    {[
+                      ...(suite.tasks.overdue_items || []),
+                      ...(suite.tasks.due_today_items || []),
+                      ...(suite.tasks.todos || []),
+                    ]
+                      .slice(0, 4)
+                      .map((t) => (
+                        <li key={t.id} className="flex items-center justify-between gap-2 text-[11px]">
+                          <button
+                            type="button"
+                            onClick={() => onNavigateHash("#/companion")}
+                            className="truncate text-left text-slate-200 hover:text-cyan-200 transition"
+                          >
+                            • {t.title}
+                          </button>
+                          {"is_overdue" in t && t.is_overdue ? (
+                            <span className="text-[10px] text-rose-300 font-semibold shrink-0">Overdue</span>
+                          ) : t.due_at ? (
+                            <span className="text-[10px] text-amber-300 shrink-0">Due Today</span>
+                          ) : (
+                            <span className="text-[10px] text-slate-500 shrink-0">To-Do</span>
+                          )}
+                        </li>
+                      ))}
+                  </ul>
+                </div>
+              )}
+            </section>
+          </div>
+        </div>
+
+        {/* RIGHT OPINION, MARKETS & LIFESTYLE RAIL (4 cols) */}
+        <div className="lg:col-span-4 lg:pl-6 space-y-6">
+          {/* Markets & Portfolio (Hairline Financial Ledger) */}
           <section className="space-y-3">
             <div className="flex items-center justify-between border-b border-slate-700 pb-1.5">
               <div className="flex items-center gap-1.5 text-[10.5px] font-bold uppercase tracking-[0.16em] text-cyan-300">
@@ -873,9 +1532,9 @@ export const DailyBriefingPage: React.FC<Props> = ({ enabledApps, onNavigateHash
             </div>
 
             {alpha?.locked ? (
-              <div className="border border-amber-500/35 bg-[#0d1424] p-3.5 space-y-2.5">
+              <div className="border-l-2 border-amber-500/50 pl-3 py-1 space-y-2">
                 <div className="flex items-center gap-2 text-xs font-semibold text-amber-200">
-                  <Lock className="h-4 w-4 text-amber-400 shrink-0" />
+                  <Lock className="h-3.5 w-3.5 text-amber-400 shrink-0" />
                   <span>Alpha Balances Redacted</span>
                 </div>
                 <p className="text-[11.5px] leading-relaxed text-slate-400">
@@ -884,21 +1543,21 @@ export const DailyBriefingPage: React.FC<Props> = ({ enabledApps, onNavigateHash
                 <button
                   type="button"
                   onClick={() => onNavigateHash("#/home")}
-                  className="w-full border border-amber-500/50 bg-amber-500/15 py-1.5 text-xs font-bold text-amber-200 hover:bg-amber-500/25 transition"
+                  className="border border-amber-500/50 bg-amber-500/15 px-3 py-1 text-xs font-bold text-amber-200 hover:bg-amber-500/25 transition"
                 >
                   Unlock Alpha →
                 </button>
               </div>
             ) : (
               <div className="space-y-3">
-                <div className="bg-[#0d1424] border border-slate-800/90 p-3 space-y-2">
-                  <div className="flex items-baseline justify-between">
+                <div className="divide-y divide-slate-800/80 border-b border-slate-800/80 text-xs">
+                  <div className="pb-2 flex items-baseline justify-between">
                     <span className="text-[10px] uppercase tracking-wider text-slate-400">Net Value</span>
                     <span className="font-mono text-lg font-bold text-white tabular-nums">
                       {fmtMoney(alpha?.portfolio?.total_value)}
                     </span>
                   </div>
-                  <div className="flex items-baseline justify-between text-xs border-t border-slate-800/80 pt-1.5">
+                  <div className="py-1.5 flex items-baseline justify-between">
                     <span className="text-slate-400">Day P&amp;L</span>
                     <span
                       className={`font-mono font-bold tabular-nums ${
@@ -912,23 +1571,17 @@ export const DailyBriefingPage: React.FC<Props> = ({ enabledApps, onNavigateHash
                         : ""}
                     </span>
                   </div>
-                  <div className="flex items-baseline justify-between text-[11px] text-slate-400">
+                  <div className="py-1.5 flex items-baseline justify-between text-[11px] text-slate-400">
                     <span>Cash ({alpha?.portfolio?.holding_count ?? 0} pos)</span>
                     <span className="font-mono text-slate-200 tabular-nums">
                       {fmtMoney(alpha?.portfolio?.cash)}
-                    </span>
-                  </div>
-                  <div className="flex items-baseline justify-between text-[11px] text-slate-400">
-                    <span>Tape Regime</span>
-                    <span className="font-semibold text-cyan-300 truncate max-w-[140px]">
-                      {alpha?.regime || "Flat"}
                     </span>
                   </div>
                 </div>
 
                 {alpha?.portfolio?.top_movers && alpha.portfolio.top_movers.length > 0 && (
                   <div>
-                    <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1.5">
+                    <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">
                       Top Portfolio Movers
                     </div>
                     <div className="divide-y divide-slate-800/80 border-t border-b border-slate-800/80 text-xs font-mono tabular-nums">
@@ -976,525 +1629,70 @@ export const DailyBriefingPage: React.FC<Props> = ({ enabledApps, onNavigateHash
             )}
           </section>
 
-          {/* Theater Escalation Ledger */}
+          {/* The Parlor · NYT Games-Style Daily Diversions */}
           <section className="space-y-2.5 pt-4 border-t border-slate-800">
             <div className="flex items-center justify-between border-b border-slate-700 pb-1.5">
-              <div className="flex items-center gap-1.5 text-[10.5px] font-bold uppercase tracking-[0.16em] text-rose-300">
-                <Crosshair className="h-3.5 w-3.5" />
-                <span>Theater Ledger</span>
+              <div className="flex items-center gap-1.5 text-[10.5px] font-bold uppercase tracking-[0.16em] text-emerald-300">
+                <Gamepad2 className="h-3.5 w-3.5" />
+                <span>Parlor · Daily Games</span>
               </div>
-              <div className="flex items-center gap-2 text-[11px]">
-                <button
-                  type="button"
-                  onClick={() => onNavigateHash("#/sitroom/domestic")}
-                  className="text-amber-300 hover:underline"
-                >
-                  Domestic
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onNavigateHash("#/sitroom/map")}
-                  className="text-slate-400 hover:text-rose-300 inline-flex items-center gap-0.5"
-                >
-                  Map <ArrowUpRight className="h-3 w-3" />
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={() => onNavigateHash("#/games/lobby")}
+                className="text-[11px] text-slate-400 hover:text-emerald-300 inline-flex items-center gap-0.5"
+              >
+                Lobby <ArrowUpRight className="h-3 w-3" />
+              </button>
             </div>
 
-            {bc?.theater_deltas && bc.theater_deltas.length > 0 ? (
-              <div className="divide-y divide-slate-800/80 border-b border-slate-800/80 text-xs">
-                {bc.theater_deltas.map((td) => (
-                  <div key={td.theater} className="py-1.5 flex items-center justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="font-medium text-slate-200 truncate capitalize">
-                        {td.theater.replace(/_/g, " ")}
-                      </div>
-                      <div className="text-[10px] text-slate-500">{td.high_crit_count} high/crit</div>
-                    </div>
-                    <div className="flex items-center gap-2 font-mono tabular-nums shrink-0">
-                      <span className="font-bold text-slate-100">{td.escalation_score}</span>
-                      <span
-                        className={`text-[11px] font-semibold w-9 text-right ${
-                          td.delta > 0 ? "text-rose-400" : td.delta < 0 ? "text-emerald-400" : "text-slate-500"
-                        }`}
-                      >
-                        {td.delta > 0 ? `+${td.delta}` : td.delta}
-                      </span>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            ) : (
-              <div className="text-xs text-slate-400 italic py-2">
-                No cached theater metrics yet — open Briefcase to refresh feeds.
-              </div>
-            )}
-            <div className="text-[11px] text-slate-500 flex items-center justify-between">
-              <span>Active watch rules</span>
-              <span className="font-mono text-slate-300">{bc?.watch_rules_count ?? 0}</span>
-            </div>
-          </section>
-        </div>
-
-        {/* CENTER LEAD COLUMN (6 cols): The Morning Desk + Sub-grid */}
-        <div className="lg:col-span-6 lg:px-6 space-y-6">
-          {/* Lead Story */}
-          <article className="space-y-3.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-[10.5px] font-bold uppercase tracking-[0.2em] text-amber-300">
-                {editorial ? "Managing Editor's Desk" : deterministicLead.kicker}
+            <div className="flex items-center justify-between text-[11px] font-mono">
+              <span className="text-slate-300">
+                Streak:{" "}
+                <strong className={(games?.daily_streak ?? 0) > 0 ? "text-amber-300" : "text-slate-400"}>
+                  {games?.daily_streak ?? 0}d
+                </strong>
               </span>
-              {editorial ? (
-                <div className="flex flex-wrap items-center gap-2.5 text-[10.5px] text-slate-400">
-                  {fmtEditorialTimestamp(editorial.generated_at) && (
-                    <span
-                      className="inline-flex items-center gap-1 font-mono text-slate-300"
-                      title={editorial.generated_at}
-                    >
-                      <Clock className="h-3 w-3 text-amber-400/80" />
-                      {fmtEditorialTimestamp(editorial.generated_at)}
-                    </span>
-                  )}
-                  <span className="font-mono">
-                    {editorial.model || editorial.provider} {editorial.cached ? "· cached" : "· fresh"}
-                  </span>
-                  <button
-                    type="button"
-                    disabled={generatingNote}
-                    onClick={() => void handleGenerateEditorial(true)}
-                    className="inline-flex items-center gap-1 border border-slate-700 bg-slate-900 px-2 py-0.5 text-[10.5px] font-medium text-slate-300 hover:border-amber-500/40 hover:text-amber-200 disabled:opacity-50"
-                  >
-                    <RefreshCw className={`h-2.5 w-2.5 ${generatingNote ? "animate-spin" : ""}`} />
-                    Regenerate
-                  </button>
-                </div>
-              ) : (
-                <button
-                  type="button"
-                  disabled={generatingNote}
-                  onClick={() => void handleGenerateEditorial(false)}
-                  className="inline-flex items-center gap-1.5 border border-amber-500/50 bg-amber-500/15 px-3 py-1 text-[11px] font-bold text-amber-200 hover:bg-amber-500/25 disabled:opacity-50 transition"
-                >
-                  <Sparkles className={`h-3 w-3 ${generatingNote ? "animate-pulse" : ""}`} />
-                  {generatingNote ? "Drafting Editor's Note..." : "Generate Editor's Note"}
-                </button>
-              )}
+              <span className="text-slate-400">
+                Solved today:{" "}
+                <strong className="text-emerald-300">{games?.played_today.length ?? 0}/6</strong>
+              </span>
             </div>
 
-            {noteErr && (
-              <div className="border-l-2 border-rose-400 bg-rose-950/30 px-3 py-2 text-xs text-rose-200">
-                {noteErr}
-              </div>
-            )}
-
-            {editorial ? (
-              <div className="space-y-3">
-                <h2 className="font-broadsheet-display text-2xl sm:text-3xl font-bold text-white leading-tight">
-                  {editorial.headline}
-                </h2>
-                {editorial.deck && (
-                  <p className="font-broadsheet-body text-base italic text-slate-300 leading-snug border-b border-slate-800/80 pb-3">
-                    {editorial.deck}
-                  </p>
-                )}
-                <div className="font-broadsheet-body text-[14.5px] leading-relaxed text-slate-200 space-y-3">
-                  {editorialParagraphs.map((para, idx) => (
-                    <p key={idx}>{para}</p>
-                  ))}
-                </div>
-                {editorial.bullets.length > 0 && (
-                  <ul className="border-t border-slate-800/80 pt-3 space-y-1.5 text-xs text-slate-300">
-                    {editorial.bullets.map((b, i) => (
-                      <li key={i} className="flex items-start gap-2">
-                        <span className="mt-1.5 h-1.5 w-1.5 rounded-full bg-amber-400 shrink-0" />
-                        <span>{b}</span>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </div>
-            ) : (
-              <div className="space-y-3">
-                <h2 className="font-broadsheet-display text-2xl sm:text-3xl font-bold text-white leading-tight">
-                  {deterministicLead.headline}
-                </h2>
-                <p className="font-broadsheet-body text-sm sm:text-[15px] italic text-slate-300 leading-snug border-b border-slate-800/80 pb-3">
-                  {deterministicLead.deck}
-                </p>
-                {deterministicLead.paragraphs.length > 0 && (
-                  <div className="font-broadsheet-body text-[14.5px] leading-relaxed text-slate-200 space-y-3">
-                    {deterministicLead.paragraphs.map((p, idx) => (
-                      <p key={idx}>{p}</p>
-                    ))}
-                  </div>
-                )}
-                {deterministicLead.bullets.length > 0 && (
-                  <ul className="border-t border-slate-800/80 pt-3 space-y-1.5 text-xs text-slate-300">
-                    {deterministicLead.bullets.map((b, i) => (
-                      <li key={i} className="flex items-start gap-2">
-                        <span className="mt-1.5 h-1.5 w-1.5 rounded-full bg-amber-400 shrink-0" />
-                        <span>{b}</span>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </div>
-            )}
-          </article>
-
-          {/* Sub-Grid Dispatches */}
-          <div className="border-t border-slate-700 pt-5 grid grid-cols-1 md:grid-cols-2 gap-6 md:divide-x md:divide-slate-800/90">
-            {/* World & OSINT Wire */}
-            <section className="space-y-3">
-              <div className="flex items-center justify-between border-b border-slate-800 pb-1.5">
-                <div className="flex items-center gap-1.5 text-[10.5px] font-bold uppercase tracking-[0.16em] text-slate-200">
-                  <ShieldAlert className="h-3.5 w-3.5 text-rose-400" />
-                  <span>World &amp; Intelligence Wire</span>
-                </div>
+            <div className="grid grid-cols-2 gap-1.5">
+              {(games?.daily_puzzles || []).map((pz) => (
                 <button
+                  key={pz.id}
                   type="button"
-                  onClick={() => onNavigateHash("#/sitroom/news")}
-                  className="text-[11px] text-slate-400 hover:text-rose-300 inline-flex items-center gap-0.5"
-                >
-                  Wire <ArrowUpRight className="h-3 w-3" />
-                </button>
-              </div>
-
-              {bc?.osint_triage && (
-                <div className="text-[11px] text-slate-400 bg-[#0d1424] border border-slate-800/90 px-2.5 py-2">
-                  <span className="font-semibold text-slate-200">
-                    OSINT Triage: {bc.osint_triage.cluster_count} clusters · {bc.osint_triage.watch_alert_count} watch alerts
-                  </span>
-                  {bc.osint_triage.summary && (
-                    <p className="mt-0.5 text-slate-400 line-clamp-2">{bc.osint_triage.summary}</p>
-                  )}
-                </div>
-              )}
-
-              {bc?.top_headlines && bc.top_headlines.length > 0 ? (
-                <ul className="divide-y divide-slate-800/80 space-y-0 text-xs">
-                  {bc.top_headlines.map((hl, idx) => (
-                    <li key={idx} className="py-2 first:pt-0">
-                      <div className="flex items-center gap-2 text-[10px] uppercase tracking-wider text-slate-500 mb-0.5">
-                        {hl.source && <span className="text-slate-400 font-semibold">{hl.source}</span>}
-                        {hl.theater && <span>· {hl.theater.replace(/_/g, " ")}</span>}
-                        {hl.severity && (
-                          <span
-                            className={`ml-auto px-1 py-0.2 font-bold ${
-                              hl.severity === "critical" || hl.severity === "high"
-                                ? "text-rose-300"
-                                : "text-slate-400"
-                            }`}
-                          >
-                            {hl.severity}
-                          </span>
-                        )}
-                      </div>
-                      {hl.url ? (
-                        <a
-                          href={hl.url}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="font-broadsheet-body text-slate-200 hover:text-amber-200 leading-snug block"
-                        >
-                          {hl.title}
-                        </a>
-                      ) : (
-                        <div className="font-broadsheet-body text-slate-200 leading-snug">{hl.title}</div>
-                      )}
-                    </li>
-                  ))}
-                </ul>
-              ) : (
-                <p className="text-xs text-slate-400 leading-relaxed">
-                  {bc?.domestic_headline || "No cached RSS wire items yet — open Briefcase OSINT Wire to pull latest dispatches."}
-                </p>
-              )}
-            </section>
-
-            {/* What's News (Metis Nudges + System Health) */}
-            <section className="md:pl-5 space-y-3 flex flex-col justify-between">
-              <div className="space-y-3">
-                <div className="flex items-center justify-between border-b border-slate-800 pb-1.5">
-                  <div className="flex items-center gap-1.5 text-[10.5px] font-bold uppercase tracking-[0.16em] text-indigo-300">
-                    <Bell className="h-3.5 w-3.5" />
-                    <span>What&apos;s News · Metis</span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => onNavigateHash("#/system")}
-                    className="text-[11px] text-slate-400 hover:text-indigo-300 inline-flex items-center gap-0.5"
-                  >
-                    System <ArrowUpRight className="h-3 w-3" />
-                  </button>
-                </div>
-
-                {suite?.nudges && suite.nudges.length > 0 ? (
-                  <ul className="divide-y divide-slate-800/80 text-xs">
-                    {suite.nudges.map((n) => (
-                      <li key={n.id} className="py-2 first:pt-0">
-                        <button
-                          type="button"
-                          onClick={() => n.action_hash && onNavigateHash(n.action_hash)}
-                          className="w-full text-left group"
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="font-semibold text-slate-100 group-hover:text-amber-200 transition">
-                              {n.title}
-                            </span>
-                            <span className="text-[9.5px] uppercase tracking-wider text-indigo-300 shrink-0">
-                              {n.category}
-                            </span>
-                          </div>
-                          {n.body && <p className="mt-0.5 text-[11px] text-slate-400 line-clamp-2">{n.body}</p>}
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                ) : (
-                  <div className="text-xs text-slate-400 leading-relaxed">
-                    No unread Metis dispatches at this hour. Background daemons are monitoring feeds on schedule.
-                  </div>
-                )}
-              </div>
-
-                {suite?.tasks && suite.tasks.open_count > 0 && (
-                  <div className="border-t border-slate-800/80 pt-2.5 space-y-1.5">
-                    <div className="flex items-center justify-between text-[10.5px] font-bold uppercase tracking-[0.14em] text-cyan-300">
-                      <span className="inline-flex items-center gap-1.5">
-                        <ListTodo className="h-3.5 w-3.5" />
-                        <span>Reminders &amp; To-Dos</span>
-                      </span>
-                      <span className="font-mono text-[10px] normal-case tracking-normal text-slate-300">
-                        {suite.tasks.overdue_count > 0 && (
-                          <span className="text-rose-300 font-semibold mr-2">
-                            {suite.tasks.overdue_count} overdue
-                          </span>
-                        )}
-                        {suite.tasks.due_today_count > 0 && (
-                          <span className="text-amber-300 font-semibold mr-2">
-                            {suite.tasks.due_today_count} today
-                          </span>
-                        )}
-                        <span>{suite.tasks.todo_count} to-do</span>
-                      </span>
-                    </div>
-                    <ul className="space-y-1 text-xs">
-                      {[
-                        ...(suite.tasks.overdue_items || []),
-                        ...(suite.tasks.due_today_items || []),
-                        ...(suite.tasks.todos || []),
-                      ]
-                        .slice(0, 4)
-                        .map((t) => (
-                          <li key={t.id} className="flex items-center justify-between gap-2 text-[11px]">
-                            <button
-                              type="button"
-                              onClick={() => onNavigateHash("#/companion")}
-                              className="truncate text-left text-slate-200 hover:text-cyan-200 transition"
-                            >
-                              • {t.title}
-                            </button>
-                            {"is_overdue" in t && t.is_overdue ? (
-                              <span className="text-[10px] text-rose-300 font-semibold shrink-0">Overdue</span>
-                            ) : t.due_at ? (
-                              <span className="text-[10px] text-amber-300 shrink-0">Due Today</span>
-                            ) : (
-                              <span className="text-[10px] text-slate-500 shrink-0">To-Do</span>
-                            )}
-                          </li>
-                        ))}
-                    </ul>
-                  </div>
-                )}
-
-              <div className="border-t border-slate-800/80 pt-2.5 flex items-center justify-between text-[11px] text-slate-400">
-                <span className="inline-flex items-center gap-1.5">
-                  <Cpu className="h-3.5 w-3.5 text-slate-500" />
-                  <span>
-                    Engine: {suite?.jobs.enabled_jobs ?? 0}/{suite?.jobs.total_jobs ?? 0} active ·{" "}
-                    {suite?.jobs.running_jobs.length ?? 0} running
-                  </span>
-                </span>
-                <span
-                  className={`font-mono font-semibold ${
-                    (suite?.jobs.errored_jobs.length ?? 0) > 0 ? "text-rose-400" : "text-emerald-400"
+                  onClick={() => onNavigateHash(pz.hash)}
+                  className={`px-2.5 py-1.5 border text-left flex items-center justify-between gap-1.5 text-xs transition ${
+                    pz.played_today
+                      ? "border-emerald-500/40 bg-emerald-950/25 text-emerald-200"
+                      : "border-slate-800 bg-[#0d1424]/70 text-slate-200 hover:border-emerald-500/40 hover:text-white"
                   }`}
                 >
-                  {suite?.jobs.errored_jobs.length ?? 0} err
-                </span>
-              </div>
-            </section>
-          </div>
-
-          {/* Archive & Diversions Spread (Darkroom Photo of the Day + Parlor Daily Corner) */}
-          <div className="border-t border-slate-700 pt-5 grid grid-cols-1 md:grid-cols-2 gap-6 md:divide-x md:divide-slate-800/90">
-            {/* From the Darkroom */}
-            <section className="space-y-2.5">
-              <div className="flex items-center justify-between border-b border-slate-800 pb-1.5">
-                <div className="flex items-center gap-1.5 text-[10.5px] font-bold uppercase tracking-[0.16em] text-amber-200">
-                  <Camera className="h-3.5 w-3.5 text-amber-400" />
-                  <span>From the Darkroom</span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => onNavigateHash("#/photos/explore")}
-                  className="text-[11px] text-slate-400 hover:text-amber-200 inline-flex items-center gap-0.5"
-                >
-                  Explore <ArrowUpRight className="h-3 w-3" />
+                  <span className="font-semibold truncate">{pz.label}</span>
+                  {pz.played_today ? (
+                    <Check className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
+                  ) : (
+                    <ArrowUpRight className="h-3 w-3 text-slate-500 shrink-0" />
+                  )}
                 </button>
+              ))}
+            </div>
+
+            {games?.recent_game && (
+              <div className="text-[10.5px] text-slate-500 flex items-center justify-between gap-2">
+                <span className="truncate">
+                  Last: <strong className="text-slate-300 capitalize">{games.recent_game.game_type}</strong> (
+                  {games.recent_game.outcome})
+                </span>
+                <span className="font-mono shrink-0">{games.total_games} played</span>
               </div>
+            )}
+          </section>
 
-              {photos?.featured ? (
-                <div className="space-y-2">
-                  <button
-                    type="button"
-                    onClick={() => onNavigateHash("#/photos/timeline")}
-                    className="w-full block text-left group border border-slate-800 bg-[#0d1424] overflow-hidden"
-                  >
-                    {!photoImgFailed ? (
-                      <div className="relative aspect-[16/10] w-full bg-slate-950 overflow-hidden">
-                        <img
-                          src={photos.featured.thumb_url}
-                          alt={photos.featured.ai_caption || photos.featured.filename}
-                          onError={() => setPhotoImgFailed(true)}
-                          className="h-full w-full object-cover group-hover:scale-[1.02] transition-transform duration-300"
-                        />
-                        <span className="absolute top-2 left-2 bg-slate-950/85 border border-amber-500/40 px-2 py-0.5 text-[9.5px] font-bold uppercase tracking-wider text-amber-200">
-                          {photos.featured.mode === "on_this_day" && photos.featured.years_ago
-                            ? `On This Day · ${photos.featured.years_ago} Yr${photos.featured.years_ago === 1 ? "" : "s"} Ago`
-                            : "Archive Selection"}
-                        </span>
-                      </div>
-                    ) : (
-                      <div className="aspect-[16/10] w-full bg-slate-950 flex flex-col items-center justify-center text-slate-500 gap-1.5 p-4">
-                        <Camera className="h-6 w-6 text-slate-600" />
-                        <span className="text-[11px]">{photos.featured.filename}</span>
-                      </div>
-                    )}
-                  </button>
-                  <div className="space-y-0.5">
-                    <div className="font-broadsheet-body text-xs text-slate-200 leading-snug line-clamp-2">
-                      {photos.featured.ai_caption || photos.featured.filename}
-                    </div>
-                    <div className="flex items-center justify-between text-[10.5px] text-slate-400 font-mono">
-                      <span>{photos.featured.location_label || "Personal Archive"}</span>
-                      <span>{photos.featured.captured_date}</span>
-                    </div>
-                    <div className="pt-1 flex items-center justify-between gap-2 border-t border-slate-800/70">
-                      <button
-                        type="button"
-                        disabled={Boolean(photoActionBusy)}
-                        onClick={() => void handlePhotoAction("skip")}
-                        title="Skip this photo for today and pick the next best shot"
-                        className="inline-flex items-center gap-1 text-[10.5px] font-medium text-slate-400 hover:text-amber-200 disabled:opacity-45"
-                      >
-                        <RefreshCw
-                          className={`h-3 w-3 ${photoActionBusy === "skip" ? "animate-spin" : ""}`}
-                        />
-                        <span>{photoActionBusy === "skip" ? "Swapping..." : "Next photo"}</span>
-                      </button>
-                      <button
-                        type="button"
-                        disabled={Boolean(photoActionBusy)}
-                        onClick={() => void handlePhotoAction("reject")}
-                        title="Mark this photo as rejected in Darkroom so it never surfaces on the Front Page"
-                        className="inline-flex items-center gap-1 text-[10.5px] font-medium text-slate-500 hover:text-rose-300 disabled:opacity-45"
-                      >
-                        <EyeOff className="h-3 w-3" />
-                        <span>{photoActionBusy === "reject" ? "Hiding..." : "Hide forever"}</span>
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              ) : (
-                <div className="border border-slate-800 bg-[#0d1424] p-3.5 text-xs text-slate-400 flex items-center justify-between gap-2">
-                  <span>No indexed photographs in Darkroom yet.</span>
-                  <button
-                    type="button"
-                    onClick={() => onNavigateHash("#/photos/import")}
-                    className="text-amber-300 font-semibold hover:underline shrink-0"
-                  >
-                    Import →
-                  </button>
-                </div>
-              )}
-            </section>
-
-            {/* The Parlor · Daily Diversions */}
-            <section className="md:pl-5 space-y-2.5 flex flex-col justify-between">
-              <div className="space-y-2.5">
-                <div className="flex items-center justify-between border-b border-slate-800 pb-1.5">
-                  <div className="flex items-center gap-1.5 text-[10.5px] font-bold uppercase tracking-[0.16em] text-emerald-300">
-                    <Gamepad2 className="h-3.5 w-3.5" />
-                    <span>Parlor · Daily Diversions</span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => onNavigateHash("#/games/lobby")}
-                    className="text-[11px] text-slate-400 hover:text-emerald-300 inline-flex items-center gap-0.5"
-                  >
-                    Lobby <ArrowUpRight className="h-3 w-3" />
-                  </button>
-                </div>
-
-                <div className="flex items-center justify-between text-[11px] font-mono">
-                  <span className="text-slate-300">
-                    Streak:{" "}
-                    <strong className={(games?.daily_streak ?? 0) > 0 ? "text-amber-300" : "text-slate-400"}>
-                      {games?.daily_streak ?? 0}d
-                    </strong>
-                  </span>
-                  <span className="text-slate-400">
-                    Solved today:{" "}
-                    <strong className="text-emerald-300">{games?.played_today.length ?? 0}/6</strong>
-                  </span>
-                </div>
-
-                <div className="grid grid-cols-2 gap-1.5">
-                  {(games?.daily_puzzles || []).map((pz) => (
-                    <button
-                      key={pz.id}
-                      type="button"
-                      onClick={() => onNavigateHash(pz.hash)}
-                      className={`px-2.5 py-2 border text-left flex items-center justify-between gap-1.5 text-xs transition ${
-                        pz.played_today
-                          ? "border-emerald-500/40 bg-emerald-950/25 text-emerald-200"
-                          : "border-slate-800 bg-[#0d1424] text-slate-200 hover:border-emerald-500/40 hover:text-white"
-                      }`}
-                    >
-                      <span className="font-semibold truncate">{pz.label}</span>
-                      {pz.played_today ? (
-                        <Check className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
-                      ) : (
-                        <ArrowUpRight className="h-3 w-3 text-slate-500 shrink-0" />
-                      )}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="border-t border-slate-800/80 pt-2 text-[11px] text-slate-400 flex items-center justify-between gap-2">
-                {games?.recent_game ? (
-                  <>
-                    <span className="truncate">
-                      Last: <strong className="text-slate-200 capitalize">{games.recent_game.game_type}</strong> (
-                      {games.recent_game.outcome})
-                    </span>
-                    <span className="font-mono shrink-0">{games.total_games} total</span>
-                  </>
-                ) : (
-                  <span>Challenge the daily couch puzzles anytime.</span>
-                )}
-              </div>
-            </section>
-          </div>
-        </div>
-
-        {/* RIGHT COLUMN (3 cols): Home, Vault, Screen & Travel */}
-        <div className="lg:col-span-3 lg:pl-5 space-y-6">
-          {/* Chef Tonight & Pantry */}
-          <section className="space-y-2.5">
+          {/* Chef Tonight & Pantry (NYT Cooking Column) */}
+          <section className="space-y-2.5 pt-4 border-t border-slate-800">
             <div className="flex items-center justify-between border-b border-slate-700 pb-1.5">
               <div className="flex items-center gap-1.5 text-[10.5px] font-bold uppercase tracking-[0.16em] text-emerald-300">
                 <ChefHat className="h-3.5 w-3.5" />
@@ -1719,6 +1917,59 @@ export const DailyBriefingPage: React.FC<Props> = ({ enabledApps, onNavigateHash
           )}
         </div>
       </div>
+
+      {/* Broadsheet Colophon Footer */}
+      <footer className="pt-2 flex flex-wrap items-center justify-between gap-3 text-[11px] font-mono text-slate-400">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+          <span className="uppercase tracking-[0.14em] text-slate-500 font-sans font-semibold">
+            Credenza Colophon
+          </span>
+          {data &&
+            OPTIONAL_APP_PLUGINS.map((plugin) => {
+              const metric = plugin.getBriefingTickerMetric?.(data);
+              if (!metric) return null;
+              return (
+                <React.Fragment key={plugin.id}>
+                  <span className="text-slate-700">·</span>
+                  <span>
+                    {metric.label} <strong className="text-slate-200">{metric.value}</strong>
+                  </span>
+                </React.Fragment>
+              );
+            })}
+          <span className="text-slate-700">·</span>
+          <span>
+            Pantry Exp{" "}
+            <strong className={(chef?.expiring_soon_count ?? 0) > 0 ? "text-amber-300" : "text-slate-200"}>
+              {chef?.expiring_soon_count ?? 0}
+            </strong>
+          </span>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-3">
+          <span className="inline-flex items-center gap-1.5">
+            <Cpu className="h-3.5 w-3.5 text-slate-500" />
+            <span>
+              Engine: {suite?.jobs.enabled_jobs ?? 0}/{suite?.jobs.total_jobs ?? 0} active ·{" "}
+              {suite?.jobs.running_jobs.length ?? 0} running
+            </span>
+          </span>
+          <span
+            className={`font-semibold ${
+              (suite?.jobs.errored_jobs.length ?? 0) > 0 ? "text-rose-400" : "text-emerald-400"
+            }`}
+          >
+            {suite?.jobs.errored_jobs.length ?? 0} err
+          </span>
+          <button
+            type="button"
+            onClick={() => onNavigateHash("#/system")}
+            className="text-slate-300 hover:text-cyan-300 font-sans font-medium inline-flex items-center gap-0.5 no-print"
+          >
+            System Settings <ArrowUpRight className="h-3 w-3" />
+          </button>
+        </div>
+      </footer>
     </main>
   );
 };

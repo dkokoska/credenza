@@ -293,7 +293,7 @@ export const CuratedListsPanel: React.FC<Props> = ({
             >
               <Award className="w-3.5 h-3.5" />
               <span>{lst.title}</span>
-              <span className="px-1.5 py-0.2 rounded bg-slate-950/70 text-[10px] tabular-nums text-slate-300">
+              <span className="px-1.5 py-0.5 rounded bg-slate-950/70 text-[10px] tabular-nums text-slate-300">
                 {lst.done_count}/{lst.total_items}
               </span>
             </button>
@@ -580,13 +580,13 @@ export const CuratedListsPanel: React.FC<Props> = ({
                           <span className="text-[10px] text-slate-500 tabular-nums">({it.year})</span>
                         )}
                         {it.category && (
-                          <span className={`px-1.5 py-0.2 rounded border text-[9.5px] font-semibold ${cStyle.badge}`}>
+                          <span className={`px-1.5 py-0.5 rounded border text-[9.5px] font-semibold ${cStyle.badge}`}>
                             {it.category}
                           </span>
                         )}
                         {it.match_label && (
                           <span
-                            className={`px-1.5 py-0.2 rounded border text-[9.5px] font-bold ${
+                            className={`px-1.5 py-0.5 rounded border text-[9.5px] font-bold ${
                               it.match_state === "done"
                                 ? "bg-emerald-500/20 border-emerald-500/40 text-emerald-200"
                                 : it.match_state === "active"

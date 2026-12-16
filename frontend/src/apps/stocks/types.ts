@@ -97,6 +97,7 @@ export interface StockSummary {
   cycle_risk_level?: string | null;
   durability_score?: number | null;
   model_updated_at?: string | null;
+  model_pt_is_custom?: boolean;
   bargain_score?: number | null;
   knife_status?: string | null;
   knife_label?: string | null;
@@ -242,12 +243,65 @@ export interface GuardrailSettings {
   endgame_irmaa_cliff_usd: number;
 }
 
+export type PositionSleeve = "core" | "swing" | "turnaround";
+
+export interface InvestorProfileSettings {
+  permanent_cash_buffer_usd: number;
+  max_sector_weight_pct: number;
+  target_beta_min: number;
+  target_beta_max: number;
+  min_upside_to_base_pct: number;
+  min_asymmetry_rr: number;
+  playbook_rules: string[];
+}
+
 export interface SettingsModel {
   weights: PillarWeights;
   thresholds: SignalThresholds;
   refresh_interval_minutes: number;
   gemini_api_key?: string;
   guardrails?: GuardrailSettings;
+  investor_profile?: InvestorProfileSettings;
+}
+
+export interface ScoredStockBrief {
+  symbol: string;
+  name?: string | null;
+  composite_score: number;
+  signal_tier: string;
+  price?: number | null;
+}
+
+export interface CurrentScoringSnapshot {
+  preset_label: string;
+  weights: PillarWeights;
+  thresholds: SignalThresholds;
+  refresh_interval_minutes: number;
+  total_tracked: number;
+  scored_count: number;
+  avg_score?: number | null;
+  tier_counts: Record<string, number>;
+  top_stocks: ScoredStockBrief[];
+  last_scored_at?: string | null;
+  last_changed_at?: string | null;
+}
+
+export interface ScoringChangeHistoryItem {
+  id: number;
+  changed_at: string;
+  preset_label: string;
+  weights: PillarWeights;
+  thresholds: SignalThresholds;
+  refresh_interval_minutes: number;
+  summary: string;
+  rescored_count: number;
+  tier_counts: Record<string, number>;
+  avg_score?: number | null;
+}
+
+export interface ScoringOverviewResponse {
+  current: CurrentScoringSnapshot;
+  history: ScoringChangeHistoryItem[];
 }
 
 export interface EarningsQuarter {
@@ -853,6 +907,7 @@ export interface PortfolioHoldingItem {
   stop_loss?: number | null;
   price_target?: number | null;
   target_weight_pct?: number | null;
+  sleeve?: PositionSleeve | string;
   weight_drift_pct?: number | null;
   rebalance_delta_usd?: number | null;
   stop_distance_pct?: number | null;
@@ -892,7 +947,10 @@ export interface PortfolioHoldingItem {
   cycle_risk_level?: string | null;
   durability_score?: number | null;
   model_updated_at?: string | null;
+  model_pt_is_custom?: boolean;
   model_pt_summary?: string | null;
+  meets_buy_hurdle?: boolean | null;
+  hurdle_note?: string | null;
   market_state?: string | null;
   ext_session?: "pre" | "post" | string | null;
   ext_price?: number | null;
@@ -947,6 +1005,13 @@ export interface PortfolioSummaryResponse {
   market_state?: string | null;
   prepre_rollover?: boolean;
   day_pnl_label?: string;
+  permanent_cash_buffer_usd?: number;
+  deployable_cash_usd?: number;
+  max_sector_weight_pct?: number;
+  sector_cap_breaches?: string[];
+  target_beta_min?: number;
+  target_beta_max?: number;
+  beta_band_status?: "below" | "in_band" | "above" | string | null;
 }
 
 export interface PortfolioAiReviewResponse {
@@ -1044,6 +1109,7 @@ export interface PreBuyItem {
   name?: string | null;
   sector?: string | null;
   stage: PreBuyStage | string;
+  sleeve?: PositionSleeve | string;
   target_entry?: number | null;
   stop_loss?: number | null;
   price_target?: number | null;
@@ -1094,7 +1160,10 @@ export interface PreBuyItem {
   cycle_risk_level?: string | null;
   durability_score?: number | null;
   model_updated_at?: string | null;
+  model_pt_is_custom?: boolean;
   model_pt_summary?: string | null;
+  meets_buy_hurdle?: boolean | null;
+  hurdle_note?: string | null;
   market_state?: string | null;
   ext_session?: "pre" | "post" | string | null;
   ext_price?: number | null;
@@ -1135,6 +1204,10 @@ export interface PreBuySummaryResponse {
   stale_count?: number;
   earnings_warning_count: number;
   portfolio_cash: number;
+  permanent_cash_buffer_usd?: number;
+  deployable_cash_usd?: number;
+  min_upside_to_base_pct?: number;
+  min_asymmetry_rr?: number;
   total_planned_amount: number;
   cash_remaining_after_plan: number;
   extended_session?: "pre" | "post" | string | null;
@@ -1452,6 +1525,11 @@ export interface PriceTargetModel {
   weighting_regime: "Growth-Led" | "Balanced" | "Mid-Cycle Heavy" | string;
   methodology_summary: string;
   anchors: PriceTargetAnchor[];
+  is_custom?: boolean;
+  algo_base_target?: number | null;
+  custom_updated_at?: string | null;
+  custom_note?: string | null;
+  override_group?: string | null;
 }
 
 export interface StockDurabilityResponse {
@@ -1955,6 +2033,173 @@ export interface GuardrailStatusResponse {
   binary_available: boolean;
   binary_path?: string | null;
   proved_theorems: GuardrailTheoremInfo[];
+}
+
+export interface PtMetricCandidate {
+  label: string;
+  value: number;
+  source: string;
+  note: string;
+}
+
+export interface PtMetricField {
+  value?: number | null;
+  source: string;
+  note: string;
+  candidates: PtMetricCandidate[];
+}
+
+export interface PtPeerGroupOption {
+  key: string;
+  label: string;
+  scope: string;
+  count: number;
+  median_pe: number;
+  median_pcf: number;
+  median_ev_ebitda: number;
+}
+
+export interface PtMethodInput {
+  id: string;
+  label: string;
+  enabled: boolean;
+  weight: number;
+  target_multiple?: number | null;
+}
+
+export interface PtBuilderInputs {
+  override_group?: string | null;
+  cyclical_haircut_pct: number;
+  mos_discount_pct: number;
+  haircut_note: string;
+  thesis_note: string;
+  fcf_per_share?: number | null;
+  fcf_source: string;
+  ntm_eps?: number | null;
+  eps_source: string;
+  ebitda_per_share?: number | null;
+  ebitda_source: string;
+  net_debt_per_share: number;
+  street_target?: number | null;
+  methods: PtMethodInput[];
+  bear_spread_pct: number;
+  bull_spread_pct: number;
+  manual_bear_pt?: number | null;
+  manual_bull_pt?: number | null;
+}
+
+export interface PtMethodResult {
+  id: string;
+  label: string;
+  enabled: boolean;
+  available: boolean;
+  input_value?: number | null;
+  input_source: string;
+  target_multiple?: number | null;
+  implied_price?: number | null;
+  raw_weight: number;
+  effective_weight_pct: number;
+  formula_text: string;
+  unavailable_reason?: string | null;
+}
+
+export interface PtWaterfallStep {
+  id: string;
+  label: string;
+  value?: number | null;
+  delta?: number | null;
+  delta_pct?: number | null;
+  note: string;
+}
+
+export interface PtExceptionFlag {
+  code: string;
+  severity: "info" | "warning" | "error" | string;
+  title: string;
+  detail: string;
+  action_hint?: string | null;
+}
+
+export interface PtSensitivityCell {
+  growth_delta_pct: number;
+  multiple_delta: number;
+  pt?: number | null;
+  upside_pct?: number | null;
+  zone: "below_price" | "near_price" | "entry_zone" | "strong_upside" | "na" | string;
+}
+
+export interface PtSensitivityMatrix {
+  growth_deltas: number[];
+  multiple_deltas: number[];
+  cells: PtSensitivityCell[][];
+}
+
+export interface PtBuilderOutput {
+  current_price: number;
+  raw_blended_pt?: number | null;
+  after_haircut_pt?: number | null;
+  final_base_pt?: number | null;
+  bear_pt?: number | null;
+  bull_pt?: number | null;
+  upside_to_base_pct?: number | null;
+  downside_to_bear_pct?: number | null;
+  upside_to_bull_pct?: number | null;
+  asymmetry_rr?: number | null;
+  suggested_entry_low?: number | null;
+  suggested_entry_high?: number | null;
+  vs_algo_pct?: number | null;
+  vs_street_pct?: number | null;
+  methods: PtMethodResult[];
+  waterfall: PtWaterfallStep[];
+  exceptions: PtExceptionFlag[];
+  sensitivity: PtSensitivityMatrix;
+}
+
+export interface PtBuilderContextResponse {
+  symbol: string;
+  name?: string | null;
+  sector?: string | null;
+  industry?: string | null;
+  current_price: number;
+  market_cap?: number | null;
+  pe_fwd?: number | null;
+  price_to_cf?: number | null;
+  eps_growth_fwd?: number | null;
+  ebitda_growth_fwd?: number | null;
+  beta_24m?: number | null;
+  durability_score?: number | null;
+  cycle_risk_level?: string | null;
+  is_custom_published: boolean;
+  custom_updated_at?: string | null;
+  fundamentals_fetched_at?: string | null;
+  live_refresh_warning?: string | null;
+  algo_pt?: PriceTargetModel | null;
+  algo_haircut_pct: number;
+  raw_peer_group: PtPeerGroupOption;
+  peer_groups: PtPeerGroupOption[];
+  metrics: Record<string, PtMetricField>;
+  net_debt_per_share: number;
+  net_debt_source: string;
+  inputs: PtBuilderInputs;
+  preview: PtBuilderOutput;
+}
+
+export interface PtCustomSummaryItem {
+  symbol: string;
+  name?: string | null;
+  sector?: string | null;
+  price?: number | null;
+  bear_pt: number;
+  final_base_pt: number;
+  bull_pt: number;
+  upside_pct?: number | null;
+  asymmetry_rr?: number | null;
+  override_group?: string | null;
+  cyclical_haircut_pct: number;
+  mos_discount_pct: number;
+  haircut_note: string;
+  thesis_note: string;
+  updated_at: string;
 }
 
 

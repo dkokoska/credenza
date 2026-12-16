@@ -101,6 +101,23 @@ export function useGameRoom() {
       }
 
       manualCloseRef.current = false;
+      if (import.meta.env.VITE_DEMO_MODE === "true") {
+        setWsConnected(true);
+        setError(null);
+        gamesApi
+          .getRoom(code, playerId)
+          .then((res) => {
+            setRoom(res.room);
+            setError(null);
+          })
+          .catch((e) => {
+            setError(e instanceof Error ? e.message : `Room ${code} no longer exists.`);
+            setSavedActiveRoom(null);
+            setRoomCodeState(null);
+            setRoom(null);
+          });
+        return;
+      }
       const url = buildRoomWsUrl(code, playerId, name);
       const ws = new WebSocket(url);
       wsRef.current = ws;

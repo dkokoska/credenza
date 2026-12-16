@@ -101,6 +101,7 @@ class StockSummary(BaseModel):
     cycle_risk_level: Optional[str] = None
     durability_score: Optional[int] = None
     model_updated_at: Optional[str] = None
+    model_pt_is_custom: bool = False
     bargain_score: Optional[int] = None
     knife_status: Optional[str] = None
     knife_label: Optional[str] = None
@@ -268,12 +269,63 @@ class GuardrailSettings(BaseModel):
     endgame_irmaa_cliff_usd: float = Field(default=212000.0, ge=0.0)
 
 
+class InvestorProfileSettings(BaseModel):
+    permanent_cash_buffer_usd: float = Field(default=250000.0, ge=0.0)
+    max_sector_weight_pct: float = Field(default=35.0, ge=5.0, le=100.0)
+    target_beta_min: float = Field(default=0.85, ge=0.1, le=3.0)
+    target_beta_max: float = Field(default=1.15, ge=0.2, le=3.5)
+    min_upside_to_base_pct: float = Field(default=18.0, ge=0.0, le=200.0)
+    min_asymmetry_rr: float = Field(default=1.75, ge=0.5, le=15.0)
+    playbook_rules: List[str] = Field(default_factory=list)
+
+
 class SettingsModel(BaseModel):
     weights: PillarWeights = Field(default_factory=PillarWeights)
     thresholds: SignalThresholds = Field(default_factory=SignalThresholds)
     refresh_interval_minutes: int = 15
     gemini_api_key: Optional[str] = None
     guardrails: GuardrailSettings = Field(default_factory=GuardrailSettings)
+    investor_profile: InvestorProfileSettings = Field(default_factory=InvestorProfileSettings)
+
+
+class ScoredStockBrief(BaseModel):
+    symbol: str
+    name: Optional[str] = None
+    composite_score: float
+    signal_tier: str
+    price: Optional[float] = None
+
+
+class CurrentScoringSnapshot(BaseModel):
+    preset_label: str = "Custom"
+    weights: PillarWeights
+    thresholds: SignalThresholds
+    refresh_interval_minutes: int = 15
+    total_tracked: int = 0
+    scored_count: int = 0
+    avg_score: Optional[float] = None
+    tier_counts: Dict[str, int] = Field(default_factory=dict)
+    top_stocks: List[ScoredStockBrief] = Field(default_factory=list)
+    last_scored_at: Optional[str] = None
+    last_changed_at: Optional[str] = None
+
+
+class ScoringChangeHistoryItem(BaseModel):
+    id: int
+    changed_at: str
+    preset_label: str
+    weights: PillarWeights
+    thresholds: SignalThresholds
+    refresh_interval_minutes: int = 15
+    summary: str = ""
+    rescored_count: int = 0
+    tier_counts: Dict[str, int] = Field(default_factory=dict)
+    avg_score: Optional[float] = None
+
+
+class ScoringOverviewResponse(BaseModel):
+    current: CurrentScoringSnapshot
+    history: List[ScoringChangeHistoryItem] = Field(default_factory=list)
 
 
 class ScreenerFilters(BaseModel):
@@ -732,6 +784,7 @@ class PortfolioHoldingCreate(BaseModel):
     stop_loss: Optional[float] = None
     price_target: Optional[float] = None
     target_weight_pct: Optional[float] = None
+    sleeve: str = "core"
     adjust_cash: bool = False
     notes: str = ""
 
@@ -742,9 +795,14 @@ class PortfolioHoldingUpdate(BaseModel):
     stop_loss: Optional[float] = None
     price_target: Optional[float] = None
     target_weight_pct: Optional[float] = None
+    sleeve: Optional[str] = None
     adjust_cash: bool = False
     execution_price: Optional[float] = None
     notes: str = ""
+
+
+class HoldingSleeveUpdate(BaseModel):
+    sleeve: str = "core"
 
 
 class PortfolioTradeRequest(BaseModel):
@@ -877,6 +935,7 @@ class PortfolioHoldingItem(BaseModel):
     stop_loss: Optional[float] = None
     price_target: Optional[float] = None
     target_weight_pct: Optional[float] = None
+    sleeve: str = "core"
     weight_drift_pct: Optional[float] = None
     rebalance_delta_usd: Optional[float] = None
     stop_distance_pct: Optional[float] = None
@@ -923,7 +982,10 @@ class PortfolioHoldingItem(BaseModel):
     cycle_risk_level: Optional[str] = None
     durability_score: Optional[int] = None
     model_updated_at: Optional[str] = None
+    model_pt_is_custom: bool = False
     model_pt_summary: Optional[str] = None
+    meets_buy_hurdle: Optional[bool] = None
+    hurdle_note: Optional[str] = None
     market_state: Optional[str] = None
     ext_session: Optional[str] = None
     ext_price: Optional[float] = None
@@ -972,6 +1034,13 @@ class PortfolioSummaryResponse(BaseModel):
     market_state: Optional[str] = None
     prepre_rollover: bool = False
     day_pnl_label: str = "Day's Change"
+    permanent_cash_buffer_usd: float = 0.0
+    deployable_cash_usd: float = 0.0
+    max_sector_weight_pct: float = 35.0
+    sector_cap_breaches: List[str] = Field(default_factory=list)
+    target_beta_min: float = 0.85
+    target_beta_max: float = 1.15
+    beta_band_status: Optional[str] = None
 
 
 class PortfolioHistoryPoint(BaseModel):
@@ -1090,6 +1159,7 @@ class InsiderFeedResponse(BaseModel):
 class PreBuyItemUpsert(BaseModel):
     symbol: str
     stage: str = "ready"
+    sleeve: str = "core"
     target_entry: Optional[float] = None
     stop_loss: Optional[float] = None
     price_target: Optional[float] = None
@@ -1099,6 +1169,7 @@ class PreBuyItemUpsert(BaseModel):
 
 class PreBuyItemUpdate(BaseModel):
     stage: Optional[str] = None
+    sleeve: Optional[str] = None
     target_entry: Optional[float] = None
     stop_loss: Optional[float] = None
     price_target: Optional[float] = None
@@ -1151,6 +1222,7 @@ class PreBuyItemView(BaseModel):
     name: Optional[str] = None
     sector: Optional[str] = None
     stage: str = "ready"
+    sleeve: str = "core"
     target_entry: Optional[float] = None
     stop_loss: Optional[float] = None
     price_target: Optional[float] = None
@@ -1201,7 +1273,10 @@ class PreBuyItemView(BaseModel):
     cycle_risk_level: Optional[str] = None
     durability_score: Optional[int] = None
     model_updated_at: Optional[str] = None
+    model_pt_is_custom: bool = False
     model_pt_summary: Optional[str] = None
+    meets_buy_hurdle: Optional[bool] = None
+    hurdle_note: Optional[str] = None
     market_state: Optional[str] = None
     ext_session: Optional[str] = None
     ext_price: Optional[float] = None
@@ -1242,6 +1317,10 @@ class PreBuySummaryResponse(BaseModel):
     stale_count: int = 0
     earnings_warning_count: int = 0
     portfolio_cash: float = 0.0
+    permanent_cash_buffer_usd: float = 0.0
+    deployable_cash_usd: float = 0.0
+    min_upside_to_base_pct: float = 18.0
+    min_asymmetry_rr: float = 1.75
     total_planned_amount: float = 0.0
     cash_remaining_after_plan: float = 0.0
     extended_session: Optional[str] = None
@@ -1576,6 +1655,11 @@ class PriceTargetModel(BaseModel):
     weighting_regime: str = "Balanced"
     methodology_summary: str = ""
     anchors: List[PriceTargetAnchor] = Field(default_factory=list)
+    is_custom: bool = False
+    algo_base_target: Optional[float] = None
+    custom_updated_at: Optional[str] = None
+    custom_note: Optional[str] = None
+    override_group: Optional[str] = None
 
 
 class ValuationBatchRequest(BaseModel):
@@ -1710,6 +1794,182 @@ class GuardrailStatusResponse(BaseModel):
     binary_available: bool
     binary_path: Optional[str] = None
     proved_theorems: List[GuardrailTheoremInfo] = Field(default_factory=list)
+
+
+class PtMetricCandidate(BaseModel):
+    label: str
+    value: float
+    source: str
+    note: str = ""
+
+
+class PtMetricField(BaseModel):
+    value: Optional[float] = None
+    source: str = "Unavailable"
+    note: str = ""
+    candidates: List[PtMetricCandidate] = Field(default_factory=list)
+
+
+class PtPeerGroupOption(BaseModel):
+    key: str
+    label: str
+    scope: str
+    count: int = 0
+    median_pe: float = 20.0
+    median_pcf: float = 15.0
+    median_ev_ebitda: float = 14.0
+
+
+class PtMethodInput(BaseModel):
+    id: str
+    label: str
+    enabled: bool = True
+    weight: float = Field(default=25.0, ge=0.0, le=100.0)
+    target_multiple: Optional[float] = Field(default=None, ge=0.0, le=200.0)
+
+
+class PtBuilderInputs(BaseModel):
+    override_group: Optional[str] = None
+    cyclical_haircut_pct: float = Field(default=0.0, ge=0.0, le=60.0)
+    mos_discount_pct: float = Field(default=0.0, ge=0.0, le=50.0)
+    haircut_note: str = ""
+    thesis_note: str = ""
+    fcf_per_share: Optional[float] = None
+    fcf_source: str = "Unavailable"
+    ntm_eps: Optional[float] = None
+    eps_source: str = "Unavailable"
+    ebitda_per_share: Optional[float] = None
+    ebitda_source: str = "Unavailable"
+    net_debt_per_share: float = 0.0
+    street_target: Optional[float] = None
+    methods: List[PtMethodInput] = Field(default_factory=list)
+    bear_spread_pct: float = Field(default=20.0, ge=5.0, le=60.0)
+    bull_spread_pct: float = Field(default=22.0, ge=5.0, le=80.0)
+    manual_bear_pt: Optional[float] = None
+    manual_bull_pt: Optional[float] = None
+
+
+class PtMethodResult(BaseModel):
+    id: str
+    label: str
+    enabled: bool = True
+    available: bool = False
+    input_value: Optional[float] = None
+    input_source: str = "Unavailable"
+    target_multiple: Optional[float] = None
+    implied_price: Optional[float] = None
+    raw_weight: float = 0.0
+    effective_weight_pct: float = 0.0
+    formula_text: str = ""
+    unavailable_reason: Optional[str] = None
+
+
+class PtWaterfallStep(BaseModel):
+    id: str
+    label: str
+    value: Optional[float] = None
+    delta: Optional[float] = None
+    delta_pct: Optional[float] = None
+    note: str = ""
+
+
+class PtExceptionFlag(BaseModel):
+    code: str
+    severity: str = "info"
+    title: str
+    detail: str
+    action_hint: Optional[str] = None
+
+
+class PtSensitivityCell(BaseModel):
+    growth_delta_pct: float
+    multiple_delta: float
+    pt: Optional[float] = None
+    upside_pct: Optional[float] = None
+    zone: str = "na"
+
+
+class PtSensitivityMatrix(BaseModel):
+    growth_deltas: List[float] = Field(default_factory=list)
+    multiple_deltas: List[float] = Field(default_factory=list)
+    cells: List[List[PtSensitivityCell]] = Field(default_factory=list)
+
+
+class PtBuilderOutput(BaseModel):
+    current_price: float
+    raw_blended_pt: Optional[float] = None
+    after_haircut_pt: Optional[float] = None
+    final_base_pt: Optional[float] = None
+    bear_pt: Optional[float] = None
+    bull_pt: Optional[float] = None
+    upside_to_base_pct: Optional[float] = None
+    downside_to_bear_pct: Optional[float] = None
+    upside_to_bull_pct: Optional[float] = None
+    asymmetry_rr: Optional[float] = None
+    suggested_entry_low: Optional[float] = None
+    suggested_entry_high: Optional[float] = None
+    vs_algo_pct: Optional[float] = None
+    vs_street_pct: Optional[float] = None
+    methods: List[PtMethodResult] = Field(default_factory=list)
+    waterfall: List[PtWaterfallStep] = Field(default_factory=list)
+    exceptions: List[PtExceptionFlag] = Field(default_factory=list)
+    sensitivity: PtSensitivityMatrix = Field(default_factory=PtSensitivityMatrix)
+
+
+class PtBuilderContextResponse(BaseModel):
+    symbol: str
+    name: Optional[str] = None
+    sector: Optional[str] = None
+    industry: Optional[str] = None
+    current_price: float
+    market_cap: Optional[float] = None
+    pe_fwd: Optional[float] = None
+    price_to_cf: Optional[float] = None
+    eps_growth_fwd: Optional[float] = None
+    ebitda_growth_fwd: Optional[float] = None
+    beta_24m: Optional[float] = None
+    durability_score: Optional[int] = None
+    cycle_risk_level: Optional[str] = None
+    is_custom_published: bool = False
+    custom_updated_at: Optional[str] = None
+    fundamentals_fetched_at: Optional[str] = None
+    live_refresh_warning: Optional[str] = None
+    algo_pt: Optional[Dict[str, Any]] = None
+    algo_haircut_pct: float = 0.0
+    raw_peer_group: PtPeerGroupOption
+    peer_groups: List[PtPeerGroupOption] = Field(default_factory=list)
+    metrics: Dict[str, PtMetricField] = Field(default_factory=dict)
+    net_debt_per_share: float = 0.0
+    net_debt_source: str = "Neutral (0)"
+    inputs: PtBuilderInputs
+    preview: PtBuilderOutput
+
+
+class PtCustomSummaryItem(BaseModel):
+    symbol: str
+    name: Optional[str] = None
+    sector: Optional[str] = None
+    price: Optional[float] = None
+    bear_pt: float
+    final_base_pt: float
+    bull_pt: float
+    upside_pct: Optional[float] = None
+    asymmetry_rr: Optional[float] = None
+    override_group: Optional[str] = None
+    cyclical_haircut_pct: float = 0.0
+    mos_discount_pct: float = 0.0
+    haircut_note: str = ""
+    thesis_note: str = ""
+    updated_at: str
+
+
+class PtPublishRequest(BaseModel):
+    inputs: PtBuilderInputs
+
+
+class PtPreviewRequest(BaseModel):
+    symbol: str
+    inputs: PtBuilderInputs
 
 
 

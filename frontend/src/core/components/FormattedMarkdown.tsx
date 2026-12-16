@@ -133,7 +133,7 @@ function splitTableCells(line: string): string[] {
 
 function isTableSeparator(line: string): boolean {
   const trimmed = line.trim();
-  if (!trimmed.includes("|") && !/^[-:\s]+$/.test(trimmed)) return false;
+  if (!trimmed.includes("|") && !/^(?:-|:|\s)+$/.test(trimmed)) return false;
   const cells = splitTableCells(trimmed);
   return cells.length > 0 && cells.every((c) => /^:?-{2,}:?$/.test(c));
 }

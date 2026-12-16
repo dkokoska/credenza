@@ -247,7 +247,7 @@ export const TrailersPage: React.FC<Props> = ({ subscriptions, activeTv }) => {
               <div className="p-3.5 space-y-2">
                 <div className="flex items-center justify-between gap-2 text-[10px]">
                   <span
-                    className={`px-1.5 py-0.2 rounded border font-semibold ${serviceBadgeCls(
+                    className={`px-1.5 py-0.5 rounded border font-semibold ${serviceBadgeCls(
                       t.service
                     )}`}
                   >

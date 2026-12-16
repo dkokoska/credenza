@@ -684,7 +684,7 @@ export const NewsVideoHubPage: React.FC<Props> = ({
                               {b.player_name} {b.team ? `(${b.team})` : ""}
                             </span>
                           )}
-                          <span className={`px-1.5 py-0.2 rounded border text-[10px] font-semibold shrink-0 ${pillCls}`}>
+                          <span className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold shrink-0 ${pillCls}`}>
                             {b.tag_type}
                           </span>
                         </div>

@@ -1,11 +1,14 @@
 # Credenza
 
+[![Live Interactive Demo](https://img.shields.io/badge/Live_Demo-GitHub_Pages-06b6d4?logo=githubpages&logoColor=white)](https://dkokoska.github.io/credenza/)
 [![CI](https://github.com/dkokoska/credenza/actions/workflows/ci.yml/badge.svg)](https://github.com/dkokoska/credenza/actions/workflows/ci.yml)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB.svg)](backend/requirements.txt)
 [![React 18 + Vite](https://img.shields.io/badge/React-18-61DAFB.svg)](frontend/package.json)
 
 **Local-first personal command center:** 9 focused dark-mode apps built on **FastAPI**, **SQLite**, and **React + TypeScript + Tailwind CSS** — unified by **Metis** (suite-wide AI chief-of-staff with Live Voice & Reminders), local **Ollama / Gemma 4** routing, **The Credenza Chronicle** suite front page, and a dual-monitor **Companion Deck** (`#/companion`). Zero cloud accounts, zero telemetry, and all data kept locally on your machine.
+
+> **Try it in your browser:** Launch the **[Live Interactive Demo](https://dkokoska.github.io/credenza/)** (runs the full 9-app suite, Front Page, Companion Deck, PT Builder, Parlor puzzles, and Metis 100% client-side on synthetic sample data with zero install).
 
 ![The Credenza Chronicle front page synthesizing markets, world theaters, tonight's kitchen plan, streaming queue, and active travel](docs/screenshots/00-chronicle-hero.png)
 

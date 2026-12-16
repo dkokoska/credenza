@@ -735,11 +735,11 @@ export const DiscoverPage: React.FC<Props> = ({
                           }}
                           className="inline-flex items-center gap-1.5 whitespace-nowrap text-[11px] text-slate-300 hover:text-cyan-200 transition"
                         >
-                          <span className="px-1.5 py-0.2 rounded bg-slate-800 border border-slate-700 text-slate-200 text-[9px] font-bold uppercase shrink-0">
+                          <span className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-200 text-[9px] font-bold uppercase shrink-0">
                             {ev.league_name}
                           </span>
                           {isLive && (
-                            <span className="px-1.5 py-0.2 rounded bg-rose-500/20 border border-rose-500/45 text-rose-200 text-[9px] font-bold uppercase shrink-0">
+                            <span className="px-1.5 py-0.5 rounded bg-rose-500/20 border border-rose-500/45 text-rose-200 text-[9px] font-bold uppercase shrink-0">
                               LIVE
                             </span>
                           )}
@@ -748,7 +748,7 @@ export const DiscoverPage: React.FC<Props> = ({
                             · {isLive ? ev.status_detail : formatTickerTime(ev.start_time)}
                           </span>
                           {ev.broadcasts[0] && (
-                            <span className="px-1.5 py-0.2 rounded bg-slate-900 border border-slate-700 text-[9px] text-cyan-300 font-semibold">
+                            <span className="px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-[9px] text-cyan-300 font-semibold">
                               {ev.broadcasts[0]}
                             </span>
                           )}
@@ -900,7 +900,7 @@ export const DiscoverPage: React.FC<Props> = ({
                         {g.services.map((sid) => (
                           <span
                             key={sid}
-                            className={`px-1.5 py-0.2 rounded border font-semibold ${serviceBadgeCls(
+                            className={`px-1.5 py-0.5 rounded border font-semibold ${serviceBadgeCls(
                               sid
                             )}`}
                           >
@@ -1010,7 +1010,7 @@ export const DiscoverPage: React.FC<Props> = ({
                               {item.services.slice(0, 3).map((sid) => (
                                 <span
                                   key={sid}
-                                  className={`px-1.5 py-0.2 rounded border text-[9px] font-semibold ${serviceBadgeCls(
+                                  className={`px-1.5 py-0.5 rounded border text-[9px] font-semibold ${serviceBadgeCls(
                                     sid
                                   )}`}
                                 >
@@ -1099,7 +1099,7 @@ export const DiscoverPage: React.FC<Props> = ({
                       {item.services.slice(0, 3).map((sid) => (
                         <span
                           key={sid}
-                          className={`px-1.5 py-0.2 rounded border text-[9px] font-semibold ${serviceBadgeCls(
+                          className={`px-1.5 py-0.5 rounded border text-[9px] font-semibold ${serviceBadgeCls(
                             sid
                           )}`}
                         >

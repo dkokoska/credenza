@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   ArrowRightCircle,
   BarChart3,
+  BookOpen,
   Bookmark,
   CheckCircle2,
   ChevronDown,
@@ -26,6 +27,7 @@ import { AiRatingBadge } from "../components/AiRatingBadge";
 import { PromoteToPortfolioModal } from "../components/PromoteToPortfolioModal";
 import type {
   PortfolioHoldingItem,
+  PositionSleeve,
   PreBuyAiRankResponse,
   PreBuyItem,
   PreBuyPromoteResponse,
@@ -40,6 +42,7 @@ interface Props {
   ownedMap: Record<string, PortfolioHoldingItem>;
   onSelectStock: (symbol: string) => void;
   onCompareSymbols: (symbols: string[]) => void;
+  onOpenPlaybook?: () => void;
   onPreBuyUpdated: (next: PreBuySummaryResponse) => void;
   onPromoted: (res: PreBuyPromoteResponse) => void;
 }
@@ -96,6 +99,7 @@ export const PreBuyPage: React.FC<Props> = ({
   ownedMap,
   onSelectStock,
   onCompareSymbols,
+  onOpenPlaybook,
   onPreBuyUpdated,
   onPromoted,
 }) => {
@@ -110,6 +114,7 @@ export const PreBuyPage: React.FC<Props> = ({
   // Stage New Stock form
   const [symInput, setSymInput] = useState("");
   const [stageInput, setStageInput] = useState<PreBuyStage>("ready");
+  const [sleeveInput, setSleeveInput] = useState<PositionSleeve>("core");
   const [entryInput, setEntryInput] = useState("");
   const [stopInput, setStopInput] = useState("");
   const [targetInput, setTargetInput] = useState("");
@@ -242,6 +247,7 @@ export const PreBuyPage: React.FC<Props> = ({
       const next = await api.upsertPreBuy({
         symbol: sym,
         stage: stageInput,
+        sleeve: sleeveInput,
         target_entry: parseOptNum(entryInput),
         stop_loss: parseOptNum(stopInput),
         price_target: parseOptNum(targetInput),
@@ -250,6 +256,7 @@ export const PreBuyPage: React.FC<Props> = ({
       });
       onPreBuyUpdated(next);
       setSymInput("");
+      setSleeveInput("core");
       setEntryInput("");
       setStopInput("");
       setTargetInput("");
@@ -583,7 +590,7 @@ export const PreBuyPage: React.FC<Props> = ({
           >
             <Table2 className="w-3.5 h-3.5" />
             Queue
-            <span className="px-1.5 py-0.2 rounded bg-slate-900/90 text-[10px] text-slate-300 tabular-nums">
+            <span className="px-1.5 py-0.5 rounded bg-slate-900/90 text-[10px] text-slate-300 tabular-nums">
               {queueTotal}
             </span>
             {(prebuy?.in_buy_zone_count ?? 0) > 0 && (
@@ -606,7 +613,7 @@ export const PreBuyPage: React.FC<Props> = ({
             <Sparkles className="w-3.5 h-3.5" />
             AI Ranker
             {ranker?.ranked_picks?.[0] && (
-              <span className="px-1.5 py-0.2 rounded bg-cyan-500/15 border border-cyan-500/30 text-[10px] text-cyan-300 font-bold">
+              <span className="px-1.5 py-0.5 rounded bg-cyan-500/15 border border-cyan-500/30 text-[10px] text-cyan-300 font-bold">
                 #1 {ranker.ranked_picks[0].symbol}
               </span>
             )}
@@ -623,7 +630,7 @@ export const PreBuyPage: React.FC<Props> = ({
           >
             <Compass className="w-3.5 h-3.5" />
             Discovery
-            <span className="px-1.5 py-0.2 rounded bg-slate-900/90 text-[10px] text-slate-300 tabular-nums">
+            <span className="px-1.5 py-0.5 rounded bg-slate-900/90 text-[10px] text-slate-300 tabular-nums">
               {discoveryCount}
             </span>
           </button>
@@ -640,7 +647,7 @@ export const PreBuyPage: React.FC<Props> = ({
             <BarChart3 className="w-3.5 h-3.5" />
             Scorecard
             {scorecard?.win_rate_pct != null && (
-              <span className="px-1.5 py-0.2 rounded bg-slate-900/90 text-[10px] text-emerald-300 tabular-nums">
+              <span className="px-1.5 py-0.5 rounded bg-slate-900/90 text-[10px] text-emerald-300 tabular-nums">
                 {scorecard.win_rate_pct.toFixed(0)}%
               </span>
             )}
@@ -711,6 +718,16 @@ export const PreBuyPage: React.FC<Props> = ({
                   <option value="ready">Ready to Buy</option>
                   <option value="pullback">Pullback Watch</option>
                   <option value="researching">Researching</option>
+                </select>
+                <select
+                  value={sleeveInput}
+                  onChange={(e) => setSleeveInput(e.target.value as PositionSleeve)}
+                  className="px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-slate-100"
+                  title="Position sleeve carried into Portfolio on promote"
+                >
+                  <option value="core">Core Sleeve</option>
+                  <option value="swing">Swing Sleeve</option>
+                  <option value="turnaround">Turnaround</option>
                 </select>
                 <input
                   type="number"
@@ -838,18 +855,46 @@ export const PreBuyPage: React.FC<Props> = ({
                 className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-800 tabular-nums ${
                   (prebuy?.cash_remaining_after_plan ?? 0) < 0 ? "text-rose-400" : "text-emerald-400"
                 }`}
-                title={`Remaining after plan: $${(prebuy?.cash_remaining_after_plan ?? 0).toLocaleString("en-US", {
-                  maximumFractionDigits: 0,
-                })}`}
+                title={
+                  (prebuy?.permanent_cash_buffer_usd ?? 0) > 0
+                    ? `Total cash $${(prebuy?.portfolio_cash ?? 0).toLocaleString("en-US", {
+                        maximumFractionDigits: 0,
+                      })} · Permanent safety buffer $${(
+                        prebuy?.permanent_cash_buffer_usd ?? 0
+                      ).toLocaleString("en-US", { maximumFractionDigits: 0 })} · Remaining after plan: $${(
+                        prebuy?.cash_remaining_after_plan ?? 0
+                      ).toLocaleString("en-US", { maximumFractionDigits: 0 })}`
+                    : `Remaining after plan: $${(prebuy?.cash_remaining_after_plan ?? 0).toLocaleString("en-US", {
+                        maximumFractionDigits: 0,
+                      })}`
+                }
               >
                 <DollarSign className="w-3 h-3 text-cyan-400" />
                 <span className="font-semibold">
                   ${(prebuy?.total_planned_amount ?? 0).toLocaleString("en-US", { maximumFractionDigits: 0 })}
                 </span>
                 <span className="text-slate-500">
-                  / ${(prebuy?.portfolio_cash ?? 0).toLocaleString("en-US", { maximumFractionDigits: 0 })} cash
+                  / $
+                  {(
+                    (prebuy?.permanent_cash_buffer_usd ?? 0) > 0
+                      ? prebuy?.deployable_cash_usd ?? 0
+                      : prebuy?.portfolio_cash ?? 0
+                  ).toLocaleString("en-US", { maximumFractionDigits: 0 })}{" "}
+                  {(prebuy?.permanent_cash_buffer_usd ?? 0) > 0 ? "deployable" : "cash"}
                 </span>
               </span>
+
+              {onOpenPlaybook && (
+                <button
+                  type="button"
+                  onClick={onOpenPlaybook}
+                  title="Edit barbell cash reserve, buy hurdles & Playbook rules"
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-950 hover:bg-slate-800 border border-slate-800 hover:border-cyan-500/40 text-cyan-300 font-semibold transition"
+                >
+                  <BookOpen className="w-3 h-3" />
+                  Playbook
+                </button>
+              )}
 
               {(prebuy?.earnings_warning_count ?? 0) > 0 && (
                 <span
@@ -997,14 +1042,14 @@ export const PreBuyPage: React.FC<Props> = ({
                                   {it.symbol}
                                 </button>
                                 {it.in_portfolio && (
-                                  <span className="px-1 py-0.2 rounded bg-slate-800 border border-slate-700 text-[8.5px] font-semibold text-slate-300">
+                                  <span className="px-1 py-0.5 rounded bg-slate-800 border border-slate-700 text-[8.5px] font-semibold text-slate-300">
                                     OWNED
                                   </span>
                                 )}
                                 {hasEarn && (
                                   <span
                                     title={`Earnings in ${it.earnings_days} days`}
-                                    className={`px-1 py-0.2 rounded border text-[8.5px] font-semibold tabular-nums ${
+                                    className={`px-1 py-0.5 rounded border text-[8.5px] font-semibold tabular-nums ${
                                       it.earnings_soon
                                         ? "bg-amber-500/20 border-amber-500/45 text-amber-200"
                                         : "bg-slate-800 border-slate-700 text-slate-400"
@@ -1016,7 +1061,7 @@ export const PreBuyPage: React.FC<Props> = ({
                                 {it.is_stale && (
                                   <span
                                     title={it.stale_reason || `Staged ${it.days_staged ?? 0}d`}
-                                    className="px-1 py-0.2 rounded bg-amber-500/15 border border-amber-500/35 text-[8.5px] font-semibold text-amber-300"
+                                    className="px-1 py-0.5 rounded bg-amber-500/15 border border-amber-500/35 text-[8.5px] font-semibold text-amber-300"
                                   >
                                     Stale {it.days_staged}d
                                   </span>
@@ -1105,6 +1150,14 @@ export const PreBuyPage: React.FC<Props> = ({
                                   title={it.model_pt_summary ?? undefined}
                                 >
                                   <div className="flex items-center gap-1 whitespace-nowrap">
+                                    {it.model_pt_is_custom && (
+                                      <span
+                                        className="px-1 py-0.5 rounded text-[9px] font-semibold bg-indigo-500/20 border border-indigo-500/40 text-indigo-300"
+                                        title="Custom published PT"
+                                      >
+                                        Custom
+                                      </span>
+                                    )}
                                     <span className="font-semibold text-slate-100">
                                       {fmtPrice(it.model_base_target)}
                                     </span>
@@ -1120,7 +1173,7 @@ export const PreBuyPage: React.FC<Props> = ({
                                   </div>
                                   <div className="flex items-center gap-1 whitespace-nowrap">
                                     <span
-                                      className={`px-1 py-0.2 rounded text-[9px] font-semibold border ${
+                                      className={`px-1 py-0.5 rounded text-[9px] font-semibold border ${
                                         it.cycle_risk_level === "Low"
                                           ? "bg-emerald-500/15 border-emerald-500/35 text-emerald-300"
                                           : it.cycle_risk_level === "Moderate"
@@ -1137,6 +1190,18 @@ export const PreBuyPage: React.FC<Props> = ({
                                     {it.model_asymmetry_rr != null && it.model_asymmetry_rr > 0 && (
                                       <span className="text-[9.5px] text-indigo-300 font-semibold">
                                         {it.model_asymmetry_rr.toFixed(1)}R
+                                      </span>
+                                    )}
+                                    {it.meets_buy_hurdle != null && (
+                                      <span
+                                        title={it.hurdle_note ?? undefined}
+                                        className={`px-1 py-0.5 rounded border text-[8.5px] font-semibold ${
+                                          it.meets_buy_hurdle
+                                            ? "bg-emerald-500/15 border-emerald-500/35 text-emerald-300"
+                                            : "bg-amber-500/15 border-amber-500/35 text-amber-300"
+                                        }`}
+                                      >
+                                        {it.meets_buy_hurdle ? "Hurdle ✓" : "Below"}
                                       </span>
                                     )}
                                   </div>
@@ -1172,7 +1237,7 @@ export const PreBuyPage: React.FC<Props> = ({
                                   {it.signal_tier && (
                                     <span
                                       title={it.signal_tier}
-                                      className={`px-1 py-0.2 rounded border text-[9px] font-semibold ${tierStyle(
+                                      className={`px-1 py-0.5 rounded border text-[9px] font-semibold ${tierStyle(
                                         it.signal_tier
                                       )}`}
                                     >
@@ -1217,7 +1282,7 @@ export const PreBuyPage: React.FC<Props> = ({
                                   {rankPick && (
                                     <span
                                       title={`AI Ranker #${rankPick.rank}: ${rankPick.action}`}
-                                      className="px-1 py-0.2 rounded bg-cyan-500/15 border border-cyan-500/35 text-[9px] font-bold text-cyan-200 tabular-nums"
+                                      className="px-1 py-0.5 rounded bg-cyan-500/15 border border-cyan-500/35 text-[9px] font-bold text-cyan-200 tabular-nums"
                                     >
                                       #{rankPick.rank}
                                     </span>
@@ -1732,7 +1797,7 @@ export const PreBuyPage: React.FC<Props> = ({
                 >
                   <div className="flex items-center justify-between gap-1">
                     <span className="font-bold text-cyan-300">{cand.symbol}</span>
-                    <span className="px-1.5 py-0.2 rounded bg-emerald-500/15 border border-emerald-500/35 text-[9px] text-emerald-200 font-semibold">
+                    <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/35 text-[9px] text-emerald-200 font-semibold">
                       {cand.knife_label}
                     </span>
                   </div>

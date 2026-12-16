@@ -737,6 +737,7 @@ export interface DailyBriefingResponse {
     }>;
   };
   editorial?: DailyBriefingEditorialNote | null;
+  great_reads?: DailyBriefingGreatReads;
   suite: {
     nudges: Array<{
       id: number;
@@ -785,6 +786,28 @@ export interface DailyBriefingResponse {
       }>;
     };
   };
+}
+
+export interface GreatReadArticle {
+  id: string;
+  title: string;
+  deck: string;
+  url: string;
+  source: string;
+  kicker: string;
+  author: string;
+  published_at: string;
+  image_url: string;
+  read_minutes: number;
+}
+
+export interface DailyBriefingGreatReads {
+  featured: GreatReadArticle | null;
+  more_reads: GreatReadArticle[];
+  pool_count: number;
+  cursor: number;
+  fetched_at: string | null;
+  stale: boolean;
 }
 
 export interface DailyBriefingSpokenScriptResponse {

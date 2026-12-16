@@ -3645,6 +3645,21 @@ def test_alpha_track_b_portfolio_risk_promote_and_alerts(temp_db, monkeypatch):
         assert "STOP_BREACH:ACME" not in ids_after
         assert "BUY_ZONE_HIT:BZON" in ids_after
 
+        # Clear all remaining alerts and confirm both response and subsequent GET are empty
+        al_cleared = client.post("/api/stocks/alerts/dismiss-all")
+        assert al_cleared.status_code == 200, al_cleared.text
+        cleared_json = al_cleared.json()
+        assert cleared_json["total_count"] == 0
+        assert cleared_json["alerts"] == []
+        assert cleared_json["critical_count"] == 0
+        assert cleared_json["warning_count"] == 0
+        assert cleared_json["opportunity_count"] == 0
+
+        al_recheck = client.get("/api/stocks/alerts")
+        assert al_recheck.status_code == 200, al_recheck.text
+        assert al_recheck.json()["total_count"] == 0
+        assert al_recheck.json()["alerts"] == []
+
 
 def test_portfolio_cash_sync_trades_ledger_history_and_correlation(temp_db, monkeypatch):
     from datetime import datetime, timedelta, timezone
@@ -4648,6 +4663,191 @@ def test_llm_sse_streams_decode_utf8_when_charset_omitted(temp_db, monkeypatch):
     gem_done = [e for e in gem_events if e.get("type") == "done"][-1]
     assert gem_done["text"] == sample_text
     assert "\u00e2" not in gem_done["text"]
+
+
+def test_alpha_alerts_et_day_key_and_persistent_event_dismissals(temp_db):
+    import json
+    from datetime import datetime, timezone
+    from app.apps.stocks import alerts as alerts_mod
+    from app.core.database import get_connection
+
+    # 1. ET day key stays on Dec 15 at 8:30 PM EST (01:30 UTC Dec 16)
+    assert alerts_mod._today_dismissed_key(datetime(2026, 12, 16, 1, 30, tzinfo=timezone.utc)) == "alerts_dismissed:2026-12-15"
+
+    conn = get_connection()
+    try:
+        now_iso = datetime.now(timezone.utc).isoformat()
+        conn.execute(
+            """
+            INSERT INTO stocks (symbol, name, price, is_benchmark, in_watchlist, composite_score, durability_score)
+            VALUES ('ACME', 'Acme Corp', 88.0, 0, 1, 74.0, 70.0)
+            ON CONFLICT(symbol) DO UPDATE SET price = excluded.price, durability_score = excluded.durability_score
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO portfolio_holdings (symbol, shares, avg_cost, stop_loss, price_target, notes, updated_at)
+            VALUES ('ACME', 10, 100.0, 90.0, 130.0, '', ?)
+            ON CONFLICT(symbol) DO UPDATE SET stop_loss = excluded.stop_loss, updated_at = excluded.updated_at
+            """,
+            (now_iso,),
+        )
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO ai_cache (cache_key, payload_json, model_used, created_at)
+            VALUES ('filing_diff_latest:ACME', ?, 'test', ?)
+            """,
+            (
+                json.dumps(
+                    {
+                        "symbol": "ACME",
+                        "risk_drift": "Escalating",
+                        "headline": "Supply chain concentration rose",
+                        "current_accession": "0001-26-000001",
+                        "current_filing_date": "2026-12-01",
+                    }
+                ),
+                now_iso,
+            ),
+        )
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO youtube_analyses (video_id, channel_name, title, video_url, stance, summary, tickers_json, analyzed_at)
+            VALUES ('vid_acme_1', 'Macro Desk', 'ACME Margin Warning', 'https://youtube.com/watch?v=vid_acme_1', 'Bearish', 'Margin compression risk', '["ACME"]', ?)
+            """,
+            (now_iso,),
+        )
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO ai_cache (cache_key, payload_json, model_used, created_at)
+            VALUES ('news_pulse_flip_latest', ?, 'test', ?)
+            """,
+            (
+                json.dumps(
+                    {
+                        "previous_tone": "Constructive",
+                        "tone": "Bearish",
+                        "flipped_at": now_iso,
+                        "summary": "Rates repriced higher.",
+                    }
+                ),
+                now_iso,
+            ),
+        )
+        conn.commit()
+
+        initial = alerts_mod.get_stock_alerts(conn)
+        initial_ids = {a["id"] for a in initial["alerts"]}
+        assert "STOP_BREACH:ACME" in initial_ids
+        assert "FILING_ESCALATING:ACME:0001-26-000001" in initial_ids
+        assert "VIDEO_SIGNAL:ACME:vid_acme_1" in initial_ids
+        assert any(aid.startswith("NEWS_PULSE_FLIP:") for aid in initial_ids)
+
+        cleared = alerts_mod.dismiss_all_stock_alerts(conn)
+        assert cleared["total_count"] == 0
+        assert cleared["alerts"] == []
+
+        # Simulate next ET midnight rollover by removing daily dismissed key while keeping persistent set
+        conn.execute("DELETE FROM ai_cache WHERE cache_key LIKE 'alerts_dismissed:%'")
+        conn.commit()
+
+        next_day = alerts_mod.get_stock_alerts(conn)
+        next_day_ids = {a["id"] for a in next_day["alerts"]}
+        assert "STOP_BREACH:ACME" in next_day_ids
+        assert "FILING_ESCALATING:ACME:0001-26-000001" not in next_day_ids
+        assert "VIDEO_SIGNAL:ACME:vid_acme_1" not in next_day_ids
+        assert not any(aid.startswith("NEWS_PULSE_FLIP:") for aid in next_day_ids)
+
+        # A brand-new 10-Q/K accession surfaces a fresh FILING_ESCALATING alert
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO ai_cache (cache_key, payload_json, model_used, created_at)
+            VALUES ('filing_diff_latest:ACME', ?, 'test', ?)
+            """,
+            (
+                json.dumps(
+                    {
+                        "symbol": "ACME",
+                        "risk_drift": "Escalating",
+                        "headline": "New tariff exposure disclosed",
+                        "current_accession": "0001-26-000002",
+                        "current_filing_date": "2026-12-16",
+                    }
+                ),
+                now_iso,
+            ),
+        )
+        conn.commit()
+
+        new_filing = alerts_mod.get_stock_alerts(conn)
+        new_filing_ids = {a["id"] for a in new_filing["alerts"]}
+        assert "FILING_ESCALATING:ACME:0001-26-000002" in new_filing_ids
+        assert "FILING_ESCALATING:ACME:0001-26-000001" not in new_filing_ids
+    finally:
+        conn.close()
+
+
+def test_scoring_settings_overview_and_change_history(temp_db):
+    from datetime import datetime, timezone
+    from app.core.database import get_connection
+    from app.main import app
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    conn = get_connection()
+    try:
+        conn.executemany(
+            """
+            INSERT OR REPLACE INTO stocks (
+                symbol, name, price, is_benchmark, in_watchlist,
+                composite_score, valuation_score, growth_score, health_score, technical_score,
+                signal_tier, last_updated
+            )
+            VALUES (?, ?, ?, 0, 1, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            [
+                ("ALPHA1", "Alpha One", 100.0, 84.0, 80.0, 90.0, 75.0, 85.0, "Strong Buy", now_iso),
+                ("BETA2", "Beta Two", 50.0, 70.0, 65.0, 75.0, 65.0, 70.0, "Buy", now_iso),
+                ("GAMMA3", "Gamma Three", 30.0, 52.0, 50.0, 55.0, 50.0, 52.0, "Hold / Watch", now_iso),
+            ],
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    with TestClient(app) as client:
+        ov0 = client.get("/api/settings/scoring-overview")
+        assert ov0.status_code == 200, ov0.text
+        d0 = ov0.json()
+        assert d0["current"]["preset_label"] == "Balanced GARP"
+        assert d0["current"]["scored_count"] >= 3
+        assert d0["current"]["tier_counts"]["Strong Buy"] >= 1
+        assert len(d0["current"]["top_stocks"]) >= 3
+        assert d0["history"] == []
+
+        r_put = client.put(
+            "/api/settings",
+            json={
+                "weights": {"valuation": 15, "growth": 45, "health": 15, "technical": 25},
+                "thresholds": {"strong_buy": 82, "buy": 65, "hold": 45},
+                "refresh_interval_minutes": 15,
+            },
+        )
+        assert r_put.status_code == 200, r_put.text
+
+        ov1 = client.get("/api/settings/scoring-overview")
+        assert ov1.status_code == 200, ov1.text
+        d1 = ov1.json()
+        assert d1["current"]["preset_label"] == "Growth & Momentum"
+        assert d1["current"]["last_changed_at"] is not None
+        assert len(d1["history"]) == 1
+        h0 = d1["history"][0]
+        assert h0["preset_label"] == "Growth & Momentum"
+        assert h0["rescored_count"] >= 3
+        assert "Val 30% → 15%" in h0["summary"]
+        assert "Growth 25% → 45%" in h0["summary"]
+        assert "Strong Buy 80 → 82" in h0["summary"]
+        assert set(h0["tier_counts"].keys()) == {"Strong Buy", "Buy", "Hold / Watch", "Caution"}
+        assert sum(h0["tier_counts"].values()) == d1["current"]["scored_count"]
 
 
 

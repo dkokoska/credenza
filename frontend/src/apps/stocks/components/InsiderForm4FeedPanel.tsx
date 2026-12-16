@@ -234,12 +234,12 @@ export const InsiderForm4FeedPanel: React.FC<Props> = ({
                         {tx.symbol}
                       </button>
                       {owned && (
-                        <span className="px-1.5 py-0.2 rounded bg-cyan-500/20 border border-cyan-500/40 text-cyan-300 text-[9px] font-bold">
+                        <span className="px-1.5 py-0.5 rounded bg-cyan-500/20 border border-cyan-500/40 text-cyan-300 text-[9px] font-bold">
                           OWNED
                         </span>
                       )}
                       {tx.in_watchlist && !owned && (
-                        <span className="px-1.5 py-0.2 rounded bg-slate-800 border border-slate-700 text-slate-300 text-[9px] font-semibold">
+                        <span className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-300 text-[9px] font-semibold">
                           WL
                         </span>
                       )}

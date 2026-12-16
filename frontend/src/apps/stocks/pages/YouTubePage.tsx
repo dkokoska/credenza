@@ -800,18 +800,18 @@ export const YouTubePage: React.FC<Props> = ({
                         <span className="text-slate-500 tabular-nums">· {ago.label}</span>
                       )}
                       {ago.isNew && (
-                        <span className="px-1.5 py-0.2 rounded bg-cyan-500/20 border border-cyan-500/40 text-cyan-300 text-[9px] font-bold">
+                        <span className="px-1.5 py-0.5 rounded bg-cyan-500/20 border border-cyan-500/40 text-cyan-300 text-[9px] font-bold">
                           NEW
                         </span>
                       )}
                       {hasOwned && (
-                        <span className="px-1.5 py-0.2 rounded bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 text-[9px] font-bold">
+                        <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 text-[9px] font-bold">
                           PORTFOLIO
                         </span>
                       )}
                       {v.analysis && (
                         <span
-                          className={`px-1.5 py-0.2 rounded border text-[9px] font-bold ${stanceBadgeClass(
+                          className={`px-1.5 py-0.5 rounded border text-[9px] font-bold ${stanceBadgeClass(
                             v.analysis.stance
                           )}`}
                         >
@@ -839,7 +839,7 @@ export const YouTubePage: React.FC<Props> = ({
                               key={sym}
                               type="button"
                               onClick={() => onSelectStock(sym)}
-                              className={`px-1.5 py-0.2 rounded border text-[10px] font-semibold transition ${
+                              className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold transition ${
                                 owned
                                   ? "bg-emerald-500/15 hover:bg-emerald-500/25 border-emerald-500/40 text-emerald-300"
                                   : "bg-cyan-500/15 hover:bg-cyan-500/25 border-cyan-500/35 text-cyan-300"

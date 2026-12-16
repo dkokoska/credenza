@@ -303,7 +303,7 @@ export const PhotoExploreView: React.FC<Props> = ({
                   <span>{t.label}</span>
                   {t.count > 0 && (
                     <span
-                      className={`text-[10px] px-1.5 py-0.2 rounded-full tabular-nums ${
+                      className={`text-[10px] px-1.5 py-0.5 rounded-full tabular-nums ${
                         active ? "bg-slate-950/20 text-slate-950" : "bg-slate-800 text-slate-400"
                       }`}
                     >

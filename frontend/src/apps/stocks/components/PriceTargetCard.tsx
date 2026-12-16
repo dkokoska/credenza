@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from "react";
-import { BookmarkPlus, Check, LineChart, Target } from "lucide-react";
+import { BookmarkPlus, Check, LineChart, SlidersHorizontal, Target } from "lucide-react";
 import type { PriceTargetHistoryPoint, PriceTargetModel } from "../types";
 import { fmtPct, fmtPrice } from "../utils/format";
 
@@ -12,6 +12,7 @@ interface Props {
   plottedOnChart?: boolean;
   onTogglePlotOnChart?: () => void;
   onViewOnChart?: () => void;
+  onEditPt?: () => void;
   onStageFromModel?: (patch: {
     target_entry?: number | null;
     stop_loss?: number | null;
@@ -64,6 +65,7 @@ export const PriceTargetCard: React.FC<Props> = ({
   plottedOnChart = false,
   onTogglePlotOnChart,
   onViewOnChart,
+  onEditPt,
   onStageFromModel,
 }) => {
   const [staging, setStaging] = useState(false);
@@ -158,25 +160,44 @@ export const PriceTargetCard: React.FC<Props> = ({
           <div className="flex items-center gap-2">
             <Target className="w-4 h-4 text-indigo-400" />
             <h3 className="text-sm font-bold text-slate-100 tracking-tight">
-              Cycle-Adjusted Price Target — {symbol}
+              {priceTarget.is_custom
+                ? `Custom Price Target — ${symbol}`
+                : `Cycle-Adjusted Price Target — ${symbol}`}
             </h3>
           </div>
-          <span
-            className={`px-2 py-0.5 rounded border text-[11px] font-semibold ${regimeStyle(
-              priceTarget.weighting_regime
-            )}`}
-            title="Anchor weighting adapts dynamically to multi-year cycle risk"
-          >
-            {priceTarget.weighting_regime}
-          </span>
-          <span
-            className={`px-2 py-0.5 rounded border text-[11px] font-semibold ${confidenceStyle(
-              priceTarget.confidence
-            )}`}
-            title="Confidence reflects anchor availability, XBRL history depth, consensus coverage, and target dispersion"
-          >
-            {priceTarget.confidence} Confidence
-          </span>
+          {priceTarget.is_custom && (
+            <span
+              className="px-2 py-0.5 rounded border text-[11px] font-semibold bg-indigo-500/20 border-indigo-400/50 text-indigo-200"
+              title="Published Custom PT override (protected from algo overwrites)"
+            >
+              Custom PT
+            </span>
+          )}
+          {priceTarget.is_custom && priceTarget.algo_base_target != null && (
+            <span className="px-2 py-0.5 rounded border text-[11px] font-medium bg-slate-800 border-slate-700 text-slate-300 tabular-nums">
+              Algo PT: {fmtPrice(priceTarget.algo_base_target)}
+            </span>
+          )}
+          {!priceTarget.is_custom && (
+            <>
+              <span
+                className={`px-2 py-0.5 rounded border text-[11px] font-semibold ${regimeStyle(
+                  priceTarget.weighting_regime
+                )}`}
+                title="Anchor weighting adapts dynamically to multi-year cycle risk"
+              >
+                {priceTarget.weighting_regime}
+              </span>
+              <span
+                className={`px-2 py-0.5 rounded border text-[11px] font-semibold ${confidenceStyle(
+                  priceTarget.confidence
+                )}`}
+                title="Confidence reflects anchor availability, XBRL history depth, consensus coverage, and target dispersion"
+              >
+                {priceTarget.confidence} Confidence
+              </span>
+            </>
+          )}
           {priceTarget.signal_alignment && priceTarget.signal_alignment !== "Neutral" && (
             <span
               className={`px-2 py-0.5 rounded border text-[11px] font-semibold ${alignmentStyle(
@@ -190,6 +211,17 @@ export const PriceTargetCard: React.FC<Props> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {onEditPt && (
+            <button
+              type="button"
+              onClick={onEditPt}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border bg-indigo-500/15 hover:bg-indigo-500/25 border-indigo-500/45 text-indigo-200 text-xs font-semibold transition"
+              title="Open this ticker in the Custom Price Target Builder"
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+              {priceTarget.is_custom ? "Edit Custom PT" : "Edit PT"}
+            </button>
+          )}
           {onTogglePlotOnChart && (
             <button
               type="button"

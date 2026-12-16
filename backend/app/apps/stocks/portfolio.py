@@ -26,6 +26,12 @@ from .schema import (
 )
 from .market_data import fetch_extended_quotes, fetch_yahoo_ticker_data
 from .markets import get_markets_overview, summarize_opening_tape_for_ai
+from .playbook import (
+    format_investor_profile_for_ai,
+    format_investor_profile_prompt_block,
+    get_investor_profile,
+    normalize_sleeve,
+)
 from .scoring import score_stock
 
 PORTFOLIO_REVIEW_CACHE_KEY = "portfolio_review"
@@ -321,13 +327,15 @@ def get_portfolio_summary(
 
     rows = conn.execute(
         """
-        SELECT h.symbol, h.shares, h.avg_cost, h.stop_loss, h.price_target, h.target_weight_pct, h.notes,
+        SELECT h.symbol, h.shares, h.avg_cost, h.stop_loss, h.price_target, h.target_weight_pct,
+               COALESCE(h.sleeve, 'core') AS sleeve, h.notes,
                h.created_at, h.updated_at,
                s.name, s.sector, s.price, s.change, s.change_pct, s.day_low, s.day_high,
                s.yield_fwd, s.div_rate_fwd, s.ex_div_date, s.payout_date, s.div_frequency,
                s.beta_24m, s.composite_score, s.signal_tier, s.rsi_14, s.next_earnings_date,
                s.model_bear_target, s.model_base_target, s.model_bull_target,
-               s.model_asymmetry_rr, s.cycle_risk_level, s.durability_score, s.model_updated_at
+               s.model_asymmetry_rr, s.cycle_risk_level, s.durability_score, s.model_updated_at,
+               COALESCE(s.model_pt_is_custom, 0) AS model_pt_is_custom
         FROM portfolio_holdings h
         LEFT JOIN stocks s ON s.symbol = h.symbol
         ORDER BY h.symbol ASC
@@ -509,14 +517,23 @@ def get_portfolio_summary(
 
         risk_flags: List[str] = []
         if stop_dist_pct is not None:
+            sleeve_norm = normalize_sleeve(r["sleeve"])
             if stop_dist_pct <= 0:
                 risk_flags.append("Stop Hit")
             elif stop_dist_pct <= 0.03:
-                risk_flags.append("Near Stop")
+                if sleeve_norm == "core":
+                    risk_flags.append("Core Pullback (Near Stop)")
+                elif sleeve_norm == "turnaround":
+                    risk_flags.append("Turnaround Watch (Near Stop)")
+                else:
+                    risk_flags.append("Near Stop")
         if target_dist_pct is not None and target_dist_pct <= 0:
             risk_flags.append("Target Hit")
         if dur_score is not None and m_base is not None and live_price is not None and live_price >= m_base:
-            risk_flags.append("Model Base Hit")
+            if normalize_sleeve(r["sleeve"]) == "core":
+                risk_flags.append("Core at Base PT")
+            else:
+                risk_flags.append("Model Base Hit")
         if rsi is not None and rsi >= 75.0:
             risk_flags.append("RSI Overbought")
         if delta_7d is not None and delta_7d <= -8.0:
@@ -569,6 +586,7 @@ def get_portfolio_summary(
             "stop_loss": round(stop_loss, 4) if stop_loss is not None else None,
             "price_target": round(price_target, 4) if price_target is not None else None,
             "target_weight_pct": round(target_wt, 2) if target_wt is not None else None,
+            "sleeve": normalize_sleeve(r["sleeve"]),
             "weight_drift_pct": None,
             "rebalance_delta_usd": None,
             "stop_distance_pct": stop_dist_pct,
@@ -616,6 +634,7 @@ def get_portfolio_summary(
             "cycle_risk_level": r["cycle_risk_level"],
             "durability_score": dur_score,
             "model_updated_at": r["model_updated_at"],
+            "model_pt_is_custom": bool(r["model_pt_is_custom"]),
             "market_state": None,
             "ext_session": None,
             "ext_price": None,
@@ -697,6 +716,34 @@ def get_portfolio_summary(
         for b in sector_buckets.values()
     ]
     sector_weights.sort(key=lambda x: x["weight_pct"], reverse=True)
+
+    profile = get_investor_profile(conn)
+    perm_buf = float(profile.get("permanent_cash_buffer_usd") or 0.0)
+    deployable_cash = round(max(0.0, cash - perm_buf), 2)
+    max_sec_pct = float(profile.get("max_sector_weight_pct") or 35.0)
+    t_beta_min = float(profile.get("target_beta_min") or 0.85)
+    t_beta_max = float(profile.get("target_beta_max") or 1.15)
+    breached_sectors = [
+        sw["sector"]
+        for sw in sector_weights
+        if sw["sector"] != "Cash" and float(sw["weight_pct"] or 0.0) > max_sec_pct
+    ]
+    breached_set = set(breached_sectors)
+    if breached_set:
+        for item in raw_items:
+            sec_i = (item.get("sector") or "Other").strip() or "Other"
+            if sec_i in breached_set:
+                item["risk_flags"].append("Sector Cap")
+
+    w_beta_val = round(beta_num / beta_den, 2) if beta_den > 0 else None
+    beta_band_status: Optional[str] = None
+    if w_beta_val is not None:
+        if w_beta_val < t_beta_min:
+            beta_band_status = "below"
+        elif w_beta_val > t_beta_max:
+            beta_band_status = "above"
+        else:
+            beta_band_status = "in_band"
 
     raw_items.sort(key=lambda x: x["market_value"], reverse=True)
 
@@ -811,10 +858,17 @@ def get_portfolio_summary(
         "annual_dividend": round(total_annual_div, 2),
         "portfolio_yield": round(portfolio_yield, 6) if portfolio_yield is not None else None,
         "weighted_score": round(score_num / score_den, 1) if score_den > 0 else None,
-        "weighted_beta": round(beta_num / beta_den, 2) if beta_den > 0 else None,
+        "weighted_beta": w_beta_val,
         "sector_weights": sector_weights,
         "concentration_hhi": round(hhi, 0),
         "max_position_weight_pct": round(max_pos_w, 2),
+        "permanent_cash_buffer_usd": round(perm_buf, 2),
+        "deployable_cash_usd": deployable_cash,
+        "max_sector_weight_pct": round(max_sec_pct, 1),
+        "sector_cap_breaches": breached_sectors,
+        "target_beta_min": round(t_beta_min, 2),
+        "target_beta_max": round(t_beta_max, 2),
+        "beta_band_status": beta_band_status,
         "bear_case_value": bear_case_value,
         "bear_case_drawdown_pct": bear_dd_pct,
         "base_case_value": base_case_value,
@@ -844,6 +898,7 @@ def upsert_holding(
     stop_loss: Optional[float] = None,
     price_target: Optional[float] = None,
     target_weight_pct: Optional[float] = None,
+    sleeve: str = "core",
     adjust_cash: bool = False,
     log_tx: bool = True,
 ) -> Dict[str, Any]:
@@ -857,6 +912,7 @@ def upsert_holding(
     s_loss = _validate_opt_nonneg(stop_loss, "Stop loss")
     p_target = _validate_opt_nonneg(price_target, "Price target")
     t_wt = _validate_target_weight(target_weight_pct)
+    norm_sleeve = normalize_sleeve(sleeve)
 
     prev = conn.execute(
         "SELECT shares, avg_cost FROM portfolio_holdings WHERE symbol = ?",
@@ -874,19 +930,20 @@ def upsert_holding(
     now_iso = datetime.now(timezone.utc).isoformat()
     conn.execute(
         """
-        INSERT INTO portfolio_holdings (symbol, shares, avg_cost, stop_loss, price_target, target_weight_pct, notes, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO portfolio_holdings (symbol, shares, avg_cost, stop_loss, price_target, target_weight_pct, sleeve, notes, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(symbol) DO UPDATE SET
             shares = excluded.shares,
             avg_cost = excluded.avg_cost,
             stop_loss = excluded.stop_loss,
             price_target = excluded.price_target,
             target_weight_pct = excluded.target_weight_pct,
+            sleeve = excluded.sleeve,
             notes = excluded.notes,
             created_at = COALESCE(portfolio_holdings.created_at, excluded.created_at),
             updated_at = excluded.updated_at
         """,
-        (sym, float(shares), float(avg_cost), s_loss, p_target, t_wt, (notes or "").strip(), now_iso, now_iso),
+        (sym, float(shares), float(avg_cost), s_loss, p_target, t_wt, norm_sleeve, (notes or "").strip(), now_iso, now_iso),
     )
     if log_tx:
         _log_tx(
@@ -914,6 +971,7 @@ def update_holding(
     stop_loss: Optional[float] = None,
     price_target: Optional[float] = None,
     target_weight_pct: Optional[float] = None,
+    sleeve: Optional[str] = None,
     adjust_cash: bool = False,
     execution_price: Optional[float] = None,
 ) -> Dict[str, Any]:
@@ -927,13 +985,14 @@ def update_holding(
     t_wt = _validate_target_weight(target_weight_pct)
 
     prev = conn.execute(
-        "SELECT shares, avg_cost FROM portfolio_holdings WHERE symbol = ?",
+        "SELECT shares, avg_cost, COALESCE(sleeve, 'core') AS sleeve FROM portfolio_holdings WHERE symbol = ?",
         (sym,),
     ).fetchone()
     if not prev:
         raise ValueError(f"Holding {sym} not found in portfolio.")
     old_shares = float(prev["shares"])
     old_cost = float(prev["avg_cost"])
+    eff_sleeve = normalize_sleeve(sleeve, default=normalize_sleeve(prev["sleeve"]))
     delta_shares = float(shares) - old_shares
     cash_delta = 0.0
     realized_pnl: Optional[float] = None
@@ -950,10 +1009,10 @@ def update_holding(
     conn.execute(
         """
         UPDATE portfolio_holdings
-        SET shares = ?, avg_cost = ?, stop_loss = ?, price_target = ?, target_weight_pct = ?, notes = ?, updated_at = ?
+        SET shares = ?, avg_cost = ?, stop_loss = ?, price_target = ?, target_weight_pct = ?, sleeve = ?, notes = ?, updated_at = ?
         WHERE symbol = ?
         """,
-        (float(shares), float(avg_cost), s_loss, p_target, t_wt, (notes or "").strip(), now_iso, sym),
+        (float(shares), float(avg_cost), s_loss, p_target, t_wt, eff_sleeve, (notes or "").strip(), now_iso, sym),
     )
     tx_action = "ADD" if (adjust_cash and delta_shares > 1e-9) else ("TRIM" if (adjust_cash and delta_shares < -1e-9) else "EDIT")
     _log_tx(
@@ -968,6 +1027,29 @@ def update_holding(
     )
     _invalidate_portfolio_review(conn)
     record_portfolio_snapshot(conn, commit=False)
+    conn.commit()
+    return get_portfolio_summary(conn)
+
+
+def update_holding_sleeve(
+    conn: sqlite3.Connection,
+    symbol: str,
+    sleeve: str,
+) -> Dict[str, Any]:
+    sym = (symbol or "").strip().upper()
+    row = conn.execute(
+        "SELECT symbol FROM portfolio_holdings WHERE symbol = ?",
+        (sym,),
+    ).fetchone()
+    if not row:
+        raise ValueError(f"Holding {sym} not found in portfolio.")
+    norm_sleeve = normalize_sleeve(sleeve)
+    now_iso = datetime.now(timezone.utc).isoformat()
+    conn.execute(
+        "UPDATE portfolio_holdings SET sleeve = ?, updated_at = ? WHERE symbol = ?",
+        (norm_sleeve, now_iso, sym),
+    )
+    _invalidate_portfolio_review(conn)
     conn.commit()
     return get_portfolio_summary(conn)
 
@@ -2098,12 +2180,18 @@ def generate_portfolio_review(
         if (m := memo_map.get(h["symbol"]))
     }
 
+    investor_block = format_investor_profile_prompt_block(conn, cash=summary.get("cash"))
+    investor_ctx = format_investor_profile_for_ai(conn, cash=summary.get("cash"))
+
     prompt = (
         "You are an institutional equity portfolio manager performing a risk, concentration, and quality audit on a live portfolio.\n"
-        "Use ONLY the holdings, sector weights, quant scores, technicals, cycle-adjusted Model Price Targets (model_upside_pct, model_asymmetry_rr, cycle_risk_level, durability_score), cached_ai_memos, watchlist candidates, opening_tape (23x5 US futures regime & drivers), and extended_hours_snapshot below. "
-        "Explicitly flag any holding whose cached AI memo verdict is Avoid or Hold / Watch, OR whose price trades meaningfully above model_base_target (negative model_upside_pct) with Elevated/High cycle_risk_level, when assessing risks and trim_candidates. Favor positive model_upside_pct with Low/Moderate cycle risk for add_ideas. "
+        "Use ONLY the holdings, sector weights, quant scores, technicals, cycle-adjusted Model Price Targets (model_upside_pct, model_asymmetry_rr, cycle_risk_level, durability_score), cached_ai_memos, watchlist candidates, opening_tape (23x5 US futures regime & drivers), extended_hours_snapshot, and investor_playbook below. "
+        "Respect holding sleeves ('core' = long-term compounders tolerating normal dips unless thesis/cap breaks; 'turnaround' = wider stop tolerance; 'swing' = strict stop/target discipline). "
+        "Respect the Opportunistic Barbell Cash Reserve (do not treat permanent safety cash as freely deployable), Sector Cap %, Target Beta range, and pre-tax / investment-merit scope. "
+        "Explicitly flag any holding whose cached AI memo verdict is Avoid or Hold / Watch, OR whose price trades meaningfully above model_base_target (negative model_upside_pct) with Elevated/High cycle_risk_level, when assessing risks and trim_candidates. Favor positive model_upside_pct with Low/Moderate cycle risk meeting the user's buy hurdles for add_ideas. "
         "Incorporate opening_tape and extended_hours_snapshot into near-term tactical risk framing, trim/add timing, and cash-buffer commentary, while treating thin extended-hours liquidity as tactical context rather than overriding fundamental quality or Model Price Target discipline.\n\n"
-        f"Portfolio Context:\n{json.dumps({'summary': {k: v for k, v in summary.items() if k != 'holdings'}, 'holdings': summary['holdings'], 'sector_weights_pct': sector_weights, 'market_sentiment': sentiment_ctx, 'opening_tape': opening_tape_ctx, 'extended_hours_snapshot': extended_hours_ctx, 'cached_ai_memos': cached_ai_memos, 'top_unowned_watchlist_candidates': add_candidates}, default=str)}\n\n"
+        f"{investor_block}\n\n"
+        f"Portfolio Context:\n{json.dumps({'summary': {k: v for k, v in summary.items() if k != 'holdings'}, 'holdings': summary['holdings'], 'sector_weights_pct': sector_weights, 'investor_playbook': investor_ctx, 'market_sentiment': sentiment_ctx, 'opening_tape': opening_tape_ctx, 'extended_hours_snapshot': extended_hours_ctx, 'cached_ai_memos': cached_ai_memos, 'top_unowned_watchlist_candidates': add_candidates}, default=str)}\n\n"
         "Return a valid JSON object with these exact keys:\n"
         '- "grade": portfolio health letter grade ("A", "A-", "B+", "B", "B-", "C+", "C", or "D")\n'
         '- "summary": concise 2-3 sentence assessment of quality, valuation/growth balance, beta, cash buffer, and diversification\n'

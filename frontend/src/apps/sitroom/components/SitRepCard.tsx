@@ -44,7 +44,7 @@ export const SitRepCard: React.FC<Props> = ({
                   {sitrep.cached ? " · cached" : ""}
                 </span>
                 {hasNewerIntel && (
-                  <span className="px-1.5 py-0.2 rounded bg-amber-500/15 border border-amber-500/35 text-amber-300 text-[10px] font-medium">
+                  <span className="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/35 text-amber-300 text-[10px] font-medium">
                     Newer intel available
                   </span>
                 )}

@@ -55,6 +55,7 @@ def stage_prebuy_item(payload: PreBuyItemUpsert):
             conn,
             symbol=payload.symbol,
             stage=payload.stage,
+            sleeve=payload.sleeve,
             target_entry=payload.target_entry,
             stop_loss=payload.stop_loss,
             price_target=payload.price_target,

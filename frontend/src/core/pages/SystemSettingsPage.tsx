@@ -588,7 +588,7 @@ export const SystemSettingsPage = React.forwardRef<SystemSettingsPageHandle, Pro
                   <span>{tab.label}</span>
                   {tab.badge && (
                     <span
-                      className={`px-1.5 py-0.2 rounded text-[10px] font-mono ${
+                      className={`px-1.5 py-0.5 rounded text-[10px] font-mono ${
                         active ? "bg-cyan-500/20 text-cyan-200" : "bg-slate-800 text-slate-400"
                       }`}
                     >

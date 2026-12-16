@@ -252,12 +252,12 @@ const AssetTableCard: React.FC<{
                     <div className="flex items-center gap-1.5">
                       <span className="font-semibold text-slate-100">{item.name}</span>
                       {isLeader && (
-                        <span className="px-1 py-0.2 rounded bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 text-[9px] font-bold">
+                        <span className="px-1 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 text-[9px] font-bold">
                           TOP
                         </span>
                       )}
                       {isLaggard && (
-                        <span className="px-1 py-0.2 rounded bg-rose-500/15 border border-rose-500/35 text-rose-300 text-[9px] font-bold">
+                        <span className="px-1 py-0.5 rounded bg-rose-500/15 border border-rose-500/35 text-rose-300 text-[9px] font-bold">
                           LAG
                         </span>
                       )}
@@ -531,7 +531,7 @@ export const MarketsPage: React.FC<MarketsProps> = ({
                 S&amp;P 500 Heatmap
                 {equityCount > 0 && (
                   <span
-                    className={`px-1.5 py-0.2 rounded-full text-[10px] tabular-nums ${
+                    className={`px-1.5 py-0.5 rounded-full text-[10px] tabular-nums ${
                       viewTab === "heatmap"
                         ? "bg-slate-950/20 text-slate-950"
                         : "bg-slate-800 text-slate-400"

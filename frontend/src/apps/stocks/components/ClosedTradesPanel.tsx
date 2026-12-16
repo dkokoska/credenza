@@ -393,13 +393,13 @@ export const ClosedTradesPanel: React.FC<Props> = ({ refreshKey = 0, onSelectSto
                         {t.symbol}
                       </button>
                       {t.still_held && (
-                        <span className="px-1.5 py-0.2 rounded bg-slate-800 border border-slate-700 text-[9px] font-semibold text-slate-300">
+                        <span className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-[9px] font-semibold text-slate-300">
                           HELD
                         </span>
                       )}
                       {t.reentry_badge && (
                         <span
-                          className="px-1.5 py-0.2 rounded bg-emerald-500/15 border border-emerald-500/40 text-[9px] font-bold text-emerald-300"
+                          className="px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/40 text-[9px] font-bold text-emerald-300"
                           title={`Buy Score ${t.composite_score?.toFixed(0) ?? "—"} · Model Bear ${fmtPrice(
                             t.model_bear_target
                           )}`}
@@ -480,7 +480,7 @@ export const ClosedTradesPanel: React.FC<Props> = ({ refreshKey = 0, onSelectSto
                         </div>
                         {t.exit_verdict && (
                           <span
-                            className={`px-1.5 py-0.2 rounded border text-[9px] font-bold ${
+                            className={`px-1.5 py-0.5 rounded border text-[9px] font-bold ${
                               t.exit_verdict === "Good Exit"
                                 ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-300"
                                 : t.exit_verdict === "Left on Table"

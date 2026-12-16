@@ -712,6 +712,10 @@ export function useMetisController({
   const startLiveVoice = useCallback(
     async (initialSpokenText?: string) => {
       if (liveStatusRef.current !== "idle" || peerVoiceActiveRef.current) return;
+      if (import.meta.env.VITE_DEMO_MODE === "true") {
+        setLiveError("Live Voice streaming requires a local Credenza server with Gemini Live API.");
+        return;
+      }
       broadcastVoiceLock(true);
       setLiveError(null);
       setLiveStatus("connecting");

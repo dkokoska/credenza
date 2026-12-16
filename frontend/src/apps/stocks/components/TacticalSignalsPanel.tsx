@@ -428,13 +428,13 @@ export const BargainRadarPanel: React.FC<{
                     </button>
                     <span className="text-xs text-slate-400 truncate max-w-[140px]">{item.name}</span>
                     {item.is_owned && (
-                      <span className="px-1.5 py-0.2 rounded bg-cyan-500/15 border border-cyan-500/35 text-[9.5px] font-semibold text-cyan-300">
+                      <span className="px-1.5 py-0.5 rounded bg-cyan-500/15 border border-cyan-500/35 text-[9.5px] font-semibold text-cyan-300">
                         Held
                       </span>
                     )}
                     <span
                       title={`${item.knife_label} · ${item.recommended_tranche_label}`}
-                      className={`inline-flex items-center gap-1 px-1.5 py-0.2 rounded-full border text-[10px] font-semibold ${knifeBadgeStyles(
+                      className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full border text-[10px] font-semibold ${knifeBadgeStyles(
                         item.knife_status
                       )}`}
                     >
@@ -509,7 +509,7 @@ export const BargainRadarPanel: React.FC<{
                       <span
                         key={tr.key}
                         title={tr.detail}
-                        className={`px-1.5 py-0.2 rounded border text-[10px] ${
+                        className={`px-1.5 py-0.5 rounded border text-[10px] ${
                           tr.tone === "bearish"
                             ? "bg-rose-500/10 border-rose-500/25 text-rose-300"
                             : tr.tone === "warning"

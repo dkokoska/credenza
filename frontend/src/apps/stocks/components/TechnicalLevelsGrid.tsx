@@ -328,7 +328,7 @@ export const TechnicalLevelsGrid: React.FC<Props> = ({ overview, onStageLevel })
                           <span className={typeColor}>{row.type}</span>
                           {!isCur && (
                             <span
-                              className={`px-1.5 py-0.2 rounded border text-[9px] font-bold ${strengthBadgeCls(
+                              className={`px-1.5 py-0.5 rounded border text-[9px] font-bold ${strengthBadgeCls(
                                 row.strength
                               )}`}
                             >
@@ -340,7 +340,7 @@ export const TechnicalLevelsGrid: React.FC<Props> = ({ overview, onStageLevel })
                             confList.slice(0, 2).map((tag) => (
                               <span
                                 key={tag}
-                                className="px-1.5 py-0.2 rounded bg-slate-900 border border-slate-700 text-[9px] text-slate-300 font-medium"
+                                className="px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-[9px] text-slate-300 font-medium"
                               >
                                 {tag}
                               </span>

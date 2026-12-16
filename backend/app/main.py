@@ -26,7 +26,7 @@ from .apps.photos.router import router as photos_router
 from .apps.sidequest.db import init_sidequest_db
 from .apps.sidequest.router import router as sidequest_router
 from .apps.stocks.durability import backfill_baseline_price_targets
-from .apps.stocks.routers import academy, ai, endgame, insider, markets, news, portfolio, prebuy, settings, stocks, youtube
+from .apps.stocks.routers import academy, ai, endgame, insider, markets, news, portfolio, prebuy, pt_builder, settings, stocks, youtube
 from .apps.stocks.schema import get_settings
 from .apps.stocks.scoring import rescore_all_stocks
 from .apps.stocks.sp500_seeder import seed_sp500_into_db
@@ -232,6 +232,7 @@ app.include_router(spotify_router.router)
 app.include_router(agent_router.router)
 app.include_router(curated_lists_router.router)
 app.include_router(live_router)
+app.include_router(pt_builder.router)
 app.include_router(stocks.router)
 app.include_router(insider.router)
 app.include_router(baseball_router)

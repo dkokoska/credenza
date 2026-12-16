@@ -45,3 +45,5 @@ jobs:
         run: npm ci
       - name: Build production bundle
         run: npm run build
+      - name: Build GitHub Pages demo bundle
+        run: npm run build:demo

@@ -248,7 +248,7 @@ export const ScratchPadDrawer: React.FC<Props> = ({
                           >
                             {p.name}
                           </button>
-                          <span className="px-1.5 py-0.2 rounded bg-slate-900 border border-slate-700 text-[10px] font-semibold text-amber-300">
+                          <span className="px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-[10px] font-semibold text-amber-300">
                             {p.positions || p.primary_pos}
                           </span>
                           {p.team && <span className="text-[11px] text-slate-400">{p.team}</span>}
@@ -266,7 +266,7 @@ export const ScratchPadDrawer: React.FC<Props> = ({
                             reasons={p.breakout_reasons}
                           />
                           {p.likely_gone_before_next && (
-                            <span className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded bg-amber-500/15 border border-amber-500/30 text-[9px] font-bold text-amber-300">
+                            <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-[9px] font-bold text-amber-300">
                               <AlertTriangle className="w-2.5 h-2.5" /> Likely Gone
                             </span>
                           )}

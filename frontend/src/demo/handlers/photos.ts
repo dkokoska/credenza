@@ -1,0 +1,304 @@
+import type {
+  PhotoAlbum,
+  PhotoDuplicatesResponse,
+  PhotoEditRecipe,
+  PhotoFacetsResponse,
+  PhotoFolderNode,
+  PhotoItem,
+  PhotoLibraryStats,
+  PhotoListResponse,
+  PhotoPeopleResponse,
+  PlacesExploreResponse,
+  SubjectsExploreResponse,
+  TimelineBucket,
+} from "../../apps/photos/types";
+import {
+  type DemoParsedRequest,
+  loadSlice,
+  nextNumericId,
+  nowIso,
+  saveSlice,
+} from "../demoStore";
+
+interface DarkroomDemoState {
+  items: PhotoItem[];
+  albums: Array<PhotoAlbum & { item_ids: number[] }>;
+  library_root: string;
+  auto_trash_on_scan: boolean;
+}
+
+function makePhoto(
+  id: number,
+  filename: string,
+  captured_date: string,
+  camera_model: string,
+  location_label: string,
+  lat: number,
+  lon: number,
+  ai_scene: string,
+  rating: number,
+  favorite: boolean,
+  caption: string
+): PhotoItem {
+  const ym = captured_date.slice(0, 7);
+  const md = captured_date.slice(5, 10);
+  return {
+    id,
+    rel_path: `${ym}/${filename}`,
+    filename,
+    ext: ".jpg",
+    media_type: "photo",
+    folder_rel: ym,
+    sha256: `demo-sha-${id}`,
+    dhash: `demo-dhash-${id}`,
+    sharpness: 92 - id,
+    file_size: 4_200_000 + id * 150_000,
+    width: 800,
+    height: 540,
+    captured_at: `${captured_date}T17:30:00`,
+    captured_date,
+    year_month: ym,
+    month_day: md,
+    camera_make: "Fujifilm",
+    camera_model,
+    lens_model: "XF 23mm f/1.4",
+    focal_length_mm: 23,
+    aperture: 2.8,
+    shutter_speed: "1/250",
+    iso: 200,
+    gps_lat: lat,
+    gps_lon: lon,
+    location_label,
+    palette: ["#0ea5e9", "#1e293b", "#f59e0b"],
+    rating,
+    flag: favorite ? "pick" : "unflagged",
+    favorite,
+    user_tags: [ai_scene],
+    notes: "",
+    ai_caption: caption,
+    ai_tags: [ai_scene, "sample"],
+    ocr_text: "",
+    ai_scene,
+    ai_model: "credenza-demo-vision",
+    ai_analyzed_at: nowIso(),
+    has_edits: false,
+    edit_recipe: {},
+    ai_interaction_id: "",
+    trashed: false,
+    thumb_version: 1,
+    created_at: nowIso(),
+    updated_at: nowIso(),
+  };
+}
+
+function buildInitialDarkroomState(): DarkroomDemoState {
+  const now = nowIso();
+  const items: PhotoItem[] = [
+    makePhoto(1, "acadia_overlook.jpg", "2026-10-14", "X-T5", "Bar Harbor, ME", 44.3876, -68.2039, "landscape", 5, true, "Granite headland above Frenchman Bay in crisp twilight."),
+    makePhoto(2, "charles_dusk.jpg", "2026-10-08", "X-T5", "Boston, MA", 42.3554, -71.0765, "cityscape", 5, true, "Warm dusk reflections across the Charles River basin."),
+    makePhoto(3, "alpine_mist.jpg", "2026-09-22", "X100VI", "North Cascades, WA", 48.7718, -121.2985, "mountains", 4, true, "Morning cloud inversion drifting across evergreen ridges."),
+    makePhoto(4, "solstice_canyon.jpg", "2026-08-19", "X-T5", "Moab, UT", 38.5733, -109.5498, "desert", 5, false, "Sandstone rim lit by late afternoon desert sun."),
+    makePhoto(5, "jazz_quartet.jpg", "2026-08-05", "X100VI", "Chicago, IL", 41.8924, -87.634, "nightlife", 4, false, "Stage lighting during late-night acoustic set."),
+    makePhoto(6, "wrigley_morning.jpg", "2026-07-28", "X100VI", "Chicago, IL", 41.9484, -87.6553, "sports", 5, true, "Sunbeams hitting classic ivy walls before first pitch."),
+    makePhoto(7, "north_shore_light.jpg", "2026-07-11", "X-T5", "Gloucester, MA", 42.6159, -70.662, "coast", 4, false, "Atlantic swell breaking near coastal granite point."),
+    makePhoto(8, "espresso_study.jpg", "2026-06-29", "X100VI", "Boston, MA", 42.3496, -71.0793, "studio", 4, true, "Warm morning light across freshly pulled pour-over study."),
+  ];
+  return {
+    items,
+    albums: [
+      { id: 1, name: "New England Autumn", description: "Coastal & foliage favorites", cover_photo_id: 1, item_count: 3, item_ids: [1, 2, 7], created_at: now, updated_at: now },
+      { id: 2, name: "Chicago Weekend", description: "Wrigley & jazz club frames", cover_photo_id: 6, item_count: 2, item_ids: [5, 6], created_at: now, updated_at: now },
+    ],
+    library_root: "demo://sample-photo-vault",
+    auto_trash_on_scan: false,
+  };
+}
+
+function getPhotosState(): DarkroomDemoState {
+  return loadSlice("darkroom", buildInitialDarkroomState);
+}
+
+function savePhotosState(st: DarkroomDemoState): void {
+  saveSlice("darkroom", st);
+}
+
+function computeStats(st: DarkroomDemoState): PhotoLibraryStats {
+  const active = st.items.filter((i) => !i.trashed);
+  return {
+    configured_root: st.library_root,
+    active_root: st.library_root,
+    using_fallback_root: false,
+    total_items: active.length,
+    photo_count: active.length,
+    raw_count: 0,
+    video_count: 0,
+    favorite_count: active.filter((i) => i.favorite).length,
+    edited_count: active.filter((i) => i.has_edits).length,
+    creations_count: 0,
+    geotagged_count: active.filter((i) => i.gps_lat != null).length,
+    analyzed_count: active.length,
+    trashed_count: st.items.filter((i) => i.trashed).length,
+    on_this_day_count: 1,
+    album_count: st.albums.length,
+    total_bytes: active.reduce((s, i) => s + i.file_size, 0),
+    auto_trash_on_scan: st.auto_trash_on_scan,
+  };
+}
+
+export function handlePhotosDemoRequest(req: DemoParsedRequest): unknown | undefined {
+  const { path, method, query, body } = req;
+  if (!path.startsWith("/api/photos/")) return undefined;
+
+  const st = getPhotosState();
+
+  if (path === "/api/photos/status") return computeStats(st);
+  if (path === "/api/photos/settings") {
+    if (method === "PUT") {
+      const p = body as { photos_library_root?: string; auto_trash_on_scan?: boolean };
+      if (p.photos_library_root) st.library_root = p.photos_library_root;
+      if (p.auto_trash_on_scan !== undefined) st.auto_trash_on_scan = p.auto_trash_on_scan;
+      savePhotosState(st);
+    }
+    return computeStats(st);
+  }
+
+  if (path === "/api/photos/scan" || path === "/api/photos/scan/status") {
+    return { running: false, phase: "idle", total_candidates: st.items.length, processed: st.items.length, scanned: st.items.length, added: 0, updated: 0, moved: 0, unchanged: st.items.length, removed: 0, orphan_thumbs_removed: 0, total: st.items.length, eta_sec: 0 };
+  }
+
+  if (path === "/api/photos/facets") {
+    const active = st.items.filter((i) => !i.trashed);
+    const camMap = new Map<string, number>();
+    const locMap = new Map<string, number>();
+    for (const it of active) {
+      camMap.set(it.camera_model, (camMap.get(it.camera_model) || 0) + 1);
+      locMap.set(it.location_label, (locMap.get(it.location_label) || 0) + 1);
+    }
+    return {
+      cameras: Array.from(camMap.entries()).map(([value, count]) => ({ value, label: value, count })),
+      locations: Array.from(locMap.entries()).map(([value, count]) => ({ value, label: value, count })),
+      flags: { pick: active.filter((i) => i.flag === "pick").length, reject: active.filter((i) => i.flag === "reject").length },
+      media_types: { photo: active.length },
+      no_gps_count: 0,
+      no_exif_camera_count: 0,
+      trashed_count: st.items.filter((i) => i.trashed).length,
+    } as PhotoFacetsResponse;
+  }
+
+  if (path === "/api/photos/timeline-buckets") {
+    const active = st.items.filter((i) => !i.trashed);
+    const map = new Map<string, number>();
+    for (const it of active) map.set(it.year_month, (map.get(it.year_month) || 0) + 1);
+    return Array.from(map.entries()).map(([ym, count]) => ({ year_month: ym, year: ym.slice(0, 4), month: ym.slice(5, 7), count })) as TimelineBucket[];
+  }
+
+  if (path === "/api/photos/folders") {
+    const active = st.items.filter((i) => !i.trashed);
+    const map = new Map<string, number>();
+    for (const it of active) map.set(it.folder_rel, (map.get(it.folder_rel) || 0) + 1);
+    return Array.from(map.entries()).map(([folder_rel, count]) => ({ folder_rel, label: folder_rel, count })) as PhotoFolderNode[];
+  }
+
+  if (path === "/api/photos/items") {
+    const trashed = query.get("trashed") === "true";
+    const fav = query.get("favorites_only") === "true";
+    const q = (query.get("q") || "").toLowerCase();
+    const albumId = query.get("album_id") ? Number(query.get("album_id")) : null;
+    const album = albumId ? st.albums.find((a) => a.id === albumId) : null;
+
+    const list = st.items.filter((i) => {
+      if (i.trashed !== trashed) return false;
+      if (fav && !i.favorite) return false;
+      if (album && !album.item_ids.includes(i.id)) return false;
+      if (q && !i.filename.toLowerCase().includes(q) && !i.location_label.toLowerCase().includes(q) && !i.ai_caption.toLowerCase().includes(q)) return false;
+      return true;
+    });
+    return { items: list, total: list.length, offset: 0, limit: 200, has_more: false } as PhotoListResponse;
+  }
+
+  const recipeMatch = path.match(/^\/api\/photos\/items\/(\d+)\/recipe$/);
+  if (recipeMatch && method === "PUT") {
+    const pid = Number(recipeMatch[1]);
+    const item = st.items.find((i) => i.id === pid);
+    if (item) {
+      item.edit_recipe = body as Partial<PhotoEditRecipe>;
+      item.has_edits = true;
+      item.thumb_version += 1;
+      item.updated_at = nowIso();
+      savePhotosState(st);
+      return item;
+    }
+  }
+
+  const facesMatch = path.match(/^\/api\/photos\/items\/(\d+)\/faces$/);
+  if (facesMatch) return [];
+
+  const itemMatch = path.match(/^\/api\/photos\/items\/(\d+)$/);
+  if (itemMatch) {
+    const pid = Number(itemMatch[1]);
+    const item = st.items.find((i) => i.id === pid) ?? st.items[0];
+    if (method === "PATCH") {
+      Object.assign(item, body as Partial<PhotoItem>, { updated_at: nowIso() });
+      savePhotosState(st);
+    }
+    return item;
+  }
+
+  if (path === "/api/photos/items/batch" && method === "POST") {
+    const p = body as { ids: number[]; patch: Partial<PhotoItem> };
+    for (const id of p.ids || []) {
+      const it = st.items.find((x) => x.id === id);
+      if (it) Object.assign(it, p.patch, { updated_at: nowIso() });
+    }
+    savePhotosState(st);
+    return { updated: (p.ids || []).length };
+  }
+
+  if (path === "/api/photos/albums") {
+    if (method === "POST") {
+      const p = body as { name: string; description?: string };
+      const created = { id: nextNumericId(st.albums, 1), name: p.name, description: p.description || "", cover_photo_id: 1, item_count: 0, item_ids: [], created_at: nowIso(), updated_at: nowIso() };
+      st.albums.push(created);
+      savePhotosState(st);
+      return created;
+    }
+    return st.albums;
+  }
+
+  const albItemsMatch = path.match(/^\/api\/photos\/albums\/(\d+)\/items$/);
+  if (albItemsMatch && method === "POST") {
+    const aid = Number(albItemsMatch[1]);
+    const alb = st.albums.find((a) => a.id === aid);
+    const ids = ((body as { item_ids?: number[] })?.item_ids || []);
+    if (alb) {
+      alb.item_ids = Array.from(new Set([...alb.item_ids, ...ids]));
+      alb.item_count = alb.item_ids.length;
+      savePhotosState(st);
+      return alb;
+    }
+  }
+
+  if (path === "/api/photos/duplicates") {
+    return { exact_groups: [], burst_groups: [], total_reclaimable_items: 0 } as PhotoDuplicatesResponse;
+  }
+  if (path === "/api/photos/explore/places") {
+    return {
+      places: [{ location_label: "Boston, MA", city: "Boston", region: "MA", country: "US", count: 2, avg_lat: 42.35, avg_lon: -71.07, date_min: "2026-06-29", date_max: "2026-10-08", cover_photo_id: 2, cover_thumb_version: 1 }],
+      regions: [{ label: "Massachusetts", count: 3 }, { label: "Illinois", count: 2 }],
+      trips: [],
+      geotagged_count: st.items.filter((i) => i.gps_lat != null).length,
+    } as PlacesExploreResponse;
+  }
+  if (path === "/api/photos/explore/subjects") {
+    return { scenes: [{ scene: "landscape", label: "Landscape", count: 2, cover_photo_id: 1, cover_thumb_version: 1, sample_photo_ids: [1, 3] }], tags: [{ tag: "landscape", label: "Landscape", count: 2, source: "ai", cover_photo_id: 1, cover_thumb_version: 1 }], topics: [], total_photos: st.items.length, analyzed_count: st.items.length, unanalyzed_count: 0 } as SubjectsExploreResponse;
+  }
+  if (path === "/api/photos/people") {
+    return { people: [], scanned_photos: st.items.length, unscanned_photos: 0, total_faces: 0, named_people: 0, unnamed_clusters: 0, engine_available: false } as PhotoPeopleResponse;
+  }
+  if (path === "/api/photos/people/scan/status") return { running: false, phase: "idle", total_candidates: 0, processed: 0, scanned: 0, faces_found: 0, new_people: 0, remaining: 0, eta_sec: 0 };
+  if (path === "/api/photos/import-status") return { running: false, kind: "takeout", source_label: "", phase: "idle", total_files: 0, processed: 0, imported: 0, duplicates: 0, skipped: 0, current_file: "", eta_sec: 0 };
+  if (path === "/api/photos/tv/devices") return [];
+  if (path === "/api/photos/tv/session") return { active: false, session_id: "", device_name: "", device_type: "", source: "", total_items: 0, current_index: 0, playing: false, interval_sec: 10, tv_url: "", qr_svg: "", last_error: "", items: [] };
+
+  return { ok: true };
+}

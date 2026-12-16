@@ -1,0 +1,1396 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  AlertTriangle,
+  ArrowDownRight,
+  ArrowRight,
+  ArrowUpRight,
+  Check,
+  ExternalLink,
+  Info,
+  RefreshCw,
+  RotateCcw,
+  Save,
+  Search,
+  SlidersHorizontal,
+  Sparkles,
+  Target,
+} from "lucide-react";
+import { api } from "../api";
+import type {
+  PtBuilderContextResponse,
+  PtBuilderInputs,
+  PtCustomSummaryItem,
+  PtMetricField,
+  StockSummary,
+} from "../types";
+import { fmtPrice } from "../utils/format";
+import { calculatePtPreviewLocal } from "../utils/ptBuilderMath";
+
+interface Props {
+  watchlist: StockSummary[];
+  initialSymbol?: string;
+  openNonce?: number;
+  onSelectStock: (symbol: string) => void;
+  onPtPublished: () => Promise<void> | void;
+}
+
+function sourceBadgeCls(source: string): string {
+  switch (source) {
+    case "NTM":
+      return "bg-emerald-500/15 border-emerald-500/40 text-emerald-300";
+    case "TTM Fallback":
+      return "bg-amber-500/15 border-amber-500/40 text-amber-300";
+    case "Normalized":
+      return "bg-sky-500/15 border-sky-500/40 text-sky-300";
+    case "Manual Override":
+      return "bg-indigo-500/20 border-indigo-500/45 text-indigo-300";
+    case "Street Consensus":
+      return "bg-cyan-500/15 border-cyan-500/40 text-cyan-300";
+    default:
+      return "bg-rose-500/15 border-rose-500/40 text-rose-300";
+  }
+}
+
+function cellZoneCls(zone: string, isCenter: boolean): string {
+  const ring = isCenter ? " ring-2 ring-cyan-400/80 font-bold" : "";
+  switch (zone) {
+    case "strong_upside":
+      return `bg-emerald-500/20 text-emerald-200 border-emerald-500/35${ring}`;
+    case "entry_zone":
+      return `bg-cyan-500/20 text-cyan-200 border-cyan-500/35${ring}`;
+    case "near_price":
+      return `bg-slate-800/80 text-slate-200 border-slate-700${ring}`;
+    case "below_price":
+      return `bg-rose-500/15 text-rose-300 border-rose-500/30${ring}`;
+    default:
+      return `bg-slate-900/60 text-slate-500 border-slate-800${ring}`;
+  }
+}
+
+export const PtBuilderPage: React.FC<Props> = ({
+  watchlist,
+  initialSymbol,
+  openNonce,
+  onSelectStock,
+  onPtPublished,
+}) => {
+  const [customList, setCustomList] = useState<PtCustomSummaryItem[]>([]);
+  const [selectedSymbol, setSelectedSymbol] = useState<string>(() =>
+    (initialSymbol || "AAPL").toUpperCase()
+  );
+  const [searchQuery, setSearchQuery] = useState("");
+  const [searchOpen, setSearchOpen] = useState(false);
+
+  const [ctx, setCtx] = useState<PtBuilderContextResponse | null>(null);
+  const [inputs, setInputs] = useState<PtBuilderInputs | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [liveRefreshing, setLiveRefreshing] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [resetting, setResetting] = useState(false);
+  const [statusBanner, setStatusBanner] = useState<{
+    tone: "ok" | "err" | "info";
+    text: string;
+  } | null>(null);
+
+  const haircutNoteRef = useRef<HTMLInputElement | null>(null);
+  const searchWrapRef = useRef<HTMLDivElement | null>(null);
+
+  const refreshCustomList = useCallback(async () => {
+    try {
+      const list = await api.getPtBuilderCustomList();
+      setCustomList(list);
+    } catch {
+      // non-fatal
+    }
+  }, []);
+
+  const loadSymbol = useCallback(
+    async (sym: string, liveRefresh = false) => {
+      const clean = sym.trim().toUpperCase();
+      if (!clean) return;
+      if (liveRefresh) setLiveRefreshing(true);
+      else setLoading(true);
+      setStatusBanner(null);
+      try {
+        const res = await api.getPtBuilderContext(clean, liveRefresh);
+        setCtx(res);
+        setInputs(res.inputs);
+        setSelectedSymbol(res.symbol);
+        if (res.live_refresh_warning) {
+          setStatusBanner({ tone: "info", text: res.live_refresh_warning });
+        } else if (liveRefresh) {
+          setStatusBanner({
+            tone: "ok",
+            text: `Live fundamentals & Street consensus refreshed for ${res.symbol}.`,
+          });
+        }
+      } catch (err) {
+        setStatusBanner({
+          tone: "err",
+          text: err instanceof Error ? err.message : `Failed to load ${clean}`,
+        });
+      } finally {
+        setLoading(false);
+        setLiveRefreshing(false);
+      }
+    },
+    []
+  );
+
+  useEffect(() => {
+    void refreshCustomList();
+  }, [refreshCustomList]);
+
+  useEffect(() => {
+    if (initialSymbol && initialSymbol.trim()) {
+      const sym = initialSymbol.trim().toUpperCase();
+      setSelectedSymbol(sym);
+      void loadSymbol(sym, false);
+    }
+  }, [initialSymbol, openNonce, loadSymbol]);
+
+  useEffect(() => {
+    if (!ctx && selectedSymbol) {
+      void loadSymbol(selectedSymbol, false);
+    }
+  }, [ctx, selectedSymbol, loadSymbol]);
+
+  useEffect(() => {
+    const onDocClick = (e: MouseEvent) => {
+      if (searchWrapRef.current && !searchWrapRef.current.contains(e.target as Node)) {
+        setSearchOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onDocClick);
+    return () => document.removeEventListener("mousedown", onDocClick);
+  }, []);
+
+  const searchMatches = useMemo(() => {
+    const q = searchQuery.trim().toUpperCase();
+    if (!q) return watchlist.slice(0, 12);
+    return watchlist
+      .filter(
+        (s) =>
+          s.symbol.toUpperCase().includes(q) ||
+          (s.name || "").toUpperCase().includes(q) ||
+          (s.sector || "").toUpperCase().includes(q)
+      )
+      .slice(0, 14);
+  }, [watchlist, searchQuery]);
+
+  const preview = useMemo(() => {
+    if (!ctx || !inputs) return ctx?.preview ?? null;
+    return calculatePtPreviewLocal(
+      ctx.current_price,
+      inputs,
+      ctx.algo_pt?.base_target ?? null,
+      ctx.algo_haircut_pct
+    );
+  }, [ctx, inputs]);
+
+  const selectedPeerGroup = useMemo(() => {
+    if (!ctx || !inputs) return null;
+    return (
+      ctx.peer_groups.find((pg) => pg.key === inputs.override_group) ??
+      ctx.raw_peer_group
+    );
+  }, [ctx, inputs]);
+
+  const handleSelectPeerGroup = (groupKey: string, applyMultiples = true) => {
+    if (!ctx || !inputs) return;
+    const pg =
+      ctx.peer_groups.find((p) => p.key === groupKey) ?? ctx.raw_peer_group;
+    setInputs((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        override_group: groupKey,
+        methods: applyMultiples
+          ? prev.methods.map((m) => {
+              if (m.id === "fcf_multiple") {
+                return {
+                  ...m,
+                  target_multiple: Number(Math.max(8, Math.min(42, pg.median_pcf * 1.15)).toFixed(1)),
+                };
+              }
+              if (m.id === "forward_pe") {
+                return { ...m, target_multiple: Number(pg.median_pe.toFixed(1)) };
+              }
+              if (m.id === "ev_ebitda") {
+                return { ...m, target_multiple: Number(pg.median_ev_ebitda.toFixed(1)) };
+              }
+              return m;
+            })
+          : prev.methods,
+      };
+    });
+  };
+
+  const handlePublish = async () => {
+    if (!ctx || !inputs || saving) return;
+    setSaving(true);
+    setStatusBanner(null);
+    try {
+      const updated = await api.publishCustomPt(ctx.symbol, inputs);
+      setCtx(updated);
+      setInputs(updated.inputs);
+      await Promise.all([refreshCustomList(), onPtPublished()]);
+      setStatusBanner({
+        tone: "ok",
+        text: `Published Custom PT $${updated.preview.final_base_pt?.toFixed(2) ?? "--"} for ${ctx.symbol} across Alpha.`,
+      });
+    } catch (err) {
+      setStatusBanner({
+        tone: "err",
+        text: err instanceof Error ? err.message : "Failed to publish Custom PT",
+      });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleResetToAlgo = async () => {
+    if (!ctx || resetting) return;
+    setResetting(true);
+    setStatusBanner(null);
+    try {
+      const updated = await api.resetCustomPt(ctx.symbol);
+      setCtx(updated);
+      setInputs(updated.inputs);
+      await Promise.all([refreshCustomList(), onPtPublished()]);
+      setStatusBanner({
+        tone: "ok",
+        text: `Reset ${ctx.symbol} back to Algo Model PT.`,
+      });
+    } catch (err) {
+      setStatusBanner({
+        tone: "err",
+        text: err instanceof Error ? err.message : "Failed to reset to Algo PT",
+      });
+    } finally {
+      setResetting(false);
+    }
+  };
+
+  const handleMetricOverride = (
+    field: "fcf_per_share" | "ntm_eps" | "ebitda_per_share" | "street_target",
+    sourceField: "fcf_source" | "eps_source" | "ebitda_source" | null,
+    rawVal: string
+  ) => {
+    const trimmed = rawVal.trim();
+    const num = trimmed === "" ? null : Number(trimmed);
+    if (trimmed !== "" && Number.isNaN(num)) return;
+    setInputs((prev) => {
+      if (!prev) return prev;
+      const next: PtBuilderInputs = {
+        ...prev,
+        [field]: num,
+      };
+      if (sourceField) {
+        next[sourceField] = num != null && num > 0 ? "Manual Override" : "Unavailable";
+      }
+      return next;
+    });
+  };
+
+  const restoreMetricDefault = (
+    fieldKey: "fcf_per_share" | "ntm_eps" | "ebitda_per_share" | "street_target",
+    sourceField: "fcf_source" | "eps_source" | "ebitda_source" | null
+  ) => {
+    if (!ctx) return;
+    const m: PtMetricField | undefined = ctx.metrics[fieldKey];
+    if (!m) return;
+    setInputs((prev) => {
+      if (!prev) return prev;
+      const next: PtBuilderInputs = {
+        ...prev,
+        [fieldKey]: m.value ?? null,
+      };
+      if (sourceField) {
+        next[sourceField] = m.source;
+      }
+      return next;
+    });
+  };
+
+  const disableUnavailableMethods = () => {
+    if (!preview) return;
+    const unavailIds = new Set(preview.methods.filter((m) => !m.available).map((m) => m.id));
+    setInputs((prev) =>
+      prev
+        ? {
+            ...prev,
+            methods: prev.methods.map((m) =>
+              unavailIds.has(m.id) ? { ...m, enabled: false } : m
+            ),
+          }
+        : prev
+    );
+  };
+
+  return (
+    <div className="space-y-4">
+      {/* Top Command Bar */}
+      <div className="bg-slate-900/80 border border-slate-800 rounded-xl p-4 flex flex-col gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="flex items-center gap-2">
+              <div className="w-8 h-8 rounded-lg bg-cyan-500/15 border border-cyan-500/35 flex items-center justify-center text-cyan-300">
+                <Target className="w-4 h-4" />
+              </div>
+              <div>
+                <h1 className="text-base font-bold text-slate-100 leading-tight">
+                  Custom Price Target Studio
+                </h1>
+                <p className="text-[11px] text-slate-400">
+                  Override peer groups, haircuts, FCF/EPS fallbacks & 4-lens valuation weights
+                </p>
+              </div>
+            </div>
+
+            {/* Ticker Search Picker */}
+            <div ref={searchWrapRef} className="relative">
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const q = searchQuery.trim().toUpperCase();
+                  if (q) {
+                    setSearchOpen(false);
+                    setSearchQuery("");
+                    void loadSymbol(q, false);
+                  }
+                }}
+                className="flex items-center bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 w-60 focus-within:border-cyan-500"
+              >
+                <Search className="w-3.5 h-3.5 text-slate-400 mr-2 shrink-0" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onFocus={() => setSearchOpen(true)}
+                  onChange={(e) => {
+                    setSearchQuery(e.target.value);
+                    setSearchOpen(true);
+                  }}
+                  placeholder={`Load ticker (${ctx?.symbol || selectedSymbol})...`}
+                  className="bg-transparent text-xs text-slate-100 placeholder-slate-500 focus:outline-none w-full uppercase"
+                />
+              </form>
+              {searchOpen && searchMatches.length > 0 && (
+                <div className="absolute left-0 mt-1 w-72 max-h-72 overflow-y-auto bg-slate-950 border border-slate-700 rounded-lg shadow-2xl z-30 divide-y divide-slate-800/70">
+                  {searchMatches.map((s) => (
+                    <button
+                      key={s.symbol}
+                      type="button"
+                      onClick={() => {
+                        setSearchOpen(false);
+                        setSearchQuery("");
+                        void loadSymbol(s.symbol, false);
+                      }}
+                      className="w-full px-3 py-2 text-left hover:bg-slate-900 flex items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-xs font-bold text-slate-100">{s.symbol}</span>
+                          {s.model_pt_is_custom && (
+                            <span className="text-[9px] px-1 py-0.5 rounded bg-indigo-500/20 border border-indigo-500/40 text-indigo-300 font-semibold">
+                              Custom
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[11px] text-slate-400 truncate">{s.name || s.sector}</div>
+                      </div>
+                      <div className="text-right shrink-0 tabular-nums">
+                        <div className="text-xs text-slate-200">{fmtPrice(s.price)}</div>
+                        {s.model_base_target != null && (
+                          <div className="text-[10px] text-indigo-300">PT {fmtPrice(s.model_base_target)}</div>
+                        )}
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Right Header Controls */}
+          <div className="flex flex-wrap items-center gap-2">
+            {ctx && (
+              <>
+                <div className="px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-800 text-xs flex items-center gap-2">
+                  <span className="font-bold text-slate-100">{ctx.symbol}</span>
+                  <span className="text-slate-400 tabular-nums">{fmtPrice(ctx.current_price)}</span>
+                  {ctx.algo_pt?.base_target != null && (
+                    <span className="text-[11px] text-slate-400 tabular-nums border-l border-slate-800 pl-2">
+                      Algo PT:{" "}
+                      <span className="text-slate-200 font-semibold">
+                        {fmtPrice(ctx.algo_pt.base_target)}
+                      </span>
+                    </span>
+                  )}
+                </div>
+
+                {ctx.is_custom_published ? (
+                  <span className="px-2 py-1 rounded-lg text-[11px] font-semibold bg-indigo-500/20 border border-indigo-500/45 text-indigo-300">
+                    Custom PT Published
+                  </span>
+                ) : (
+                  <span className="px-2 py-1 rounded-lg text-[11px] font-medium bg-slate-800 border border-slate-700 text-slate-300">
+                    Algo PT Active
+                  </span>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => void loadSymbol(ctx.symbol, true)}
+                  disabled={liveRefreshing || loading}
+                  className="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 flex items-center gap-1.5 transition disabled:opacity-50"
+                  title="Pull live Yahoo FCF, EBITDA, Net Debt, and Analyst Targets"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${liveRefreshing ? "animate-spin text-cyan-400" : ""}`} />
+                  {liveRefreshing ? "Fetching..." : "Fetch Live Fundamentals"}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => onSelectStock(ctx.symbol)}
+                  className="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-slate-800/70 hover:bg-slate-800 border border-slate-700/80 text-slate-300 flex items-center gap-1 transition"
+                >
+                  Stock Detail
+                  <ExternalLink className="w-3 h-3" />
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+
+        {/* Published Custom PTs Quick Switcher Strip */}
+        {customList.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-800/80">
+            <span className="text-[11px] text-slate-400 font-medium mr-1">
+              Published Custom PTs ({customList.length}):
+            </span>
+            {customList.map((item) => {
+              const active = ctx?.symbol === item.symbol;
+              const up = item.upside_pct != null ? `${item.upside_pct >= 0 ? "+" : ""}${(item.upside_pct * 100).toFixed(0)}%` : "";
+              return (
+                <button
+                  key={item.symbol}
+                  type="button"
+                  onClick={() => void loadSymbol(item.symbol, false)}
+                  className={`px-2 py-0.5 rounded-md text-[11px] border transition flex items-center gap-1.5 tabular-nums ${
+                    active
+                      ? "bg-indigo-500/25 border-indigo-400/60 text-indigo-200 font-semibold"
+                      : "bg-slate-950/70 border-slate-800 text-slate-300 hover:border-slate-700"
+                  }`}
+                >
+                  <span>{item.symbol}</span>
+                  <span className="text-slate-400">{fmtPrice(item.final_base_pt)}</span>
+                  {up && (
+                    <span className={item.upside_pct != null && item.upside_pct >= 0 ? "text-emerald-400" : "text-rose-400"}>
+                      {up}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {statusBanner && (
+        <div
+          className={`px-3.5 py-2 rounded-lg border text-xs flex items-center justify-between ${
+            statusBanner.tone === "ok"
+              ? "bg-emerald-500/10 border-emerald-500/35 text-emerald-300"
+              : statusBanner.tone === "err"
+              ? "bg-rose-500/10 border-rose-500/35 text-rose-300"
+              : "bg-cyan-500/10 border-cyan-500/35 text-cyan-200"
+          }`}
+        >
+          <span>{statusBanner.text}</span>
+          <button
+            type="button"
+            onClick={() => setStatusBanner(null)}
+            className="text-[11px] opacity-75 hover:opacity-100 ml-3"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {loading && !ctx ? (
+        <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-8 text-center text-sm text-slate-400 animate-pulse">
+          Loading valuation context for {selectedSymbol}...
+        </div>
+      ) : !ctx || !inputs || !preview ? (
+        <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-8 text-center text-sm text-slate-400">
+          Select a ticker above to begin building a Custom Price Target.
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
+          {/* LEFT COLUMN: Inputs, Peer Override, Fallbacks, Methods */}
+          <div className="xl:col-span-7 space-y-4">
+            {/* 1. Peer Classification & Haircut Controls */}
+            <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <SlidersHorizontal className="w-4 h-4 text-cyan-400" />
+                  <h2 className="text-sm font-bold text-slate-100">
+                    1. Peer Group Challenge & Haircuts
+                  </h2>
+                </div>
+                <div className="text-[11px] text-slate-400">
+                  Raw SIC:{" "}
+                  <span className="text-slate-200 font-medium">
+                    {ctx.sector || "N/A"} / {ctx.industry || "N/A"}
+                  </span>
+                  {ctx.cycle_risk_level && (
+                    <span className="ml-2 px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-300">
+                      {ctx.cycle_risk_level} Cycle
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
+                <div className="md:col-span-7">
+                  <label className="block text-[11px] text-slate-400 mb-1">
+                    Peer Valuation Benchmark Override
+                  </label>
+                  <select
+                    value={inputs.override_group || ctx.raw_peer_group.key}
+                    onChange={(e) => handleSelectPeerGroup(e.target.value, true)}
+                    className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-100 focus:outline-none focus:border-cyan-500"
+                  >
+                    {!ctx.peer_groups.some((p) => p.key === ctx.raw_peer_group.key) && (
+                      <option value={ctx.raw_peer_group.key}>
+                        {ctx.raw_peer_group.label} · {ctx.raw_peer_group.median_pe.toFixed(1)}x P/E
+                      </option>
+                    )}
+                    {ctx.peer_groups.map((pg) => (
+                      <option key={pg.key} value={pg.key}>
+                        {pg.label} ({pg.count}) · {pg.median_pe.toFixed(1)}x P/E ·{" "}
+                        {pg.median_pcf.toFixed(1)}x P/CF · {pg.median_ev_ebitda.toFixed(1)}x EV/EBITDA
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="md:col-span-5 flex items-center justify-between gap-2 bg-slate-950/70 border border-slate-800 rounded-lg px-2.5 py-1.5 text-[11px] tabular-nums">
+                  <div>
+                    <span className="text-slate-400">Peer P/E:</span>{" "}
+                    <span className="text-slate-100 font-semibold">
+                      {selectedPeerGroup?.median_pe.toFixed(1)}x
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-slate-400">P/CF:</span>{" "}
+                    <span className="text-slate-100 font-semibold">
+                      {selectedPeerGroup?.median_pcf.toFixed(1)}x
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleSelectPeerGroup(
+                        inputs.override_group || ctx.raw_peer_group.key,
+                        true
+                      )
+                    }
+                    className="text-cyan-400 hover:text-cyan-300 font-semibold"
+                    title="Re-apply peer multiples to the 3 multiple lenses"
+                  >
+                    Apply
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
+                <div className="bg-slate-950/60 border border-slate-800/90 rounded-lg p-2.5 space-y-1.5">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="text-slate-300 font-medium">
+                      Sector / Cyclical Haircut
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <span className="font-bold text-amber-300 tabular-nums">
+                        -{inputs.cyclical_haircut_pct.toFixed(1)}%
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setInputs((p) => (p ? { ...p, cyclical_haircut_pct: 0 } : p))
+                        }
+                        className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-[10px] text-slate-300"
+                      >
+                        Waive
+                      </button>
+                      {ctx.algo_haircut_pct > 0 && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setInputs((p) =>
+                              p ? { ...p, cyclical_haircut_pct: ctx.algo_haircut_pct } : p
+                            )
+                          }
+                          className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-[10px] text-slate-300"
+                        >
+                          Algo ({ctx.algo_haircut_pct.toFixed(0)}%)
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={50}
+                    step={0.5}
+                    value={inputs.cyclical_haircut_pct}
+                    onChange={(e) =>
+                      setInputs((p) =>
+                        p ? { ...p, cyclical_haircut_pct: Number(e.target.value) } : p
+                      )
+                    }
+                    className="w-full accent-amber-400"
+                  />
+                </div>
+
+                <div className="bg-slate-950/60 border border-slate-800/90 rounded-lg p-2.5 space-y-1.5">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="text-slate-300 font-medium">Margin-of-Safety Buffer</span>
+                    <span className="font-bold text-cyan-300 tabular-nums">
+                      -{inputs.mos_discount_pct.toFixed(1)}%
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={35}
+                    step={0.5}
+                    value={inputs.mos_discount_pct}
+                    onChange={(e) =>
+                      setInputs((p) =>
+                        p ? { ...p, mos_discount_pct: Number(e.target.value) } : p
+                      )
+                    }
+                    className="w-full accent-cyan-400"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <input
+                  ref={haircutNoteRef}
+                  type="text"
+                  value={inputs.haircut_note}
+                  onChange={(e) =>
+                    setInputs((p) => (p ? { ...p, haircut_note: e.target.value } : p))
+                  }
+                  placeholder="1-line rationale for peer override or cyclical haircut waiver (e.g. Secular AI switching demand, not commodity cycle)..."
+                  className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-cyan-500"
+                />
+              </div>
+            </div>
+
+            {/* 2. Input Fallback Cascade */}
+            <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-4 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <h2 className="text-sm font-bold text-slate-100">
+                  2. Input Fallback Cascade & Overrides
+                </h2>
+                <span className="text-[11px] text-slate-400">
+                  Per-share basis · auto-cascades NTM → TTM → Normalized
+                </span>
+              </div>
+
+              <div className="divide-y divide-slate-800/80 border border-slate-800 rounded-lg overflow-hidden bg-slate-950/50">
+                {(
+                  [
+                    {
+                      key: "fcf_per_share" as const,
+                      sourceKey: "fcf_source" as const,
+                      label: "Free Cash Flow / sh",
+                      val: inputs.fcf_per_share,
+                      source: inputs.fcf_source,
+                      meta: ctx.metrics.fcf_per_share,
+                    },
+                    {
+                      key: "ntm_eps" as const,
+                      sourceKey: "eps_source" as const,
+                      label: "Forward / Norm EPS",
+                      val: inputs.ntm_eps,
+                      source: inputs.eps_source,
+                      meta: ctx.metrics.ntm_eps,
+                    },
+                    {
+                      key: "ebitda_per_share" as const,
+                      sourceKey: "ebitda_source" as const,
+                      label: "EBITDA / share",
+                      val: inputs.ebitda_per_share,
+                      source: inputs.ebitda_source,
+                      meta: ctx.metrics.ebitda_per_share,
+                    },
+                    {
+                      key: "street_target" as const,
+                      sourceKey: null,
+                      label: "Wall Street Mean PT",
+                      val: inputs.street_target,
+                      source:
+                        inputs.street_target != null && inputs.street_target > 0
+                          ? ctx.metrics.street_target?.value === inputs.street_target
+                            ? "Street Consensus"
+                            : "Manual Override"
+                          : "Unavailable",
+                      meta: ctx.metrics.street_target,
+                    },
+                  ] as const
+                ).map((row) => {
+                  const cands = row.meta?.candidates ?? [];
+                  return (
+                    <div
+                      key={row.key}
+                      className="px-3 py-2 grid grid-cols-1 md:grid-cols-12 gap-2 items-center"
+                    >
+                      <div className="md:col-span-4">
+                        <div className="flex items-center gap-2">
+                          <span className="text-xs font-semibold text-slate-200">{row.label}</span>
+                          <span
+                            className={`text-[10px] px-1.5 py-0.5 rounded border font-medium ${sourceBadgeCls(
+                              row.source
+                            )}`}
+                          >
+                            {row.source}
+                          </span>
+                        </div>
+                        {row.meta?.note && (
+                          <div className="text-[10px] text-slate-500 mt-0.5 truncate">
+                            {row.meta.note}
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="md:col-span-5 flex flex-wrap items-center gap-1">
+                        {cands.slice(0, 3).map((c) => {
+                          const isSel =
+                            row.val != null && Math.abs(row.val - c.value) < 0.005;
+                          return (
+                            <button
+                              key={c.label}
+                              type="button"
+                              onClick={() =>
+                                setInputs((prev) =>
+                                  prev
+                                    ? {
+                                        ...prev,
+                                        [row.key]: c.value,
+                                        ...(row.sourceKey
+                                          ? { [row.sourceKey]: c.source }
+                                          : {}),
+                                      }
+                                    : prev
+                                )
+                              }
+                              title={c.note}
+                              className={`px-1.5 py-0.5 rounded text-[10px] border transition tabular-nums ${
+                                isSel
+                                  ? "bg-cyan-500/20 border-cyan-500/50 text-cyan-200 font-semibold"
+                                  : "bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200"
+                              }`}
+                            >
+                              {c.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      <div className="md:col-span-3 flex items-center justify-end gap-1.5">
+                        <div className="flex items-center bg-slate-900 border border-slate-700 rounded-md px-2 py-1 w-24 focus-within:border-cyan-500">
+                          <span className="text-[11px] text-slate-500 mr-1">$</span>
+                          <input
+                            type="number"
+                            step="0.01"
+                            value={row.val ?? ""}
+                            onChange={(e) =>
+                              handleMetricOverride(row.key, row.sourceKey, e.target.value)
+                            }
+                            placeholder="N/A"
+                            className="bg-transparent text-xs text-slate-100 tabular-nums w-full focus:outline-none text-right"
+                          />
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => restoreMetricDefault(row.key, row.sourceKey)}
+                          title="Reset to auto-cascaded value"
+                          className="p-1 rounded text-slate-500 hover:text-slate-200 hover:bg-slate-800"
+                        >
+                          <RotateCcw className="w-3 h-3" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+
+                {/* Net Debt / Share row */}
+                <div className="px-3 py-2 grid grid-cols-1 md:grid-cols-12 gap-2 items-center bg-slate-950/80">
+                  <div className="md:col-span-6">
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs font-medium text-slate-300">
+                        Net Debt / share (for EV/EBITDA)
+                      </span>
+                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-400">
+                        {ctx.net_debt_source}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="md:col-span-6 flex items-center justify-end gap-1.5">
+                    <span className="text-[10px] text-slate-500">(negative = net cash)</span>
+                    <div className="flex items-center bg-slate-900 border border-slate-700 rounded-md px-2 py-1 w-24 focus-within:border-cyan-500">
+                      <span className="text-[11px] text-slate-500 mr-1">$</span>
+                      <input
+                        type="number"
+                        step="0.1"
+                        value={inputs.net_debt_per_share}
+                        onChange={(e) => {
+                          const v = Number(e.target.value || 0);
+                          if (!Number.isNaN(v)) {
+                            setInputs((p) => (p ? { ...p, net_debt_per_share: v } : p));
+                          }
+                        }}
+                        className="bg-transparent text-xs text-slate-100 tabular-nums w-full focus:outline-none text-right"
+                      />
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* 3. Multi-Method Weighted Blend */}
+            <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-sm font-bold text-slate-100">
+                  3. Valuation Methods & Weighting Blend
+                </h2>
+                <span className="text-[11px] text-slate-400">
+                  Unavailable lenses auto-reweight to 100% across active methods
+                </span>
+              </div>
+
+              <div className="space-y-2.5">
+                {inputs.methods.map((m, idx) => {
+                  const res = preview.methods.find((r) => r.id === m.id);
+                  const isStreet = m.id === "street_anchor";
+                  return (
+                    <div
+                      key={m.id}
+                      className={`border rounded-lg p-3 transition ${
+                        m.enabled && res?.available
+                          ? "bg-slate-950/70 border-slate-800"
+                          : "bg-slate-950/35 border-slate-800/50 opacity-75"
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2.5">
+                          <input
+                            type="checkbox"
+                            checked={m.enabled}
+                            onChange={(e) => {
+                              const checked = e.target.checked;
+                              setInputs((prev) =>
+                                prev
+                                  ? {
+                                      ...prev,
+                                      methods: prev.methods.map((item, i) =>
+                                        i === idx ? { ...item, enabled: checked } : item
+                                      ),
+                                    }
+                                  : prev
+                              );
+                            }}
+                            className="rounded border-slate-600 bg-slate-900 text-cyan-500 focus:ring-0"
+                          />
+                          <div>
+                            <div className="flex items-center gap-2">
+                              <span className="text-xs font-bold text-slate-100">{m.label}</span>
+                              {res && (
+                                <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-300 tabular-nums">
+                                  Eff Wt: {res.effective_weight_pct.toFixed(1)}%
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[11px] text-slate-400">
+                              {res?.available ? res.formula_text : res?.unavailable_reason || "Disabled"}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="text-right tabular-nums">
+                          {res?.available && res.implied_price != null ? (
+                            <div className="text-sm font-bold text-cyan-300">
+                              {fmtPrice(res.implied_price)}
+                            </div>
+                          ) : (
+                            <div className="text-xs font-semibold text-amber-400">N/A</div>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="mt-2.5 grid grid-cols-1 sm:grid-cols-12 gap-3 items-center">
+                        <div className="sm:col-span-7 flex items-center gap-2">
+                          <span className="text-[11px] text-slate-400 w-16 shrink-0">
+                            Weight {m.weight.toFixed(0)}%
+                          </span>
+                          <input
+                            type="range"
+                            min={0}
+                            max={100}
+                            step={5}
+                            disabled={!m.enabled}
+                            value={m.weight}
+                            onChange={(e) => {
+                              const w = Number(e.target.value);
+                              setInputs((prev) =>
+                                prev
+                                  ? {
+                                      ...prev,
+                                      methods: prev.methods.map((item, i) =>
+                                        i === idx ? { ...item, weight: w } : item
+                                      ),
+                                    }
+                                  : prev
+                              );
+                            }}
+                            className="w-full accent-cyan-400"
+                          />
+                        </div>
+
+                        {!isStreet && (
+                          <div className="sm:col-span-5 flex items-center justify-end gap-1.5">
+                            <span className="text-[11px] text-slate-400">Target Mult:</span>
+                            <div className="flex items-center bg-slate-900 border border-slate-700 rounded-md px-2 py-1 w-24 focus-within:border-cyan-500">
+                              <input
+                                type="number"
+                                step="0.5"
+                                min="3"
+                                max="80"
+                                disabled={!m.enabled}
+                                value={m.target_multiple ?? ""}
+                                onChange={(e) => {
+                                  const mult = Number(e.target.value);
+                                  if (Number.isNaN(mult)) return;
+                                  setInputs((prev) =>
+                                    prev
+                                      ? {
+                                          ...prev,
+                                          methods: prev.methods.map((item, i) =>
+                                            i === idx ? { ...item, target_multiple: mult } : item
+                                          ),
+                                        }
+                                      : prev
+                                  );
+                                }}
+                                className="bg-transparent text-xs text-slate-100 tabular-nums w-full focus:outline-none text-right"
+                              />
+                              <span className="text-[11px] text-slate-500 ml-0.5">x</span>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Bear / Bull Spreads */}
+              <div className="pt-2 border-t border-slate-800/80 grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="bg-slate-950/60 border border-slate-800 rounded-lg px-3 py-2 flex items-center justify-between gap-2">
+                  <div>
+                    <div className="text-[11px] text-slate-400">Bear Case Spread</div>
+                    <div className="text-xs font-semibold text-rose-300 tabular-nums">
+                      -{inputs.bear_spread_pct.toFixed(0)}% vs Base
+                    </div>
+                  </div>
+                  <input
+                    type="range"
+                    min={8}
+                    max={45}
+                    step={1}
+                    value={inputs.bear_spread_pct}
+                    onChange={(e) =>
+                      setInputs((p) =>
+                        p ? { ...p, bear_spread_pct: Number(e.target.value), manual_bear_pt: null } : p
+                      )
+                    }
+                    className="w-28 accent-rose-400"
+                  />
+                </div>
+                <div className="bg-slate-950/60 border border-slate-800 rounded-lg px-3 py-2 flex items-center justify-between gap-2">
+                  <div>
+                    <div className="text-[11px] text-slate-400">Bull Case Spread</div>
+                    <div className="text-xs font-semibold text-emerald-300 tabular-nums">
+                      +{inputs.bull_spread_pct.toFixed(0)}% vs Base
+                    </div>
+                  </div>
+                  <input
+                    type="range"
+                    min={10}
+                    max={60}
+                    step={1}
+                    value={inputs.bull_spread_pct}
+                    onChange={(e) =>
+                      setInputs((p) =>
+                        p ? { ...p, bull_spread_pct: Number(e.target.value), manual_bull_pt: null } : p
+                      )
+                    }
+                    className="w-28 accent-emerald-400"
+                  />
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* RIGHT COLUMN: Live Output, Waterfall, Guardrails, Sensitivity, Publish */}
+          <div className="xl:col-span-5 space-y-4 xl:sticky xl:top-4">
+            {/* Hero Bear / Base / Bull Card */}
+            <div className="bg-slate-900/90 border border-slate-800 rounded-xl p-4 space-y-3">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <div className="text-[11px] uppercase tracking-wider text-cyan-300 font-semibold">
+                    Custom Base Price Target
+                  </div>
+                  <div className="flex items-baseline gap-2.5 mt-0.5 tabular-nums">
+                    <span className="text-3xl font-extrabold text-slate-50">
+                      {preview.final_base_pt != null ? fmtPrice(preview.final_base_pt) : "--"}
+                    </span>
+                    {preview.upside_to_base_pct != null && (
+                      <span
+                        className={`text-sm font-bold inline-flex items-center gap-0.5 ${
+                          preview.upside_to_base_pct >= 0 ? "text-emerald-400" : "text-rose-400"
+                        }`}
+                      >
+                        {preview.upside_to_base_pct >= 0 ? (
+                          <ArrowUpRight className="w-4 h-4" />
+                        ) : (
+                          <ArrowDownRight className="w-4 h-4" />
+                        )}
+                        {preview.upside_to_base_pct >= 0 ? "+" : ""}
+                        {(preview.upside_to_base_pct * 100).toFixed(1)}%
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                <div className="text-right tabular-nums space-y-0.5">
+                  <div className="text-[11px] text-slate-400">
+                    Asymmetry R/R:{" "}
+                    <span className="text-slate-100 font-bold">
+                      {preview.asymmetry_rr != null ? `${preview.asymmetry_rr.toFixed(2)}x` : "N/A"}
+                    </span>
+                  </div>
+                  {preview.vs_algo_pct != null && ctx.algo_pt?.base_target != null && (
+                    <div className="text-[11px] text-slate-400">
+                      vs Algo ({fmtPrice(ctx.algo_pt.base_target)}):{" "}
+                      <span className="text-indigo-300 font-semibold">
+                        {preview.vs_algo_pct >= 0 ? "+" : ""}
+                        {(preview.vs_algo_pct * 100).toFixed(1)}%
+                      </span>
+                    </div>
+                  )}
+                  {preview.vs_street_pct != null && (
+                    <div className="text-[11px] text-slate-400">
+                      vs Street:{" "}
+                      <span className="text-cyan-300 font-semibold">
+                        {preview.vs_street_pct >= 0 ? "+" : ""}
+                        {(preview.vs_street_pct * 100).toFixed(1)}%
+                      </span>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-3 gap-2 text-center tabular-nums">
+                <div className="bg-rose-500/10 border border-rose-500/25 rounded-lg px-2 py-2">
+                  <div className="text-[10px] uppercase tracking-wider text-rose-300 font-semibold">
+                    Bear Case
+                  </div>
+                  <div className="text-sm font-bold text-slate-100 mt-0.5">
+                    {preview.bear_pt != null ? fmtPrice(preview.bear_pt) : "--"}
+                  </div>
+                  <div className="text-[10px] text-rose-300">
+                    {preview.downside_to_bear_pct != null
+                      ? `${(preview.downside_to_bear_pct * 100).toFixed(1)}%`
+                      : "--"}
+                  </div>
+                </div>
+
+                <div className="bg-cyan-500/10 border border-cyan-500/35 rounded-lg px-2 py-2">
+                  <div className="text-[10px] uppercase tracking-wider text-cyan-300 font-semibold">
+                    Base Case
+                  </div>
+                  <div className="text-sm font-bold text-slate-100 mt-0.5">
+                    {preview.final_base_pt != null ? fmtPrice(preview.final_base_pt) : "--"}
+                  </div>
+                  <div className="text-[10px] text-cyan-300">
+                    Spot {fmtPrice(preview.current_price)}
+                  </div>
+                </div>
+
+                <div className="bg-emerald-500/10 border border-emerald-500/25 rounded-lg px-2 py-2">
+                  <div className="text-[10px] uppercase tracking-wider text-emerald-300 font-semibold">
+                    Bull Case
+                  </div>
+                  <div className="text-sm font-bold text-slate-100 mt-0.5">
+                    {preview.bull_pt != null ? fmtPrice(preview.bull_pt) : "--"}
+                  </div>
+                  <div className="text-[10px] text-emerald-300">
+                    {preview.upside_to_bull_pct != null
+                      ? `+${(preview.upside_to_bull_pct * 100).toFixed(1)}%`
+                      : "--"}
+                  </div>
+                </div>
+              </div>
+
+              {preview.suggested_entry_low != null && preview.suggested_entry_high != null && (
+                <div className="bg-slate-950/70 border border-slate-800 rounded-lg px-3 py-1.5 flex items-center justify-between text-xs tabular-nums">
+                  <span className="text-slate-400">Suggested Pre-Buy Entry Zone</span>
+                  <span className="font-semibold text-emerald-300">
+                    {fmtPrice(preview.suggested_entry_low)} – {fmtPrice(preview.suggested_entry_high)}
+                  </span>
+                </div>
+              )}
+            </div>
+
+            {/* PT Waterfall */}
+            {preview.waterfall.length > 0 && (
+              <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-4 space-y-2.5">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-slate-300">
+                  PT Bridge Waterfall
+                </h3>
+                <div className="space-y-1.5">
+                  {preview.waterfall.map((step, idx) => {
+                    const isFinal = step.id === "final_base";
+                    const hasNegDelta = (step.delta ?? 0) < 0;
+                    return (
+                      <div
+                        key={step.id}
+                        className={`px-2.5 py-1.5 rounded-lg border flex items-center justify-between gap-2 text-xs ${
+                          isFinal
+                            ? "bg-cyan-500/10 border-cyan-500/35"
+                            : "bg-slate-950/60 border-slate-800/90"
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-[10px] text-slate-500 font-mono">{idx + 1}.</span>
+                            <span className="font-semibold text-slate-200">{step.label}</span>
+                          </div>
+                          <div className="text-[10px] text-slate-400 truncate pl-4">{step.note}</div>
+                        </div>
+                        <div className="text-right shrink-0 tabular-nums">
+                          <div className="font-bold text-slate-100">
+                            {step.value != null ? fmtPrice(step.value) : "--"}
+                          </div>
+                          {idx > 0 && step.delta != null && step.delta !== 0 && (
+                            <div
+                              className={`text-[10px] ${
+                                hasNegDelta ? "text-amber-300" : "text-emerald-300"
+                              }`}
+                            >
+                              {step.delta >= 0 ? "+" : ""}
+                              {fmtPrice(step.delta)} ({step.delta_pct?.toFixed(1)}%)
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* Exception & Guardrail Log */}
+            {preview.exceptions.length > 0 && (
+              <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-4 space-y-2">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-slate-300">
+                  Exceptions & Audit Log ({preview.exceptions.length})
+                </h3>
+                <div className="space-y-1.5">
+                  {preview.exceptions.map((ex) => (
+                    <div
+                      key={ex.code}
+                      className={`px-2.5 py-2 rounded-lg border text-xs flex items-start justify-between gap-2 ${
+                        ex.severity === "error"
+                          ? "bg-rose-500/10 border-rose-500/35 text-rose-200"
+                          : ex.severity === "warning"
+                          ? "bg-amber-500/10 border-amber-500/30 text-amber-200"
+                          : "bg-sky-500/10 border-sky-500/30 text-sky-200"
+                      }`}
+                    >
+                      <div className="flex items-start gap-2 min-w-0">
+                        {ex.severity === "info" ? (
+                          <Info className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                        ) : (
+                          <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                        )}
+                        <div>
+                          <div className="font-semibold">{ex.title}</div>
+                          <div className="text-[11px] opacity-85">{ex.detail}</div>
+                        </div>
+                      </div>
+                      {ex.action_hint === "disable_na_methods" && (
+                        <button
+                          type="button"
+                          onClick={disableUnavailableMethods}
+                          className="px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-[10px] font-semibold text-slate-200 shrink-0 hover:bg-slate-800"
+                        >
+                          Hide N/A
+                        </button>
+                      )}
+                      {ex.action_hint === "focus_haircut_note" && (
+                        <button
+                          type="button"
+                          onClick={() => haircutNoteRef.current?.focus()}
+                          className="px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-[10px] font-semibold text-slate-200 shrink-0 hover:bg-slate-800"
+                        >
+                          Add Note
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* 2D Sensitivity Matrix */}
+            {preview.sensitivity.cells.length > 0 && (
+              <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-4 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-slate-300">
+                    2D Sensitivity Matrix
+                  </h3>
+                  <span className="text-[10px] text-slate-400">
+                    Metric Growth Δ (rows) × Multiple Δ (cols)
+                  </span>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full border-collapse text-[11px] tabular-nums">
+                    <thead>
+                      <tr>
+                        <th className="p-1 text-left text-slate-500 font-medium">FCF/EPS \ Mult</th>
+                        {preview.sensitivity.multiple_deltas.map((md) => (
+                          <th
+                            key={md}
+                            className={`p-1 text-center font-semibold ${
+                              md === 0 ? "text-cyan-300" : "text-slate-400"
+                            }`}
+                          >
+                            {md > 0 ? `+${md}x` : `${md}x`}
+                          </th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {preview.sensitivity.cells.map((rowCells, rIdx) => {
+                        const gd = preview.sensitivity.growth_deltas[rIdx];
+                        return (
+                          <tr key={gd}>
+                            <td
+                              className={`p-1 font-semibold ${
+                                gd === 0 ? "text-cyan-300" : "text-slate-400"
+                              }`}
+                            >
+                              {gd > 0 ? `+${gd}%` : `${gd}%`}
+                            </td>
+                            {rowCells.map((cell) => {
+                              const isCenter = gd === 0 && cell.multiple_delta === 0;
+                              return (
+                                <td key={`${gd}_${cell.multiple_delta}`} className="p-0.5">
+                                  <div
+                                    className={`px-1.5 py-1 rounded border text-center leading-tight ${cellZoneCls(
+                                      cell.zone,
+                                      isCenter
+                                    )}`}
+                                    title={
+                                      cell.upside_pct != null
+                                        ? `${(cell.upside_pct * 100).toFixed(1)}% vs spot`
+                                        : undefined
+                                    }
+                                  >
+                                    <div>{cell.pt != null ? `$${cell.pt.toFixed(0)}` : "--"}</div>
+                                  </div>
+                                </td>
+                              );
+                            })}
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+
+            {/* Thesis Note & Publish Actions */}
+            <div className="bg-slate-900/90 border border-slate-800 rounded-xl p-4 space-y-3">
+              <div>
+                <label className="block text-[11px] uppercase tracking-wider text-slate-400 font-semibold mb-1">
+                  Valuation Thesis Note
+                </label>
+                <textarea
+                  rows={2}
+                  value={inputs.thesis_note}
+                  onChange={(e) =>
+                    setInputs((p) => (p ? { ...p, thesis_note: e.target.value } : p))
+                  }
+                  placeholder="Optional conviction note saved with this Custom PT (visible on Stock Detail)..."
+                  className="w-full bg-slate-950 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-cyan-500 resize-none"
+                />
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                {ctx.is_custom_published ? (
+                  <button
+                    type="button"
+                    onClick={() => void handleResetToAlgo()}
+                    disabled={resetting || saving}
+                    className="px-3 py-2 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 flex items-center gap-1.5 transition disabled:opacity-50"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    {resetting ? "Resetting..." : "Reset to Algo"}
+                  </button>
+                ) : (
+                  <div className="text-[11px] text-slate-400 flex items-center gap-1">
+                    <Sparkles className="w-3.5 h-3.5 text-cyan-400" />
+                    Publishing replaces Algo PT across Alpha
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => void handlePublish()}
+                  disabled={saving || resetting || preview.final_base_pt == null}
+                  className="px-4 py-2 rounded-lg text-xs font-bold bg-gradient-to-r from-cyan-500 to-emerald-500 hover:from-cyan-400 hover:to-emerald-400 text-slate-950 flex items-center gap-1.5 transition disabled:opacity-50 shadow-lg shadow-cyan-500/10"
+                >
+                  {saving ? (
+                    <>
+                      <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                      Publishing...
+                    </>
+                  ) : ctx.is_custom_published ? (
+                    <>
+                      <Check className="w-3.5 h-3.5" />
+                      Update Published PT
+                    </>
+                  ) : (
+                    <>
+                      <Save className="w-3.5 h-3.5" />
+                      Publish Custom PT to Alpha
+                      <ArrowRight className="w-3.5 h-3.5" />
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

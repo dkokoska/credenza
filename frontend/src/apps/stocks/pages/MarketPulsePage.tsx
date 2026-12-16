@@ -81,7 +81,7 @@ export const MarketPulsePage: React.FC<Props> = ({
               {icon}
               <span>{label}</span>
               {id === "heatmap" && stocks.length > 0 && (
-                <span className="px-1.5 py-0.2 rounded bg-slate-900 text-[10px] text-slate-400 tabular-nums">
+                <span className="px-1.5 py-0.5 rounded bg-slate-900 text-[10px] text-slate-400 tabular-nums">
                   {stocks.length}
                 </span>
               )}

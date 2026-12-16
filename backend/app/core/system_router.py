@@ -8,13 +8,16 @@ from pydantic import BaseModel
 
 from .alpha_lock import is_alpha_unlocked_in_context
 from .daily_briefing import (
+    _eastern_now,
     act_on_daily_briefing_photo,
     build_briefing_spoken_script,
     build_daily_briefing,
     format_daily_briefing_telegram,
     generate_editors_note,
+    invalidate_daily_briefing_cache,
     synthesize_daily_briefing_audio,
 )
+from .great_reads import cycle_great_read, refresh_great_reads
 from .database import (
     DEFAULT_CHEF_FLUX_BATCH_SIZE,
     DEFAULT_CHEF_FLUX_GPU_BATCH_SIZE,
@@ -667,7 +670,10 @@ async def server_scheduler_control_endpoint(payload: SchedulerControlRequest):
 
 
 @router.get("/daily-briefing")
-def get_daily_briefing_endpoint(live_sports: bool = Query(default=False)):
+def get_daily_briefing_endpoint(
+    live_sports: bool = Query(default=False),
+    force: bool = Query(default=False),
+):
     conn = get_connection()
     try:
         alpha_unlocked = is_alpha_unlocked_in_context()
@@ -675,7 +681,32 @@ def get_daily_briefing_endpoint(live_sports: bool = Query(default=False)):
             conn,
             alpha_unlocked=alpha_unlocked,
             include_live_sports=bool(live_sports),
+            force=bool(force),
         )
+    finally:
+        conn.close()
+
+
+@router.get("/daily-briefing/great-reads")
+def get_daily_briefing_great_reads_endpoint(force: bool = Query(default=False)):
+    conn = get_connection()
+    try:
+        today_et = _eastern_now().strftime("%Y-%m-%d")
+        res = refresh_great_reads(conn, today_et=today_et, force=bool(force))
+        invalidate_daily_briefing_cache()
+        return res
+    finally:
+        conn.close()
+
+
+@router.post("/daily-briefing/great-reads/cycle")
+def cycle_daily_briefing_great_reads_endpoint():
+    conn = get_connection()
+    try:
+        today_et = _eastern_now().strftime("%Y-%m-%d")
+        res = cycle_great_read(conn, today_et=today_et)
+        invalidate_daily_briefing_cache()
+        return res
     finally:
         conn.close()
 

@@ -941,7 +941,25 @@ def _exec_socratic_stress_test(
         if (relevant_cats is None or m["category"] in relevant_cats)
     ][:6]
 
+    playbook: Dict[str, Any] = {}
+    try:
+        from ..apps.stocks.playbook import get_investor_profile
+
+        playbook = get_investor_profile(conn)
+        seen_contents = {str(r["content"]).strip().lower() for r in matched_rules}
+        for idx, p_rule in enumerate(playbook.get("playbook_rules") or [], start=1):
+            clean_pr = str(p_rule or "").strip()
+            if clean_pr and clean_pr.lower() not in seen_contents:
+                seen_contents.add(clean_pr.lower())
+                matched_rules.append(
+                    {"title": f"Playbook Rule #{idx}", "category": "investor_playbook", "content": clean_pr}
+                )
+    except Exception:
+        playbook = {}
+
     facts: Dict[str, Any] = {"proposed_action": proposed, "topic_type": topic_type}
+    if playbook:
+        facts["investor_playbook"] = playbook
     red_flags: List[str] = []
     questions: List[str] = []
 
@@ -978,6 +996,7 @@ def _exec_socratic_stress_test(
             score = st.get("composite_score")
             facts["stock"] = {
                 "symbol": sym,
+                "sector": st.get("sector"),
                 "price": price,
                 "composite_score": score,
                 "signal_tier": tier,
@@ -990,6 +1009,24 @@ def _exec_socratic_stress_test(
                 red_flags.append(f"{sym} RSI-14 is elevated at {float(rsi):.1f} — risk of chasing a stretched entry.")
             if peg is not None and float(peg) > 2.5:
                 red_flags.append(f"{sym} Forward PEG is {float(peg):.2f}, above classic GARP discipline.")
+
+            if playbook and topic_type == "stock_buy":
+                base_pt = st.get("model_base_target")
+                bear_pt = st.get("model_bear_target")
+                min_up = float(playbook.get("min_upside_to_base_pct") or 18.0)
+                min_rr = float(playbook.get("min_asymmetry_rr") or 1.75)
+                if price and float(price) > 0 and base_pt and float(base_pt) > 0:
+                    up_pct = ((float(base_pt) - float(price)) / float(price)) * 100.0
+                    if up_pct < min_up:
+                        red_flags.append(
+                            f"Buy Hurdle: {sym} upside to Model Base PT is {up_pct:+.1f}%, below your {min_up:.0f}% minimum hurdle."
+                        )
+                    if bear_pt and float(bear_pt) > 0 and float(price) > float(bear_pt) and float(base_pt) > float(price):
+                        calc_rr = (float(base_pt) - float(price)) / (float(price) - float(bear_pt))
+                        if calc_rr < min_rr:
+                            red_flags.append(
+                                f"Buy Hurdle: {sym} asymmetry R/R is {calc_rr:.2f}x, below your {min_rr:.2f}x minimum."
+                            )
 
         try:
             from ..apps.stocks.tactical import evaluate_symbol_entry_guard
@@ -1028,6 +1065,7 @@ def _exec_socratic_stress_test(
         if existing_h:
             facts["existing_holding"] = {
                 "shares": existing_h["shares"],
+                "sleeve": existing_h.get("sleeve") or "core",
                 "weight_pct": existing_h["weight_pct"],
                 "target_weight_pct": existing_h.get("target_weight_pct"),
             }
@@ -1040,6 +1078,33 @@ def _exec_socratic_stress_test(
                     red_flags.append(
                         f"Adding here pushes {sym} weight to ~{new_wt:.1f}%, above your {float(tw):.1f}% target cap."
                     )
+
+        if playbook:
+            stock_sec = str((facts.get("stock") or {}).get("sector") or "").strip()
+            if not stock_sec and existing_h:
+                stock_sec = str(existing_h.get("sector") or "").strip()
+            max_sec_pct = float(playbook.get("max_sector_weight_pct") or 35.0)
+            if topic_type == "stock_buy" and stock_sec and (stock_sec in (port.get("sector_cap_breaches") or [])):
+                red_flags.append(
+                    f"Sector Cap: {stock_sec} already exceeds your {max_sec_pct:.0f}% sector weight limit."
+                )
+            dep_cash = float(port.get("deployable_cash_usd") or 0.0)
+            perm_buf = float(playbook.get("permanent_cash_buffer_usd") or 0.0)
+            est_buy_usd = (
+                float(amt) * float(price)
+                if (amt and price and float(amt) < 10000)
+                else (float(amt) if amt else 0.0)
+            )
+            if topic_type == "stock_buy" and perm_buf > 0 and est_buy_usd > dep_cash:
+                red_flags.append(
+                    f"Cash Barbell Reserve: ${est_buy_usd:,.0f} order exceeds deployable equity cash (${dep_cash:,.0f}) above your ${perm_buf:,.0f} permanent safety buffer."
+                )
+            if existing_h and str(existing_h.get("sleeve") or "core") == "core" and (
+                "sell" in proposed.lower() or "trim" in proposed.lower()
+            ):
+                red_flags.append(
+                    f"Core Compounder Sleeve: {sym} is tagged 'core' — confirm a broken thesis or weight-cap breach rather than reacting to routine volatility."
+                )
 
         try:
             from ..apps.stocks.lean_guardrails import verify_trade_against_portfolio

@@ -43,6 +43,7 @@ import {
   ShoppingCart,
   Sliders,
   Sparkles,
+  Target,
   Ticket,
   TrendingUp,
   Trophy,
@@ -102,6 +103,7 @@ const STOCK_NAV_ITEMS = [
   { id: "endgame", label: "Endgame", hash: "#/endgame", icon: <Flag className="w-4 h-4" /> },
   { id: "dashboard", label: "Screening Room", hash: "#/screening", icon: <LayoutDashboard className="w-4 h-4" />, section: "Research" },
   { id: "compare", label: "Comparison Tool", hash: "#/compare", icon: <GitCompare className="w-4 h-4" /> },
+  { id: "pt_builder", label: "PT Builder", hash: "#/pt-builder", icon: <Target className="w-4 h-4" /> },
   { id: "academy", label: "Alpha Academy", hash: "#/academy", icon: <GraduationCap className="w-4 h-4" /> },
   { id: "markets", label: "Market Pulse", hash: "#/markets", icon: <Gauge className="w-4 h-4" />, section: "Markets & Intel" },
   { id: "news", label: "Market Scoop", hash: "#/news", icon: <Newspaper className="w-4 h-4" /> },
@@ -206,6 +208,7 @@ export const APP_REGISTRY: AppManifest[] = [
     navItems: STOCK_NAV_ITEMS,
     matchHash: (cleanHash: string) => {
       if (/^#\/stock\/[^/?#]+$/i.test(cleanHash)) return "detail";
+      if (cleanHash === "#/pt-builder" || /^#\/pt-builder\/[^/?#]+$/i.test(cleanHash)) return "pt_builder";
       if (cleanHash === "#/watchlist" || cleanHash === "#/themes" || cleanHash === "#/lists") return "dashboard";
       if (cleanHash === "#/sentiment" || cleanHash === "#/markets") return "markets";
       if (cleanHash === "#/insider" || cleanHash === "#/youtube" || cleanHash === "#/news") return "news";
@@ -327,7 +330,7 @@ export const APP_REGISTRY: AppManifest[] = [
     id: "sidequest",
     category: "play",
     name: "Sidequest",
-    subtitle: "Game Hub, Steam Library & Atlas",
+    subtitle: "Game Hub, Steam & Atlas",
     pageTitle: "Sidequest — Game Hub, Steam Library & Interactive Atlas",
     badgeCls: "from-amber-400 to-yellow-600 text-slate-950",
     activeNavCls: "bg-amber-500/15 text-amber-300 border border-amber-500/30",

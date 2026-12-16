@@ -289,7 +289,7 @@ export const PlayerCardDrawer: React.FC<Props> = ({
                     </span>
                     {p.adp_delta !== null && p.adp_delta !== undefined && Math.abs(p.adp_delta) >= 0.5 && (
                       <span
-                        className={`px-1.5 py-0.2 rounded text-[10px] font-bold tabular-nums ${
+                        className={`px-1.5 py-0.5 rounded text-[10px] font-bold tabular-nums ${
                           p.adp_delta > 0
                             ? "bg-emerald-500/15 text-emerald-300"
                             : "bg-rose-500/15 text-rose-300"
@@ -949,7 +949,7 @@ export const PlayerCardDrawer: React.FC<Props> = ({
                               {(art.topics || []).map((t) => (
                                 <span
                                   key={t}
-                                  className="px-1.5 py-0.2 rounded bg-slate-900 border border-slate-700 text-slate-300 uppercase"
+                                  className="px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-slate-300 uppercase"
                                 >
                                   {t}
                                 </span>

@@ -15,6 +15,12 @@ from .ai import (
 )
 from .market_data import fetch_extended_quotes
 from .markets import get_cached_markets_state, get_markets_overview, summarize_opening_tape_for_ai
+from .playbook import (
+    format_investor_profile_for_ai,
+    format_investor_profile_prompt_block,
+    get_investor_profile,
+    normalize_sleeve,
+)
 from .portfolio import (
     PORTFOLIO_REVIEW_CACHE_KEY,
     _ensure_stock_row,
@@ -111,9 +117,16 @@ def get_prebuy_summary(
     owned_rows = conn.execute("SELECT symbol FROM portfolio_holdings").fetchall()
     owned_syms = {str(r["symbol"]).upper() for r in owned_rows}
 
+    profile = get_investor_profile(conn)
+    perm_buf = float(profile.get("permanent_cash_buffer_usd") or 0.0)
+    deployable_cash = round(max(0.0, cash - perm_buf), 2)
+    min_upside_pct = float(profile.get("min_upside_to_base_pct") or 18.0)
+    min_rr_val = float(profile.get("min_asymmetry_rr") or 1.75)
+
     rows = conn.execute(
         """
-        SELECT p.symbol, p.stage, p.target_entry, p.stop_loss, p.price_target,
+        SELECT p.symbol, p.stage, COALESCE(p.sleeve, 'core') AS sleeve,
+               p.target_entry, p.stop_loss, p.price_target,
                p.planned_amount, p.notes, p.tranches_filled, p.initial_planned_amount,
                p.added_at, p.updated_at,
                s.name, s.sector, s.price, s.change, s.change_pct, s.day_low, s.day_high,
@@ -123,6 +136,7 @@ def get_prebuy_summary(
                s.volume, s.avg_vol, s.week52_high, s.next_earnings_date,
                s.model_bear_target, s.model_base_target, s.model_bull_target,
                s.model_asymmetry_rr, s.cycle_risk_level, s.durability_score, s.model_updated_at,
+               COALESCE(s.model_pt_is_custom, 0) AS model_pt_is_custom,
                s.in_watchlist
         FROM prebuy_items p
         LEFT JOIN stocks s ON s.symbol = p.symbol
@@ -270,6 +284,22 @@ def get_prebuy_summary(
             price, r["model_bear_target"], r["model_base_target"]
         )
         stored_rr = _to_float_opt(r["model_asymmetry_rr"])
+        eff_rr = live_rr if live_up is not None else (live_rr if live_rr is not None else stored_rr)
+
+        meets_hurdle: Optional[bool] = None
+        hurdle_note: Optional[str] = None
+        if live_up is not None:
+            up_pct = live_up * 100.0
+            up_ok = up_pct >= min_upside_pct
+            rr_ok = eff_rr is None or eff_rr >= min_rr_val
+            meets_hurdle = up_ok and rr_ok
+            if meets_hurdle:
+                rr_txt = f" & {eff_rr:.2f}R" if eff_rr is not None else ""
+                hurdle_note = f"Meets >={min_upside_pct:.0f}% PT{rr_txt}"
+            elif not up_ok:
+                hurdle_note = f"+{up_pct:.1f}% PT (<{min_upside_pct:.0f}% min)"
+            elif eff_rr is not None:
+                hurdle_note = f"{eff_rr:.2f}R (<{min_rr_val:.2f}R min)"
 
         items.append(
             {
@@ -277,6 +307,7 @@ def get_prebuy_summary(
                 "name": r["name"],
                 "sector": r["sector"],
                 "stage": stage,
+                "sleeve": normalize_sleeve(r["sleeve"]),
                 "target_entry": target_entry,
                 "stop_loss": stop_loss,
                 "price_target": price_target,
@@ -327,6 +358,9 @@ def get_prebuy_summary(
                 "cycle_risk_level": r["cycle_risk_level"],
                 "durability_score": int(r["durability_score"]) if r["durability_score"] is not None else None,
                 "model_updated_at": r["model_updated_at"],
+                "model_pt_is_custom": bool(r["model_pt_is_custom"]),
+                "meets_buy_hurdle": meets_hurdle,
+                "hurdle_note": hurdle_note,
                 "model_pt_summary": format_model_pt_summary(
                     r["cycle_risk_level"],
                     r["model_bear_target"],
@@ -482,6 +516,10 @@ def get_prebuy_summary(
         "stale_count": stale_count,
         "earnings_warning_count": earnings_warning_count,
         "portfolio_cash": round(cash, 2),
+        "permanent_cash_buffer_usd": round(perm_buf, 2),
+        "deployable_cash_usd": deployable_cash,
+        "min_upside_to_base_pct": round(min_upside_pct, 1),
+        "min_asymmetry_rr": round(min_rr_val, 2),
         "total_planned_amount": total_planned_rounded,
         "cash_remaining_after_plan": round(cash - total_planned_rounded, 2),
         "extended_session": extended_session,
@@ -498,6 +536,7 @@ def upsert_prebuy_item(
     conn: sqlite3.Connection,
     symbol: str,
     stage: str = "ready",
+    sleeve: str = "core",
     target_entry: Optional[float] = None,
     stop_loss: Optional[float] = None,
     price_target: Optional[float] = None,
@@ -510,6 +549,7 @@ def upsert_prebuy_item(
     norm_stage = (stage or "ready").strip().lower()
     if norm_stage not in VALID_PREBUY_STAGES:
         raise ValueError(f"Invalid Pre-Buy stage '{stage}'. Must be ready, pullback, or researching.")
+    norm_sleeve = normalize_sleeve(sleeve)
 
     t_entry = _validate_non_negative_opt(target_entry, "Target entry")
     s_loss = _validate_non_negative_opt(stop_loss, "Stop loss")
@@ -548,11 +588,12 @@ def upsert_prebuy_item(
     conn.execute(
         """
         INSERT INTO prebuy_items (
-            symbol, stage, target_entry, stop_loss, price_target, planned_amount, notes,
+            symbol, stage, sleeve, target_entry, stop_loss, price_target, planned_amount, notes,
             tranches_filled, initial_planned_amount, added_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
         ON CONFLICT(symbol) DO UPDATE SET
             stage = excluded.stage,
+            sleeve = excluded.sleeve,
             target_entry = excluded.target_entry,
             stop_loss = excluded.stop_loss,
             price_target = excluded.price_target,
@@ -561,7 +602,7 @@ def upsert_prebuy_item(
             notes = excluded.notes,
             updated_at = excluded.updated_at
         """,
-        (sym, norm_stage, t_entry, s_loss, p_target, p_amt, clean_notes, p_amt, now_iso, now_iso),
+        (sym, norm_stage, norm_sleeve, t_entry, s_loss, p_target, p_amt, clean_notes, p_amt, now_iso, now_iso),
     )
     _invalidate_prebuy_ranker(conn)
     conn.commit()
@@ -584,6 +625,8 @@ def update_prebuy_item(
         if norm_stage not in VALID_PREBUY_STAGES:
             raise ValueError(f"Invalid Pre-Buy stage '{norm_stage}'.")
         updates["stage"] = norm_stage
+    if "sleeve" in fields and fields["sleeve"] is not None:
+        updates["sleeve"] = normalize_sleeve(fields["sleeve"])
     if "target_entry" in fields:
         updates["target_entry"] = _validate_non_negative_opt(fields["target_entry"], "Target entry")
     if "stop_loss" in fields:
@@ -768,7 +811,7 @@ def promote_prebuy_to_portfolio(
 
     prebuy_row = conn.execute(
         """
-        SELECT stage, target_entry, stop_loss, price_target, planned_amount, notes,
+        SELECT stage, COALESCE(sleeve, 'core') AS sleeve, target_entry, stop_loss, price_target, planned_amount, notes,
                tranches_filled, initial_planned_amount
         FROM prebuy_items WHERE symbol = ?
         """,
@@ -800,10 +843,11 @@ def promote_prebuy_to_portfolio(
     prebuy_target = _to_float_opt(prebuy_row["price_target"])
     staged_entry = _to_float_opt(prebuy_row["target_entry"])
     staged_stage = str(prebuy_row["stage"] or "ready").lower()
+    staged_sleeve = normalize_sleeve(prebuy_row["sleeve"])
     tranche_num = int(prebuy_row["tranches_filled"] or 0) + 1
 
     existing_holding = conn.execute(
-        "SELECT shares, avg_cost, stop_loss, price_target, notes FROM portfolio_holdings WHERE symbol = ?",
+        "SELECT shares, avg_cost, stop_loss, price_target, notes, COALESCE(sleeve, 'core') AS sleeve FROM portfolio_holdings WHERE symbol = ?",
         (sym,),
     ).fetchone()
 
@@ -834,6 +878,7 @@ def promote_prebuy_to_portfolio(
                 commit=False,
                 stop_loss=eff_stop,
                 price_target=eff_target,
+                sleeve=normalize_sleeve(existing_holding["sleeve"], default=staged_sleeve),
                 log_tx=False,
             )
         else:
@@ -848,6 +893,7 @@ def promote_prebuy_to_portfolio(
                 commit=False,
                 stop_loss=eff_stop,
                 price_target=eff_target,
+                sleeve=staged_sleeve,
                 log_tx=False,
             )
 
@@ -1271,6 +1317,9 @@ def generate_prebuy_ranker(
             "sector": it["sector"],
             "candidate_source": "both" if held_h else "prebuy",
             "stage": it["stage"],
+            "sleeve": it.get("sleeve") or "core",
+            "meets_buy_hurdle": it.get("meets_buy_hurdle"),
+            "hurdle_note": it.get("hurdle_note"),
             "price": it["price"],
             "target_entry": it["target_entry"],
             "pct_to_entry": it["pct_to_entry"],
@@ -1336,6 +1385,7 @@ def generate_prebuy_ranker(
                 "sector": h.get("sector"),
                 "candidate_source": "portfolio",
                 "stage": "portfolio_holding",
+                "sleeve": h.get("sleeve") or "core",
                 "in_portfolio": True,
                 "current_weight_pct": h.get("weight_pct"),
                 "target_weight_pct": h.get("target_weight_pct"),
@@ -1391,21 +1441,33 @@ def generate_prebuy_ranker(
 
     portfolio_ctx = {
         "cash": portfolio["cash"],
+        "permanent_cash_buffer_usd": portfolio.get("permanent_cash_buffer_usd", 0.0),
+        "deployable_cash_usd": portfolio.get("deployable_cash_usd", portfolio["cash"]),
+        "max_sector_weight_pct": portfolio.get("max_sector_weight_pct", 35.0),
+        "sector_cap_breaches": portfolio.get("sector_cap_breaches", []),
         "equities_value": portfolio["equities_value"],
         "total_value": portfolio["total_value"],
         "weighted_score": portfolio["weighted_score"],
         "weighted_beta": portfolio["weighted_beta"],
+        "target_beta_band": [
+            portfolio.get("target_beta_min", 0.85),
+            portfolio.get("target_beta_max", 1.15),
+        ],
         "sector_weights_pct": sector_weights,
         "holdings": [
             {
                 "symbol": h["symbol"],
                 "sector": h["sector"],
+                "sleeve": h.get("sleeve") or "core",
                 "weight_pct": h["weight_pct"],
                 "composite_score": h["composite_score"],
             }
             for h in portfolio["holdings"]
         ],
     }
+
+    investor_block = format_investor_profile_prompt_block(conn, cash=portfolio.get("cash"))
+    investor_ctx = format_investor_profile_for_ai(conn, cash=portfolio.get("cash"))
 
     portfolio_scope_note = (
         "This is a COMPREHENSIVE opportunity-cost ranking: prebuy_candidates includes BOTH staged Pre-Buy ideas (candidate_source: 'prebuy' or 'both') AND current portfolio holdings (candidate_source: 'portfolio'). "
@@ -1418,10 +1480,13 @@ def generate_prebuy_ranker(
 
     prompt = (
         "You are an institutional equity portfolio manager ranking a trader's Pre-Buy Watch Queue.\n"
-        "Compare the staged Pre-Buy candidates against the trader's current portfolio holdings, sector concentration, available cash, valuations, cycle-adjusted Model Price Targets (model_upside_pct, model_asymmetry_rr, cycle_risk_level, durability_score), technical setup, buy-zone status, reward-to-risk, upcoming earnings risk, any cached_ai_memo deep-dive verdicts, the 23x5 opening_tape regime, and live extended-hours triggers (ext_in_buy_zone / ext_pct_to_entry). "
-        "Favor high-asymmetry positive-upside setups with manageable cycle risk. Factor opening_tape (e.g., Risk-Off Open / Soft Open vs Risk-On Open) and any ext_in_buy_zone triggers into action selection and cash_plan pacing (such as staging tranches into opening volatility rather than deploying 100% at the bell or chasing gap-ups).\n"
+        "Compare the staged Pre-Buy candidates against the trader's current portfolio holdings, sector concentration, deployable cash (respecting the permanent safety cash buffer), valuations, cycle-adjusted Model Price Targets (model_upside_pct, model_asymmetry_rr, cycle_risk_level, durability_score), buy-hurdle compliance (meets_buy_hurdle), holding sleeves (core vs swing vs turnaround), technical setup, buy-zone status, reward-to-risk, upcoming earnings risk, any cached_ai_memo deep-dive verdicts, the 23x5 opening_tape regime, and live extended-hours triggers (ext_in_buy_zone / ext_pct_to_entry). "
+        "Respect the Opportunistic Barbell Cash Reserve (size suggested_allocation strictly within deployable_cash_usd and never recommend dipping into permanent_cash_buffer_usd). "
+        "Respect sector_cap_breaches and do NOT mark stocks with meets_buy_hurdle == false as 'Buy Now' unless explicitly justified as a strategic core override. "
+        "Factor opening_tape (e.g., Risk-Off Open / Soft Open vs Risk-On Open) and any ext_in_buy_zone triggers into action selection and cash_plan pacing (such as staging tranches into opening volatility rather than deploying 100% at the bell or chasing gap-ups).\n"
         f"{portfolio_scope_note}\n"
-        f"Context:\n{json.dumps({'prebuy_candidates': staged_ctx, 'total_planned_amount': prebuy['total_planned_amount'], 'extended_in_buy_zone_count': prebuy.get('extended_in_buy_zone_count', 0), 'include_portfolio': include_portfolio, 'portfolio': portfolio_ctx, 'market_sentiment': sentiment_ctx, 'opening_tape': opening_tape_ctx}, default=str)}\n\n"
+        f"{investor_block}\n\n"
+        f"Context:\n{json.dumps({'prebuy_candidates': staged_ctx, 'total_planned_amount': prebuy['total_planned_amount'], 'extended_in_buy_zone_count': prebuy.get('extended_in_buy_zone_count', 0), 'include_portfolio': include_portfolio, 'portfolio': portfolio_ctx, 'investor_playbook': investor_ctx, 'market_sentiment': sentiment_ctx, 'opening_tape': opening_tape_ctx}, default=str)}\n\n"
         "Return a valid JSON object with these exact keys:\n"
         '- "headline": crisp 1-sentence actionable takeaway summarizing top priority buy(s)\n'
         '- "summary": 2-3 sentences evaluating queue quality, buy-zone readiness, sector overlap vs existing holdings, and cash pacing\n'

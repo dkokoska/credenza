@@ -35,6 +35,7 @@ import type {
   PortfolioHistoryResponse,
   PortfolioSummaryResponse,
   PortfolioTransactionItem,
+  PositionSleeve,
   ClosedTradesScorecardResponse,
   PreBuyAiRankResponse,
   PreBuyPromoteResponse,
@@ -42,6 +43,12 @@ import type {
   PreBuyStage,
   PreBuySummaryResponse,
   PreBuyTradeImpactResponse,
+  InvestorProfileSettings,
+  PtBuilderContextResponse,
+  PtBuilderInputs,
+  PtBuilderOutput,
+  PtCustomSummaryItem,
+  ScoringOverviewResponse,
   SecFilingDiffResponse,
   SecFilingsResponse,
   SecQuarterlyFilingsFeedResponse,
@@ -137,6 +144,8 @@ export const api = {
       body: JSON.stringify({ notes }),
     }),
   getSettings: () => request<SettingsModel>("/api/settings"),
+  getScoringOverview: (limit = 20) =>
+    request<ScoringOverviewResponse>(`/api/settings/scoring-overview?limit=${limit}`),
   saveSettings: (settings: SettingsModel) =>
     request<SettingsModel>("/api/settings", {
       method: "PUT",
@@ -232,6 +241,10 @@ export const api = {
     request<StockAlertsResponse>(`/api/stocks/alerts/${encodeURIComponent(alertId)}/dismiss`, {
       method: "POST",
     }),
+  dismissAllStockAlerts: () =>
+    request<StockAlertsResponse>("/api/stocks/alerts/dismiss-all", {
+      method: "POST",
+    }),
   getPortfolio: (includeExtended = false, forceExtended = false) => {
     const params = new URLSearchParams();
     if (includeExtended) params.set("include_extended", "true");
@@ -246,6 +259,7 @@ export const api = {
     stop_loss?: number | null;
     price_target?: number | null;
     target_weight_pct?: number | null;
+    sleeve?: PositionSleeve | string;
     adjust_cash?: boolean;
     notes: string;
   }) =>
@@ -261,6 +275,7 @@ export const api = {
       stop_loss?: number | null;
       price_target?: number | null;
       target_weight_pct?: number | null;
+      sleeve?: PositionSleeve | string;
       adjust_cash?: boolean;
       execution_price?: number | null;
       notes: string;
@@ -269,6 +284,11 @@ export const api = {
     request<PortfolioSummaryResponse>(`/api/portfolio/holdings/${encodeURIComponent(symbol)}`, {
       method: "PUT",
       body: JSON.stringify(payload),
+    }),
+  updateHoldingSleeve: (symbol: string, sleeve: PositionSleeve | string) =>
+    request<PortfolioSummaryResponse>(`/api/portfolio/holdings/${encodeURIComponent(symbol)}/sleeve`, {
+      method: "PATCH",
+      body: JSON.stringify({ sleeve }),
     }),
   executePortfolioTrade: (
     symbol: string,
@@ -370,6 +390,7 @@ export const api = {
   upsertPreBuy: (payload: {
     symbol: string;
     stage?: PreBuyStage | string;
+    sleeve?: PositionSleeve | string;
     target_entry?: number | null;
     stop_loss?: number | null;
     price_target?: number | null;
@@ -384,6 +405,7 @@ export const api = {
     symbol: string,
     payload: {
       stage?: PreBuyStage | string;
+      sleeve?: PositionSleeve | string;
       target_entry?: number | null;
       stop_loss?: number | null;
       price_target?: number | null;
@@ -620,5 +642,36 @@ export const api = {
     request<GuardrailVerifyResponse>("/api/stocks/guardrails/verify", {
       method: "POST",
       body: JSON.stringify(payload),
+    }),
+  getPtBuilderCustomList: () =>
+    request<PtCustomSummaryItem[]>("/api/stocks/pt-builder/custom"),
+  getPtBuilderContext: (symbol: string, liveRefresh = false) =>
+    request<PtBuilderContextResponse>(
+      `/api/stocks/pt-builder/${encodeURIComponent(symbol)}${liveRefresh ? "?live_refresh=true" : ""}`
+    ),
+  previewPtBuilder: (symbol: string, inputs: PtBuilderInputs) =>
+    request<PtBuilderOutput>("/api/stocks/pt-builder/preview", {
+      method: "POST",
+      body: JSON.stringify({ symbol, inputs }),
+    }),
+  publishCustomPt: (symbol: string, inputs: PtBuilderInputs) =>
+    request<PtBuilderContextResponse>(`/api/stocks/pt-builder/${encodeURIComponent(symbol)}/publish`, {
+      method: "POST",
+      body: JSON.stringify({ inputs }),
+    }),
+  resetCustomPt: (symbol: string) =>
+    request<PtBuilderContextResponse>(`/api/stocks/pt-builder/${encodeURIComponent(symbol)}`, {
+      method: "DELETE",
+    }),
+  getInvestorPlaybook: () =>
+    request<InvestorProfileSettings>("/api/settings/playbook"),
+  saveInvestorPlaybook: (payload: InvestorProfileSettings) =>
+    request<InvestorProfileSettings>("/api/settings/playbook", {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+  importMetisPlaybookRules: () =>
+    request<InvestorProfileSettings>("/api/settings/playbook/import-metis", {
+      method: "POST",
     }),
 };

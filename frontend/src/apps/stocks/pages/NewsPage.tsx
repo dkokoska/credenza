@@ -404,7 +404,7 @@ export const NewsPage: React.FC<Props> = ({
           <Newspaper className="w-3.5 h-3.5" />
           News &amp; Filings
           {data && (
-            <span className="px-1.5 py-0.2 rounded bg-slate-900/90 text-[10px] text-slate-300 tabular-nums">
+            <span className="px-1.5 py-0.5 rounded bg-slate-900/90 text-[10px] text-slate-300 tabular-nums">
               {data.articles.length}
             </span>
           )}
@@ -893,7 +893,7 @@ export const NewsPage: React.FC<Props> = ({
                           className="flex items-center gap-2 text-[11px] text-slate-400 hover:text-cyan-300 group"
                         >
                           <span
-                            className={`px-1 py-0.2 rounded border text-[9px] font-bold shrink-0 ${publisherBadgeStyle(
+                            className={`px-1 py-0.5 rounded border text-[9px] font-bold shrink-0 ${publisherBadgeStyle(
                               rel.publisher
                             )}`}
                           >

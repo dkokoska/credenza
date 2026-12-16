@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { Bell, ChevronDown, Lock, RefreshCw, Search, Shield, TrendingDown, TrendingUp, X, Zap } from "lucide-react";
+import { Bell, ChevronDown, Lock, RefreshCw, Search, Shield, Trash2, TrendingDown, TrendingUp, X, Zap } from "lucide-react";
 import type { StockTab } from "../StocksApp";
 import type { OpeningTapeSignal, StockAlertsResponse, StockSummary } from "../types";
 import { fmtIndex, fmtPct, fmtPrice } from "../utils/format";
@@ -16,6 +16,7 @@ interface Props {
   onRefresh: () => void;
   onSearchTicker: (symbol: string) => void;
   onDismissAlert?: (alertId: string) => void;
+  onDismissAllAlerts?: () => void;
   onNavigateTab?: (tab: StockTab) => void;
   onOpenMarkets?: () => void;
   alphaPinEnabled?: boolean;
@@ -58,6 +59,7 @@ export const BenchmarkBar: React.FC<Props> = ({
   onRefresh,
   onSearchTicker,
   onDismissAlert,
+  onDismissAllAlerts,
   onNavigateTab,
   onOpenMarkets,
   alphaPinEnabled = false,
@@ -345,7 +347,7 @@ export const BenchmarkBar: React.FC<Props> = ({
             <Bell className="w-4 h-4" />
             {(alerts?.total_count ?? 0) > 0 && (
               <span
-                className={`ml-1 px-1.5 py-0.2 rounded-full text-[10px] font-bold tabular-nums ${
+                className={`ml-1 px-1.5 py-0.5 rounded-full text-[10px] font-bold tabular-nums ${
                   (alerts?.critical_count ?? 0) > 0
                     ? "bg-rose-500 text-white"
                     : (alerts?.warning_count ?? 0) > 0
@@ -364,13 +366,32 @@ export const BenchmarkBar: React.FC<Props> = ({
                 <span className="text-xs font-bold uppercase tracking-wider text-slate-200">
                   Live Alpha Alerts ({alerts?.total_count ?? 0})
                 </span>
-                <button
-                  type="button"
-                  onClick={() => setAlertsOpen(false)}
-                  className="p-0.5 text-slate-400 hover:text-slate-200"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
+                <div className="flex items-center gap-1">
+                  {onDismissAllAlerts && (alerts?.total_count ?? 0) > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onDismissAllAlerts();
+                        setAlertsOpen(false);
+                      }}
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium text-slate-300 hover:text-rose-200 hover:bg-rose-500/15 border border-slate-700/80 hover:border-rose-500/40 transition"
+                      title="Clear all alerts and close"
+                      aria-label="Clear all alerts and close"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                      <span>Clear</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setAlertsOpen(false)}
+                    className="p-1 rounded text-slate-400 hover:text-slate-200 hover:bg-slate-800/80 transition"
+                    title="Close without clearing"
+                    aria-label="Close without clearing"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
               </div>
               <div className="max-h-80 overflow-y-auto divide-y divide-slate-800/70">
                 {!alerts || alerts.alerts.length === 0 ? (
@@ -509,8 +530,29 @@ export const BenchmarkBar: React.FC<Props> = ({
         </div>
 
         {(onLockAlpha || onOpenPinSettings) && (
-          <div className="flex items-center gap-1 shrink-0">
-            {alphaPinEnabled && onLockAlpha && (
+          <div className="flex items-center shrink-0">
+            {alphaPinEnabled && onLockAlpha && onOpenPinSettings ? (
+              <div className="inline-flex items-stretch rounded-lg border border-amber-500/35 bg-amber-500/15 overflow-hidden shrink-0">
+                <button
+                  type="button"
+                  onClick={onLockAlpha}
+                  title="Lock Alpha now (requires PIN to re-open)"
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 hover:bg-amber-500/25 text-amber-200 text-xs font-semibold transition"
+                >
+                  <Lock className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Lock</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={onOpenPinSettings}
+                  title="Manage Alpha PIN Lock"
+                  aria-label="Manage Alpha PIN Lock"
+                  className="inline-flex items-center justify-center px-2 border-l border-amber-500/35 hover:bg-amber-500/25 text-amber-200/80 hover:text-amber-100 transition"
+                >
+                  <Shield className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            ) : alphaPinEnabled && onLockAlpha ? (
               <button
                 type="button"
                 onClick={onLockAlpha}
@@ -520,22 +562,17 @@ export const BenchmarkBar: React.FC<Props> = ({
                 <Lock className="w-3.5 h-3.5" />
                 <span className="hidden sm:inline">Lock</span>
               </button>
-            )}
-            {onOpenPinSettings && (
+            ) : onOpenPinSettings ? (
               <button
                 type="button"
                 onClick={onOpenPinSettings}
                 title={alphaPinEnabled ? "Manage Alpha PIN Lock" : "Set Alpha PIN Lock"}
-                className={`inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border text-xs font-medium transition ${
-                  alphaPinEnabled
-                    ? "border-slate-700 bg-slate-900 hover:bg-slate-800 text-slate-300"
-                    : "border-slate-700/80 bg-slate-900/70 hover:bg-slate-800 text-slate-400 hover:text-cyan-300"
-                }`}
+                className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border border-slate-700/80 bg-slate-900/70 hover:bg-slate-800 text-slate-400 hover:text-cyan-300 text-xs font-medium transition"
               >
                 <Shield className="w-3.5 h-3.5" />
-                {!alphaPinEnabled && <span className="hidden sm:inline">PIN</span>}
+                <span className="hidden sm:inline">PIN</span>
               </button>
-            )}
+            ) : null}
           </div>
         )}
       </div>

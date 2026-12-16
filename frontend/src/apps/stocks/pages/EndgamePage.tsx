@@ -681,7 +681,7 @@ export const EndgamePage: React.FC<Props> = ({
               {t.icon}
               {t.label}
               {t.id === "ai" && review && (
-                <span className={`px-1.5 py-0.2 rounded border text-[10px] font-bold ${gradeBadgeStyle(review.grade)}`}>
+                <span className={`px-1.5 py-0.5 rounded border text-[10px] font-bold ${gradeBadgeStyle(review.grade)}`}>
                   {review.grade}
                 </span>
               )}

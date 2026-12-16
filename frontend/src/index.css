@@ -165,6 +165,17 @@
   border-bottom: 1px solid #334155;
 }
 
+.broadsheet-dropcap::first-letter {
+  float: left;
+  font-family: Georgia, Cambria, "Times New Roman", Times, serif;
+  font-size: 3.1rem;
+  line-height: 0.84;
+  padding-right: 0.5rem;
+  padding-top: 0.15rem;
+  font-weight: 700;
+  color: #fde68a;
+}
+
 /* Suite Dark Themes (matches Companion Dock palettes while remaining independent) */
 [data-credenza-theme="oled"] {
   --cz-canvas: #000000;

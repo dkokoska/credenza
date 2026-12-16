@@ -91,6 +91,9 @@ export const curatedListsApi = {
     file: File,
     meta?: { title?: string; source_name?: string; source_url?: string }
   ): Promise<CuratedListSummary> => {
+    if (import.meta.env.VITE_DEMO_MODE === "true") {
+      throw new Error("Screenshot import requires a local Credenza server with Vision AI.");
+    }
     const fd = new FormData();
     fd.append("file", file);
     if (meta?.title) fd.append("title", meta.title);

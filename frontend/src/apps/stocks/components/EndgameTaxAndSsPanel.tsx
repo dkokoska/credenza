@@ -176,7 +176,7 @@ export const EndgameTaxAndSsPanel: React.FC<Props> = ({
                   <td className="py-1.5 px-2 font-bold text-slate-200">
                     {row.label}
                     {row.is_active && (
-                      <span className="ml-1.5 px-1 py-0.2 rounded bg-cyan-500/20 text-cyan-300 text-[9px]">
+                      <span className="ml-1.5 px-1 py-0.5 rounded bg-cyan-500/20 text-cyan-300 text-[9px]">
                         ACTIVE
                       </span>
                     )}

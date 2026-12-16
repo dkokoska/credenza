@@ -360,7 +360,7 @@ export const QueuePage: React.FC<Props> = ({
 
                 <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
                   <span
-                    className={`px-1.5 py-0.2 rounded uppercase font-semibold inline-flex items-center gap-1 ${
+                    className={`px-1.5 py-0.5 rounded uppercase font-semibold inline-flex items-center gap-1 ${
                       isSports
                         ? "bg-amber-500/20 border border-amber-500/40 text-amber-200"
                         : "bg-slate-800 text-slate-300"
@@ -373,7 +373,7 @@ export const QueuePage: React.FC<Props> = ({
                     <span className="text-slate-400">{formatQueueDateOrYear(item.year)}</span>
                   )}
                   {item.services.map((sid) => (
-                    <span key={sid} className={`px-1.5 py-0.2 rounded border ${serviceBadgeCls(sid)}`}>
+                    <span key={sid} className={`px-1.5 py-0.5 rounded border ${serviceBadgeCls(sid)}`}>
                       {serviceLabel(sid)}
                     </span>
                   ))}
@@ -386,7 +386,7 @@ export const QueuePage: React.FC<Props> = ({
                           ? "Open live stream in pop-out browser window"
                           : `Search & Play ${item.title} on ${serviceLabel(item.services[0])}`
                       }
-                      className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 text-emerald-200 font-semibold"
+                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 text-emerald-200 font-semibold"
                     >
                       <Play className="w-2.5 h-2.5" />
                       Play
@@ -397,7 +397,7 @@ export const QueuePage: React.FC<Props> = ({
                       type="button"
                       onClick={() => setSelectedGame({ league: sportLeague, eventId: sportEventId })}
                       title="Open in-app GameCenter"
-                      className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-cyan-200 font-semibold"
+                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-cyan-200 font-semibold"
                     >
                       <Activity className="w-2.5 h-2.5" />
                       GameCenter
@@ -408,7 +408,7 @@ export const QueuePage: React.FC<Props> = ({
                       type="button"
                       onClick={() => void handleLaunchServiceOnTv(item.services[0])}
                       title={`Open ${serviceLabel(item.services[0])} on ${activeTv.name}`}
-                      className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-cyan-200 font-semibold"
+                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-cyan-200 font-semibold"
                     >
                       <Tv className="w-2.5 h-2.5" />
                       TV

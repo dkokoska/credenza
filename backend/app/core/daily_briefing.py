@@ -1,20 +1,49 @@
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
 import hashlib
 import json
+import os
 from pathlib import Path
 import sqlite3
+import threading
+import time
 from typing import Any, Dict, List, Optional, Tuple
 from zoneinfo import ZoneInfo
 
 from .alpha_lock import ALPHA_LOCKED_NUDGE_CATEGORIES
 from .database import get_connection, get_core_settings
+from .great_reads import get_cached_great_reads
 from .metis_db import get_metis_config, get_task_rollup_summary, list_nudges
 from .plugins import discover_app_plugins
 from .scheduler import get_jobs_status_snapshot
 
 _ET_TZ = ZoneInfo("America/New_York")
+_BRIEFING_SNAPSHOT_TTL_SEC = 45.0
+_BRIEFING_CACHE_LOCK = threading.Lock()
+_BRIEFING_SNAPSHOT_CACHE: Dict[Tuple[str, str, bool, bool], Tuple[float, Dict[str, Any]]] = {}
+
+
+def invalidate_daily_briefing_cache() -> None:
+    """Clear the short-lived in-memory Front Page snapshot cache."""
+    with _BRIEFING_CACHE_LOCK:
+        _BRIEFING_SNAPSHOT_CACHE.clear()
+
+
+def _resolve_sqlite_file_path(conn: sqlite3.Connection) -> Optional[Path]:
+    try:
+        rows = conn.execute("PRAGMA database_list").fetchall()
+        for r in rows:
+            name = r["name"] if hasattr(r, "keys") else r[1]
+            fname = r["file"] if hasattr(r, "keys") else r[2]
+            if name == "main" and fname:
+                p = Path(str(fname))
+                if p.exists():
+                    return p
+    except Exception:
+        pass
+    return None
 
 
 def _eastern_now(now_utc: Optional[datetime] = None) -> datetime:
@@ -546,6 +575,7 @@ def _build_trips_section(now_et: datetime, *, enabled: bool) -> Dict[str, Any]:
 from ..apps.photos.quality import evaluate_photo_showcase_quality
 
 _FRONT_PAGE_PHOTO_DAILY_SKIPS_KEY = "front_page_photo_daily_skips"
+_FRONT_PAGE_PHOTO_DAILY_CACHE_KEY = "front_page_photo_daily_cache"
 
 
 def _get_daily_skipped_photo_ids(core_conn: sqlite3.Connection, today_et: str) -> List[int]:
@@ -606,27 +636,104 @@ def _resolve_photos_db_file(core_conn: sqlite3.Connection) -> Optional[Path]:
     return fb_db if fb_db.exists() else None
 
 
-def _build_photos_section(
+def _load_daily_photo_cache(
     core_conn: sqlite3.Connection,
-    now_et: datetime,
     *,
-    enabled: bool,
+    today_et: str,
+    skip_sig: str,
+    db_path: str,
+) -> Optional[Dict[str, Any]]:
+    try:
+        row = core_conn.execute(
+            "SELECT value FROM core_settings WHERE key = ? LIMIT 1",
+            (_FRONT_PAGE_PHOTO_DAILY_CACHE_KEY,),
+        ).fetchone()
+        if not row or not row["value"]:
+            return None
+        parsed = json.loads(row["value"])
+        if not isinstance(parsed, dict):
+            return None
+        if (
+            str(parsed.get("date_et") or "") != today_et
+            or str(parsed.get("skip_sig") or "") != skip_sig
+            or str(parsed.get("db_path") or "") != db_path
+        ):
+            return None
+        sec = parsed.get("section")
+        if isinstance(sec, dict) and sec.get("featured"):
+            return sec
+    except Exception:
+        pass
+    return None
+
+
+def _save_daily_photo_cache(
+    core_conn: sqlite3.Connection,
+    *,
+    today_et: str,
+    skip_sig: str,
+    db_path: str,
+    section: Dict[str, Any],
+) -> None:
+    try:
+        core_conn.execute(
+            "INSERT OR REPLACE INTO core_settings (key, value) VALUES (?, ?)",
+            (
+                _FRONT_PAGE_PHOTO_DAILY_CACHE_KEY,
+                json.dumps(
+                    {
+                        "date_et": today_et,
+                        "skip_sig": skip_sig,
+                        "db_path": db_path,
+                        "section": section,
+                    }
+                ),
+            ),
+        )
+        core_conn.commit()
+    except Exception:
+        pass
+
+
+def _attach_face_counts(pconn: sqlite3.Connection, rows: List[sqlite3.Row]) -> List[Dict[str, Any]]:
+    if not rows:
+        return []
+    pids = [int(r["id"]) for r in rows]
+    face_counts: Dict[int, int] = {}
+    try:
+        placeholders = ",".join("?" for _ in pids)
+        frows = pconn.execute(
+            f"SELECT photo_id, COUNT(*) AS cnt FROM photo_faces WHERE photo_id IN ({placeholders}) GROUP BY photo_id",
+            pids,
+        ).fetchall()
+        for fr in frows:
+            face_counts[int(fr["photo_id"])] = int(fr["cnt"] or 0)
+    except Exception:
+        pass
+    out: List[Dict[str, Any]] = []
+    for r in rows:
+        item = dict(r)
+        item["face_count"] = face_counts.get(int(r["id"]), 0)
+        out.append(item)
+    return out
+
+
+def _query_photos_section_from_db(
+    *,
+    db_file: Path,
+    now_et: datetime,
+    skipped_ids: set[int],
 ) -> Dict[str, Any]:
     section: Dict[str, Any] = {
-        "enabled": enabled,
+        "enabled": True,
         "total_photos": 0,
         "featured": None,
     }
-    if not enabled:
-        return section
-
     pconn = None
     try:
-        db_file = _resolve_photos_db_file(core_conn)
-        if db_file is None:
-            return section
-
-        pconn = get_connection(db_file)
+        pconn = sqlite3.connect(str(db_file), timeout=3.0, check_same_thread=False)
+        pconn.row_factory = sqlite3.Row
+        pconn.execute("PRAGMA busy_timeout=2500")
         cnt_row = pconn.execute(
             "SELECT COUNT(*) AS cnt FROM photos WHERE trashed = 0 AND media_type = 'photo'"
         ).fetchone()
@@ -638,17 +745,15 @@ def _build_photos_section(
         today_et = now_et.strftime("%Y-%m-%d")
         today_md = now_et.strftime("%m-%d")
         this_year = now_et.strftime("%Y")
-        skipped_ids = set(_get_daily_skipped_photo_ids(core_conn, today_et))
 
         photo_cols = """
             p.id, p.filename, p.ext, p.folder_rel, p.captured_date, p.location_label,
             p.ai_caption, p.ai_scene, p.ai_tags_json, p.ocr_text, p.palette_json,
             p.favorite, p.rating, p.flag, p.sharpness, p.width, p.height,
-            p.camera_make, p.camera_model, p.thumb_version,
-            (SELECT COUNT(*) FROM photo_faces f WHERE f.photo_id = p.id) AS face_count
+            p.camera_make, p.camera_model, p.thumb_version
         """
 
-        otd_rows = pconn.execute(
+        otd_raw = pconn.execute(
             f"""
             SELECT {photo_cols}
             FROM photos p
@@ -666,18 +771,19 @@ def _build_photos_section(
             """,
             (today_md, this_year),
         ).fetchall()
+        otd_rows = _attach_face_counts(pconn, otd_raw)
 
-        eligible_otd: List[Tuple[float, str, int, sqlite3.Row]] = []
+        eligible_otd: List[Tuple[float, str, int, Dict[str, Any]]] = []
         for r in otd_rows:
             pid_r = int(r["id"])
             if pid_r in skipped_ids:
                 continue
-            ok, sc = _evaluate_front_page_photo(r)
+            ok, sc = _evaluate_front_page_photo(r)  # type: ignore[arg-type]
             if ok:
                 eligible_otd.append((sc, str(r["captured_date"] or ""), pid_r, r))
         eligible_otd.sort(key=lambda item: (item[0], item[1], item[2]), reverse=True)
 
-        picked = None
+        picked: Optional[Dict[str, Any]] = None
         mode = "featured"
         years_ago: Optional[int] = None
         if eligible_otd:
@@ -688,7 +794,7 @@ def _build_photos_section(
             except Exception:
                 years_ago = None
         else:
-            pool_rows = pconn.execute(
+            pool_raw = pconn.execute(
                 f"""
                 SELECT {photo_cols}
                 FROM photos p
@@ -703,12 +809,13 @@ def _build_photos_section(
                 LIMIT 120
                 """
             ).fetchall()
-            eligible_pool: List[Tuple[float, int, sqlite3.Row]] = []
+            pool_rows = _attach_face_counts(pconn, pool_raw)
+            eligible_pool: List[Tuple[float, int, Dict[str, Any]]] = []
             for r in pool_rows:
                 pid_r = int(r["id"])
                 if pid_r in skipped_ids:
                     continue
-                ok, sc = _evaluate_front_page_photo(r)
+                ok, sc = _evaluate_front_page_photo(r)  # type: ignore[arg-type]
                 if ok:
                     eligible_pool.append((sc, pid_r, r))
             eligible_pool.sort(key=lambda item: (item[0], item[1]), reverse=True)
@@ -738,6 +845,56 @@ def _build_photos_section(
         if pconn is not None:
             pconn.close()
 
+    return section
+
+
+def _build_photos_section(
+    core_conn: sqlite3.Connection,
+    now_et: datetime,
+    *,
+    enabled: bool,
+    force_refresh: bool = False,
+) -> Dict[str, Any]:
+    section: Dict[str, Any] = {
+        "enabled": enabled,
+        "total_photos": 0,
+        "featured": None,
+    }
+    if not enabled:
+        return section
+
+    db_file = _resolve_photos_db_file(core_conn)
+    if db_file is None:
+        return section
+
+    today_et = now_et.strftime("%Y-%m-%d")
+    skipped_list = _get_daily_skipped_photo_ids(core_conn, today_et)
+    skip_sig = ",".join(str(x) for x in skipped_list)
+    db_path_str = str(db_file)
+
+    if not force_refresh:
+        cached = _load_daily_photo_cache(
+            core_conn,
+            today_et=today_et,
+            skip_sig=skip_sig,
+            db_path=db_path_str,
+        )
+        if cached is not None:
+            return cached
+
+    section = _query_photos_section_from_db(
+        db_file=db_file,
+        now_et=now_et,
+        skipped_ids=set(skipped_list),
+    )
+    if section.get("featured") is not None:
+        _save_daily_photo_cache(
+            core_conn,
+            today_et=today_et,
+            skip_sig=skip_sig,
+            db_path=db_path_str,
+            section=section,
+        )
     return section
 
 
@@ -777,7 +934,9 @@ def act_on_daily_briefing_photo(
             finally:
                 pconn.close()
 
-    return _build_photos_section(core_conn, now_et, enabled=True)
+    res = _build_photos_section(core_conn, now_et, enabled=True, force_refresh=True)
+    invalidate_daily_briefing_cache()
+    return res
 
 
 _DAILY_PUZZLE_META: List[Tuple[str, str, str]] = [
@@ -1214,7 +1373,16 @@ def generate_editors_note(
         (key, json.dumps(note)),
     )
     core_conn.commit()
+    invalidate_daily_briefing_cache()
     return {**note, "cached": False}
+
+
+def _run_plugin_briefing_with_own_conn(plugin: Any, core_db_path: Path, enabled: bool) -> Dict[str, Any]:
+    wconn = get_connection(core_db_path)
+    try:
+        return plugin.build_briefing_section(wconn, enabled)
+    finally:
+        wconn.close()
 
 
 def build_daily_briefing(
@@ -1222,6 +1390,7 @@ def build_daily_briefing(
     *,
     alpha_unlocked: bool,
     include_live_sports: bool = False,
+    force: bool = False,
     now_utc: Optional[datetime] = None,
 ) -> Dict[str, Any]:
     """Assemble a fast, cache-first suite-wide Credenza Daily Briefing across all active apps."""
@@ -1229,6 +1398,20 @@ def build_daily_briefing(
     if now_dt.tzinfo is None:
         now_dt = now_dt.replace(tzinfo=timezone.utc)
     now_et = _eastern_now(now_dt)
+    today_et = now_et.strftime("%Y-%m-%d")
+
+    core_db_path = _resolve_sqlite_file_path(core_conn)
+    db_key = str(core_db_path) if core_db_path is not None else "memory"
+    cache_key = (db_key, today_et, bool(alpha_unlocked), bool(include_live_sports))
+    in_tests = os.environ.get("CREDENZA_TESTING") == "1"
+
+    if not force and not in_tests and now_utc is None:
+        with _BRIEFING_CACHE_LOCK:
+            cached_entry = _BRIEFING_SNAPSHOT_CACHE.get(cache_key)
+            if cached_entry is not None:
+                cached_ts, cached_payload = cached_entry
+                if (time.monotonic() - cached_ts) < _BRIEFING_SNAPSHOT_TTL_SEC:
+                    return cached_payload
 
     core_cfg = get_core_settings(core_conn)
     enabled_apps = core_cfg.get("enabled_apps") or {}
@@ -1239,42 +1422,153 @@ def build_daily_briefing(
         and str(metis_cfg.get("telegram_allowed_chat_id") or "").strip()
     )
 
-    nudges_raw = list_nudges(core_conn, unread_only=True, limit=12)
-    filtered_nudges: List[Dict[str, Any]] = []
-    for n in nudges_raw:
-        if not alpha_unlocked and str(n.get("category") or "").strip().lower() in ALPHA_LOCKED_NUDGE_CATEGORIES:
-            continue
-        filtered_nudges.append(n)
-        if len(filtered_nudges) >= 6:
-            break
+    # Pre-check Darkroom daily photo cache on the main thread so workers never touch core_conn.
+    photos_enabled = bool(enabled_apps.get("photos", True))
+    photos_cached: Optional[Dict[str, Any]] = None
+    photos_db_file: Optional[Path] = None
+    photos_skipped_list: List[int] = []
+    photos_skip_sig = ""
+    if photos_enabled:
+        photos_db_file = _resolve_photos_db_file(core_conn)
+        if photos_db_file is not None:
+            photos_skipped_list = _get_daily_skipped_photo_ids(core_conn, today_et)
+            photos_skip_sig = ",".join(str(x) for x in photos_skipped_list)
+            if not force:
+                photos_cached = _load_daily_photo_cache(
+                    core_conn,
+                    today_et=today_et,
+                    skip_sig=photos_skip_sig,
+                    db_path=str(photos_db_file),
+                )
 
-    jobs_snap = get_jobs_status_snapshot(core_conn)
-    jobs_list = list(jobs_snap.get("jobs") or [])
-    running_jobs = [str(j.get("name") or j.get("id")) for j in jobs_list if j.get("running")]
-    errored_jobs = [
-        {"id": str(j.get("id")), "name": str(j.get("name") or j.get("id")), "error": str(j.get("last_error") or "")}
-        for j in jobs_list
-        if str(j.get("last_status") or "").lower() == "error"
+    plugins = [
+        p
+        for p in discover_app_plugins()
+        if p.briefing_key and p.build_briefing_section is not None
     ]
 
-    today_et = now_et.strftime("%Y-%m-%d")
+    # Run independent separate-DB section builders concurrently while main thread queries core_conn.
+    chef_sec: Optional[Dict[str, Any]] = None
+    trips_sec: Optional[Dict[str, Any]] = None
+    games_sec: Optional[Dict[str, Any]] = None
+    photos_sec: Optional[Dict[str, Any]] = photos_cached
+    plugin_secs: Dict[str, Any] = {}
 
-    try:
-        tasks_rollup = get_task_rollup_summary(core_conn, now_utc=now_dt)
-    except Exception:
-        tasks_rollup = {
-            "open_count": 0,
-            "overdue_count": 0,
-            "due_today_count": 0,
-            "upcoming_count": 0,
-            "todo_count": 0,
-            "overdue_items": [],
-            "due_today_items": [],
-            "upcoming_items": [],
-            "todos": [],
-        }
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        fut_chef = pool.submit(_build_chef_section, now_et, enabled=bool(enabled_apps.get("chef", True)))
+        fut_trips = pool.submit(_build_trips_section, now_et, enabled=bool(enabled_apps.get("trips", True)))
+        fut_games = pool.submit(_build_games_section, now_et, enabled=bool(enabled_apps.get("games", True)))
 
-    return {
+        fut_photos = None
+        if photos_enabled and photos_sec is None:
+            if photos_db_file is not None:
+                fut_photos = pool.submit(
+                    _query_photos_section_from_db,
+                    db_file=photos_db_file,
+                    now_et=now_et,
+                    skipped_ids=set(photos_skipped_list),
+                )
+            else:
+                photos_sec = {"enabled": True, "total_photos": 0, "featured": None}
+        elif not photos_enabled:
+            photos_sec = {"enabled": False, "total_photos": 0, "featured": None}
+
+        plugin_futs: Dict[str, Any] = {}
+        for _plugin in plugins:
+            p_enabled = bool(enabled_apps.get(_plugin.app_id, True))
+            if core_db_path is not None:
+                plugin_futs[_plugin.briefing_key] = pool.submit(
+                    _run_plugin_briefing_with_own_conn,
+                    _plugin,
+                    core_db_path,
+                    p_enabled,
+                )
+
+        # Main-thread core_conn sections run in parallel with the worker pool above
+        nudges_raw = list_nudges(core_conn, unread_only=True, limit=12)
+        filtered_nudges: List[Dict[str, Any]] = []
+        for n in nudges_raw:
+            if not alpha_unlocked and str(n.get("category") or "").strip().lower() in ALPHA_LOCKED_NUDGE_CATEGORIES:
+                continue
+            filtered_nudges.append(n)
+            if len(filtered_nudges) >= 6:
+                break
+
+        jobs_snap = get_jobs_status_snapshot(core_conn)
+        jobs_list = list(jobs_snap.get("jobs") or [])
+        running_jobs = [str(j.get("name") or j.get("id")) for j in jobs_list if j.get("running")]
+        errored_jobs = [
+            {"id": str(j.get("id")), "name": str(j.get("name") or j.get("id")), "error": str(j.get("last_error") or "")}
+            for j in jobs_list
+            if str(j.get("last_status") or "").lower() == "error"
+        ]
+
+        try:
+            tasks_rollup = get_task_rollup_summary(core_conn, now_utc=now_dt)
+        except Exception:
+            tasks_rollup = {
+                "open_count": 0,
+                "overdue_count": 0,
+                "due_today_count": 0,
+                "upcoming_count": 0,
+                "todo_count": 0,
+                "overdue_items": [],
+                "due_today_items": [],
+                "upcoming_items": [],
+                "todos": [],
+            }
+
+        alpha_sec = _build_alpha_section(
+            core_conn,
+            enabled=bool(enabled_apps.get("stocks", True)),
+            alpha_unlocked=alpha_unlocked,
+        )
+        briefcase_sec = _build_briefcase_section(
+            core_conn,
+            enabled=bool(enabled_apps.get("sitroom", True)),
+        )
+        watchroom_sec = _build_watchroom_section(
+            core_conn,
+            enabled=bool(enabled_apps.get("watchroom", True)),
+            include_live_sports=include_live_sports,
+        )
+        editorial_sec = get_cached_editors_note(
+            core_conn,
+            date_et=today_et,
+            alpha_unlocked=alpha_unlocked,
+        )
+        great_reads_sec = get_cached_great_reads(
+            core_conn,
+            today_et=today_et,
+            now_utc=now_dt,
+        )
+
+        # Fallback if core_conn is :memory: so plugin runs safely on main thread
+        for _plugin in plugins:
+            if _plugin.briefing_key not in plugin_futs:
+                plugin_secs[_plugin.briefing_key] = _plugin.build_briefing_section(
+                    core_conn,
+                    bool(enabled_apps.get(_plugin.app_id, True)),
+                )
+
+        # Collect concurrent worker futures
+        chef_sec = fut_chef.result()
+        trips_sec = fut_trips.result()
+        games_sec = fut_games.result()
+        if fut_photos is not None:
+            photos_sec = fut_photos.result()
+            if photos_sec.get("featured") is not None and photos_db_file is not None:
+                _save_daily_photo_cache(
+                    core_conn,
+                    today_et=today_et,
+                    skip_sig=photos_skip_sig,
+                    db_path=str(photos_db_file),
+                    section=photos_sec,
+                )
+        for pkey, pfut in plugin_futs.items():
+            plugin_secs[pkey] = pfut.result()
+
+    payload: Dict[str, Any] = {
         "meta": {
             "generated_at": now_dt.isoformat(),
             "date_et": today_et,
@@ -1283,50 +1577,16 @@ def build_daily_briefing(
             "alpha_locked": not alpha_unlocked,
             "telegram_ready": telegram_ready,
         },
-        "alpha": _build_alpha_section(
-            core_conn,
-            enabled=bool(enabled_apps.get("stocks", True)),
-            alpha_unlocked=alpha_unlocked,
-        ),
-        "briefcase": _build_briefcase_section(
-            core_conn,
-            enabled=bool(enabled_apps.get("sitroom", True)),
-        ),
-        "chef": _build_chef_section(
-            now_et,
-            enabled=bool(enabled_apps.get("chef", True)),
-        ),
-        "watchroom": _build_watchroom_section(
-            core_conn,
-            enabled=bool(enabled_apps.get("watchroom", True)),
-            include_live_sports=include_live_sports,
-        ),
-        **{
-            _plugin.briefing_key: _plugin.build_briefing_section(
-                core_conn,
-                bool(enabled_apps.get(_plugin.app_id, True)),
-            )
-            for _plugin in discover_app_plugins()
-            if _plugin.briefing_key and _plugin.build_briefing_section is not None
-        },
-        "trips": _build_trips_section(
-            now_et,
-            enabled=bool(enabled_apps.get("trips", True)),
-        ),
-        "photos": _build_photos_section(
-            core_conn,
-            now_et,
-            enabled=bool(enabled_apps.get("photos", True)),
-        ),
-        "games": _build_games_section(
-            now_et,
-            enabled=bool(enabled_apps.get("games", True)),
-        ),
-        "editorial": get_cached_editors_note(
-            core_conn,
-            date_et=today_et,
-            alpha_unlocked=alpha_unlocked,
-        ),
+        "alpha": alpha_sec,
+        "briefcase": briefcase_sec,
+        "chef": chef_sec,
+        "watchroom": watchroom_sec,
+        **plugin_secs,
+        "trips": trips_sec,
+        "photos": photos_sec,
+        "games": games_sec,
+        "editorial": editorial_sec,
+        "great_reads": great_reads_sec,
         "suite": {
             "nudges": filtered_nudges,
             "jobs": {
@@ -1339,6 +1599,14 @@ def build_daily_briefing(
             "tasks": tasks_rollup,
         },
     }
+
+    if not in_tests and now_utc is None:
+        with _BRIEFING_CACHE_LOCK:
+            if len(_BRIEFING_SNAPSHOT_CACHE) >= 8:
+                _BRIEFING_SNAPSHOT_CACHE.clear()
+            _BRIEFING_SNAPSHOT_CACHE[cache_key] = (time.monotonic(), payload)
+
+    return payload
 
 
 def format_daily_briefing_telegram(payload: Dict[str, Any]) -> str:

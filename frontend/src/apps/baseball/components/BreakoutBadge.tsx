@@ -64,7 +64,7 @@ export const BreakoutBadge: React.FC<Props> = ({
   return (
     <span
       title={tooltip}
-      className={`inline-flex items-center px-1.5 py-0.2 rounded border text-[10px] font-bold tabular-nums shrink-0 ${cls}`}
+      className={`inline-flex items-center px-1.5 py-0.5 rounded border text-[10px] font-bold tabular-nums shrink-0 ${cls}`}
     >
       {label}
     </span>

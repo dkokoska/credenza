@@ -60,6 +60,10 @@ export const metisApi = {
     },
     onEvent: (ev: MetisStreamEvent) => void
   ): Promise<MetisChatResponse> => {
+    if (import.meta.env.VITE_DEMO_MODE === "true") {
+      const { handleDemoMetisStream } = await import("../../demo/handlers/metis");
+      return handleDemoMetisStream(payload, onEvent);
+    }
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 120_000);
     try {

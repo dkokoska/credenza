@@ -210,7 +210,7 @@ export const CommandMapPage: React.FC<Props> = ({
                   <span>{th.short_name}</span>
                   {th.escalation_score > 0 && (
                     <span
-                      className={`px-1.5 py-0.2 rounded text-[9px] font-bold border ${alertBadgeStyle(
+                      className={`px-1.5 py-0.5 rounded text-[9px] font-bold border ${alertBadgeStyle(
                         th.alert_level
                       )}`}
                     >
@@ -455,7 +455,7 @@ export const CommandMapPage: React.FC<Props> = ({
                       >
                         <div className="flex items-center gap-1.5 text-[10px] mb-0.5">
                           <span
-                            className={`px-1 py-0.2 rounded border font-bold uppercase ${severityBadgeStyle(
+                            className={`px-1 py-0.5 rounded border font-bold uppercase ${severityBadgeStyle(
                               cev.severity
                             )}`}
                           >
@@ -662,7 +662,7 @@ export const CommandMapPage: React.FC<Props> = ({
                     >
                       <div className="flex items-center justify-between gap-2 text-[10px]">
                         <span
-                          className={`px-1.5 py-0.2 rounded border font-bold uppercase ${severityBadgeStyle(
+                          className={`px-1.5 py-0.5 rounded border font-bold uppercase ${severityBadgeStyle(
                             ev.severity
                           )}`}
                         >

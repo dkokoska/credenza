@@ -482,3 +482,112 @@ def test_daily_briefing_photo_quality_filter_and_skip_reject_actions(briefing_cl
         assert lake_row is not None and lake_row["flag"] == "reject"
     finally:
         pconn2.close()
+
+
+def test_daily_briefing_great_reads_cache_and_cycling(briefing_clients, monkeypatch):
+    from app.core import great_reads
+
+    _, owner, _ = briefing_clients
+
+    quanta_rss = """<?xml version="1.0" encoding="UTF-8"?>
+    <rss version="2.0" xmlns:media="http://search.yahoo.com/mrss/" xmlns:dc="http://purl.org/dc/elements/1.1/">
+      <channel>
+        <item>
+          <title>How Prime Numbers Hide in Quantum Systems</title>
+          <link>https://www.quantamagazine.org/primes-quantum-1</link>
+          <dc:creator>Jordana Cepelewicz</dc:creator>
+          <description><![CDATA[<p>A surprising bridge between zeta zeros and energy levels. Read more...</p>]]></description>
+          <media:content url="https://www.quantamagazine.org/img/primes.webp" type="image/webp" />
+        </item>
+      </channel>
+    </rss>"""
+
+    atlas_rss = """<?xml version="1.0" encoding="UTF-8"?>
+    <rss version="2.0">
+      <channel>
+        <item>
+          <title>The Clockwork Library Under Prague</title>
+          <link>https://www.atlasobscura.com/places/prague-clockwork</link>
+          <description><![CDATA[<img src="https://img.atlasobscura.com/clockwork.jpg" />Hidden beneath cobblestones lies an 18th-century mechanical archive.]]></description>
+        </item>
+      </channel>
+    </rss>"""
+
+    class _FakeResp:
+        def __init__(self, status_code: int, text: str = "", json_data=None):
+            self.status_code = status_code
+            self.text = text
+            self._json = json_data
+            self.encoding = "utf-8"
+
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                raise RuntimeError(f"HTTP {self.status_code}")
+
+        def json(self):
+            return self._json
+
+    calls = []
+
+    def fake_get(url, headers=None, timeout=8):
+        calls.append(url)
+        if "quantamagazine" in url:
+            return _FakeResp(200, text=quanta_rss)
+        if "atlasobscura" in url:
+            return _FakeResp(200, text=atlas_rss)
+        if "api.wikimedia.org" in url:
+            return _FakeResp(
+                200,
+                json_data={
+                    "tfa": {
+                        "normalizedtitle": "Antikythera mechanism",
+                        "extract": "An ancient Greek hand-powered orrery used to predict astronomical positions.",
+                        "content_urls": {"desktop": {"page": "https://en.wikipedia.org/wiki/Antikythera_mechanism"}},
+                        "thumbnail": {"source": "https://upload.wikimedia.org/antikythera.jpg"},
+                    }
+                },
+            )
+        return _FakeResp(503, text="")
+
+    monkeypatch.setattr(great_reads.requests, "get", fake_get)
+
+    # 1. GET /api/system/daily-briefing never makes outbound HTTP calls
+    b0 = owner.get("/api/system/daily-briefing")
+    assert b0.status_code == 200, b0.text
+    assert calls == []
+    assert b0.json()["great_reads"]["featured"] is None
+    assert b0.json()["great_reads"]["stale"] is True
+
+    # 2. Refresh great reads populates SQLite cache across free sources
+    r_gr = owner.get("/api/system/daily-briefing/great-reads")
+    assert r_gr.status_code == 200, r_gr.text
+    d1 = r_gr.json()
+    assert d1["stale"] is False
+    assert d1["pool_count"] == 3
+    assert d1["cursor"] == 0
+    assert d1["featured"]["source"] == "Quanta Magazine"
+    assert d1["featured"]["author"] == "Jordana Cepelewicz"
+    assert d1["featured"]["image_url"] == "https://www.quantamagazine.org/img/primes.webp"
+    assert len(d1["more_reads"]) == 2
+    assert len(calls) == 7
+
+    # 3. Second call without force uses SQLite cache (0 outbound HTTP calls)
+    r_gr_cached = owner.get("/api/system/daily-briefing/great-reads")
+    assert r_gr_cached.status_code == 200
+    assert r_gr_cached.json()["featured"]["title"] == d1["featured"]["title"]
+    assert len(calls) == 7
+
+    # 4. Cycling advances to Atlas Obscura (0 outbound HTTP calls) and persists on /daily-briefing
+    r_cyc = owner.post("/api/system/daily-briefing/great-reads/cycle")
+    assert r_cyc.status_code == 200, r_cyc.text
+    d2 = r_cyc.json()
+    assert d2["cursor"] == 1
+    assert d2["featured"]["source"] == "Atlas Obscura"
+    assert d2["featured"]["image_url"] == "https://img.atlasobscura.com/clockwork.jpg"
+    assert len(calls) == 7
+
+    b1 = owner.get("/api/system/daily-briefing")
+    assert b1.status_code == 200
+    assert b1.json()["great_reads"]["featured"]["source"] == "Atlas Obscura"
+    assert b1.json()["great_reads"]["stale"] is False
+    assert len(calls) == 7

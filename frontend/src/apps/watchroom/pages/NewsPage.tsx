@@ -207,14 +207,14 @@ export const NewsPage: React.FC<Props> = ({ subscriptions }) => {
                 <span className="text-slate-300 font-semibold">{art.publisher}</span>
                 <span className="text-slate-500">· {formatRelativeTime(art.published_at)}</span>
                 {art.services.map((sid) => (
-                  <span key={sid} className={`px-1.5 py-0.2 rounded border ${serviceBadgeCls(sid)}`}>
+                  <span key={sid} className={`px-1.5 py-0.5 rounded border ${serviceBadgeCls(sid)}`}>
                     {serviceLabel(sid)}
                   </span>
                 ))}
                 {art.watchlist_matches.map((title) => (
                   <span
                     key={title}
-                    className="px-1.5 py-0.2 rounded bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 font-semibold"
+                    className="px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 font-semibold"
                   >
                     Queue: {title}
                   </span>

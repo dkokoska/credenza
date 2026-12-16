@@ -584,17 +584,17 @@ export const SecFilingsFeedPanel: React.FC<Props> = ({
                               {item.symbol}
                             </button>
                             {owned && (
-                              <span className="px-1.5 py-0.2 rounded bg-emerald-500/15 border border-emerald-500/40 text-[9px] font-bold text-emerald-300">
+                              <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/40 text-[9px] font-bold text-emerald-300">
                                 OWNED
                               </span>
                             )}
                             {inPrebuy && (
-                              <span className="px-1.5 py-0.2 rounded bg-amber-500/15 border border-amber-500/40 text-[9px] font-bold text-amber-300">
+                              <span className="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/40 text-[9px] font-bold text-amber-300">
                                 PRE-BUY
                               </span>
                             )}
                             {!owned && !inPrebuy && item.in_watchlist && (
-                              <span className="px-1.5 py-0.2 rounded bg-cyan-500/10 border border-cyan-500/30 text-[9px] font-bold text-cyan-300">
+                              <span className="px-1.5 py-0.5 rounded bg-cyan-500/10 border border-cyan-500/30 text-[9px] font-bold text-cyan-300">
                                 WATCH
                               </span>
                             )}

@@ -103,6 +103,7 @@ interface Props {
   onPortfolioChanged?: () => Promise<void> | void;
   onExplainMetric?: (ctx: AcademyMetricContext) => void;
   onOpenTickerLab?: (symbol: string) => void;
+  onEditPt?: (symbol: string) => void;
 }
 
 type DetailTab = "overview" | "technicals" | "valuation" | "catalysts";
@@ -128,6 +129,7 @@ export const StockDetailPage: React.FC<Props> = ({
   onPortfolioChanged,
   onExplainMetric,
   onOpenTickerLab,
+  onEditPt,
 }) => {
   const mountedRef = useRef(true);
   const detailReqIdRef = useRef(0);
@@ -822,6 +824,11 @@ export const StockDetailPage: React.FC<Props> = ({
                     <div className="flex items-center justify-center gap-1 text-[10px] uppercase tracking-wider text-indigo-300 font-semibold">
                       <Target className="w-2.5 h-2.5" />
                       Model PT
+                      {(durability.price_target.is_custom || s.model_pt_is_custom) && (
+                        <span className="px-1 py-0.5 rounded text-[8.5px] bg-indigo-500/25 border border-indigo-400/45 text-indigo-200 normal-case tracking-normal">
+                          Custom
+                        </span>
+                      )}
                     </div>
                     <div
                       className={`text-lg font-bold tabular-nums leading-tight ${
@@ -1621,6 +1628,7 @@ export const StockDetailPage: React.FC<Props> = ({
               plottedOnChart={plotModelTargets}
               onTogglePlotOnChart={() => setPlotModelTargets((v) => !v)}
               onViewOnChart={() => setDetailTab("overview")}
+              onEditPt={onEditPt ? () => onEditPt(s.symbol) : undefined}
               onStageFromModel={
                 onUpdatePreBuyPlan ? (patch) => onUpdatePreBuyPlan(s.symbol, patch) : undefined
               }
