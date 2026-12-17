@@ -654,12 +654,33 @@ def test_system_desk_weather_endpoint_mocked(system_client, monkeypatch):
             {
                 "timezone": "America/Chicago",
                 "current": {
+                    "time": "2026-12-09T13:00",
                     "temperature_2m": 72.4,
                     "apparent_temperature": 71.0,
                     "relative_humidity_2m": 48,
+                    "dew_point_2m": 51.5,
+                    "precipitation": 0.0,
                     "weather_code": 1,
+                    "cloud_cover": 22,
+                    "pressure_msl": 1015.0,
                     "wind_speed_10m": 8.5,
+                    "wind_direction_10m": 225,
+                    "wind_gusts_10m": 15.2,
                     "is_day": 1,
+                },
+                "hourly": {
+                    "time": [
+                        "2026-12-09T12:00",
+                        "2026-12-09T13:00",
+                        "2026-12-09T14:00",
+                        "2026-12-09T15:00",
+                        "2026-12-09T16:00",
+                        "2026-12-09T17:00",
+                    ],
+                    "temperature_2m": [70.0, 72.4, 74.0, 74.8, 73.5, 71.0],
+                    "precipitation_probability": [5, 10, 15, 20, 10, 5],
+                    "weather_code": [1, 1, 2, 2, 1, 0],
+                    "uv_index": [3.2, 4.1, 3.8, 2.5, 1.2, 0.2],
                 },
                 "daily": {
                     "time": ["2026-12-09", "2026-12-10"],
@@ -667,6 +688,10 @@ def test_system_desk_weather_endpoint_mocked(system_client, monkeypatch):
                     "temperature_2m_min": [52.1, 54.0],
                     "weather_code": [1, 2],
                     "precipitation_probability_max": [10, 20],
+                    "sunrise": ["2026-12-09T07:12", "2026-12-10T07:13"],
+                    "sunset": ["2026-12-09T17:32", "2026-12-10T17:32"],
+                    "uv_index_max": [4.5, 4.2],
+                    "wind_speed_10m_max": [14.0, 12.0],
                 },
             },
         )
@@ -679,6 +704,12 @@ def test_system_desk_weather_endpoint_mocked(system_client, monkeypatch):
     assert d1["location_label"] == "Austin, TX"
     assert d1["temp_f"] == 72.4
     assert d1["condition"] == "Mainly Clear"
+    assert d1["wind_dir"] == "SW"
+    assert d1["dew_point_f"] == 51.5
+    assert d1["pressure_inhg"] == 29.97
+    assert d1["uv_index"] == 4.1
+    assert d1["sunrise"] == "2026-12-09T07:12"
+    assert len(d1["hourly"]) >= 2
     assert len(d1["daily"]) == 2
     assert len(calls) == 3  # Austin, TX empty -> Austin -> forecast
 

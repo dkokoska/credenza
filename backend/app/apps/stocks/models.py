@@ -276,6 +276,15 @@ class InvestorProfileSettings(BaseModel):
     target_beta_max: float = Field(default=1.15, ge=0.2, le=3.5)
     min_upside_to_base_pct: float = Field(default=18.0, ge=0.0, le=200.0)
     min_asymmetry_rr: float = Field(default=1.75, ge=0.5, le=15.0)
+    max_holdings: int = Field(default=19, ge=3, le=100)
+    max_core_weight_pct: float = Field(default=15.0, ge=2.0, le=50.0)
+    max_swing_weight_pct: float = Field(default=6.0, ge=1.0, le=35.0)
+    min_position_weight_pct: float = Field(default=2.0, ge=0.0, le=15.0)
+    cash_buffer_flexible: bool = True
+    entry_pacing_style: str = "opportunistic_conviction"
+    no_fly_exclusions: List[str] = Field(
+        default_factory=lambda: ["No Chinese ADRs / high-geopolitical-delisting-risk foreign stocks"]
+    )
     playbook_rules: List[str] = Field(default_factory=list)
 
 
@@ -575,6 +584,134 @@ class ExtendedQuoteItem(BaseModel):
 class ExtendedQuotesResponse(BaseModel):
     quotes: Dict[str, ExtendedQuoteItem] = Field(default_factory=dict)
     updated_at: str
+
+
+class MacroIndicatorItem(BaseModel):
+    key: str
+    name: str
+    value: Optional[float] = None
+    display_value: str
+    delta_label: Optional[str] = None
+    status: str
+    tone: str = "neutral"
+    source: str
+    as_of: Optional[str] = None
+    sparkline: List[float] = Field(default_factory=list)
+    why_it_matters: str = ""
+    bullish_rule: str = ""
+    bearish_rule: str = ""
+    lead_time: str = ""
+
+
+class MacroPillarItem(BaseModel):
+    key: str
+    name: str
+    weight: float
+    score: int
+    tone: str = "neutral"
+    status: str
+    summary: str = ""
+    indicators: List[MacroIndicatorItem] = Field(default_factory=list)
+
+
+class MacroPredictionMarketItem(BaseModel):
+    source: str
+    title: str
+    category: str = "Macro"
+    probability_pct: Optional[float] = None
+    volume_usd: Optional[float] = None
+
+
+class MacroCftcPositionItem(BaseModel):
+    key: str
+    label: str
+    report_date: Optional[str] = None
+    open_interest: int = 0
+    lev_net_pct: float = 0.0
+    am_net_pct: float = 0.0
+    lev_chg_4w: float = 0.0
+    am_chg_4w: float = 0.0
+
+
+class MacroDivergenceItem(BaseModel):
+    id: str
+    severity: str = "warning"
+    title: str
+    detail: str
+    action_hash: Optional[str] = None
+    action_label: Optional[str] = None
+
+
+class MacroHistoryPoint(BaseModel):
+    market_date_et: str
+    captured_at: str
+    composite_score: int
+    quadrant: str
+    drift_target: Optional[str] = None
+    regime_label: str
+    liquidity_score: Optional[int] = None
+    credit_score: Optional[int] = None
+    growth_score: Optional[int] = None
+    positioning_score: Optional[int] = None
+    cross_asset_score: Optional[int] = None
+
+
+class MacroActionPosture(BaseModel):
+    quadrant: str
+    regime_label: str
+    tone: str = "neutral"
+    equity_exposure_band: str = ""
+    cash_posture: str = ""
+    entry_rule: str = ""
+    exit_rule: str = ""
+    tranche_modifier: float = 1.0
+    buy_hurdle_delta_pct: float = 0.0
+    favored_sectors: List[str] = Field(default_factory=list)
+    headwind_sectors: List[str] = Field(default_factory=list)
+    historical_examples: str = ""
+    education_summary: str = ""
+
+
+class MacroHorizonResponse(BaseModel):
+    generated_at: str
+    market_date_et: str
+    composite_score: int
+    tone: str = "neutral"
+    quadrant: str
+    regime_label: str
+    growth_axis: int = 0
+    inflation_axis: int = 0
+    growth_momentum: int = 0
+    inflation_momentum: int = 0
+    drift_target: str = "Goldilocks"
+    drift_label: str = ""
+    pillars: List[MacroPillarItem] = Field(default_factory=list)
+    divergences: List[MacroDivergenceItem] = Field(default_factory=list)
+    briefcase_geo_pulse: Dict[str, Any] = Field(default_factory=dict)
+    prediction_markets: List[MacroPredictionMarketItem] = Field(default_factory=list)
+    cftc_positioning: List[MacroCftcPositionItem] = Field(default_factory=list)
+    oecd_cli: Dict[str, Any] = Field(default_factory=dict)
+    internal_pulse: Dict[str, Any] = Field(default_factory=dict)
+    action_posture: MacroActionPosture
+    playbooks: List[MacroActionPosture] = Field(default_factory=list)
+    history: List[MacroHistoryPoint] = Field(default_factory=list)
+
+
+class MacroAiForecastResponse(BaseModel):
+    headline: str
+    regime_conviction: str = "Moderate"
+    outlook_30_90d: str
+    bull_case: str
+    base_case: str
+    bear_case: str
+    key_triggers_to_watch: List[str] = Field(default_factory=list)
+    entry_exit_playbook: str = ""
+    favored_themes: List[str] = Field(default_factory=list)
+    market_date_et: str = ""
+    quadrant: str = ""
+    composite_score: int = 0
+    model_used: str = ""
+    generated_at: str = ""
 
 
 class MarketsOverviewResponse(BaseModel):
@@ -986,6 +1123,7 @@ class PortfolioHoldingItem(BaseModel):
     model_pt_summary: Optional[str] = None
     meets_buy_hurdle: Optional[bool] = None
     hurdle_note: Optional[str] = None
+    macro_sector_stance: Optional[str] = None
     market_state: Optional[str] = None
     ext_session: Optional[str] = None
     ext_price: Optional[float] = None
@@ -993,6 +1131,28 @@ class PortfolioHoldingItem(BaseModel):
     ext_change_pct: Optional[float] = None
     ext_pnl: Optional[float] = None
     updated_at: str
+
+
+class PortfolioMacroAlignment(BaseModel):
+    quadrant: str
+    composite_score: Optional[int] = None
+    regime_label: Optional[str] = None
+    drift_label: Optional[str] = None
+    equity_exposure_band: str = ""
+    cash_posture: Optional[str] = None
+    tranche_modifier: Optional[float] = None
+    buy_hurdle_delta_pct: Optional[float] = None
+    target_min_pct: float = 60.0
+    target_max_pct: float = 85.0
+    invested_pct: float = 0.0
+    cash_weight_pct: float = 0.0
+    exposure_status: str = "in_band"
+    tailwind_weight_pct: float = 0.0
+    headwind_weight_pct: float = 0.0
+    neutral_weight_pct: float = 0.0
+    tailwind_count: int = 0
+    headwind_count: int = 0
+    neutral_count: int = 0
 
 
 class PortfolioSummaryResponse(BaseModel):
@@ -1041,6 +1201,15 @@ class PortfolioSummaryResponse(BaseModel):
     target_beta_min: float = 0.85
     target_beta_max: float = 1.15
     beta_band_status: Optional[str] = None
+    max_holdings: int = 19
+    holdings_cap_status: Optional[str] = None
+    max_core_weight_pct: float = 15.0
+    max_swing_weight_pct: float = 6.0
+    min_position_weight_pct: float = 2.0
+    cash_buffer_flexible: bool = True
+    position_cap_breaches: List[str] = Field(default_factory=list)
+    sub_floor_positions: List[str] = Field(default_factory=list)
+    macro_alignment: Optional[PortfolioMacroAlignment] = None
 
 
 class PortfolioHistoryPoint(BaseModel):
@@ -1285,6 +1454,7 @@ class PreBuyItemView(BaseModel):
     ext_in_buy_zone: bool = False
     ext_near_buy_zone: bool = False
     ext_pct_to_entry: Optional[float] = None
+    macro_sector_stance: Optional[str] = None
     added_at: str
     updated_at: str
 
@@ -1329,6 +1499,10 @@ class PreBuySummaryResponse(BaseModel):
     extended_updated_at: Optional[str] = None
     tactical_regime: Optional[str] = None
     tactical_score: Optional[int] = None
+    macro_regime: Optional[str] = None
+    macro_quadrant: Optional[str] = None
+    macro_score: Optional[int] = None
+    macro_entry_posture: Optional[str] = None
     discovery_candidates: List[PreBuyDiscoveryCandidate] = Field(default_factory=list)
 
 
@@ -1391,6 +1565,11 @@ class PreBuyAiRankItem(BaseModel):
     in_portfolio: bool = False
     in_prebuy: bool = True
     current_weight_pct: Optional[float] = None
+    prev_rank: Optional[int] = None
+    prev_action: Optional[str] = None
+    rank_delta: Optional[int] = None
+    is_new_pick: bool = False
+    action_changed: bool = False
 
 
 class PreBuyAiRankResponse(BaseModel):
@@ -1402,6 +1581,10 @@ class PreBuyAiRankResponse(BaseModel):
     model_used: str
     generated_at: str
     include_portfolio: bool = False
+    previous_generated_at: Optional[str] = None
+    brief_regime: Optional[str] = None
+    tactical_regime: Optional[str] = None
+    tactical_score: Optional[int] = None
 
 
 class SecFilingItem(BaseModel):

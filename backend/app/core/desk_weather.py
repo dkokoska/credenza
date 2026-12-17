@@ -60,6 +60,14 @@ _US_STATE_MAP: Dict[str, str] = {
 }
 
 
+class DeskWeatherHour(BaseModel):
+    time: str
+    temp_f: Optional[float] = None
+    precip_prob: Optional[int] = None
+    weather_code: int = 0
+    condition: str = "Clear Sky"
+
+
 class DeskWeatherDay(BaseModel):
     date: str
     temp_max_f: Optional[float] = None
@@ -67,6 +75,10 @@ class DeskWeatherDay(BaseModel):
     precip_prob: Optional[int] = None
     weather_code: int = 0
     condition: str = "Clear Sky"
+    sunrise: Optional[str] = None
+    sunset: Optional[str] = None
+    uv_index_max: Optional[float] = None
+    wind_max_mph: Optional[float] = None
 
 
 class DeskWeatherResponse(BaseModel):
@@ -79,12 +91,30 @@ class DeskWeatherResponse(BaseModel):
     feels_like_f: Optional[float] = None
     humidity_pct: Optional[int] = None
     wind_mph: Optional[float] = None
+    wind_gusts_mph: Optional[float] = None
+    wind_dir: Optional[str] = None
+    dew_point_f: Optional[float] = None
+    cloud_cover_pct: Optional[int] = None
+    pressure_inhg: Optional[float] = None
+    uv_index: Optional[float] = None
+    precip_in: Optional[float] = None
+    sunrise: Optional[str] = None
+    sunset: Optional[str] = None
     weather_code: int = 0
     condition: str = "Clear Sky"
     is_day: bool = True
     daily: List[DeskWeatherDay] = []
+    hourly: List[DeskWeatherHour] = []
     updated_at: str = ""
     source: str = "Open-Meteo"
+
+
+def _deg_to_compass(deg: Optional[float]) -> Optional[str]:
+    if deg is None:
+        return None
+    dirs = ("N", "NE", "E", "SE", "S", "SW", "W", "NW")
+    idx = int(((float(deg) % 360.0) + 22.5) // 45.0) % 8
+    return dirs[idx]
 
 
 def clear_ip_loc_cache() -> None:
@@ -283,10 +313,19 @@ def get_desk_weather(
             params={
                 "latitude": geo["lat"],
                 "longitude": geo["lon"],
-                "current": "temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m,is_day",
-                "daily": "weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max",
+                "current": (
+                    "temperature_2m,apparent_temperature,relative_humidity_2m,"
+                    "dew_point_2m,precipitation,weather_code,cloud_cover,"
+                    "pressure_msl,wind_speed_10m,wind_direction_10m,wind_gusts_10m,is_day"
+                ),
+                "hourly": "temperature_2m,precipitation_probability,weather_code,uv_index",
+                "daily": (
+                    "weather_code,temperature_2m_max,temperature_2m_min,"
+                    "precipitation_probability_max,sunrise,sunset,uv_index_max,wind_speed_10m_max"
+                ),
                 "temperature_unit": "fahrenheit",
                 "wind_speed_unit": "mph",
+                "precipitation_unit": "inch",
                 "forecast_days": 5,
                 "timezone": "auto",
             },
@@ -305,6 +344,7 @@ def get_desk_weather(
     data = resp.json() or {}
     current = data.get("current") or {}
     daily = data.get("daily") or {}
+    hourly = data.get("hourly") or {}
 
     cur_code = int(current.get("weather_code") if current.get("weather_code") is not None else 0)
     days_out: List[Dict[str, Any]] = []
@@ -313,6 +353,10 @@ def get_desk_weather(
     tmins = daily.get("temperature_2m_min") or []
     codes = daily.get("weather_code") or []
     probs = daily.get("precipitation_probability_max") or []
+    sunrises = daily.get("sunrise") or []
+    sunsets = daily.get("sunset") or []
+    uv_maxs = daily.get("uv_index_max") or []
+    wind_maxs = daily.get("wind_speed_10m_max") or []
     for idx, d_str in enumerate(dates[:5]):
         dc = int(codes[idx]) if idx < len(codes) and codes[idx] is not None else 0
         days_out.append(
@@ -323,6 +367,52 @@ def get_desk_weather(
                 "precip_prob": int(probs[idx]) if idx < len(probs) and probs[idx] is not None else None,
                 "weather_code": dc,
                 "condition": _WMO_CODES.get(dc, "Mixed Conditions"),
+                "sunrise": str(sunrises[idx]) if idx < len(sunrises) and sunrises[idx] else None,
+                "sunset": str(sunsets[idx]) if idx < len(sunsets) and sunsets[idx] else None,
+                "uv_index_max": (
+                    round(float(uv_maxs[idx]), 1)
+                    if idx < len(uv_maxs) and uv_maxs[idx] is not None
+                    else None
+                ),
+                "wind_max_mph": (
+                    round(float(wind_maxs[idx]), 1)
+                    if idx < len(wind_maxs) and wind_maxs[idx] is not None
+                    else None
+                ),
+            }
+        )
+
+    h_times = hourly.get("time") or []
+    h_temps = hourly.get("temperature_2m") or []
+    h_probs = hourly.get("precipitation_probability") or []
+    h_codes = hourly.get("weather_code") or []
+    h_uvs = hourly.get("uv_index") or []
+    cur_hour_prefix = str(current.get("time") or "")[:13]
+    h_start = 0
+    if cur_hour_prefix and h_times:
+        for idx, t_str in enumerate(h_times):
+            if str(t_str)[:13] >= cur_hour_prefix:
+                h_start = idx
+                break
+    cur_uv: Optional[float] = None
+    if h_start < len(h_uvs) and h_uvs[h_start] is not None:
+        cur_uv = round(float(h_uvs[h_start]), 1)
+    elif days_out and days_out[0].get("uv_index_max") is not None:
+        cur_uv = days_out[0]["uv_index_max"]
+
+    hours_out: List[Dict[str, Any]] = []
+    for step in range(6):
+        idx = h_start + step * 2 + 1
+        if idx >= len(h_times):
+            break
+        hc = int(h_codes[idx]) if idx < len(h_codes) and h_codes[idx] is not None else 0
+        hours_out.append(
+            {
+                "time": str(h_times[idx]),
+                "temp_f": round(float(h_temps[idx]), 1) if idx < len(h_temps) and h_temps[idx] is not None else None,
+                "precip_prob": int(h_probs[idx]) if idx < len(h_probs) and h_probs[idx] is not None else None,
+                "weather_code": hc,
+                "condition": _WMO_CODES.get(hc, "Mixed Conditions"),
             }
         )
 
@@ -348,10 +438,44 @@ def get_desk_weather(
             if current.get("wind_speed_10m") is not None
             else None
         ),
+        "wind_gusts_mph": (
+            round(float(current["wind_gusts_10m"]), 1)
+            if current.get("wind_gusts_10m") is not None
+            else None
+        ),
+        "wind_dir": (
+            _deg_to_compass(float(current["wind_direction_10m"]))
+            if current.get("wind_direction_10m") is not None
+            else None
+        ),
+        "dew_point_f": (
+            round(float(current["dew_point_2m"]), 1)
+            if current.get("dew_point_2m") is not None
+            else None
+        ),
+        "cloud_cover_pct": (
+            int(round(float(current["cloud_cover"])))
+            if current.get("cloud_cover") is not None
+            else None
+        ),
+        "pressure_inhg": (
+            round(float(current["pressure_msl"]) * 0.02953, 2)
+            if current.get("pressure_msl") is not None
+            else None
+        ),
+        "uv_index": cur_uv,
+        "precip_in": (
+            round(float(current["precipitation"]), 2)
+            if current.get("precipitation") is not None
+            else None
+        ),
+        "sunrise": days_out[0].get("sunrise") if days_out else None,
+        "sunset": days_out[0].get("sunset") if days_out else None,
         "weather_code": cur_code,
         "condition": _WMO_CODES.get(cur_code, "Mixed Conditions"),
         "is_day": bool(current.get("is_day", 1)),
         "daily": days_out,
+        "hourly": hours_out,
         "updated_at": datetime.now(timezone.utc).isoformat(),
         "source": "Open-Meteo",
     }

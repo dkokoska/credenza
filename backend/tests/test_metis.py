@@ -1950,5 +1950,49 @@ def test_metis_desk_pad_persistence_api_and_tool(metis_client):
         conn.close()
 
 
+def test_metis_desk_timer_resume_from_idle_and_restart_persistence(metis_client):
+    from app.core import database, metis_agent, metis_db
+
+    db_path, _, _ = metis_client
+    t0_ms = 1_797_500_000_000
+
+    conn1 = database.get_connection(db_path)
+    try:
+        metis_db.control_desk_timer(conn1, action="start", minutes=45, label="Focus", now_ms=t0_ms)
+        reset_out = metis_db.control_desk_timer(conn1, action="reset", now_ms=t0_ms + 5_000)
+        assert reset_out["status"] == "idle"
+        assert reset_out["duration_sec"] == 2700
+        assert reset_out["notified_done"] is True
+        prev_run_id = reset_out["run_id"]
+
+        resumed = metis_db.control_desk_timer(conn1, action="resume", now_ms=t0_ms + 10_000)
+        assert resumed["status"] == "running"
+        assert resumed["duration_sec"] == 2700
+        assert resumed["notified_done"] is False
+        assert resumed["run_id"] == prev_run_id + 1
+    finally:
+        conn1.close()
+
+    # Simulate backend restart with a fresh SQLite connection
+    conn2 = database.get_connection(db_path)
+    try:
+        still_running = metis_db.get_desk_timer(conn2, now_ms=t0_ms + 10_000 + 600_000)
+        assert still_running["status"] == "running"
+        assert still_running["duration_sec"] == 2700
+        assert still_running["remaining_ms"] == 2100 * 1000
+        assert still_running["remaining_formatted"] == "35:00"
+
+        done_timer, nudge = metis_agent.check_and_notify_desk_timer_completion(
+            conn2,
+            now_ms=t0_ms + 10_000 + 2800 * 1000,
+        )
+        assert done_timer["status"] == "done"
+        assert nudge is not None
+        assert nudge["category"] == "timer"
+    finally:
+        conn2.close()
+
+
+
 
 

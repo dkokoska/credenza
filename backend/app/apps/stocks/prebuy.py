@@ -64,7 +64,27 @@ def _ranker_cache_key(include_portfolio: bool) -> str:
     return PREBUY_RANKER_WITH_PORTFOLIO_CACHE_KEY if include_portfolio else PREBUY_RANKER_CACHE_KEY
 
 
+def _ranker_prev_cache_key(include_portfolio: bool) -> str:
+    return f"{_ranker_cache_key(include_portfolio)}:prev"
+
+
+def is_local_model_name(model_used: Optional[str]) -> bool:
+    """Return True if model_used represents a local GPU/Ollama model rather than Cloud Gemini."""
+    m = str(model_used or "").strip().lower()
+    return m.startswith("local") or "gemma" in m
+
+
 def _invalidate_prebuy_ranker(conn: sqlite3.Connection) -> None:
+    """Preserve prior Ranker snapshot under :prev before clearing active Ranker caches."""
+    for key in (PREBUY_RANKER_CACHE_KEY, PREBUY_RANKER_WITH_PORTFOLIO_CACHE_KEY):
+        existing = _get_cached_ai(conn, key)
+        if existing:
+            _save_cached_ai(
+                conn,
+                f"{key}:prev",
+                existing,
+                str(existing.get("model_used") or ""),
+            )
     conn.execute(
         "DELETE FROM ai_cache WHERE cache_key IN (?, ?)",
         (PREBUY_RANKER_CACHE_KEY, PREBUY_RANKER_WITH_PORTFOLIO_CACHE_KEY),
@@ -505,6 +525,18 @@ def get_prebuy_summary(
                 break
 
     total_planned_rounded = round(total_planned_amount, 2)
+    macro_snap = None
+    try:
+        from .macro_engine import get_cached_macro_horizon, get_macro_sector_stance
+
+        macro_snap = get_cached_macro_horizon(conn)
+        if macro_snap:
+            for it in items:
+                it["macro_sector_stance"] = get_macro_sector_stance(it.get("sector"), macro_snap)
+    except Exception:
+        macro_snap = None
+
+    macro_posture = (macro_snap or {}).get("action_posture") or {}
     return {
         "items": items,
         "total_count": len(items),
@@ -528,6 +560,10 @@ def get_prebuy_summary(
         "extended_updated_at": extended_updated_at,
         "tactical_regime": tactical_regime,
         "tactical_score": tactical_score,
+        "macro_regime": (macro_snap or {}).get("regime_label"),
+        "macro_quadrant": (macro_snap or {}).get("quadrant"),
+        "macro_score": (macro_snap or {}).get("composite_score"),
+        "macro_entry_posture": macro_posture.get("entry_rule"),
         "discovery_candidates": discovery_candidates,
     }
 
@@ -1261,6 +1297,7 @@ def generate_prebuy_ranker(
     include_portfolio: bool = False,
 ) -> Dict[str, Any]:
     cache_key = _ranker_cache_key(include_portfolio)
+    prev_cache_key = _ranker_prev_cache_key(include_portfolio)
     if not force_refresh:
         cached = _get_cached_ai(conn, cache_key)
         if cached:
@@ -1286,6 +1323,17 @@ def generate_prebuy_ranker(
 
     api_key = "" if local_only else _require_gemini_key(conn)
 
+    # Snapshot prior run (from active cache or preserved :prev baseline) for intraday shift deltas
+    active_cached = _get_cached_ai(conn, cache_key)
+    prev_payload = active_cached or _get_cached_ai(conn, prev_cache_key)
+    prev_by_sym: Dict[str, Dict[str, Any]] = {}
+    prev_generated_at: Optional[str] = None
+    if isinstance(prev_payload, dict):
+        prev_generated_at = prev_payload.get("generated_at")
+        for p in prev_payload.get("ranked_picks") or []:
+            if isinstance(p, dict) and p.get("symbol"):
+                prev_by_sym[str(p["symbol"]).strip().upper()] = p
+
     sector_weights: Dict[str, float] = {}
     holding_by_sym: Dict[str, Dict[str, Any]] = {}
     for h in portfolio["holdings"]:
@@ -1296,13 +1344,73 @@ def generate_prebuy_ranker(
 
     sentiment_ctx: Dict[str, Any] = {}
     opening_tape_ctx: Dict[str, Any] = {}
+    ov: Dict[str, Any] = {}
     try:
-        ov = get_markets_overview(force_refresh=False)
+        ov = get_markets_overview(force_refresh=False) or {}
         s = ov.get("sentiment") or {}
         sentiment_ctx = {"score": s.get("score"), "label": s.get("sentiment")}
         opening_tape_ctx = summarize_opening_tape_for_ai(ov)
     except Exception:
-        pass
+        ov = {}
+
+    tactical_ctx: Optional[Dict[str, Any]] = None
+    try:
+        ov_b, frames_b = get_cached_markets_state()
+        outlook_b = compute_tactical_horizon(conn, frames=frames_b, overview=ov_b or ov or None)
+        if outlook_b:
+            raw_tac_score = outlook_b.get("composite_score")
+            tactical_ctx = {
+                "composite_score": int(round(float(raw_tac_score))) if raw_tac_score is not None else None,
+                "regime": outlook_b.get("regime"),
+                "horizon_bias": outlook_b.get("horizon_bias"),
+                "probability_up_pct": outlook_b.get("probability_up_pct"),
+                "tranche_label": outlook_b.get("tranche_label"),
+                "action_posture": outlook_b.get("action_posture"),
+            }
+    except Exception:
+        tactical_ctx = None
+
+    desk_brief_ctx: Optional[Dict[str, Any]] = None
+    try:
+        from .ai import get_cached_morning_brief
+
+        brief = get_cached_morning_brief(conn)
+        if brief:
+            updates = brief.get("updates") or []
+            latest_upd = updates[-1] if updates else None
+            desk_brief_ctx = {
+                "current_regime": brief.get("current_regime") or brief.get("regime"),
+                "current_headline": brief.get("current_headline") or brief.get("headline"),
+                "session_label": (latest_upd or {}).get("session_label") or brief.get("session_label"),
+                "last_updated_at": brief.get("last_updated_at") or brief.get("generated_at"),
+                "portfolio_pulse": brief.get("portfolio_pulse"),
+                "latest_what_changed": (latest_upd or {}).get("what_changed") or [],
+                "action_calls": (latest_upd or {}).get("action_calls") or brief.get("action_calls") or [],
+            }
+    except Exception:
+        desk_brief_ctx = None
+
+    macro_horizon_ctx: Optional[Dict[str, Any]] = None
+    try:
+        from .macro_engine import get_cached_macro_horizon
+
+        mh = get_cached_macro_horizon(conn)
+        if mh:
+            posture_mh = mh.get("action_posture") or {}
+            macro_horizon_ctx = {
+                "quadrant": mh.get("quadrant"),
+                "regime_label": mh.get("regime_label"),
+                "composite_score": mh.get("composite_score"),
+                "drift_label": mh.get("drift_label"),
+                "pillar_scores": {p["key"]: p["score"] for p in (mh.get("pillars") or [])},
+                "divergences": [d.get("title") for d in (mh.get("divergences") or [])],
+                "favored_sectors": posture_mh.get("favored_sectors") or [],
+                "headwind_sectors": posture_mh.get("headwind_sectors") or [],
+                "entry_rule": posture_mh.get("entry_rule"),
+                "exit_rule": posture_mh.get("exit_rule"),
+            }
+    except Exception:
+        macro_horizon_ctx = None
 
     memo_map = get_cached_memo_ratings(conn)
     prebuy_syms = {str(it["symbol"]).upper() for it in prebuy["items"]}
@@ -1442,7 +1550,15 @@ def generate_prebuy_ranker(
     portfolio_ctx = {
         "cash": portfolio["cash"],
         "permanent_cash_buffer_usd": portfolio.get("permanent_cash_buffer_usd", 0.0),
+        "cash_buffer_flexible": portfolio.get("cash_buffer_flexible", True),
         "deployable_cash_usd": portfolio.get("deployable_cash_usd", portfolio["cash"]),
+        "holdings_count": len(portfolio["holdings"]),
+        "max_holdings": portfolio.get("max_holdings", 19),
+        "holdings_cap_status": portfolio.get("holdings_cap_status", "ok"),
+        "max_core_weight_pct": portfolio.get("max_core_weight_pct", 15.0),
+        "max_swing_weight_pct": portfolio.get("max_swing_weight_pct", 6.0),
+        "min_position_weight_pct": portfolio.get("min_position_weight_pct", 2.0),
+        "sub_floor_positions": portfolio.get("sub_floor_positions", []),
         "max_sector_weight_pct": portfolio.get("max_sector_weight_pct", 35.0),
         "sector_cap_breaches": portfolio.get("sector_cap_breaches", []),
         "equities_value": portfolio["equities_value"],
@@ -1480,13 +1596,16 @@ def generate_prebuy_ranker(
 
     prompt = (
         "You are an institutional equity portfolio manager ranking a trader's Pre-Buy Watch Queue.\n"
-        "Compare the staged Pre-Buy candidates against the trader's current portfolio holdings, sector concentration, deployable cash (respecting the permanent safety cash buffer), valuations, cycle-adjusted Model Price Targets (model_upside_pct, model_asymmetry_rr, cycle_risk_level, durability_score), buy-hurdle compliance (meets_buy_hurdle), holding sleeves (core vs swing vs turnaround), technical setup, buy-zone status, reward-to-risk, upcoming earnings risk, any cached_ai_memo deep-dive verdicts, the 23x5 opening_tape regime, and live extended-hours triggers (ext_in_buy_zone / ext_pct_to_entry). "
-        "Respect the Opportunistic Barbell Cash Reserve (size suggested_allocation strictly within deployable_cash_usd and never recommend dipping into permanent_cash_buffer_usd). "
+        "Compare the staged Pre-Buy candidates against the trader's current portfolio holdings, sector concentration, deployable cash (respecting the permanent safety cash buffer), valuations, cycle-adjusted Model Price Targets (model_upside_pct, model_asymmetry_rr, cycle_risk_level, durability_score), buy-hurdle compliance (meets_buy_hurdle), holding sleeves (core vs swing vs turnaround), technical setup, buy-zone status, reward-to-risk, upcoming earnings risk, any cached_ai_memo deep-dive verdicts, the 23x5 opening_tape regime, live extended-hours triggers (ext_in_buy_zone / ext_pct_to_entry), today's desk_brief regime/intraday shifts, and the 2-5D tactical_outlook. "
+        "Respect the Opportunistic Barbell Cash Reserve (size suggested_allocation primarily from deployable_cash_usd; only dip into the soft target reserve for rare generational dislocations when cash_buffer_flexible is true). "
+        "Enforce the Position Count Cap (max_holdings): when holdings_count is within 2 slots of max_holdings (or at/over cap), any unowned new ticker must include an explicit One-In / One-Out displacement note naming which weaker holding to trim or exit. "
+        "Never recommend or rank any candidate violating Hard No-Fly Exclusions (mark such tickers 'Hold Off / Risk' and note the exclusion in risk_flag). "
+        "Align action selection, tranche sizing, and cash_plan pacing with today's desk_brief (if present) and tactical_outlook (tranche_label / action_posture): scale down starters or use 'Wait for Pullback' when Desk Brief is Risk-Off or Tactical Outlook warns of Bearish Drift. "
         "Respect sector_cap_breaches and do NOT mark stocks with meets_buy_hurdle == false as 'Buy Now' unless explicitly justified as a strategic core override. "
         "Factor opening_tape (e.g., Risk-Off Open / Soft Open vs Risk-On Open) and any ext_in_buy_zone triggers into action selection and cash_plan pacing (such as staging tranches into opening volatility rather than deploying 100% at the bell or chasing gap-ups).\n"
         f"{portfolio_scope_note}\n"
         f"{investor_block}\n\n"
-        f"Context:\n{json.dumps({'prebuy_candidates': staged_ctx, 'total_planned_amount': prebuy['total_planned_amount'], 'extended_in_buy_zone_count': prebuy.get('extended_in_buy_zone_count', 0), 'include_portfolio': include_portfolio, 'portfolio': portfolio_ctx, 'investor_playbook': investor_ctx, 'market_sentiment': sentiment_ctx, 'opening_tape': opening_tape_ctx}, default=str)}\n\n"
+        f"Context:\n{json.dumps({'prebuy_candidates': staged_ctx, 'total_planned_amount': prebuy['total_planned_amount'], 'extended_in_buy_zone_count': prebuy.get('extended_in_buy_zone_count', 0), 'include_portfolio': include_portfolio, 'portfolio': portfolio_ctx, 'investor_playbook': investor_ctx, 'market_sentiment': sentiment_ctx, 'opening_tape': opening_tape_ctx, 'tactical_outlook': tactical_ctx, 'desk_brief': desk_brief_ctx, 'macro_horizon': macro_horizon_ctx}, default=str)}\n\n"
         "Return a valid JSON object with these exact keys:\n"
         '- "headline": crisp 1-sentence actionable takeaway summarizing top priority buy(s)\n'
         '- "summary": 2-3 sentences evaluating queue quality, buy-zone readiness, sector overlap vs existing holdings, and cash pacing\n'
@@ -1550,8 +1669,36 @@ def generate_prebuy_ranker(
         )
 
     ranked_picks.sort(key=lambda x: x["rank"])
+    has_prev = len(prev_by_sym) > 0
     for i, item in enumerate(ranked_picks, start=1):
         item["rank"] = i
+        if has_prev:
+            prev_entry = prev_by_sym.get(item["symbol"])
+            if prev_entry:
+                try:
+                    prev_rank = int(prev_entry.get("rank") or 0) or None
+                except (TypeError, ValueError):
+                    prev_rank = None
+                prev_action = str(prev_entry.get("action") or "").strip() or None
+                item["prev_rank"] = prev_rank
+                item["prev_action"] = prev_action
+                item["rank_delta"] = (prev_rank - i) if prev_rank is not None else None
+                item["action_changed"] = bool(prev_action and prev_action != item["action"])
+                item["is_new_pick"] = False
+            else:
+                item["prev_rank"] = None
+                item["prev_action"] = None
+                item["rank_delta"] = None
+                item["action_changed"] = False
+                item["is_new_pick"] = True
+
+    if active_cached:
+        _save_cached_ai(
+            conn,
+            prev_cache_key,
+            active_cached,
+            str(active_cached.get("model_used") or ""),
+        )
 
     now_iso = datetime.now(timezone.utc).isoformat()
     result = {
@@ -1563,6 +1710,10 @@ def generate_prebuy_ranker(
         "model_used": actual_model,
         "generated_at": now_iso,
         "include_portfolio": bool(include_portfolio),
+        "previous_generated_at": prev_generated_at,
+        "brief_regime": (desk_brief_ctx or {}).get("current_regime"),
+        "tactical_regime": (tactical_ctx or {}).get("regime"),
+        "tactical_score": (tactical_ctx or {}).get("composite_score"),
     }
     _save_cached_ai(conn, cache_key, result, actual_model)
     return result

@@ -23,6 +23,8 @@ import type {
   InsiderFeedResponse,
   InsiderTransactionItem,
   LocalWatchlistDigestResponse,
+  MacroAiForecastResponse,
+  MacroHorizonResponse,
   MarketChartResponse,
   MarketsOverviewResponse,
   MorningBriefResponse,
@@ -153,6 +155,16 @@ export const api = {
     }),
   getMarketsOverview: (forceRefresh = false) =>
     request<MarketsOverviewResponse>(`/api/markets/overview?force_refresh=${forceRefresh ? "true" : "false"}`),
+  getMacroHorizon: (forceRefresh = false) =>
+    request<MacroHorizonResponse>(`/api/markets/macro-horizon?force_refresh=${forceRefresh ? "true" : "false"}`),
+  getCachedMacroForecast: () =>
+    request<MacroAiForecastResponse | null>("/api/markets/macro-horizon/forecast"),
+  generateMacroForecast: (force_refresh = false, local_only = false) =>
+    request<MacroAiForecastResponse>("/api/markets/macro-horizon/forecast", {
+      method: "POST",
+      body: JSON.stringify({ force_refresh, local_only }),
+      timeoutMs: 180_000,
+    }),
   getMarketChart: (symbol: string, period = "1Y") =>
     request<MarketChartResponse>(`/api/markets/chart/${encodeURIComponent(symbol)}?period=${encodeURIComponent(period)}`),
   getNews: (forceRefresh = false) =>

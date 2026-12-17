@@ -1149,14 +1149,27 @@ def control_desk_timer(
         if label is not None:
             state["label"] = str(label).strip()[:60]
     elif act == "resume":
-        rem = int(state.get("remaining_ms") or 0)
-        if rem <= 0 or state.get("status") == "done":
-            rem = max(1000, int(state.get("duration_sec") or 1500) * 1000)
+        if req_sec is not None:
+            clamped_sec = max(1, min(999 * 60, req_sec))
+            state["duration_sec"] = clamped_sec
+            state["remaining_ms"] = clamped_sec * 1000
+            state["ends_at_epoch_ms"] = cur_ms + clamped_sec * 1000
+            state["status"] = "running"
             state["run_id"] = int(state.get("run_id") or 0) + 1
             state["notified_done"] = False
-        state["remaining_ms"] = rem
-        state["ends_at_epoch_ms"] = cur_ms + rem
-        state["status"] = "running"
+        else:
+            rem = int(state.get("remaining_ms") or 0)
+            prev_status = state.get("status")
+            if rem <= 0 or prev_status == "done":
+                rem = max(1000, int(state.get("duration_sec") or 1500) * 1000)
+                state["run_id"] = int(state.get("run_id") or 0) + 1
+                state["notified_done"] = False
+            elif prev_status == "idle":
+                state["run_id"] = int(state.get("run_id") or 0) + 1
+                state["notified_done"] = False
+            state["remaining_ms"] = rem
+            state["ends_at_epoch_ms"] = cur_ms + rem
+            state["status"] = "running"
         if label is not None:
             state["label"] = str(label).strip()[:60]
     elif act == "set":

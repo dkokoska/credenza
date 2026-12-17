@@ -247,3 +247,63 @@ def test_prebuy_buy_hurdles_and_sleeve_promote(pb_env):
         assert port_by["HURD1"]["sleeve"] == "swing"
     finally:
         conn.close()
+
+
+def test_extended_playbook_constraints_caps_and_exclusions(pb_env):
+    with TestClient(main.app) as client:
+        cur = client.get("/api/settings/playbook").json()
+        assert cur["max_holdings"] == 19
+        assert cur["max_core_weight_pct"] == 15.0
+        assert cur["max_swing_weight_pct"] == 6.0
+        assert cur["min_position_weight_pct"] == 2.0
+        assert cur["cash_buffer_flexible"] is True
+        assert cur["entry_pacing_style"] == "opportunistic_conviction"
+        assert any("Chinese ADRs" in ex for ex in cur["no_fly_exclusions"])
+
+        upd = client.put(
+            "/api/settings/playbook",
+            json={
+                **cur,
+                "max_holdings": 4,
+                "max_core_weight_pct": 15.0,
+                "max_swing_weight_pct": 6.0,
+                "min_position_weight_pct": 2.0,
+                "cash_buffer_flexible": True,
+                "entry_pacing_style": "opportunistic_conviction",
+                "no_fly_exclusions": ["No Chinese ADRs", "No leveraged ETFs"],
+            },
+        )
+        assert upd.status_code == 200
+        saved = upd.json()
+        assert saved["max_holdings"] == 4
+        assert saved["no_fly_exclusions"] == ["No Chinese ADRs", "No leveraged ETFs"]
+
+        # CORE1 = $100k (24.7% > 15% core cap), SWNG1 = $30k (7.4% > 6% swing cap), HURD1 = $4k (0.99% < 2% floor)
+        # Cash = $300k -> total ~$434k; holdings=3/4 -> "near_cap"
+        client.post("/api/portfolio/holdings", json={"symbol": "CORE1", "shares": 1000, "avg_cost": 95.0, "sleeve": "core"})
+        client.post("/api/portfolio/holdings", json={"symbol": "SWNG1", "shares": 300, "avg_cost": 95.0, "sleeve": "swing"})
+        p3 = client.post("/api/portfolio/holdings", json={"symbol": "HURD1", "shares": 40, "avg_cost": 95.0, "sleeve": "core"})
+        assert p3.status_code == 200
+        port = p3.json()
+        assert port["max_holdings"] == 4
+        assert port["holdings_cap_status"] == "near_cap"
+        assert "CORE1" in port["position_cap_breaches"]
+        assert "SWNG1" in port["position_cap_breaches"]
+        assert "HURD1" in port["sub_floor_positions"]
+
+        by_sym = {h["symbol"]: h for h in port["holdings"]}
+        assert any("Position Cap" in f for f in by_sym["CORE1"]["risk_flags"])
+        assert any("Position Cap" in f for f in by_sym["SWNG1"]["risk_flags"])
+
+    conn = database.get_connection(pb_env)
+    try:
+        block = format_investor_profile_prompt_block(conn, cash=300000.0)
+        assert "Soft Reserve" in block
+        assert "at most 4 stocks (currently 3/4)" in block
+        assert "One-In / One-Out" in block
+        assert "max 15% per Core winner" in block
+        assert "max 6% per Swing/Turnaround" in block
+        assert "2.0% minimum meaningful position floor" in block
+        assert "No Chinese ADRs; No leveraged ETFs" in block
+    finally:
+        conn.close()

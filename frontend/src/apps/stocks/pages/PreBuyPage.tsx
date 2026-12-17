@@ -8,7 +8,9 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Cloud,
   Compass,
+  Cpu,
   DollarSign,
   GitCompare,
   Loader2,
@@ -27,6 +29,15 @@ import { FolderTabShell } from "../../../core/components/FolderTabBar";
 import { api } from "../api";
 import { AiRatingBadge } from "../components/AiRatingBadge";
 import { PromoteToPortfolioModal } from "../components/PromoteToPortfolioModal";
+import {
+  INCLUDE_PORTFOLIO_STORAGE_KEY,
+  PREBUY_RANKER_EVENT,
+  RankerDeltaBadges,
+  RankerFreshnessBadges,
+  rankerActionBadgeCls,
+  readIncludePortfolioPref,
+} from "../components/RankerBadges";
+import { BargainRadarPanel } from "../components/TacticalSignalsPanel";
 import type {
   PortfolioHoldingItem,
   PositionSleeve,
@@ -36,30 +47,28 @@ import type {
   PreBuyScorecardResponse,
   PreBuyStage,
   PreBuySummaryResponse,
+  TacticalSignalsResponse,
 } from "../types";
 import { fmtPct, fmtPrice, scoreTextColor, tierStyle } from "../utils/format";
 
 interface Props {
   prebuy: PreBuySummaryResponse | null;
   ownedMap: Record<string, PortfolioHoldingItem>;
+  prebuyMap?: Record<string, PreBuyItem>;
+  initialTabSeed?: { tab: PreBuyTab; nonce: number };
   onSelectStock: (symbol: string) => void;
   onCompareSymbols: (symbols: string[]) => void;
   onOpenPlaybook?: () => void;
+  onOpenMacroHorizon?: () => void;
+  onStagePreBuy?: (symbol: string, stage: PreBuyStage) => Promise<void> | void;
+  onStageAndAutoPlan?: (symbol: string, stage: PreBuyStage) => Promise<void> | void;
   onPreBuyUpdated: (next: PreBuySummaryResponse) => void;
   onPromoted: (res: PreBuyPromoteResponse) => void;
 }
 
-type PreBuyTab = "queue" | "ranker" | "discovery" | "scorecard";
+type PreBuyTab = "queue" | "ranker" | "discovery" | "scorecard" | "tools";
 type StageFilter = "all" | "buy_zone" | "near_zone" | PreBuyStage;
 type SortKey = "priority" | "entry_dist" | "score" | "model_upside" | "planned" | "rsi";
-
-function actionBadgeCls(action: string): string {
-  if (action === "Buy Now") return "bg-emerald-500/20 border-emerald-500/45 text-emerald-300";
-  if (action === "Add to Position") return "bg-violet-500/20 border-violet-500/45 text-violet-200";
-  if (action === "Starter Position") return "bg-cyan-500/20 border-cyan-500/45 text-cyan-300";
-  if (action === "Wait for Pullback") return "bg-amber-500/20 border-amber-500/45 text-amber-300";
-  return "bg-rose-500/20 border-rose-500/45 text-rose-300";
-}
 
 function stageBadgeCls(stage: string): string {
   if (stage === "ready") return "bg-emerald-500/15 border-emerald-500/40 text-emerald-300";
@@ -99,13 +108,18 @@ function shortKnifeLabel(status?: string | null): string | null {
 export const PreBuyPage: React.FC<Props> = ({
   prebuy,
   ownedMap,
+  prebuyMap: prebuyMapProp,
+  initialTabSeed,
   onSelectStock,
   onCompareSymbols,
   onOpenPlaybook,
+  onOpenMacroHorizon,
+  onStagePreBuy,
+  onStageAndAutoPlan,
   onPreBuyUpdated,
   onPromoted,
 }) => {
-  const [activeTab, setActiveTab] = useState<PreBuyTab>("queue");
+  const [activeTab, setActiveTab] = useState<PreBuyTab>(initialTabSeed?.tab ?? "queue");
   const [stageFilter, setStageFilter] = useState<StageFilter>("all");
   const [search, setSearch] = useState("");
   const [sortBy, setSortBy] = useState<SortKey>("priority");
@@ -138,13 +152,8 @@ export const PreBuyPage: React.FC<Props> = ({
   const [promoteItem, setPromoteItem] = useState<PreBuyItem | null>(null);
 
   // AI Pre-Buy Ranker & Automation
-  const [includePortfolio, setIncludePortfolio] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem("alpha_prebuy_ranker_include_portfolio") !== "false";
-    } catch {
-      return true;
-    }
-  });
+  const [includePortfolio, setIncludePortfolio] = useState<boolean>(() => readIncludePortfolioPref());
+  const [rankerLocalOnly, setRankerLocalOnly] = useState(false);
   const [ranker, setRanker] = useState<PreBuyAiRankResponse | null>(null);
   const [rankerLoading, setRankerLoading] = useState(false);
   const [rankerError, setRankerError] = useState<string | null>(null);
@@ -153,36 +162,37 @@ export const PreBuyPage: React.FC<Props> = ({
   const [scorecard, setScorecard] = useState<PreBuyScorecardResponse | null>(null);
   const [scorecardLoading, setScorecardLoading] = useState(false);
   const [scorecardError, setScorecardError] = useState<string | null>(null);
-  const [toolsOpen, setToolsOpen] = useState(false);
-  const toolsRef = useRef<HTMLDivElement | null>(null);
+  const [tacticalSignals, setTacticalSignals] = useState<TacticalSignalsResponse | null>(null);
   const scorecardLoadedRef = useRef(false);
   const extLoadedKeyRef = useRef<string>("");
   const prevIncludePortfolioRef = useRef<boolean>(includePortfolio);
 
   useEffect(() => {
-    if (!toolsOpen) return;
-    const onDown = (e: MouseEvent) => {
-      if (toolsRef.current && !toolsRef.current.contains(e.target as Node)) {
-        setToolsOpen(false);
-      }
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setToolsOpen(false);
-    };
-    document.addEventListener("mousedown", onDown);
-    document.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("mousedown", onDown);
-      document.removeEventListener("keydown", onKey);
-    };
-  }, [toolsOpen]);
-
-  useEffect(() => {
     try {
-      localStorage.setItem("alpha_prebuy_ranker_include_portfolio", includePortfolio ? "true" : "false");
+      localStorage.setItem(INCLUDE_PORTFOLIO_STORAGE_KEY, includePortfolio ? "true" : "false");
     } catch {
       // non-fatal
     }
+  }, [includePortfolio]);
+
+  useEffect(() => {
+    if (initialTabSeed?.tab) {
+      setActiveTab(initialTabSeed.tab);
+    }
+  }, [initialTabSeed?.nonce]);
+
+  useEffect(() => {
+    const onRankerEvent = (ev: Event) => {
+      const detail = (ev as CustomEvent<PreBuyAiRankResponse | null>).detail;
+      if (detail && typeof detail === "object" && "ranked_picks" in detail) {
+        if (Boolean(detail.include_portfolio ?? true) === includePortfolio) {
+          setRanker(detail);
+          setRankerError(null);
+        }
+      }
+    };
+    window.addEventListener(PREBUY_RANKER_EVENT, onRankerEvent);
+    return () => window.removeEventListener(PREBUY_RANKER_EVENT, onRankerEvent);
   }, [includePortfolio]);
 
   useEffect(() => {
@@ -226,6 +236,21 @@ export const PreBuyPage: React.FC<Props> = ({
       active = false;
     };
   }, [prebuy, onPreBuyUpdated]);
+
+  useEffect(() => {
+    let active = true;
+    api
+      .getTacticalSignals({ limit: 40 })
+      .then((res) => {
+        if (active) setTacticalSignals(res);
+      })
+      .catch(() => {
+        // non-fatal
+      });
+    return () => {
+      active = false;
+    };
+  }, [prebuy?.total_count]);
 
   useEffect(() => {
     if (activeTab !== "scorecard" || scorecardLoadedRef.current) return;
@@ -355,6 +380,7 @@ export const PreBuyPage: React.FC<Props> = ({
     try {
       const res = await api.generatePreBuyRanker(force, localOnly, includePortfolio);
       setRanker(res);
+      window.dispatchEvent(new CustomEvent(PREBUY_RANKER_EVENT, { detail: res }));
     } catch (err) {
       setRankerError(err instanceof Error ? err.message : "AI Pre-Buy Ranker failed");
     } finally {
@@ -514,9 +540,26 @@ export const PreBuyPage: React.FC<Props> = ({
     () => new Set((prebuy?.items ?? []).map((it) => it.symbol)),
     [prebuy?.items]
   );
+  const effectivePrebuyMap = useMemo(() => {
+    if (prebuyMapProp && Object.keys(prebuyMapProp).length > 0) return prebuyMapProp;
+    const out: Record<string, PreBuyItem> = {};
+    for (const it of prebuy?.items ?? []) out[it.symbol] = it;
+    return out;
+  }, [prebuyMapProp, prebuy?.items]);
   const canRunRanker = (prebuy?.total_count ?? 0) > 0 || (includePortfolio && holdingsCount > 0);
-  const discoveryCount = prebuy?.discovery_candidates?.length ?? 0;
+  const discoveryCount =
+    tacticalSignals?.summary?.unstaged_count ?? prebuy?.discovery_candidates?.length ?? 0;
   const queueTotal = prebuy?.total_count ?? 0;
+  const missingPlanCount = (prebuy?.items ?? []).filter(
+    (it) =>
+      it.target_entry == null ||
+      it.stop_loss == null ||
+      it.price_target == null ||
+      it.planned_amount == null
+  ).length;
+  const withModelPtCount = (prebuy?.items ?? []).filter(
+    (it) => it.model_upside_pct != null
+  ).length;
   const stageFormOpen = showStageForm || queueTotal === 0;
   const deployableCash = prebuy?.deployable_cash_usd ?? prebuy?.portfolio_cash ?? 0;
   const fmtUsdInt = (v?: number | null) =>
@@ -659,105 +702,37 @@ export const PreBuyPage: React.FC<Props> = ({
                 </span>
               ) : undefined,
           },
+          {
+            id: "tools",
+            label: "Tools",
+            icon:
+              autoPlanning || valRefreshing ? (
+                <RefreshCw className="w-3.5 h-3.5 animate-spin text-cyan-400" />
+              ) : (
+                <Wrench className="w-3.5 h-3.5" />
+              ),
+          },
         ]}
         rightSlot={
-          <>
-            {activeTab === "queue" && queueTotal > 0 && (
-              <button
-                type="button"
-                onClick={() => setShowStageForm((v) => !v)}
-                className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-semibold border transition ${
-                  stageFormOpen
-                    ? "bg-slate-800 border-slate-700 text-slate-200"
-                    : "bg-cyan-500/15 hover:bg-cyan-500/25 border-cyan-500/40 text-cyan-200"
-                }`}
-              >
-                <Plus className="w-3.5 h-3.5" />
-                Stage Stock
-                {stageFormOpen ? (
-                  <ChevronUp className="w-3.5 h-3.5 text-slate-400" />
-                ) : (
-                  <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
-                )}
-              </button>
-            )}
-
-            {queueTotal > 0 && (
-              <div className="relative" ref={toolsRef}>
-                <button
-                  type="button"
-                  onClick={() => setToolsOpen((v) => !v)}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-semibold border transition ${
-                    toolsOpen
-                      ? "bg-slate-800 border-cyan-500/45 text-cyan-200"
-                      : "bg-slate-900/80 hover:bg-slate-800 border-slate-700 text-slate-200"
-                  }`}
-                >
-                  {autoPlanning || valRefreshing ? (
-                    <RefreshCw className="w-3.5 h-3.5 animate-spin text-cyan-400" />
-                  ) : (
-                    <Wrench className="w-3.5 h-3.5 text-slate-400" />
-                  )}
-                  Tools
-                  <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
-                </button>
-
-                {toolsOpen && (
-                  <div className="absolute right-0 mt-1.5 w-56 rounded-xl bg-[#0d1424] border border-slate-700 shadow-2xl p-1.5 z-40 space-y-1 text-xs">
-                    <button
-                      type="button"
-                      disabled={autoPlanning}
-                      onClick={() => {
-                        setToolsOpen(false);
-                        void handleAutoPlanAll(undefined, false);
-                      }}
-                      className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-left text-emerald-200 hover:bg-emerald-500/15 disabled:opacity-50 font-medium"
-                      title="Fill missing Entry, Stop, Target, and Planned Size across queue using support anchors"
-                    >
-                      {autoPlanning ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-                      ) : (
-                        <Sparkles className="w-3.5 h-3.5 shrink-0" />
-                      )}
-                      <span>{autoPlanning ? "Auto-Planning..." : "Auto-Plan Missing"}</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      disabled={valRefreshing}
-                      onClick={() => {
-                        setToolsOpen(false);
-                        handleRefreshValuations();
-                      }}
-                      className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-left text-indigo-200 hover:bg-indigo-500/15 disabled:opacity-50 font-medium"
-                      title="Compute cycle-adjusted Model Price Targets for staged candidates"
-                    >
-                      <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${valRefreshing ? "animate-spin" : ""}`} />
-                      <span>{valRefreshing ? "Computing PTs..." : "Refresh Model PTs"}</span>
-                    </button>
-
-                    {compareTargets.length >= 2 && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setToolsOpen(false);
-                          onCompareSymbols(compareTargets);
-                        }}
-                        className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-left text-cyan-200 hover:bg-cyan-500/15 font-medium"
-                      >
-                        <GitCompare className="w-3.5 h-3.5 shrink-0" />
-                        <span>
-                          {selectedCompare.length >= 2
-                            ? `Compare (${selectedCompare.length})`
-                            : `Compare Top ${compareTargets.length}`}
-                        </span>
-                      </button>
-                    )}
-                  </div>
-                )}
-              </div>
-            )}
-          </>
+          activeTab === "queue" && queueTotal > 0 ? (
+            <button
+              type="button"
+              onClick={() => setShowStageForm((v) => !v)}
+              className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-semibold border transition ${
+                stageFormOpen
+                  ? "bg-slate-800 border-slate-700 text-slate-200"
+                  : "bg-cyan-500/15 hover:bg-cyan-500/25 border-cyan-500/40 text-cyan-200"
+              }`}
+            >
+              <Plus className="w-3.5 h-3.5" />
+              Stage Stock
+              {stageFormOpen ? (
+                <ChevronUp className="w-3.5 h-3.5 text-slate-400" />
+              ) : (
+                <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+              )}
+            </button>
+          ) : undefined
         }
       />
 
@@ -874,38 +849,29 @@ export const PreBuyPage: React.FC<Props> = ({
 
           {/* Slim 1-Line Cached AI Top Picks Strip */}
           {ranker && ranker.ranked_picks.length > 0 && (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-900/70 border border-cyan-500/25 px-3 py-1.5 text-[11px]">
-              <div className="flex flex-wrap items-center gap-2 min-w-0">
-                <span className="inline-flex items-center gap-1 font-bold text-cyan-300 shrink-0">
-                  <Sparkles className="w-3 h-3" />
-                  AI Top Picks:
-                </span>
-                {ranker.ranked_picks.slice(0, 3).map((pick) => (
-                  <button
-                    key={pick.symbol}
-                    type="button"
-                    onClick={() => onSelectStock(pick.symbol)}
-                    title={pick.rationale}
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-950/90 hover:bg-slate-800 border border-slate-800 text-slate-200 transition"
-                  >
-                    <span className="text-slate-400 font-bold tabular-nums">#{pick.rank}</span>
-                    <span className="font-bold text-cyan-300">{pick.symbol}</span>
-                    <span className="text-slate-400">· {pick.action}</span>
-                    {pick.suggested_allocation != null && pick.suggested_allocation > 0 && (
-                      <span className="text-emerald-300 tabular-nums">
-                        · ${(pick.suggested_allocation / 1000).toFixed(1)}k
-                      </span>
-                    )}
-                  </button>
-                ))}
-              </div>
-              <button
-                type="button"
-                onClick={() => setActiveTab("ranker")}
-                className="text-cyan-300 hover:text-cyan-200 font-semibold whitespace-nowrap"
-              >
-                Open Ranker →
-              </button>
+            <div className="flex flex-wrap items-center gap-2 rounded-xl bg-slate-900/70 border border-cyan-500/25 px-3 py-1.5 text-[11px]">
+              <span className="inline-flex items-center gap-1 font-bold text-cyan-300 shrink-0">
+                <Sparkles className="w-3 h-3" />
+                AI Top Picks:
+              </span>
+              {ranker.ranked_picks.slice(0, 3).map((pick) => (
+                <button
+                  key={pick.symbol}
+                  type="button"
+                  onClick={() => onSelectStock(pick.symbol)}
+                  title={pick.rationale}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-950/90 hover:bg-slate-800 border border-slate-800 text-slate-200 transition"
+                >
+                  <span className="text-slate-400 font-bold tabular-nums">#{pick.rank}</span>
+                  <span className="font-bold text-cyan-300">{pick.symbol}</span>
+                  <span className="text-slate-400">· {pick.action}</span>
+                  {pick.suggested_allocation != null && pick.suggested_allocation > 0 && (
+                    <span className="text-emerald-300 tabular-nums">
+                      · ${(pick.suggested_allocation / 1000).toFixed(1)}k
+                    </span>
+                  )}
+                </button>
+              ))}
             </div>
           )}
 
@@ -971,6 +937,29 @@ export const PreBuyPage: React.FC<Props> = ({
                   {(prebuy?.permanent_cash_buffer_usd ?? 0) > 0 ? "deployable" : "cash"}
                 </span>
               </span>
+
+              {prebuy?.macro_quadrant && (
+                <button
+                  type="button"
+                  onClick={() => onOpenMacroHorizon?.()}
+                  title={prebuy.macro_entry_posture || "Open 1-3M Macro Horizon"}
+                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border font-semibold transition tabular-nums ${
+                    (prebuy.macro_score ?? 0) >= 12
+                      ? "bg-emerald-500/10 hover:bg-emerald-500/20 border-emerald-500/35 text-emerald-300"
+                      : (prebuy.macro_score ?? 0) <= -12
+                      ? "bg-rose-500/10 hover:bg-rose-500/20 border-rose-500/35 text-rose-300"
+                      : "bg-slate-950 hover:bg-slate-800 border-slate-700 text-cyan-300"
+                  }`}
+                >
+                  <Compass className="w-3 h-3" />
+                  <span>
+                    {prebuy.macro_quadrant}{" "}
+                    {prebuy.macro_score != null
+                      ? `${prebuy.macro_score >= 0 ? "+" : ""}${prebuy.macro_score}`
+                      : ""}
+                  </span>
+                </button>
+              )}
 
               {onOpenPlaybook && (
                 <button
@@ -1132,6 +1121,22 @@ export const PreBuyPage: React.FC<Props> = ({
                                 {it.in_portfolio && (
                                   <span className="px-1 py-0.5 rounded bg-slate-800 border border-slate-700 text-[8.5px] font-semibold text-slate-300">
                                     OWNED
+                                  </span>
+                                )}
+                                {it.macro_sector_stance === "tailwind" && (
+                                  <span
+                                    title={`Sector tailwind in current ${prebuy?.macro_quadrant || "Macro"} quadrant`}
+                                    className="px-1 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/35 text-[8.5px] font-semibold text-emerald-300"
+                                  >
+                                    TW
+                                  </span>
+                                )}
+                                {it.macro_sector_stance === "headwind" && (
+                                  <span
+                                    title={`Sector headwind in current ${prebuy?.macro_quadrant || "Macro"} quadrant`}
+                                    className="px-1 py-0.5 rounded bg-amber-500/15 border border-amber-500/35 text-[8.5px] font-semibold text-amber-300"
+                                  >
+                                    HW
                                   </span>
                                 )}
                                 {hasEarn && (
@@ -1679,53 +1684,64 @@ export const PreBuyPage: React.FC<Props> = ({
       {activeTab === "ranker" && (
         <div className="bg-slate-900/70 border border-cyan-500/30 rounded-xl p-4 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <Sparkles className="w-4 h-4 text-cyan-400" />
-              <div>
-                <h2 className="text-sm font-bold text-slate-100">AI Pre-Buy Ranker</h2>
+            <div className="flex items-start gap-2 min-w-0">
+              <Sparkles className="w-4 h-4 text-cyan-400 mt-0.5 shrink-0" />
+              <div className="space-y-1 min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="text-sm font-bold text-slate-100">AI Pre-Buy Ranker</h2>
+                  {ranker && <RankerFreshnessBadges ranker={ranker} />}
+                </div>
                 <p className="text-[11px] text-slate-400">
                   {includePortfolio
-                    ? "Comprehensive ranking of Pre-Buy ideas + current Portfolio holdings by opportunity cost, weight, cash, R:R, and earnings risk"
-                    : "Ranks your staged queue against live Portfolio holdings, sector exposure, available cash, R:R, and earnings risk"}
+                    ? "Comprehensive ranking of Pre-Buy ideas + current Portfolio holdings by opportunity cost, weight, cash, R:R, and Desk Brief posture"
+                    : "Ranks your staged queue against live Portfolio holdings, sector exposure, available cash, R:R, and Desk Brief posture"}
                 </p>
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
               <button
                 type="button"
                 onClick={() => setIncludePortfolio((v) => !v)}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition ${
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold transition ${
                   includePortfolio
                     ? "bg-indigo-500/20 hover:bg-indigo-500/30 border-indigo-500/45 text-indigo-200"
                     : "bg-slate-950 hover:bg-slate-900 border-slate-700 text-slate-400"
                 }`}
-                title="Include current Portfolio holdings alongside staged Pre-Buy stocks for opportunity-cost add-on vs new-entry ranking"
+                title="Include current Portfolio holdings alongside staged Pre-Buy stocks (shared with Home Brief + Rank)"
               >
                 Include Holdings ({holdingsCount})
               </button>
               <button
                 type="button"
-                disabled={rankerLoading || !canRunRanker}
-                onClick={() => void handleRunRanker(true, true)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-200 text-xs font-semibold disabled:opacity-50"
-                title="Run ultra-fast local ranking via loaded Ollama model"
+                onClick={() => setRankerLocalOnly((v) => !v)}
+                disabled={rankerLoading}
+                title={
+                  rankerLocalOnly
+                    ? "Using Local Gemma 4 GPU — click to switch back to Gemini Cloud"
+                    : "Using Gemini Cloud (default) — click to use Local Gemma 4 GPU"
+                }
+                className={`inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border text-[11px] font-medium transition disabled:opacity-50 ${
+                  rankerLocalOnly
+                    ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/25"
+                    : "bg-slate-900 border-slate-700/80 text-slate-300 hover:bg-slate-800"
+                }`}
               >
-                {rankerLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
-                Fast Local Rank
+                {rankerLocalOnly ? <Cpu className="w-3 h-3" /> : <Cloud className="w-3 h-3 text-cyan-400" />}
+                <span>{rankerLocalOnly ? "Local" : "Cloud"}</span>
               </button>
               <button
                 type="button"
                 disabled={rankerLoading || !canRunRanker}
-                onClick={() => void handleRunRanker(Boolean(ranker), false)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-500/40 text-cyan-200 text-xs font-semibold disabled:opacity-50"
+                onClick={() => void handleRunRanker(Boolean(ranker), rankerLocalOnly)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-500/45 text-cyan-200 text-xs font-semibold disabled:opacity-50 transition"
               >
                 {rankerLoading ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
                 ) : (
                   <RefreshCw className="w-3.5 h-3.5" />
                 )}
-                {rankerLoading ? "Ranking Queue..." : ranker ? "Refresh Cloud Rank" : "Run Cloud Ranker"}
+                {rankerLoading ? "Ranking..." : ranker ? "Refresh Rank" : "Run Ranker"}
               </button>
             </div>
           </div>
@@ -1775,13 +1791,15 @@ export const PreBuyPage: React.FC<Props> = ({
                             )}
                           </div>
                           <span
-                            className={`px-2 py-0.5 rounded border text-[10px] font-bold shrink-0 ${actionBadgeCls(
+                            className={`px-2 py-0.5 rounded border text-[10px] font-bold shrink-0 ${rankerActionBadgeCls(
                               pick.action
                             )}`}
                           >
                             {pick.action}
                           </span>
                         </div>
+
+                        <RankerDeltaBadges pick={pick} />
 
                         {pick.suggested_allocation !== null && pick.suggested_allocation !== undefined && (
                           <div className="flex items-center justify-between gap-2 text-[11px] text-slate-300 tabular-nums">
@@ -1848,73 +1866,25 @@ export const PreBuyPage: React.FC<Props> = ({
           ) : (
             <div className="text-xs text-slate-500">
               {includePortfolio
-                ? "Stage Pre-Buy candidates or hold positions in your Portfolio and click \u201cRun Cloud Ranker\u201d or \u201cFast Local Rank\u201d to prioritize new buys alongside portfolio add-ons."
-                : "Stage one or more candidates and click \u201cRun Cloud Ranker\u201d or \u201cFast Local Rank\u201d to prioritize entries against your portfolio cash and sector exposure."}
+                ? "Stage Pre-Buy candidates or hold positions in your Portfolio and click \u201cRun Ranker\u201d to prioritize new buys alongside portfolio add-ons."
+                : "Stage one or more candidates and click \u201cRun Ranker\u201d to prioritize entries against your portfolio cash and sector exposure."}
             </div>
           )}
         </div>
       )}
 
-      {/* TAB 3: Unstaged Bargain Discovery */}
+      {/* TAB 3: Unstaged Bargain Radar */}
       {activeTab === "discovery" && (
-        <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-4 space-y-3 text-xs">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <span className="font-bold uppercase tracking-wider text-emerald-300 text-[11px]">
-                Top Bargains Not Staged
-              </span>
-              {prebuy?.tactical_regime && (
-                <span className="px-2 py-0.5 rounded bg-slate-950 border border-slate-700 text-[10px] text-slate-300">
-                  2–5D: {prebuy.tactical_regime} ({(prebuy.tactical_score ?? 0) >= 0 ? "+" : ""}
-                  {prebuy.tactical_score ?? 0})
-                </span>
-              )}
-            </div>
-            <span className="text-[11px] text-slate-400">
-              Click any card to inspect or stage &amp; auto-plan into your queue
-            </span>
-          </div>
-
-          {discoveryCount > 0 ? (
-            <div className="grid grid-cols-1 md:grid-cols-3 lg:grid-cols-5 gap-2.5">
-              {prebuy!.discovery_candidates!.map((cand) => (
-                <div
-                  key={cand.symbol}
-                  onClick={() => onSelectStock(cand.symbol)}
-                  className="rounded-lg bg-slate-950/75 border border-slate-800 hover:border-emerald-500/40 p-2.5 space-y-1.5 cursor-pointer transition"
-                >
-                  <div className="flex items-center justify-between gap-1">
-                    <span className="font-bold text-cyan-300">{cand.symbol}</span>
-                    <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/35 text-[9px] text-emerald-200 font-semibold">
-                      {cand.knife_label}
-                    </span>
-                  </div>
-                  <div className="text-[10px] text-slate-400 truncate">
-                    {fmtPrice(cand.price)} · Score {cand.composite_score?.toFixed(0) ?? "—"}
-                    {cand.bargain_score > 0 ? ` · Bargain ${cand.bargain_score}` : ""}
-                  </div>
-                  <div className="text-[10px] text-slate-500 truncate" title={cand.headline_reason}>
-                    {cand.headline_reason}
-                  </div>
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      void handleStageDiscovery(cand.symbol);
-                    }}
-                    className="w-full py-1 rounded bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-200 text-[10px] font-semibold"
-                  >
-                    + Stage &amp; Auto-Plan
-                  </button>
-                </div>
-              ))}
-            </div>
-          ) : (
-            <div className="py-8 text-center text-slate-500">
-              No unstaged Bargain Radar candidates available right now.
-            </div>
-          )}
-        </div>
+        <BargainRadarPanel
+          bargains={tacticalSignals?.bargains ?? []}
+          summary={tacticalSignals?.summary}
+          prebuyMap={effectivePrebuyMap}
+          onSelectStock={onSelectStock}
+          onStagePreBuy={onStagePreBuy}
+          onStageAndAutoPlan={onStageAndAutoPlan ?? ((sym) => handleStageDiscovery(sym))}
+          defaultFilter="unstaged"
+          initialVisibleCount={15}
+        />
       )}
 
       {/* TAB 4: Execution Scorecard */}
@@ -2019,6 +1989,136 @@ export const PreBuyPage: React.FC<Props> = ({
           ) : (
             <div className="py-8 text-center text-slate-500">No promoted entries logged yet.</div>
           )}
+        </div>
+      )}
+
+      {/* TAB 5: Queue Maintenance & Comparison Tools */}
+      {activeTab === "tools" && (
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+          <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-4 flex flex-col justify-between gap-3">
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-sm font-bold text-emerald-200">
+                  <Sparkles className="w-4 h-4 text-emerald-400" />
+                  Auto-Plan Missing
+                </span>
+                <span className="px-2 py-0.5 rounded bg-slate-950/80 border border-slate-800 text-[10.5px] text-slate-300 tabular-nums">
+                  {missingPlanCount} of {queueTotal} missing
+                </span>
+              </div>
+              <p className="text-slate-400 leading-relaxed">
+                Fill missing Entry, Stop, Target, and 2% portfolio sizing across staged candidates using support anchors.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              <button
+                type="button"
+                disabled={autoPlanning || queueTotal === 0}
+                onClick={() => void handleAutoPlanAll(undefined, false)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-200 font-semibold disabled:opacity-50"
+              >
+                {autoPlanning ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Sparkles className="w-3.5 h-3.5" />
+                )}
+                <span>{autoPlanning ? "Auto-Planning..." : "Auto-Plan Missing"}</span>
+              </button>
+              <button
+                type="button"
+                disabled={autoPlanning || queueTotal === 0}
+                onClick={() => void handleAutoPlanAll(undefined, true)}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-950/70 hover:bg-slate-800 border border-slate-700/80 text-slate-300 font-medium disabled:opacity-50"
+                title="Recompute Entry, Stop, Target, and Planned Size for all staged stocks"
+              >
+                Overwrite All
+              </button>
+            </div>
+          </div>
+
+          <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-4 flex flex-col justify-between gap-3">
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-sm font-bold text-indigo-200">
+                  <RefreshCw className={`w-4 h-4 text-indigo-400 ${valRefreshing ? "animate-spin" : ""}`} />
+                  Refresh Model PTs
+                </span>
+                <span className="px-2 py-0.5 rounded bg-slate-950/80 border border-slate-800 text-[10.5px] text-slate-300 tabular-nums">
+                  {withModelPtCount} of {queueTotal} with PTs
+                </span>
+              </div>
+              <p className="text-slate-400 leading-relaxed">
+                Compute cycle-adjusted Model Price Targets and implied upside percentages for staged candidates.
+              </p>
+            </div>
+            <div className="flex items-center gap-2 pt-1">
+              <button
+                type="button"
+                disabled={valRefreshing || queueTotal === 0}
+                onClick={handleRefreshValuations}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/40 text-indigo-200 font-semibold disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${valRefreshing ? "animate-spin" : ""}`} />
+                <span>{valRefreshing ? "Computing PTs..." : "Refresh Model PTs"}</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-4 flex flex-col justify-between gap-3">
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-sm font-bold text-cyan-200">
+                  <GitCompare className="w-4 h-4 text-cyan-400" />
+                  Compare Candidates
+                </span>
+                {selectedCompare.length > 0 ? (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedCompare([])}
+                    className="text-[11px] text-slate-400 hover:text-slate-200 underline underline-offset-2"
+                  >
+                    Clear ({selectedCompare.length})
+                  </button>
+                ) : (
+                  <span className="text-[10.5px] text-slate-500">Top staged queue</span>
+                )}
+              </div>
+              <p className="text-slate-400 leading-relaxed">
+                {selectedCompare.length >= 2
+                  ? "Comparing your checked Queue selections side by side:"
+                  : "Launch side-by-side Compare on checked Queue picks or the top staged candidates:"}
+              </p>
+              {compareTargets.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {compareTargets.map((sym) => (
+                    <button
+                      key={sym}
+                      type="button"
+                      onClick={() => onSelectStock(sym)}
+                      className="px-2 py-0.5 rounded bg-slate-950/90 border border-cyan-500/30 text-cyan-300 hover:border-cyan-400 font-bold text-[11px]"
+                    >
+                      {sym}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+            <div className="flex items-center gap-2 pt-1">
+              <button
+                type="button"
+                disabled={compareTargets.length < 2}
+                onClick={() => onCompareSymbols(compareTargets)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-cyan-200 font-semibold disabled:opacity-50"
+              >
+                <GitCompare className="w-3.5 h-3.5" />
+                <span>
+                  {selectedCompare.length >= 2
+                    ? `Compare (${selectedCompare.length})`
+                    : `Compare Top ${Math.max(compareTargets.length, 2)}`}
+                </span>
+              </button>
+            </div>
+          </div>
         </div>
       )}
 

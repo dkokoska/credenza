@@ -10,7 +10,7 @@ import {
   YAxis,
 } from "recharts";
 import { AlertTriangle, Briefcase, ExternalLink, MapPin, ShieldCheck } from "lucide-react";
-import { folderTabClass } from "../../../core/components/FolderTabBar";
+import { FolderTabShell } from "../../../core/components/FolderTabBar";
 import {
   CATEGORY_LABELS,
   alertBadgeStyle,
@@ -158,156 +158,149 @@ export const TheatersPage: React.FC<Props> = ({
 
   return (
     <div className="space-y-4">
-      {/* Sticky Theater Header + KPI Strip + Folder Tabs */}
-      <div className="sticky top-0 z-[15] -mx-1 px-1 pt-1 pb-1 bg-[#0b1120]/95 backdrop-blur-md">
-        <div className="bg-[#0d1424] border border-slate-800 rounded-xl overflow-hidden">
-          <div className="px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/80">
-            <div className="flex flex-wrap items-center gap-1.5">
-              {(theaterList.length > 0
-                ? [
-                    ...theaterList
-                      .filter((t) => t.id !== "global")
-                      .map((t) => ({ id: t.id, label: t.short_name || t.name, is_custom: Boolean(t.is_custom) })),
-                    { id: "global", label: "Global Overview", is_custom: false },
-                  ]
-                : FALLBACK_THEATERS
-              ).map((t) => (
-                <button
-                  key={t.id}
-                  type="button"
-                  onClick={() => onChangeTheater(t.id)}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-medium transition ${
-                    theater === t.id
-                      ? "bg-rose-500/20 border-rose-500/50 text-rose-200 font-semibold"
-                      : "bg-slate-900/70 hover:bg-slate-800 border-slate-800 text-slate-300"
-                  }`}
-                >
-                  <span>{t.label}</span>
-                  {t.is_custom && (
-                    <span className="px-1 py-0.5 rounded bg-cyan-500/15 border border-cyan-500/35 text-[9px] font-bold text-cyan-300">
-                      CUSTOM
-                    </span>
-                  )}
-                </button>
-              ))}
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              {theater === "us_domestic" && onNavigateHash && (
-                <button
-                  type="button"
-                  onClick={() => onNavigateHash("#/sitroom/domestic")}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-200 text-xs font-medium"
-                >
-                  <ShieldCheck className="w-3.5 h-3.5" />
-                  Domestic Deep-Dive
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => onLocateOnMap(theater)}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-cyan-300 text-xs font-medium"
-              >
-                <MapPin className="w-3.5 h-3.5" />
-                Command Map
-              </button>
-              <RefreshControls refresh={refresh} fallbackUpdatedAt={detail?.updated_at} />
-            </div>
-          </div>
-
-          {summary && (
-            <div
-              className={`grid grid-cols-2 sm:grid-cols-4 divide-x divide-slate-800/80 border-b border-slate-800/80 text-xs transition-opacity ${
-                loading ? "opacity-65" : ""
-              }`}
-            >
-              <div className="px-3.5 py-2 flex items-center justify-between gap-2">
-                <span className="text-[10.5px] uppercase tracking-wider text-slate-400">Threat</span>
-                <span
-                  className={`px-2 py-0.5 rounded border text-[10.5px] font-bold ${alertBadgeStyle(
-                    summary.alert_level
-                  )}`}
-                >
-                  {summary.alert_level}
-                </span>
-              </div>
-              <div className="px-3.5 py-2 flex items-center justify-between gap-2">
-                <span className="text-[10.5px] uppercase tracking-wider text-slate-400">Escalation</span>
-                <span className="font-bold tabular-nums text-slate-100">
-                  {summary.escalation_score}
-                  <span className="text-[10px] font-normal text-slate-500">/100</span>
-                </span>
-              </div>
-              <div className="px-3.5 py-2 flex items-center justify-between gap-2">
-                <span className="text-[10.5px] uppercase tracking-wider text-slate-400">24h Surge</span>
-                <span
-                  className={`font-bold tabular-nums ${
-                    summary.surge_pct_24h >= 25
-                      ? "text-rose-400"
-                      : summary.surge_pct_24h >= 0
-                      ? "text-amber-300"
-                      : "text-emerald-400"
-                  }`}
-                >
-                  {summary.surge_pct_24h >= 0 ? "+" : ""}
-                  {summary.surge_pct_24h.toFixed(1)}%
-                </span>
-              </div>
-              <div className="px-3.5 py-2 flex items-center justify-between gap-2">
-                <span className="text-[10.5px] uppercase tracking-wider text-slate-400">Reports</span>
-                <span className="font-bold tabular-nums text-slate-200">
-                  {summary.events_24h}
-                  <span className="text-[10px] font-normal text-slate-500 ml-1">
-                    (tone {summary.avg_tone != null ? summary.avg_tone.toFixed(1) : "—"})
-                  </span>
-                </span>
-              </div>
-            </div>
-          )}
-
-          {/* Folder Tabs */}
-          <div className="px-3.5 pt-1.5 bg-slate-950/75 border-t border-slate-800/80 rounded-b-xl flex flex-wrap items-end justify-between gap-2">
-            <div className="flex flex-wrap items-end gap-1" role="tablist" aria-label="Active theater views">
-              {(
-                [
-                  { id: "sitrep", label: "SitRep & Exposure" },
-                  { id: "timeline", label: "Timeline & Typology" },
-                  { id: "odds", label: "Odds & Cross-Check" },
-                  { id: "dispatches", label: "Dispatches", count: detail?.articles.length ?? 0 },
-                ] as const
-              ).map((tab) => (
-                <button
-                  key={tab.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={activeTab === tab.id}
-                  onClick={() => setActiveTab(tab.id)}
-                  className={folderTabClass(activeTab === tab.id, "rose")}
-                >
-                  <span>{tab.label}</span>
-                  {"count" in tab && (
-                    <span className="px-1.5 py-0.5 rounded bg-slate-950/80 text-[10px] text-slate-300 tabular-nums">
-                      {tab.count}
-                    </span>
-                  )}
-                </button>
-              ))}
-            </div>
-            {summary && (
-              <div className="hidden md:flex items-center gap-1 pb-1.5">
-                {summary.market_channels.slice(0, 3).map((ch) => (
-                  <span
-                    key={ch}
-                    className="px-1.5 py-0.5 rounded bg-slate-900 border border-slate-800 text-[10px] text-slate-400"
+      <FolderTabShell
+        sticky
+        stickyTopClass="top-0"
+        accent="rose"
+        ariaLabel="Active theater views"
+        activeTab={activeTab}
+        onTabChange={(id) => setActiveTab(id as TheaterTab)}
+        topContent={
+          <div>
+            <div className="px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(theaterList.length > 0
+                  ? [
+                      ...theaterList
+                        .filter((t) => t.id !== "global")
+                        .map((t) => ({ id: t.id, label: t.short_name || t.name, is_custom: Boolean(t.is_custom) })),
+                      { id: "global", label: "Global Overview", is_custom: false },
+                    ]
+                  : FALLBACK_THEATERS
+                ).map((t) => (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => onChangeTheater(t.id)}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-medium transition ${
+                      theater === t.id
+                        ? "bg-rose-500/20 border-rose-500/50 text-rose-200 font-semibold"
+                        : "bg-slate-900/70 hover:bg-slate-800 border-slate-800 text-slate-300"
+                    }`}
                   >
-                    {ch}
-                  </span>
+                    <span>{t.label}</span>
+                    {t.is_custom && (
+                      <span className="px-1 py-0.5 rounded bg-cyan-500/15 border border-cyan-500/35 text-[9px] font-bold text-cyan-300">
+                        CUSTOM
+                      </span>
+                    )}
+                  </button>
                 ))}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {theater === "us_domestic" && onNavigateHash && (
+                  <button
+                    type="button"
+                    onClick={() => onNavigateHash("#/sitroom/domestic")}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-200 text-xs font-medium"
+                  >
+                    <ShieldCheck className="w-3.5 h-3.5" />
+                    Domestic Deep-Dive
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => onLocateOnMap(theater)}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-cyan-300 text-xs font-medium"
+                >
+                  <MapPin className="w-3.5 h-3.5" />
+                  Command Map
+                </button>
+                <RefreshControls refresh={refresh} fallbackUpdatedAt={detail?.updated_at} />
+              </div>
+            </div>
+
+            {summary && (
+              <div
+                className={`grid grid-cols-2 sm:grid-cols-4 divide-x divide-slate-800/80 border-t border-slate-800/80 text-xs transition-opacity ${
+                  loading ? "opacity-65" : ""
+                }`}
+              >
+                <div className="px-3.5 py-2 flex items-center justify-between gap-2">
+                  <span className="text-[10.5px] uppercase tracking-wider text-slate-400">Threat</span>
+                  <span
+                    className={`px-2 py-0.5 rounded border text-[10.5px] font-bold ${alertBadgeStyle(
+                      summary.alert_level
+                    )}`}
+                  >
+                    {summary.alert_level}
+                  </span>
+                </div>
+                <div className="px-3.5 py-2 flex items-center justify-between gap-2">
+                  <span className="text-[10.5px] uppercase tracking-wider text-slate-400">Escalation</span>
+                  <span className="font-bold tabular-nums text-slate-100">
+                    {summary.escalation_score}
+                    <span className="text-[10px] font-normal text-slate-500">/100</span>
+                  </span>
+                </div>
+                <div className="px-3.5 py-2 flex items-center justify-between gap-2">
+                  <span className="text-[10.5px] uppercase tracking-wider text-slate-400">24h Surge</span>
+                  <span
+                    className={`font-bold tabular-nums ${
+                      summary.surge_pct_24h >= 25
+                        ? "text-rose-400"
+                        : summary.surge_pct_24h >= 0
+                        ? "text-amber-300"
+                        : "text-emerald-400"
+                    }`}
+                  >
+                    {summary.surge_pct_24h >= 0 ? "+" : ""}
+                    {summary.surge_pct_24h.toFixed(1)}%
+                  </span>
+                </div>
+                <div className="px-3.5 py-2 flex items-center justify-between gap-2">
+                  <span className="text-[10.5px] uppercase tracking-wider text-slate-400">Reports</span>
+                  <span className="font-bold tabular-nums text-slate-200">
+                    {summary.events_24h}
+                    <span className="text-[10px] font-normal text-slate-500 ml-1">
+                      (tone {summary.avg_tone != null ? summary.avg_tone.toFixed(1) : "—"})
+                    </span>
+                  </span>
+                </div>
               </div>
             )}
           </div>
-        </div>
-      </div>
+        }
+        tabs={[
+          { id: "sitrep", label: "SitRep & Exposure" },
+          { id: "timeline", label: "Timeline & Typology" },
+          { id: "odds", label: "Odds & Cross-Check" },
+          {
+            id: "dispatches",
+            label: "Dispatches",
+            badge: (
+              <span className="px-1.5 py-0.5 rounded bg-slate-950/80 text-[10px] text-slate-300 tabular-nums">
+                {detail?.articles.length ?? 0}
+              </span>
+            ),
+          },
+        ]}
+        rightSlot={
+          summary && summary.market_channels.length > 0 ? (
+            <div className="hidden md:flex items-center gap-1">
+              {summary.market_channels.slice(0, 3).map((ch) => (
+                <span
+                  key={ch}
+                  className="px-1.5 py-0.5 rounded bg-slate-900 border border-slate-800 text-[10px] text-slate-400"
+                >
+                  {ch}
+                </span>
+              ))}
+            </div>
+          ) : undefined
+        }
+      />
 
       {loadError && (
         <div className="flex items-center gap-2 px-3.5 py-2.5 rounded-lg bg-rose-500/10 border border-rose-500/30 text-xs text-rose-300">
@@ -316,7 +309,7 @@ export const TheatersPage: React.FC<Props> = ({
         </div>
       )}
 
-      <div className="relative isolate space-y-4">
+      <div className="relative isolate z-0 space-y-4">
         {activeTab === "sitrep" && (
           <>
             <SitRepCard

@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowDown, ArrowUp, ArrowUpDown, ChevronDown, ChevronLeft, ChevronRight, Database, GitCompare, Globe, HelpCircle, Plus, RefreshCw, RotateCcw, Search, SlidersHorizontal, X } from "lucide-react";
+import { ArrowDown, ArrowUp, ArrowUpDown, Calendar, ChevronDown, ChevronLeft, ChevronRight, Database, GitCompare, Globe, HelpCircle, Plus, RefreshCw, RotateCcw, Search, SlidersHorizontal, TrendingUp, X } from "lucide-react";
 import { api } from "../api";
 import type { AcademyMetricContext } from "../components/AcademyMetricDrawer";
 import { AiRatingBadge } from "../components/AiRatingBadge";
@@ -658,6 +658,33 @@ export const DashboardPage: React.FC<Props> = ({
     return { total: universeStocks.length, strongBuy, buy, hold, caution };
   }, [universeStocks]);
 
+  const upgrades7d = useMemo(
+    () =>
+      stocks
+        .filter((s) => (s.score_delta_7d ?? 0) >= 2.0)
+        .sort((a, b) => (b.score_delta_7d ?? 0) - (a.score_delta_7d ?? 0))
+        .slice(0, 6),
+    [stocks]
+  );
+
+  const upcomingEarnings14d = useMemo(() => {
+    const owned = ownedSymbols ?? new Set<string>();
+    const list: { stock: StockSummary; days: number; owned: boolean }[] = [];
+    for (const s of stocks) {
+      if (!s.next_earnings_date) continue;
+      const d = daysUntil(s.next_earnings_date);
+      if (d !== null && d >= 0 && d <= 14) {
+        list.push({ stock: s, days: d, owned: owned.has(s.symbol) });
+      }
+    }
+    list.sort((a, b) => {
+      if (a.owned !== b.owned) return a.owned ? -1 : 1;
+      if (a.days !== b.days) return a.days - b.days;
+      return (b.stock.composite_score ?? 0) - (a.stock.composite_score ?? 0);
+    });
+    return { total: list.length, items: list.slice(0, 8) };
+  }, [stocks, ownedSymbols]);
+
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     const mcapMin = parseNum(rangeFilters.mcapMin);
@@ -870,6 +897,76 @@ export const DashboardPage: React.FC<Props> = ({
 
   return (
     <div className="space-y-3">
+      {/* Compact Signal Ribbon: 7D Upgrades + Upcoming 14D Earnings */}
+      {(upgrades7d.length > 0 || upcomingEarnings14d.total > 0) && (
+        <div className="bg-[#0d1424] border border-slate-800 rounded-xl px-3.5 py-2 space-y-1.5 text-[11px]">
+          {upgrades7d.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-emerald-400 mr-1 shrink-0">
+                <TrendingUp className="w-3 h-3" />
+                7D Upgrades:
+              </span>
+              {upgrades7d.map((s) => (
+                <button
+                  key={s.symbol}
+                  type="button"
+                  onClick={() => onSelectStock(s.symbol)}
+                  title={s.name ?? s.symbol}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-900 hover:bg-slate-800 border border-emerald-500/30 transition"
+                >
+                  <span className="font-bold text-slate-100">{s.symbol}</span>
+                  <span className="text-emerald-400 font-semibold tabular-nums">
+                    +{(s.score_delta_7d ?? 0).toFixed(1)}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+          {upcomingEarnings14d.total > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-amber-300 mr-1 shrink-0">
+                  <Calendar className="w-3 h-3" />
+                  Earnings 14D ({upcomingEarnings14d.total}):
+                </span>
+                {upcomingEarnings14d.items.map(({ stock: s, days, owned }) => (
+                  <button
+                    key={s.symbol}
+                    type="button"
+                    onClick={() => onSelectStock(s.symbol)}
+                    title={`${s.name ?? s.symbol}${owned ? " (Owned)" : ""}`}
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-900 hover:bg-slate-800 border transition ${
+                      owned ? "border-cyan-500/45" : "border-amber-500/25"
+                    }`}
+                  >
+                    <span className={`font-bold ${owned ? "text-cyan-300" : "text-slate-100"}`}>
+                      {s.symbol}
+                    </span>
+                    <span className="text-amber-300 font-semibold tabular-nums">
+                      {days === 0 ? "Today" : `${days}d`}
+                    </span>
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setEarningsWithin14d((v) => !v);
+                  setPage(1);
+                }}
+                className={`px-2 py-0.5 rounded border text-[10px] font-semibold transition shrink-0 ${
+                  earningsWithin14d
+                    ? "bg-amber-500/20 border-amber-400/50 text-amber-200"
+                    : "bg-slate-900 border-slate-700 text-slate-300 hover:text-slate-100"
+                }`}
+              >
+                {earningsWithin14d ? "Showing 14D ✓" : "Filter Table"}
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Row 1: Search, Quick Filters, Compare & Data Tools Popover */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">

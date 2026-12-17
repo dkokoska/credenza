@@ -16,7 +16,6 @@ import {
   RotateCcw,
   Square,
   Timer as TimerIcon,
-  Trophy,
   Tv,
   X,
 } from "lucide-react";
@@ -43,9 +42,7 @@ interface DeskControlBarProps {
   mainAppManifest?: AppManifest;
   alphaLocked: boolean;
   showMarketsTicker: boolean;
-  showSportsTicker: boolean;
   onShowMarketsTicker: () => void;
-  onShowSportsTicker: () => void;
   timerRunning: boolean;
   timerDone: boolean;
   remainingMs: number;
@@ -85,9 +82,7 @@ export const DeskControlBar: React.FC<DeskControlBarProps> = ({
   mainAppManifest,
   alphaLocked,
   showMarketsTicker,
-  showSportsTicker,
   onShowMarketsTicker,
-  onShowSportsTicker,
   timerRunning,
   timerDone,
   remainingMs,
@@ -268,17 +263,6 @@ export const DeskControlBar: React.FC<DeskControlBarProps> = ({
             className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-sm font-semibold hover:brightness-125 transition ${theme.badgeCls}`}
           >
             <Activity className="w-4 h-4 text-emerald-400" /> Show Markets
-          </button>
-        )}
-
-        {!showSportsTicker && (
-          <button
-            type="button"
-            onClick={onShowSportsTicker}
-            title="Show My Teams ticker"
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-sm font-semibold hover:brightness-125 transition ${theme.badgeCls}`}
-          >
-            <Trophy className="w-4 h-4 text-amber-400" /> Show My Teams
           </button>
         )}
       </div>

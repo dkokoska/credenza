@@ -385,8 +385,14 @@ export function useMetisController({
         setDeskPad((prev) => (!prev || st.desk_pad!.version >= prev.version ? st.desk_pad! : prev));
       }
 
-      if (typeof st.cmd_seq === "number" && st.cmd_seq > cmdSeqRef.current) {
-        cmdSeqRef.current = st.cmd_seq;
+      if (typeof st.cmd_seq === "number") {
+        if (st.cmd_seq < cmdSeqRef.current) {
+          // Backend restarted and reset its in-memory UI command sequence counter
+          executedSeqsRef.current.clear();
+          cmdSeqRef.current = st.cmd_seq;
+        } else if (st.cmd_seq > cmdSeqRef.current) {
+          cmdSeqRef.current = st.cmd_seq;
+        }
       }
       if (!wakeInitializedRef.current) {
         wakeInitializedRef.current = true;

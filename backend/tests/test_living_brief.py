@@ -198,6 +198,76 @@ def test_morning_baseline_and_intraday_augment_lifecycle(isolated_client, monkey
     assert r_rebuild.json()["updates"] == []
 
 
+def test_brief_and_augment_include_cached_ranker_and_playbook(isolated_client, monkeypatch):
+    from app.apps.stocks import prebuy as prebuy_mod
+
+    _seed_book()
+    _mock_live_feeds(monkeypatch, spx_chg=0.004, vix_price=16.5, sent_score=58, tactical_score=18)
+
+    with database.get_connection() as conn:
+        ai_mod._save_cached_ai(
+            conn,
+            prebuy_mod.PREBUY_RANKER_WITH_PORTFOLIO_CACHE_KEY,
+            {
+                "headline": "Deploy first into NVDA inside buy zone",
+                "summary": "NVDA is top priority.",
+                "ranked_picks": [
+                    {
+                        "rank": 1,
+                        "symbol": "NVDA",
+                        "action": "Buy Now",
+                        "suggested_allocation": 5000.0,
+                        "rationale": "Strong Buy inside entry zone.",
+                        "risk_flag": "",
+                        "in_portfolio": False,
+                    }
+                ],
+                "portfolio_fit_notes": ["Cash stays balanced."],
+                "cash_plan": "Stage $5,000 into NVDA.",
+                "model_used": "gemini-2.5-flash",
+                "generated_at": datetime.now(timezone.utc).isoformat(),
+                "include_portfolio": True,
+            },
+            "gemini-2.5-flash",
+        )
+
+    captured_prompts = []
+
+    def fake_gemini(api_key, prompt, temperature=0.2, timeout=45, **kwargs):
+        captured_prompts.append(prompt)
+        if "morning briefing" in prompt.lower():
+            return {
+                "headline": "Constructive Tape Aligns With NVDA Queue",
+                "regime": "Risk-On",
+                "macro_summary": "Futures firm.",
+                "portfolio_pulse": "Aligned with Ranker #1 NVDA.",
+                "action_calls": [{"action": "Buy / Stage", "symbol": "NVDA", "rationale": "Ranker #1 inside zone."}],
+                "key_themes": ["AI strength"],
+                "watchlist_highlights": ["NVDA top pick"],
+                "risks_to_watch": ["Rates"],
+                "featured_tickers": ["NVDA"],
+            }
+        return {
+            "headline": "Midday Holds Bid; Execute NVDA Tranche",
+            "regime": "Risk-On",
+            "what_changed": ["Breadth stayed constructive."],
+            "action_calls": [{"action": "Buy / Stage", "symbol": "NVDA", "rationale": "Staged starter remains valid."}],
+            "featured_tickers": ["NVDA"],
+        }
+
+    monkeypatch.setattr(ai_mod, "call_gemini_json", fake_gemini)
+
+    r_brief = isolated_client.post("/api/ai/brief", json={"force_refresh": True})
+    assert r_brief.status_code == 200
+    assert '"prebuy_ranker":' in captured_prompts[0]
+    assert "Stage $5,000 into NVDA." in captured_prompts[0]
+
+    r_upd = isolated_client.post("/api/ai/brief/update", json={"local_only": False})
+    assert r_upd.status_code == 200
+    assert '"prebuy_ranker":' in captured_prompts[1]
+    assert '"investor_playbook":' in captured_prompts[1]
+
+
 def test_intraday_augment_cold_start_and_local_toggle(isolated_client, monkeypatch):
     _seed_book()
     _mock_live_feeds(monkeypatch, spx_chg=0.003, vix_price=16.0, sent_score=55, tactical_score=14)

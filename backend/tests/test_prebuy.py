@@ -550,3 +550,173 @@ def test_prebuy_ai_ranker_include_portfolio_toggle_and_invalidation(prebuy_clien
     assert prebuy_client.patch("/api/prebuy/NVDA", json={"planned_amount": 4000.0}).status_code == 200
     assert prebuy_client.get("/api/prebuy/ai-rank?include_portfolio=true").json() is None
     assert prebuy_client.get("/api/prebuy/ai-rank?include_portfolio=false").json() is None
+
+
+def test_ranker_cross_context_prior_deltas_and_sweep_cloud_guard(prebuy_client, monkeypatch):
+    from app.apps.stocks import ai as ai_mod
+    from app.apps.stocks import portfolio as portfolio_service
+    from app.apps.stocks import youtube as yt_mod
+
+    _seed_sample_stocks()
+    prebuy_client.put("/api/portfolio/cash", json={"cash": 25000.0})
+    prebuy_client.post("/api/portfolio/holdings", json={"symbol": "MSFT", "shares": 10.0, "avg_cost": 400.0})
+    prebuy_client.post(
+        "/api/prebuy",
+        json={"symbol": "NVDA", "stage": "ready", "target_entry": 140.0, "planned_amount": 5000.0},
+    )
+    prebuy_client.post(
+        "/api/prebuy",
+        json={"symbol": "AAPL", "stage": "pullback", "target_entry": 185.0, "planned_amount": 4000.0},
+    )
+
+    with database.get_connection() as conn:
+        ai_mod._save_cached_ai(
+            conn,
+            ai_mod._today_brief_key(),
+            {
+                "headline": "Morning Risk-On Open",
+                "regime": "Risk-On",
+                "current_regime": "Risk-Off",
+                "current_headline": "Midday Breadth Rollover; Trim Risk",
+                "session_label": "Midday",
+                "macro_summary": "Tech breadth weakened midday.",
+                "action_calls": [{"action": "Hold / Wait", "symbol": None, "rationale": "Stay patient."}],
+                "updates": [
+                    {
+                        "id": "upd-1",
+                        "session_label": "Midday",
+                        "generated_at": datetime.now(timezone.utc).isoformat(),
+                        "headline": "Midday Breadth Rollover; Trim Risk",
+                        "regime": "Risk-Off",
+                        "what_changed": ["VIX spiked above 22."],
+                        "action_calls": [{"action": "Hold / Wait", "symbol": None, "rationale": "Wait for stabilization."}],
+                        "featured_tickers": ["NVDA"],
+                    }
+                ],
+            },
+            "gemini-2.5-flash",
+        )
+
+    monkeypatch.setattr(prebuy_service, "_require_gemini_key", lambda conn: "fake-key")
+    monkeypatch.setattr(prebuy_service, "fetch_extended_quotes", lambda syms, force_refresh=False: {})
+    monkeypatch.setattr(portfolio_service, "fetch_extended_quotes", lambda syms, force_refresh=False: {})
+    monkeypatch.setattr(
+        prebuy_service,
+        "get_markets_overview",
+        lambda force_refresh=False: {"sentiment": {"score": 38, "sentiment": "Fear"}, "indices": []},
+    )
+    monkeypatch.setattr(prebuy_service, "get_cached_markets_state", lambda: (None, None))
+    monkeypatch.setattr(
+        prebuy_service,
+        "compute_tactical_horizon",
+        lambda conn, frames=None, overview=None: {
+            "composite_score": -24,
+            "regime": "Bearish Drift / Caution",
+            "horizon_bias": "Defensive",
+            "probability_up_pct": 40,
+            "tranche_label": "1/3 Starter Only",
+            "action_posture": "Use small starters on dips.",
+        },
+    )
+
+    prompts = []
+    run_idx = {"n": 0}
+
+    def fake_gemini_rank(api_key, prompt, temperature=0.25, **kwargs):
+        prompts.append(prompt)
+        run_idx["n"] += 1
+        if run_idx["n"] == 1:
+            return {
+                "headline": "Stage cautiously under Risk-Off Desk Brief",
+                "summary": "First pass ranks NVDA #1 Wait, MSFT #2 Add, AAPL #3 Wait.",
+                "ranked_picks": [
+                    {"rank": 1, "symbol": "NVDA", "action": "Wait for Pullback", "suggested_allocation": 3000, "rationale": "Wait for base.", "risk_flag": ""},
+                    {"rank": 2, "symbol": "MSFT", "action": "Add to Position", "suggested_allocation": 2000, "rationale": "Scale core.", "risk_flag": ""},
+                    {"rank": 3, "symbol": "AAPL", "action": "Wait for Pullback", "suggested_allocation": 2500, "rationale": "Pullback entry.", "risk_flag": ""},
+                ],
+                "portfolio_fit_notes": ["Respect 1/3 tranche cap."],
+                "cash_plan": "Hold cash until close.",
+            }
+        return {
+            "headline": "AAPL promoted to #1 Buy Now; UNH added",
+            "summary": "Second pass upgrades AAPL from #3 Wait to #1 Buy Now and includes newly staged UNH.",
+            "ranked_picks": [
+                {"rank": 1, "symbol": "AAPL", "action": "Buy Now", "suggested_allocation": 4000, "rationale": "Reached entry.", "risk_flag": ""},
+                {"rank": 2, "symbol": "NVDA", "action": "Starter Position", "suggested_allocation": 2500, "rationale": "Starter size.", "risk_flag": ""},
+                {"rank": 3, "symbol": "UNH", "action": "Starter Position", "suggested_allocation": 2500, "rationale": "New healthcare add.", "risk_flag": ""},
+            ],
+            "portfolio_fit_notes": ["Healthcare adds balance."],
+            "cash_plan": "Deploy $4k into AAPL first.",
+        }
+
+    monkeypatch.setattr(prebuy_service, "call_gemini_json", fake_gemini_rank)
+    monkeypatch.setattr(prebuy_service, "get_last_llm_model_used", lambda: "gemini-2.5-flash")
+
+    # 1. Run 1 embeds desk_brief + tactical_outlook into prompt and response metadata
+    r1 = prebuy_client.post("/api/prebuy/ai-rank", json={"force_refresh": True, "include_portfolio": True})
+    assert r1.status_code == 200, r1.text
+    b1 = r1.json()
+    assert '"desk_brief":' in prompts[0]
+    assert '"tactical_outlook":' in prompts[0]
+    assert b1["brief_regime"] == "Risk-Off"
+    assert b1["tactical_regime"] == "Bearish Drift / Caution"
+    assert b1["tactical_score"] == -24
+    assert b1["previous_generated_at"] is None
+
+    # 2. Mutating Pre-Buy invalidates live cache (GET -> None) yet preserves :prev baseline for deltas
+    assert prebuy_client.post(
+        "/api/prebuy",
+        json={"symbol": "UNH", "stage": "ready", "target_entry": 500.0, "planned_amount": 2500.0},
+    ).status_code == 200
+    assert prebuy_client.get("/api/prebuy/ai-rank?include_portfolio=true").json() is None
+
+    # 3. Run 2 computes accurate deltas vs Run 1
+    r2 = prebuy_client.post("/api/prebuy/ai-rank", json={"force_refresh": True, "include_portfolio": True})
+    assert r2.status_code == 200, r2.text
+    b2 = r2.json()
+    assert b2["previous_generated_at"] == b1["generated_at"]
+    by_sym2 = {p["symbol"]: p for p in b2["ranked_picks"]}
+    assert by_sym2["AAPL"]["prev_rank"] == 3
+    assert by_sym2["AAPL"]["rank_delta"] == 2
+    assert by_sym2["AAPL"]["prev_action"] == "Wait for Pullback"
+    assert by_sym2["AAPL"]["action_changed"] is True
+    assert by_sym2["AAPL"]["is_new_pick"] is False
+    assert by_sym2["NVDA"]["rank_delta"] == -1
+    assert by_sym2["NVDA"]["action_changed"] is True
+    assert by_sym2["UNH"]["is_new_pick"] is True
+
+    # 4. Local Intelligence Sweep skips overwriting same-day Cloud Ranker
+    monkeypatch.setattr(ai_mod, "refresh_local_news_pulse", lambda conn, force=False: {"refreshed": True, "tone": "Neutral", "tone_flipped": False})
+    monkeypatch.setattr(yt_mod, "auto_analyze_new_youtube_videos", lambda *a, **kw: {"analyzed": [], "skipped_no_transcript": 0, "errors": []})
+    monkeypatch.setattr(ai_mod, "generate_local_watchlist_digest", lambda conn, force_refresh=True: {"headline": "ok"})
+    local_called = {"n": 0}
+    monkeypatch.setattr(
+        prebuy_service,
+        "call_local_loaded_json",
+        lambda conn, prompt, temperature=0.25, timeout=120: (
+            local_called.__setitem__("n", local_called["n"] + 1) or {
+                "headline": "Local Overwrite",
+                "summary": "Local rank.",
+                "ranked_picks": [{"rank": 1, "symbol": "NVDA", "action": "Buy Now", "suggested_allocation": 2000, "rationale": "Local.", "risk_flag": ""}],
+                "portfolio_fit_notes": [],
+                "cash_plan": "Local plan.",
+            },
+            "local:gemma-4",
+        ),
+    )
+
+    with database.get_connection() as conn:
+        sweep1 = ai_mod.run_stocks_local_intelligence_sweep(conn)
+    assert sweep1["prebuy_ranker_skipped_cloud"] is True
+    assert sweep1["prebuy_ranker_refreshed"] is False
+    assert local_called["n"] == 0
+
+    # When cached ranker is from Local model (or absent), sweep DOES refresh it
+    with database.get_connection() as conn:
+        cached_now = prebuy_service.get_cached_prebuy_ranker(conn, include_portfolio=True)
+        cached_now["model_used"] = "local:gemma-4"
+        ai_mod._save_cached_ai(conn, prebuy_service._ranker_cache_key(True), cached_now, "local:gemma-4")
+        sweep2 = ai_mod.run_stocks_local_intelligence_sweep(conn)
+    assert sweep2["prebuy_ranker_skipped_cloud"] is False
+    assert sweep2["prebuy_ranker_refreshed"] is True
+    assert local_called["n"] == 1

@@ -36,6 +36,13 @@ from .scoring import score_stock
 
 PORTFOLIO_REVIEW_CACHE_KEY = "portfolio_review"
 
+_QUADRANT_EXPOSURE_BANDS: Dict[str, Tuple[float, float]] = {
+    "Goldilocks": (75.0, 95.0),
+    "Reflation": (65.0, 85.0),
+    "Stagflation": (40.0, 65.0),
+    "Deflationary Slowdown": (45.0, 70.0),
+}
+
 
 def _us_eastern_tz(utc_dt: Optional[datetime] = None) -> timezone:
     try:
@@ -407,6 +414,17 @@ def get_portfolio_summary(
     spy_down_15_pnl = 0.0
     sector_buckets: Dict[str, Dict[str, Any]] = {}
 
+    cached_macro: Optional[Dict[str, Any]] = None
+    get_macro_stance_fn = None
+    try:
+        from .macro_engine import get_cached_macro_horizon, get_macro_sector_stance
+
+        cached_macro = get_cached_macro_horizon(conn)
+        get_macro_stance_fn = get_macro_sector_stance
+    except Exception:
+        cached_macro = None
+        get_macro_stance_fn = None
+
     for r in rows:
         shares = float(r["shares"])
         avg_cost = float(r["avg_cost"])
@@ -635,6 +653,11 @@ def get_portfolio_summary(
             "durability_score": dur_score,
             "model_updated_at": r["model_updated_at"],
             "model_pt_is_custom": bool(r["model_pt_is_custom"]),
+            "macro_sector_stance": (
+                get_macro_stance_fn(r["sector"], cached_macro)
+                if (cached_macro and get_macro_stance_fn)
+                else None
+            ),
             "market_state": None,
             "ext_session": None,
             "ext_price": None,
@@ -723,17 +746,40 @@ def get_portfolio_summary(
     max_sec_pct = float(profile.get("max_sector_weight_pct") or 35.0)
     t_beta_min = float(profile.get("target_beta_min") or 0.85)
     t_beta_max = float(profile.get("target_beta_max") or 1.15)
+    max_holdings = int(profile.get("max_holdings") or 19)
+    max_core_w = float(profile.get("max_core_weight_pct") or 15.0)
+    max_swing_w = float(profile.get("max_swing_weight_pct") or 6.0)
+    min_pos_floor_w = float(profile.get("min_position_weight_pct") or 2.0)
+    cash_buf_flex = bool(profile.get("cash_buffer_flexible", True))
+
+    holdings_count = len(raw_items)
+    if holdings_count >= max_holdings:
+        holdings_cap_status = "at_or_over_cap"
+    elif holdings_count >= max(1, max_holdings - 2):
+        holdings_cap_status = "near_cap"
+    else:
+        holdings_cap_status = "ok"
+
     breached_sectors = [
         sw["sector"]
         for sw in sector_weights
         if sw["sector"] != "Cash" and float(sw["weight_pct"] or 0.0) > max_sec_pct
     ]
     breached_set = set(breached_sectors)
-    if breached_set:
-        for item in raw_items:
-            sec_i = (item.get("sector") or "Other").strip() or "Other"
-            if sec_i in breached_set:
-                item["risk_flags"].append("Sector Cap")
+    position_cap_breaches: List[str] = []
+    sub_floor_positions: List[str] = []
+    for item in raw_items:
+        sec_i = (item.get("sector") or "Other").strip() or "Other"
+        if breached_set and sec_i in breached_set:
+            item["risk_flags"].append("Sector Cap")
+        sleeve_i = str(item.get("sleeve") or "core").lower()
+        cap_w = max_core_w if sleeve_i == "core" else max_swing_w
+        wt_i = float(item.get("weight_pct") or 0.0)
+        if wt_i > cap_w:
+            item["risk_flags"].append(f"Position Cap (>{cap_w:.0f}%)")
+            position_cap_breaches.append(item["symbol"])
+        if total_value > 0 and min_pos_floor_w > 0 and 0 < wt_i < min_pos_floor_w:
+            sub_floor_positions.append(item["symbol"])
 
     w_beta_val = round(beta_num / beta_den, 2) if beta_den > 0 else None
     beta_band_status: Optional[str] = None
@@ -839,6 +885,55 @@ def get_portfolio_summary(
         )
     day_pnl_label = "Prior Close Day P&L" if prepre_rollover else "Day's Change"
 
+    macro_alignment: Optional[Dict[str, Any]] = None
+    if cached_macro:
+        tw_val = hw_val = neu_val = 0.0
+        tw_cnt = hw_cnt = neu_cnt = 0
+        for item in raw_items:
+            st_key = item.get("macro_sector_stance") or "neutral"
+            mv = float(item.get("market_value") or 0.0)
+            if st_key == "tailwind":
+                tw_val += mv
+                tw_cnt += 1
+            elif st_key == "headwind":
+                hw_val += mv
+                hw_cnt += 1
+            else:
+                neu_val += mv
+                neu_cnt += 1
+        quad = str(cached_macro.get("quadrant") or "")
+        posture = cached_macro.get("action_posture") or {}
+        band_min, band_max = _QUADRANT_EXPOSURE_BANDS.get(quad, (60.0, 85.0))
+        invested_pct = round((equities_value / total_value) * 100.0, 1) if total_value > 0 else 0.0
+        cash_weight_pct = round((cash / total_value) * 100.0, 1) if total_value > 0 else 0.0
+        if invested_pct > band_max:
+            exp_status = "above_band"
+        elif invested_pct < band_min:
+            exp_status = "below_band"
+        else:
+            exp_status = "in_band"
+        macro_alignment = {
+            "quadrant": quad,
+            "composite_score": cached_macro.get("composite_score"),
+            "regime_label": cached_macro.get("regime_label"),
+            "drift_label": cached_macro.get("drift_label"),
+            "equity_exposure_band": posture.get("equity_exposure_band") or f"{band_min:.0f}%–{band_max:.0f}% Invested",
+            "cash_posture": posture.get("cash_posture"),
+            "tranche_modifier": posture.get("tranche_modifier"),
+            "buy_hurdle_delta_pct": posture.get("buy_hurdle_delta_pct"),
+            "target_min_pct": band_min,
+            "target_max_pct": band_max,
+            "invested_pct": invested_pct,
+            "cash_weight_pct": cash_weight_pct,
+            "exposure_status": exp_status,
+            "tailwind_weight_pct": round((tw_val / total_value) * 100.0, 1) if total_value > 0 else 0.0,
+            "headwind_weight_pct": round((hw_val / total_value) * 100.0, 1) if total_value > 0 else 0.0,
+            "neutral_weight_pct": round((neu_val / total_value) * 100.0, 1) if total_value > 0 else 0.0,
+            "tailwind_count": tw_cnt,
+            "headwind_count": hw_cnt,
+            "neutral_count": neu_cnt,
+        }
+
     return {
         "holdings": raw_items,
         "cash": round(cash, 2),
@@ -869,6 +964,14 @@ def get_portfolio_summary(
         "target_beta_min": round(t_beta_min, 2),
         "target_beta_max": round(t_beta_max, 2),
         "beta_band_status": beta_band_status,
+        "max_holdings": max_holdings,
+        "holdings_cap_status": holdings_cap_status,
+        "max_core_weight_pct": round(max_core_w, 2),
+        "max_swing_weight_pct": round(max_swing_w, 2),
+        "min_position_weight_pct": round(min_pos_floor_w, 2),
+        "cash_buffer_flexible": cash_buf_flex,
+        "position_cap_breaches": position_cap_breaches,
+        "sub_floor_positions": sub_floor_positions,
         "bear_case_value": bear_case_value,
         "bear_case_drawdown_pct": bear_dd_pct,
         "base_case_value": base_case_value,
@@ -885,6 +988,7 @@ def get_portfolio_summary(
         "market_state": dominant_market_state,
         "prepre_rollover": prepre_rollover,
         "day_pnl_label": day_pnl_label,
+        "macro_alignment": macro_alignment,
     }
 
 
@@ -2183,15 +2287,33 @@ def generate_portfolio_review(
     investor_block = format_investor_profile_prompt_block(conn, cash=summary.get("cash"))
     investor_ctx = format_investor_profile_for_ai(conn, cash=summary.get("cash"))
 
+    macro_horizon_ctx: Dict[str, Any] = {}
+    try:
+        from .macro_engine import get_cached_macro_horizon
+
+        mh = get_cached_macro_horizon(conn)
+        if mh:
+            macro_horizon_ctx = {
+                "quadrant": mh.get("quadrant"),
+                "composite_score": mh.get("composite_score"),
+                "drift_label": mh.get("drift_label"),
+                "action_posture": mh.get("action_posture"),
+                "divergences": mh.get("divergences") or [],
+                "portfolio_macro_alignment": summary.get("macro_alignment"),
+            }
+    except Exception:
+        macro_horizon_ctx = {}
+
     prompt = (
         "You are an institutional equity portfolio manager performing a risk, concentration, and quality audit on a live portfolio.\n"
-        "Use ONLY the holdings, sector weights, quant scores, technicals, cycle-adjusted Model Price Targets (model_upside_pct, model_asymmetry_rr, cycle_risk_level, durability_score), cached_ai_memos, watchlist candidates, opening_tape (23x5 US futures regime & drivers), extended_hours_snapshot, and investor_playbook below. "
+        "Use ONLY the holdings, sector weights, quant scores, technicals, cycle-adjusted Model Price Targets (model_upside_pct, model_asymmetry_rr, cycle_risk_level, durability_score), cached_ai_memos, watchlist candidates, opening_tape (23x5 US futures regime & drivers), extended_hours_snapshot, macro_horizon, and investor_playbook below. "
         "Respect holding sleeves ('core' = long-term compounders tolerating normal dips unless thesis/cap breaks; 'turnaround' = wider stop tolerance; 'swing' = strict stop/target discipline). "
-        "Respect the Opportunistic Barbell Cash Reserve (do not treat permanent safety cash as freely deployable), Sector Cap %, Target Beta range, and pre-tax / investment-merit scope. "
+        "Respect the Opportunistic Barbell Cash Reserve (treat the target reserve as soft/flexible for high-conviction dislocations only when cash_buffer_flexible is true, rather than forcing cash to work or chasing yield), Position Count Cap (max_holdings, naming weakest holdings to displace when near/at cap), Single-Stock Sleeve Caps (max_core_weight_pct / max_swing_weight_pct) & min floor (sub_floor_positions to scale up or consolidate), Hard No-Fly Exclusions (no_fly_exclusions), Sector Cap %, Target Beta range, and pre-tax / investment-merit scope. "
         "Explicitly flag any holding whose cached AI memo verdict is Avoid or Hold / Watch, OR whose price trades meaningfully above model_base_target (negative model_upside_pct) with Elevated/High cycle_risk_level, when assessing risks and trim_candidates. Favor positive model_upside_pct with Low/Moderate cycle risk meeting the user's buy hurdles for add_ideas. "
+        "Factor macro_horizon (active quadrant, active divergences including geopolitical/energy stress, portfolio Tailwind vs. Headwind weight balance, and equity invested % vs. target band) into risks, trim_candidates, and add_ideas. "
         "Incorporate opening_tape and extended_hours_snapshot into near-term tactical risk framing, trim/add timing, and cash-buffer commentary, while treating thin extended-hours liquidity as tactical context rather than overriding fundamental quality or Model Price Target discipline.\n\n"
         f"{investor_block}\n\n"
-        f"Portfolio Context:\n{json.dumps({'summary': {k: v for k, v in summary.items() if k != 'holdings'}, 'holdings': summary['holdings'], 'sector_weights_pct': sector_weights, 'investor_playbook': investor_ctx, 'market_sentiment': sentiment_ctx, 'opening_tape': opening_tape_ctx, 'extended_hours_snapshot': extended_hours_ctx, 'cached_ai_memos': cached_ai_memos, 'top_unowned_watchlist_candidates': add_candidates}, default=str)}\n\n"
+        f"Portfolio Context:\n{json.dumps({'summary': {k: v for k, v in summary.items() if k != 'holdings'}, 'holdings': summary['holdings'], 'sector_weights_pct': sector_weights, 'investor_playbook': investor_ctx, 'macro_horizon': macro_horizon_ctx, 'market_sentiment': sentiment_ctx, 'opening_tape': opening_tape_ctx, 'extended_hours_snapshot': extended_hours_ctx, 'cached_ai_memos': cached_ai_memos, 'top_unowned_watchlist_candidates': add_candidates}, default=str)}\n\n"
         "Return a valid JSON object with these exact keys:\n"
         '- "grade": portfolio health letter grade ("A", "A-", "B+", "B", "B-", "C+", "C", or "D")\n'
         '- "summary": concise 2-3 sentence assessment of quality, valuation/growth balance, beta, cash buffer, and diversification\n'

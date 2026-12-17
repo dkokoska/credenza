@@ -1,8 +1,6 @@
 import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api as stocksApi } from "../../apps/stocks/api";
 import { sitroomApi } from "../../apps/sitroom/api";
-import { watchroomApi } from "../../apps/watchroom/api";
-import type { SportsEventItem } from "../../apps/watchroom/types";
 import { coreApi } from "../api";
 import { DeskFrameView } from "../components/DeskFrameView";
 import { DeskMusicView } from "../components/DeskMusicView";
@@ -11,13 +9,12 @@ import { MetisWorkspacePanel } from "../components/MetisWorkspacePanel";
 import { DeskClockWeatherCard } from "../desk/DeskClockWeatherCard";
 import { DeskControlBar } from "../desk/DeskControlBar";
 import { DeskNotesAndAiCard, DeskTasksContext } from "../desk/DeskNotesAndAiCard";
-import { DeskMarketsTicker, DeskSportsTicker } from "../desk/DeskTickerBar";
+import { DeskMarketsTicker } from "../desk/DeskTickerBar";
 import {
   CLOCK_24H_STORAGE_KEY,
   DESK_EXT_TICKER_KEY,
   DESK_THEMES,
   HIDE_MARKETS_TICKER_KEY,
-  HIDE_SPORTS_TICKER_KEY,
   PINNED_MODE_STORAGE_KEY,
   SCRATCHPAD_STORAGE_KEY,
   THEME_STORAGE_KEY,
@@ -27,7 +24,6 @@ import {
   type DeskViewMode,
   type PortfolioDayPnlSummary,
   type TickerItem,
-  getNyseSessionStatus,
   playTimerChime,
 } from "../desk/deskUtils";
 import { metisApi } from "../metis/api";
@@ -36,7 +32,6 @@ import { useMetisController } from "../metis/useMetisController";
 import { APP_REGISTRY } from "../registry";
 import type {
   DeskWeatherResponse,
-  LocalLlmProbeResponse,
   SystemSettingsResponse,
 } from "../types";
 
@@ -145,13 +140,6 @@ export const CredenzaCompanionDeck: React.FC<Props> = ({ hash, onNavigateHash })
   const [showMarketsTicker, setShowMarketsTicker] = useState<boolean>(() => {
     try {
       return localStorage.getItem(HIDE_MARKETS_TICKER_KEY) !== "1";
-    } catch {
-      return true;
-    }
-  });
-  const [showSportsTicker, setShowSportsTicker] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem(HIDE_SPORTS_TICKER_KEY) !== "1";
     } catch {
       return true;
     }
@@ -278,7 +266,6 @@ export const CredenzaCompanionDeck: React.FC<Props> = ({ hash, onNavigateHash })
   const [timerDone, setTimerDone] = useState(false);
   const [timerMuted, setTimerMuted] = useState(false);
   const [timerLabel, setTimerLabel] = useState("");
-  const [customMinInput, setCustomMinInput] = useState("25");
   const endTimeRef = useRef<number | null>(null);
   const timerVersionRef = useRef<number>(0);
   const timerHydratedRef = useRef<boolean>(false);
@@ -329,7 +316,6 @@ export const CredenzaCompanionDeck: React.FC<Props> = ({ hash, onNavigateHash })
     timerVersionRef.current = t.version;
     const durSec = Math.max(0, Number(t.duration_sec || 0));
     setTimerDurationSec(durSec);
-    setCustomMinInput(String(Math.max(0, Math.round(durSec / 60))));
     setTimerLabel(t.label || "");
     setTimerMuted(Boolean(t.muted));
 
@@ -561,14 +547,6 @@ export const CredenzaCompanionDeck: React.FC<Props> = ({ hash, onNavigateHash })
     }
   }, [showMarketsTicker]);
 
-  useEffect(() => {
-    try {
-      localStorage.setItem(HIDE_SPORTS_TICKER_KEY, showSportsTicker ? "0" : "1");
-    } catch {
-      // Ignore storage failures
-    }
-  }, [showSportsTicker]);
-
   const closeCompanionWindow = async () => {
     const docAny = typeof document !== "undefined"
       ? (document as unknown as {
@@ -682,35 +660,20 @@ export const CredenzaCompanionDeck: React.FC<Props> = ({ hash, onNavigateHash })
     return () => window.clearInterval(id);
   }, [timerRunning, timerMuted, syncTimerBackend]);
 
-  const applyMinutes = (minutesRaw: number, autoStart = false) => {
-    const clamped = Math.max(0, Math.min(999, Math.round(minutesRaw)));
+  const scrubTimerMinutes = (minutesRaw: number) => {
+    const clamped = Math.max(1, Math.min(999, Math.round(minutesRaw)));
     const secs = clamped * 60;
     const ms = secs * 1000;
     setTimerDurationSec(secs);
     setRemainingMs(ms);
-    setCustomMinInput(String(clamped));
     setTimerDone(false);
-    if (autoStart && ms > 0) {
+    if (timerRunning) {
       endTimeRef.current = Date.now() + ms;
-      setTimerRunning(true);
       syncTimerBackend({ action: "start", minutes: clamped });
     } else {
       endTimeRef.current = null;
       setTimerRunning(false);
       syncTimerBackend({ action: "set", minutes: clamped });
-    }
-  };
-
-  const handleTimerMinutesInputChange = (raw: string) => {
-    const cleaned = raw.replace(/[^\d]/g, "").slice(0, 3);
-    setCustomMinInput(cleaned);
-    if (cleaned === "") return;
-    const clamped = Math.max(0, Math.min(999, Number(cleaned)));
-    if (!timerRunning) {
-      const secs = clamped * 60;
-      setTimerDurationSec(secs);
-      setRemainingMs(secs * 1000);
-      setTimerDone(false);
     }
   };
 
@@ -722,22 +685,16 @@ export const CredenzaCompanionDeck: React.FC<Props> = ({ hash, onNavigateHash })
       setTimerRunning(false);
       syncTimerBackend({ action: "pause" });
     } else {
-      const parsedInput = Number(customMinInput);
-      const startMs =
-        remainingMs > 0
-          ? remainingMs
-          : Number.isFinite(parsedInput) && parsedInput > 0
-          ? Math.min(999, parsedInput) * 60_000
-          : timerDurationSec * 1000;
+      const startMs = remainingMs > 0 ? remainingMs : timerDurationSec * 1000;
       if (startMs <= 0) return;
-      const startingFresh = timerDone || remainingMs <= 0;
+      const startingFresh = timerDone || remainingMs <= 0 || remainingMs === timerDurationSec * 1000;
       setTimerDone(false);
       setRemainingMs(startMs);
       endTimeRef.current = Date.now() + startMs;
       setTimerRunning(true);
       syncTimerBackend(
         startingFresh
-          ? { action: "start", minutes: Math.round(startMs / 60_000) }
+          ? { action: "start", seconds: Math.max(1, Math.round(startMs / 1000)) }
           : { action: "resume" }
       );
     }
@@ -751,11 +708,9 @@ export const CredenzaCompanionDeck: React.FC<Props> = ({ hash, onNavigateHash })
     syncTimerBackend({ action: "reset" });
   };
 
-  // ==================== TICKERS & AI/SPORTS ====================
+  // ==================== TICKERS & AI/SETTINGS ====================
   const [tickers, setTickers] = useState<TickerItem[]>([]);
   const [portfolioDayPnl, setPortfolioDayPnl] = useState<PortfolioDayPnlSummary | null>(null);
-  const [sportsEvents, setSportsEvents] = useState<SportsEventItem[]>([]);
-  const [hasLiveSports, setHasLiveSports] = useState(false);
   const [tickerPollMs, setTickerPollMs] = useState(60_000);
   const [deskExtOverride, setDeskExtOverride] = useState<boolean | null>(() => {
     try {
@@ -770,9 +725,7 @@ export const CredenzaCompanionDeck: React.FC<Props> = ({ hash, onNavigateHash })
   const [sysSettings, setSysSettings] = useState<SystemSettingsResponse | null>(null);
   const [alphaLocked, setAlphaLocked] = useState<boolean>(true);
   const [alphaLockChecked, setAlphaLockChecked] = useState<boolean>(false);
-  const [localProbe, setLocalProbe] = useState<LocalLlmProbeResponse | null>(null);
   const [refreshingFeeds, setRefreshingFeeds] = useState(false);
-  const localProbedOnceRef = useRef(false);
 
   const effectiveExtTickers =
     deskExtOverride ?? (sysSettings?.market_refresh_schedule?.desk_extended_tickers ?? true);
@@ -964,29 +917,6 @@ export const CredenzaCompanionDeck: React.FC<Props> = ({ hash, onNavigateHash })
     setTickers(items);
   }, [alphaLockChecked, alphaLocked, showMarketsTicker, effectiveExtTickers]);
 
-  const loadSports = useCallback(async () => {
-    if (!showSportsTicker) return;
-    try {
-      const res = await watchroomApi.getMyTeamsSports(14, false);
-      const liveGames = res.live_games || [];
-      setHasLiveSports(liveGames.length > 0);
-      const seenIds = new Set<string>();
-      const merged: SportsEventItem[] = [];
-      for (const ev of [
-        ...liveGames,
-        ...(res.upcoming_games || []),
-        ...(res.recent_results || []),
-      ]) {
-        if (!ev?.id || seenIds.has(ev.id)) continue;
-        seenIds.add(ev.id);
-        merged.push(ev);
-      }
-      setSportsEvents(merged.slice(0, 32));
-    } catch {
-      // Non-fatal
-    }
-  }, [showSportsTicker]);
-
   const syncPollSchedule = useCallback(async () => {
     try {
       const jobsSnap = await coreApi.getSystemJobs();
@@ -999,24 +929,10 @@ export const CredenzaCompanionDeck: React.FC<Props> = ({ hash, onNavigateHash })
     }
   }, []);
 
-  const loadAiStatus = useCallback(async (probeLocal = false) => {
+  const loadSysSettings = useCallback(async () => {
     try {
       const settings = await coreApi.getSystemSettings();
       setSysSettings(settings);
-      if (settings.local_llm_enabled) {
-        if (probeLocal || !localProbedOnceRef.current) {
-          localProbedOnceRef.current = true;
-          try {
-            const probe = await coreApi.probeLocalLlm({});
-            setLocalProbe(probe);
-          } catch {
-            setLocalProbe(null);
-          }
-        }
-      } else {
-        localProbedOnceRef.current = false;
-        setLocalProbe(null);
-      }
     } catch {
       // Non-fatal
     }
@@ -1037,26 +953,15 @@ export const CredenzaCompanionDeck: React.FC<Props> = ({ hash, onNavigateHash })
   }, [loadTickers, tickerPollMs, alphaLocked, showMarketsTicker]);
 
   useEffect(() => {
-    if (!showSportsTicker) return;
-    void loadSports();
-    const sportsMs = hasLiveSports ? 30_000 : 300_000;
-    const idSports = window.setInterval(() => {
-      if (typeof document !== "undefined" && document.hidden) return;
-      void loadSports();
-    }, sportsMs);
-    return () => window.clearInterval(idSports);
-  }, [loadSports, hasLiveSports, showSportsTicker]);
-
-  useEffect(() => {
-    void loadAiStatus(true);
+    void loadSysSettings();
     void syncPollSchedule();
     const idAi = window.setInterval(() => {
       if (typeof document !== "undefined" && document.hidden) return;
-      void loadAiStatus(false);
+      void loadSysSettings();
       void syncPollSchedule();
     }, 300_000);
     return () => window.clearInterval(idAi);
-  }, [loadAiStatus, syncPollSchedule]);
+  }, [loadSysSettings, syncPollSchedule]);
 
   const handleManualRefreshAll = async () => {
     setRefreshingFeeds(true);
@@ -1068,9 +973,8 @@ export const CredenzaCompanionDeck: React.FC<Props> = ({ hash, onNavigateHash })
     }
     await Promise.allSettled([
       loadTickers(),
-      loadSports(),
       loadCurrentLocationWeather(true),
-      loadAiStatus(true),
+      loadSysSettings(),
       syncPollSchedule(),
     ]);
     setRefreshingFeeds(false);
@@ -1081,7 +985,6 @@ export const CredenzaCompanionDeck: React.FC<Props> = ({ hash, onNavigateHash })
     [mainAppId]
   );
 
-  const marketSession = useMemo(() => getNyseSessionStatus(now), [now]);
   const timeFormatted = useMemo(
     () =>
       now.toLocaleTimeString("en-US", {
@@ -1244,9 +1147,7 @@ export const CredenzaCompanionDeck: React.FC<Props> = ({ hash, onNavigateHash })
         mainAppManifest={mainAppManifest}
         alphaLocked={alphaLocked}
         showMarketsTicker={showMarketsTicker}
-        showSportsTicker={showSportsTicker}
         onShowMarketsTicker={() => setShowMarketsTicker(true)}
-        onShowSportsTicker={() => setShowSportsTicker(true)}
         timerRunning={timerRunning}
         timerDone={timerDone}
         remainingMs={remainingMs}
@@ -1340,30 +1241,19 @@ export const CredenzaCompanionDeck: React.FC<Props> = ({ hash, onNavigateHash })
           <div className={`relative z-10 flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 gap-3 p-3 overflow-y-auto lg:overflow-hidden ${theme.shellBg}`}>
             <DeskClockWeatherCard
               theme={theme}
-              marketSession={marketSession}
-              use24h={use24h}
-              onToggle24h={() => setUse24h((v) => !v)}
-              timeFormatted={timeFormatted}
-              dateFormatted={dateFormatted}
               remainingMs={remainingMs}
               timerRunning={timerRunning}
               timerDone={timerDone}
               timerMuted={timerMuted}
               timerLabel={timerLabel}
-              customMinInput={customMinInput}
               timerPct={timerPct}
+              timerDurationSec={timerDurationSec}
               onToggleMute={() => {
                 const nextMuted = !timerMuted;
                 setTimerMuted(nextMuted);
                 syncTimerBackend({ action: nextMuted ? "mute" : "unmute" });
               }}
-              onTimerMinutesInputChange={handleTimerMinutesInputChange}
-              onBlurTimerInput={() => {
-                if (customMinInput === "") {
-                  setCustomMinInput(String(Math.round(timerDurationSec / 60)));
-                }
-              }}
-              onApplyMinutes={applyMinutes}
+              onScrubTimerMinutes={scrubTimerMinutes}
               onToggleTimerRun={toggleTimerRun}
               onResetTimer={resetTimer}
               weather={weather}
@@ -1396,12 +1286,12 @@ export const CredenzaCompanionDeck: React.FC<Props> = ({ hash, onNavigateHash })
             >
               <DeskNotesAndAiCard
                 theme={theme}
-                localProbe={localProbe}
-                sysSettings={sysSettings}
+                timeFormatted={timeFormatted}
+                dateFormatted={dateFormatted}
+                onToggle24h={() => setUse24h((v) => !v)}
                 scratchpad={scratchpad}
                 copiedNote={copiedNote}
                 padUpdatedByMetis={padUpdatedByMetis}
-                onRefreshAiStatus={() => void loadAiStatus(true)}
                 onChangeScratchpad={handleScratchpadChange}
                 onCopyScratchpad={() => {
                   navigator.clipboard?.writeText(scratchpad);
@@ -1414,15 +1304,6 @@ export const CredenzaCompanionDeck: React.FC<Props> = ({ hash, onNavigateHash })
           </div>
         )}
       </div>
-
-      {showSportsTicker && (
-        <DeskSportsTicker
-          theme={theme}
-          sportsEvents={sportsEvents}
-          hasLiveSports={hasLiveSports}
-          onHide={() => setShowSportsTicker(false)}
-        />
-      )}
     </div>
   );
 };

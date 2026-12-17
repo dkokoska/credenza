@@ -5,6 +5,7 @@ import {
   ArrowRight,
   ArrowUpRight,
   Check,
+  Compass,
   ExternalLink,
   Info,
   RefreshCw,
@@ -17,6 +18,8 @@ import {
 } from "lucide-react";
 import { api } from "../api";
 import type {
+  InvestorProfileSettings,
+  MacroHorizonResponse,
   PtBuilderContextResponse,
   PtBuilderInputs,
   PtCustomSummaryItem,
@@ -26,11 +29,37 @@ import type {
 import { fmtPrice } from "../utils/format";
 import { calculatePtPreviewLocal } from "../utils/ptBuilderMath";
 
+const SECTOR_ALIASES: Record<string, string> = {
+  "information technology": "technology",
+  technology: "technology",
+  "consumer discretionary": "consumer cyclical",
+  "consumer cyclical": "consumer cyclical",
+  "consumer staples": "consumer defensive",
+  "consumer defensive": "consumer defensive",
+  financials: "financial services",
+  "financial services": "financial services",
+  "health care": "healthcare",
+  healthcare: "healthcare",
+  materials: "basic materials",
+  "basic materials": "basic materials",
+  "communication services": "communication services",
+  industrials: "industrials",
+  energy: "energy",
+  utilities: "utilities",
+  "real estate": "real estate",
+};
+
+function normSector(s?: string | null): string {
+  const k = (s || "").trim().toLowerCase();
+  return SECTOR_ALIASES[k] ?? k;
+}
+
 interface Props {
   watchlist: StockSummary[];
   initialSymbol?: string;
   openNonce?: number;
   onSelectStock: (symbol: string) => void;
+  onOpenMacroHorizon?: () => void;
   onPtPublished: () => Promise<void> | void;
 }
 
@@ -72,9 +101,12 @@ export const PtBuilderPage: React.FC<Props> = ({
   initialSymbol,
   openNonce,
   onSelectStock,
+  onOpenMacroHorizon,
   onPtPublished,
 }) => {
   const [customList, setCustomList] = useState<PtCustomSummaryItem[]>([]);
+  const [macroHorizon, setMacroHorizon] = useState<MacroHorizonResponse | null>(null);
+  const [investorProfile, setInvestorProfile] = useState<InvestorProfileSettings | null>(null);
   const [selectedSymbol, setSelectedSymbol] = useState<string>(() =>
     (initialSymbol || "AAPL").toUpperCase()
   );
@@ -139,6 +171,8 @@ export const PtBuilderPage: React.FC<Props> = ({
 
   useEffect(() => {
     void refreshCustomList();
+    api.getMacroHorizon(false).then((mh) => setMacroHorizon(mh)).catch(() => {});
+    api.getInvestorPlaybook().then((ip) => setInvestorProfile(ip)).catch(() => {});
   }, [refreshCustomList]);
 
   useEffect(() => {
@@ -187,6 +221,35 @@ export const PtBuilderPage: React.FC<Props> = ({
       ctx.algo_haircut_pct
     );
   }, [ctx, inputs]);
+
+  const macroContext = useMemo(() => {
+    if (!ctx || !macroHorizon) return null;
+    const secKey = normSector(ctx.sector);
+    const posture = macroHorizon.action_posture;
+    let stance: "tailwind" | "headwind" | "neutral" = "neutral";
+    if (secKey && (posture.favored_sectors ?? []).some((s) => normSector(s) === secKey)) {
+      stance = "tailwind";
+    } else if (secKey && (posture.headwind_sectors ?? []).some((s) => normSector(s) === secKey)) {
+      stance = "headwind";
+    }
+    const baseHurdle = investorProfile?.min_upside_to_base_pct ?? 15;
+    const delta = posture.buy_hurdle_delta_pct ?? 0;
+    const adjHurdle = baseHurdle + delta;
+    const liveUpsidePct =
+      preview?.upside_to_base_pct != null ? preview.upside_to_base_pct * 100 : null;
+    const meetsHurdle = liveUpsidePct != null ? liveUpsidePct >= adjHurdle : null;
+    return {
+      quadrant: macroHorizon.quadrant,
+      score: macroHorizon.composite_score,
+      stance,
+      baseHurdle,
+      delta,
+      adjHurdle,
+      liveUpsidePct,
+      meetsHurdle,
+      trancheModifier: posture.tranche_modifier ?? 1.0,
+    };
+  }, [ctx, macroHorizon, investorProfile, preview?.upside_to_base_pct]);
 
   const selectedPeerGroup = useMemo(() => {
     if (!ctx || !inputs) return null;
@@ -486,6 +549,68 @@ export const PtBuilderPage: React.FC<Props> = ({
           </div>
         )}
       </div>
+
+      {ctx && macroContext && (
+        <div className="bg-[#0d1424] border border-slate-800 rounded-xl px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex flex-wrap items-center gap-2.5 tabular-nums">
+            <span className="inline-flex items-center gap-1.5 font-bold text-slate-200">
+              <Compass className="w-3.5 h-3.5 text-cyan-400" />
+              Macro Regime:
+            </span>
+            <span className="px-2 py-0.5 rounded-full border border-cyan-500/40 bg-cyan-500/12 text-[11px] font-bold text-cyan-200">
+              {macroContext.quadrant} {macroContext.score >= 0 ? `+${macroContext.score}` : macroContext.score}
+            </span>
+            <span
+              className={`px-2 py-0.5 rounded border text-[10.5px] font-semibold ${
+                macroContext.stance === "tailwind"
+                  ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-300"
+                  : macroContext.stance === "headwind"
+                  ? "bg-rose-500/15 border-rose-500/40 text-rose-300"
+                  : "bg-slate-800 border-slate-700 text-slate-300"
+              }`}
+            >
+              {ctx.sector || "Sector"}:{" "}
+              {macroContext.stance === "tailwind"
+                ? "Tailwind"
+                : macroContext.stance === "headwind"
+                ? "Headwind"
+                : "Neutral"}
+            </span>
+            <span className="text-[11px] text-slate-300">
+              Buy Hurdle{" "}
+              <strong>
+                {macroContext.baseHurdle.toFixed(0)}% → {macroContext.adjHurdle.toFixed(0)}%
+              </strong>
+              {macroContext.liveUpsidePct != null && (
+                <span
+                  className={`ml-1.5 font-semibold ${
+                    macroContext.meetsHurdle ? "text-emerald-300" : "text-amber-300"
+                  }`}
+                >
+                  {macroContext.meetsHurdle
+                    ? `✓ +${macroContext.liveUpsidePct.toFixed(1)}% clears`
+                    : `(${macroContext.liveUpsidePct >= 0 ? "+" : ""}${macroContext.liveUpsidePct.toFixed(1)}% vs ${macroContext.adjHurdle.toFixed(0)}%)`}
+                </span>
+              )}
+            </span>
+            <span className="text-[11px] text-slate-400">
+              Tranche {Math.round(macroContext.trancheModifier * 100)}%
+            </span>
+          </div>
+          <div className="flex items-center gap-2.5">
+            <span className="text-[10px] text-slate-500">Advisory only</span>
+            {onOpenMacroHorizon && (
+              <button
+                type="button"
+                onClick={onOpenMacroHorizon}
+                className="text-[11px] font-semibold text-cyan-300 hover:text-cyan-200 whitespace-nowrap"
+              >
+                Macro Horizon →
+              </button>
+            )}
+          </div>
+        </div>
+      )}
 
       {statusBanner && (
         <div

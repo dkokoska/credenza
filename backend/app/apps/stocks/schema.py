@@ -92,6 +92,15 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
         "target_beta_max": 1.15,
         "min_upside_to_base_pct": 18.0,
         "min_asymmetry_rr": 1.75,
+        "max_holdings": 19,
+        "max_core_weight_pct": 15.0,
+        "max_swing_weight_pct": 6.0,
+        "min_position_weight_pct": 2.0,
+        "cash_buffer_flexible": True,
+        "entry_pacing_style": "opportunistic_conviction",
+        "no_fly_exclusions": [
+            "No Chinese ADRs / high-geopolitical-delisting-risk foreign stocks",
+        ],
         "playbook_rules": [],
     },
 }
@@ -416,6 +425,21 @@ def init_schema(conn: sqlite3.Connection) -> None:
             haircut_note TEXT NOT NULL DEFAULT '',
             thesis_note TEXT NOT NULL DEFAULT ''
         );
+
+        CREATE TABLE IF NOT EXISTS macro_regime_history (
+            market_date_et TEXT PRIMARY KEY,
+            captured_at TEXT NOT NULL,
+            composite_score INTEGER NOT NULL,
+            quadrant TEXT NOT NULL,
+            drift_target TEXT,
+            regime_label TEXT NOT NULL,
+            liquidity_score INTEGER,
+            credit_score INTEGER,
+            growth_score INTEGER,
+            positioning_score INTEGER,
+            cross_asset_score INTEGER,
+            payload_json TEXT NOT NULL DEFAULT '{}'
+        );
         """
     )
 
@@ -526,11 +550,15 @@ def get_settings(conn: sqlite3.Connection) -> Dict[str, Any]:
     merged_prof = {
         **DEFAULT_SETTINGS["investor_profile"],
         "playbook_rules": list(DEFAULT_SETTINGS["investor_profile"]["playbook_rules"]),
+        "no_fly_exclusions": list(DEFAULT_SETTINGS["investor_profile"]["no_fly_exclusions"]),
     }
     if isinstance(raw_prof, dict):
         for k, v in raw_prof.items():
             if k in merged_prof and v is not None:
-                merged_prof[k] = list(v) if k == "playbook_rules" and isinstance(v, list) else v
+                if k in ("playbook_rules", "no_fly_exclusions") and isinstance(v, list):
+                    merged_prof[k] = list(v)
+                else:
+                    merged_prof[k] = v
     result["investor_profile"] = merged_prof
 
     core_cfg = get_core_settings(conn)

@@ -222,6 +222,14 @@ export interface SystemSettingsUpdate {
   market_refresh_schedule?: Partial<MarketRefreshScheduleConfig>;
 }
 
+export interface DeskWeatherHour {
+  time: string;
+  temp_f?: number | null;
+  precip_prob?: number | null;
+  weather_code: number;
+  condition: string;
+}
+
 export interface DeskWeatherDay {
   date: string;
   temp_max_f?: number | null;
@@ -229,6 +237,10 @@ export interface DeskWeatherDay {
   precip_prob?: number | null;
   weather_code: number;
   condition: string;
+  sunrise?: string | null;
+  sunset?: string | null;
+  uv_index_max?: number | null;
+  wind_max_mph?: number | null;
 }
 
 export interface DeskWeatherResponse {
@@ -241,10 +253,20 @@ export interface DeskWeatherResponse {
   feels_like_f?: number | null;
   humidity_pct?: number | null;
   wind_mph?: number | null;
+  wind_gusts_mph?: number | null;
+  wind_dir?: string | null;
+  dew_point_f?: number | null;
+  cloud_cover_pct?: number | null;
+  pressure_inhg?: number | null;
+  uv_index?: number | null;
+  precip_in?: number | null;
+  sunrise?: string | null;
+  sunset?: string | null;
   weather_code: number;
   condition: string;
   is_day: boolean;
   daily: DeskWeatherDay[];
+  hourly?: DeskWeatherHour[];
   updated_at: string;
   source: string;
 }

@@ -9,6 +9,7 @@ import {
   Check,
   ChevronDown,
   ChevronUp,
+  Compass,
   Cpu,
   DollarSign,
   GitCompare,
@@ -34,6 +35,7 @@ import { PortfolioChartsPanel } from "../components/PortfolioChartsPanel";
 import { PortfolioPerformanceCard } from "../components/PortfolioPerformanceCard";
 import { PortfolioTradeModal } from "../components/PortfolioTradeModal";
 import type {
+  MacroHorizonResponse,
   PortfolioAiReviewResponse,
   PortfolioHoldingItem,
   PortfolioSummaryResponse,
@@ -54,6 +56,7 @@ interface Props {
   onSelectStock: (symbol: string) => void;
   onCompareSymbols?: (symbols: string[]) => void;
   onOpenPlaybook?: () => void;
+  onOpenMacroHorizon?: () => void;
   onPortfolioChanged?: () => void;
 }
 
@@ -214,9 +217,11 @@ export const PortfolioPage: React.FC<Props> = ({
   onSelectStock,
   onCompareSymbols,
   onOpenPlaybook,
+  onOpenMacroHorizon,
   onPortfolioChanged,
 }) => {
   const [data, setData] = useState<PortfolioSummaryResponse | null>(null);
+  const [macroHorizon, setMacroHorizon] = useState<MacroHorizonResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<PortfolioTab>("holdings");
@@ -268,6 +273,7 @@ export const PortfolioPage: React.FC<Props> = ({
   const [sortKey, setSortKey] = useState<SortKey>("market_value");
   const [sortAsc, setSortAsc] = useState(false);
   const [stanceFilter, setStanceFilter] = useState<"all" | StanceBucket>("all");
+  const [macroFilter, setMacroFilter] = useState<"all" | "tailwind" | "headwind">("all");
   const [expandedSym, setExpandedSym] = useState<string | null>(null);
 
   // AI Portfolio Health Review
@@ -328,6 +334,12 @@ export const PortfolioPage: React.FC<Props> = ({
       .getCachedPortfolioReview()
       .then((res) => {
         if (res) setReview(res);
+      })
+      .catch(() => {});
+    api
+      .getMacroHorizon(false)
+      .then((mh) => {
+        if (mh) setMacroHorizon(mh);
       })
       .catch(() => {});
   }, []);
@@ -668,10 +680,25 @@ export const PortfolioPage: React.FC<Props> = ({
     return { map, counts };
   }, [data?.holdings, data?.total_value]);
 
+  const macroCounts = useMemo(() => {
+    let tailwind = 0;
+    let headwind = 0;
+    for (const h of data?.holdings ?? []) {
+      if (h.macro_sector_stance === "tailwind") tailwind += 1;
+      else if (h.macro_sector_stance === "headwind") headwind += 1;
+    }
+    return { tailwind, headwind };
+  }, [data?.holdings]);
+
   const sortedHoldings = useMemo(() => {
     const base = (data?.holdings ?? []).filter((h) => {
-      if (stanceFilter === "all") return true;
-      return stanceData.map.get(h.symbol)?.bucket === stanceFilter;
+      if (stanceFilter !== "all" && stanceData.map.get(h.symbol)?.bucket !== stanceFilter) {
+        return false;
+      }
+      if (macroFilter !== "all" && h.macro_sector_stance !== macroFilter) {
+        return false;
+      }
+      return true;
     });
     const list = [...base];
     list.sort((a, b) => {
@@ -689,7 +716,7 @@ export const PortfolioPage: React.FC<Props> = ({
       return sortAsc ? va - vb : vb - va;
     });
     return list;
-  }, [data?.holdings, sortKey, sortAsc, stanceFilter, stanceData]);
+  }, [data?.holdings, sortKey, sortAsc, stanceFilter, macroFilter, stanceData]);
 
   const handleSort = (key: SortKey) => {
     if (sortKey === key) setSortAsc((a) => !a);
@@ -894,12 +921,14 @@ export const PortfolioPage: React.FC<Props> = ({
                     </div>
                     <div
                       className="text-[10.5px] text-slate-400 tabular-nums truncate"
-                      title={`${cashPct.toFixed(1)}% cash · ${(data.cash_apy_pct ?? 3.25).toFixed(2)}% APY`}
+                      title={`${cashPct.toFixed(1)}% cash · ${(data.cash_apy_pct ?? 3.25).toFixed(2)}% APY${
+                        data.cash_buffer_flexible ? " · Soft target reserve (flexible for dislocations)" : ""
+                      }`}
                     >
                       {(data.permanent_cash_buffer_usd ?? 0) > 0
-                        ? `Deploy ${fmtMoney(data.deployable_cash_usd ?? 0)} · Res ${fmtMoney(
-                            data.permanent_cash_buffer_usd ?? 0
-                          )}`
+                        ? `Deploy ${fmtMoney(data.deployable_cash_usd ?? 0)} · ${
+                            data.cash_buffer_flexible ? "Soft" : "Res"
+                          } ${fmtMoney(data.permanent_cash_buffer_usd ?? 0)}`
                         : `${cashPct.toFixed(1)}% · ${(data.cash_apy_pct ?? 3.25).toFixed(2)}% APY`}
                     </div>
                   </div>
@@ -932,7 +961,11 @@ export const PortfolioPage: React.FC<Props> = ({
                       data.target_beta_min != null && data.target_beta_max != null
                         ? `Target beta band: ${data.target_beta_min.toFixed(2)}–${data.target_beta_max.toFixed(
                             2
-                          )} · Max sector cap: ${(data.max_sector_weight_pct ?? 35).toFixed(0)}%`
+                          )} · Max sector cap: ${(data.max_sector_weight_pct ?? 35).toFixed(0)}% · Core cap: ${(
+                            data.max_core_weight_pct ?? 15
+                          ).toFixed(0)}% · Swing/Turn cap: ${(data.max_swing_weight_pct ?? 6).toFixed(0)}% · Floor: ${(
+                            data.min_position_weight_pct ?? 2
+                          ).toFixed(1)}%`
                         : undefined
                     }
                   >
@@ -965,8 +998,21 @@ export const PortfolioPage: React.FC<Props> = ({
                         </strong>
                       </span>
                     </div>
-                    <div className="text-[10.5px] text-slate-500 truncate">
-                      {data.holdings.length} {data.holdings.length === 1 ? "position" : "positions"} held
+                    <div
+                      className={`text-[10.5px] truncate tabular-nums ${
+                        data.holdings_cap_status === "at_or_over_cap"
+                          ? "text-rose-300 font-semibold"
+                          : data.holdings_cap_status === "near_cap"
+                          ? "text-amber-300 font-semibold"
+                          : "text-slate-500"
+                      }`}
+                    >
+                      {data.holdings.length} / {data.max_holdings ?? 19} positions
+                      {data.holdings_cap_status === "at_or_over_cap"
+                        ? " (cap)"
+                        : data.holdings_cap_status === "near_cap"
+                        ? " (near cap)"
+                        : ""}
                     </div>
                   </div>
                 </div>
@@ -1292,6 +1338,39 @@ export const PortfolioPage: React.FC<Props> = ({
 
             {activeTab === "holdings" && (
               <>
+                {macroHorizon &&
+                  (macroHorizon.divergences.length > 0 || macroHorizon.composite_score <= -20) && (
+                    <div className="rounded-xl border border-amber-500/35 bg-amber-500/[0.06] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <div className="flex items-start gap-2 min-w-0 flex-1">
+                        <Compass className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
+                        <div className="min-w-0">
+                          <div className="font-bold text-amber-200">
+                            Macro Risk Posture: {macroHorizon.quadrant} (
+                            {macroHorizon.composite_score >= 0
+                              ? `+${macroHorizon.composite_score}`
+                              : macroHorizon.composite_score}
+                            )
+                            {macroHorizon.divergences.length > 0
+                              ? ` · ${macroHorizon.divergences[0].title}`
+                              : ""}
+                          </div>
+                          <div className="text-[11px] text-slate-300 truncate">
+                            {macroHorizon.action_posture.exit_rule}
+                          </div>
+                        </div>
+                      </div>
+                      {onOpenMacroHorizon && (
+                        <button
+                          type="button"
+                          onClick={onOpenMacroHorizon}
+                          className="text-[11px] font-semibold text-cyan-300 hover:text-cyan-200 whitespace-nowrap"
+                        >
+                          Macro Horizon →
+                        </button>
+                      )}
+                    </div>
+                  )}
+
                 {/* Collapsible Add Position Form */}
                 {addFormOpen && (
                   <form
@@ -1533,8 +1612,39 @@ export const PortfolioPage: React.FC<Props> = ({
             })}
           </div>
 
-          <div className="flex items-center gap-3">
-            <span className="hidden md:inline text-[10px] text-slate-500">
+          <div className="flex flex-wrap items-center gap-2">
+            {data.macro_alignment && (macroCounts.tailwind > 0 || macroCounts.headwind > 0) && (
+              <div className="inline-flex items-center rounded-lg border border-slate-800 bg-slate-900/80 p-0.5 text-[10.5px]">
+                <span className="px-1.5 text-[10px] text-slate-500 font-semibold">Macro:</span>
+                {(
+                  [
+                    { id: "all", label: "All", activeCls: "bg-slate-700 text-slate-100" },
+                    {
+                      id: "tailwind",
+                      label: `Tailwind (${macroCounts.tailwind})`,
+                      activeCls: "bg-emerald-500/20 text-emerald-200",
+                    },
+                    {
+                      id: "headwind",
+                      label: `Headwind (${macroCounts.headwind})`,
+                      activeCls: "bg-rose-500/20 text-rose-200",
+                    },
+                  ] as const
+                ).map((mBtn) => (
+                  <button
+                    key={mBtn.id}
+                    type="button"
+                    onClick={() => setMacroFilter(mBtn.id)}
+                    className={`px-2 py-0.5 rounded-md font-semibold transition ${
+                      macroFilter === mBtn.id ? mBtn.activeCls : "text-slate-400 hover:text-slate-200"
+                    }`}
+                  >
+                    {mBtn.label}
+                  </button>
+                ))}
+              </div>
+            )}
+            <span className="hidden lg:inline text-[10px] text-slate-500">
               Click any row to trade, edit, or inspect levels
             </span>
             <button
@@ -1660,6 +1770,22 @@ export const PortfolioPage: React.FC<Props> = ({
                               </span>
                             );
                           })()}
+                          {h.macro_sector_stance === "tailwind" && (
+                            <span
+                              title={`${data.macro_alignment?.quadrant || "Macro"} tailwind (${h.sector || "sector"})`}
+                              className="px-1 py-0.5 rounded border border-emerald-500/35 bg-emerald-500/12 text-[8.5px] font-semibold text-emerald-300 whitespace-nowrap"
+                            >
+                              Tailwind
+                            </span>
+                          )}
+                          {h.macro_sector_stance === "headwind" && (
+                            <span
+                              title={`${data.macro_alignment?.quadrant || "Macro"} headwind (${h.sector || "sector"})`}
+                              className="px-1 py-0.5 rounded border border-rose-500/35 bg-rose-500/12 text-[8.5px] font-semibold text-rose-300 whitespace-nowrap"
+                            >
+                              Headwind
+                            </span>
+                          )}
                           {earnBadge && (
                             <span
                               title={`Next earnings: ${h.next_earnings_date}${dEarn !== null && dEarn >= 0 ? ` (${dEarn}d)` : ""}`}
@@ -1737,8 +1863,46 @@ export const PortfolioPage: React.FC<Props> = ({
                         }
                       >
                         <div className="font-semibold text-slate-100">{fmtMoney(h.market_value)}</div>
-                        <div className="text-[10px] text-slate-400 whitespace-nowrap">
-                          {h.weight_pct.toFixed(1)}%
+                        <div className="text-[10px] text-slate-400 whitespace-nowrap flex items-center justify-end gap-1">
+                          <span
+                            className={
+                              data.position_cap_breaches?.includes(h.symbol)
+                                ? "text-rose-300 font-semibold"
+                                : data.sub_floor_positions?.includes(h.symbol)
+                                ? "text-amber-300/80"
+                                : undefined
+                            }
+                            title={
+                              data.position_cap_breaches?.includes(h.symbol)
+                                ? `Exceeds single-stock ${h.sleeve || "core"} cap (${(
+                                    (h.sleeve || "core") === "core"
+                                      ? data.max_core_weight_pct ?? 15
+                                      : data.max_swing_weight_pct ?? 6
+                                  ).toFixed(0)}%)`
+                                : data.sub_floor_positions?.includes(h.symbol)
+                                ? `Sub-floor (<${(data.min_position_weight_pct ?? 2).toFixed(
+                                    1
+                                  )}%): scale up or consolidate`
+                                : undefined
+                            }
+                          >
+                            {h.weight_pct.toFixed(1)}%
+                          </span>
+                          {data.position_cap_breaches?.includes(h.symbol) && (
+                            <span className="px-1 rounded bg-rose-500/20 border border-rose-500/40 text-[8.5px] text-rose-300 font-semibold">
+                              Cap
+                            </span>
+                          )}
+                          {data.sub_floor_positions?.includes(h.symbol) && (
+                            <span
+                              title={`Below ${(data.min_position_weight_pct ?? 2).toFixed(
+                                1
+                              )}% floor — scale up or consolidate`}
+                              className="px-1 rounded bg-amber-500/12 border border-amber-500/30 text-[8.5px] text-amber-300/90"
+                            >
+                              &lt;{(data.min_position_weight_pct ?? 2).toFixed(0)}%
+                            </span>
+                          )}
                           {h.target_weight_pct != null && (
                             <span
                               className={
@@ -1749,7 +1913,6 @@ export const PortfolioPage: React.FC<Props> = ({
                                   : "text-slate-500"
                               }
                             >
-                              {" "}
                               / {h.target_weight_pct.toFixed(0)}%
                             </span>
                           )}
@@ -2246,12 +2409,15 @@ export const PortfolioPage: React.FC<Props> = ({
               {sortedHoldings.length === 0 && (
                 <tr>
                   <td colSpan={9} className="py-10 text-center text-xs text-slate-500">
-                    {data.holdings.length > 0 && stanceFilter !== "all" ? (
+                    {data.holdings.length > 0 && (stanceFilter !== "all" || macroFilter !== "all") ? (
                       <span>
-                        No holdings match this stance filter.{" "}
+                        No holdings match the active filters.{" "}
                         <button
                           type="button"
-                          onClick={() => setStanceFilter("all")}
+                          onClick={() => {
+                            setStanceFilter("all");
+                            setMacroFilter("all");
+                          }}
                           className="text-cyan-300 font-semibold hover:underline"
                         >
                           Show all {data.holdings.length} positions
@@ -2286,6 +2452,62 @@ export const PortfolioPage: React.FC<Props> = ({
                   </div>
                 ) : (
                   <>
+                    {data.macro_alignment && (() => {
+                      const ma = data.macro_alignment;
+                      const scoreVal = ma.composite_score ?? 0;
+                      const expBadgeCls =
+                        ma.exposure_status === "above_band"
+                          ? "bg-amber-500/15 border-amber-500/40 text-amber-200"
+                          : ma.exposure_status === "below_band"
+                          ? "bg-cyan-500/15 border-cyan-500/40 text-cyan-200"
+                          : "bg-emerald-500/15 border-emerald-500/40 text-emerald-200";
+                      const expLabel =
+                        ma.exposure_status === "above_band"
+                          ? "Above Band"
+                          : ma.exposure_status === "below_band"
+                          ? "Under-Invested"
+                          : "In Band";
+                      return (
+                        <div className="bg-[#0d1424] border border-slate-800 rounded-xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                          <div className="flex flex-wrap items-center gap-2.5 tabular-nums">
+                            <span className="inline-flex items-center gap-1.5 font-bold text-slate-100">
+                              <Compass className="w-3.5 h-3.5 text-cyan-400" />
+                              Macro Alignment:
+                            </span>
+                            <span className="px-2 py-0.5 rounded-full border border-cyan-500/40 bg-cyan-500/12 text-[11px] font-bold text-cyan-200">
+                              {ma.quadrant} {scoreVal >= 0 ? `+${scoreVal}` : scoreVal}
+                            </span>
+                            <span className="text-[11px] text-emerald-300 font-semibold">
+                              Tailwind {ma.tailwind_weight_pct.toFixed(1)}%
+                            </span>
+                            <span className="text-slate-600">·</span>
+                            <span className="text-[11px] text-rose-300 font-semibold">
+                              Headwind {ma.headwind_weight_pct.toFixed(1)}%
+                            </span>
+                            <span className="text-slate-600">·</span>
+                            <span className="text-[11px] text-slate-300">
+                              Invested <strong>{ma.invested_pct.toFixed(1)}%</strong> vs {ma.equity_exposure_band}
+                            </span>
+                            <span className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold ${expBadgeCls}`}>
+                              {expLabel}
+                            </span>
+                            <span className="text-[11px] text-slate-400">
+                              Cash {ma.cash_weight_pct.toFixed(1)}%
+                            </span>
+                          </div>
+                          {onOpenMacroHorizon && (
+                            <button
+                              type="button"
+                              onClick={onOpenMacroHorizon}
+                              className="text-[11px] font-semibold text-cyan-300 hover:text-cyan-200 whitespace-nowrap"
+                            >
+                              Macro Horizon →
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })()}
+
                     <PortfolioPerformanceCard
                       refreshVersion={refreshVersion}
                       portfolioVersion={portfolioVersion}
@@ -2315,10 +2537,42 @@ export const PortfolioPage: React.FC<Props> = ({
                               </div>
                             </div>
                             <div className="space-y-2">
-                              {(data.sector_weights ?? []).map((sw) => (
+                              {(data.sector_weights ?? []).map((sw) => {
+                                const normAlias: Record<string, string> = {
+                                  "information technology": "technology",
+                                  "consumer discretionary": "consumer cyclical",
+                                  "consumer staples": "consumer defensive",
+                                  financials: "financial services",
+                                  "health care": "healthcare",
+                                  materials: "basic materials",
+                                };
+                                const normSec = (s: string) => {
+                                  const k = s.trim().toLowerCase();
+                                  return normAlias[k] ?? k;
+                                };
+                                const sKey = normSec(sw.sector);
+                                const isFav = (macroHorizon?.action_posture?.favored_sectors ?? []).some(
+                                  (fs) => normSec(fs) === sKey
+                                );
+                                const isHw = (macroHorizon?.action_posture?.headwind_sectors ?? []).some(
+                                  (hs) => normSec(hs) === sKey
+                                );
+                                return (
                                 <div key={sw.sector} className="space-y-1">
                                   <div className="flex items-center justify-between text-[11px]">
-                                    <span className="text-slate-200 font-medium">
+                                    <span className="inline-flex items-center gap-1.5 text-slate-200 font-medium">
+                                      {isFav && (
+                                        <span
+                                          className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0"
+                                          title={`${macroHorizon?.quadrant || "Macro"} tailwind sector`}
+                                        />
+                                      )}
+                                      {isHw && (
+                                        <span
+                                          className="w-1.5 h-1.5 rounded-full bg-rose-400 shrink-0"
+                                          title={`${macroHorizon?.quadrant || "Macro"} headwind sector`}
+                                        />
+                                      )}
                                       {sw.sector}
                                       {sw.count > 0 ? ` (${sw.count})` : ""}
                                     </span>
@@ -2335,7 +2589,8 @@ export const PortfolioPage: React.FC<Props> = ({
                                     />
                                   </div>
                                 </div>
-                              ))}
+                                );
+                              })}
                             </div>
                           </div>
 

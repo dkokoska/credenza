@@ -106,6 +106,7 @@ const STOCK_NAV_ITEMS = [
   { id: "pt_builder", label: "Target Lock", hash: "#/pt-builder", icon: <Target className="w-4 h-4" /> },
   { id: "academy", label: "Alpha Academy", hash: "#/academy", icon: <GraduationCap className="w-4 h-4" /> },
   { id: "markets", label: "Market Pulse", hash: "#/markets", icon: <Gauge className="w-4 h-4" />, section: "Markets & Intel" },
+  { id: "macro", label: "Macro Horizon", hash: "#/macro", icon: <Compass className="w-4 h-4" /> },
   { id: "news", label: "Media Coverage", hash: "#/news", icon: <Newspaper className="w-4 h-4" /> },
   { id: "settings", label: "Scoring Settings", hash: "#/settings", icon: <Settings className="w-4 h-4" />, section: "Tools" },
 ];
@@ -211,6 +212,7 @@ export const APP_REGISTRY: AppManifest[] = [
       if (cleanHash === "#/pt-builder" || /^#\/pt-builder\/[^/?#]+$/i.test(cleanHash)) return "pt_builder";
       if (cleanHash === "#/watchlist" || cleanHash === "#/themes" || cleanHash === "#/lists") return "dashboard";
       if (cleanHash === "#/sentiment" || cleanHash === "#/markets") return "markets";
+      if (cleanHash === "#/macro") return "macro";
       if (cleanHash === "#/insider" || cleanHash === "#/youtube" || cleanHash === "#/news") return "news";
       if (cleanHash === "#/academy") return "academy";
       if (cleanHash === "#/stocks/agent") return "stocks_agent";

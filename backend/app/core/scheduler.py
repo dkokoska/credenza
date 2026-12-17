@@ -535,9 +535,14 @@ def _execute_job_handler(
         )
 
     if job_id == "stocks_watchlist_refresh":
+        from ..apps.stocks.macro_engine import get_macro_horizon
         from ..apps.stocks.market_data import refresh_watchlist_stocks
 
         res = refresh_watchlist_stocks(conn)
+        try:
+            get_macro_horizon(conn, force_refresh=False)
+        except Exception:
+            pass
         msg = f"{res.get('refreshed', 0)} stocks rescored"
         if res.get("failed"):
             msg += f" ({res['failed']} failed)"

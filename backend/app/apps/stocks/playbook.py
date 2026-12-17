@@ -14,6 +14,29 @@ SLEEVE_LABELS = {
 }
 _SEEDED_KEY = "investor_playbook_seeded"
 
+VALID_ENTRY_PACING_STYLES = (
+    "opportunistic_conviction",
+    "staggered_earnings_aware",
+    "defensive_strict",
+)
+
+ENTRY_PACING_DESCRIPTIONS = {
+    "opportunistic_conviction": (
+        "Opportunistic Full-Conviction: allow full starter size when a stock clears the upside & R/R hurdle "
+        "(even near earnings for Core); only stagger tranches when Macro Horizon or knife_status warns of caution; "
+        "let Core compounders run up to their single-stock weight cap."
+    ),
+    "staggered_earnings_aware": (
+        "Staggered & Earnings-Aware: enter in 1/2 starter tranches (scale up only after stabilization, never "
+        "average down into a falling knife), avoid opening Swing trades within 7d of earnings, and let Core "
+        "winners run up to cap while harvesting Swing trades near Base PT."
+    ),
+    "defensive_strict": (
+        "Strict Defensive: use 1/3 starter tranches, observe a 14-day pre-earnings blackout on all new buys, "
+        "and trim extended positions (>10% above Base PT or RSI > 75)."
+    ),
+}
+
 
 def normalize_sleeve(val: Optional[str], default: str = "core") -> str:
     clean = str(val or "").strip().lower()
@@ -24,7 +47,8 @@ def normalize_sleeve(val: Optional[str], default: str = "core") -> str:
 
 def _default_profile() -> Dict[str, Any]:
     base = dict(DEFAULT_SETTINGS["investor_profile"])
-    base["playbook_rules"] = []
+    base["playbook_rules"] = list(DEFAULT_SETTINGS["investor_profile"].get("playbook_rules") or [])
+    base["no_fly_exclusions"] = list(DEFAULT_SETTINGS["investor_profile"].get("no_fly_exclusions") or [])
     return base
 
 
@@ -57,8 +81,23 @@ def _sanitize_profile(raw: Dict[str, Any]) -> Dict[str, Any]:
             val = float(base[key])
         return round(max(lo, min(hi, val)), 2)
 
+    def _int_val(key: str, lo: int, hi: int) -> int:
+        try:
+            val = int(round(float(raw.get(key, base[key]))))
+        except (TypeError, ValueError):
+            val = int(base[key])
+        return max(lo, min(hi, val))
+
     beta_min = _flt("target_beta_min", 0.1, 3.0)
     beta_max = max(beta_min + 0.05, _flt("target_beta_max", 0.2, 3.5))
+    max_core_w = _flt("max_core_weight_pct", 2.0, 50.0)
+    max_swing_w = min(max_core_w, _flt("max_swing_weight_pct", 1.0, 35.0))
+    min_floor_w = min(max_swing_w, _flt("min_position_weight_pct", 0.0, 15.0))
+    pacing_raw = str(raw.get("entry_pacing_style", base["entry_pacing_style"]) or "").strip().lower()
+    pacing = pacing_raw if pacing_raw in VALID_ENTRY_PACING_STYLES else str(base["entry_pacing_style"])
+    raw_exclusions = raw.get("no_fly_exclusions", base["no_fly_exclusions"])
+    raw_buf_flex = raw.get("cash_buffer_flexible", base["cash_buffer_flexible"])
+
     return {
         "permanent_cash_buffer_usd": _flt("permanent_cash_buffer_usd", 0.0, 50_000_000.0),
         "max_sector_weight_pct": _flt("max_sector_weight_pct", 5.0, 100.0),
@@ -66,6 +105,13 @@ def _sanitize_profile(raw: Dict[str, Any]) -> Dict[str, Any]:
         "target_beta_max": round(beta_max, 2),
         "min_upside_to_base_pct": _flt("min_upside_to_base_pct", 0.0, 200.0),
         "min_asymmetry_rr": _flt("min_asymmetry_rr", 0.5, 15.0),
+        "max_holdings": _int_val("max_holdings", 3, 100),
+        "max_core_weight_pct": max_core_w,
+        "max_swing_weight_pct": max_swing_w,
+        "min_position_weight_pct": min_floor_w,
+        "cash_buffer_flexible": bool(raw_buf_flex),
+        "entry_pacing_style": pacing,
+        "no_fly_exclusions": _clean_rules(raw_exclusions),
         "playbook_rules": _clean_rules(raw.get("playbook_rules")),
     }
 
@@ -159,19 +205,41 @@ def format_investor_profile_for_ai(
     buf = float(prof["permanent_cash_buffer_usd"])
     eff_cash = float(cash) if cash is not None else None
     deployable = round(max(0.0, eff_cash - buf), 2) if eff_cash is not None else None
+    holdings_count = 0
+    try:
+        row = conn.execute("SELECT COUNT(*) AS cnt FROM portfolio_holdings").fetchone()
+        if row is not None:
+            holdings_count = int(row["cnt"] or 0)
+    except Exception:
+        holdings_count = 0
+
+    pacing_style = str(prof.get("entry_pacing_style") or "opportunistic_conviction")
+    pacing_summary = ENTRY_PACING_DESCRIPTIONS.get(
+        pacing_style,
+        ENTRY_PACING_DESCRIPTIONS["opportunistic_conviction"],
+    )
     return {
-        "cash_strategy": "opportunistic_barbell",
+        "cash_strategy": "opportunistic_barbell_soft" if prof["cash_buffer_flexible"] else "opportunistic_barbell",
         "permanent_cash_buffer_usd": buf,
+        "cash_buffer_flexible": prof["cash_buffer_flexible"],
         "deployable_equity_cash_usd": deployable,
         "max_sector_weight_pct": prof["max_sector_weight_pct"],
         "target_beta_range": [prof["target_beta_min"], prof["target_beta_max"]],
         "min_upside_to_base_pct": prof["min_upside_to_base_pct"],
         "min_asymmetry_rr": prof["min_asymmetry_rr"],
+        "max_holdings": prof["max_holdings"],
+        "holdings_count": holdings_count,
+        "max_core_weight_pct": prof["max_core_weight_pct"],
+        "max_swing_weight_pct": prof["max_swing_weight_pct"],
+        "min_position_weight_pct": prof["min_position_weight_pct"],
+        "entry_pacing_style": pacing_style,
+        "entry_pacing_summary": pacing_summary,
+        "no_fly_exclusions": prof["no_fly_exclusions"],
         "tax_mode": "pre_tax_merit_only",
         "sleeve_policy": {
-            "core": "Long-term Core Compounder: tolerate normal pullbacks unless thesis breaks or weight cap breached.",
-            "swing": "Tactical Swing: enforce tight stop-loss discipline and take profits near targets.",
-            "turnaround": "Turnaround / Income: wider stop tolerance while thesis resets; monitor thesis checkpoints.",
+            "core": f"Long-term Core Compounder (up to {prof['max_core_weight_pct']:.0f}% weight): tolerate normal pullbacks unless thesis breaks or cap breached.",
+            "swing": f"Tactical Swing (up to {prof['max_swing_weight_pct']:.0f}% weight): enforce tight stop-loss discipline and take profits near targets.",
+            "turnaround": f"Turnaround / Income (up to {prof['max_swing_weight_pct']:.0f}% weight): wider stop tolerance while thesis resets; monitor thesis checkpoints.",
         },
         "playbook_rules": prof["playbook_rules"],
     }
@@ -187,23 +255,46 @@ def format_investor_profile_prompt_block(
         if ctx["deployable_equity_cash_usd"] is not None
         else ""
     )
-    lines = [
-        "Personal Investor Playbook & Constraints:",
-        (
+    if ctx["cash_buffer_flexible"]:
+        cash_line = (
+            f"- Opportunistic Barbell Cash (Soft Reserve): target ~${ctx['permanent_cash_buffer_usd']:,.0f} "
+            f"safety reserve (flexible for generational or high-conviction dislocations; patient total-return "
+            f"deployment over 1-3Y without forcing cash to work or chasing yield){dep_txt}."
+        )
+    else:
+        cash_line = (
             f"- Opportunistic Barbell Cash: keep ${ctx['permanent_cash_buffer_usd']:,.0f} permanent safety buffer "
             f"untouched{dep_txt}."
+        )
+
+    max_h = int(ctx["max_holdings"])
+    cur_h = int(ctx["holdings_count"])
+    lines = [
+        "Personal Investor Playbook & Constraints:",
+        cash_line,
+        (
+            f"- Position Count Cap: hold at most {max_h} stocks (currently {cur_h}/{max_h}). Once at "
+            f"{max(1, max_h - 1)}-{max_h} positions, enforce a strict One-In / One-Out displacement test: "
+            f"any new buy idea must beat and replace (or trim) the weakest existing holding."
         ),
         (
-            f"- Concentration & Beta: max {ctx['max_sector_weight_pct']:.0f}% in any single sector; "
-            f"target portfolio beta {ctx['target_beta_range'][0]:.2f}-{ctx['target_beta_range'][1]:.2f}."
+            f"- Single-Stock & Sector Caps: max {ctx['max_core_weight_pct']:.0f}% per Core winner, max "
+            f"{ctx['max_swing_weight_pct']:.0f}% per Swing/Turnaround position, and >= "
+            f"{ctx['min_position_weight_pct']:.1f}% minimum meaningful position floor (flag smaller stakes to "
+            f"scale up or consolidate); no fixed portfolio-wide sleeve % targets. Max "
+            f"{ctx['max_sector_weight_pct']:.0f}% in any single sector; target portfolio beta "
+            f"{ctx['target_beta_range'][0]:.2f}-{ctx['target_beta_range'][1]:.2f}."
         ),
         (
             f"- Buy Hurdles: require >= {ctx['min_upside_to_base_pct']:.0f}% upside to Base PT "
             f"and >= {ctx['min_asymmetry_rr']:.2f}x R/R to rate Buy Now."
         ),
+        f"- Entry & Profit Discipline: {ctx['entry_pacing_summary']}",
         "- Position Sleeves: treat 'core' as long-term compounders (do not advise knee-jerk trims on normal dips unless thesis/cap breaks), 'turnaround' with wider stop tolerance, and 'swing' with strict stop/target discipline.",
         "- Keep analysis purely pre-tax / investment-merit focused.",
     ]
+    if ctx["no_fly_exclusions"]:
+        lines.append("- Hard No-Fly Exclusions (NEVER recommend or rank as Buy): " + "; ".join(ctx["no_fly_exclusions"]))
     if ctx["playbook_rules"]:
         lines.append("- Explicit Personal Rules ('Keep Me Honest'):")
         for idx, rule in enumerate(ctx["playbook_rules"], start=1):

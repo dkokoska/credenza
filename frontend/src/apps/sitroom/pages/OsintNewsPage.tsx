@@ -236,7 +236,7 @@ export const OsintNewsPage: React.FC<Props> = ({ activeTheater, onChangeTheater,
         ariaLabel="Intel Wire sections"
         activeTab={subTab}
         onTabChange={(id) => setSubTab(id as "wire" | "video")}
-        accent={subTab === "video" ? "rose" : "cyan"}
+        accent="rose"
         tabs={[
           {
             id: "wire",

@@ -178,18 +178,23 @@ export const TacticalHorizonCard: React.FC<{
 
 export const TacticalHorizonStrip: React.FC<{
   outlook?: TacticalHorizonSignal | null;
-}> = ({ outlook }) => {
+  compact?: boolean;
+}> = ({ outlook, compact = false }) => {
   const [expanded, setExpanded] = useState(false);
 
   if (!outlook) {
     return (
-      <section className="bg-[#0d1424] border border-slate-800 rounded-xl px-3.5 py-2.5 flex items-center justify-between gap-3">
-        <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-slate-200">
+      <section
+        className={`bg-[#0d1424] border border-slate-800 rounded-xl flex items-center justify-between gap-3 ${
+          compact ? "px-3 py-2" : "px-3.5 py-2.5"
+        }`}
+      >
+        <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-slate-200 whitespace-nowrap">
           <Compass className="w-4 h-4 text-cyan-400 shrink-0" />
-          <span>2–5D Tactical Outlook</span>
+          <span>{compact ? "2–5D Tactical" : "2–5D Tactical Outlook"}</span>
         </div>
-        <span className="text-xs text-slate-500">
-          Computing short-horizon volatility, breadth, and credit flow...
+        <span className="text-xs text-slate-500 truncate">
+          {compact ? "Loading tactical tape..." : "Computing short-horizon volatility, breadth, and credit flow..."}
         </span>
       </section>
     );
@@ -200,23 +205,30 @@ export const TacticalHorizonStrip: React.FC<{
   const halfPct = Math.abs(clamped) / 2;
 
   return (
-    <section className={`border rounded-xl px-3.5 py-2.5 ${st.shell}`}>
-      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
-        <div className="flex flex-wrap items-center gap-2.5 min-w-0">
+    <section
+      className={`border rounded-xl ${st.shell} ${compact ? "px-3 py-2" : "px-3.5 py-2.5"}`}
+      title={compact ? outlook.action_posture : undefined}
+    >
+      <div className={`flex items-center justify-between gap-2 ${compact ? "flex-nowrap" : "flex-wrap gap-x-4 gap-y-2"}`}>
+        <div className="flex items-center gap-2 min-w-0">
           <Compass className="w-4 h-4 text-cyan-400 shrink-0" />
-          <span className="text-xs font-bold uppercase tracking-wider text-slate-100">
+          <span className="text-xs font-bold uppercase tracking-wider text-slate-100 whitespace-nowrap">
             2–5D Tactical
           </span>
           <span className={`text-base font-extrabold tabular-nums leading-none ${st.text}`}>
             {clamped >= 0 ? `+${clamped}` : clamped}
           </span>
-          <span className={`px-2 py-0.5 rounded-full border text-[10.5px] font-bold ${st.badge}`}>
+          <span className={`px-2 py-0.5 rounded-full border text-[10.5px] font-bold truncate max-w-[175px] ${st.badge}`}>
             {outlook.regime}
           </span>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3 min-w-0">
-          <div className="w-24 sm:w-32 h-1.5 rounded-full bg-slate-900 border border-slate-800 overflow-hidden relative shrink-0">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div
+            className={`${
+              compact ? "w-14 hidden md:block" : "w-24 sm:w-32"
+            } h-1.5 rounded-full bg-slate-900 border border-slate-800 overflow-hidden relative shrink-0`}
+          >
             <div className="absolute left-1/2 top-0 bottom-0 w-px bg-slate-600 z-10" />
             {clamped >= 0 ? (
               <div
@@ -230,22 +242,26 @@ export const TacticalHorizonStrip: React.FC<{
               />
             )}
           </div>
-          <span className="text-[11px] text-slate-300 tabular-nums whitespace-nowrap">
-            {outlook.probability_up_pct}% up-odds ·{" "}
+          <span className="text-[11px] text-slate-300 tabular-nums whitespace-nowrap hidden sm:inline">
+            {outlook.probability_up_pct}%{compact ? " up" : " up-odds"} ·{" "}
             <span className={`font-semibold ${st.text}`}>{outlook.tranche_label}</span>
           </span>
-          <span
-            className="hidden xl:inline text-[11px] text-slate-300 truncate max-w-[420px]"
-            title={outlook.action_posture}
-          >
-            {outlook.action_posture}
-          </span>
+          {!compact && (
+            <span
+              className="hidden xl:inline text-[11px] text-slate-300 truncate max-w-[420px]"
+              title={outlook.action_posture}
+            >
+              {outlook.action_posture}
+            </span>
+          )}
         </div>
 
         <button
           type="button"
           onClick={() => setExpanded((v) => !v)}
-          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-900/90 hover:bg-slate-800 border border-slate-700/80 text-[11px] font-semibold text-slate-300 shrink-0 transition"
+          className={`inline-flex items-center gap-1 rounded-lg bg-slate-900/90 hover:bg-slate-800 border border-slate-700/80 font-semibold text-slate-300 shrink-0 transition ${
+            compact ? "px-2 py-0.5 text-[10.5px]" : "px-2.5 py-1 text-[11px]"
+          }`}
           title={expanded ? "Hide 6 tactical sub-signals" : "Show 6 tactical sub-signals"}
         >
           <span>Signals</span>
@@ -313,8 +329,19 @@ export const BargainRadarPanel: React.FC<{
   onSelectStock: (symbol: string) => void;
   onStagePreBuy?: (symbol: string, stage: PreBuyStage) => Promise<void> | void;
   onStageAndAutoPlan?: (symbol: string, stage: PreBuyStage) => Promise<void> | void;
-}> = ({ bargains, summary = {}, prebuyMap = {}, onSelectStock, onStagePreBuy, onStageAndAutoPlan }) => {
-  const [filter, setFilter] = useState<BargainFilter>("all");
+  defaultFilter?: BargainFilter;
+  initialVisibleCount?: number;
+}> = ({
+  bargains,
+  summary = {},
+  prebuyMap = {},
+  onSelectStock,
+  onStagePreBuy,
+  onStageAndAutoPlan,
+  defaultFilter = "all",
+  initialVisibleCount = 5,
+}) => {
+  const [filter, setFilter] = useState<BargainFilter>(defaultFilter);
   const [expanded, setExpanded] = useState(false);
   const [stagingSym, setStagingSym] = useState<string | null>(null);
 
@@ -340,7 +367,7 @@ export const BargainRadarPanel: React.FC<{
     summary.stabilized_count ?? bargains.filter((b) => b.knife_status === "stabilized").length;
   const knifeCount =
     summary.falling_knife_count ?? bargains.filter((b) => b.knife_status === "falling_knife").length;
-  const visibleRows = expanded ? filtered : filtered.slice(0, 5);
+  const visibleRows = expanded ? filtered : filtered.slice(0, initialVisibleCount);
 
   const handleStageRow = async (symbol: string, stage: PreBuyStage) => {
     const fn = onStageAndAutoPlan ?? onStagePreBuy;

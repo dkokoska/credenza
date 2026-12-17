@@ -3,24 +3,24 @@ import {
   ArrowRight,
   BookOpen,
   Briefcase,
-  Calendar,
   ChevronDown,
   ChevronUp,
   Clock,
+  Compass,
   Cpu,
   Gauge,
   Globe,
   LayoutDashboard,
-  Sparkles,
+  ShieldAlert,
 } from "lucide-react";
 import { api } from "../api";
-import { daysUntil } from "../components/CatalystsPanel";
 import { MorningBriefCard } from "../components/MorningBriefCard";
 import { sentimentTextColor } from "../components/SentimentGauge";
-import { BargainRadarPanel, TacticalHorizonStrip } from "../components/TacticalSignalsPanel";
+import { TacticalHorizonStrip } from "../components/TacticalSignalsPanel";
 import type { StockTab } from "../StocksApp";
 import type {
   LocalWatchlistDigestResponse,
+  MacroHorizonResponse,
   MarketsOverviewResponse,
   PortfolioSummaryResponse,
   PreBuyItem,
@@ -29,8 +29,7 @@ import type {
   StockSummary,
   TacticalSignalsResponse,
 } from "../types";
-import { fmtNum, fmtPct, fmtPrice, scoreTextColor, tierStyle } from "../utils/format";
-import { computeStockBubbles } from "../utils/signals";
+import { fmtPct, scoreTextColor } from "../utils/format";
 
 interface Props {
   stocks: StockSummary[];
@@ -44,6 +43,8 @@ interface Props {
   onStageAndAutoPlan?: (symbol: string, stage: PreBuyStage) => Promise<void> | void;
   onNavigate: (tab: StockTab) => void;
   onOpenPlaybook?: () => void;
+  onOpenPreBuyRanker?: () => void;
+  onOpenMacroHorizon?: () => void;
   onDismissAlert?: (alertId: string) => void;
 }
 
@@ -100,24 +101,23 @@ function stanceBadge(stance: string): string {
 export const HomePage: React.FC<Props> = ({
   stocks,
   ownedSymbols,
-  prebuyMap = {},
   refreshVersion = 0,
   portfolioVersion = 0,
   onSelectStock,
-  onStagePreBuy,
-  onStageAndAutoPlan,
   onNavigate,
   onOpenPlaybook,
+  onOpenPreBuyRanker,
+  onOpenMacroHorizon,
 }) => {
   const [portfolio, setPortfolio] = useState<PortfolioSummaryResponse | null>(null);
   const [markets, setMarkets] = useState<MarketsOverviewResponse | null>(null);
   const [tacticalSignals, setTacticalSignals] = useState<TacticalSignalsResponse | null>(null);
+  const [macroHorizon, setMacroHorizon] = useState<MacroHorizonResponse | null>(null);
   const [localDigest, setLocalDigest] = useState<LocalWatchlistDigestResponse | null>(null);
   const [morningBriefCollapsed, setMorningBriefCollapsed] = useState(false);
   const [localDigestCollapsed, setLocalDigestCollapsed] = useState(false);
   const [localDigestLoading, setLocalDigestLoading] = useState(false);
   const [localDigestErr, setLocalDigestErr] = useState<string | null>(null);
-  const [ideaTab, setIdeaTab] = useState<"strong_buys" | "earnings">("strong_buys");
   const [loaded, setLoaded] = useState(false);
 
   useEffect(() => {
@@ -125,15 +125,17 @@ export const HomePage: React.FC<Props> = ({
     Promise.all([
       api.getPortfolio().catch(() => null),
       api.getMarketsOverview(false).catch(() => null),
-      api.getTacticalSignals({ limit: 40 }).catch(() => null),
+      api.getTacticalSignals({ limit: 5 }).catch(() => null),
       api.getCachedLocalWatchlistDigest().catch(() => null),
+      api.getMacroHorizon(false).catch(() => null),
     ])
-      .then(([p, m, ts, ld]) => {
+      .then(([p, m, ts, ld, mh]) => {
         if (!active) return;
         setPortfolio(p);
         setMarkets(m);
         setTacticalSignals(ts);
         setLocalDigest(ld);
+        setMacroHorizon(mh);
       })
       .finally(() => {
         if (active) setLoaded(true);
@@ -150,7 +152,6 @@ export const HomePage: React.FC<Props> = ({
     let squeeze = 0;
     let deepGarp = 0;
     let rsLeaders = 0;
-    const upgrades: StockSummary[] = [];
 
     for (const s of stocks) {
       if (s.signal_tier === "Strong Buy") strongBuy++;
@@ -165,15 +166,7 @@ export const HomePage: React.FC<Props> = ({
         deepGarp++;
       }
       if (s.rs_vs_spy_3m != null && s.rs_vs_spy_3m >= 0.05) rsLeaders++;
-      if ((s.score_delta_7d ?? 0) >= 2.0) upgrades.push(s);
     }
-
-    upgrades.sort((a, b) => (b.score_delta_7d ?? 0) - (a.score_delta_7d ?? 0));
-
-    const topStrongBuys = stocks
-      .filter((s) => s.signal_tier === "Strong Buy" && s.composite_score != null)
-      .sort((a, b) => (b.composite_score ?? 0) - (a.composite_score ?? 0))
-      .slice(0, 5);
 
     return {
       total: stocks.length,
@@ -181,27 +174,8 @@ export const HomePage: React.FC<Props> = ({
       squeeze,
       deepGarp,
       rsLeaders,
-      upgrades: upgrades.slice(0, 6),
-      topStrongBuys,
     };
   }, [stocks]);
-
-  const upcomingEarnings = useMemo(() => {
-    const list: { stock: StockSummary; days: number; owned: boolean }[] = [];
-    for (const s of stocks) {
-      if (!s.next_earnings_date) continue;
-      const d = daysUntil(s.next_earnings_date);
-      if (d !== null && d >= 0 && d <= 14) {
-        list.push({ stock: s, days: d, owned: ownedSymbols.has(s.symbol) });
-      }
-    }
-    list.sort((a, b) => {
-      if (a.owned !== b.owned) return a.owned ? -1 : 1;
-      if (a.days !== b.days) return a.days - b.days;
-      return (b.stock.composite_score ?? 0) - (a.stock.composite_score ?? 0);
-    });
-    return list.slice(0, 7);
-  }, [stocks, ownedSymbols]);
 
   const macroBullCount = useMemo(() => {
     const sigs = markets?.macro_signals ?? [];
@@ -470,13 +444,75 @@ export const HomePage: React.FC<Props> = ({
         </button>
       </div>
 
-      {/* Row 2: Ultra-Slim 2-5D Tactical Outlook Strip */}
-      <TacticalHorizonStrip outlook={tacticalSignals?.tactical_outlook ?? null} />
+      {/* Row 2: Compact Single-Line 2-5D Tactical + 1-3M Macro Horizon Bar */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-start">
+        <div className="lg:col-span-7">
+          <TacticalHorizonStrip outlook={tacticalSignals?.tactical_outlook ?? null} compact />
+        </div>
+        <button
+          type="button"
+          onClick={() => onOpenMacroHorizon?.()}
+          title={
+            macroHorizon
+              ? `${macroHorizon.quadrant} (${macroHorizon.regime_label}) — ${macroHorizon.action_posture.entry_rule}`
+              : "Open Macro Horizon 1-3M Regime & Forecast"
+          }
+          className={`lg:col-span-5 text-left border rounded-xl px-3 py-2 flex items-center justify-between gap-2 transition ${
+            macroHorizon?.tone === "bullish"
+              ? "bg-emerald-500/[0.05] hover:bg-emerald-500/[0.09] border-emerald-500/30"
+              : macroHorizon?.tone === "bearish"
+              ? "bg-rose-500/[0.06] hover:bg-rose-500/[0.10] border-rose-500/35"
+              : "bg-[#0d1424] hover:bg-slate-900/90 border-slate-800"
+          }`}
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <Compass className="w-4 h-4 text-cyan-400 shrink-0" />
+            <span className="text-xs font-bold uppercase tracking-wider text-slate-100 whitespace-nowrap">
+              1–3M Macro
+            </span>
+            {macroHorizon ? (
+              <>
+                <span
+                  className={`text-base font-extrabold tabular-nums leading-none ${
+                    macroHorizon.tone === "bullish"
+                      ? "text-emerald-300"
+                      : macroHorizon.tone === "bearish"
+                      ? "text-rose-300"
+                      : "text-amber-300"
+                  }`}
+                >
+                  {macroHorizon.composite_score >= 0
+                    ? `+${macroHorizon.composite_score}`
+                    : macroHorizon.composite_score}
+                </span>
+                <span className="px-2 py-0.5 rounded-full border border-slate-700 bg-slate-900/80 text-[10.5px] font-bold text-slate-200 whitespace-nowrap">
+                  {macroHorizon.quadrant}
+                </span>
+                <span className="hidden xl:inline text-[11px] text-slate-400 truncate">
+                  {macroHorizon.drift_label}
+                </span>
+              </>
+            ) : (
+              <span className="text-xs text-slate-500 truncate">Loading 6-pillar cycle...</span>
+            )}
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {macroHorizon && macroHorizon.divergences.length > 0 && (
+              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/35 text-[10px] font-semibold text-amber-300">
+                <ShieldAlert className="w-3 h-3" />
+                {macroHorizon.divergences.length} Div
+              </span>
+            )}
+            <ArrowRight className="w-3.5 h-3.5 text-slate-400" />
+          </div>
+        </button>
+      </div>
 
       {/* Row 3: Full-Width Stacked AI Desk Brief & Local Watchlist Sweep */}
       <div className="space-y-4">
         <MorningBriefCard
           onSelectStock={onSelectStock}
+          onOpenPreBuyRanker={onOpenPreBuyRanker}
           collapsed={morningBriefCollapsed}
           onToggleCollapsed={() => setMorningBriefCollapsed((c) => !c)}
         />
@@ -592,185 +628,6 @@ export const HomePage: React.FC<Props> = ({
               )}
             </div>
           )}
-        </div>
-      </div>
-
-      {/* Row 4: Consolidated Bottom Intelligence Deck (5 / 7 split) */}
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
-        {/* Left (5 cols): Strong Buys & Upcoming Earnings */}
-        <section className="xl:col-span-5 bg-[#0d1424] border border-slate-800 rounded-xl p-4 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-1 bg-slate-950/70 p-0.5 rounded-lg border border-slate-800">
-              <button
-                type="button"
-                onClick={() => setIdeaTab("strong_buys")}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-semibold transition ${
-                  ideaTab === "strong_buys"
-                    ? "bg-cyan-500/20 text-cyan-200 border border-cyan-500/40"
-                    : "text-slate-400 hover:text-slate-200 border border-transparent"
-                }`}
-              >
-                <Sparkles className="w-3.5 h-3.5 text-emerald-400" />
-                Strong Buys
-              </button>
-              <button
-                type="button"
-                onClick={() => setIdeaTab("earnings")}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-semibold transition ${
-                  ideaTab === "earnings"
-                    ? "bg-cyan-500/20 text-cyan-200 border border-cyan-500/40"
-                    : "text-slate-400 hover:text-slate-200 border border-transparent"
-                }`}
-              >
-                <Calendar className="w-3.5 h-3.5 text-amber-400" />
-                Earnings 14D ({upcomingEarnings.length})
-              </button>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => onNavigate("dashboard")}
-              className="inline-flex items-center gap-1 text-[11px] text-cyan-400 hover:text-cyan-300 font-medium"
-            >
-              Screening Room <ArrowRight className="w-3 h-3" />
-            </button>
-          </div>
-
-          {ideaTab === "strong_buys" ? (
-            <>
-              {screenerPulse.upgrades.length > 0 && (
-                <div className="flex flex-wrap items-center gap-1.5 pb-2 border-b border-slate-800/80">
-                  <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-400 mr-1">
-                    7D Upgrades:
-                  </span>
-                  {screenerPulse.upgrades.map((s) => (
-                    <button
-                      key={s.symbol}
-                      type="button"
-                      onClick={() => onSelectStock(s.symbol)}
-                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-900 hover:bg-slate-800 border border-emerald-500/30 text-[11px] transition"
-                    >
-                      <span className="font-bold text-slate-100">{s.symbol}</span>
-                      <span className="text-emerald-400 font-semibold tabular-nums">
-                        +{(s.score_delta_7d ?? 0).toFixed(1)}
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              )}
-
-              <div className="divide-y divide-slate-800/70">
-                {screenerPulse.topStrongBuys.map((s) => {
-                  const bubbles = computeStockBubbles(s).slice(0, 2);
-                  const up = (s.change_pct ?? 0) >= 0;
-                  return (
-                    <div
-                      key={s.symbol}
-                      onClick={() => onSelectStock(s.symbol)}
-                      className="py-2.5 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2.5 cursor-pointer hover:bg-slate-800/35 px-2 -mx-2 rounded-lg transition"
-                    >
-                      <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                        <span className="text-sm font-bold text-cyan-300 w-14 shrink-0">
-                          {s.symbol}
-                        </span>
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-1.5 min-w-0">
-                            <span className="text-xs text-slate-200 font-medium truncate">
-                              {s.name ?? s.symbol}
-                            </span>
-                            {ownedSymbols.has(s.symbol) && (
-                              <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 text-[9px] font-bold shrink-0">
-                                OWNED
-                              </span>
-                            )}
-                          </div>
-                          <div className="text-[10px] text-slate-500 truncate">{s.sector}</div>
-                        </div>
-                      </div>
-
-                      <div className="flex items-center gap-1 shrink-0">
-                        {bubbles.map((b) => (
-                          <span
-                            key={b.id}
-                            title={b.title}
-                            className={`px-1.5 py-0.5 rounded border text-[9px] font-bold whitespace-nowrap ${b.cls}`}
-                          >
-                            {b.label}
-                          </span>
-                        ))}
-                      </div>
-
-                      <div className="flex items-center gap-3 text-xs tabular-nums shrink-0">
-                        <div className="text-right">
-                          <div className="font-semibold text-slate-100">{fmtPrice(s.price)}</div>
-                          <div className={`text-[10px] ${up ? "text-emerald-400" : "text-rose-400"}`}>
-                            {fmtPct(s.change_pct, true)}
-                          </div>
-                        </div>
-                        <div className="px-2 py-1 rounded bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 font-bold">
-                          {fmtNum(s.composite_score, 1)}
-                        </div>
-                      </div>
-                    </div>
-                  );
-                })}
-                {screenerPulse.topStrongBuys.length === 0 && (
-                  <div className="py-6 text-center text-xs text-slate-500">
-                    No Strong Buy stocks loaded yet.
-                  </div>
-                )}
-              </div>
-            </>
-          ) : upcomingEarnings.length > 0 ? (
-            <div className="divide-y divide-slate-800/70">
-              {upcomingEarnings.map(({ stock: s, days, owned }) => (
-                <div
-                  key={s.symbol}
-                  onClick={() => onSelectStock(s.symbol)}
-                  className="py-2.5 flex items-center justify-between gap-2 cursor-pointer hover:bg-slate-800/35 px-2 -mx-2 rounded-lg transition text-xs"
-                >
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span className="font-bold text-slate-100 w-12 shrink-0">{s.symbol}</span>
-                    {owned && (
-                      <span className="px-1.5 py-0.5 rounded bg-cyan-500/20 border border-cyan-500/40 text-cyan-300 text-[9px] font-bold shrink-0">
-                        OWNED
-                      </span>
-                    )}
-                    <span className="text-slate-400 truncate text-[11px]">{s.name}</span>
-                  </div>
-
-                  <div className="flex items-center gap-2 shrink-0 tabular-nums">
-                    <span
-                      className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold ${tierStyle(
-                        s.signal_tier
-                      )}`}
-                    >
-                      {s.composite_score != null ? s.composite_score.toFixed(0) : "—"}
-                    </span>
-                    <span className="px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/35 text-amber-300 text-[10px] font-bold">
-                      {days === 0 ? "Today" : `${days}d`}
-                    </span>
-                  </div>
-                </div>
-              ))}
-            </div>
-          ) : (
-            <div className="py-8 text-center text-xs text-slate-500">
-              No watchlist earnings scheduled within the next 14 days.
-            </div>
-          )}
-        </section>
-
-        {/* Right (7 cols): Bargain Radar */}
-        <div className="xl:col-span-7">
-          <BargainRadarPanel
-            bargains={tacticalSignals?.bargains ?? []}
-            summary={tacticalSignals?.summary}
-            prebuyMap={prebuyMap}
-            onSelectStock={onSelectStock}
-            onStagePreBuy={onStagePreBuy}
-            onStageAndAutoPlan={onStageAndAutoPlan}
-          />
         </div>
       </div>
     </div>

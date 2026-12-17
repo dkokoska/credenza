@@ -17,7 +17,6 @@ import {
   ExternalLink,
   FileSearch,
   KeyRound,
-  Landmark,
   Loader2,
   MapPin,
   MessageSquareWarning,
@@ -30,6 +29,7 @@ import {
   Users,
   X,
 } from "lucide-react";
+import { FolderTabShell } from "../../../core/components/FolderTabBar";
 import {
   chatterVerdictStyle,
   directiveTierStyle,
@@ -320,16 +320,17 @@ export const DomesticIntelPage: React.FC<Props> = ({ onLocateOnMap, refresh }) =
 
   return (
     <div className="space-y-4">
-      {/* Sticky Top Reality-Check Header + Ground Truth/Chatter Meters + Folder Tabs */}
-      <div className="sticky top-0 z-[15] -mx-1 px-1 pt-1 pb-1 bg-[#0b1120]/95 backdrop-blur-md">
-        <div className="bg-[#0d1424] border border-slate-800 rounded-xl overflow-hidden">
-          <div className="p-3.5 space-y-3 border-b border-slate-800/80">
+      <FolderTabShell
+        sticky
+        stickyTopClass="top-0"
+        accent="rose"
+        ariaLabel="Homeland Security views"
+        activeTab={section}
+        onTabChange={(id) => setSection(id as SectionTab)}
+        topContent={
+          <div className="p-3.5 space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex flex-wrap items-center gap-2 min-w-0">
-                <Landmark className="w-4 h-4 text-cyan-400 shrink-0" />
-                <h2 className="text-sm font-bold text-slate-100">
-                  U.S. Domestic Hard Data &amp; Civil Directives
-                </h2>
                 {chatter && (
                   <span
                     className={`px-2 py-0.5 rounded-md border text-[10px] font-bold ${chatterVerdictStyle(
@@ -408,56 +409,60 @@ export const DomesticIntelPage: React.FC<Props> = ({ onLocateOnMap, refresh }) =
               </div>
             </div>
           </div>
-
-          <div className="px-3 pt-2 flex flex-wrap items-center justify-between gap-2 bg-slate-950/35">
-            <div className="flex flex-wrap items-center gap-1">
-              {(
-                [
-                  ["ground_truth", "1. US Unrest & Ground Truth"],
-                  ["directives", `2. Civil Directives (${directives.length})`],
-                  ["chatter", `3. Chatter Boards (${chatter?.posts?.length ?? 0})`],
-                  ["local_watch", `4. Local & Campus (${localAlertTotal})`],
-                ] as const
-              ).map(([id, label]) => (
-                <button
-                  key={id}
-                  type="button"
-                  onClick={() => setSection(id)}
-                  className={`inline-flex items-center px-3 py-1.5 rounded-t-lg border border-b-0 text-xs font-semibold transition ${
-                    section === id
-                      ? "bg-[#0d1424] border-slate-700 text-cyan-200 -mb-px pb-[7px]"
-                      : "bg-slate-900/40 border-transparent text-slate-400 hover:text-slate-200"
-                  }`}
-                >
-                  <span>{label}</span>
-                  {id === "local_watch" && localCritCount > 0 && (
-                    <span className="ml-1.5 inline-block w-2 h-2 rounded-full bg-rose-400 animate-pulse" />
-                  )}
-                </button>
-              ))}
-            </div>
-
-            <div className="flex items-center gap-1 pb-1.5">
-              {(["7d", "30d", "90d"] as const).map((w) => (
-                <button
-                  key={w}
-                  type="button"
-                  onClick={() => setWindowSpan(w)}
-                  className={`px-2 py-0.5 rounded border text-[10.5px] font-semibold uppercase ${
-                    windowSpan === w
-                      ? "bg-slate-800 border-cyan-500/50 text-cyan-200"
-                      : "bg-slate-900/60 border-slate-800 text-slate-400 hover:text-white"
-                  }`}
-                >
-                  {w}
-                </button>
-              ))}
-            </div>
+        }
+        tabs={[
+          { id: "ground_truth", label: "Ground Truth" },
+          {
+            id: "directives",
+            label: "Civil Directives",
+            badge: (
+              <span className="px-1.5 py-0.5 rounded bg-slate-950/80 text-[10px] text-slate-300 tabular-nums">
+                {directives.length}
+              </span>
+            ),
+          },
+          {
+            id: "chatter",
+            label: "Chatter Boards",
+            badge: (
+              <span className="px-1.5 py-0.5 rounded bg-slate-950/80 text-[10px] text-slate-300 tabular-nums">
+                {chatter?.posts?.length ?? 0}
+              </span>
+            ),
+          },
+          {
+            id: "local_watch",
+            label: "Local & Campus",
+            badge: (
+              <span className="px-1.5 py-0.5 rounded bg-slate-950/80 text-[10px] text-slate-300 tabular-nums">
+                {localAlertTotal}
+              </span>
+            ),
+            dotColor: localCritCount > 0 ? "rose" : undefined,
+            dotTitle: localCritCount > 0 ? `${localCritCount} critical local alert(s)` : undefined,
+          },
+        ]}
+        rightSlot={
+          <div className="flex items-center gap-1">
+            {(["7d", "30d", "90d"] as const).map((w) => (
+              <button
+                key={w}
+                type="button"
+                onClick={() => setWindowSpan(w)}
+                className={`px-2 py-0.5 rounded border text-[10.5px] font-semibold uppercase ${
+                  windowSpan === w
+                    ? "bg-slate-800 border-rose-500/50 text-rose-200"
+                    : "bg-slate-900/60 border-slate-800 text-slate-400 hover:text-white"
+                }`}
+              >
+                {w}
+              </button>
+            ))}
           </div>
-        </div>
-      </div>
+        }
+      />
 
-      <div className="relative isolate space-y-4">
+      <div className="relative isolate z-0 space-y-4">
         {/* Federal Baseline Strip */}
         <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[#0d1424] border border-slate-800 text-[11px]">
           <div className="flex flex-wrap items-center gap-2">

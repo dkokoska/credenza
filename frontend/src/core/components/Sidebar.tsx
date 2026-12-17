@@ -148,7 +148,7 @@ const SidebarAiStatus: React.FC<{
     };
 
     runProbe();
-    const timer = window.setInterval(runProbe, 30000);
+    const timer = window.setInterval(runProbe, 120000);
     return () => {
       cancelled = true;
       window.clearInterval(timer);

@@ -1,5 +1,6 @@
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import {
+  ArrowRight,
   ChevronDown,
   ChevronRight,
   ChevronUp,
@@ -11,15 +12,26 @@ import {
   Sparkles,
 } from "lucide-react";
 import { api } from "../api";
+import {
+  isLocalModelName,
+  PREBUY_RANKER_EVENT,
+  RankerDeltaBadges,
+  RankerFreshnessBadges,
+  rankerActionBadgeCls,
+  readIncludePortfolioPref,
+  shortRankerAction,
+} from "./RankerBadges";
 import type {
   BriefActionCall,
   BriefIntradayUpdate,
   BriefSnapshot,
   MorningBriefResponse,
+  PreBuyAiRankResponse,
 } from "../types";
 
 interface Props {
   onSelectStock: (symbol: string) => void;
+  onOpenPreBuyRanker?: () => void;
   collapsed?: boolean;
   onToggleCollapsed?: () => void;
 }
@@ -47,11 +59,6 @@ function actionBadge(action: string): string {
     return "bg-amber-500/15 border-amber-500/40 text-amber-300";
   }
   return "bg-cyan-500/15 border-cyan-500/40 text-cyan-300";
-}
-
-function isLocalModel(modelUsed?: string | null): boolean {
-  const m = (modelUsed || "").toLowerCase();
-  return m.startsWith("local") || m.includes("gemma");
 }
 
 function fmtSignedPct(val?: number | null, digits = 2): string | null {
@@ -195,16 +202,21 @@ const SnapshotChips: React.FC<{
 
 export const MorningBriefCard: React.FC<Props> = ({
   onSelectStock,
+  onOpenPreBuyRanker,
   collapsed: controlledCollapsed,
   onToggleCollapsed,
 }) => {
   const [brief, setBrief] = useState<MorningBriefResponse | null>(null);
-  const [busyAction, setBusyAction] = useState<"generate" | "update" | "rebuild" | null>(null);
+  const [ranker, setRanker] = useState<PreBuyAiRankResponse | null>(null);
+  const [busyAction, setBusyAction] = useState<
+    "generate" | "update" | "rebuild" | "chain_brief" | "chain_rank" | null
+  >(null);
   const [localOnly, setLocalOnly] = useState(false);
   const [internalCollapsed, setInternalCollapsed] = useState(false);
   const [showBaseline, setShowBaseline] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [rankerError, setRankerError] = useState<string | null>(null);
 
   const loading = busyAction !== null;
   const collapsed = controlledCollapsed ?? internalCollapsed;
@@ -217,6 +229,19 @@ export const MorningBriefCard: React.FC<Props> = ({
     }
   };
 
+  const loadCachedRanker = useCallback(async () => {
+    const includePort = readIncludePortfolioPref();
+    try {
+      let res = await api.getCachedPreBuyRanker(includePort);
+      if (!res && includePort) {
+        res = await api.getCachedPreBuyRanker(false);
+      }
+      setRanker(res ?? null);
+    } catch {
+      // non-fatal
+    }
+  }, []);
+
   useEffect(() => {
     api
       .getCachedMorningBrief()
@@ -224,7 +249,20 @@ export const MorningBriefCard: React.FC<Props> = ({
         if (res) setBrief(res);
       })
       .catch(() => {});
-  }, []);
+    void loadCachedRanker();
+
+    const onRankerEvent = (ev: Event) => {
+      const detail = (ev as CustomEvent<PreBuyAiRankResponse | null>).detail;
+      if (detail && typeof detail === "object" && "ranked_picks" in detail) {
+        setRanker(detail);
+        setRankerError(null);
+      } else {
+        void loadCachedRanker();
+      }
+    };
+    window.addEventListener(PREBUY_RANKER_EVENT, onRankerEvent);
+    return () => window.removeEventListener(PREBUY_RANKER_EVENT, onRankerEvent);
+  }, [loadCachedRanker]);
 
   const handleGenerate = async (forceRefresh = false) => {
     setBusyAction(forceRefresh ? "rebuild" : "generate");
@@ -252,6 +290,38 @@ export const MorningBriefCard: React.FC<Props> = ({
       setCollapsed(false);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to update brief");
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleBriefAndRank = async (mode: "generate" | "update") => {
+    setBusyAction("chain_brief");
+    setError(null);
+    setRankerError(null);
+    try {
+      const res =
+        mode === "generate"
+          ? await api.generateMorningBrief(false, localOnly)
+          : await api.augmentMorningBrief(localOnly);
+      setBrief(res);
+      setShowBaseline(mode === "generate");
+      setShowHistory(false);
+      setCollapsed(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to update brief");
+      setBusyAction(null);
+      return;
+    }
+
+    setBusyAction("chain_rank");
+    try {
+      const includePort = readIncludePortfolioPref();
+      const rankRes = await api.generatePreBuyRanker(true, localOnly, includePort);
+      setRanker(rankRes);
+      window.dispatchEvent(new CustomEvent(PREBUY_RANKER_EVENT, { detail: rankRes }));
+    } catch (err) {
+      setRankerError(err instanceof Error ? err.message : "AI Pre-Buy Ranker failed");
     } finally {
       setBusyAction(null);
     }
@@ -300,10 +370,28 @@ export const MorningBriefCard: React.FC<Props> = ({
             type="button"
             onClick={() => void handleGenerate(false)}
             disabled={loading}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-cyan-300 text-xs font-semibold disabled:opacity-50 transition"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-medium disabled:opacity-50 transition"
           >
             <Sparkles className={`w-3.5 h-3.5 ${busyAction === "generate" ? "animate-spin" : ""}`} />
             {busyAction === "generate" ? "Generating..." : "Generate Brief"}
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleBriefAndRank("generate")}
+            disabled={loading}
+            title="Generate today's Morning Brief and immediately run the AI Pre-Buy Ranker with fresh macro context"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-500/45 text-cyan-200 text-xs font-semibold disabled:opacity-50 transition"
+          >
+            <Sparkles
+              className={`w-3.5 h-3.5 ${
+                busyAction === "chain_brief" || busyAction === "chain_rank" ? "animate-spin" : ""
+              }`}
+            />
+            {busyAction === "chain_brief"
+              ? "1/2 Brief..."
+              : busyAction === "chain_rank"
+              ? "2/2 Rank..."
+              : "Generate + Rank"}
           </button>
         </div>
       </div>
@@ -418,7 +506,7 @@ export const MorningBriefCard: React.FC<Props> = ({
                 ? `${latestUpdate.session_label} · +${updates.length} · ${fmtShortTime(liveTime)}`
                 : `${brief.session_label || "Morning"} · ${fmtShortTime(liveTime)}`}
             </span>
-            {isLocalModel(latestModel) && (
+            {isLocalModelName(latestModel) && (
               <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-[10px] font-semibold text-emerald-300">
                 Local
               </span>
@@ -433,18 +521,40 @@ export const MorningBriefCard: React.FC<Props> = ({
           </h2>
         </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
-          {error && <span className="text-xs text-rose-400 max-w-[200px] truncate" title={error}>{error}</span>}
+        <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0">
+          {error && (
+            <span className="text-xs text-rose-400 max-w-[200px] truncate" title={error}>
+              {error}
+            </span>
+          )}
           {modelToggleButton}
           <button
             type="button"
             onClick={() => void handleUpdate()}
             disabled={loading}
-            title="Append an intraday check-in using live tape, Portfolio P&L, Pre-Buy queue, and 2-5D Tactical Outlook"
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-[11px] font-semibold text-cyan-300 disabled:opacity-50 transition"
+            title="Append a brief-only intraday check-in using live tape, Portfolio P&L, Pre-Buy queue, and 2-5D Tactical Outlook"
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-medium text-slate-200 disabled:opacity-50 transition"
           >
             <Plus className={`w-3.5 h-3.5 ${busyAction === "update" ? "animate-spin" : ""}`} />
             {busyAction === "update" ? "Updating..." : "Update"}
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleBriefAndRank("update")}
+            disabled={loading}
+            title="Run Desk Check-In and immediately refresh AI Pre-Buy Ranker with updated macro & tactical context"
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-500/45 text-[11px] font-semibold text-cyan-200 disabled:opacity-50 transition"
+          >
+            <Sparkles
+              className={`w-3.5 h-3.5 ${
+                busyAction === "chain_brief" || busyAction === "chain_rank" ? "animate-spin" : ""
+              }`}
+            />
+            {busyAction === "chain_brief"
+              ? "1/2 Brief..."
+              : busyAction === "chain_rank"
+              ? "2/2 Rank..."
+              : "Update + Rank"}
           </button>
           <button
             type="button"
@@ -478,7 +588,7 @@ export const MorningBriefCard: React.FC<Props> = ({
                   <span className="text-[11px] font-bold uppercase tracking-wider text-cyan-300">
                     {latestUpdate.session_label} Check-In · {fmtShortTime(latestUpdate.generated_at)}
                   </span>
-                  {isLocalModel(latestUpdate.model_used) && (
+                  {isLocalModelName(latestUpdate.model_used) && (
                     <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-[10px] font-semibold text-emerald-300">
                       Local GPU
                     </span>
@@ -622,6 +732,108 @@ export const MorningBriefCard: React.FC<Props> = ({
             </div>
           ) : (
             renderMorningBaselineBody()
+          )}
+
+          {(rankerError || (ranker && ranker.ranked_picks.length > 0)) && (
+            <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2 min-w-0">
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-indigo-300">
+                    Top Deployment Queue
+                  </span>
+                  {ranker && <RankerFreshnessBadges ranker={ranker} showDeskRegime={false} />}
+                  {ranker?.tactical_regime && (
+                    <span className="px-1.5 py-0.5 rounded bg-slate-900 border border-slate-800 text-[10px] text-slate-400 tabular-nums">
+                      2-5D: {ranker.tactical_regime}
+                      {ranker.tactical_score != null
+                        ? ` (${ranker.tactical_score > 0 ? "+" : ""}${ranker.tactical_score})`
+                        : ""}
+                    </span>
+                  )}
+                </div>
+                {onOpenPreBuyRanker && (
+                  <button
+                    type="button"
+                    onClick={onOpenPreBuyRanker}
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-cyan-300 hover:text-cyan-200 transition shrink-0"
+                  >
+                    Full Ranker
+                    <ArrowRight className="w-3 h-3" />
+                  </button>
+                )}
+              </div>
+
+              {rankerError && (
+                <div className="text-xs text-rose-300 bg-rose-500/10 border border-rose-500/30 rounded-lg px-2.5 py-1.5">
+                  {rankerError}
+                </div>
+              )}
+
+              {ranker && ranker.cash_plan && (
+                <div className="text-[11px] text-emerald-300/90 leading-snug">
+                  <strong className="text-emerald-300">Cash Plan:</strong> {ranker.cash_plan}
+                </div>
+              )}
+
+              {ranker && ranker.ranked_picks.length > 0 && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+                  {ranker.ranked_picks.slice(0, 4).map((pick) => (
+                    <div
+                      key={pick.symbol}
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => onSelectStock(pick.symbol)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          onSelectStock(pick.symbol);
+                        }
+                      }}
+                      className="rounded-lg bg-slate-900/80 hover:bg-slate-900 border border-slate-800 hover:border-cyan-500/40 p-2.5 space-y-1 cursor-pointer transition text-left"
+                    >
+                      <div className="flex items-center justify-between gap-1.5">
+                        <div className="flex items-center gap-1 min-w-0">
+                          <span className="text-[10px] font-bold text-slate-400 tabular-nums">
+                            #{pick.rank}
+                          </span>
+                          <span className="text-xs font-bold text-cyan-300">{pick.symbol}</span>
+                          {pick.in_portfolio && (
+                            <span className="px-1 py-0.5 rounded bg-indigo-500/15 border border-indigo-500/35 text-[9px] font-semibold text-indigo-200">
+                              HELD
+                            </span>
+                          )}
+                        </div>
+                        <span
+                          className={`px-1.5 py-0.5 rounded border text-[9.5px] font-bold shrink-0 ${rankerActionBadgeCls(
+                            pick.action
+                          )}`}
+                        >
+                          {shortRankerAction(pick.action)}
+                        </span>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-1 text-[10.5px] tabular-nums">
+                        <span className="text-slate-300 font-semibold">
+                          {pick.suggested_allocation != null && pick.suggested_allocation > 0
+                            ? `$${pick.suggested_allocation.toLocaleString("en-US", {
+                                maximumFractionDigits: 0,
+                              })}`
+                            : "—"}
+                        </span>
+                        <RankerDeltaBadges pick={pick} />
+                      </div>
+
+                      <div
+                        className="text-[10.5px] text-slate-400 truncate"
+                        title={pick.risk_flag || pick.rationale}
+                      >
+                        {pick.risk_flag ? `⚠ ${pick.risk_flag}` : pick.rationale}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
           )}
         </div>
       )}

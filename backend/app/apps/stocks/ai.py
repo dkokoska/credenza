@@ -542,6 +542,60 @@ def _collect_brief_context(
     except Exception:
         prebuy_ctx = None
 
+    # 8. Cached AI Pre-Buy Ranker (pure SQLite lookup)
+    prebuy_ranker_ctx: Optional[Dict[str, Any]] = None
+    try:
+        from .prebuy import get_cached_prebuy_ranker
+
+        cached_ranker = get_cached_prebuy_ranker(conn, include_portfolio=True)
+        if not cached_ranker:
+            cached_ranker = get_cached_prebuy_ranker(conn, include_portfolio=False)
+        if isinstance(cached_ranker, dict) and cached_ranker.get("ranked_picks"):
+            prebuy_ranker_ctx = {
+                "headline": cached_ranker.get("headline"),
+                "cash_plan": cached_ranker.get("cash_plan"),
+                "model_used": cached_ranker.get("model_used"),
+                "generated_at": cached_ranker.get("generated_at"),
+                "include_portfolio": bool(cached_ranker.get("include_portfolio")),
+                "top_picks": [
+                    {
+                        "rank": p.get("rank"),
+                        "symbol": p.get("symbol"),
+                        "action": p.get("action"),
+                        "suggested_allocation": p.get("suggested_allocation"),
+                        "risk_flag": p.get("risk_flag"),
+                        "in_portfolio": bool(p.get("in_portfolio")),
+                    }
+                    for p in (cached_ranker.get("ranked_picks") or [])[:6]
+                    if isinstance(p, dict)
+                ],
+            }
+    except Exception:
+        prebuy_ranker_ctx = None
+
+    # 9. Cached 1-3M Macro Horizon (pure SQLite lookup)
+    macro_horizon_ctx: Optional[Dict[str, Any]] = None
+    try:
+        from .macro_engine import get_cached_macro_horizon
+
+        mh = get_cached_macro_horizon(conn)
+        if mh:
+            posture_mh = mh.get("action_posture") or {}
+            macro_horizon_ctx = {
+                "quadrant": mh.get("quadrant"),
+                "regime_label": mh.get("regime_label"),
+                "composite_score": mh.get("composite_score"),
+                "drift_label": mh.get("drift_label"),
+                "pillar_scores": {p["key"]: p["score"] for p in (mh.get("pillars") or [])},
+                "divergences": [d.get("title") for d in (mh.get("divergences") or [])],
+                "favored_sectors": posture_mh.get("favored_sectors") or [],
+                "headwind_sectors": posture_mh.get("headwind_sectors") or [],
+                "entry_rule": posture_mh.get("entry_rule"),
+                "exit_rule": posture_mh.get("exit_rule"),
+            }
+    except Exception:
+        macro_horizon_ctx = None
+
     snapshot = _build_brief_snapshot(now_et, markets_ctx, tactical_ctx, portfolio_ctx, prebuy_ctx)
     return {
         "now_et": now_et,
@@ -556,6 +610,8 @@ def _collect_brief_context(
         "unstaged_bargains": unstaged_bargains,
         "portfolio": portfolio_ctx,
         "prebuy": prebuy_ctx,
+        "prebuy_ranker": prebuy_ranker_ctx,
+        "macro_horizon": macro_horizon_ctx,
         "snapshot": snapshot,
     }
 
@@ -585,6 +641,8 @@ def generate_morning_brief(
         "tactical_outlook": ctx["tactical_outlook"],
         "portfolio": ctx["portfolio"],
         "prebuy": ctx["prebuy"],
+        "prebuy_ranker": ctx.get("prebuy_ranker"),
+        "macro_horizon": ctx.get("macro_horizon"),
         "investor_playbook": investor_ctx,
         "headlines": ctx["headlines"],
         "youtube_analyses": ctx["youtube_analyses"],
@@ -595,10 +653,10 @@ def generate_morning_brief(
 
     prompt = (
         "You are a senior macro strategist and equity portfolio manager writing the morning briefing for an institutional terminal.\n"
-        "Synthesize today's global market action, 23x5 US equity futures / opening_tape regime, sentiment internals, 2-5D tactical_outlook, financial news, macro YouTube analyses, top quant-scored watchlist setups, unstaged Bargain & Capitulation setups, AND the user's live portfolio book, Pre-Buy staged entries, and personal investor_playbook.\n"
+        "Synthesize today's global market action, 23x5 US equity futures / opening_tape regime, sentiment internals, 2-5D tactical_outlook, financial news, macro YouTube analyses, top quant-scored watchlist setups, unstaged Bargain & Capitulation setups, AND the user's live portfolio book, Pre-Buy staged entries, any cached prebuy_ranker deployment order, and personal investor_playbook.\n"
         "Respect the Opportunistic Barbell cash buffer (distinguish permanent safety cash from deployable equity cash), holding sleeves (core vs swing vs turnaround), sector cap, target beta band, and minimum buy hurdles.\n"
         "Whenever opening_tape.session is 'premarket', 'overnight', or 'afterhours', lead with live 23x5 US equity futures (ES/NQ/YM/RTY) and overnight Europe/Asia/VIX/10Y drivers to frame the expected opening posture rather than only recapping the prior cash close.\n"
-        "Ground your action_calls in concrete portfolio stop/target alerts, deployable cash cushion, tactical tranche sizing, and Pre-Buy proximity — explicitly recommend 'Hold / Wait' when discipline favors sitting on hands.\n\n"
+        "Ground your action_calls in concrete portfolio stop/target alerts, deployable cash cushion, tactical tranche sizing, and Pre-Buy proximity — align with prebuy_ranker.top_picks / cash_plan when consistent with the live tape (or note why tape shifts override it), and explicitly recommend 'Hold / Wait' when discipline favors sitting on hands.\n\n"
         f"{investor_block}\n\n"
         f"Data Context:\n{json.dumps(data_payload, default=str)}\n\n"
         "Return a valid JSON object with these exact keys:\n"
@@ -681,6 +739,10 @@ def augment_morning_brief(
         for u in prior_updates[-3:]
     ]
 
+    port_cash = (ctx.get("portfolio") or {}).get("cash") if isinstance(ctx.get("portfolio"), dict) else None
+    investor_ctx = format_investor_profile_for_ai(conn, cash=port_cash)
+    investor_block = format_investor_profile_prompt_block(conn, cash=port_cash)
+
     update_payload = {
         "session_label": ctx["session_label"],
         "morning_baseline": {
@@ -699,14 +761,18 @@ def augment_morning_brief(
         "tactical_outlook": ctx["tactical_outlook"],
         "portfolio": ctx["portfolio"],
         "prebuy": ctx["prebuy"],
+        "prebuy_ranker": ctx.get("prebuy_ranker"),
+        "macro_horizon": ctx.get("macro_horizon"),
+        "investor_playbook": investor_ctx,
         "unstaged_bargains": ctx["unstaged_bargains"],
         "headlines": ctx["headlines"][:12],
     }
 
     prompt = (
         "You are a senior equity desk strategist giving an intraday desk check-in to augment today's Morning Brief.\n"
-        "Compare the live tape, tactical_outlook, portfolio P&L / stop-target risk alerts, Pre-Buy queue, and latest headlines against the morning_baseline and prior_updates.\n"
-        "Explain clearly how the session has evolved since the morning / last check-in and give 2-4 concrete 'What to Do Now' action_calls tied to real holdings, cash %, tactical sizing, or Pre-Buy targets. Explicitly recommend 'Hold / Wait' when discipline or Bearish Drift / Falling Knife guards say to sit on hands.\n\n"
+        "Compare the live tape, tactical_outlook, portfolio P&L / stop-target risk alerts, Pre-Buy queue, cached prebuy_ranker deployment plan, investor_playbook guardrails, and latest headlines against the morning_baseline and prior_updates.\n"
+        "Explain clearly how the session has evolved since the morning / last check-in and give 2-4 concrete 'What to Do Now' action_calls tied to real holdings, cash %, tactical sizing, or Pre-Buy targets (keeping aligned with prebuy_ranker or noting tape overrides). Explicitly recommend 'Hold / Wait' when discipline or Bearish Drift / Falling Knife guards say to sit on hands.\n\n"
+        f"{investor_block}\n\n"
         f"Intraday Context:\n{json.dumps(update_payload, default=str)}\n\n"
         "Return a valid JSON object with these exact keys:\n"
         '- "headline": crisp 1-sentence intraday update headline reflecting what shifted\n'
@@ -2065,6 +2131,29 @@ def _emit_alpha_signal_nudges(
     return created
 
 
+def _has_same_day_cloud_ranker(conn: sqlite3.Connection) -> bool:
+    """Return True when a non-local Cloud Ranker ran earlier today (US/Eastern)."""
+    from .portfolio import _us_eastern_tz
+    from .prebuy import get_cached_prebuy_ranker, is_local_model_name
+
+    cached = get_cached_prebuy_ranker(conn, include_portfolio=True)
+    if not isinstance(cached, dict):
+        return False
+    if is_local_model_name(cached.get("model_used")):
+        return False
+    raw_ts = str(cached.get("generated_at") or "").strip()
+    if not raw_ts:
+        return False
+    try:
+        dt = datetime.fromisoformat(raw_ts.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        dt_et = dt.astimezone(_us_eastern_tz(dt))
+        return dt_et.strftime("%Y-%m-%d") == _now_et().strftime("%Y-%m-%d")
+    except Exception:
+        return False
+
+
 def run_stocks_local_intelligence_sweep(
     conn: sqlite3.Connection,
     *,
@@ -2103,18 +2192,22 @@ def run_stocks_local_intelligence_sweep(
     generate_local_watchlist_digest(conn, force_refresh=force_refresh)
 
     prebuy_ranker_refreshed = False
+    prebuy_ranker_skipped_cloud = False
     try:
         from .prebuy import generate_prebuy_ranker, get_prebuy_summary
 
-        pb = get_prebuy_summary(conn, include_extended=False)
-        active_zone = [
-            it for it in (pb.get("items") or []) if it.get("in_buy_zone") or it.get("near_buy_zone")
-        ]
-        if active_zone:
-            generate_prebuy_ranker(
-                conn, force_refresh=True, local_only=True, include_portfolio=True
-            )
-            prebuy_ranker_refreshed = True
+        if _has_same_day_cloud_ranker(conn):
+            prebuy_ranker_skipped_cloud = True
+        else:
+            pb = get_prebuy_summary(conn, include_extended=False)
+            active_zone = [
+                it for it in (pb.get("items") or []) if it.get("in_buy_zone") or it.get("near_buy_zone")
+            ]
+            if active_zone:
+                generate_prebuy_ranker(
+                    conn, force_refresh=True, local_only=True, include_portfolio=True
+                )
+                prebuy_ranker_refreshed = True
     except Exception:
         prebuy_ranker_refreshed = False
 
@@ -2126,5 +2219,6 @@ def run_stocks_local_intelligence_sweep(
         "videos_skipped_no_transcript": int(yt_res.get("skipped_no_transcript") or 0),
         "nudges_created": len(nudges),
         "prebuy_ranker_refreshed": prebuy_ranker_refreshed,
+        "prebuy_ranker_skipped_cloud": prebuy_ranker_skipped_cloud,
         "digest_updated": True,
     }

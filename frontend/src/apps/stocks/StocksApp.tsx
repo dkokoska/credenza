@@ -39,6 +39,9 @@ const StockListsPage = React.lazy(() =>
 const MarketPulsePage = React.lazy(() =>
   import("./pages/MarketPulsePage").then((m) => ({ default: m.MarketPulsePage }))
 );
+const MacroHorizonPage = React.lazy(() =>
+  import("./pages/MacroHorizonPage").then((m) => ({ default: m.MacroHorizonPage }))
+);
 const NewsPage = React.lazy(() =>
   import("./pages/NewsPage").then((m) => ({ default: m.NewsPage }))
 );
@@ -66,6 +69,7 @@ export type StockTab =
   | "endgame"
   | "prebuy"
   | "markets"
+  | "macro"
   | "sentiment"
   | "news"
   | "youtube"
@@ -84,6 +88,7 @@ const TAB_TO_HASH: Record<Exclude<StockTab, "detail">, string> = {
   endgame: "#/endgame",
   prebuy: "#/prebuy",
   markets: "#/markets",
+  macro: "#/macro",
   sentiment: "#/sentiment",
   news: "#/news",
   youtube: "#/youtube",
@@ -102,6 +107,7 @@ const TAB_LABELS: Record<StockTab, string> = {
   endgame: "Endgame",
   prebuy: "Antechamber",
   markets: "Market Pulse",
+  macro: "Macro Horizon",
   sentiment: "Market Pulse",
   news: "Media Coverage",
   youtube: "Media Coverage",
@@ -185,6 +191,20 @@ export const StocksApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
     if (/^#\/youtube/i.test(clean)) return { tab: "videos", nonce: 1 };
     return { tab: "news", nonce: 1 };
   });
+  const [prebuySeed, setPrebuySeed] = useState<{
+    tab: "queue" | "ranker" | "discovery" | "scorecard";
+    nonce: number;
+  }>(() => {
+    const clean = (hash || "").trim();
+    const [pathPart, qs] = clean.split("?");
+    if (/^#\/prebuy$/i.test(pathPart)) {
+      const qt = new URLSearchParams(qs || "").get("tab");
+      if (qt === "ranker" || qt === "discovery" || qt === "scorecard" || qt === "queue") {
+        return { tab: qt, nonce: 1 };
+      }
+    }
+    return { tab: "queue", nonce: 1 };
+  });
   const btcHydratedRef = useRef(false);
   const mutationSeqRef = useRef(0);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -255,6 +275,11 @@ export const StocksApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
       const targetSym = m ? decodeURIComponent(m[1]).trim().toUpperCase() : qSym;
       if (targetSym) {
         setPtBuilderSeed((prev) => ({ symbol: targetSym, nonce: (prev?.nonce ?? 0) + 1 }));
+      }
+    } else if (/^#\/prebuy$/i.test(pathOnly)) {
+      const qt = new URLSearchParams(queryStr || "").get("tab");
+      if (qt === "ranker" || qt === "discovery" || qt === "scorecard" || qt === "queue") {
+        setPrebuySeed((p) => ({ tab: qt, nonce: p.nonce + 1 }));
       }
     } else if (/^#\/settings$/i.test(pathOnly) && queryStr) {
       const sec = new URLSearchParams(queryStr).get("section")?.trim();
@@ -694,6 +719,8 @@ export const StocksApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
                 onStageAndAutoPlan={handleStageAndAutoPlan}
                 onNavigate={navigateStockTab}
                 onOpenPlaybook={openPlaybook}
+                onOpenPreBuyRanker={() => onNavigateHash("#/prebuy?tab=ranker")}
+                onOpenMacroHorizon={() => onNavigateHash("#/macro")}
                 onDismissAlert={handleDismissAlert}
               />
             </div>
@@ -754,6 +781,7 @@ export const StocksApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
                 onSelectStock={openStockDetail}
                 onCompareSymbols={openCompareWith}
                 onOpenPlaybook={openPlaybook}
+                onOpenMacroHorizon={() => onNavigateHash("#/macro")}
                 onPortfolioChanged={handlePortfolioChanged}
               />
             </div>
@@ -773,9 +801,14 @@ export const StocksApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
               <PreBuyPage
                 prebuy={prebuy}
                 ownedMap={ownedMap}
+                prebuyMap={prebuyMap}
+                initialTabSeed={prebuySeed}
                 onSelectStock={openStockDetail}
                 onCompareSymbols={openCompareWith}
                 onOpenPlaybook={openPlaybook}
+                onOpenMacroHorizon={() => onNavigateHash("#/macro")}
+                onStagePreBuy={handleStagePreBuy}
+                onStageAndAutoPlan={handleStageAndAutoPlan}
                 onPreBuyUpdated={handlePreBuyUpdated}
                 onPromoted={handlePromoted}
               />
@@ -801,6 +834,12 @@ export const StocksApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
                   onNavigateHash(tab === "videos" ? "#/youtube" : tab === "form4" ? "#/insider" : "#/news");
                 }}
               />
+            </div>
+          )}
+
+          {visitedTabs.has("macro") && (
+            <div className={activeTab === "macro" ? "block" : "hidden"}>
+              <MacroHorizonPage onNavigateHash={onNavigateHash} />
             </div>
           )}
 
@@ -863,6 +902,7 @@ export const StocksApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
                 initialSymbol={ptBuilderSeed?.symbol}
                 openNonce={ptBuilderSeed?.nonce}
                 onSelectStock={openStockDetail}
+                onOpenMacroHorizon={() => onNavigateHash("#/macro")}
                 onPtPublished={async () => {
                   await Promise.all([loadWatchlistAndBenchmarks(), handlePortfolioChanged()]);
                   setRefreshVersion((v) => v + 1);

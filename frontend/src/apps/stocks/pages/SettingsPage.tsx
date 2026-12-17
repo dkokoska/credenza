@@ -69,6 +69,7 @@ export const SettingsPage: React.FC<Props> = ({
   const [savedPlaybookMsg, setSavedPlaybookMsg] = useState(false);
   const [syncingMetis, setSyncingMetis] = useState(false);
   const [newRuleText, setNewRuleText] = useState("");
+  const [newExclusionText, setNewExclusionText] = useState("");
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const loadSettings = () => {
@@ -150,23 +151,70 @@ export const SettingsPage: React.FC<Props> = ({
     });
   };
 
-  const playbook: InvestorProfileSettings = settings.investor_profile ?? {
-    permanent_cash_buffer_usd: 250000,
-    max_sector_weight_pct: 35,
-    target_beta_min: 0.85,
-    target_beta_max: 1.15,
-    min_upside_to_base_pct: 18,
-    min_asymmetry_rr: 1.75,
-    playbook_rules: [],
+  const rawPlaybook = settings.investor_profile;
+  const playbook: InvestorProfileSettings = {
+    permanent_cash_buffer_usd: rawPlaybook?.permanent_cash_buffer_usd ?? 250000,
+    max_sector_weight_pct: rawPlaybook?.max_sector_weight_pct ?? 35,
+    target_beta_min: rawPlaybook?.target_beta_min ?? 0.85,
+    target_beta_max: rawPlaybook?.target_beta_max ?? 1.15,
+    min_upside_to_base_pct: rawPlaybook?.min_upside_to_base_pct ?? 18,
+    min_asymmetry_rr: rawPlaybook?.min_asymmetry_rr ?? 1.75,
+    max_holdings: rawPlaybook?.max_holdings ?? 19,
+    max_core_weight_pct: rawPlaybook?.max_core_weight_pct ?? 15,
+    max_swing_weight_pct: rawPlaybook?.max_swing_weight_pct ?? 6,
+    min_position_weight_pct: rawPlaybook?.min_position_weight_pct ?? 2,
+    cash_buffer_flexible: rawPlaybook?.cash_buffer_flexible ?? true,
+    entry_pacing_style: rawPlaybook?.entry_pacing_style ?? "opportunistic_conviction",
+    no_fly_exclusions: rawPlaybook?.no_fly_exclusions ?? [
+      "No Chinese ADRs / high-geopolitical-delisting-risk foreign stocks",
+    ],
+    playbook_rules: rawPlaybook?.playbook_rules ?? [],
   };
 
-  const updatePlaybookField = <K extends keyof Omit<InvestorProfileSettings, "playbook_rules">>(
-    key: K,
-    val: number
-  ) => {
+  type PlaybookNumericKey =
+    | "permanent_cash_buffer_usd"
+    | "max_sector_weight_pct"
+    | "target_beta_min"
+    | "target_beta_max"
+    | "min_upside_to_base_pct"
+    | "min_asymmetry_rr"
+    | "max_holdings"
+    | "max_core_weight_pct"
+    | "max_swing_weight_pct"
+    | "min_position_weight_pct";
+
+  const updatePlaybookField = (key: PlaybookNumericKey, val: number) => {
     setSettings({
       ...settings,
       investor_profile: { ...playbook, [key]: Number.isFinite(val) ? val : 0 },
+    });
+  };
+
+  const handleAddExclusion = () => {
+    const clean = newExclusionText.trim();
+    if (!clean) return;
+    const cur = playbook.no_fly_exclusions ?? [];
+    if (cur.some((x) => x.toLowerCase() === clean.toLowerCase())) {
+      setNewExclusionText("");
+      return;
+    }
+    setSettings({
+      ...settings,
+      investor_profile: {
+        ...playbook,
+        no_fly_exclusions: [...cur, clean],
+      },
+    });
+    setNewExclusionText("");
+  };
+
+  const handleRemoveExclusion = (idx: number) => {
+    setSettings({
+      ...settings,
+      investor_profile: {
+        ...playbook,
+        no_fly_exclusions: (playbook.no_fly_exclusions ?? []).filter((_, i) => i !== idx),
+      },
     });
   };
 
@@ -847,7 +895,23 @@ export const SettingsPage: React.FC<Props> = ({
 
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
           <label className="space-y-1">
-            <span className="text-slate-300 block font-medium">Permanent Safety Cash ($)</span>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-slate-300 font-medium">Target Cash Reserve ($)</span>
+              <label className="inline-flex items-center gap-1 text-[10.5px] text-slate-400 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={playbook.cash_buffer_flexible ?? true}
+                  onChange={(e) =>
+                    setSettings({
+                      ...settings,
+                      investor_profile: { ...playbook, cash_buffer_flexible: e.target.checked },
+                    })
+                  }
+                  className="rounded border-slate-600 bg-slate-950 text-cyan-500"
+                />
+                Soft target
+              </label>
+            </div>
             <input
               type="number"
               step="5000"
@@ -859,7 +923,9 @@ export const SettingsPage: React.FC<Props> = ({
               className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-slate-100 tabular-nums"
             />
             <span className="text-[10px] text-slate-500 block">
-              Untouched reserve; equity sizing uses Cash − Buffer.
+              {(playbook.cash_buffer_flexible ?? true)
+                ? "Soft target for patient deployment; flexible for strong dislocations."
+                : "Hard untouched reserve; equity sizing uses Cash − Buffer."}
             </span>
           </label>
           <label className="space-y-1">
@@ -876,7 +942,7 @@ export const SettingsPage: React.FC<Props> = ({
               className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-slate-100 tabular-nums"
             />
             <span className="text-[10px] text-slate-500 block">
-              Flags Portfolio, Alerts & Metis when breached.
+              Flags Portfolio, Alerts &amp; Metis when breached.
             </span>
           </label>
           <div className="space-y-1">
@@ -911,7 +977,72 @@ export const SettingsPage: React.FC<Props> = ({
           </div>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 text-xs">
+          <label className="space-y-1">
+            <span className="text-slate-300 block font-medium">Max Holdings Cap</span>
+            <input
+              type="number"
+              step="1"
+              min={3}
+              max={100}
+              value={playbook.max_holdings ?? 19}
+              onChange={(e) =>
+                updatePlaybookField("max_holdings", Number(e.target.value))
+              }
+              className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-slate-100 tabular-nums"
+            />
+            <span className="text-[10px] text-slate-500 block">
+              Triggers One-In / One-Out near cap.
+            </span>
+          </label>
+          <label className="space-y-1">
+            <span className="text-slate-300 block font-medium">Max Core Pos (%)</span>
+            <input
+              type="number"
+              step="0.5"
+              min={2}
+              max={50}
+              value={playbook.max_core_weight_pct ?? 15}
+              onChange={(e) =>
+                updatePlaybookField("max_core_weight_pct", Number(e.target.value))
+              }
+              className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-slate-100 tabular-nums"
+            />
+            <span className="text-[10px] text-slate-500 block">Single Core winner limit.</span>
+          </label>
+          <label className="space-y-1">
+            <span className="text-slate-300 block font-medium">Max Swing / Turn (%)</span>
+            <input
+              type="number"
+              step="0.5"
+              min={1}
+              max={35}
+              value={playbook.max_swing_weight_pct ?? 6}
+              onChange={(e) =>
+                updatePlaybookField("max_swing_weight_pct", Number(e.target.value))
+              }
+              className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-slate-100 tabular-nums"
+            />
+            <span className="text-[10px] text-slate-500 block">Swing &amp; Turnaround ceiling.</span>
+          </label>
+          <label className="space-y-1">
+            <span className="text-slate-300 block font-medium">Min Pos Floor (%)</span>
+            <input
+              type="number"
+              step="0.5"
+              min={0}
+              max={15}
+              value={playbook.min_position_weight_pct ?? 2}
+              onChange={(e) =>
+                updatePlaybookField("min_position_weight_pct", Number(e.target.value))
+              }
+              className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-slate-100 tabular-nums"
+            />
+            <span className="text-[10px] text-slate-500 block">Scale up or consolidate below.</span>
+          </label>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
           <label className="space-y-1">
             <span className="text-slate-300 block font-medium">Min Buy Hurdle — Upside to Base PT (%)</span>
             <input
@@ -940,6 +1071,79 @@ export const SettingsPage: React.FC<Props> = ({
               className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-slate-100 tabular-nums"
             />
           </label>
+          <label className="space-y-1">
+            <span className="text-slate-300 block font-medium">Entry &amp; Profit Pacing</span>
+            <select
+              value={playbook.entry_pacing_style ?? "opportunistic_conviction"}
+              onChange={(e) =>
+                setSettings({
+                  ...settings,
+                  investor_profile: { ...playbook, entry_pacing_style: e.target.value },
+                })
+              }
+              className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-slate-100"
+            >
+              <option value="opportunistic_conviction">Opportunistic Full-Conviction</option>
+              <option value="staggered_earnings_aware">Staggered &amp; Earnings-Aware</option>
+              <option value="defensive_strict">Strict Defensive</option>
+            </select>
+          </label>
+        </div>
+
+        {/* Hard No-Fly Exclusions */}
+        <div className="space-y-2 pt-1">
+          <div className="flex items-center justify-between text-xs">
+            <span className="text-slate-200 font-semibold">
+              Hard No-Fly Exclusions ({(playbook.no_fly_exclusions ?? []).length})
+            </span>
+            <span className="text-[11px] text-slate-400">
+              Automatic skips across Antechamber Ranker &amp; Portfolio Audit
+            </span>
+          </div>
+          {(playbook.no_fly_exclusions ?? []).length > 0 && (
+            <div className="flex flex-wrap gap-1.5">
+              {(playbook.no_fly_exclusions ?? []).map((ex, idx) => (
+                <span
+                  key={`${idx}-${ex.slice(0, 16)}`}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-rose-500/12 border border-rose-500/35 text-[11px] text-rose-200"
+                >
+                  <span>{ex}</span>
+                  <button
+                    type="button"
+                    onClick={() => handleRemoveExclusion(idx)}
+                    title="Remove exclusion"
+                    className="text-rose-300/80 hover:text-rose-100"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
+          <div className="flex items-center gap-2">
+            <input
+              type="text"
+              value={newExclusionText}
+              onChange={(e) => setNewExclusionText(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  handleAddExclusion();
+                }
+              }}
+              placeholder="Add exclusion (e.g. No leveraged ETFs, No negative-FCF companies)..."
+              className="flex-1 px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-rose-500/60"
+            />
+            <button
+              type="button"
+              onClick={handleAddExclusion}
+              disabled={!newExclusionText.trim()}
+              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs text-slate-200 font-medium disabled:opacity-40"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              Add Skip
+            </button>
+          </div>
         </div>
 
         {/* Keep Me Honest Playbook Rules */}

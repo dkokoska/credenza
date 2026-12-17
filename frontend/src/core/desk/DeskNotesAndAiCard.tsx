@@ -1,6 +1,5 @@
 import React from "react";
-import { Check, Copy, Cpu, RefreshCw, Sparkles, Star, StickyNote, Trash2, Repeat } from "lucide-react";
-import type { LocalLlmProbeResponse, SystemSettingsResponse } from "../types";
+import { Check, Copy, Star, StickyNote, Trash2, Repeat } from "lucide-react";
 import type { DeskTheme } from "./deskThemes";
 
 import {
@@ -27,12 +26,12 @@ export const DeskTasksContext = React.createContext<DeskTasksContextValue | null
 
 interface DeskNotesAndAiCardProps {
   theme: DeskTheme;
-  localProbe: LocalLlmProbeResponse | null;
-  sysSettings: SystemSettingsResponse | null;
+  timeFormatted: string;
+  dateFormatted: string;
+  onToggle24h: () => void;
   scratchpad: string;
   copiedNote: boolean;
   padUpdatedByMetis?: boolean;
-  onRefreshAiStatus: () => void;
   onChangeScratchpad: (val: string) => void;
   onCopyScratchpad: () => void;
   onClearScratchpad: () => void;
@@ -40,12 +39,12 @@ interface DeskNotesAndAiCardProps {
 
 export const DeskNotesAndAiCard: React.FC<DeskNotesAndAiCardProps> = ({
   theme,
-  localProbe,
-  sysSettings,
+  timeFormatted,
+  dateFormatted,
+  onToggle24h,
   scratchpad,
   copiedNote,
   padUpdatedByMetis = false,
-  onRefreshAiStatus,
   onChangeScratchpad,
   onCopyScratchpad,
   onClearScratchpad,
@@ -54,59 +53,15 @@ export const DeskNotesAndAiCard: React.FC<DeskNotesAndAiCardProps> = ({
     <section
       className={`lg:col-span-3 ${theme.cardBg} border ${theme.borderCls} rounded-2xl p-4 flex flex-col gap-3 min-h-0`}
     >
-      <div className="flex items-center justify-between gap-2">
-        <div className={`inline-flex items-center gap-2 text-base font-bold uppercase tracking-wider ${theme.posText}`}>
-          <Cpu className="w-5 h-5" /> AI Stack &amp; Desk Pad
-        </div>
-        <button
-          type="button"
-          onClick={onRefreshAiStatus}
-          className={`text-sm ${theme.textMuted} hover:opacity-100 inline-flex items-center gap-1`}
-          title="Re-check local & cloud models"
+      <div className={`text-center space-y-1.5 pb-2.5 border-b ${theme.dividerCls}`}>
+        <div
+          onClick={onToggle24h}
+          title="Click to toggle 12h / 24h clock"
+          className={`text-4xl 2xl:text-5xl font-black tracking-tight tabular-nums leading-none cursor-pointer select-none ${theme.textPrimary}`}
         >
-          <RefreshCw className="w-3.5 h-3.5" /> Check
-        </button>
-      </div>
-
-      <div className="grid grid-cols-2 gap-2 text-sm">
-        <div className={`rounded-lg ${theme.subCardBg} border ${theme.borderCls} px-3 py-2 min-w-0`}>
-          <div className="flex items-center gap-1.5">
-            <span
-              className={`w-2.5 h-2.5 rounded-full shrink-0 ${
-                localProbe?.reachable
-                  ? "bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.8)]"
-                  : sysSettings?.local_llm_enabled
-                  ? "bg-rose-400"
-                  : "bg-slate-500"
-              }`}
-            />
-            <span className={`text-xs uppercase font-bold ${theme.textMuted}`}>Local LLM</span>
-          </div>
-          <div className={`truncate text-base font-semibold mt-0.5 ${theme.textPrimary}`}>
-            {localProbe?.reachable
-              ? (localProbe.loaded_model || localProbe.selected_model || "Online").replace(/^[^/]+\//, "")
-              : sysSettings?.local_llm_enabled
-              ? "Offline"
-              : "Disabled"}
-          </div>
+          {timeFormatted}
         </div>
-
-        <div className={`rounded-lg ${theme.subCardBg} border ${theme.borderCls} px-3 py-2 min-w-0`}>
-          <div className="flex items-center gap-1.5">
-            <span
-              className={`w-2.5 h-2.5 rounded-full shrink-0 ${
-                sysSettings?.gemini_api_key_configured ? "bg-cyan-400" : "bg-slate-500"
-              }`}
-            />
-            <Sparkles className={`w-3.5 h-3.5 shrink-0 ${theme.accentText}`} />
-            <span className={`text-xs uppercase font-bold ${theme.textMuted}`}>Cloud</span>
-          </div>
-          <div className={`truncate text-base font-semibold mt-0.5 ${theme.textPrimary}`}>
-            {sysSettings?.gemini_api_key_configured
-              ? sysSettings.gemini_model || "Gemini Configured"
-              : "No Key"}
-          </div>
-        </div>
+        <div className={`text-sm 2xl:text-base font-medium ${theme.textMuted}`}>{dateFormatted}</div>
       </div>
 
       <DeskPadOrTasksSection

@@ -252,6 +252,13 @@ export interface InvestorProfileSettings {
   target_beta_max: number;
   min_upside_to_base_pct: number;
   min_asymmetry_rr: number;
+  max_holdings?: number;
+  max_core_weight_pct?: number;
+  max_swing_weight_pct?: number;
+  min_position_weight_pct?: number;
+  cash_buffer_flexible?: boolean;
+  entry_pacing_style?: "opportunistic_conviction" | "staggered_earnings_aware" | "defensive_strict" | string;
+  no_fly_exclusions?: string[];
   playbook_rules: string[];
 }
 
@@ -433,6 +440,134 @@ export interface MacroSignalItem {
   tone: string;
   description: string;
   sparkline?: number[];
+}
+
+export interface MacroIndicatorItem {
+  key: string;
+  name: string;
+  value?: number | null;
+  display_value: string;
+  delta_label?: string | null;
+  status: string;
+  tone: "bullish" | "bearish" | "neutral" | string;
+  source: string;
+  as_of?: string | null;
+  sparkline?: number[];
+  why_it_matters: string;
+  bullish_rule: string;
+  bearish_rule: string;
+  lead_time: string;
+}
+
+export interface MacroPillarItem {
+  key: string;
+  name: string;
+  weight: number;
+  score: number;
+  tone: "bullish" | "bearish" | "neutral" | string;
+  status: string;
+  summary: string;
+  indicators: MacroIndicatorItem[];
+}
+
+export interface MacroPredictionMarketItem {
+  source: string;
+  title: string;
+  category: string;
+  probability_pct?: number | null;
+  volume_usd?: number | null;
+}
+
+export interface MacroCftcPositionItem {
+  key: string;
+  label: string;
+  report_date?: string | null;
+  open_interest: number;
+  lev_net_pct: number;
+  am_net_pct: number;
+  lev_chg_4w: number;
+  am_chg_4w: number;
+}
+
+export interface MacroDivergenceItem {
+  id: string;
+  severity: string;
+  title: string;
+  detail: string;
+  action_hash?: string | null;
+  action_label?: string | null;
+}
+
+export interface MacroHistoryPoint {
+  market_date_et: string;
+  captured_at: string;
+  composite_score: number;
+  quadrant: string;
+  drift_target?: string | null;
+  regime_label: string;
+  liquidity_score?: number | null;
+  credit_score?: number | null;
+  growth_score?: number | null;
+  positioning_score?: number | null;
+  cross_asset_score?: number | null;
+}
+
+export interface MacroActionPosture {
+  quadrant: string;
+  regime_label: string;
+  tone: string;
+  equity_exposure_band: string;
+  cash_posture: string;
+  entry_rule: string;
+  exit_rule: string;
+  tranche_modifier: number;
+  buy_hurdle_delta_pct: number;
+  favored_sectors: string[];
+  headwind_sectors: string[];
+  historical_examples: string;
+  education_summary: string;
+}
+
+export interface MacroHorizonResponse {
+  generated_at: string;
+  market_date_et: string;
+  composite_score: number;
+  tone: "bullish" | "bearish" | "neutral" | string;
+  quadrant: string;
+  regime_label: string;
+  growth_axis: number;
+  inflation_axis: number;
+  growth_momentum: number;
+  inflation_momentum: number;
+  drift_target: string;
+  drift_label: string;
+  pillars: MacroPillarItem[];
+  divergences: MacroDivergenceItem[];
+  briefcase_geo_pulse?: Record<string, unknown> | null;
+  prediction_markets: MacroPredictionMarketItem[];
+  cftc_positioning: MacroCftcPositionItem[];
+  oecd_cli: Record<string, { period: string; value: number; delta_3m: number; sparkline?: number[] }>;
+  internal_pulse: Record<string, number | null>;
+  action_posture: MacroActionPosture;
+  playbooks: MacroActionPosture[];
+  history: MacroHistoryPoint[];
+}
+
+export interface MacroAiForecastResponse {
+  headline: string;
+  regime_conviction: string;
+  outlook_30_90d: string;
+  bull_case: string;
+  base_case: string;
+  bear_case: string;
+  key_triggers_to_watch: string[];
+  entry_exit_playbook: string;
+  favored_themes: string[];
+  market_date_et: string;
+  quadrant: string;
+  composite_score: number;
+  model_used: string;
+  generated_at: string;
 }
 
 export interface OpeningTapeSignal {
@@ -951,6 +1086,7 @@ export interface PortfolioHoldingItem {
   model_pt_summary?: string | null;
   meets_buy_hurdle?: boolean | null;
   hurdle_note?: string | null;
+  macro_sector_stance?: "tailwind" | "headwind" | "neutral" | string | null;
   market_state?: string | null;
   ext_session?: "pre" | "post" | string | null;
   ext_price?: number | null;
@@ -964,6 +1100,28 @@ export interface PortfolioHoldingItem {
   tactical_top_trigger?: string | null;
   tactical_triggers?: string[];
   updated_at: string;
+}
+
+export interface PortfolioMacroAlignment {
+  quadrant: string;
+  composite_score?: number | null;
+  regime_label?: string | null;
+  drift_label?: string | null;
+  equity_exposure_band: string;
+  cash_posture?: string | null;
+  tranche_modifier?: number | null;
+  buy_hurdle_delta_pct?: number | null;
+  target_min_pct: number;
+  target_max_pct: number;
+  invested_pct: number;
+  cash_weight_pct: number;
+  exposure_status: "above_band" | "below_band" | "in_band" | string;
+  tailwind_weight_pct: number;
+  headwind_weight_pct: number;
+  neutral_weight_pct: number;
+  tailwind_count: number;
+  headwind_count: number;
+  neutral_count: number;
 }
 
 export interface PortfolioSummaryResponse {
@@ -1012,6 +1170,15 @@ export interface PortfolioSummaryResponse {
   target_beta_min?: number;
   target_beta_max?: number;
   beta_band_status?: "below" | "in_band" | "above" | string | null;
+  max_holdings?: number;
+  holdings_cap_status?: "ok" | "near_cap" | "at_or_over_cap" | string | null;
+  max_core_weight_pct?: number;
+  max_swing_weight_pct?: number;
+  min_position_weight_pct?: number;
+  cash_buffer_flexible?: boolean;
+  position_cap_breaches?: string[];
+  sub_floor_positions?: string[];
+  macro_alignment?: PortfolioMacroAlignment | null;
 }
 
 export interface PortfolioAiReviewResponse {
@@ -1172,6 +1339,7 @@ export interface PreBuyItem {
   ext_in_buy_zone?: boolean;
   ext_near_buy_zone?: boolean;
   ext_pct_to_entry?: number | null;
+  macro_sector_stance?: "tailwind" | "headwind" | "neutral" | string | null;
   added_at: string;
   updated_at: string;
 }
@@ -1216,6 +1384,10 @@ export interface PreBuySummaryResponse {
   extended_updated_at?: string | null;
   tactical_regime?: string | null;
   tactical_score?: number | null;
+  macro_regime?: string | null;
+  macro_quadrant?: string | null;
+  macro_score?: number | null;
+  macro_entry_posture?: string | null;
   discovery_candidates?: PreBuyDiscoveryCandidate[];
 }
 
@@ -1278,6 +1450,11 @@ export interface PreBuyAiRankItem {
   in_portfolio?: boolean;
   in_prebuy?: boolean;
   current_weight_pct?: number | null;
+  prev_rank?: number | null;
+  prev_action?: string | null;
+  rank_delta?: number | null;
+  is_new_pick?: boolean;
+  action_changed?: boolean;
 }
 
 export interface PreBuyAiRankResponse {
@@ -1289,6 +1466,10 @@ export interface PreBuyAiRankResponse {
   model_used: string;
   generated_at: string;
   include_portfolio?: boolean;
+  previous_generated_at?: string | null;
+  brief_regime?: string | null;
+  tactical_regime?: string | null;
+  tactical_score?: number | null;
 }
 
 export interface SecFilingItem {

@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Activity, ArrowRight, ChevronDown, ChevronRight, ExternalLink, FileText, Flame, Globe, MapPin, Plane, Plus, Radar, Radio, ShieldAlert, Trash2, TrendingUp, WifiOff, Zap } from "lucide-react";
-import { folderTabClass } from "../../../core/components/FolderTabBar";
+import { FolderTabShell } from "../../../core/components/FolderTabBar";
 import { THEATER_LABELS, alertBadgeStyle, crossCheckVerdictStyle, formatRelativeTime, severityBadgeStyle, sitroomApi } from "../api";
 import { GlobalBriefCard } from "../components/GlobalBriefCard";
 import { MarketImpactStrip } from "../components/MarketImpactStrip";
@@ -258,11 +258,6 @@ export const FlashpointsPage: React.FC<Props> = ({
         <div className="bg-[#0d1424] border border-slate-800 rounded-xl overflow-hidden">
           <div className="px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/80">
             <div className="flex flex-wrap items-center gap-2 min-w-0">
-              <Flame className="w-4 h-4 text-rose-400 shrink-0" />
-              <span className="text-sm font-semibold text-slate-100">Situation Desk</span>
-              <span className="text-[11px] text-slate-400 hidden sm:inline truncate">
-                Abiding Planet, flashpoint radar, odds &amp; book impact
-              </span>
               {fabAlerts.length > 0 && (
                 <button
                   type="button"
@@ -443,7 +438,7 @@ export const FlashpointsPage: React.FC<Props> = ({
         </div>
       </div>
 
-      <div className="relative isolate space-y-4">
+      <div className="relative isolate z-0 space-y-4">
         {/* Watch Alerts (Desk-scoped) */}
         <WatchAlertsBar
           refreshRevision={refresh.revision}
@@ -467,39 +462,33 @@ export const FlashpointsPage: React.FC<Props> = ({
         />
 
         {/* Lower Desk Folder Tabs */}
-        <div
-          ref={lowerTabsRef}
-          className="bg-[#0d1424] border border-slate-800 rounded-xl overflow-hidden"
-        >
-          <div className="px-3.5 pt-1.5 flex flex-wrap items-end justify-between gap-2 bg-slate-950/75 border-b border-slate-800/80">
-            <div className="flex flex-wrap items-end gap-1" role="tablist" aria-label="Situation Desk panels">
-              <button
-                type="button"
-                role="tab"
-                aria-selected={deskTab === "radar"}
-                onClick={() => setDeskTab("radar")}
-                className={folderTabClass(deskTab === "radar", "cyan")}
-              >
-                <span>Flashpoint Radar</span>
-                <span className="px-1.5 py-0.5 rounded bg-slate-950/80 text-[10px] tabular-nums text-slate-300">
-                  {radar?.alerts.length ?? 0}
-                </span>
-                {untrackedEmerging.length > 0 && (
-                  <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/40 text-[10px] font-bold text-emerald-300">
-                    +{untrackedEmerging.length} new
+        <div ref={lowerTabsRef} className="space-y-3">
+          <FolderTabShell
+            ariaLabel="Situation Desk panels"
+            accent="rose"
+            activeTab={deskTab}
+            onTabChange={(id) => setDeskTab(id as DeskTab)}
+            tabs={[
+              {
+                id: "radar",
+                label: "Flashpoint Radar",
+                badge: (
+                  <span className="inline-flex items-center gap-1">
+                    <span className="px-1.5 py-0.5 rounded bg-slate-950/80 text-[10px] tabular-nums text-slate-300">
+                      {radar?.alerts.length ?? 0}
+                    </span>
+                    {untrackedEmerging.length > 0 && (
+                      <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/40 text-[10px] font-bold text-emerald-300">
+                        +{untrackedEmerging.length} new
+                      </span>
+                    )}
                   </span>
-                )}
-              </button>
-
-              <button
-                type="button"
-                role="tab"
-                aria-selected={deskTab === "crosscheck"}
-                onClick={() => setDeskTab("crosscheck")}
-                className={folderTabClass(deskTab === "crosscheck", "cyan")}
-              >
-                <span>Cross-Check</span>
-                {globalCrossCheck?.verdict_label && (
+                ),
+              },
+              {
+                id: "crosscheck",
+                label: "Cross-Check",
+                badge: globalCrossCheck?.verdict_label ? (
                   <span
                     className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold ${crossCheckVerdictStyle(
                       globalCrossCheck.verdict
@@ -507,57 +496,46 @@ export const FlashpointsPage: React.FC<Props> = ({
                   >
                     {globalCrossCheck.verdict_label}
                   </span>
-                )}
-              </button>
-
-              <button
-                type="button"
-                role="tab"
-                aria-selected={deskTab === "odds"}
-                onClick={() => setDeskTab("odds")}
-                className={folderTabClass(deskTab === "odds", "cyan")}
-              >
-                <span>Prediction Odds</span>
-                <span className="px-1.5 py-0.5 rounded bg-slate-950/80 text-[10px] tabular-nums text-slate-300">
-                  {pmData?.markets.length ?? 0}
+                ) : undefined,
+              },
+              {
+                id: "odds",
+                label: "Prediction Odds",
+                badge: (
+                  <span className="px-1.5 py-0.5 rounded bg-slate-950/80 text-[10px] tabular-nums text-slate-300">
+                    {pmData?.markets.length ?? 0}
+                  </span>
+                ),
+              },
+              {
+                id: "markets",
+                label: "Markets & Book",
+                badge: (
+                  <span className="px-1.5 py-0.5 rounded bg-slate-950/80 text-[10px] tabular-nums text-slate-300">
+                    {marketsTabCount}
+                  </span>
+                ),
+              },
+              {
+                id: "telemetry",
+                label: "Physical & Filings",
+                badge: (
+                  <span className="px-1.5 py-0.5 rounded bg-slate-950/80 text-[10px] tabular-nums text-slate-300">
+                    {telemetryAlertBadge}
+                  </span>
+                ),
+              },
+            ]}
+            rightSlot={
+              deskTab === "radar" ? (
+                <span className="hidden lg:inline text-[11px] text-slate-500">
+                  Click any theater row for headlines &amp; market channels
                 </span>
-              </button>
+              ) : undefined
+            }
+          />
 
-              <button
-                type="button"
-                role="tab"
-                aria-selected={deskTab === "markets"}
-                onClick={() => setDeskTab("markets")}
-                className={folderTabClass(deskTab === "markets", "cyan")}
-              >
-                <span>Markets &amp; Book</span>
-                <span className="px-1.5 py-0.5 rounded bg-slate-950/80 text-[10px] tabular-nums text-slate-300">
-                  {marketsTabCount}
-                </span>
-              </button>
-
-              <button
-                type="button"
-                role="tab"
-                aria-selected={deskTab === "telemetry"}
-                onClick={() => setDeskTab("telemetry")}
-                className={folderTabClass(deskTab === "telemetry", "cyan")}
-              >
-                <span>Physical &amp; Filings</span>
-                <span className="px-1.5 py-0.5 rounded bg-slate-950/80 text-[10px] tabular-nums text-slate-300">
-                  {telemetryAlertBadge}
-                </span>
-              </button>
-            </div>
-
-            {deskTab === "radar" && (
-              <span className="hidden lg:inline text-[11px] text-slate-500 pb-1.5">
-                Click any theater row for headlines &amp; market channels
-              </span>
-            )}
-          </div>
-
-          <div className="p-4 space-y-4">
+          <div className="bg-[#0d1424] border border-slate-800 rounded-xl p-4 space-y-4">
             {deskTab === "radar" && (
               <>
                 {notice && (
@@ -867,6 +845,7 @@ export const FlashpointsPage: React.FC<Props> = ({
                 markets={pmData?.markets ?? []}
                 movers={pmData?.movers ?? []}
                 showTheaterTag
+                embedded
                 degraded={pmData?.degraded}
               />
             )}
