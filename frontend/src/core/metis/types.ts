@@ -17,6 +17,7 @@ export interface MetisConfig {
   proactive_sports_alerts: boolean;
   proactive_email_morning_digest: boolean;
   telegram_nudge_filter: "all" | "high_and_briefs" | "off" | string;
+  reply_style?: MetisReplyStyle | string;
   web_search_enabled?: boolean;
   gmail_enabled: boolean;
   gmail_auth_mode: "app_password" | "oauth2" | string;
@@ -54,6 +55,7 @@ export interface MetisConfigUpdate {
   proactive_sports_alerts?: boolean;
   proactive_email_morning_digest?: boolean;
   telegram_nudge_filter?: string;
+  reply_style?: MetisReplyStyle | string;
   web_search_enabled?: boolean;
   gmail_enabled?: boolean;
   gmail_auth_mode?: string;
@@ -180,6 +182,11 @@ export interface MetisTask {
   kind: "reminder" | "todo" | string;
   due_at: string | null;
   is_overdue: boolean;
+  priority?: number;
+  app_tag?: string;
+  recurrence?: string;
+  pinned_today?: boolean;
+  next_task?: MetisTask | null;
   notified_at: string | null;
   completed_at: string | null;
   source: string;
@@ -193,6 +200,9 @@ export interface MetisTaskRollupSummary {
   due_today_count: number;
   upcoming_count: number;
   todo_count: number;
+  pinned_today_count?: number;
+  pinned_today_items?: MetisTask[];
+  top_three_items?: MetisTask[];
   overdue_items: MetisTask[];
   due_today_items: MetisTask[];
   upcoming_items: MetisTask[];
@@ -207,7 +217,22 @@ export interface MetisActionCard {
   meta?: string;
   url?: string;
   action_hash?: string;
+  kind?: "task" | string;
+  task_id?: number;
+  task?: MetisTask;
 }
+
+export interface MetisPhrase {
+  id: number;
+  label: string;
+  prompt: string;
+  app_scope: string;
+  sort_order: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export type MetisReplyStyle = "crisp" | "detailed";
 
 export interface MetisToolStep {
   call_id?: string;
@@ -242,6 +267,7 @@ export interface MetisThreadMessage {
   content: string;
   tool_steps: MetisToolStep[];
   cards: MetisActionCard[];
+  quick_replies?: string[];
   model: string;
   created_at: string;
   timings?: MetisTurnTimings;
@@ -267,7 +293,9 @@ export interface MetisStateResponse {
   unread_nudge_count: number;
   memories: MetisMemory[];
   tasks?: MetisTask[];
+  task_summary?: MetisTaskRollupSummary;
   open_task_count?: number;
+  phrases?: MetisPhrase[];
   active_game: MetisArcadeSession | null;
   cmd_seq: number;
   commands: MetisUiCommand[];
@@ -275,6 +303,7 @@ export interface MetisStateResponse {
 
 export interface MetisChatResponse {
   reply: string;
+  quick_replies?: string[];
   model: string;
   thread_id: number;
   thread: MetisThreadSummary;

@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Calendar,
-  Compass,
   Eye,
   EyeOff,
   FolderPlus,
@@ -19,6 +18,7 @@ import {
   Users,
   X,
 } from "lucide-react";
+import { FolderTabShell } from "../../../core/components/FolderTabBar";
 import { faceThumbUrl, photosApi, photoThumbUrl } from "../api";
 import type {
   AutoTripCard,
@@ -265,61 +265,52 @@ export const PhotoExploreView: React.FC<Props> = ({
   return (
     <div className="flex-1 min-h-0 overflow-y-auto space-y-4 pr-1 pb-6">
       {/* Explore Sub-Tab Header */}
-      <div className="rounded-xl border border-slate-800 bg-[#0d1424] px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2">
-          <Compass className="w-4 h-4 text-amber-400" />
-          <div className="inline-flex rounded-lg border border-slate-800 bg-slate-950/90 p-0.5 text-xs">
-            {(
-              [
-                { id: "people", label: "People", count: peopleData?.named_people ?? 0, icon: Users },
-                {
-                  id: "places",
-                  label: "Places & Trips",
-                  count: (placesData?.trips.length ?? 0) + (placesData?.places.length ?? 0),
-                  icon: MapPin,
-                },
-                {
-                  id: "subjects",
-                  label: "Subjects",
-                  count: (subjectsData?.scenes.length ?? 0) + (subjectsData?.topics.length ?? 0),
-                  icon: Sparkles,
-                },
-              ] as const
-            ).map((t) => {
-              const Icon = t.icon;
-              const active = subTab === t.id;
-              return (
-                <button
-                  key={t.id}
-                  type="button"
-                  onClick={() => setSubTab(t.id)}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md font-semibold transition ${
-                    active
-                      ? "bg-amber-400 text-slate-950"
-                      : "text-slate-300 hover:text-white hover:bg-slate-800/70"
-                  }`}
-                >
-                  <Icon className="w-3.5 h-3.5" />
-                  <span>{t.label}</span>
-                  {t.count > 0 && (
-                    <span
-                      className={`text-[10px] px-1.5 py-0.5 rounded-full tabular-nums ${
-                        active ? "bg-slate-950/20 text-slate-950" : "bg-slate-800 text-slate-400"
-                      }`}
-                    >
-                      {t.count}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
+      <FolderTabShell
+        accent="amber"
+        ariaLabel="Darkroom Explore sections"
+        activeTab={subTab}
+        onTabChange={(id) => setSubTab(id as ExploreSubTab)}
+        tabs={[
+          {
+            id: "people",
+            label: "People",
+            icon: <Users className="w-3.5 h-3.5" />,
+            badge:
+              (peopleData?.named_people ?? 0) > 0 ? (
+                <span className="px-1.5 py-0.5 rounded bg-slate-950/80 text-[10px] text-slate-300 tabular-nums">
+                  {peopleData?.named_people}
+                </span>
+              ) : undefined,
+          },
+          {
+            id: "places",
+            label: "Places & Trips",
+            icon: <MapPin className="w-3.5 h-3.5" />,
+            badge:
+              (placesData?.trips.length ?? 0) + (placesData?.places.length ?? 0) > 0 ? (
+                <span className="px-1.5 py-0.5 rounded bg-slate-950/80 text-[10px] text-slate-300 tabular-nums">
+                  {(placesData?.trips.length ?? 0) + (placesData?.places.length ?? 0)}
+                </span>
+              ) : undefined,
+          },
+          {
+            id: "subjects",
+            label: "Subjects",
+            icon: <Sparkles className="w-3.5 h-3.5" />,
+            badge:
+              (subjectsData?.scenes.length ?? 0) + (subjectsData?.topics.length ?? 0) > 0 ? (
+                <span className="px-1.5 py-0.5 rounded bg-slate-950/80 text-[10px] text-slate-300 tabular-nums">
+                  {(subjectsData?.scenes.length ?? 0) + (subjectsData?.topics.length ?? 0)}
+                </span>
+              ) : undefined,
+          },
+        ]}
+        rightSlot={
+          <div className="text-[11px] text-slate-400">
+            Click any card to filter Timeline · Hover <Tv className="inline w-3 h-3 text-cyan-400" /> to Cast straight to TV
           </div>
-        </div>
-
-        <div className="text-[11px] text-slate-400">
-          Click any card to filter Timeline · Hover <Tv className="inline w-3 h-3 text-cyan-400" /> to Cast straight to TV
-        </div>
-      </div>
+        }
+      />
 
       {notice && (
         <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 px-3.5 py-2 text-xs text-amber-100 flex items-center justify-between gap-2">

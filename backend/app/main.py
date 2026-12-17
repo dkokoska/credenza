@@ -30,7 +30,7 @@ from .apps.stocks.routers import academy, ai, endgame, insider, markets, news, p
 from .apps.stocks.schema import get_settings
 from .apps.stocks.scoring import rescore_all_stocks
 from .apps.stocks.sp500_seeder import seed_sp500_into_db
-from .core import agent_router, alpha_lock, curated_lists_router, metis_router, spotify_router, system_router
+from .core import agent_router, alpha_lock, curated_lists_router, metis_router, spotify_router, system_router, twitch_relay
 from .core.agent_toolkits import register_builtin_app_agents
 from .core.database import get_connection, get_core_settings, init_db
 from .core.llm import reset_active_llm_app, set_active_llm_app
@@ -232,6 +232,7 @@ app.include_router(spotify_router.router)
 app.include_router(agent_router.router)
 app.include_router(curated_lists_router.router)
 app.include_router(live_router)
+app.include_router(twitch_relay.router)
 app.include_router(pt_builder.router)
 app.include_router(stocks.router)
 app.include_router(insider.router)

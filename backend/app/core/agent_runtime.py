@@ -68,7 +68,7 @@ def add_action_card(
     if not cid:
         return
     if cid not in cards:
-        cards[cid] = {
+        item: Dict[str, Any] = {
             "id": str(card.get("id") or cid),
             "title": str(card.get("title") or ""),
             "subtitle": str(card.get("subtitle") or ""),
@@ -77,6 +77,13 @@ def add_action_card(
             "url": str(card.get("url") or ""),
             "action_hash": str(card.get("action_hash") or ""),
         }
+        if card.get("kind"):
+            item["kind"] = str(card.get("kind"))
+        if card.get("task_id") is not None:
+            item["task_id"] = int(card["task_id"])
+        if isinstance(card.get("task"), dict):
+            item["task"] = dict(card["task"])
+        cards[cid] = item
 
 
 def _row_to_thread(r: sqlite3.Row) -> Dict[str, Any]:
@@ -91,6 +98,11 @@ def _row_to_thread(r: sqlite3.Row) -> Dict[str, Any]:
 
 
 def _row_to_message(r: sqlite3.Row) -> Dict[str, Any]:
+    keys = r.keys()
+    try:
+        qr = json.loads(r["quick_replies_json"] or "[]") if "quick_replies_json" in keys else []
+    except Exception:
+        qr = []
     return {
         "id": int(r["id"]),
         "thread_id": int(r["thread_id"]),
@@ -98,6 +110,7 @@ def _row_to_message(r: sqlite3.Row) -> Dict[str, Any]:
         "content": str(r["content"]),
         "tool_steps": json.loads(r["tool_steps_json"] or "[]"),
         "cards": json.loads(r["cards_json"] or "[]"),
+        "quick_replies": qr if isinstance(qr, list) else [],
         "model": str(r["model"] or ""),
         "created_at": str(r["created_at"]),
     }

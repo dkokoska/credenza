@@ -17,7 +17,12 @@ from .daily_briefing import (
     invalidate_daily_briefing_cache,
     synthesize_daily_briefing_audio,
 )
-from .great_reads import cycle_great_read, refresh_great_reads
+from .great_reads import (
+    cycle_great_read,
+    fetch_great_read_reader_view,
+    refresh_great_reads,
+    summarize_great_read_tldr,
+)
 from .database import (
     DEFAULT_CHEF_FLUX_BATCH_SIZE,
     DEFAULT_CHEF_FLUX_GPU_BATCH_SIZE,
@@ -707,6 +712,48 @@ def cycle_daily_briefing_great_reads_endpoint():
         res = cycle_great_read(conn, today_et=today_et)
         invalidate_daily_briefing_cache()
         return res
+    finally:
+        conn.close()
+
+
+class GreatReadTldrRequest(BaseModel):
+    url: str
+    title: str = ""
+    force: bool = False
+
+
+@router.get("/daily-briefing/great-reads/reader")
+def get_daily_briefing_great_read_reader_endpoint(
+    url: str = Query(..., min_length=8),
+    force: bool = Query(default=False),
+):
+    conn = get_connection()
+    try:
+        return fetch_great_read_reader_view(conn, url=url, force=bool(force))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except requests.RequestException as exc:
+        raise HTTPException(status_code=502, detail=f"Could not fetch article: {exc}")
+    finally:
+        conn.close()
+
+
+@router.post("/daily-briefing/great-reads/tldr")
+def generate_daily_briefing_great_read_tldr_endpoint(body: GreatReadTldrRequest):
+    conn = get_connection()
+    try:
+        return summarize_great_read_tldr(
+            conn,
+            url=body.url,
+            title=body.title,
+            force=bool(body.force),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except requests.RequestException as exc:
+        raise HTTPException(status_code=502, detail=f"Could not fetch article: {exc}")
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
     finally:
         conn.close()
 

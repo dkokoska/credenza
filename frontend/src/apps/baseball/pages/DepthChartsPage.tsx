@@ -12,6 +12,7 @@ import {
   ShieldAlert,
   Users,
 } from "lucide-react";
+import { FolderTabShell } from "../../../core/components/FolderTabBar";
 import { baseballApi } from "../api";
 import { BreakoutBadge } from "../components/BreakoutBadge";
 import { ExposureBadge } from "../components/ExposureBadge";
@@ -589,50 +590,48 @@ export const DepthChartsPage: React.FC<Props> = ({
       )}
 
       {/* Sub-tabs + Global Search */}
-      <div className="bg-[#0d1424] border border-slate-800 rounded-xl p-3 flex flex-wrap items-center justify-between gap-3 text-xs">
-        <div className="flex items-center gap-1 bg-slate-950 border border-slate-800 rounded-lg p-1">
-          {[
-            { id: "teams", label: "30-Team Depth Charts" },
-            { id: "closers", label: "Closer Grid" },
-            { id: "il", label: `IL & Injury Tracker (${data?.total_il_players ?? 0})` },
-          ].map((tab) => (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={() => setSubTab(tab.id as "teams" | "closers" | "il")}
-              className={`px-3 py-1.5 rounded-md font-semibold transition ${
-                subTab === tab.id
-                  ? "bg-amber-500 text-slate-950"
-                  : "text-slate-400 hover:text-slate-100"
-              }`}
-            >
-              {tab.label}
-            </button>
-          ))}
-        </div>
-
-        <div className="flex flex-wrap items-center gap-3 flex-1 justify-end">
-          <label className="inline-flex items-center gap-1.5 text-slate-300 cursor-pointer select-none">
-            <input
-              type="checkbox"
-              checked={hideDrafted}
-              onChange={(e) => setHideDrafted(e.target.checked)}
-              className="accent-amber-400"
-            />
-            Hide Drafted
-          </label>
-          <div className="relative min-w-[210px] max-w-xs w-full">
-            <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search player, team, role..."
-              className="w-full pl-8 pr-3 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-amber-400"
-            />
+      <FolderTabShell
+        accent="amber"
+        ariaLabel="Depth Charts sections"
+        activeTab={subTab}
+        onTabChange={(id) => setSubTab(id as "teams" | "closers" | "il")}
+        tabs={[
+          { id: "teams", label: "30-Team Depth Charts" },
+          { id: "closers", label: "Closer Grid" },
+          {
+            id: "il",
+            label: "IL & Injury Tracker",
+            badge: (
+              <span className="px-1.5 py-0.5 rounded bg-slate-950/80 text-[10px] text-slate-300 tabular-nums">
+                {data?.total_il_players ?? 0}
+              </span>
+            ),
+          },
+        ]}
+        rightSlot={
+          <div className="flex flex-wrap items-center gap-3 text-xs">
+            <label className="inline-flex items-center gap-1.5 text-slate-300 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={hideDrafted}
+                onChange={(e) => setHideDrafted(e.target.checked)}
+                className="accent-amber-400"
+              />
+              Hide Drafted
+            </label>
+            <div className="relative min-w-[200px] max-w-xs w-full sm:w-56">
+              <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search player, team, role..."
+                className="w-full pl-8 pr-3 py-1 rounded-lg bg-slate-950 border border-slate-700 text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-amber-400"
+              />
+            </div>
           </div>
-        </div>
-      </div>
+        }
+      />
 
       {loading && !data ? (
         <div className="py-16 text-center text-sm text-slate-400">Loading MLB depth charts...</div>

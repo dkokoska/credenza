@@ -99,14 +99,14 @@ const PhotosApp = React.lazy(() =>
 const STOCK_NAV_ITEMS = [
   { id: "home", label: "Home", hash: "#/home", icon: <Home className="w-4 h-4" />, section: "Own & Plan" },
   { id: "portfolio", label: "Portfolio", hash: "#/portfolio", icon: <Briefcase className="w-4 h-4" /> },
-  { id: "prebuy", label: "Pre-Buy Pad", hash: "#/prebuy", icon: <Bookmark className="w-4 h-4" /> },
+  { id: "prebuy", label: "Antechamber", hash: "#/prebuy", icon: <Bookmark className="w-4 h-4" /> },
   { id: "endgame", label: "Endgame", hash: "#/endgame", icon: <Flag className="w-4 h-4" /> },
   { id: "dashboard", label: "Screening Room", hash: "#/screening", icon: <LayoutDashboard className="w-4 h-4" />, section: "Research" },
   { id: "compare", label: "Comparison Tool", hash: "#/compare", icon: <GitCompare className="w-4 h-4" /> },
-  { id: "pt_builder", label: "PT Builder", hash: "#/pt-builder", icon: <Target className="w-4 h-4" /> },
+  { id: "pt_builder", label: "Target Lock", hash: "#/pt-builder", icon: <Target className="w-4 h-4" /> },
   { id: "academy", label: "Alpha Academy", hash: "#/academy", icon: <GraduationCap className="w-4 h-4" /> },
   { id: "markets", label: "Market Pulse", hash: "#/markets", icon: <Gauge className="w-4 h-4" />, section: "Markets & Intel" },
-  { id: "news", label: "Market Scoop", hash: "#/news", icon: <Newspaper className="w-4 h-4" /> },
+  { id: "news", label: "Media Coverage", hash: "#/news", icon: <Newspaper className="w-4 h-4" /> },
   { id: "settings", label: "Scoring Settings", hash: "#/settings", icon: <Settings className="w-4 h-4" />, section: "Tools" },
 ];
 
@@ -134,10 +134,10 @@ const CHEF_NAV_ITEMS = [
 const SITROOM_NAV_ITEMS = [
   { id: "sitroom_desk", label: "Situation Desk", hash: "#/sitroom/desk", icon: <Flame className="w-4 h-4" /> },
   { id: "sitroom_map", label: "Command Map", hash: "#/sitroom/map", icon: <MapIcon className="w-4 h-4" /> },
-  { id: "sitroom_theaters", label: "Theaters", hash: "#/sitroom/theaters", icon: <ShieldAlert className="w-4 h-4" /> },
-  { id: "sitroom_domestic", label: "Domestic & Safety", hash: "#/sitroom/domestic", icon: <ShieldCheck className="w-4 h-4" /> },
+  { id: "sitroom_theaters", label: "Active Theaters", hash: "#/sitroom/theaters", icon: <ShieldAlert className="w-4 h-4" /> },
+  { id: "sitroom_domestic", label: "Homeland Security", hash: "#/sitroom/domestic", icon: <ShieldCheck className="w-4 h-4" /> },
   { id: "sitroom_news", label: "Intel Wire", hash: "#/sitroom/news", icon: <Newspaper className="w-4 h-4" /> },
-  { id: "sitroom_agent", label: "Intel Agent", hash: "#/sitroom/agent", icon: <Bot className="w-4 h-4" /> },
+  { id: "sitroom_agent", label: "Whisper", hash: "#/sitroom/agent", icon: <Bot className="w-4 h-4" /> },
 ];
 
 const WATCHROOM_NAV_ITEMS = [

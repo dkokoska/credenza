@@ -15,6 +15,7 @@ import {
   Sparkles,
   Table2,
 } from "lucide-react";
+import { FolderTabShell } from "../../../core/components/FolderTabBar";
 import { api } from "../api";
 import { EndgameCharts } from "../components/EndgameCharts";
 import { EndgamePlanEditor } from "../components/EndgamePlanEditor";
@@ -431,14 +432,17 @@ export const EndgamePage: React.FC<Props> = ({
   );
 
   return (
-    <div className="space-y-5">
-      {/* Pinned Header Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div className="flex items-center gap-2.5">
-          <Flag className="w-5 h-5 text-emerald-400" />
-          <div>
+    <div className="space-y-4">
+      {/* Sticky Endgame Scenario Control Bar + Folder-Tab Workspace Bar */}
+      <FolderTabShell
+        sticky
+        ariaLabel="Endgame sections"
+        activeTab={activeTab}
+        onTabChange={(id) => setActiveTab(id as EndgameTab)}
+        topContent={
+          <div className="px-3.5 py-2 flex flex-wrap items-center justify-between gap-2.5">
             <div className="flex flex-wrap items-center gap-2">
-              <h1 className="text-xl font-bold text-slate-100">Endgame</h1>
+              <Flag className="w-4 h-4 text-emerald-400 shrink-0" />
               <span className="px-2 py-0.5 rounded bg-indigo-500/15 border border-indigo-500/35 text-[10px] font-semibold text-indigo-300">
                 MFJ · 2 SS Streams
               </span>
@@ -461,107 +465,151 @@ export const EndgamePage: React.FC<Props> = ({
               )}
               {simulating && <Loader2 className="w-3.5 h-3.5 animate-spin text-cyan-400" />}
             </div>
-            <p className="text-xs text-slate-400">
-              Joint retirement runway, Monte Carlo stress-testing, tax-bucket sequencing &amp; dividend coverage
-            </p>
+
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              {/* Today's $ vs Future $ */}
+              <div className="inline-flex rounded-lg bg-slate-950 border border-slate-800 p-0.5">
+                <button
+                  type="button"
+                  onClick={() => setDollarMode("real")}
+                  className={`px-2.5 py-1 rounded-md font-medium transition ${
+                    isReal ? "bg-cyan-500/20 text-cyan-300" : "text-slate-400 hover:text-slate-200"
+                  }`}
+                >
+                  Today&apos;s $ (Real)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDollarMode("nominal")}
+                  className={`px-2.5 py-1 rounded-md font-medium transition ${
+                    !isReal ? "bg-cyan-500/20 text-cyan-300" : "text-slate-400 hover:text-slate-200"
+                  }`}
+                >
+                  Future $ (Nominal)
+                </button>
+              </div>
+
+              {/* Dynamic Spending Guardrails Toggle */}
+              <button
+                type="button"
+                onClick={() =>
+                  handlePlanChange({
+                    ...plan,
+                    guardrails_enabled: !plan.guardrails_enabled,
+                  })
+                }
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border font-semibold transition ${
+                  plan.guardrails_enabled
+                    ? "bg-emerald-500/20 border-emerald-500/50 text-emerald-200"
+                    : "bg-slate-900 border-slate-800 text-slate-300 hover:text-emerald-200"
+                }`}
+                title="Guyton-Klinger spending flex: trim discretionary draws by 10% during drawdowns"
+              >
+                <ShieldCheck className="w-3.5 h-3.5" />
+                {plan.guardrails_enabled ? `Guardrails (-${plan.guardrails_cut_pct}%) ON` : "Guardrails: Off"}
+              </button>
+
+              {/* Stress Regime Selector */}
+              <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-800">
+                <AlertTriangle
+                  className={`w-3.5 h-3.5 ${activeRegime !== "none" ? "text-rose-400" : "text-slate-500"}`}
+                />
+                <select
+                  value={activeRegime}
+                  onChange={(e) => {
+                    const reg = e.target.value as EndgameStressRegime;
+                    handlePlanChange({
+                      ...plan,
+                      stress_regime: reg,
+                      stress_year1_crash_pct: reg === "year1_crash" ? -30.0 : 0.0,
+                    });
+                  }}
+                  aria-label="Sequence stress regime"
+                  className={`bg-transparent text-xs font-semibold focus:outline-none ${
+                    activeRegime !== "none" ? "text-rose-200" : "text-slate-300"
+                  }`}
+                >
+                  <option value="none" className="bg-slate-950 text-slate-200">Stress: Normal</option>
+                  <option value="year1_crash" className="bg-slate-950 text-rose-200">Yr-1 Crash (-30%)</option>
+                  <option value="stagflation_1966" className="bg-slate-950 text-amber-200">1966–80 Stagflation</option>
+                  <option value="dotcom_2000" className="bg-slate-950 text-rose-200">2000–09 Lost Decade</option>
+                  <option value="gfc_2008" className="bg-slate-950 text-rose-200">2008 GFC Shock</option>
+                </select>
+              </div>
+
+              {/* Save Plan Button */}
+              <button
+                type="button"
+                onClick={() => void handleSavePlan()}
+                disabled={saving}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg font-semibold transition ${
+                  savedToast
+                    ? "bg-emerald-500/20 border border-emerald-500/50 text-emerald-200"
+                    : dirty
+                    ? "bg-cyan-500 hover:bg-cyan-400 text-slate-950"
+                    : "bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200"
+                }`}
+              >
+                {saving ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : savedToast ? (
+                  <Check className="w-3.5 h-3.5" />
+                ) : (
+                  <Save className="w-3.5 h-3.5" />
+                )}
+                {savedToast ? "Saved" : dirty ? "Save Plan*" : "Save Plan"}
+              </button>
+            </div>
           </div>
-        </div>
+        }
+        tabs={[
+          {
+            id: "overview",
+            label: "Overview & Monte Carlo",
+            icon: <BarChart3 className="w-3.5 h-3.5" />,
+          },
+          {
+            id: "plan",
+            label: "Accounts & Plan",
+            icon: <Settings2 className="w-3.5 h-3.5" />,
+            badge: (
+              <span className="px-1.5 py-0.5 rounded bg-slate-950/80 text-[10px] text-slate-300 tabular-nums">
+                {plan.accounts.length}
+              </span>
+            ),
+          },
+          {
+            id: "scenarios",
+            label: "Scenario Lab",
+            icon: <GitCompare className="w-3.5 h-3.5" />,
+            badge: (
+              <span className="px-1.5 py-0.5 rounded bg-slate-950/80 text-[10px] text-slate-300 tabular-nums">
+                {scenarios.length}
+              </span>
+            ),
+          },
+          {
+            id: "ledger",
+            label: "Year-by-Year Ledger",
+            icon: <Table2 className="w-3.5 h-3.5" />,
+          },
+          {
+            id: "ai",
+            label: "AI Advisor",
+            icon: <Sparkles className="w-3.5 h-3.5" />,
+            badge: review ? (
+              <span className={`px-1.5 py-0.5 rounded border text-[10px] font-bold ${gradeBadgeStyle(review.grade)}`}>
+                {review.grade}
+              </span>
+            ) : undefined,
+            dotColor: reviewStale || review?.is_stale ? "amber" : undefined,
+            dotTitle:
+              reviewStale || review?.is_stale ? "Plan modified — regenerate review" : undefined,
+          },
+        ]}
+      />
 
-        <div className="flex flex-wrap items-center gap-2 text-xs">
-          {/* Today's $ vs Future $ */}
-          <div className="inline-flex rounded-lg bg-slate-950 border border-slate-800 p-0.5">
-            <button
-              type="button"
-              onClick={() => setDollarMode("real")}
-              className={`px-2.5 py-1 rounded-md font-medium transition ${
-                isReal ? "bg-cyan-500/20 text-cyan-300" : "text-slate-400 hover:text-slate-200"
-              }`}
-            >
-              Today&apos;s $ (Real)
-            </button>
-            <button
-              type="button"
-              onClick={() => setDollarMode("nominal")}
-              className={`px-2.5 py-1 rounded-md font-medium transition ${
-                !isReal ? "bg-cyan-500/20 text-cyan-300" : "text-slate-400 hover:text-slate-200"
-              }`}
-            >
-              Future $ (Nominal)
-            </button>
-          </div>
-
-          {/* Dynamic Spending Guardrails Toggle */}
-          <button
-            type="button"
-            onClick={() =>
-              handlePlanChange({
-                ...plan,
-                guardrails_enabled: !plan.guardrails_enabled,
-              })
-            }
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border font-semibold transition ${
-              plan.guardrails_enabled
-                ? "bg-emerald-500/20 border-emerald-500/50 text-emerald-200"
-                : "bg-slate-900 border-slate-800 text-slate-300 hover:text-emerald-200"
-            }`}
-            title="Guyton-Klinger spending flex: trim discretionary draws by 10% during drawdowns"
-          >
-            <ShieldCheck className="w-3.5 h-3.5" />
-            {plan.guardrails_enabled ? `Guardrails (-${plan.guardrails_cut_pct}%) ON` : "Guardrails: Off"}
-          </button>
-
-          {/* Stress Regime Selector */}
-          <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-800">
-            <AlertTriangle
-              className={`w-3.5 h-3.5 ${activeRegime !== "none" ? "text-rose-400" : "text-slate-500"}`}
-            />
-            <select
-              value={activeRegime}
-              onChange={(e) => {
-                const reg = e.target.value as EndgameStressRegime;
-                handlePlanChange({
-                  ...plan,
-                  stress_regime: reg,
-                  stress_year1_crash_pct: reg === "year1_crash" ? -30.0 : 0.0,
-                });
-              }}
-              aria-label="Sequence stress regime"
-              className={`bg-transparent text-xs font-semibold focus:outline-none ${
-                activeRegime !== "none" ? "text-rose-200" : "text-slate-300"
-              }`}
-            >
-              <option value="none" className="bg-slate-950 text-slate-200">Stress: Normal</option>
-              <option value="year1_crash" className="bg-slate-950 text-rose-200">Yr-1 Crash (-30%)</option>
-              <option value="stagflation_1966" className="bg-slate-950 text-amber-200">1966–80 Stagflation</option>
-              <option value="dotcom_2000" className="bg-slate-950 text-rose-200">2000–09 Lost Decade</option>
-              <option value="gfc_2008" className="bg-slate-950 text-rose-200">2008 GFC Shock</option>
-            </select>
-          </div>
-
-          {/* Save Plan Button */}
-          <button
-            type="button"
-            onClick={() => void handleSavePlan()}
-            disabled={saving}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg font-semibold transition ${
-              savedToast
-                ? "bg-emerald-500/20 border border-emerald-500/50 text-emerald-200"
-                : dirty
-                ? "bg-cyan-500 hover:bg-cyan-400 text-slate-950"
-                : "bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200"
-            }`}
-          >
-            {saving ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-            ) : savedToast ? (
-              <Check className="w-3.5 h-3.5" />
-            ) : (
-              <Save className="w-3.5 h-3.5" />
-            )}
-            {savedToast ? "Saved" : dirty ? "Save Plan*" : "Save Plan"}
-          </button>
-        </div>
-      </div>
+      <div className="relative isolate z-0 space-y-4">
 
       {error && (
         <div className="p-3 rounded-lg bg-rose-500/10 border border-rose-500/30 text-xs text-rose-300">
@@ -654,44 +702,6 @@ export const EndgamePage: React.FC<Props> = ({
           </div>
         </div>
       )}
-
-      {/* 5-Tab Workspace Navigation */}
-      <div className="flex flex-wrap items-center gap-1.5 border-b border-slate-800 pb-2.5 text-xs">
-        {(
-          [
-            { id: "overview", label: "Overview & Monte Carlo", icon: <BarChart3 className="w-3.5 h-3.5" /> },
-            { id: "plan", label: `Accounts & Plan (${plan.accounts.length})`, icon: <Settings2 className="w-3.5 h-3.5" /> },
-            { id: "scenarios", label: `Scenario Lab (${scenarios.length})`, icon: <GitCompare className="w-3.5 h-3.5" /> },
-            { id: "ledger", label: "Year-by-Year Ledger", icon: <Table2 className="w-3.5 h-3.5" /> },
-            { id: "ai", label: "AI Advisor", icon: <Sparkles className="w-3.5 h-3.5" /> },
-          ] as const
-        ).map((t) => {
-          const active = activeTab === t.id;
-          return (
-            <button
-              key={t.id}
-              type="button"
-              onClick={() => setActiveTab(t.id)}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-semibold transition border ${
-                active
-                  ? "bg-cyan-500/20 border-cyan-500/45 text-cyan-200"
-                  : "border-transparent text-slate-400 hover:text-slate-200 hover:bg-slate-800/80"
-              }`}
-            >
-              {t.icon}
-              {t.label}
-              {t.id === "ai" && review && (
-                <span className={`px-1.5 py-0.5 rounded border text-[10px] font-bold ${gradeBadgeStyle(review.grade)}`}>
-                  {review.grade}
-                </span>
-              )}
-              {t.id === "ai" && (reviewStale || review?.is_stale) && (
-                <span className="w-2 h-2 rounded-full bg-amber-400" title="Plan modified — regenerate review" />
-              )}
-            </button>
-          );
-        })}
-      </div>
 
       {/* Tab 1: Overview & Monte Carlo */}
       {activeTab === "overview" && (
@@ -1204,6 +1214,7 @@ export const EndgamePage: React.FC<Props> = ({
           )}
         </section>
       )}
+      </div>
     </div>
   );
 };

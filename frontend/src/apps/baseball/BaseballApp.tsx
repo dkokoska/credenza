@@ -1,6 +1,7 @@
 import React, { Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import { Bookmark, GitCompare, X } from "lucide-react";
 import type { AppShellProps } from "../../core/types";
+import { FolderTabShell } from "../../core/components/FolderTabBar";
 import { StandardAgentWorkspace } from "../../core/components/StandardAgentWorkspace";
 import { baseballApi } from "./api";
 import { DraftSwitcherBar } from "./components/DraftSwitcherBar";
@@ -213,36 +214,24 @@ export const BaseballApp: React.FC<AppShellProps> = ({ activeTab, hash, onNaviga
 
         {activeTab === "baseball_data_hub" && (
           <div className="space-y-4">
-            <div className="inline-flex rounded-xl bg-[#0d1424] border border-slate-800 p-1 text-xs">
-              <button
-                type="button"
-                onClick={() => {
+            <FolderTabShell
+              accent="amber"
+              ariaLabel="Data Hub sections"
+              activeTab={dataHubTab}
+              onTabChange={(id) => {
+                if (id === "projections") {
                   setDataHubTab("projections");
                   onNavigateHash("#/baseball/projections");
-                }}
-                className={`px-3.5 py-1.5 rounded-lg font-semibold transition ${
-                  dataHubTab === "projections"
-                    ? "bg-amber-500/20 text-amber-300 border border-amber-500/35"
-                    : "text-slate-400 hover:text-slate-200 border border-transparent"
-                }`}
-              >
-                Projections &amp; Consensus
-              </button>
-              <button
-                type="button"
-                onClick={() => {
+                } else {
                   setDataHubTab("settings");
                   onNavigateHash("#/baseball/settings");
-                }}
-                className={`px-3.5 py-1.5 rounded-lg font-semibold transition ${
-                  dataHubTab === "settings"
-                    ? "bg-amber-500/20 text-amber-300 border border-amber-500/35"
-                    : "text-slate-400 hover:text-slate-200 border border-transparent"
-                }`}
-              >
-                MLB Sync &amp; League Rules
-              </button>
-            </div>
+                }
+              }}
+              tabs={[
+                { id: "projections", label: "Projections & Consensus" },
+                { id: "settings", label: "MLB Sync & League Rules" },
+              ]}
+            />
 
             {dataHubTab === "projections" ? (
               <ProjectionsLabPage

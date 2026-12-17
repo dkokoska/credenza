@@ -10,6 +10,7 @@ import {
   YAxis,
 } from "recharts";
 import { AlertTriangle, Briefcase, ExternalLink, MapPin, ShieldCheck } from "lucide-react";
+import { folderTabClass } from "../../../core/components/FolderTabBar";
 import {
   CATEGORY_LABELS,
   alertBadgeStyle,
@@ -265,27 +266,30 @@ export const TheatersPage: React.FC<Props> = ({
           )}
 
           {/* Folder Tabs */}
-          <div className="px-3 pt-2 flex flex-wrap items-center justify-between gap-2 bg-slate-950/35">
-            <div className="flex flex-wrap items-center gap-1">
+          <div className="px-3.5 pt-1.5 bg-slate-950/75 border-t border-slate-800/80 rounded-b-xl flex flex-wrap items-end justify-between gap-2">
+            <div className="flex flex-wrap items-end gap-1" role="tablist" aria-label="Active theater views">
               {(
                 [
-                  ["sitrep", "SitRep & Exposure"],
-                  ["timeline", "Timeline & Typology"],
-                  ["odds", "Odds & Cross-Check"],
-                  ["dispatches", `Dispatches (${detail?.articles.length ?? 0})`],
+                  { id: "sitrep", label: "SitRep & Exposure" },
+                  { id: "timeline", label: "Timeline & Typology" },
+                  { id: "odds", label: "Odds & Cross-Check" },
+                  { id: "dispatches", label: "Dispatches", count: detail?.articles.length ?? 0 },
                 ] as const
-              ).map(([id, label]) => (
+              ).map((tab) => (
                 <button
-                  key={id}
+                  key={tab.id}
                   type="button"
-                  onClick={() => setActiveTab(id)}
-                  className={`px-3 py-1.5 rounded-t-lg border border-b-0 text-xs font-semibold transition ${
-                    activeTab === id
-                      ? "bg-[#0d1424] border-slate-700 text-rose-200 -mb-px pb-[7px]"
-                      : "bg-slate-900/40 border-transparent text-slate-400 hover:text-slate-200"
-                  }`}
+                  role="tab"
+                  aria-selected={activeTab === tab.id}
+                  onClick={() => setActiveTab(tab.id)}
+                  className={folderTabClass(activeTab === tab.id, "rose")}
                 >
-                  {label}
+                  <span>{tab.label}</span>
+                  {"count" in tab && (
+                    <span className="px-1.5 py-0.5 rounded bg-slate-950/80 text-[10px] text-slate-300 tabular-nums">
+                      {tab.count}
+                    </span>
+                  )}
                 </button>
               ))}
             </div>

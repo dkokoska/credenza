@@ -185,7 +185,7 @@ export const PreBuyDrawer: React.FC<Props> = ({
             <Bookmark className="w-4 h-4 text-cyan-400 shrink-0" />
             <div>
               <div className="flex items-center gap-2">
-                <h2 className="text-sm font-bold text-slate-100">Pre-Buy Pad</h2>
+                <h2 className="text-sm font-bold text-slate-100">Antechamber</h2>
                 <span className="px-1.5 py-0.5 rounded bg-cyan-500/20 text-cyan-300 text-[10px] font-bold tabular-nums">
                   {totalCount}
                 </span>
@@ -218,7 +218,7 @@ export const PreBuyDrawer: React.FC<Props> = ({
               type="button"
               onClick={onOpenFullPage}
               className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-cyan-300 text-xs font-semibold"
-              title="Open full Pre-Buy Pad workspace & AI Ranker"
+              title="Open full Antechamber workspace & AI Ranker"
             >
               <ExternalLink className="w-3.5 h-3.5" />
               Full View
@@ -328,7 +328,7 @@ export const PreBuyDrawer: React.FC<Props> = ({
             <div className="py-12 text-center text-xs text-slate-500 space-y-2">
               <p>No staged candidates match this filter.</p>
               <p className="text-[11px] text-slate-600">
-                Use &ldquo;+Pre-Buy&rdquo; anywhere in Screening Room, Themes, Market Scoop, or Stock Detail.
+                Use &ldquo;+Pre-Buy&rdquo; anywhere in Screening Room, Themes, Media Coverage, or Stock Detail.
               </p>
             </div>
           ) : (

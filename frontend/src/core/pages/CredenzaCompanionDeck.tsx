@@ -1389,6 +1389,7 @@ export const CredenzaCompanionDeck: React.FC<Props> = ({ hash, onNavigateHash })
                 openTaskCount: metisController.openTaskCount,
                 onCreateTask: metisController.createTask,
                 onToggleTask: metisController.toggleTaskDone,
+                onTogglePin: metisController.toggleTaskPin,
                 onSnoozeTask: metisController.snoozeTask,
                 onDeleteTask: metisController.deleteTask,
               }}

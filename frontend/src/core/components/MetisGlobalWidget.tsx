@@ -2,7 +2,8 @@ import React, { useEffect, useState } from "react";
 import { Pause, RotateCcw, Timer as TimerIcon, X } from "lucide-react";
 import { metisApi } from "../metis/api";
 import { useMetisController } from "../metis/useMetisController";
-import { MetisWorkspacePanel } from "./MetisWorkspacePanel";
+import { MetisQuickBar } from "./MetisQuickBar";
+import { type MetisTab, MetisWorkspacePanel } from "./MetisWorkspacePanel";
 
 function formatCompactTimerMs(ms: number): string {
   const totalSec = Math.max(0, Math.ceil(Math.max(0, ms) / 1000));
@@ -27,6 +28,8 @@ export const MetisGlobalWidget: React.FC<Props> = ({
   onNavigateHash,
 }) => {
   const [open, setOpen] = useState(false);
+  const [quickBarOpen, setQuickBarOpen] = useState(false);
+  const [requestedTab, setRequestedTab] = useState<{ tab: MetisTab; seq: number } | null>(null);
   const [, setTickNow] = useState(() => Date.now());
 
   const controller = useMetisController({
@@ -43,8 +46,34 @@ export const MetisGlobalWidget: React.FC<Props> = ({
 
   useEffect(() => {
     const onToggle = () => setOpen((v) => !v);
+    const onOpenDrawer = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ tab?: MetisTab }>).detail;
+      if (detail?.tab) {
+        setRequestedTab((prev) => ({ tab: detail.tab!, seq: (prev?.seq ?? 0) + 1 }));
+      }
+      setQuickBarOpen(false);
+      setOpen(true);
+    };
+    const onOpenQuickBar = () => {
+      setOpen(false);
+      setQuickBarOpen(true);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k" && !e.shiftKey && !e.altKey) {
+        e.preventDefault();
+        setQuickBarOpen((v) => !v);
+      }
+    };
     window.addEventListener("metis:toggle-drawer", onToggle);
-    return () => window.removeEventListener("metis:toggle-drawer", onToggle);
+    window.addEventListener("metis:open-drawer", onOpenDrawer);
+    window.addEventListener("metis:open-quickbar", onOpenQuickBar);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("metis:toggle-drawer", onToggle);
+      window.removeEventListener("metis:open-drawer", onOpenDrawer);
+      window.removeEventListener("metis:open-quickbar", onOpenQuickBar);
+      window.removeEventListener("keydown", onKeyDown);
+    };
   }, []);
 
   // Broadcast unread nudge count / duty status for Sidebar indicator
@@ -149,12 +178,27 @@ export const MetisGlobalWidget: React.FC<Props> = ({
         </div>
       )}
 
+      {/* Global Ctrl+K Metis Quick-Bar */}
+      <MetisQuickBar
+        open={quickBarOpen}
+        onClose={() => setQuickBarOpen(false)}
+        onOpenDrawer={(tab) => {
+          setQuickBarOpen(false);
+          if (tab) {
+            setRequestedTab((prev) => ({ tab, seq: (prev?.seq ?? 0) + 1 }));
+          }
+          setOpen(true);
+        }}
+        controller={controller}
+        onNavigateMain={onNavigateHash}
+      />
+
       {/* Slide-out Metis Drawer */}
       {open && (
         <div className="fixed inset-y-3 right-3 z-50 w-[min(94vw,520px)] rounded-2xl bg-[#0b1120]/98 border border-slate-700/80 shadow-2xl backdrop-blur-xl flex flex-col p-4">
           <div className="flex items-center justify-between pb-2 mb-1 border-b border-slate-800/80 shrink-0">
             <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-              Credenza Suite Mentor
+              Credenza Suite Mentor · Ctrl+K Quick-Bar
             </span>
             <button
               type="button"
@@ -170,6 +214,7 @@ export const MetisGlobalWidget: React.FC<Props> = ({
               controller={controller}
               variant="drawer"
               onNavigateMain={onNavigateHash}
+              requestedTab={requestedTab}
             />
           </div>
         </div>

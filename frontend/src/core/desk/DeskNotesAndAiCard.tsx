@@ -1,5 +1,5 @@
 import React from "react";
-import { Check, Copy, Cpu, RefreshCw, Sparkles, StickyNote, Trash2 } from "lucide-react";
+import { Check, Copy, Cpu, RefreshCw, Sparkles, Star, StickyNote, Trash2, Repeat } from "lucide-react";
 import type { LocalLlmProbeResponse, SystemSettingsResponse } from "../types";
 import type { DeskTheme } from "./deskThemes";
 
@@ -18,6 +18,7 @@ export interface DeskTasksContextValue {
   openTaskCount: number;
   onCreateTask: (payload: { title: string; due_at?: string | null; source?: string }) => Promise<unknown>;
   onToggleTask: (task: MetisTask) => Promise<unknown>;
+  onTogglePin?: (task: MetisTask) => Promise<unknown>;
   onSnoozeTask: (taskId: number, presetOrDue?: string) => Promise<unknown>;
   onDeleteTask: (taskId: number) => Promise<unknown>;
 }
@@ -166,6 +167,14 @@ function DeskPadOrTasksSection({
     () => (tasksCtx?.tasks || []).filter((t) => t.status === "open"),
     [tasksCtx?.tasks]
   );
+  const pinnedTop3 = React.useMemo(
+    () => openTasks.filter((t) => t.pinned_today).slice(0, 3),
+    [openTasks]
+  );
+  const otherOpenTasks = React.useMemo(() => {
+    const pinIds = new Set(pinnedTop3.map((t) => t.id));
+    return openTasks.filter((t) => !pinIds.has(t.id));
+  }, [openTasks, pinnedTop3]);
   const doneTasks = React.useMemo(
     () => (tasksCtx?.tasks || []).filter((t) => t.status === "done").slice(0, 4),
     [tasksCtx?.tasks]
@@ -297,7 +306,47 @@ function DeskPadOrTasksSection({
               </div>
             ) : (
               <>
-                {openTasks.map((t) => (
+                {pinnedTop3.length > 0 && (
+                  <div className="rounded-lg border border-amber-500/35 bg-amber-500/10 p-2 space-y-1">
+                    <div className="flex items-center gap-1 text-[10.5px] font-bold uppercase tracking-wider text-amber-200">
+                      <Star className="w-3 h-3 fill-amber-400 text-amber-400" />
+                      Today&apos;s Top {pinnedTop3.length}
+                    </div>
+                    {pinnedTop3.map((t) => (
+                      <div
+                        key={`dock-top3-${t.id}`}
+                        className="flex items-center justify-between gap-2 rounded border border-amber-500/25 bg-slate-950/65 px-2 py-1"
+                      >
+                        <div className="flex items-center gap-2 min-w-0 flex-1">
+                          <button
+                            type="button"
+                            onClick={() => void tasksCtx.onToggleTask(t)}
+                            className="w-4 h-4 rounded border border-amber-400/70 hover:bg-emerald-500/20 flex items-center justify-center shrink-0 text-transparent hover:text-emerald-300"
+                            title="Mark complete"
+                          >
+                            <TaskCheckIcon className="w-3 h-3" />
+                          </button>
+                          <span className="text-xs font-semibold text-slate-100 truncate">{t.title}</span>
+                          {t.app_tag && (
+                            <span className="text-[10px] text-slate-400 shrink-0">#{t.app_tag}</span>
+                          )}
+                        </div>
+                        {tasksCtx.onTogglePin && (
+                          <button
+                            type="button"
+                            onClick={() => void tasksCtx.onTogglePin!(t)}
+                            title="Unpin from Today's Top 3"
+                            className="p-0.5 text-amber-400 hover:text-slate-400 shrink-0"
+                          >
+                            <Star className="w-3.5 h-3.5 fill-amber-400" />
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {otherOpenTasks.map((t) => (
                   <div
                     key={t.id}
                     className="flex items-start justify-between gap-2 rounded-lg border border-slate-700/70 bg-slate-950/45 px-2.5 py-1.5"
@@ -311,19 +360,47 @@ function DeskPadOrTasksSection({
                       <TaskCheckIcon className="w-3 h-3" />
                     </button>
                     <div className="min-w-0 flex-1">
-                      <div className="text-sm font-medium text-slate-100 break-words leading-snug">{t.title}</div>
-                      {t.due_at && (
-                        <div
-                          className={`inline-flex items-center gap-1 mt-0.5 text-[11px] ${
-                            t.is_overdue ? "text-rose-300 font-semibold" : "text-cyan-300"
-                          }`}
-                        >
-                          {t.is_overdue ? <TaskBellIcon className="w-3 h-3" /> : <TaskClockIcon className="w-3 h-3" />}
-                          {t.is_overdue ? `Overdue · ${fmtDockDue(t.due_at)}` : fmtDockDue(t.due_at)}
-                        </div>
-                      )}
+                      <div className="flex items-center gap-1.5">
+                        {t.priority === 1 && (
+                          <span className="px-1 rounded border border-rose-500/45 bg-rose-500/15 text-rose-200 text-[9.5px] font-bold shrink-0">
+                            P1
+                          </span>
+                        )}
+                        <span className="text-sm font-medium text-slate-100 break-words leading-snug">{t.title}</span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
+                        {t.due_at && (
+                          <span
+                            className={`inline-flex items-center gap-1 text-[11px] ${
+                              t.is_overdue ? "text-rose-300 font-semibold" : "text-cyan-300"
+                            }`}
+                          >
+                            {t.is_overdue ? <TaskBellIcon className="w-3 h-3" /> : <TaskClockIcon className="w-3 h-3" />}
+                            {t.is_overdue ? `Overdue · ${fmtDockDue(t.due_at)}` : fmtDockDue(t.due_at)}
+                          </span>
+                        )}
+                        {t.app_tag && (
+                          <span className="text-[10px] text-slate-400">#{t.app_tag}</span>
+                        )}
+                        {t.recurrence && (
+                          <span className="inline-flex items-center gap-0.5 text-[10px] text-violet-300">
+                            <Repeat className="w-2.5 h-2.5" />
+                            {t.recurrence}
+                          </span>
+                        )}
+                      </div>
                     </div>
                     <div className="flex items-center gap-1 shrink-0">
+                      {tasksCtx.onTogglePin && (
+                        <button
+                          type="button"
+                          onClick={() => void tasksCtx.onTogglePin!(t)}
+                          title="Pin to Today's Top 3"
+                          className="p-0.5 text-slate-600 hover:text-amber-300"
+                        >
+                          <Star className="w-3.5 h-3.5" />
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => void tasksCtx.onSnoozeTask(t.id, "1h")}

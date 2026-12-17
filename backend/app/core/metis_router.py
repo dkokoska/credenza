@@ -85,6 +85,7 @@ class MetisConfigUpdate(BaseModel):
     proactive_sports_alerts: Optional[bool] = None
     proactive_email_morning_digest: Optional[bool] = None
     telegram_nudge_filter: Optional[str] = None
+    reply_style: Optional[str] = None
     web_search_enabled: Optional[bool] = None
     gmail_enabled: Optional[bool] = None
     gmail_auth_mode: Optional[str] = None
@@ -108,6 +109,7 @@ class MetisChatRequest(BaseModel):
     screen_image_b64: Optional[str] = None
     nudge_id: Optional[int] = None
     speed_mode: str = "fast"
+    reply_style: Optional[str] = None
 
 
 class MetisCaptureRequest(BaseModel):
@@ -172,6 +174,10 @@ class MetisTaskCreateRequest(BaseModel):
     title: str = Field(..., min_length=1, max_length=200)
     notes: str = Field(default="", max_length=2000)
     due_at: Optional[str] = Field(default=None, max_length=120)
+    priority: int = Field(default=2, ge=1, le=3)
+    app_tag: str = Field(default="", max_length=24)
+    recurrence: str = Field(default="", max_length=16)
+    pinned_today: bool = False
     source: str = Field(default="user", max_length=32)
 
 
@@ -181,20 +187,47 @@ class MetisTaskUpdateRequest(BaseModel):
     status: Optional[str] = None
     due_at: Optional[str] = Field(default=None, max_length=120)
     clear_due_at: bool = False
+    priority: Optional[int] = Field(default=None, ge=1, le=3)
+    app_tag: Optional[str] = Field(default=None, max_length=24)
+    recurrence: Optional[str] = Field(default=None, max_length=16)
+    pinned_today: Optional[bool] = None
 
 
 class MetisTaskSnoozeRequest(BaseModel):
     preset_or_due: str = Field(default="1h", max_length=120)
 
 
+class MetisNudgeSnoozeRequest(BaseModel):
+    preset_or_due: str = Field(default="1h", max_length=120)
+
+
+class MetisPhraseCreateRequest(BaseModel):
+    label: str = Field(..., min_length=1, max_length=60)
+    prompt: str = Field(..., min_length=1, max_length=500)
+    app_scope: str = Field(default="all", max_length=24)
+    sort_order: int = Field(default=100, ge=0, le=9999)
+
+
+class MetisPhraseUpdateRequest(BaseModel):
+    label: Optional[str] = Field(default=None, max_length=60)
+    prompt: Optional[str] = Field(default=None, max_length=500)
+    app_scope: Optional[str] = Field(default=None, max_length=24)
+    sort_order: Optional[int] = Field(default=None, ge=0, le=9999)
+
+
 from .metis_db import (
     _UNSET as _TASK_UNSET,
+    create_phrase,
     create_task,
+    delete_phrase,
     delete_task,
     get_task_rollup_summary,
+    list_phrases,
     list_tasks,
     push_ui_command,
+    snooze_nudge,
     snooze_task,
+    update_phrase,
     update_task,
 )
 from .metis_agent import check_and_notify_due_tasks
@@ -276,6 +309,7 @@ def get_metis_state(after_cmd_seq: int = Query(default=0, ge=0)):
             nudges = [n for n in nudges if n.get("category") not in ALPHA_LOCKED_NUDGE_CATEGORIES]
         memories = list_memories(conn, limit=30)
         tasks = list_tasks(conn, status="all", limit=80)
+        phrases = list_phrases(conn)
         active_game = public_game_view(get_active_game_session(conn))
         return {
             "config": mask_metis_config(cfg),
@@ -288,7 +322,9 @@ def get_metis_state(after_cmd_seq: int = Query(default=0, ge=0)):
             "unread_nudge_count": sum(1 for n in nudges if not n["read"]),
             "memories": memories,
             "tasks": tasks,
+            "task_summary": get_task_rollup_summary(conn),
             "open_task_count": sum(1 for t in tasks if t.get("status") == "open"),
+            "phrases": phrases,
             "active_game": active_game,
             "cmd_seq": latest_seq,
             "commands": commands,
@@ -352,6 +388,7 @@ def metis_chat(payload: MetisChatRequest):
             active_context=payload.active_context,
             screen_image_b64=payload.screen_image_b64,
             speed_mode=payload.speed_mode,
+            reply_style=payload.reply_style,
         )
         if payload.nudge_id is not None and isinstance(result, dict) and result.get("thread_id"):
             link_nudge_thread(conn, int(payload.nudge_id), int(result["thread_id"]), mark_read=True)
@@ -378,6 +415,7 @@ def metis_chat_stream(payload: MetisChatRequest):
                 active_context=payload.active_context,
                 screen_image_b64=payload.screen_image_b64,
                 speed_mode=payload.speed_mode,
+                reply_style=payload.reply_style,
             ):
                 if ev.get("event") == "done":
                     data = ev.get("data")
@@ -648,11 +686,12 @@ def metis_delete_memory(memory_id: int):
 @router.get("/tasks")
 def metis_list_tasks(
     status: str = Query(default="all"),
+    app_tag: Optional[str] = Query(default=None),
     limit: int = Query(default=80, ge=1, le=200),
 ):
     conn = get_connection()
     try:
-        items = list_tasks(conn, status=status, limit=limit)
+        items = list_tasks(conn, status=status, app_tag=app_tag, limit=limit)
         return {"tasks": items, "summary": get_task_rollup_summary(conn)}
     finally:
         conn.close()
@@ -667,6 +706,10 @@ def metis_create_task(payload: MetisTaskCreateRequest):
             title=payload.title,
             notes=payload.notes,
             due_at=payload.due_at,
+            priority=payload.priority,
+            app_tag=payload.app_tag,
+            recurrence=payload.recurrence,
+            pinned_today=payload.pinned_today,
             source=payload.source or "user",
         )
         push_ui_command({"type": "tasks_changed", "action": "created", "task": task})
@@ -693,12 +736,76 @@ def metis_update_task(task_id: int, payload: MetisTaskUpdateRequest):
             notes=payload.notes,
             status=payload.status,
             due_at=due_arg,
+            priority=payload.priority,
+            app_tag=payload.app_tag,
+            recurrence=payload.recurrence,
+            pinned_today=payload.pinned_today,
         )
         push_ui_command({"type": "tasks_changed", "action": "updated", "task": task})
         return {"task": task}
     except ValueError as exc:
         msg = str(exc)
         raise HTTPException(status_code=404 if "not found" in msg.lower() else 400, detail=msg)
+    finally:
+        conn.close()
+
+
+@router.get("/phrases")
+def metis_list_phrases(app_scope: Optional[str] = Query(default=None)):
+    conn = get_connection()
+    try:
+        return {"phrases": list_phrases(conn, app_scope=app_scope)}
+    finally:
+        conn.close()
+
+
+@router.post("/phrases")
+def metis_create_phrase(payload: MetisPhraseCreateRequest):
+    conn = get_connection()
+    try:
+        phrase = create_phrase(
+            conn,
+            label=payload.label,
+            prompt=payload.prompt,
+            app_scope=payload.app_scope,
+            sort_order=payload.sort_order,
+        )
+        return {"phrase": phrase}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.put("/phrases/{phrase_id}")
+def metis_update_phrase(phrase_id: int, payload: MetisPhraseUpdateRequest):
+    conn = get_connection()
+    try:
+        phrase = update_phrase(
+            conn,
+            phrase_id,
+            label=payload.label,
+            prompt=payload.prompt,
+            app_scope=payload.app_scope,
+            sort_order=payload.sort_order,
+        )
+        return {"phrase": phrase}
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.delete("/phrases/{phrase_id}")
+def metis_delete_phrase(phrase_id: int):
+    conn = get_connection()
+    try:
+        ok = delete_phrase(conn, phrase_id)
+        if not ok:
+            raise HTTPException(status_code=404, detail="Phrase not found.")
+        return {"ok": True}
     finally:
         conn.close()
 
@@ -788,6 +895,22 @@ def metis_dismiss_single_nudge(nudge_id: int):
     try:
         cnt = dismiss_nudges(conn, nudge_ids=[nudge_id])
         return {"ok": True, "dismissed": cnt}
+    finally:
+        conn.close()
+
+
+@router.post("/nudges/{nudge_id}/snooze")
+def metis_snooze_single_nudge(nudge_id: int, payload: Optional[MetisNudgeSnoozeRequest] = None):
+    conn = get_connection()
+    try:
+        preset = payload.preset_or_due if payload else "1h"
+        res = snooze_nudge(conn, nudge_id, preset)
+        push_ui_command({"type": "tasks_changed", "action": "snoozed", "task": res.get("task")})
+        return {"ok": True, **res}
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
     finally:
         conn.close()
 

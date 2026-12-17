@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { Activity, Bookmark, Play, Sparkles, Star, Trash2, Trophy, Tv } from "lucide-react";
+import { FolderTabShell } from "../../../core/components/FolderTabBar";
 import { openStreamWindow, serviceBadgeCls, serviceLabel, serviceWebUrl, watchroomApi } from "../api";
 import { GameCenterModal } from "../components/GameCenterModal";
 import type { QueueItem, SubscriptionItem, TonightResponse, TvDeviceItem } from "../types";
@@ -260,28 +261,23 @@ export const QueuePage: React.FC<Props> = ({
       </div>
 
       {/* Watchlist Tabs */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <Bookmark className="w-4 h-4 text-violet-400" />
-          <h3 className="text-sm font-semibold text-slate-100">
-            My Queue &amp; Episode Tracker ({visible.length})
-          </h3>
-        </div>
-        <div className="inline-flex rounded-lg border border-slate-800 bg-slate-900/80 p-0.5 text-xs">
-          {(["all", "watching", "want", "completed"] as const).map((tab) => (
-            <button
-              key={tab}
-              type="button"
-              onClick={() => setStatusTab(tab)}
-              className={`px-3 py-1 rounded-md capitalize font-medium transition ${
-                statusTab === tab ? "bg-slate-700 text-slate-100" : "text-slate-400 hover:text-slate-200"
-              }`}
-            >
-              {tab}
-            </button>
-          ))}
-        </div>
-      </div>
+      <FolderTabShell
+        accent="violet"
+        ariaLabel="Queue status filter"
+        activeTab={statusTab}
+        onTabChange={(id) => setStatusTab(id as "all" | "watching" | "want" | "completed")}
+        tabs={[
+          { id: "all", label: "All", icon: <Bookmark className="w-3.5 h-3.5 text-violet-400" /> },
+          { id: "watching", label: "Watching" },
+          { id: "want", label: "Want" },
+          { id: "completed", label: "Completed" },
+        ]}
+        rightSlot={
+          <span className="text-[11px] font-mono text-slate-400 tabular-nums">
+            {visible.length} title{visible.length === 1 ? "" : "s"}
+          </span>
+        }
+      />
 
       {/* Queue List */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">

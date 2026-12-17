@@ -8,6 +8,7 @@ import type {
   MetisDeskTimerState,
   MetisMemory,
   MetisPendingAction,
+  MetisPhrase,
   MetisSpeedMode,
   MetisStateResponse,
   MetisStreamEvent,
@@ -47,6 +48,7 @@ interface MetisDemoState {
   }>;
   memories: MetisMemory[];
   tasks: MetisTask[];
+  phrases: MetisPhrase[];
   threads: MetisThreadSummary[];
   messages: Record<number, MetisThreadMessage[]>;
   active_game: MetisArcadeSession | null;
@@ -66,6 +68,10 @@ function buildInitialMetisState(): MetisDemoState {
       kind: "reminder",
       due_at: in2h,
       is_overdue: false,
+      priority: 1,
+      app_tag: "alpha",
+      recurrence: "",
+      pinned_today: true,
       notified_at: null,
       completed_at: null,
       source: "demo",
@@ -80,6 +86,10 @@ function buildInitialMetisState(): MetisDemoState {
       kind: "reminder",
       due_at: in24h,
       is_overdue: false,
+      priority: 2,
+      app_tag: "chef",
+      recurrence: "weekly",
+      pinned_today: true,
       notified_at: null,
       completed_at: null,
       source: "demo",
@@ -94,6 +104,10 @@ function buildInitialMetisState(): MetisDemoState {
       kind: "todo",
       due_at: null,
       is_overdue: false,
+      priority: 3,
+      app_tag: "parlor",
+      recurrence: "",
+      pinned_today: false,
       notified_at: null,
       completed_at: null,
       source: "demo",
@@ -173,13 +187,24 @@ function buildInitialMetisState(): MetisDemoState {
         ],
         cards: [
           { id: "c1", title: "Open Alpha Portfolio", subtitle: "Inspect barbell cash & position sleeves", badge: "ALPHA", action_hash: "#/portfolio" },
-          { id: "c2", title: "Open PT Builder Studio", subtitle: "Adjust multiples & margin of safety live", badge: "TARGET", action_hash: "#/pt-builder/NVDA" },
+          { id: "c2", title: "Open Target Lock Studio", subtitle: "Adjust multiples & margin of safety live", badge: "TARGET", action_hash: "#/pt-builder/NVDA" },
         ],
+        quick_replies: ["What are my Top 3 tasks?", "Which Antechamber setups are close?", "Give me a Briefcase pulse"],
         model: "credenza-demo-metis",
         created_at: now,
       },
     ],
   };
+
+  const phrases: MetisPhrase[] = [
+    { id: 1, label: "Morning Brief", prompt: "Good morning, Metis", app_scope: "all", sort_order: 10, created_at: now, updated_at: now },
+    { id: 2, label: "Day Wrap", prompt: "How was our day, Metis?", app_scope: "all", sort_order: 20, created_at: now, updated_at: now },
+    { id: 3, label: "My Tasks Today", prompt: "/tasks", app_scope: "all", sort_order: 30, created_at: now, updated_at: now },
+    { id: 4, label: "Stress-Test Trade", prompt: "Stress-test buying ", app_scope: "alpha", sort_order: 40, created_at: now, updated_at: now },
+    { id: 5, label: "Antechamber Check", prompt: "Which Antechamber setups are closest to strike price?", app_scope: "alpha", sort_order: 50, created_at: now, updated_at: now },
+    { id: 6, label: "Briefcase Pulse", prompt: "Give me a crisp Briefcase theater pulse.", app_scope: "briefcase", sort_order: 60, created_at: now, updated_at: now },
+    { id: 7, label: "Tonight's Dinner", prompt: "What's on tonight's Chef dinner plan?", app_scope: "chef", sort_order: 70, created_at: now, updated_at: now },
+  ];
 
   return {
     config: {
@@ -201,6 +226,7 @@ function buildInitialMetisState(): MetisDemoState {
       proactive_sports_alerts: false,
       proactive_email_morning_digest: false,
       telegram_nudge_filter: "high_and_briefs",
+      reply_style: "crisp",
       web_search_enabled: true,
       gmail_enabled: false,
       gmail_auth_mode: "oauth2",
@@ -257,6 +283,7 @@ function buildInitialMetisState(): MetisDemoState {
     ],
     memories,
     tasks,
+    phrases,
     threads,
     messages,
     active_game: null,
@@ -283,12 +310,27 @@ function buildTaskSummary(tasks: MetisTask[]): MetisTaskRollupSummary {
   const overdue = open.filter((t) => t.is_overdue);
   const todos = open.filter((t) => t.kind === "todo" || !t.due_at);
   const dueToday = open.filter((t) => t.due_at && !t.is_overdue);
+  const pinned = open.filter((t) => t.pinned_today).slice(0, 3);
+  const topThree: MetisTask[] = [];
+  const seen = new Set<number>();
+  for (const list of [pinned, overdue, dueToday, open]) {
+    for (const item of list) {
+      if (seen.has(item.id)) continue;
+      seen.add(item.id);
+      topThree.push(item);
+      if (topThree.length >= 3) break;
+    }
+    if (topThree.length >= 3) break;
+  }
   return {
     open_count: open.length,
     overdue_count: overdue.length,
     due_today_count: dueToday.length,
     upcoming_count: 0,
     todo_count: todos.length,
+    pinned_today_count: pinned.length,
+    pinned_today_items: pinned,
+    top_three_items: topThree,
     overdue_items: overdue,
     due_today_items: dueToday,
     upcoming_items: [],
@@ -299,9 +341,91 @@ function buildTaskSummary(tasks: MetisTask[]): MetisTaskRollupSummary {
 function buildMetisReply(
   st: MetisDemoState,
   rawMessage: string
-): { reply: string; tool_steps: MetisToolStep[]; cards: MetisActionCard[] } {
+): { reply: string; tool_steps: MetisToolStep[]; cards: MetisActionCard[]; quick_replies: string[] } {
   const text = rawMessage.trim();
   const lower = text.toLowerCase();
+
+  // Zero-LLM slash command demo handlers
+  if (lower.startsWith("/")) {
+    const m = text.match(/^\/([a-zA-Z]+)(?:\s+(.*))?$/);
+    const cmd = m ? m[1].toLowerCase() : "";
+    const arg = (m?.[2] || "").trim();
+    if (cmd === "tasks" || cmd === "todos") {
+      const openList = st.tasks.filter((t) => t.status === "open").slice(0, 6);
+      return {
+        reply: `**${openList.length} open demo tasks** — check off, star Top 3, or snooze right here:`,
+        tool_steps: [{ tool: "manage_tasks", status: "ok", summary: `Listed ${openList.length} open tasks`, duration_ms: 4 }],
+        cards: openList.map((t) => ({
+          id: `metis-task-${t.id}`,
+          kind: "task",
+          task_id: t.id,
+          task: t,
+          title: t.pinned_today ? "Top 3 Focus ★" : "Open Task",
+          subtitle: t.title,
+          badge: `P${t.priority ?? 2}`,
+          action_hash: "#/companion",
+        })),
+        quick_replies: ["/todo Check COST strike * #alpha", "/timer 25m Focus", "Good morning, Metis"],
+      };
+    }
+    if ((cmd === "todo" || cmd === "remind") && arg) {
+      const cleanTitle = arg.replace(/!p[123]|#[a-z0-9_-]+|\*|--pin|every\s+(?:daily|weekdays|weekly)|@\s*.+$/gi, "").trim() || arg;
+      const t: MetisTask = {
+        id: nextNumericId(st.tasks, 1),
+        title: cleanTitle,
+        notes: "",
+        status: "open",
+        kind: cmd === "remind" || arg.includes("@") ? "reminder" : "todo",
+        due_at: cmd === "remind" || arg.includes("@") ? new Date(Date.now() + 3600_000).toISOString() : null,
+        is_overdue: false,
+        priority: /!p1/i.test(arg) ? 1 : /!p3/i.test(arg) ? 3 : 2,
+        app_tag: (arg.match(/#([a-z0-9_-]+)/i)?.[1] || "").toLowerCase(),
+        recurrence: (arg.match(/every\s+(daily|weekdays|weekly)/i)?.[1] || "").toLowerCase(),
+        pinned_today: /(\*|--pin)/i.test(arg),
+        notified_at: null,
+        completed_at: null,
+        source: "slash",
+        created_at: nowIso(),
+        updated_at: nowIso(),
+      };
+      st.tasks.unshift(t);
+      return {
+        reply: `Saved **#${t.id}**: *"${t.title}"* (P${t.priority}${t.pinned_today ? " · Top 3 ★" : ""}).`,
+        tool_steps: [{ tool: "manage_tasks", status: "ok", summary: `Saved task #${t.id}`, duration_ms: 4 }],
+        cards: [{ id: `metis-task-${t.id}`, kind: "task", task_id: t.id, task: t, title: "Task Saved", subtitle: t.title, badge: `P${t.priority}`, action_hash: "#/companion" }],
+        quick_replies: ["/tasks", "What are my Top 3 tasks?", "Add another /todo"],
+      };
+    }
+    if (cmd === "timer") {
+      st.timer.status = lower.includes("pause") ? "paused" : lower.includes("reset") ? "idle" : "running";
+      return {
+        reply: `Desk Timer is **${st.timer.status}** (${st.timer.remaining_formatted}).`,
+        tool_steps: [{ tool: "desk_timer", status: "ok", summary: `Timer ${st.timer.status}`, duration_ms: 3 }],
+        cards: [],
+        quick_replies: ["/timer pause", "/timer reset", "/tasks"],
+      };
+    }
+    if (cmd === "pad") {
+      if (arg) {
+        st.desk_pad.content = [st.desk_pad.content, arg].filter(Boolean).join("\n");
+        st.desk_pad.version += 1;
+      }
+      return {
+        reply: arg ? `Added to **Desk Pad**: "${arg}"` : `**Desk Pad:**\n${st.desk_pad.content}`,
+        tool_steps: [{ tool: "manage_desk_pad", status: "ok", summary: "Updated Desk Pad", duration_ms: 3 }],
+        cards: [],
+        quick_replies: ["/go companion", "/tasks", "Good morning, Metis"],
+      };
+    }
+    if (cmd === "help") {
+      return {
+        reply: "**Metis Slash Commands:** `/todo <title>`, `/remind <title> @ <when>`, `/tasks`, `/timer 25m [label]`, `/pad <note>`, `/go <screen>`.",
+        tool_steps: [],
+        cards: [],
+        quick_replies: ["/tasks", "/timer 25m Focus", "Good morning, Metis"],
+      };
+    }
+  }
 
   // Check zero-LLM style reminder syntax: `new reminder - "..."` or `remind me ...`
   const remMatch = text.match(/^(?:new\s+reminder|add\s+reminder|todo|remind\s+me(?:\s+to)?)\s*[-:]?\s*["']?(.+?)["']?$/i);
@@ -315,6 +439,10 @@ function buildMetisReply(
       kind: lower.startsWith("todo") ? "todo" : "reminder",
       due_at: lower.startsWith("todo") ? null : new Date(Date.now() + 3600_000).toISOString(),
       is_overdue: false,
+      priority: 2,
+      app_tag: "",
+      recurrence: "",
+      pinned_today: false,
       notified_at: null,
       completed_at: null,
       source: "metis_chat",
@@ -323,9 +451,10 @@ function buildMetisReply(
     };
     st.tasks.unshift(t);
     return {
-      reply: `Saved **${t.kind === "todo" ? "To-Do" : "Reminder"}**: *"${title}"*.\n\nIt now appears in your Metis Tasks drawer and Daily Chronicle.`,
-      tool_steps: [{ tool: "create_task", status: "ok", summary: `Created task #${t.id}: ${title}`, duration_ms: 18 }],
-      cards: [{ id: "task", title: title, subtitle: "Added to Demo Tasks", badge: "SAVED", action_hash: "#/daily-briefing" }],
+      reply: `Saved **${t.kind === "todo" ? "To-Do" : "Reminder"}**: *"${title}"*.\n\nIt now appears in your Metis Tasks tab and Chronicle.`,
+      tool_steps: [{ tool: "manage_tasks", status: "ok", summary: `Created task #${t.id}: ${title}`, duration_ms: 18 }],
+      cards: [{ id: `metis-task-${t.id}`, kind: "task", task_id: t.id, task: t, title, subtitle: "Added to Demo Tasks", badge: "P2", action_hash: "#/companion" }],
+      quick_replies: ["/tasks", "Pin to Top 3", "Add another /todo"],
     };
   }
 
@@ -333,18 +462,19 @@ function buildMetisReply(
     return {
       reply:
         "### Suite Pulse (Demo Snapshot)\n\n" +
-        "- **Alpha:** 7 sample positions (~$339K equities + $162K cash, well above your $150K safety buffer). Top Pre-Buy watch: **MSFT** and **COST** near strike.\n" +
+        "- **Alpha:** 7 sample positions (~$339K equities + $162K cash, well above your $150K safety buffer). Top Antechamber watch: **MSFT** and **COST** near strike.\n" +
         "- **Briefcase:** Bab el-Mandeb corridor delays remain elevated; U.S. domestic alert level calm.\n" +
         "- **Chef:** Tonight's plan features **Miso Butter Seared Salmon** (20 min).\n" +
         `- **Tasks:** You have **${st.tasks.filter((t) => t.status === "open").length}** open reminders/to-dos.`,
       tool_steps: [
-        { tool: "alpha_portfolio_pulse", status: "ok", summary: "Checked holdings, cash buffer & Pre-Buy targets", duration_ms: 44 },
+        { tool: "alpha_portfolio_pulse", status: "ok", summary: "Checked holdings, cash buffer & Antechamber targets", duration_ms: 44 },
         { tool: "briefcase_sitrep", status: "ok", summary: "Pulled theater risk deltas", duration_ms: 31 },
       ],
       cards: [
-        { id: "chronicle", title: "Open The Credenza Chronicle", subtitle: "Full cross-suite front page briefing", badge: "FRONT PAGE", action_hash: "#/daily-briefing" },
+        { id: "chronicle", title: "Open The Credenza Chronicle", subtitle: "Full cross-suite front page briefing", badge: "FRONT PAGE", action_hash: "#/briefing" },
         { id: "portfolio", title: "Open Alpha Portfolio", subtitle: "Review sleeves & barbell cash", badge: "ALPHA", action_hash: "#/portfolio" },
       ],
+      quick_replies: ["Stress-test buying NVDA", "/tasks", "Which Antechamber setups are close?"],
     };
   }
 
@@ -356,16 +486,17 @@ function buildMetisReply(
         `### Socratic Playbook Stress-Test · ${sym}\n\n` +
         `Checked **${sym}** against your **Demo Investor Playbook** hurdles:\n` +
         `1. **Barbell Cash Reserve:** \$162.4K cash vs. \$150K permanent floor leaves **\$12.4K deployable cash** — stay sizing-disciplined.\n` +
-        `2. **Hurdle Check:** Verify model upside ≥ **18%** and asymmetry R/R ≥ **1.75x** in PT Builder before committing full tranche size.\n` +
+        `2. **Hurdle Check:** Verify model upside ≥ **18%** and asymmetry R/R ≥ **1.75x** in Target Lock before committing full tranche size.\n` +
         `3. **Sector Cap & Beta:** Tech/Semis sit near **34%** of equities (close to the **35%** sector cap). Consider staging via a **1/3 Starter** or trimming an overextended core holding first.`,
       tool_steps: [
         { tool: "playbook_hurdles_eval", status: "ok", summary: `Evaluated ${sym} sizing & sector cap`, duration_ms: 52 },
         { tool: "pt_builder_lookup", status: "ok", summary: `Checked bear/base/bull asymmetry for ${sym}`, duration_ms: 29 },
       ],
       cards: [
-        { id: "pt", title: `Tune ${sym} in PT Builder`, subtitle: "Test FCF & P/E multiples interactively", badge: "PT BUILDER", action_hash: `#/pt-builder/${sym}` },
-        { id: "pb", title: "Pre-Buy Pad", subtitle: "Stage entry & stop guardrails", badge: "PRE-BUY", action_hash: "#/prebuy" },
+        { id: "pt", title: `Tune ${sym} in Target Lock`, subtitle: "Test FCF & P/E multiples interactively", badge: "TARGET LOCK", action_hash: `#/pt-builder/${sym}` },
+        { id: "pb", title: "Antechamber", subtitle: "Stage entry & stop guardrails", badge: "ANTECHAMBER", action_hash: "#/prebuy" },
       ],
+      quick_replies: [`/remind Review ${sym} setup @ tomorrow 9am #alpha`, `Bull vs Bear on ${sym}`, "Compare cash buffer impact"],
     };
   }
 
@@ -373,12 +504,13 @@ function buildMetisReply(
     reply:
       `Here is what I see across your **Credenza Demo** session for *"${text}"*:\n\n` +
       `- All 9 apps (**Alpha**, **Briefcase**, **Bullpen**, **Chef**, **Darkroom**, **Parlor**, **Sidequest**, **Tube**, **Wayfinder**) are loaded with interactive synthetic sample data.\n` +
-      `- Tip: Ask me to **stress-test a ticker** (like \`NVDA\` or \`MSFT\`), run a **morning brief**, or type \`new reminder - "..."\` to test persistent reminders.`,
+      `- Tip: Try **Ctrl+K** for the instant Quick-Bar or \`/tasks\` to check off reminders directly in chat.`,
     tool_steps: [{ tool: "suite_context_scan", status: "ok", summary: "Read active demo suite state", duration_ms: 24 }],
     cards: [
       { id: "alpha", title: "Explore Alpha", badge: "MARKETS", action_hash: "#/home" },
       { id: "sidequest", title: "Explore Sidequest Atlas", badge: "GAMES", action_hash: "#/sidequest/game" },
     ],
+    quick_replies: ["Good morning, Metis", "/tasks", "Stress-test buying NVDA"],
   };
 }
 
@@ -414,7 +546,7 @@ function appendChatTurn(
     model: "",
     created_at: nowIso(),
   };
-  const { reply, tool_steps, cards } = buildMetisReply(st, clean);
+  const { reply, tool_steps, cards, quick_replies } = buildMetisReply(st, clean);
   const assistantMsg: MetisThreadMessage = {
     id: userMsg.id + 1,
     thread_id: tid,
@@ -422,6 +554,7 @@ function appendChatTurn(
     content: reply,
     tool_steps,
     cards,
+    quick_replies,
     model: "credenza-demo-metis",
     created_at: nowIso(),
     timings: {
@@ -442,6 +575,7 @@ function appendChatTurn(
 
   return {
     reply,
+    quick_replies,
     model: assistantMsg.model,
     thread_id: tid,
     thread: th,
@@ -508,7 +642,9 @@ export function handleMetisDemoRequest(req: DemoParsedRequest): unknown | undefi
       unread_nudge_count: st.nudges.filter((n) => !n.dismissed && !n.read).length,
       memories: st.memories,
       tasks: st.tasks,
+      task_summary: buildTaskSummary(st.tasks),
       open_task_count: st.tasks.filter((t) => t.status === "open").length,
+      phrases: st.phrases,
       active_game: st.active_game,
       cmd_seq: 1,
       commands: [],
@@ -597,6 +733,75 @@ export function handleMetisDemoRequest(req: DemoParsedRequest): unknown | undefi
     }
   }
 
+  if (path === "/api/metis/phrases") {
+    if (method === "GET") {
+      return { phrases: st.phrases };
+    }
+    if (method === "POST") {
+      const p = body as { label: string; prompt: string; app_scope?: string; sort_order?: number };
+      const phrase: MetisPhrase = {
+        id: nextNumericId(st.phrases, 1),
+        label: p.label,
+        prompt: p.prompt,
+        app_scope: p.app_scope || "all",
+        sort_order: p.sort_order ?? 100,
+        created_at: nowIso(),
+        updated_at: nowIso(),
+      };
+      st.phrases.push(phrase);
+      saveMetisState(st);
+      return { phrase };
+    }
+  }
+
+  const phraseMatch = path.match(/^\/api\/metis\/phrases\/(\d+)$/);
+  if (phraseMatch) {
+    const pid = Number(phraseMatch[1]);
+    if (method === "DELETE") {
+      st.phrases = st.phrases.filter((p) => p.id !== pid);
+      saveMetisState(st);
+      return { ok: true };
+    }
+    const phrase = st.phrases.find((p) => p.id === pid);
+    if (phrase && method === "PUT") {
+      Object.assign(phrase, body as Partial<MetisPhrase>, { updated_at: nowIso() });
+      saveMetisState(st);
+      return { phrase };
+    }
+  }
+
+  const nudgeSnoozeMatch = path.match(/^\/api\/metis\/nudges\/(\d+)\/snooze$/);
+  if (nudgeSnoozeMatch && method === "POST") {
+    const nid = Number(nudgeSnoozeMatch[1]);
+    const nudge = st.nudges.find((n) => n.id === nid);
+    if (nudge) {
+      nudge.dismissed = true;
+      nudge.read = true;
+      const task: MetisTask = {
+        id: nextNumericId(st.tasks, 1),
+        title: nudge.title,
+        notes: nudge.body,
+        status: "open",
+        kind: "reminder",
+        due_at: new Date(Date.now() + 3600_000).toISOString(),
+        is_overdue: false,
+        priority: 2,
+        app_tag: "",
+        recurrence: "",
+        pinned_today: false,
+        notified_at: null,
+        completed_at: null,
+        source: "nudge_snooze",
+        created_at: nowIso(),
+        updated_at: nowIso(),
+      };
+      st.tasks.unshift(task);
+      saveMetisState(st);
+      return { ok: true, nudge_id: nid, task };
+    }
+    return { ok: false };
+  }
+
   if (path === "/api/metis/tasks") {
     if (method === "GET") {
       const status = query.get("status") || "all";
@@ -604,7 +809,16 @@ export function handleMetisDemoRequest(req: DemoParsedRequest): unknown | undefi
       return { tasks: filtered, summary: buildTaskSummary(st.tasks) };
     }
     if (method === "POST") {
-      const p = body as { title: string; notes?: string; due_at?: string | null; source?: string };
+      const p = body as {
+        title: string;
+        notes?: string;
+        due_at?: string | null;
+        priority?: number;
+        app_tag?: string;
+        recurrence?: string;
+        pinned_today?: boolean;
+        source?: string;
+      };
       const task: MetisTask = {
         id: nextNumericId(st.tasks, 1),
         title: p.title,
@@ -613,6 +827,10 @@ export function handleMetisDemoRequest(req: DemoParsedRequest): unknown | undefi
         kind: p.due_at ? "reminder" : "todo",
         due_at: p.due_at ?? null,
         is_overdue: false,
+        priority: p.priority ?? 2,
+        app_tag: p.app_tag || "",
+        recurrence: p.recurrence || "",
+        pinned_today: Boolean(p.pinned_today),
         notified_at: null,
         completed_at: null,
         source: p.source || "manual",
@@ -648,12 +866,27 @@ export function handleMetisDemoRequest(req: DemoParsedRequest): unknown | undefi
     }
     const task = st.tasks.find((t) => t.id === tid);
     if (task && method === "PATCH") {
-      const p = body as { title?: string; notes?: string; status?: string; due_at?: string | null; clear_due_at?: boolean };
+      const p = body as {
+        title?: string;
+        notes?: string;
+        status?: string;
+        due_at?: string | null;
+        clear_due_at?: boolean;
+        priority?: number;
+        app_tag?: string;
+        recurrence?: string;
+        pinned_today?: boolean;
+      };
       if (p.title !== undefined) task.title = p.title;
       if (p.notes !== undefined) task.notes = p.notes;
+      if (p.priority !== undefined) task.priority = p.priority;
+      if (p.app_tag !== undefined) task.app_tag = p.app_tag;
+      if (p.recurrence !== undefined) task.recurrence = p.recurrence;
+      if (p.pinned_today !== undefined) task.pinned_today = p.pinned_today;
       if (p.status !== undefined) {
         task.status = p.status;
         task.completed_at = p.status === "done" ? nowIso() : null;
+        if (p.status === "done") task.pinned_today = false;
       }
       if (p.clear_due_at) task.due_at = null;
       else if (p.due_at !== undefined) task.due_at = p.due_at;

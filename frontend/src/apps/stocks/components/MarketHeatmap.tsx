@@ -773,7 +773,7 @@ export const MarketHeatmap: React.FC<Props> = ({
             <span>No stocks in the selected universe filter.</span>
             {universe === "tracked" && (
               <span className="text-xs text-slate-600">
-                Add holdings to your Portfolio or stage tickers in Pre-Buy Pad, or switch the Universe dropdown above.
+                Add holdings to your Portfolio or stage tickers in Antechamber, or switch the Universe dropdown above.
               </span>
             )}
           </div>

@@ -43,6 +43,12 @@ VALID_UI_THEMES = (
     "nordic",
     "gruvbox",
     "monochrome",
+    "catppuccin",
+    "rosepine",
+    "dracula",
+    "solarized",
+    "copper",
+    "everforest",
 )
 
 

@@ -34,6 +34,7 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
+import { FolderTabShell } from "../../../core/components/FolderTabBar";
 import { api } from "../api";
 import type { AcademyMetricContext } from "../components/AcademyMetricDrawer";
 import { AiRatingBadge } from "../components/AiRatingBadge";
@@ -969,149 +970,171 @@ export const ComparePage: React.FC<Props> = ({
 
   return (
     <div className="space-y-3.5">
-      {/* Compact 1-Bar Controls Header */}
-      <div className="bg-[#0d1424] border border-slate-800 rounded-xl p-3 space-y-2.5">
-        <div className="flex flex-wrap items-center justify-between gap-2.5">
-          <div className="flex flex-wrap items-center gap-2">
-            <GitCompare className="w-4 h-4 text-cyan-400 shrink-0" />
-            <h1 className="text-sm font-bold text-slate-100">Peer Comparison</h1>
-            {selectedSector && (
-              <button
-                type="button"
-                onClick={() => handleSelectSector(null)}
-                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-cyan-500/15 border border-cyan-500/40 text-cyan-300 text-[11px] font-semibold hover:bg-cyan-500/25"
-                title="Clear sector filter"
-              >
-                {selectedSector}
-                <X className="w-3 h-3" />
-              </button>
-            )}
-
-            <span className="h-4 w-px bg-slate-800 mx-0.5 hidden sm:inline-block" />
-
-            {/* Inline Selected Peer Chips */}
-            <div className="flex flex-wrap items-center gap-1.5">
-              {selected.map((sym, idx) => (
-                <div
-                  key={sym}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-700 text-xs font-semibold"
+      {/* Sticky Peer Selector + Top Folder-Tab Bar */}
+      <FolderTabShell
+        sticky
+        ariaLabel="Comparison views"
+        activeTab={subTab}
+        onTabChange={(id) => setSubTab(id as CompareSubTab)}
+        topContent={
+          <div className="px-3.5 py-2 flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <GitCompare className="w-4 h-4 text-cyan-400 shrink-0" />
+              {selectedSector && (
+                <button
+                  type="button"
+                  onClick={() => handleSelectSector(null)}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-cyan-500/15 border border-cyan-500/40 text-cyan-300 text-[11px] font-semibold hover:bg-cyan-500/25"
+                  title="Clear sector filter"
                 >
-                  <span
-                    className="w-2 h-2 rounded-full shrink-0"
-                    style={{ backgroundColor: COLORS[idx % COLORS.length] }}
-                  />
-                  <span className="text-slate-100">{sym}</span>
-                  {selected.length > 1 && (
+                  {selectedSector}
+                  <X className="w-3 h-3" />
+                </button>
+              )}
+
+              {/* Inline Selected Peer Chips */}
+              <div className="flex flex-wrap items-center gap-1.5">
+                {selected.map((sym, idx) => (
+                  <div
+                    key={sym}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-700 text-xs font-semibold"
+                  >
+                    <span
+                      className="w-2 h-2 rounded-full shrink-0"
+                      style={{ backgroundColor: COLORS[idx % COLORS.length] }}
+                    />
+                    <span className="text-slate-100">{sym}</span>
+                    {selected.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={() => removeSymbol(sym)}
+                        className="text-slate-500 hover:text-rose-400"
+                        title={`Remove ${sym}`}
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+
+              {/* Inline + Add controls */}
+              {selected.length < 4 && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <select
+                    value=""
+                    onChange={(e) => {
+                      if (e.target.value) addSymbol(e.target.value);
+                    }}
+                    className="px-2 py-1 rounded-lg bg-slate-950 border border-slate-700 text-[11px] text-slate-200 max-w-[180px]"
+                  >
+                    <option value="">
+                      {selectedSector
+                        ? `+ ${selectedSector} (${dropdownPool.length})...`
+                        : `+ Watchlist (${dropdownPool.length})...`}
+                    </option>
+                    {dropdownPool.map((w) => (
+                      <option key={w.symbol} value={w.symbol}>
+                        {w.symbol}
+                        {w.name && w.name !== w.symbol ? ` — ${w.name}` : ""}
+                      </option>
+                    ))}
+                  </select>
+
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      addSymbol(customTicker);
+                      setCustomTicker("");
+                    }}
+                    className="inline-flex items-center gap-1"
+                  >
+                    <input
+                      type="text"
+                      value={customTicker}
+                      onChange={(e) => setCustomTicker(e.target.value)}
+                      placeholder="Add ticker..."
+                      className="w-24 px-2 py-1 rounded-lg bg-slate-950 border border-slate-700 text-[11px] text-slate-100 focus:outline-none focus:border-cyan-500"
+                    />
                     <button
-                      type="button"
-                      onClick={() => removeSymbol(sym)}
-                      className="text-slate-500 hover:text-rose-400"
-                      title={`Remove ${sym}`}
+                      type="submit"
+                      className="p-1 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-500/40 text-cyan-300"
+                      title="Add ticker"
                     >
-                      <X className="w-3 h-3" />
+                      <Plus className="w-3.5 h-3.5" />
                     </button>
-                  )}
+                  </form>
                 </div>
-              ))}
+              )}
             </div>
 
-            {/* Inline + Add controls */}
-            {selected.length < 4 && (
-              <div className="flex flex-wrap items-center gap-1.5">
-                <select
-                  value=""
-                  onChange={(e) => {
-                    if (e.target.value) addSymbol(e.target.value);
-                  }}
-                  className="px-2 py-1 rounded-lg bg-slate-950 border border-slate-700 text-[11px] text-slate-200 max-w-[180px]"
-                >
-                  <option value="">
-                    {selectedSector
-                      ? `+ ${selectedSector} (${dropdownPool.length})...`
-                      : `+ Watchlist (${dropdownPool.length})...`}
-                  </option>
-                  {dropdownPool.map((w) => (
-                    <option key={w.symbol} value={w.symbol}>
-                      {w.symbol}
-                      {w.name && w.name !== w.symbol ? ` — ${w.name}` : ""}
-                    </option>
-                  ))}
-                </select>
+            {/* Right Controls: Sector & Lenses Toggle + On-Demand Gemini */}
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setShowPickerDrawer((v) => !v)}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-medium transition ${
+                  showPickerDrawer || selectedSector
+                    ? "bg-cyan-500/15 border-cyan-500/40 text-cyan-300"
+                    : "bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200"
+                }`}
+              >
+                <Layers className="w-3.5 h-3.5" />
+                <span>Sector &amp; Lenses</span>
+                {activeLens && (
+                  <span className="px-1 py-0.5 rounded bg-cyan-500/20 text-[9.5px] text-cyan-200">
+                    {PEER_LENSES.find((l) => l.id === activeLens)?.label.split(" ")[0]}
+                  </span>
+                )}
+              </button>
 
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    addSymbol(customTicker);
-                    setCustomTicker("");
-                  }}
-                  className="inline-flex items-center gap-1"
+              {aiReview ? (
+                <button
+                  type="button"
+                  onClick={scrollToAdvisor}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border bg-emerald-500/15 border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/25 text-[11px] font-semibold transition"
+                  title="Jump to Gemini Peer Comparison Advisor"
                 >
-                  <input
-                    type="text"
-                    value={customTicker}
-                    onChange={(e) => setCustomTicker(e.target.value)}
-                    placeholder="Add ticker..."
-                    className="w-24 px-2 py-1 rounded-lg bg-slate-950 border border-slate-700 text-[11px] text-slate-100 focus:outline-none focus:border-cyan-500"
-                  />
-                  <button
-                    type="submit"
-                    className="p-1 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-500/40 text-cyan-300"
-                    title="Add ticker"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                  </button>
-                </form>
-              </div>
-            )}
-          </div>
-
-          {/* Right Controls: Sector & Lenses Toggle + On-Demand Gemini */}
-          <div className="flex flex-wrap items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => setShowPickerDrawer((v) => !v)}
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-medium transition ${
-                showPickerDrawer || selectedSector
-                  ? "bg-cyan-500/15 border-cyan-500/40 text-cyan-300"
-                  : "bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200"
-              }`}
-            >
-              <Layers className="w-3.5 h-3.5" />
-              <span>Sector &amp; Lenses</span>
-              {activeLens && (
-                <span className="px-1 py-0.5 rounded bg-cyan-500/20 text-[9.5px] text-cyan-200">
-                  {PEER_LENSES.find((l) => l.id === activeLens)?.label.split(" ")[0]}
-                </span>
+                  <Trophy className="w-3.5 h-3.5" />
+                  Top Pick: {aiReview.top_pick}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => void handleGenerateAi(false)}
+                  disabled={selected.length < 2 || aiLoading}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-cyan-300 text-[11px] font-semibold disabled:opacity-50 transition"
+                >
+                  <Sparkles className={`w-3.5 h-3.5 ${aiLoading ? "animate-spin" : ""}`} />
+                  {aiLoading ? "Comparing..." : "Compare with Gemini"}
+                </button>
               )}
-            </button>
-
-            {aiReview ? (
-              <button
-                type="button"
-                onClick={scrollToAdvisor}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border bg-emerald-500/15 border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/25 text-[11px] font-semibold transition"
-                title="Jump to Gemini Peer Comparison Advisor"
-              >
-                <Trophy className="w-3.5 h-3.5" />
-                Top Pick: {aiReview.top_pick}
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => void handleGenerateAi(false)}
-                disabled={selected.length < 2 || aiLoading}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-cyan-300 text-[11px] font-semibold disabled:opacity-50 transition"
-              >
-                <Sparkles className={`w-3.5 h-3.5 ${aiLoading ? "animate-spin" : ""}`} />
-                {aiLoading ? "Comparing..." : "Compare with Gemini"}
-              </button>
-            )}
+            </div>
           </div>
-        </div>
+        }
+        tabs={[
+          {
+            id: "xray",
+            label: "X-Ray & Verdict",
+            icon: <FlaskConical className="w-3.5 h-3.5" />,
+          },
+          {
+            id: "matrix",
+            label: "Metrics Matrix",
+            icon: <GitCompare className="w-3.5 h-3.5" />,
+          },
+          {
+            id: "performance",
+            label: "Relative Performance",
+            icon: <TrendingUp className="w-3.5 h-3.5" />,
+          },
+        ]}
+      />
 
+      <div className="relative isolate z-0 space-y-3.5">
         {/* Collapsible Sector & Peer Lenses Panel */}
         {showPickerDrawer && (
-          <div className="pt-2.5 border-t border-slate-800 space-y-3">
+          <div className="bg-[#0d1424] border border-slate-800 rounded-xl p-3 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-1.5">
                 <span className="text-[10.5px] font-bold uppercase tracking-wider text-slate-500 mr-1">
@@ -1243,7 +1266,6 @@ export const ComparePage: React.FC<Props> = ({
             )}
           </div>
         )}
-      </div>
 
       {error && (
         <div className="p-3 rounded-lg bg-rose-500/10 border border-rose-500/30 text-xs text-rose-300">
@@ -1428,110 +1450,73 @@ export const ComparePage: React.FC<Props> = ({
             })}
           </div>
 
-          {/* 3-Tab Sub-Navigation Strip */}
-          <div className="bg-[#0d1424] border border-slate-800 rounded-xl px-3 py-2 flex flex-wrap items-center justify-between gap-2.5">
-            <div className="inline-flex flex-wrap items-center gap-1 rounded-lg bg-slate-950 p-1 border border-slate-800">
-              <button
-                type="button"
-                onClick={() => setSubTab("xray")}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition ${
-                  subTab === "xray"
-                    ? "bg-cyan-500/20 text-cyan-200 border border-cyan-500/40"
-                    : "text-slate-400 hover:text-slate-200 border border-transparent"
-                }`}
-              >
-                <FlaskConical className="w-3.5 h-3.5" />
-                X-Ray &amp; Verdict
-              </button>
-              <button
-                type="button"
-                onClick={() => setSubTab("matrix")}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition ${
-                  subTab === "matrix"
-                    ? "bg-cyan-500/20 text-cyan-200 border border-cyan-500/40"
-                    : "text-slate-400 hover:text-slate-200 border border-transparent"
-                }`}
-              >
-                <GitCompare className="w-3.5 h-3.5" />
-                Metrics Matrix
-              </button>
-              <button
-                type="button"
-                onClick={() => setSubTab("performance")}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition ${
-                  subTab === "performance"
-                    ? "bg-cyan-500/20 text-cyan-200 border border-cyan-500/40"
-                    : "text-slate-400 hover:text-slate-200 border border-transparent"
-                }`}
-              >
-                <TrendingUp className="w-3.5 h-3.5" />
-                Relative Performance
-              </button>
-            </div>
-
-            {subTab === "matrix" && (
-              <div className="flex flex-wrap items-center gap-1.5">
-                {METRIC_CATEGORIES.map((cat) => {
-                  const active = metricCategory === cat.id;
-                  return (
-                    <button
-                      key={cat.id}
-                      type="button"
-                      onClick={() => setMetricCategory(cat.id)}
-                      className={`px-2 py-1 rounded-md border text-[11px] font-medium transition ${
-                        active
-                          ? "bg-cyan-500/20 border-cyan-500/50 text-cyan-300"
-                          : "bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200"
-                      }`}
-                    >
-                      {cat.label}
-                    </button>
-                  );
-                })}
-                <button
-                  type="button"
-                  onClick={() => setDifferencesOnly((d) => !d)}
-                  title="Hide rows where all selected peers are within 3% of each other"
-                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md border text-[11px] font-semibold transition ${
-                    differencesOnly
-                      ? "bg-emerald-500/20 border-emerald-500/45 text-emerald-200"
-                      : "bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200"
-                  }`}
-                >
-                  <SlidersHorizontal className="w-3 h-3" />
-                  Differences Only
-                </button>
-              </div>
-            )}
-
-            {subTab === "performance" && (
-              <div className="flex flex-wrap items-center gap-2">
-                <div className="inline-flex rounded-lg border border-slate-800 bg-slate-950 p-0.5 text-[11px]">
-                  {(["3M", "6M", "1Y"] as const).map((p) => (
-                    <button
-                      key={p}
-                      type="button"
-                      onClick={() => setPerfPeriod(p)}
-                      className={`px-2.5 py-1 rounded-md font-semibold transition ${
-                        perfPeriod === p ? "bg-cyan-500/20 text-cyan-200" : "text-slate-400 hover:text-slate-200"
-                      }`}
-                    >
-                      {p}
-                    </button>
-                  ))}
+          {/* Tab-Specific Filter Controls (Matrix & Relative Performance) */}
+          {(subTab === "matrix" || subTab === "performance") && (
+            <div className="bg-[#0d1424] border border-slate-800 rounded-xl px-3 py-2 flex flex-wrap items-center justify-between gap-2.5">
+              {subTab === "matrix" && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {METRIC_CATEGORIES.map((cat) => {
+                    const active = metricCategory === cat.id;
+                    return (
+                      <button
+                        key={cat.id}
+                        type="button"
+                        onClick={() => setMetricCategory(cat.id)}
+                        className={`px-2 py-1 rounded-md border text-[11px] font-medium transition ${
+                          active
+                            ? "bg-cyan-500/20 border-cyan-500/50 text-cyan-300"
+                            : "bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200"
+                        }`}
+                      >
+                        {cat.label}
+                      </button>
+                    );
+                  })}
+                  <button
+                    type="button"
+                    onClick={() => setDifferencesOnly((d) => !d)}
+                    title="Hide rows where all selected peers are within 3% of each other"
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md border text-[11px] font-semibold transition ${
+                      differencesOnly
+                        ? "bg-emerald-500/20 border-emerald-500/45 text-emerald-200"
+                        : "bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200"
+                    }`}
+                  >
+                    <SlidersHorizontal className="w-3 h-3" />
+                    Differences Only
+                  </button>
                 </div>
-                <label className="inline-flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer select-none">
-                  <input
-                    type="checkbox"
-                    checked={includeSpy}
-                    onChange={(e) => setIncludeSpy(e.target.checked)}
-                    className="rounded border-slate-600 bg-slate-900 text-cyan-400 focus:ring-0"
-                  />
-                  <span>SPY Baseline</span>
-                </label>
-              </div>
-            )}
-          </div>
+              )}
+
+              {subTab === "performance" && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="inline-flex rounded-lg border border-slate-800 bg-slate-950 p-0.5 text-[11px]">
+                    {(["3M", "6M", "1Y"] as const).map((p) => (
+                      <button
+                        key={p}
+                        type="button"
+                        onClick={() => setPerfPeriod(p)}
+                        className={`px-2.5 py-1 rounded-md font-semibold transition ${
+                          perfPeriod === p ? "bg-cyan-500/20 text-cyan-200" : "text-slate-400 hover:text-slate-200"
+                        }`}
+                      >
+                        {p}
+                      </button>
+                    ))}
+                  </div>
+                  <label className="inline-flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={includeSpy}
+                      onChange={(e) => setIncludeSpy(e.target.checked)}
+                      className="rounded border-slate-600 bg-slate-900 text-cyan-400 focus:ring-0"
+                    />
+                    <span>SPY Baseline</span>
+                  </label>
+                </div>
+              )}
+            </div>
+          )}
 
           {/* TAB 1: X-RAY & VERDICT */}
           {subTab === "xray" && (
@@ -2176,6 +2161,7 @@ export const ComparePage: React.FC<Props> = ({
           )}
         </div>
       )}
+      </div>
     </div>
   );
 };

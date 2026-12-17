@@ -343,7 +343,7 @@ export const PortfolioAnalyticsPanels: React.FC<Props> = ({
                 <tr>
                   <td colSpan={9} className="py-8 text-center text-slate-500">
                     {transactions.length === 0
-                      ? "No logged trades or cash events yet. Buy, trim, deposit, or promote from Pre-Buy Pad to track history."
+                      ? "No logged trades or cash events yet. Buy, trim, deposit, or promote from Antechamber to track history."
                       : "No transactions match this filter."}
                   </td>
                 </tr>

@@ -18,6 +18,7 @@ import {
   Swords,
   Zap,
 } from "lucide-react";
+import { FolderTabShell, type FolderTabItem } from "../../../core/components/FolderTabBar";
 import { sidequestApi } from "../api";
 import type {
   SidequestCompendiumResponse,
@@ -461,102 +462,99 @@ export const SidequestCompendiumView: React.FC<Props> = ({
   return (
     <div className="space-y-4">
       {/* Top Compendium Bar */}
-      <div className="bg-[#0d1424] border border-slate-800 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-3">
-          <div className="inline-flex flex-wrap rounded-lg bg-slate-950 border border-slate-800 p-0.5 text-xs">
-            {hasCreatures && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => setSubTab("paldex")}
-                  className={`px-3 py-1.5 rounded-md font-semibold flex items-center gap-1.5 ${
-                    subTab === "paldex"
-                      ? "bg-amber-500/20 text-amber-200 border border-amber-500/40"
-                      : "text-slate-400 hover:text-slate-200"
-                  }`}
-                >
-                  <Flame className="w-3.5 h-3.5" /> Dex &amp; Work Finder ({pals.length})
-                </button>
-                {capabilities?.breeding !== false && (
-                  <button
-                    type="button"
-                    onClick={() => setSubTab("breeding")}
-                    className={`px-3 py-1.5 rounded-md font-semibold flex items-center gap-1.5 ${
-                      subTab === "breeding"
-                        ? "bg-amber-500/20 text-amber-200 border border-amber-500/40"
-                        : "text-slate-400 hover:text-slate-200"
-                    }`}
-                  >
-                    <Dna className="w-3.5 h-3.5" /> Breeding
-                  </button>
+      <FolderTabShell
+        accent="amber"
+        ariaLabel="Compendium sections"
+        activeTab={subTab}
+        onTabChange={(id) =>
+          setSubTab(id as "paldex" | "breeding" | "passives" | "lab" | "encyclopedia")
+        }
+        tabs={(() => {
+          const items: FolderTabItem[] = [];
+          if (hasCreatures) {
+            items.push({
+              id: "paldex",
+              label: "Dex & Work Finder",
+              icon: <Flame className="w-3.5 h-3.5" />,
+              badge: (
+                <span className="px-1.5 py-0.5 rounded bg-slate-950/80 text-[10px] text-slate-300 tabular-nums">
+                  {pals.length}
+                </span>
+              ),
+            });
+            if (capabilities?.breeding !== false) {
+              items.push({
+                id: "breeding",
+                label: "Breeding",
+                icon: <Dna className="w-3.5 h-3.5" />,
+              });
+            }
+            items.push({
+              id: "passives",
+              label: "Passive Traits",
+              icon: <Zap className="w-3.5 h-3.5" />,
+              badge: (
+                <span className="px-1.5 py-0.5 rounded bg-slate-950/80 text-[10px] text-slate-300 tabular-nums">
+                  {Object.keys(passivesMap).length}
+                </span>
+              ),
+            });
+            if (labResearch.length > 0 && capabilities?.lab_research !== false) {
+              items.push({
+                id: "lab",
+                label: "Lab Research",
+                icon: <FlaskConical className="w-3.5 h-3.5" />,
+                badge: (
+                  <span className="px-1.5 py-0.5 rounded bg-slate-950/80 text-[10px] text-slate-300 tabular-nums">
+                    {labDoneSet.size}/{labResearch.length}
+                  </span>
+                ),
+              });
+            }
+          }
+          items.push({
+            id: "encyclopedia",
+            label: "Encyclopedia",
+            icon: <BookOpen className="w-3.5 h-3.5" />,
+            badge: (
+              <span className="px-1.5 py-0.5 rounded bg-slate-950/80 text-[10px] text-slate-300 tabular-nums">
+                {entries.length}
+              </span>
+            ),
+          });
+          return items;
+        })()}
+        rightSlot={
+          <div className="flex flex-wrap items-center gap-3">
+            {hasCreatures ? (
+              <div className="text-xs text-slate-400 tabular-nums">
+                Captured:{" "}
+                <strong className="text-emerald-300">
+                  {capturedTotal}/{pals.length}
+                </strong>
+                {ownedPals.length > 0 && (
+                  <span className="ml-2 text-sky-300">· {ownedPals.length} in Roster</span>
                 )}
-                <button
-                  type="button"
-                  onClick={() => setSubTab("passives")}
-                  className={`px-3 py-1.5 rounded-md font-semibold flex items-center gap-1.5 ${
-                    subTab === "passives"
-                      ? "bg-amber-500/20 text-amber-200 border border-amber-500/40"
-                      : "text-slate-400 hover:text-slate-200"
-                  }`}
-                >
-                  <Zap className="w-3.5 h-3.5" /> Passive Traits ({Object.keys(passivesMap).length})
-                </button>
-                {labResearch.length > 0 && capabilities?.lab_research !== false && (
-                  <button
-                    type="button"
-                    onClick={() => setSubTab("lab")}
-                    className={`px-3 py-1.5 rounded-md font-semibold flex items-center gap-1.5 ${
-                      subTab === "lab"
-                        ? "bg-amber-500/20 text-amber-200 border border-amber-500/40"
-                        : "text-slate-400 hover:text-slate-200"
-                    }`}
-                  >
-                    <FlaskConical className="w-3.5 h-3.5" /> Lab Research ({labDoneSet.size}/{labResearch.length})
-                  </button>
-                )}
-              </>
+              </div>
+            ) : (
+              <div className="text-xs text-slate-400">
+                {gameName || "Game"} Encyclopedia ·{" "}
+                <strong className="text-amber-300">{entries.length}</strong> searchable entries
+              </div>
             )}
-            <button
-              type="button"
-              onClick={() => setSubTab("encyclopedia")}
-              className={`px-3 py-1.5 rounded-md font-semibold flex items-center gap-1.5 ${
-                subTab === "encyclopedia"
-                  ? "bg-amber-500/20 text-amber-200 border border-amber-500/40"
-                  : "text-slate-400 hover:text-slate-200"
-              }`}
-            >
-              <BookOpen className="w-3.5 h-3.5" /> Encyclopedia ({entries.length})
-            </button>
+
+            {onOpenSaveSync && (
+              <button
+                type="button"
+                onClick={onOpenSaveSync}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/40 text-sky-200 text-xs font-semibold"
+              >
+                <HardDrive className="w-3.5 h-3.5" /> Sync Save Progress
+              </button>
+            )}
           </div>
-
-          {hasCreatures ? (
-            <div className="text-xs text-slate-400 tabular-nums">
-              Captured:{" "}
-              <strong className="text-emerald-300">
-                {capturedTotal}/{pals.length}
-              </strong>
-              {ownedPals.length > 0 && (
-                <span className="ml-2 text-sky-300">· {ownedPals.length} in Roster</span>
-              )}
-            </div>
-          ) : (
-            <div className="text-xs text-slate-400">
-              {gameName || "Game"} Encyclopedia ·{" "}
-              <strong className="text-amber-300">{entries.length}</strong> searchable entries
-            </div>
-          )}
-        </div>
-
-        {onOpenSaveSync && (
-          <button
-            type="button"
-            onClick={onOpenSaveSync}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/40 text-sky-200 text-xs font-semibold"
-          >
-            <HardDrive className="w-3.5 h-3.5" /> Sync Save Progress
-          </button>
-        )}
-      </div>
+        }
+      />
 
       {subTab === "paldex" ? (
         <div className="space-y-4">

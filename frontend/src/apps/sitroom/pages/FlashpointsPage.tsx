@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Activity, ArrowRight, ChevronDown, ChevronRight, ExternalLink, FileText, Flame, Globe, MapPin, Plane, Plus, Radar, Radio, ShieldAlert, Trash2, TrendingUp, WifiOff, Zap } from "lucide-react";
+import { folderTabClass } from "../../../core/components/FolderTabBar";
 import { THEATER_LABELS, alertBadgeStyle, crossCheckVerdictStyle, formatRelativeTime, severityBadgeStyle, sitroomApi } from "../api";
 import { GlobalBriefCard } from "../components/GlobalBriefCard";
 import { MarketImpactStrip } from "../components/MarketImpactStrip";
@@ -260,7 +261,7 @@ export const FlashpointsPage: React.FC<Props> = ({
               <Flame className="w-4 h-4 text-rose-400 shrink-0" />
               <span className="text-sm font-semibold text-slate-100">Situation Desk</span>
               <span className="text-[11px] text-slate-400 hidden sm:inline truncate">
-                Global PDB, flashpoint radar, odds &amp; book impact
+                Abiding Planet, flashpoint radar, odds &amp; book impact
               </span>
               {fabAlerts.length > 0 && (
                 <button
@@ -470,19 +471,17 @@ export const FlashpointsPage: React.FC<Props> = ({
           ref={lowerTabsRef}
           className="bg-[#0d1424] border border-slate-800 rounded-xl overflow-hidden"
         >
-          <div className="px-3 pt-2 flex flex-wrap items-center justify-between gap-2 bg-slate-950/35 border-b border-slate-800/80">
-            <div className="flex flex-wrap items-center gap-1">
+          <div className="px-3.5 pt-1.5 flex flex-wrap items-end justify-between gap-2 bg-slate-950/75 border-b border-slate-800/80">
+            <div className="flex flex-wrap items-end gap-1" role="tablist" aria-label="Situation Desk panels">
               <button
                 type="button"
+                role="tab"
+                aria-selected={deskTab === "radar"}
                 onClick={() => setDeskTab("radar")}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-t-lg border border-b-0 text-xs font-semibold transition ${
-                  deskTab === "radar"
-                    ? "bg-[#0d1424] border-slate-700 text-cyan-200 -mb-px pb-[7px]"
-                    : "bg-slate-900/40 border-transparent text-slate-400 hover:text-slate-200"
-                }`}
+                className={folderTabClass(deskTab === "radar", "cyan")}
               >
                 <span>Flashpoint Radar</span>
-                <span className="px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-[10px] tabular-nums text-slate-300">
+                <span className="px-1.5 py-0.5 rounded bg-slate-950/80 text-[10px] tabular-nums text-slate-300">
                   {radar?.alerts.length ?? 0}
                 </span>
                 {untrackedEmerging.length > 0 && (
@@ -494,12 +493,10 @@ export const FlashpointsPage: React.FC<Props> = ({
 
               <button
                 type="button"
+                role="tab"
+                aria-selected={deskTab === "crosscheck"}
                 onClick={() => setDeskTab("crosscheck")}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-t-lg border border-b-0 text-xs font-semibold transition ${
-                  deskTab === "crosscheck"
-                    ? "bg-[#0d1424] border-slate-700 text-cyan-200 -mb-px pb-[7px]"
-                    : "bg-slate-900/40 border-transparent text-slate-400 hover:text-slate-200"
-                }`}
+                className={folderTabClass(deskTab === "crosscheck", "cyan")}
               >
                 <span>Cross-Check</span>
                 {globalCrossCheck?.verdict_label && (
@@ -515,45 +512,39 @@ export const FlashpointsPage: React.FC<Props> = ({
 
               <button
                 type="button"
+                role="tab"
+                aria-selected={deskTab === "odds"}
                 onClick={() => setDeskTab("odds")}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-t-lg border border-b-0 text-xs font-semibold transition ${
-                  deskTab === "odds"
-                    ? "bg-[#0d1424] border-slate-700 text-cyan-200 -mb-px pb-[7px]"
-                    : "bg-slate-900/40 border-transparent text-slate-400 hover:text-slate-200"
-                }`}
+                className={folderTabClass(deskTab === "odds", "cyan")}
               >
                 <span>Prediction Odds</span>
-                <span className="px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-[10px] tabular-nums text-slate-300">
+                <span className="px-1.5 py-0.5 rounded bg-slate-950/80 text-[10px] tabular-nums text-slate-300">
                   {pmData?.markets.length ?? 0}
                 </span>
               </button>
 
               <button
                 type="button"
+                role="tab"
+                aria-selected={deskTab === "markets"}
                 onClick={() => setDeskTab("markets")}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-t-lg border border-b-0 text-xs font-semibold transition ${
-                  deskTab === "markets"
-                    ? "bg-[#0d1424] border-slate-700 text-cyan-200 -mb-px pb-[7px]"
-                    : "bg-slate-900/40 border-transparent text-slate-400 hover:text-slate-200"
-                }`}
+                className={folderTabClass(deskTab === "markets", "cyan")}
               >
                 <span>Markets &amp; Book</span>
-                <span className="px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-[10px] tabular-nums text-slate-300">
+                <span className="px-1.5 py-0.5 rounded bg-slate-950/80 text-[10px] tabular-nums text-slate-300">
                   {marketsTabCount}
                 </span>
               </button>
 
               <button
                 type="button"
+                role="tab"
+                aria-selected={deskTab === "telemetry"}
                 onClick={() => setDeskTab("telemetry")}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-t-lg border border-b-0 text-xs font-semibold transition ${
-                  deskTab === "telemetry"
-                    ? "bg-[#0d1424] border-slate-700 text-cyan-200 -mb-px pb-[7px]"
-                    : "bg-slate-900/40 border-transparent text-slate-400 hover:text-slate-200"
-                }`}
+                className={folderTabClass(deskTab === "telemetry", "cyan")}
               >
                 <span>Physical &amp; Filings</span>
-                <span className="px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-[10px] tabular-nums text-slate-300">
+                <span className="px-1.5 py-0.5 rounded bg-slate-950/80 text-[10px] tabular-nums text-slate-300">
                   {telemetryAlertBadge}
                 </span>
               </button>

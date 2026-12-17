@@ -1,5 +1,6 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
+  ArrowRight,
   Bell,
   BookmarkPlus,
   Check,
@@ -16,6 +17,7 @@ import {
   Gamepad2,
   Globe,
   HelpCircle,
+  ListTodo,
   Loader2,
   Mail,
   MessageSquare,
@@ -32,7 +34,10 @@ import {
   ShieldAlert,
   Sparkles,
   Square,
+  Star,
+  StickyNote,
   Sun,
+  Terminal,
   Trash2,
   Trophy,
   Volume2,
@@ -40,9 +45,12 @@ import {
   Zap,
 } from "lucide-react";
 import { metisApi } from "../metis/api";
+import { SLASH_COMMANDS, getContextChips } from "../metis/shortcuts";
 import type { MetisController } from "../metis/useMetisController";
 import type { MetisActionCard, MetisMemory, MetisNudge, MetisSpeedMode, MetisThreadMessage } from "../metis/types";
 import { FormattedMarkdown } from "./FormattedMarkdown";
+import { MetisPhrasesPopover } from "./MetisPhrasesPopover";
+import { MetisTasksTab } from "./MetisTasksTab";
 
 function inferTickerFromMessage(
   msg: MetisThreadMessage,
@@ -107,11 +115,6 @@ const NUDGE_CAT_LABELS: Record<string, string> = {
   reminder: "Reminder",
 };
 
-import {
-  BellRing as TaskBellIcon,
-  Clock as TaskClockIcon,
-  ListTodo as TaskListIcon,
-} from "lucide-react";
 import type { MetisTask } from "../metis/types";
 
 function fmtTaskDue(dueAt: string | null | undefined): string {
@@ -153,9 +156,10 @@ interface Props {
   variant?: "drawer" | "stage";
   theme?: MetisStageTheme;
   onNavigateMain?: (hash: string) => void;
+  requestedTab?: { tab: MetisTab; seq: number } | null;
 }
 
-type MetisTab = "chat" | "arcade" | "memory" | "comms";
+export type MetisTab = "chat" | "tasks" | "arcade" | "memory" | "comms";
 
 const MEMORY_CATEGORIES = [
   { value: "investing_rule", label: "Investing Rule" },
@@ -171,10 +175,13 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
   variant = "drawer",
   theme,
   onNavigateMain,
+  requestedTab = null,
 }) => {
   const isStage = variant === "stage";
   const [activeTab, setActiveTab] = useState<MetisTab>("chat");
   const [chatInput, setChatInput] = useState("");
+  const [phrasesOpen, setPhrasesOpen] = useState(false);
+  const [slashIndex, setSlashIndex] = useState(0);
   const [resolvingId, setResolvingId] = useState<number | null>(null);
   const [statusNotice, setStatusNotice] = useState<{ ok: boolean; text: string } | null>(null);
 
@@ -195,37 +202,44 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
   const [expandedNudgeIds, setExpandedNudgeIds] = useState<Record<number, boolean>>({});
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [capturingKey, setCapturingKey] = useState<string | null>(null);
-  const [taskInput, setTaskInput] = useState("");
-  const [taskDueInput, setTaskDueInput] = useState("");
-  const [taskBusy, setTaskBusy] = useState(false);
-  const [taskFilter, setTaskFilter] = useState<"open" | "done">("open");
-  const [taskError, setTaskError] = useState<string | null>(null);
 
-  const handleQuickAddTask = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const raw = taskInput.trim();
-    if (!raw || taskBusy) return;
-    setTaskBusy(true);
-    setTaskError(null);
-    try {
-      const cleanedTitle = raw
-        .replace(/^(?:new\s+reminder|reminder|new\s+to-?do|to-?do|new\s+task|task)\s*(?::|-+|—)\s*/i, "")
-        .replace(/^["'\u201c]+|["'\u201d]+$/g, "")
-        .trim();
-      await controller.createTask({
-        title: cleanedTitle || raw,
-        due_at: taskDueInput.trim() || null,
-        source: "user",
-      });
-      setTaskInput("");
-      setTaskDueInput("");
-      setTaskFilter("open");
-    } catch (exc) {
-      setTaskError(exc instanceof Error ? exc.message : "Could not add reminder");
-    } finally {
-      setTaskBusy(false);
+  const chatTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  useEffect(() => {
+    if (requestedTab?.tab) {
+      setActiveTab(requestedTab.tab);
     }
-  };
+  }, [requestedTab]);
+
+  const contextChips = useMemo(
+    () => getContextChips(controller.activeContext),
+    [controller.activeContext]
+  );
+
+  const slashMatches = useMemo(() => {
+    const trimmed = chatInput.trimStart();
+    if (!trimmed.startsWith("/") || trimmed.includes("\n")) return [];
+    const cmdPart = trimmed.split(/\s+/)[0].toLowerCase();
+    return SLASH_COMMANDS.filter((s) => s.cmd.startsWith(cmdPart));
+  }, [chatInput]);
+
+  useEffect(() => {
+    setSlashIndex(0);
+  }, [slashMatches.length]);
+
+  const overdueTaskCount = useMemo(
+    () => controller.tasks.filter((t) => t.status === "open" && t.is_overdue).length,
+    [controller.tasks]
+  );
+
+  const lastAssistantMsgId = useMemo(() => {
+    for (let i = controller.messages.length - 1; i >= 0; i--) {
+      if (controller.messages[i].role === "assistant") {
+        return controller.messages[i].id;
+      }
+    }
+    return null;
+  }, [controller.messages]);
 
   const handleTaskNudgeAction = async (
     nudgeId: number,
@@ -233,16 +247,21 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
     mode: "done" | "1h" | "tomorrow"
   ) => {
     const rawId = actionHash.startsWith("task:") ? Number(actionHash.slice(5)) : NaN;
-    if (!Number.isFinite(rawId) || rawId <= 0) return;
     try {
-      if (mode === "done") {
-        await controller.completeTask(rawId);
+      if (Number.isFinite(rawId) && rawId > 0) {
+        if (mode === "done") {
+          await controller.completeTask(rawId);
+        } else {
+          await controller.snoozeTask(rawId, mode);
+        }
+        await controller.dismissNudge(nudgeId);
+      } else if (mode === "done") {
+        await controller.dismissNudge(nudgeId);
       } else {
-        await controller.snoozeTask(rawId, mode);
+        await controller.snoozeNudge(nudgeId, mode);
       }
-      await controller.dismissNudge(nudgeId);
     } catch {
-      // ignore if task was already deleted
+      // ignore if task/nudge was already removed
     }
   };
 
@@ -371,11 +390,57 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
   };
 
   const handleSendChat = async (overrideText?: string, speedModeOverride?: MetisSpeedMode) => {
+    if (overrideText !== undefined && /\s$/.test(overrideText)) {
+      setChatInput(overrideText);
+      chatTextareaRef.current?.focus();
+      return;
+    }
     const txt = (overrideText ?? chatInput).trim();
     if (!txt) return;
     if (overrideText === undefined) setChatInput("");
+    setPhrasesOpen(false);
     shouldAutoScrollRef.current = true;
     await controller.sendChat(txt, speedModeOverride ? { speedModeOverride } : undefined);
+  };
+
+  const handleCreateTodoFromMessage = async (key: string, msg: MetisThreadMessage, prevMsg?: MetisThreadMessage) => {
+    setCapturingKey(key);
+    try {
+      const sym = inferTickerFromMessage(msg, prevMsg);
+      const titleCandidate = inferCaptureTitle(msg, prevMsg, sym)
+        .replace(/^Metis\s+/i, "Follow up: ")
+        .slice(0, 140);
+      await controller.createTask({
+        title: titleCandidate || "Follow up on Metis note",
+        notes: msg.content.slice(0, 400),
+        app_tag: String(controller.activeContext?.active_app || "").toLowerCase() === "stocks" ? "alpha" : String(controller.activeContext?.active_app || "").toLowerCase(),
+        source: "chat_action",
+      });
+      setCopiedKey(key);
+      window.setTimeout(() => setCopiedKey((prev) => (prev === key ? null : prev)), 1800);
+    } finally {
+      setCapturingKey(null);
+    }
+  };
+
+  const handlePinMessageToDeskPad = async (key: string, msg: MetisThreadMessage, prevMsg?: MetisThreadMessage) => {
+    setCapturingKey(key);
+    try {
+      const sym = inferTickerFromMessage(msg, prevMsg);
+      const title = inferCaptureTitle(msg, prevMsg, sym);
+      const firstBody = msg.content
+        .split(/\r?\n/)
+        .map((l) => l.replace(/^#+\s*/, "").trim())
+        .filter(Boolean)
+        .slice(0, 2)
+        .join(" ")
+        .slice(0, 180);
+      await controller.appendToDeskPad(`• ${title}: ${firstBody}`);
+      setCopiedKey(key);
+      window.setTimeout(() => setCopiedKey((prev) => (prev === key ? null : prev)), 1800);
+    } finally {
+      setCapturingKey(null);
+    }
   };
 
   const handleArcadeCall = async (
@@ -604,6 +669,92 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
   };
 
   const renderCard = (c: MetisActionCard) => {
+    if (c.kind === "task") {
+      const liveTask =
+        c.task_id != null
+          ? controller.tasks.find((t) => t.id === c.task_id) ?? c.task
+          : c.task;
+      if (liveTask) {
+        const dueTxt = fmtTaskDue(liveTask.due_at);
+        return (
+          <div
+            key={c.id}
+            className={`sm:col-span-2 flex items-center justify-between gap-2 rounded-xl border ${cls.border} ${cls.sub} px-3 py-2`}
+          >
+            <div className="flex items-center gap-2 min-w-0 flex-1">
+              <button
+                type="button"
+                onClick={() => void controller.toggleTaskDone(liveTask)}
+                title={liveTask.status === "done" ? "Reopen" : "Complete"}
+                className={`w-4 h-4 rounded border flex items-center justify-center shrink-0 transition ${
+                  liveTask.status === "done"
+                    ? "border-emerald-500 bg-emerald-500/20 text-emerald-300"
+                    : "border-slate-600 hover:border-cyan-400 text-transparent hover:text-cyan-300"
+                }`}
+              >
+                <Check className="w-3 h-3" />
+              </button>
+              <div className="min-w-0 flex-1">
+                <div className={`truncate font-semibold ${isStage ? "text-sm" : "text-xs"} ${liveTask.status === "done" ? "line-through text-slate-500" : cls.textPrimary}`}>
+                  {liveTask.title}
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-slate-400">
+                  <span className={liveTask.priority === 1 ? "text-rose-300 font-bold" : "text-cyan-300 font-semibold"}>
+                    P{liveTask.priority ?? 2}
+                  </span>
+                  {dueTxt ? (
+                    <span className={liveTask.is_overdue ? "text-rose-300 font-semibold" : "text-slate-300"}>
+                      · {dueTxt}
+                    </span>
+                  ) : (
+                    <span>· To-Do</span>
+                  )}
+                  {liveTask.app_tag && <span>· #{liveTask.app_tag}</span>}
+                </div>
+              </div>
+            </div>
+            <div className="flex items-center gap-1 shrink-0">
+              {liveTask.status === "open" && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => void controller.toggleTaskPin(liveTask)}
+                    title={liveTask.pinned_today ? "Unpin Top 3" : "Pin to Today's Top 3"}
+                    className={`p-1 rounded ${liveTask.pinned_today ? "text-amber-400" : "text-slate-500 hover:text-amber-300"}`}
+                  >
+                    <Star className={`w-3.5 h-3.5 ${liveTask.pinned_today ? "fill-amber-400" : ""}`} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void controller.snoozeTask(liveTask.id, "1h")}
+                    title="Snooze 1h"
+                    className="px-1.5 py-0.5 rounded border border-slate-700 text-[10px] text-slate-300 hover:text-amber-200"
+                  >
+                    1h
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void controller.snoozeTask(liveTask.id, "tomorrow")}
+                    title="Snooze to tomorrow 9am"
+                    className="px-1.5 py-0.5 rounded border border-slate-700 text-[10px] text-slate-300 hover:text-amber-200"
+                  >
+                    Tmrw
+                  </button>
+                </>
+              )}
+              <button
+                type="button"
+                onClick={() => void controller.deleteTask(liveTask.id)}
+                title="Delete task"
+                className="p-1 text-slate-500 hover:text-rose-400"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        );
+      }
+    }
     const isExternal = /^https?:\/\//i.test(c.action_hash || "");
     return (
       <button
@@ -747,17 +898,26 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
 
       {/* Sub-Tabs */}
       <div className="flex flex-wrap items-center justify-between gap-2 shrink-0">
-        <div className={`inline-flex rounded-lg border p-0.5 ${cls.sub} ${cls.border} ${isStage ? "text-sm" : "text-xs"} font-semibold`}>
+        <div className={`inline-flex flex-wrap rounded-lg border p-0.5 ${cls.sub} ${cls.border} ${isStage ? "text-sm" : "text-xs"} font-semibold`}>
           {(
             [
-              { id: "chat", label: "Live & Chat", icon: MessageSquare },
-              { id: "arcade", label: "Gaming & Arcade", icon: Gamepad2 },
+              { id: "chat", label: "Live & Chat", icon: MessageSquare, badge: 0, overdue: false },
+              {
+                id: "tasks",
+                label: "Tasks",
+                icon: ListTodo,
+                badge: controller.openTaskCount,
+                overdue: overdueTaskCount > 0,
+              },
+              { id: "arcade", label: "Arcade", icon: Gamepad2, badge: 0, overdue: false },
               {
                 id: "memory",
-                label: `Memory & Nudges${controller.unreadNudgeCount > 0 ? ` (${controller.unreadNudgeCount})` : ""}`,
+                label: "Memory & Nudges",
                 icon: Bell,
+                badge: controller.unreadNudgeCount,
+                overdue: false,
               },
-              { id: "comms", label: "Comms & Rules", icon: Mail },
+              { id: "comms", label: "Comms & Rules", icon: Mail, badge: 0, overdue: false },
             ] as const
           ).map((t) => {
             const Icon = t.icon;
@@ -772,7 +932,18 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
                 }`}
               >
                 <Icon className={isStage ? "w-4 h-4" : "w-3.5 h-3.5"} />
-                {t.label}
+                <span>{t.label}</span>
+                {t.badge > 0 && (
+                  <span
+                    className={`px-1.5 py-0 rounded-full text-[10px] font-bold tabular-nums ${
+                      t.overdue
+                        ? "bg-rose-500/25 text-rose-200 border border-rose-500/40"
+                        : "bg-cyan-500/20 text-cyan-200"
+                    }`}
+                  >
+                    {t.badge}
+                  </span>
+                )}
               </button>
             );
           })}
@@ -976,7 +1147,31 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
                           )}
                         </div>
                       </button>
-                      <div className="flex items-center gap-1.5 shrink-0">
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => void handleTaskNudgeAction(n.id, n.action_hash || "", "done")}
+                          title="Mark done & clear nudge"
+                          className="rounded bg-emerald-500/15 border border-emerald-500/40 text-emerald-200 px-1.5 py-0.5 text-[10px] font-semibold hover:bg-emerald-500/25"
+                        >
+                          Done
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleTaskNudgeAction(n.id, n.action_hash || "", "1h")}
+                          title="Snooze 1h into Tasks"
+                          className="rounded bg-amber-500/15 border border-amber-500/40 text-amber-200 px-1.5 py-0.5 text-[10px] font-semibold hover:bg-amber-500/25"
+                        >
+                          1h
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleTaskNudgeAction(n.id, n.action_hash || "", "tomorrow")}
+                          title="Snooze to tomorrow 9am"
+                          className="rounded bg-slate-900 border border-slate-700 text-slate-300 px-1.5 py-0.5 text-[10px] hover:text-white"
+                        >
+                          Tmrw
+                        </button>
                         <button
                           type="button"
                           onClick={() =>
@@ -988,7 +1183,7 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
                         >
                           {n.thread_id ? "View" : "Ask"}
                         </button>
-                        {n.action_hash && onNavigateMain && (
+                        {n.action_hash && !n.action_hash.startsWith("task:") && onNavigateMain && (
                           <button
                             type="button"
                             onClick={() => {
@@ -1086,6 +1281,34 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
                           </button>
                           <button
                             type="button"
+                            disabled={capturingKey === `${msgKey}-todo`}
+                            onClick={() => void handleCreateTodoFromMessage(`${msgKey}-todo`, m, prevMsg)}
+                            className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border ${cls.badge} ${cls.textSecondary} hover:border-cyan-400/60 hover:text-cyan-200 transition disabled:opacity-50`}
+                            title="Create a To-Do item from this response"
+                          >
+                            {copiedKey === `${msgKey}-todo` ? (
+                              <Check className="w-3.5 h-3.5 text-emerald-400" />
+                            ) : (
+                              <ListTodo className="w-3.5 h-3.5 text-cyan-400" />
+                            )}
+                            {copiedKey === `${msgKey}-todo` ? "Added" : "→ To-Do"}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={capturingKey === `${msgKey}-pad`}
+                            onClick={() => void handlePinMessageToDeskPad(`${msgKey}-pad`, m, prevMsg)}
+                            className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border ${cls.badge} ${cls.textSecondary} hover:border-amber-400/60 hover:text-amber-200 transition disabled:opacity-50`}
+                            title="Append summary to Desk Scratchpad"
+                          >
+                            {copiedKey === `${msgKey}-pad` ? (
+                              <Check className="w-3.5 h-3.5 text-emerald-400" />
+                            ) : (
+                              <StickyNote className="w-3.5 h-3.5 text-amber-400" />
+                            )}
+                            {copiedKey === `${msgKey}-pad` ? "Pinned" : "→ Desk Pad"}
+                          </button>
+                          <button
+                            type="button"
                             disabled={capturingKey === `${msgKey}-mem`}
                             onClick={() =>
                               void handleCaptureMemory(
@@ -1153,6 +1376,23 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
                               )}
                             </span>
                           )}
+                        </div>
+                      )}
+                      {isAssistant && m.id === lastAssistantMsgId && m.quick_replies && m.quick_replies.length > 0 && !controller.chatLoading && (
+                        <div className="flex flex-wrap gap-1.5 pt-1">
+                          {m.quick_replies.map((qr) => (
+                            <button
+                              key={qr}
+                              type="button"
+                              onClick={() => void handleSendChat(qr)}
+                              className={`inline-flex items-center gap-1 rounded-full border border-violet-500/40 bg-violet-500/15 text-violet-100 font-medium hover:bg-violet-500/25 hover:border-violet-400 transition ${
+                                isStage ? "px-3 py-1 text-xs" : "px-2.5 py-0.5 text-[11px]"
+                              }`}
+                            >
+                              {qr}
+                              <ArrowRight className="w-3 h-3 opacity-75" />
+                            </button>
+                          ))}
                         </div>
                       )}
                     </div>
@@ -1292,10 +1532,46 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
             </div>
           )}
 
+          {/* App-Aware Context Strip + Saved Phrases */}
+          <div className="relative shrink-0 flex items-center gap-1.5 overflow-x-auto pb-0.5">
+            <MetisPhrasesPopover
+              open={phrasesOpen}
+              onClose={() => setPhrasesOpen(false)}
+              controller={controller}
+              onSelectPhrase={(prompt) => void handleSendChat(prompt)}
+              activeApp={String(controller.activeContext?.active_app || "")}
+            />
+            <button
+              type="button"
+              onClick={() => setPhrasesOpen((v) => !v)}
+              title="Open Saved Canned Phrases (add, edit, or 1-click send)"
+              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border shrink-0 text-[11px] font-semibold transition ${
+                phrasesOpen
+                  ? "border-amber-400/70 bg-amber-500/20 text-amber-200"
+                  : "border-slate-700 bg-slate-900/90 text-amber-300 hover:border-amber-500/50"
+              }`}
+            >
+              <Zap className="w-3 h-3" />
+              Phrases
+            </button>
+            {contextChips.map((chip) => (
+              <button
+                key={chip.label}
+                type="button"
+                disabled={controller.chatLoading}
+                onClick={() => void handleSendChat(chip.prompt)}
+                className="px-2 py-0.5 rounded-full border border-cyan-500/30 bg-cyan-500/10 text-cyan-200 text-[11px] font-medium whitespace-nowrap shrink-0 hover:bg-cyan-500/20 transition disabled:opacity-45"
+                title={chip.prompt}
+              >
+                {chip.label}
+              </button>
+            ))}
+          </div>
+
           {(() => {
             const liveWebAllowed = cfg?.web_search_enabled !== false;
             return (
-              <div className={`shrink-0 flex items-center justify-between gap-2 pt-1.5 border-t ${cls.divider}`}>
+              <div className={`shrink-0 flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t ${cls.divider}`}>
                 <div className="inline-flex items-center gap-1 rounded-lg border border-slate-800 bg-slate-950/70 p-0.5">
                   <button
                     type="button"
@@ -1337,7 +1613,7 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
                     type="button"
                     onClick={() => controller.setSpeedMode("deep")}
                     disabled={controller.chatLoading}
-                    title="Deep mode: exposes all 19 Metis tools, live catalyst/extended quotes, and full reasoning budget"
+                    title="Deep mode: exposes all Metis tools, live catalyst/extended quotes, and full reasoning budget"
                     className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-semibold transition ${
                       isStage ? "text-xs" : "text-[10.5px]"
                     } ${
@@ -1350,15 +1626,31 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
                     Deep
                   </button>
                 </div>
-                <span className={`${isStage ? "text-xs" : "text-[10px]"} ${cls.textMuted}`}>
-                  {controller.speedMode === "fast"
-                    ? "Pruned tools · low thinking · streamed"
-                    : controller.speedMode === "web"
-                      ? liveWebAllowed
-                        ? "Direct web search · cited synthesis · streamed"
-                        : "Web search disabled in Comms & Rules"
-                      : "All 19 tools · full reasoning"}
-                </span>
+
+                <div className="inline-flex items-center gap-0.5 rounded-lg border border-slate-800 bg-slate-950/70 p-0.5" title="Reply length style">
+                  <button
+                    type="button"
+                    onClick={() => controller.setReplyStyle("crisp")}
+                    className={`px-2 py-0.5 rounded-md text-[10.5px] font-semibold transition ${
+                      controller.replyStyle === "crisp"
+                        ? "bg-emerald-500/20 border border-emerald-500/45 text-emerald-200"
+                        : `${cls.textMuted} border border-transparent hover:text-slate-200`
+                    }`}
+                  >
+                    Crisp
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => controller.setReplyStyle("detailed")}
+                    className={`px-2 py-0.5 rounded-md text-[10.5px] font-semibold transition ${
+                      controller.replyStyle === "detailed"
+                        ? "bg-violet-500/20 border border-violet-500/45 text-violet-200"
+                        : `${cls.textMuted} border border-transparent hover:text-slate-200`
+                    }`}
+                  >
+                    Detailed
+                  </button>
+                </div>
               </div>
             );
           })()}
@@ -1368,13 +1660,62 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
               e.preventDefault();
               void handleSendChat();
             }}
-            className="shrink-0 flex items-end gap-1.5 pt-1"
+            className="relative shrink-0 flex items-end gap-1.5 pt-1"
           >
+            {slashMatches.length > 0 && (
+              <div className="absolute bottom-full left-0 right-0 mb-1.5 z-30 rounded-xl border border-slate-700 bg-[#0d1424] shadow-2xl p-2 space-y-1">
+                <div className="px-1.5 text-[10px] font-bold uppercase tracking-wider text-cyan-300 flex items-center gap-1">
+                  <Terminal className="w-3 h-3" />
+                  Slash Commands (Zero-LLM · Tab/Enter to pick)
+                </div>
+                {slashMatches.map((sc, idx) => (
+                  <button
+                    key={sc.cmd}
+                    type="button"
+                    onMouseDown={(ev) => {
+                      ev.preventDefault();
+                      setChatInput(sc.insertPrefix);
+                      chatTextareaRef.current?.focus();
+                    }}
+                    className={`w-full flex items-center justify-between gap-2 text-left rounded-lg px-2 py-1 text-xs transition ${
+                      idx === slashIndex ? "bg-cyan-500/20 text-cyan-100" : "hover:bg-slate-800/80 text-slate-200"
+                    }`}
+                  >
+                    <div className="min-w-0 truncate">
+                      <span className="font-mono font-bold text-cyan-300 mr-2">{sc.cmd}</span>
+                      <span className="text-[11px] text-slate-400">{sc.description}</span>
+                    </div>
+                    <span className="text-[10px] font-mono text-slate-500 shrink-0 hidden sm:inline">
+                      {sc.example}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
             <textarea
+              ref={chatTextareaRef}
               rows={2}
               value={chatInput}
               onChange={(e) => setChatInput(e.target.value)}
               onKeyDown={(e) => {
+                if (slashMatches.length > 0) {
+                  if (e.key === "ArrowDown") {
+                    e.preventDefault();
+                    setSlashIndex((i) => (i + 1) % slashMatches.length);
+                    return;
+                  }
+                  if (e.key === "ArrowUp") {
+                    e.preventDefault();
+                    setSlashIndex((i) => (i - 1 + slashMatches.length) % slashMatches.length);
+                    return;
+                  }
+                  if (e.key === "Tab") {
+                    e.preventDefault();
+                    const picked = slashMatches[slashIndex] ?? slashMatches[0];
+                    if (picked) setChatInput(picked.insertPrefix);
+                    return;
+                  }
+                }
                 if (e.key === "Enter" && !e.shiftKey) {
                   e.preventDefault();
                   void handleSendChat();
@@ -1385,7 +1726,7 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
                   ? "Type a note into Live Voice... (Enter to send)"
                   : controller.speedMode === "web"
                     ? "Search the live web with Metis... (Enter to send)"
-                    : "Ask Metis anything... (Enter to send, Ctrl+Space for Voice)"
+                    : "Ask Metis or type /todo, /remind, /timer, /pad, /go..."
               }
               className={`flex-1 min-w-0 resize-none rounded-xl border p-2.5 focus:outline-none select-text ${
                 isStage ? "text-lg" : "text-xs"
@@ -1446,7 +1787,12 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
         </div>
       )}
 
-      {/* TAB 2: GAMING & ARCADE */}
+      {/* TAB 2: TASKS & REMINDERS */}
+      {activeTab === "tasks" && (
+        <MetisTasksTab controller={controller} isStage={isStage} cls={cls} />
+      )}
+
+      {/* TAB 3: GAMING & ARCADE */}
       {activeTab === "arcade" && (
         <div className="flex-1 min-h-0 overflow-y-auto space-y-3 pr-1">
           {/* Interactive Arcade */}
@@ -1744,38 +2090,34 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
                         >
                           {copiedKey === `nudge-${n.id}` ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
                         </button>
-                        {n.category === "reminder" && n.action_hash?.startsWith("task:") && (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() => void handleTaskNudgeAction(n.id, n.action_hash, "done")}
-                              className={`px-1.5 py-0.5 rounded border border-emerald-500/40 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25 ${
-                                isStage ? "text-xs" : "text-[10px]"
-                              } font-semibold`}
-                            >
-                              Done
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => void handleTaskNudgeAction(n.id, n.action_hash, "1h")}
-                              className={`px-1.5 py-0.5 rounded border border-amber-500/40 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25 ${
-                                isStage ? "text-xs" : "text-[10px]"
-                              } font-semibold`}
-                            >
-                              Snooze 1h
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => void handleTaskNudgeAction(n.id, n.action_hash, "tomorrow")}
-                              className={`px-1.5 py-0.5 rounded border border-slate-700 bg-slate-900/70 text-slate-300 hover:text-white ${
-                                isStage ? "text-xs" : "text-[10px]"
-                              }`}
-                            >
-                              Tmrw
-                            </button>
-                          </>
-                        )}
-                        {n.action_hash && onNavigateMain && n.category !== "reminder" && (
+                        <button
+                          type="button"
+                          onClick={() => void handleTaskNudgeAction(n.id, n.action_hash || "", "done")}
+                          className={`px-1.5 py-0.5 rounded border border-emerald-500/40 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25 ${
+                            isStage ? "text-xs" : "text-[10px]"
+                          } font-semibold`}
+                        >
+                          Done
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleTaskNudgeAction(n.id, n.action_hash || "", "1h")}
+                          className={`px-1.5 py-0.5 rounded border border-amber-500/40 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25 ${
+                            isStage ? "text-xs" : "text-[10px]"
+                          } font-semibold`}
+                        >
+                          Snooze 1h
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleTaskNudgeAction(n.id, n.action_hash || "", "tomorrow")}
+                          className={`px-1.5 py-0.5 rounded border border-slate-700 bg-slate-900/70 text-slate-300 hover:text-white ${
+                            isStage ? "text-xs" : "text-[10px]"
+                          }`}
+                        >
+                          Tmrw
+                        </button>
+                        {n.action_hash && onNavigateMain && !n.action_hash.startsWith("task:") && (
                           <button
                             type="button"
                             onClick={() => {
@@ -1802,178 +2144,6 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
                 ))}
               </div>
             )}
-          </div>
-
-          {/* Reminders & To-Dos */}
-          <div className={`rounded-xl border ${cls.border} ${cls.sub} p-3.5 space-y-2.5`}>
-            <div className="flex items-center justify-between gap-2 flex-wrap">
-              <div className={`${isStage ? "text-base" : "text-xs"} font-bold text-slate-100 flex items-center gap-1.5`}>
-                <TaskListIcon className={`${isStage ? "w-4 h-4" : "w-3.5 h-3.5"} text-cyan-400`} />
-                Reminders &amp; To-Dos ({controller.openTaskCount} open)
-              </div>
-              <div className="flex items-center gap-1 rounded-lg border border-slate-800 bg-slate-950/60 p-0.5">
-                <button
-                  type="button"
-                  onClick={() => setTaskFilter("open")}
-                  className={`px-2 py-0.5 rounded ${isStage ? "text-xs" : "text-[10.5px]"} font-semibold transition ${
-                    taskFilter === "open" ? "bg-cyan-500/20 text-cyan-200" : "text-slate-400 hover:text-slate-200"
-                  }`}
-                >
-                  Open ({controller.tasks.filter((t) => t.status === "open").length})
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setTaskFilter("done")}
-                  className={`px-2 py-0.5 rounded ${isStage ? "text-xs" : "text-[10.5px]"} font-semibold transition ${
-                    taskFilter === "done" ? "bg-emerald-500/20 text-emerald-200" : "text-slate-400 hover:text-slate-200"
-                  }`}
-                >
-                  Done ({controller.tasks.filter((t) => t.status === "done").length})
-                </button>
-              </div>
-            </div>
-
-            <form onSubmit={handleQuickAddTask} className={`grid grid-cols-1 sm:grid-cols-6 gap-2 ${isStage ? "text-sm" : "text-xs"}`}>
-              <input
-                type="text"
-                value={taskInput}
-                onChange={(e) => setTaskInput(e.target.value)}
-                placeholder='Add reminder or to-do (e.g. "add reminders to metis")'
-                className={`sm:col-span-3 px-2.5 py-1.5 rounded-lg border select-text ${cls.input}`}
-              />
-              <input
-                type="text"
-                value={taskDueInput}
-                onChange={(e) => setTaskDueInput(e.target.value)}
-                placeholder="Due (optional: tomorrow 9am, 2h)"
-                className={`sm:col-span-2 px-2.5 py-1.5 rounded-lg border select-text ${cls.input}`}
-              />
-              <button
-                type="submit"
-                disabled={taskBusy || !taskInput.trim()}
-                className={`inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg font-bold disabled:opacity-45 ${cls.accentBtn}`}
-              >
-                <Plus className="w-3.5 h-3.5" />
-                Add
-              </button>
-            </form>
-            {taskError && (
-              <div className={`${isStage ? "text-xs" : "text-[11px]"} text-rose-400`}>{taskError}</div>
-            )}
-
-            {(() => {
-              const filteredTasks = controller.tasks.filter((t) =>
-                taskFilter === "done" ? t.status === "done" : t.status === "open"
-              );
-              if (filteredTasks.length === 0) {
-                return (
-                  <div className={`${isStage ? "text-sm" : "text-[11px]"} text-slate-500`}>
-                    {taskFilter === "open"
-                      ? 'No open reminders or to-dos. Try typing `new reminder - "check NVDA"` in chat or adding above.'
-                      : "No completed reminders yet."}
-                  </div>
-                );
-              }
-              return (
-                <div className="space-y-1.5">
-                  {filteredTasks.map((t: MetisTask) => (
-                    <div
-                      key={t.id}
-                      className={`flex items-start justify-between gap-2 rounded-lg border border-slate-800 bg-slate-950/55 px-3 py-2 ${isStage ? "text-sm" : "text-xs"}`}
-                    >
-                      <div className="flex items-start gap-2.5 min-w-0 flex-1">
-                        <button
-                          type="button"
-                          onClick={() => void controller.toggleTaskDone(t)}
-                          title={t.status === "done" ? "Reopen" : "Mark done"}
-                          className={`mt-0.5 w-4 h-4 rounded border flex items-center justify-center shrink-0 transition ${
-                            t.status === "done"
-                              ? "border-emerald-500 bg-emerald-500/20 text-emerald-300"
-                              : "border-slate-600 hover:border-cyan-400 text-transparent hover:text-cyan-300"
-                          }`}
-                        >
-                          <Check className="w-3 h-3" />
-                        </button>
-                        <div className="min-w-0 flex-1">
-                          <div className={`font-medium break-words ${t.status === "done" ? "line-through text-slate-500" : "text-slate-100"}`}>
-                            {t.title}
-                          </div>
-                          <div className="flex flex-wrap items-center gap-1.5 mt-1">
-                            {t.due_at ? (
-                              <span
-                                className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border ${
-                                  isStage ? "text-[11px]" : "text-[10px]"
-                                } ${
-                                  t.is_overdue
-                                    ? "border-rose-500/45 bg-rose-500/15 text-rose-200 font-semibold"
-                                    : "border-cyan-500/35 bg-cyan-500/10 text-cyan-200"
-                                }`}
-                              >
-                                {t.is_overdue ? <TaskBellIcon className="w-3 h-3" /> : <TaskClockIcon className="w-3 h-3" />}
-                                {t.is_overdue ? `Overdue · ${fmtTaskDue(t.due_at)}` : fmtTaskDue(t.due_at)}
-                              </span>
-                            ) : (
-                              <span className={`px-1.5 py-0.5 rounded border border-slate-700/80 bg-slate-900 text-slate-400 ${isStage ? "text-[11px]" : "text-[10px]"}`}>
-                                To-Do
-                              </span>
-                            )}
-                            {t.notes && (
-                              <span className={`${isStage ? "text-xs" : "text-[10.5px]"} text-slate-400 truncate max-w-[260px]`}>
-                                {t.notes}
-                              </span>
-                            )}
-                          </div>
-                        </div>
-                      </div>
-                      <div className="flex items-center gap-1 shrink-0">
-                        {t.status === "open" && (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() => void controller.snoozeTask(t.id, "15m")}
-                              title="Snooze 15m"
-                              className={`px-1.5 py-0.5 rounded border border-slate-700/80 text-slate-300 hover:border-amber-500/40 hover:text-amber-200 ${
-                                isStage ? "text-[11px]" : "text-[10px]"
-                              }`}
-                            >
-                              15m
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => void controller.snoozeTask(t.id, "1h")}
-                              title="Snooze 1 hour"
-                              className={`px-1.5 py-0.5 rounded border border-slate-700/80 text-slate-300 hover:border-amber-500/40 hover:text-amber-200 ${
-                                isStage ? "text-[11px]" : "text-[10px]"
-                              }`}
-                            >
-                              1h
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => void controller.snoozeTask(t.id, "tomorrow")}
-                              title="Snooze to tomorrow 9am"
-                              className={`px-1.5 py-0.5 rounded border border-slate-700/80 text-slate-300 hover:border-amber-500/40 hover:text-amber-200 ${
-                                isStage ? "text-[11px]" : "text-[10px]"
-                              }`}
-                            >
-                              Tmrw
-                            </button>
-                          </>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => void controller.deleteTask(t.id)}
-                          title="Delete task"
-                          className="p-1 text-slate-500 hover:text-rose-400"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              );
-            })()}
           </div>
 
           {/* Long-Term Mentor Memory */}

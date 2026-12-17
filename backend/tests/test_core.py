@@ -4606,6 +4606,11 @@ def test_system_settings_ui_theme_persistence_and_normalization(temp_db):
     assert res_ok.json()["ui_theme"] == "gruvbox"
     assert client.get("/api/system/settings").json()["ui_theme"] == "gruvbox"
 
+    for extra_theme in ("catppuccin", "rosepine", "dracula", "solarized", "copper", "everforest"):
+        res_extra = client.put("/api/system/settings", json={"ui_theme": extra_theme})
+        assert res_extra.status_code == 200
+        assert res_extra.json()["ui_theme"] == extra_theme
+
     res_bad = client.put("/api/system/settings", json={"ui_theme": "neon_invalid"})
     assert res_bad.status_code == 200
     assert res_bad.json()["ui_theme"] == "midnight"

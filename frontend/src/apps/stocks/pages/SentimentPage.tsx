@@ -431,7 +431,7 @@ export const SentimentPage: React.FC<Props> = ({
                 </p>
               </div>
 
-              {/* Inline News & YouTube Consensus Pills (Bridge to Market Scoop) */}
+              {/* Inline News & YouTube Consensus Pills (Bridge to Media Coverage) */}
               <div className="flex flex-wrap items-center gap-2 text-[11px]">
                 <button
                   type="button"
@@ -443,8 +443,8 @@ export const SentimentPage: React.FC<Props> = ({
                   }`}
                   title={
                     newsDigest
-                      ? `${newsDigest.summary} — Click to open Market Scoop → News & Filings`
-                      : "Open Market Scoop → News & Filings to generate AI News Pulse"
+                      ? `${newsDigest.summary} — Click to open Media Coverage → News & Filings`
+                      : "Open Media Coverage → News & Filings to generate AI News Pulse"
                   }
                 >
                   <Newspaper className="w-3 h-3 shrink-0" />
@@ -462,8 +462,8 @@ export const SentimentPage: React.FC<Props> = ({
                   }`}
                   title={
                     ytStats.total > 0
-                      ? `${ytStats.total} analyzed videos (${ytStats.bullish}B/${ytStats.neutral}N/${ytStats.bearish}Bear) — Click to open Market Scoop → Analyst Videos`
-                      : "Open Market Scoop → Analyst Videos to analyze macro creators"
+                      ? `${ytStats.total} analyzed videos (${ytStats.bullish}B/${ytStats.neutral}N/${ytStats.bearish}Bear) — Click to open Media Coverage → Analyst Videos`
+                      : "Open Media Coverage → Analyst Videos to analyze macro creators"
                   }
                 >
                   <Youtube className="w-3 h-3 shrink-0" />

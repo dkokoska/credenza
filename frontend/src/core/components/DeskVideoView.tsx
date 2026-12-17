@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import Hls from "hls.js";
 import {
   ExternalLink,
   Film,
@@ -73,11 +74,21 @@ interface ActivePlaybackItem {
 }
 
 interface ParsedVideoMedia {
-  kind: "iframe" | "video";
+  kind: "iframe" | "video" | "hls";
   embedUrl: string;
   externalUrl: string;
   thumbnailUrl?: string | null;
   providerLabel: string;
+}
+
+function isTwitchIframeSupported(): boolean {
+  if (typeof window === "undefined") return true;
+  const host = window.location.hostname || "127.0.0.1";
+  return (
+    window.location.protocol === "https:" ||
+    host === "localhost" ||
+    host === "127.0.0.1"
+  );
 }
 
 const VIDEO_PINS_STORAGE_KEY = "credenza_desk_video_pins";
@@ -231,16 +242,20 @@ function parseVideoInput(raw: string, autoplay: boolean): ParsedVideoMedia | nul
   }
 
   const parentHost = (typeof window !== "undefined" && window.location.hostname) || "localhost";
+  const useRelayForTwitch =
+    import.meta.env.VITE_DEMO_MODE !== "true" && !isTwitchIframeSupported();
 
   // Twitch channel, clip, or VOD
   if (host === "clips.twitch.tv") {
     const clipMatch = pathname.match(/^\/([a-zA-Z0-9_-]+)/i);
     if (clipMatch) {
       return {
-        kind: "iframe",
-        embedUrl: `https://clips.twitch.tv/embed?clip=${encodeURIComponent(clipMatch[1])}&parent=${encodeURIComponent(parentHost)}&autoplay=${autoplay}`,
+        kind: useRelayForTwitch ? "video" : "iframe",
+        embedUrl: useRelayForTwitch
+          ? `/api/media/twitch/clip/${encodeURIComponent(clipMatch[1])}.mp4`
+          : `https://clips.twitch.tv/embed?clip=${encodeURIComponent(clipMatch[1])}&parent=${encodeURIComponent(parentHost)}&autoplay=${autoplay}`,
         externalUrl: parsed.toString(),
-        providerLabel: "Twitch Clip",
+        providerLabel: useRelayForTwitch ? "Twitch Clip (Relay)" : "Twitch Clip",
       };
     }
   }
@@ -248,28 +263,34 @@ function parseVideoInput(raw: string, autoplay: boolean): ParsedVideoMedia | nul
     const clipMatch = pathname.match(/^\/[^/]+\/clip\/([a-zA-Z0-9_-]+)/i);
     if (clipMatch) {
       return {
-        kind: "iframe",
-        embedUrl: `https://clips.twitch.tv/embed?clip=${encodeURIComponent(clipMatch[1])}&parent=${encodeURIComponent(parentHost)}&autoplay=${autoplay}`,
+        kind: useRelayForTwitch ? "video" : "iframe",
+        embedUrl: useRelayForTwitch
+          ? `/api/media/twitch/clip/${encodeURIComponent(clipMatch[1])}.mp4`
+          : `https://clips.twitch.tv/embed?clip=${encodeURIComponent(clipMatch[1])}&parent=${encodeURIComponent(parentHost)}&autoplay=${autoplay}`,
         externalUrl: parsed.toString(),
-        providerLabel: "Twitch Clip",
+        providerLabel: useRelayForTwitch ? "Twitch Clip (Relay)" : "Twitch Clip",
       };
     }
     const vodMatch = pathname.match(/^\/videos\/(\d+)/i);
     if (vodMatch) {
       return {
-        kind: "iframe",
-        embedUrl: `https://player.twitch.tv/?video=${encodeURIComponent(vodMatch[1])}&parent=${encodeURIComponent(parentHost)}&autoplay=${autoplay}`,
+        kind: useRelayForTwitch ? "hls" : "iframe",
+        embedUrl: useRelayForTwitch
+          ? `/api/media/twitch/vod/${encodeURIComponent(vodMatch[1])}.m3u8`
+          : `https://player.twitch.tv/?video=${encodeURIComponent(vodMatch[1])}&parent=${encodeURIComponent(parentHost)}&autoplay=${autoplay}`,
         externalUrl: parsed.toString(),
-        providerLabel: "Twitch VOD",
+        providerLabel: useRelayForTwitch ? "Twitch VOD (HLS Relay)" : "Twitch VOD",
       };
     }
     const chMatch = pathname.match(/^\/([a-zA-Z0-9_]+)\/?$/);
     if (chMatch && !["directory", "videos", "downloads", "jobs"].includes(chMatch[1].toLowerCase())) {
       return {
-        kind: "iframe",
-        embedUrl: `https://player.twitch.tv/?channel=${encodeURIComponent(chMatch[1])}&parent=${encodeURIComponent(parentHost)}&autoplay=${autoplay}`,
+        kind: useRelayForTwitch ? "hls" : "iframe",
+        embedUrl: useRelayForTwitch
+          ? `/api/media/twitch/live/${encodeURIComponent(chMatch[1].toLowerCase())}.m3u8`
+          : `https://player.twitch.tv/?channel=${encodeURIComponent(chMatch[1])}&parent=${encodeURIComponent(parentHost)}&autoplay=${autoplay}`,
         externalUrl: parsed.toString(),
-        providerLabel: "Twitch",
+        providerLabel: useRelayForTwitch ? "Twitch Live (HLS Relay)" : "Twitch",
       };
     }
   }
@@ -340,6 +361,7 @@ export const DeskVideoView: React.FC<DeskVideoViewProps> = ({
   const [livePresets, setLivePresets] = useState<DeskLiveStreamPreset[]>(FALLBACK_LIVE_PRESETS);
   const [resolvingId, setResolvingId] = useState<string | null>(null);
   const [streamError, setStreamError] = useState<string | null>(null);
+  const [hlsError, setHlsError] = useState<string | null>(null);
   const [isActivelyPlaying, setIsActivelyPlaying] = useState(false);
   const videoElRef = useRef<HTMLVideoElement | null>(null);
   const prevStopSignalRef = useRef(stopSignal);
@@ -563,6 +585,49 @@ export const DeskVideoView: React.FC<DeskVideoViewProps> = ({
     }
     return parseVideoInput(activeItem.url, activeItem.autoplay);
   }, [activeItem]);
+
+  useEffect(() => {
+    setHlsError(null);
+    if (!isActivelyPlaying || parsedActive?.kind !== "hls" || !parsedActive.embedUrl) {
+      return;
+    }
+    const el = videoElRef.current;
+    if (!el) return;
+
+    let hls: Hls | null = null;
+    if (Hls.isSupported()) {
+      hls = new Hls({
+        enableWorker: true,
+        lowLatencyMode: true,
+        liveSyncDurationCount: 3,
+      });
+      hls.loadSource(parsedActive.embedUrl);
+      hls.attachMedia(el);
+      hls.on(Hls.Events.MANIFEST_PARSED, () => {
+        setHlsError(null);
+        el.play().catch(() => undefined);
+      });
+      hls.on(Hls.Events.ERROR, (_ev, data) => {
+        if (data.fatal) {
+          setHlsError("Twitch stream is offline or HLS relay could not load this stream.");
+        }
+      });
+    } else if (el.canPlayType("application/vnd.apple.mpegurl")) {
+      el.src = parsedActive.embedUrl;
+      const onErr = () =>
+        setHlsError("Twitch stream is offline or HLS relay could not load this stream.");
+      el.addEventListener("error", onErr, { once: true });
+      return () => el.removeEventListener("error", onErr);
+    } else {
+      setHlsError("HLS playback is not supported in this browser.");
+    }
+
+    return () => {
+      if (hls) {
+        hls.destroy();
+      }
+    };
+  }, [isActivelyPlaying, parsedActive?.kind, parsedActive?.embedUrl]);
 
   const isUrlPinned = useCallback(
     (url: string, presetId?: string) =>
@@ -1108,23 +1173,43 @@ export const DeskVideoView: React.FC<DeskVideoViewProps> = ({
                   </button>
                 </div>
               </div>
-            ) : parsedActive.kind === "video" ? (
-              <video
-                ref={videoElRef}
-                key={parsedActive.embedUrl}
-                src={parsedActive.embedUrl}
-                controls
-                autoPlay
-                playsInline
-                onPlay={() => {
-                  setIsActivelyPlaying(true);
-                  onPlaybackStart?.({
-                    title: activeItem.title,
-                    subtitle: activeItem.channel_name || activeItem.source,
-                  });
-                }}
-                className="w-full h-full bg-black object-contain"
-              />
+            ) : parsedActive.kind === "video" || parsedActive.kind === "hls" ? (
+              <div className="relative w-full h-full bg-black">
+                <video
+                  ref={videoElRef}
+                  key={parsedActive.embedUrl}
+                  src={parsedActive.kind === "video" ? parsedActive.embedUrl : undefined}
+                  controls
+                  autoPlay
+                  playsInline
+                  onError={() => {
+                    if (parsedActive.kind === "video") {
+                      setHlsError("Could not load direct video stream.");
+                    }
+                  }}
+                  onPlay={() => {
+                    setIsActivelyPlaying(true);
+                    onPlaybackStart?.({
+                      title: activeItem.title,
+                      subtitle: activeItem.channel_name || activeItem.source,
+                    });
+                  }}
+                  className="w-full h-full bg-black object-contain"
+                />
+                {hlsError && (
+                  <div className="absolute inset-0 bg-slate-950/90 flex flex-col items-center justify-center p-6 text-center gap-3">
+                    <div className="text-sm font-bold text-rose-300">{hlsError}</div>
+                    <a
+                      href={parsedActive.externalUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-bold"
+                    >
+                      Open on Twitch <ExternalLink className="w-3.5 h-3.5" />
+                    </a>
+                  </div>
+                )}
+              </div>
             ) : (
               <iframe
                 key={parsedActive.embedUrl}

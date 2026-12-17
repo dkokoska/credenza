@@ -2,6 +2,7 @@ import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } fr
 import { LayoutDashboard, LayoutGrid, X } from "lucide-react";
 import { coreApi, notifyAlphaLockChanged } from "../../core/api";
 import type { AppShellProps } from "../../core/types";
+import { FolderTabShell } from "../../core/components/FolderTabBar";
 import { StandardAgentWorkspace } from "../../core/components/StandardAgentWorkspace";
 import { api } from "./api";
 import { AcademyMetricDrawer, type AcademyMetricContext } from "./components/AcademyMetricDrawer";
@@ -99,14 +100,14 @@ const TAB_LABELS: Record<StockTab, string> = {
   lists: "Curated Themes",
   portfolio: "Portfolio",
   endgame: "Endgame",
-  prebuy: "Pre-Buy Pad",
+  prebuy: "Antechamber",
   markets: "Market Pulse",
   sentiment: "Market Pulse",
-  news: "Market Scoop",
-  youtube: "Market Scoop",
+  news: "Media Coverage",
+  youtube: "Media Coverage",
   academy: "Alpha Academy",
   compare: "Comparison Tool",
-  pt_builder: "PT Builder",
+  pt_builder: "Target Lock",
   stocks_agent: "Quant Agent",
   settings: "Scoring Settings",
   detail: "Home",
@@ -700,32 +701,23 @@ export const StocksApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
 
           {visitedTabs.has("dashboard") && (
             <div className={`${activeTab === "dashboard" ? "block" : "hidden"} space-y-4`}>
-              <div className="bg-[#0d1424] border border-slate-800 rounded-xl p-1.5 inline-flex items-center gap-1 text-xs">
-                <button
-                  type="button"
-                  onClick={() => setScreeningSubTab("screener")}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-semibold transition ${
-                    screeningSubTab === "screener"
-                      ? "bg-cyan-500/20 border border-cyan-500/45 text-cyan-200"
-                      : "border border-transparent text-slate-400 hover:text-slate-200"
-                  }`}
-                >
-                  <LayoutDashboard className="w-3.5 h-3.5" />
-                  Screening Room
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setScreeningSubTab("themes")}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-semibold transition ${
-                    screeningSubTab === "themes"
-                      ? "bg-cyan-500/20 border border-cyan-500/45 text-cyan-200"
-                      : "border border-transparent text-slate-400 hover:text-slate-200"
-                  }`}
-                >
-                  <LayoutGrid className="w-3.5 h-3.5" />
-                  Curated Themes
-                </button>
-              </div>
+              <FolderTabShell
+                ariaLabel="Screening Room sections"
+                activeTab={screeningSubTab}
+                onTabChange={(id) => setScreeningSubTab(id as "screener" | "themes")}
+                tabs={[
+                  {
+                    id: "screener",
+                    label: "Screening Room",
+                    icon: <LayoutDashboard className="w-3.5 h-3.5" />,
+                  },
+                  {
+                    id: "themes",
+                    label: "Curated Themes",
+                    icon: <LayoutGrid className="w-3.5 h-3.5" />,
+                  },
+                ]}
+              />
 
               {screeningSubTab === "screener" ? (
                 <DashboardPage

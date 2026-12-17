@@ -1512,6 +1512,9 @@ def build_daily_briefing(
                 "due_today_count": 0,
                 "upcoming_count": 0,
                 "todo_count": 0,
+                "pinned_today_count": 0,
+                "pinned_today_items": [],
+                "top_three_items": [],
                 "overdue_items": [],
                 "due_today_items": [],
                 "upcoming_items": [],
@@ -1674,11 +1677,19 @@ def format_daily_briefing_telegram(payload: Dict[str, Any]) -> str:
             t_bits.append(f"{int(tasks_sum['due_today_count'])} due today")
         if int(tasks_sum.get("todo_count") or 0) > 0:
             t_bits.append(f"{int(tasks_sum['todo_count'])} open to-dos")
+        if int(tasks_sum.get("pinned_today_count") or 0) > 0:
+            t_bits.append(f"{int(tasks_sum['pinned_today_count'])} Top 3 pinned")
         top_titles = [
             str(it.get("title") or "")
-            for it in (tasks_sum.get("overdue_items") or [])[:2] + (tasks_sum.get("due_today_items") or [])[:2]
+            for it in (tasks_sum.get("top_three_items") or [])[:3]
             if it.get("title")
         ]
+        if not top_titles:
+            top_titles = [
+                str(it.get("title") or "")
+                for it in (tasks_sum.get("overdue_items") or [])[:2] + (tasks_sum.get("due_today_items") or [])[:2]
+                if it.get("title")
+            ]
         head_txt = "; ".join(t_bits) if t_bits else f"{int(tasks_sum['open_count'])} open"
         if top_titles:
             head_txt += " — " + ", ".join(top_titles[:3])

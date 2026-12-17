@@ -20,6 +20,8 @@ import type {
   DeskLiveStreamPreset,
   DeskWeatherResponse,
   GreatReadArticle,
+  GreatReadReaderResponse,
+  GreatReadTldr,
   LocalLlmProbeResponse,
   ServerActionResponse,
   ServerHealthResponse,
@@ -60,9 +62,10 @@ const GREAT_READS_POOL: GreatReadArticle[] = [
     id: "gr-1",
     title: "The Second Act of Hyperscaler Capex: Grid Constraints and Custom Silicon",
     deck: "Why power interconnects and custom inference ASICs are reshaping 2027 margin durability across data-center infrastructure.",
-    url: "https://example.com/credenza-demo/hyperscaler-grid",
-    source: "Chronicle Longform",
-    kicker: "MARKETS & INFRASTRUCTURE",
+    url: "https://arstechnica.com/example-credenza-demo/hyperscaler-grid",
+    source: "Ars Technica",
+    kicker: "Deep Tech",
+    topic: "Tech",
     author: "Elena Vance",
     published_at: "2026-12-16T08:00:00Z",
     image_url: getDemoPhotoUrl(1),
@@ -70,29 +73,113 @@ const GREAT_READS_POOL: GreatReadArticle[] = [
   },
   {
     id: "gr-2",
-    title: "Slow-Braised Technique: Why Collagen Conversion Beats High Heat",
-    deck: "A practical kitchen field guide to holding stocks at 185°F, building gloss, and rescuing rushed weeknight reductions.",
-    url: "https://example.com/credenza-demo/slow-braised-science",
-    source: "Table & Fire",
-    kicker: "CULINARY CRAFT",
-    author: "Marco Bellini",
+    title: "Inside the Symbiotic Micro-Engines Driving Deep-Ocean Carbon Sinks",
+    deck: "How bioluminescent bacterial mats beneath hydrothermal vents recycle methane faster than climate models assumed.",
+    url: "https://quantamagazine.org/example-credenza-demo/deep-ocean-carbon",
+    source: "Quanta Magazine",
+    kicker: "Science & Math",
+    topic: "Science",
+    author: "Nadia Darwish",
     published_at: "2026-12-15T14:30:00Z",
     image_url: getDemoPhotoUrl(8),
-    read_minutes: 5,
+    read_minutes: 6,
   },
   {
     id: "gr-3",
-    title: "How Maritime Rerouting Around Chokepoints Shows Up in Freight Derivatives",
-    deck: "Reading container insurance spreads alongside naval escort dispatches before spot headlines catch up.",
-    url: "https://example.com/credenza-demo/maritime-chokepoints",
-    source: "Global Desk Review",
-    kicker: "GEOPOLITICS & SHIPPING",
-    author: "Nadia Darwish",
+    title: "Why Attention Felt Deeper Before Everything Was Indexed",
+    deck: "On notebooks, margin glosses, and the forgotten civic habit of returning to difficult essays a second time.",
+    url: "https://aeon.co/example-credenza-demo/deep-attention-notebooks",
+    source: "Aeon",
+    kicker: "Ideas & Philosophy",
+    topic: "Ideas",
+    author: "Julian Vance",
     published_at: "2026-12-14T11:15:00Z",
     image_url: getDemoPhotoUrl(7),
-    read_minutes: 6,
+    read_minutes: 8,
+  },
+  {
+    id: "gr-4",
+    title: "The Illuminated Cloud Atlases of Nineteenth-Century Meteorologists",
+    deck: "Hand-tinted lithographs that taught early mariners to read cirrus filaments before barometer radio networks existed.",
+    url: "https://publicdomainreview.org/example-credenza-demo/cloud-atlases",
+    source: "Public Domain Review",
+    kicker: "Archives & Art",
+    topic: "History & Art",
+    author: "Clara Hollis",
+    published_at: "2026-12-13T10:00:00Z",
+    image_url: getDemoPhotoUrl(3),
+    read_minutes: 5,
+  },
+  {
+    id: "gr-5",
+    title: "The Acoustic Tunnel Under an Old Hokkaido Freight Terminal",
+    deck: "Local railway engineers discovered a standing bass resonance that still hums whenever winter sea winds shift north.",
+    url: "https://atlasobscura.com/example-credenza-demo/acoustic-tunnel",
+    source: "Atlas Obscura",
+    kicker: "Curiosities & Places",
+    topic: "Curiosities",
+    author: "Kenji Sato",
+    published_at: "2026-12-12T09:15:00Z",
+    image_url: getDemoPhotoUrl(5),
+    read_minutes: 4,
   },
 ];
+
+function buildDemoReaderDoc(article: GreatReadArticle): GreatReadReaderResponse {
+  return {
+    id: article.id,
+    title: article.title,
+    deck: article.deck,
+    url: article.url,
+    source: article.source,
+    kicker: article.kicker,
+    topic: article.topic || "Ideas",
+    author: article.author,
+    published_at: article.published_at,
+    lead_image: article.image_url,
+    read_minutes: article.read_minutes,
+    word_count: 680,
+    cached: true,
+    blocks: [
+      {
+        type: "p",
+        text: `${article.deck} Across long-cycle notebooks and field dispatches, patterns emerge slowly before they crystallize into consensus.`,
+      },
+      {
+        type: "h2",
+        text: "Why the Signal First Appears at the Edges",
+      },
+      {
+        type: "p",
+        text: "Most observers notice structural shifts only once headline metrics move, yet practitioners close to the primary instruments usually see constraint bottlenecks months or years in advance.",
+      },
+      {
+        type: "blockquote",
+        text: "Precision comes from comparing primary measurements against first principles rather than chasing noisy daily commentary.",
+      },
+      {
+        type: "p",
+        text: "In Credenza Demo Mode, in-app reading renders sanitized typography cleanly alongside an on-demand 3-Bullet TL;DR and direct capture into your Metis Desk Pad.",
+      },
+    ],
+  };
+}
+
+function buildDemoTldr(article: GreatReadArticle): GreatReadTldr {
+  return {
+    headline_takeaway: article.deck,
+    bullets: [
+      `${article.source} highlights early structural constraints in ${article.kicker.toLowerCase()} before consensus catches up.`,
+      "Primary measurement discipline beats reactive short-term noise across complex systems.",
+      "Capture key takeaways directly into your Metis Desk Pad for synthesis alongside live workspace telemetry.",
+    ],
+    why_it_matters: "Separating durable underlying mechanics from passing headlines sharpens long-horizon judgment.",
+    model: "demo-sample",
+    provider: "demo",
+    generated_at: nowIso(),
+    cached: false,
+  };
+}
 
 function buildInitialCoreState(): CoreDemoState {
   const registeredApps = [
@@ -653,7 +740,8 @@ function buildDailyBriefing(st: CoreDemoState): DailyBriefingResponse {
     editorial: st.editorial,
     great_reads: {
       featured: GREAT_READS_POOL[st.greatReadsCursor % GREAT_READS_POOL.length],
-      more_reads: GREAT_READS_POOL,
+      more_reads: GREAT_READS_POOL.filter((_, i) => i !== st.greatReadsCursor % GREAT_READS_POOL.length).slice(0, 3),
+      articles: GREAT_READS_POOL,
       pool_count: GREAT_READS_POOL.length,
       cursor: st.greatReadsCursor,
       fetched_at: nowIso(),
@@ -676,13 +764,23 @@ function buildDailyBriefing(st: CoreDemoState): DailyBriefingResponse {
         due_today_count: 2,
         upcoming_count: 1,
         todo_count: 1,
+        pinned_today_count: 2,
+        pinned_today_items: [
+          { id: 1, title: "Review NVDA vs MSFT custom price target assumptions in Target Lock", due_at: nowIso(), is_overdue: false, priority: 1, app_tag: "alpha", pinned_today: true },
+          { id: 2, title: "Marinate wild salmon with white miso & ginger before 5:45 PM", due_at: nowIso(), is_overdue: false, priority: 2, app_tag: "chef", pinned_today: true },
+        ],
+        top_three_items: [
+          { id: 1, title: "Review NVDA vs MSFT custom price target assumptions in Target Lock", due_at: nowIso(), is_overdue: false, priority: 1, app_tag: "alpha", pinned_today: true },
+          { id: 2, title: "Marinate wild salmon with white miso & ginger before 5:45 PM", due_at: nowIso(), is_overdue: false, priority: 2, app_tag: "chef", pinned_today: true },
+          { id: 3, title: "Confirm Fenway seat section for Saturday afternoon game", due_at: nowIso(), is_overdue: false, priority: 2, app_tag: "wayfinder", pinned_today: false },
+        ],
         overdue_items: [],
         due_today_items: [
-          { id: 1, title: "Review MSFT Q4 capex & cloud margin assumptions in PT Builder", due_at: nowIso(), is_overdue: false },
-          { id: 2, title: "Marinate wild salmon with white miso & ginger before 5:45 PM", due_at: nowIso(), is_overdue: false },
+          { id: 1, title: "Review NVDA vs MSFT custom price target assumptions in Target Lock", due_at: nowIso(), is_overdue: false, priority: 1, app_tag: "alpha", pinned_today: true },
+          { id: 2, title: "Marinate wild salmon with white miso & ginger before 5:45 PM", due_at: nowIso(), is_overdue: false, priority: 2, app_tag: "chef", pinned_today: true },
         ],
-        upcoming_items: [{ id: 3, title: "Confirm Fenway seat section for Saturday afternoon game", due_at: nowIso(), is_overdue: false }],
-        todos: [{ id: 4, title: "Explore Sidequest Interactive Atlas pins in Frostspire Peaks", due_at: null }],
+        upcoming_items: [{ id: 3, title: "Confirm Fenway seat section for Saturday afternoon game", due_at: nowIso(), is_overdue: false, priority: 2, app_tag: "wayfinder", pinned_today: false }],
+        todos: [{ id: 4, title: "Explore Sidequest Interactive Atlas pins in Frostspire Peaks", due_at: null, priority: 3, app_tag: "sidequest", pinned_today: false }],
       },
     },
   };
@@ -948,9 +1046,11 @@ export function handleCoreDemoRequest(req: DemoParsedRequest): unknown | undefin
   }
 
   if (path === "/api/system/daily-briefing/great-reads") {
+    const idx = st.greatReadsCursor % GREAT_READS_POOL.length;
     const res: DailyBriefingGreatReads = {
-      featured: GREAT_READS_POOL[st.greatReadsCursor % GREAT_READS_POOL.length],
-      more_reads: GREAT_READS_POOL,
+      featured: GREAT_READS_POOL[idx],
+      more_reads: GREAT_READS_POOL.filter((_, i) => i !== idx).slice(0, 3),
+      articles: GREAT_READS_POOL,
       pool_count: GREAT_READS_POOL.length,
       cursor: st.greatReadsCursor,
       fetched_at: nowIso(),
@@ -962,14 +1062,28 @@ export function handleCoreDemoRequest(req: DemoParsedRequest): unknown | undefin
   if (path === "/api/system/daily-briefing/great-reads/cycle" && method === "POST") {
     st.greatReadsCursor = (st.greatReadsCursor + 1) % GREAT_READS_POOL.length;
     saveCoreState(st);
+    const idx = st.greatReadsCursor % GREAT_READS_POOL.length;
     return {
-      featured: GREAT_READS_POOL[st.greatReadsCursor],
-      more_reads: GREAT_READS_POOL,
+      featured: GREAT_READS_POOL[idx],
+      more_reads: GREAT_READS_POOL.filter((_, i) => i !== idx).slice(0, 3),
+      articles: GREAT_READS_POOL,
       pool_count: GREAT_READS_POOL.length,
       cursor: st.greatReadsCursor,
       fetched_at: nowIso(),
       stale: false,
     };
+  }
+
+  if (path === "/api/system/daily-briefing/great-reads/reader") {
+    const targetUrl = query.get("url") || "";
+    const art = GREAT_READS_POOL.find((a) => a.url === targetUrl) ?? GREAT_READS_POOL[0];
+    return buildDemoReaderDoc(art);
+  }
+
+  if (path === "/api/system/daily-briefing/great-reads/tldr" && method === "POST") {
+    const targetUrl = typeof (body as { url?: string })?.url === "string" ? (body as { url: string }).url : "";
+    const art = GREAT_READS_POOL.find((a) => a.url === targetUrl) ?? GREAT_READS_POOL[0];
+    return buildDemoTldr(art);
   }
 
   if (path === "/api/system/daily-briefing/editors-note" && method === "POST") {

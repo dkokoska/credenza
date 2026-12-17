@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { Activity, BookOpen, CheckCircle2, History, Plus, RefreshCw, RotateCcw, Save, ShieldCheck, Sliders, X } from "lucide-react";
+import { FolderTabShell } from "../../../core/components/FolderTabBar";
 import { api } from "../api";
 import {
   guardrailPrefsFromSettings,
@@ -48,12 +49,15 @@ function weightsMatch(a: PillarWeights, b: PillarWeights): boolean {
   );
 }
 
+type SettingsTab = "scoring" | "guardrails" | "playbook";
+
 export const SettingsPage: React.FC<Props> = ({
   onSaved,
   onSelectStock,
   focusSection,
   focusNonce,
 }) => {
+  const [activeTab, setActiveTab] = useState<SettingsTab>("scoring");
   const [settings, setSettings] = useState<SettingsModel | null>(null);
   const [overview, setOverview] = useState<ScoringOverviewResponse | null>(null);
   const [loadedBanner, setLoadedBanner] = useState<string | null>(null);
@@ -85,13 +89,16 @@ export const SettingsPage: React.FC<Props> = ({
   }, []);
 
   useEffect(() => {
-    if (focusSection === "playbook" && settings) {
-      setTimeout(() => {
-        document.getElementById("investor-playbook")?.scrollIntoView({
-          behavior: "smooth",
-          block: "start",
-        });
-      }, 60);
+    if (focusSection === "playbook") {
+      setActiveTab("playbook");
+      if (settings) {
+        setTimeout(() => {
+          document.getElementById("investor-playbook")?.scrollIntoView({
+            behavior: "smooth",
+            block: "start",
+          });
+        }, 60);
+      }
     }
   }, [focusSection, focusNonce, settings]);
 
@@ -306,13 +313,45 @@ export const SettingsPage: React.FC<Props> = ({
     : 0;
 
   return (
-    <div className="max-w-3xl space-y-6">
+    <div className="max-w-4xl space-y-5">
+      <FolderTabShell
+        ariaLabel="Scoring Settings sections"
+        activeTab={activeTab}
+        onTabChange={(id) => setActiveTab(id as SettingsTab)}
+        tabs={[
+          {
+            id: "scoring",
+            label: "Scoring & Weights",
+            icon: <Sliders className="w-3.5 h-3.5" />,
+            badge: liveSnapshot ? (
+              <span className="px-1.5 py-0.5 rounded bg-slate-950/80 text-[10px] text-slate-300 tabular-nums">
+                {liveSnapshot.scored_count} scored
+              </span>
+            ) : undefined,
+            dotColor: isDirty ? "amber" : undefined,
+            dotTitle: isDirty ? "Unsaved weight/threshold changes" : undefined,
+          },
+          {
+            id: "guardrails",
+            label: "Guardrails",
+            icon: <ShieldCheck className="w-3.5 h-3.5" />,
+          },
+          {
+            id: "playbook",
+            label: "Investor Playbook",
+            icon: <BookOpen className="w-3.5 h-3.5" />,
+          },
+        ]}
+      />
+
       {errorMsg && (
         <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/35 text-xs text-rose-300">
           {errorMsg}
         </div>
       )}
 
+      {activeTab === "scoring" && (
+      <div className="space-y-6">
       {liveSnapshot && (
         <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-5 space-y-3.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -676,6 +715,10 @@ export const SettingsPage: React.FC<Props> = ({
         )}
       </div>
 
+      </div>
+      )}
+
+      {activeTab === "guardrails" && (
       <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-5 space-y-4">
         <div className="space-y-1">
           <div className="flex items-center gap-2">
@@ -771,8 +814,10 @@ export const SettingsPage: React.FC<Props> = ({
           )}
         </div>
       </div>
+      )}
 
       {/* Investor Playbook & Style */}
+      {activeTab === "playbook" && (
       <div
         id="investor-playbook"
         className="bg-slate-900/70 border border-slate-800 rounded-xl p-5 space-y-4"
@@ -976,6 +1021,7 @@ export const SettingsPage: React.FC<Props> = ({
           )}
         </div>
       </div>
+      )}
     </div>
   );
 };

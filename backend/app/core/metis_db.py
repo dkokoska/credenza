@@ -31,6 +31,7 @@ DEFAULT_METIS_CONFIG: Dict[str, Any] = {
     "proactive_email_morning_digest": False,
     "telegram_nudge_filter": "all",  # "all" | "high_and_briefs" | "off"
     "web_search_enabled": True,
+    "reply_style": "crisp",
     # Gmail
     "gmail_enabled": False,
     "gmail_auth_mode": "app_password",  # "app_password" | "oauth2"
@@ -53,6 +54,7 @@ DEFAULT_METIS_CONFIG: Dict[str, Any] = {
 _VALID_VOICES = {"Aoede", "Puck", "Charon", "Kore", "Fenrir"}
 _VALID_GMAIL_MODES = {"app_password", "oauth2"}
 _VALID_TG_NUDGE_FILTERS = {"all", "high_and_briefs", "off"}
+_VALID_REPLY_STYLES = {"crisp", "detailed"}
 
 _UI_CMD_LOCK = threading.Lock()
 _UI_CMD_SEQ = 0
@@ -207,8 +209,66 @@ def init_metis_schema(conn: sqlite3.Connection) -> None:
         );
 
         CREATE INDEX IF NOT EXISTS idx_metis_tasks_status_due ON metis_tasks(status, due_at);
+
+        CREATE TABLE IF NOT EXISTS metis_phrases (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            label TEXT NOT NULL,
+            prompt TEXT NOT NULL,
+            app_scope TEXT NOT NULL DEFAULT 'all',
+            sort_order INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_metis_phrases_scope ON metis_phrases(app_scope, sort_order ASC, id ASC);
         """
     )
+
+    task_cols = {r["name"] for r in conn.execute("PRAGMA table_info(metis_tasks)").fetchall()}
+    if "priority" not in task_cols:
+        conn.execute("ALTER TABLE metis_tasks ADD COLUMN priority INTEGER NOT NULL DEFAULT 2")
+    if "app_tag" not in task_cols:
+        conn.execute("ALTER TABLE metis_tasks ADD COLUMN app_tag TEXT NOT NULL DEFAULT ''")
+    if "recurrence" not in task_cols:
+        conn.execute("ALTER TABLE metis_tasks ADD COLUMN recurrence TEXT NOT NULL DEFAULT ''")
+    if "pinned_today" not in task_cols:
+        conn.execute("ALTER TABLE metis_tasks ADD COLUMN pinned_today INTEGER NOT NULL DEFAULT 0")
+
+    msg_table = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='core_agent_messages'"
+    ).fetchone()
+    if msg_table is not None:
+        msg_cols = {r["name"] for r in conn.execute("PRAGMA table_info(core_agent_messages)").fetchall()}
+        if "quick_replies_json" not in msg_cols:
+            conn.execute(
+                "ALTER TABLE core_agent_messages ADD COLUMN quick_replies_json TEXT NOT NULL DEFAULT '[]'"
+            )
+
+    phrases_seeded_row = conn.execute(
+        "SELECT value FROM core_settings WHERE key = 'metis_phrases_seeded'"
+    ).fetchone()
+    if phrases_seeded_row is None:
+        now_p = datetime.now(timezone.utc).isoformat()
+        starter_phrases = [
+            ("Morning Brief", "Good morning, Metis", "all", 10),
+            ("Day Wrap", "How was our day, Metis?", "all", 20),
+            ("My Tasks Today", "List my overdue, due today, and Top 3 tasks.", "all", 30),
+            ("Stress-Test Trade", "Stress-test buying ", "alpha", 40),
+            ("Antechamber Check", "Which Antechamber setups are closest to strike price right now?", "alpha", 50),
+            ("Briefcase Pulse", "Give me a crisp Briefcase theater and homeland pulse.", "briefcase", 60),
+            ("Tonight's Dinner", "What's on the Chef plan for dinner tonight and do I need to thaw anything?", "chef", 70),
+        ]
+        for lbl, prm, sc, ord_val in starter_phrases:
+            conn.execute(
+                """
+                INSERT INTO metis_phrases (label, prompt, app_scope, sort_order, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (lbl, prm, sc, ord_val, now_p, now_p),
+            )
+        conn.execute(
+            "INSERT OR IGNORE INTO core_settings (key, value) VALUES ('metis_phrases_seeded', 'true')"
+        )
 
     seeded_row = conn.execute(
         "SELECT value FROM core_settings WHERE key = 'metis_seeded'"
@@ -288,6 +348,10 @@ def normalize_metis_config(raw: Any) -> Dict[str, Any]:
     tg_filt = str(raw.get("telegram_nudge_filter") or merged["telegram_nudge_filter"]).strip().lower()
     if tg_filt in _VALID_TG_NUDGE_FILTERS:
         merged["telegram_nudge_filter"] = tg_filt
+
+    r_style = str(raw.get("reply_style") or merged.get("reply_style") or "crisp").strip().lower()
+    if r_style in _VALID_REPLY_STYLES:
+        merged["reply_style"] = r_style
 
     for int_key, lo, hi in (
         ("auto_sleep_silence_sec", 15, 300),
@@ -380,6 +444,7 @@ def mask_metis_config(cfg: Dict[str, Any]) -> Dict[str, Any]:
         "proactive_sports_alerts": c["proactive_sports_alerts"],
         "proactive_email_morning_digest": c["proactive_email_morning_digest"],
         "telegram_nudge_filter": c["telegram_nudge_filter"],
+        "reply_style": c["reply_style"],
         "web_search_enabled": c["web_search_enabled"],
         "gmail_enabled": c["gmail_enabled"],
         "gmail_auth_mode": c["gmail_auth_mode"],
@@ -1433,7 +1498,15 @@ def parse_natural_due_at(
             target_et += timedelta(days=1)
         return _to_utc_iso(target_et)
 
-    # 4. Today / Tomorrow / Tmrw (+ optional time)
+    # 4. Today / Tomorrow / Tmrw / Weekend (+ optional time)
+    if norm in ("weekend", "this weekend"):
+        days_to_sat = (5 - now_et.weekday()) % 7
+        target_date = now_et.date() + timedelta(days=days_to_sat)
+        target_et = datetime(target_date.year, target_date.month, target_date.day, 10, 0, tzinfo=et_tz)
+        if target_et <= now_et:
+            target_et += timedelta(days=7)
+        return _to_utc_iso(target_et)
+
     m_day = _re.match(r"^(today|tomorrow|tmrw)(?:\s+(.+))?$", norm)
     if m_day:
         day_kw = m_day.group(1)
@@ -1585,8 +1658,102 @@ def parse_quick_task_command(
     }
 
 
+_VALID_RECURRENCES = {"", "daily", "weekdays", "weekly"}
+
+
+def _normalize_app_tag(raw: Optional[str]) -> str:
+    cleaned = _re.sub(r"[^a-z0-9_-]", "", str(raw or "").strip().lower())
+    return cleaned[:24]
+
+
+def _normalize_priority(raw: Any, default: int = 2) -> int:
+    try:
+        val = int(raw)
+    except (TypeError, ValueError):
+        return default
+    return max(1, min(3, val))
+
+
+def _normalize_recurrence(raw: Optional[str]) -> str:
+    val = str(raw or "").strip().lower()
+    if val in ("none", "once", "off"):
+        val = ""
+    if val not in _VALID_RECURRENCES:
+        raise ValueError("Recurrence must be '', 'daily', 'weekdays', or 'weekly'.")
+    return val
+
+
+def _compute_next_recurrence_due(
+    due_at: Optional[str],
+    recurrence: str,
+    now_utc: datetime,
+) -> str:
+    et_tz = _et_zone()
+    now_et = _ensure_utc(now_utc).astimezone(et_tz)
+    base_dt = _parse_iso_dt(due_at) if due_at else None
+    if base_dt is not None:
+        base_et = base_dt.astimezone(et_tz)
+        hour, minute = base_et.hour, base_et.minute
+        anchor_date = max(base_et.date(), now_et.date())
+    else:
+        hour, minute = 9, 0
+        anchor_date = now_et.date()
+
+    if recurrence == "weekly":
+        next_date = anchor_date + timedelta(days=7)
+    elif recurrence == "weekdays":
+        next_date = anchor_date + timedelta(days=1)
+        while next_date.weekday() >= 5:
+            next_date += timedelta(days=1)
+    else:  # daily
+        next_date = anchor_date + timedelta(days=1)
+
+    target_et = datetime(next_date.year, next_date.month, next_date.day, hour, minute, tzinfo=et_tz)
+    if target_et <= now_et:
+        target_et += timedelta(days=1)
+    return _to_utc_iso(target_et)
+
+
+def _enforce_top3_pin_limit(conn: sqlite3.Connection, *, keep_id: Optional[int] = None) -> None:
+    """Ensure at most 3 open tasks are pinned to Today's Top 3 by unpinning the oldest extra pin."""
+    rows = conn.execute(
+        "SELECT id FROM metis_tasks WHERE status = 'open' AND pinned_today = 1 ORDER BY updated_at DESC, id DESC"
+    ).fetchall()
+    kept: List[int] = []
+    if keep_id is not None:
+        kept.append(int(keep_id))
+    for r in rows:
+        rid = int(r["id"])
+        if rid not in kept:
+            kept.append(rid)
+    if len(kept) > 3:
+        drop_ids = kept[3:]
+        placeholders = ",".join("?" for _ in drop_ids)
+        conn.execute(f"UPDATE metis_tasks SET pinned_today = 0 WHERE id IN ({placeholders})", drop_ids)
+
+
+def _resolve_snooze_due_iso(preset_or_due: str = "1h", *, now_utc: Optional[datetime] = None) -> str:
+    now = _ensure_utc(now_utc)
+    p = (preset_or_due or "1h").strip().lower()
+    if p in ("15m", "15min", "15"):
+        return _to_utc_iso(now + timedelta(minutes=15))
+    if p in ("1h", "1hr", "60m"):
+        return _to_utc_iso(now + timedelta(hours=1))
+    if p in ("3h", "3hr"):
+        return _to_utc_iso(now + timedelta(hours=3))
+    if p in ("tomorrow", "1d", "tmrw"):
+        res = parse_natural_due_at("tomorrow 9am", now_utc=now)
+        if res:
+            return res
+    new_due = parse_natural_due_at(preset_or_due, now_utc=now)
+    if not new_due:
+        raise ValueError("Snooze target time cannot be empty.")
+    return new_due
+
+
 def _row_to_task(r: sqlite3.Row, now_utc: Optional[datetime] = None) -> Dict[str, Any]:
     now = _ensure_utc(now_utc)
+    keys = r.keys()
     due_at = str(r["due_at"]) if r["due_at"] else None
     status = str(r["status"] or "open")
     due_dt = _parse_iso_dt(due_at) if due_at else None
@@ -1599,6 +1766,10 @@ def _row_to_task(r: sqlite3.Row, now_utc: Optional[datetime] = None) -> Dict[str
         "kind": "reminder" if due_at else "todo",
         "due_at": due_at,
         "is_overdue": is_overdue,
+        "priority": int(r["priority"]) if "priority" in keys and r["priority"] is not None else 2,
+        "app_tag": str(r["app_tag"] or "") if "app_tag" in keys else "",
+        "recurrence": str(r["recurrence"] or "") if "recurrence" in keys else "",
+        "pinned_today": bool(r["pinned_today"]) if "pinned_today" in keys else False,
         "notified_at": str(r["notified_at"]) if r["notified_at"] else None,
         "completed_at": str(r["completed_at"]) if r["completed_at"] else None,
         "source": str(r["source"] or "user"),
@@ -1611,6 +1782,8 @@ def list_tasks(
     conn: sqlite3.Connection,
     *,
     status: Optional[str] = "open",
+    app_tag: Optional[str] = None,
+    pinned_only: bool = False,
     limit: int = 80,
     now_utc: Optional[datetime] = None,
 ) -> List[Dict[str, Any]]:
@@ -1620,8 +1793,15 @@ def list_tasks(
     if st in ("open", "done"):
         sql += " AND status = ?"
         params.append(st)
+    if app_tag and app_tag.strip():
+        sql += " AND LOWER(app_tag) = LOWER(?)"
+        params.append(_normalize_app_tag(app_tag))
+    if pinned_only:
+        sql += " AND pinned_today = 1"
     sql += (
         " ORDER BY CASE WHEN status = 'open' THEN 0 ELSE 1 END ASC, "
+        "pinned_today DESC, "
+        "priority ASC, "
         "CASE WHEN due_at IS NULL THEN 1 ELSE 0 END ASC, "
         "due_at ASC, id DESC LIMIT ?"
     )
@@ -1646,6 +1826,10 @@ def create_task(
     notes: str = "",
     due_at: Optional[str] = None,
     source: str = "user",
+    priority: int = 2,
+    app_tag: str = "",
+    recurrence: str = "",
+    pinned_today: bool = False,
     now_utc: Optional[datetime] = None,
 ) -> Dict[str, Any]:
     clean_title = (title or "").strip()[:200]
@@ -1653,16 +1837,23 @@ def create_task(
         raise ValueError("Task title is required.")
     clean_notes = (notes or "").strip()[:2000]
     normalized_due = parse_natural_due_at(due_at, now_utc=now_utc) if due_at else None
+    prio = _normalize_priority(priority, default=2)
+    tag = _normalize_app_tag(app_tag)
+    rec = _normalize_recurrence(recurrence)
+    pin_int = 1 if pinned_today else 0
     now_iso = _to_utc_iso(_ensure_utc(now_utc))
     cur = conn.execute(
         """
-        INSERT INTO metis_tasks (title, notes, status, due_at, notified_at, completed_at, source, created_at, updated_at)
-        VALUES (?, ?, 'open', ?, NULL, NULL, ?, ?, ?)
+        INSERT INTO metis_tasks (title, notes, status, due_at, priority, app_tag, recurrence, pinned_today, notified_at, completed_at, source, created_at, updated_at)
+        VALUES (?, ?, 'open', ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?)
         """,
-        (clean_title, clean_notes, normalized_due, (source or "user").strip()[:32], now_iso, now_iso),
+        (clean_title, clean_notes, normalized_due, prio, tag, rec, pin_int, (source or "user").strip()[:32], now_iso, now_iso),
     )
+    new_id = int(cur.lastrowid)
+    if pin_int:
+        _enforce_top3_pin_limit(conn, keep_id=new_id)
     conn.commit()
-    return get_task(conn, int(cur.lastrowid), now_utc=now_utc)  # type: ignore[return-value]
+    return get_task(conn, new_id, now_utc=now_utc)  # type: ignore[return-value]
 
 
 _UNSET = object()
@@ -1676,6 +1867,10 @@ def update_task(
     notes: Optional[str] = None,
     status: Optional[str] = None,
     due_at: Any = _UNSET,
+    priority: Optional[int] = None,
+    app_tag: Optional[str] = None,
+    recurrence: Optional[str] = None,
+    pinned_today: Optional[bool] = None,
     now_utc: Optional[datetime] = None,
 ) -> Dict[str, Any]:
     existing = get_task(conn, task_id, now_utc=now_utc)
@@ -1699,12 +1894,20 @@ def update_task(
         due_changed = normalized_due != existing["due_at"]
         next_due = normalized_due
 
-    now_iso = _to_utc_iso(_ensure_utc(now_utc))
+    next_prio = existing["priority"] if priority is None else _normalize_priority(priority, default=existing["priority"])
+    next_tag = existing["app_tag"] if app_tag is None else _normalize_app_tag(app_tag)
+    next_rec = existing["recurrence"] if recurrence is None else _normalize_recurrence(recurrence)
+    next_pin = 1 if (existing["pinned_today"] if pinned_today is None else bool(pinned_today)) else 0
+
+    now = _ensure_utc(now_utc)
+    now_iso = _to_utc_iso(now)
     next_completed_at = existing["completed_at"]
     next_notified_at = existing["notified_at"]
 
-    if next_status == "done" and existing["status"] != "done":
+    completing_now = next_status == "done" and existing["status"] != "done"
+    if completing_now:
         next_completed_at = now_iso
+        next_pin = 0
     elif next_status == "open" and existing["status"] == "done":
         next_completed_at = None
         next_notified_at = None
@@ -1715,13 +1918,45 @@ def update_task(
     conn.execute(
         """
         UPDATE metis_tasks
-        SET title = ?, notes = ?, status = ?, due_at = ?, notified_at = ?, completed_at = ?, updated_at = ?
+        SET title = ?, notes = ?, status = ?, due_at = ?, priority = ?, app_tag = ?, recurrence = ?, pinned_today = ?, notified_at = ?, completed_at = ?, updated_at = ?
         WHERE id = ?
         """,
-        (next_title, next_notes, next_status, next_due, next_notified_at, next_completed_at, now_iso, int(task_id)),
+        (
+            next_title,
+            next_notes,
+            next_status,
+            next_due,
+            next_prio,
+            next_tag,
+            next_rec,
+            next_pin,
+            next_notified_at,
+            next_completed_at,
+            now_iso,
+            int(task_id),
+        ),
     )
+    if next_pin and next_status == "open":
+        _enforce_top3_pin_limit(conn, keep_id=int(task_id))
     conn.commit()
-    return get_task(conn, int(task_id), now_utc=now_utc)  # type: ignore[return-value]
+
+    updated = get_task(conn, int(task_id), now_utc=now)  # type: ignore[return-value]
+    if completing_now and next_rec:
+        next_due_iso = _compute_next_recurrence_due(next_due, next_rec, now)
+        next_occ = create_task(
+            conn,
+            title=next_title,
+            notes=next_notes,
+            due_at=next_due_iso,
+            source="recurrence",
+            priority=next_prio,
+            app_tag=next_tag,
+            recurrence=next_rec,
+            pinned_today=False,
+            now_utc=now,
+        )
+        updated["next_task"] = next_occ
+    return updated
 
 
 def snooze_task(
@@ -1735,20 +1970,7 @@ def snooze_task(
     if existing is None:
         raise ValueError(f"Task #{task_id} not found.")
     now = _ensure_utc(now_utc)
-    p = (preset_or_due or "1h").strip().lower()
-    if p in ("15m", "15min", "15"):
-        new_due = _to_utc_iso(now + timedelta(minutes=15))
-    elif p in ("1h", "1hr", "60m"):
-        new_due = _to_utc_iso(now + timedelta(hours=1))
-    elif p in ("3h", "3hr"):
-        new_due = _to_utc_iso(now + timedelta(hours=3))
-    elif p in ("tomorrow", "1d"):
-        new_due = parse_natural_due_at("tomorrow 9am", now_utc=now)
-    else:
-        new_due = parse_natural_due_at(preset_or_due, now_utc=now)
-        if not new_due:
-            raise ValueError("Snooze target time cannot be empty.")
-
+    new_due = _resolve_snooze_due_iso(preset_or_due, now_utc=now)
     now_iso = _to_utc_iso(now)
     conn.execute(
         """
@@ -1764,6 +1986,149 @@ def snooze_task(
 
 def delete_task(conn: sqlite3.Connection, task_id: int) -> bool:
     cur = conn.execute("DELETE FROM metis_tasks WHERE id = ?", (int(task_id),))
+    conn.commit()
+    return cur.rowcount > 0
+
+
+def snooze_nudge(
+    conn: sqlite3.Connection,
+    nudge_id: int,
+    preset_or_due: str = "1h",
+    *,
+    now_utc: Optional[datetime] = None,
+) -> Dict[str, Any]:
+    """Dismiss a nudge and convert or reschedule it as a timed reminder."""
+    row = conn.execute("SELECT * FROM metis_nudges WHERE id = ?", (int(nudge_id),)).fetchone()
+    if row is None:
+        raise KeyError(f"Nudge #{nudge_id} not found.")
+    nudge = _row_to_nudge(row)
+    dismiss_nudges(conn, nudge_ids=[int(nudge_id)])
+
+    ah = str(nudge.get("action_hash") or "").strip()
+    if ah.startswith("task:"):
+        try:
+            tid = int(ah.split(":", 1)[1])
+            task = snooze_task(conn, tid, preset_or_due, now_utc=now_utc)
+            return {"nudge_id": int(nudge_id), "task": task}
+        except (ValueError, IndexError):
+            pass
+
+    due_iso = _resolve_snooze_due_iso(preset_or_due, now_utc=now_utc)
+    cat = str(nudge.get("category") or "").lower()
+    inferred_tag = ""
+    if cat in ("prebuy", "holding", "morning_brief", "day_wrap"):
+        inferred_tag = "alpha"
+    elif cat == "sports":
+        inferred_tag = "bullpen"
+    elif cat == "chef":
+        inferred_tag = "chef"
+    task = create_task(
+        conn,
+        title=nudge["title"],
+        notes=str(nudge.get("body") or "")[:300],
+        due_at=due_iso,
+        source="nudge_snooze",
+        app_tag=inferred_tag,
+        now_utc=now_utc,
+    )
+    return {"nudge_id": int(nudge_id), "task": task}
+
+
+# ── Saved Phrases CRUD ────────────────────────────────────────────────────────
+
+
+def _row_to_phrase(r: sqlite3.Row) -> Dict[str, Any]:
+    return {
+        "id": int(r["id"]),
+        "label": str(r["label"]),
+        "prompt": str(r["prompt"]),
+        "app_scope": str(r["app_scope"] or "all"),
+        "sort_order": int(r["sort_order"] or 0),
+        "created_at": str(r["created_at"]),
+        "updated_at": str(r["updated_at"]),
+    }
+
+
+def list_phrases(
+    conn: sqlite3.Connection,
+    *,
+    app_scope: Optional[str] = None,
+) -> List[Dict[str, Any]]:
+    sc = (app_scope or "").strip().lower()
+    if sc and sc != "all":
+        rows = conn.execute(
+            """
+            SELECT * FROM metis_phrases
+            WHERE LOWER(app_scope) IN ('all', ?)
+            ORDER BY CASE WHEN LOWER(app_scope) = ? THEN 0 ELSE 1 END ASC, sort_order ASC, id ASC
+            """,
+            (sc, sc),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            "SELECT * FROM metis_phrases ORDER BY CASE WHEN app_scope = 'all' THEN 0 ELSE 1 END ASC, sort_order ASC, id ASC"
+        ).fetchall()
+    return [_row_to_phrase(r) for r in rows]
+
+
+def create_phrase(
+    conn: sqlite3.Connection,
+    *,
+    label: str,
+    prompt: str,
+    app_scope: str = "all",
+    sort_order: int = 100,
+) -> Dict[str, Any]:
+    clean_lbl = (label or "").strip()[:60]
+    clean_prm = (prompt or "")[:500]
+    if not clean_lbl or not clean_prm.strip():
+        raise ValueError("Phrase label and prompt are required.")
+    sc = _normalize_app_tag(app_scope) or "all"
+    now = datetime.now(timezone.utc).isoformat()
+    cur = conn.execute(
+        """
+        INSERT INTO metis_phrases (label, prompt, app_scope, sort_order, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+        """,
+        (clean_lbl, clean_prm, sc, int(sort_order), now, now),
+    )
+    conn.commit()
+    row = conn.execute("SELECT * FROM metis_phrases WHERE id = ?", (cur.lastrowid,)).fetchone()
+    return _row_to_phrase(row)
+
+
+def update_phrase(
+    conn: sqlite3.Connection,
+    phrase_id: int,
+    *,
+    label: Optional[str] = None,
+    prompt: Optional[str] = None,
+    app_scope: Optional[str] = None,
+    sort_order: Optional[int] = None,
+) -> Dict[str, Any]:
+    row = conn.execute("SELECT * FROM metis_phrases WHERE id = ?", (int(phrase_id),)).fetchone()
+    if row is None:
+        raise KeyError("Phrase not found.")
+    next_lbl = row["label"] if label is None else (label.strip()[:60] or row["label"])
+    next_prm = row["prompt"] if prompt is None else (prompt[:500] if prompt.strip() else row["prompt"])
+    next_sc = row["app_scope"] if app_scope is None else (_normalize_app_tag(app_scope) or "all")
+    next_ord = int(row["sort_order"]) if sort_order is None else int(sort_order)
+    now = datetime.now(timezone.utc).isoformat()
+    conn.execute(
+        """
+        UPDATE metis_phrases
+        SET label = ?, prompt = ?, app_scope = ?, sort_order = ?, updated_at = ?
+        WHERE id = ?
+        """,
+        (next_lbl, next_prm, next_sc, next_ord, now, int(phrase_id)),
+    )
+    conn.commit()
+    updated = conn.execute("SELECT * FROM metis_phrases WHERE id = ?", (int(phrase_id),)).fetchone()
+    return _row_to_phrase(updated)
+
+
+def delete_phrase(conn: sqlite3.Connection, phrase_id: int) -> bool:
+    cur = conn.execute("DELETE FROM metis_phrases WHERE id = ?", (int(phrase_id),))
     conn.commit()
     return cur.rowcount > 0
 
@@ -1831,6 +2196,7 @@ def get_task_rollup_summary(
     due_today: List[Dict[str, Any]] = []
     upcoming_reminders: List[Dict[str, Any]] = []
     todos: List[Dict[str, Any]] = []
+    pinned_today_items: List[Dict[str, Any]] = [t for t in open_tasks if t.get("pinned_today")]
     for t in open_tasks:
         if t["due_at"]:
             due_dt = _parse_iso_dt(t["due_at"])
@@ -1844,12 +2210,35 @@ def get_task_rollup_summary(
                     upcoming_reminders.append(t)
         else:
             todos.append(t)
+
+    top_three: List[Dict[str, Any]] = []
+    seen_ids: set[int] = set()
+    for bucket in (
+        pinned_today_items,
+        overdue,
+        due_today,
+        [t for t in open_tasks if int(t.get("priority") or 2) == 1],
+        open_tasks,
+    ):
+        for item in bucket:
+            if item["id"] in seen_ids:
+                continue
+            seen_ids.add(item["id"])
+            top_three.append(item)
+            if len(top_three) >= 3:
+                break
+        if len(top_three) >= 3:
+            break
+
     return {
         "open_count": len(open_tasks),
         "overdue_count": len(overdue),
         "due_today_count": len(due_today),
         "upcoming_count": len(upcoming_reminders),
         "todo_count": len(todos),
+        "pinned_today_count": len(pinned_today_items),
+        "pinned_today_items": pinned_today_items[:3],
+        "top_three_items": top_three,
         "overdue_items": overdue[:8],
         "due_today_items": due_today[:8],
         "upcoming_items": upcoming_reminders[:5],
@@ -1901,12 +2290,16 @@ def resolve_and_manage_task(
     due_at: Optional[str] = None,
     snooze: Optional[str] = None,
     status_filter: Optional[str] = "open",
+    priority: Optional[int] = None,
+    app_tag: Optional[str] = None,
+    recurrence: Optional[str] = None,
+    pinned_today: Optional[bool] = None,
     source: str = "metis",
 ) -> Dict[str, Any]:
     """Create, list, update, complete, reopen, snooze, or delete Metis tasks/reminders."""
     act = (action or "list").strip().lower()
     if act in ("list", "read", "status"):
-        tasks = list_tasks(conn, status=status_filter or "open", limit=40)
+        tasks = list_tasks(conn, status=status_filter or "open", app_tag=app_tag, limit=40)
         return {"status": "ok", "count": len(tasks), "tasks": tasks}
 
     if act in ("create", "add", "remind"):
@@ -1915,6 +2308,10 @@ def resolve_and_manage_task(
             title=title or (match_query or ""),
             notes=notes or "",
             due_at=due_at,
+            priority=2 if priority is None else int(priority),
+            app_tag=app_tag or "",
+            recurrence=recurrence or "",
+            pinned_today=bool(pinned_today) if pinned_today is not None else False,
             source=source,
         )
         return {"status": "created", "task": task}
@@ -1935,6 +2332,10 @@ def resolve_and_manage_task(
         updated = snooze_task(conn, target["id"], snooze or due_at or "1h")
         return {"status": "snoozed", "task": updated}
 
+    if act in ("pin", "unpin"):
+        updated = update_task(conn, target["id"], pinned_today=(act == "pin"))
+        return {"status": act, "task": updated}
+
     if act == "update":
         updated = update_task(
             conn,
@@ -1942,6 +2343,10 @@ def resolve_and_manage_task(
             title=title,
             notes=notes,
             due_at=due_at if due_at is not None else _UNSET,
+            priority=priority,
+            app_tag=app_tag,
+            recurrence=recurrence,
+            pinned_today=pinned_today,
         )
         return {"status": "updated", "task": updated}
 

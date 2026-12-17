@@ -485,10 +485,10 @@ export const BargainRadarPanel: React.FC<{
                         }
                         title={
                           isStaged
-                            ? "Already in Pre-Buy Pad — view setup"
+                            ? "Already in Antechamber — view setup"
                             : onStageAndAutoPlan
-                            ? "Stage in Pre-Buy and auto-calculate entry, stop, target, and tranche size"
-                            : "Stage in Pre-Buy Pad"
+                            ? "Stage in Antechamber and auto-calculate entry, stop, target, and tranche size"
+                            : "Stage in Antechamber"
                         }
                         className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10.5px] font-semibold border transition disabled:opacity-50 ${
                           isStaged

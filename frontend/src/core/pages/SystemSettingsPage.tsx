@@ -11,6 +11,7 @@ import {
   X,
 } from "lucide-react";
 import { coreApi } from "../api";
+import { FolderTabShell } from "../components/FolderTabBar";
 import { normalizeCredenzaTheme, type CredenzaThemeId } from "../themes";
 import type {
   BackgroundJobsStatusResponse,
@@ -495,7 +496,6 @@ export const SystemSettingsPage = React.forwardRef<SystemSettingsPageHandle, Pro
         id: "apps",
         label: "Apps & Theme",
         icon: <LayoutGrid className="w-3.5 h-3.5" />,
-        badge: `${enabledAppCount}/${settings.registered_apps.length}`,
       },
       {
         id: "keys",
@@ -511,95 +511,73 @@ export const SystemSettingsPage = React.forwardRef<SystemSettingsPageHandle, Pro
 
     return (
       <div className="max-w-5xl space-y-5">
-        {/* Sticky Top Header & Tab Bar */}
-        <div className="sticky top-0 z-20 -mx-2 px-2 pt-1 pb-3 bg-[#0b1120]/95 backdrop-blur-md border-b border-slate-800/80 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <Wrench className="w-5 h-5 text-cyan-400 shrink-0" />
-              <div className="min-w-0">
-                <h1 className="text-lg font-bold text-slate-100 leading-tight">System Settings</h1>
-                <p className="text-xs text-slate-400 truncate">
-                  Models, automation schedules, installed workspaces, and local credentials
-                </p>
+        {/* Sticky Top Header & Attached Folder Tabs */}
+        <FolderTabShell
+          sticky
+          stickyTopClass="top-0"
+          ariaLabel="System Settings sections"
+          activeTab={activeTab}
+          onTabChange={(id) => setActiveTab(id as SystemTabId)}
+          topContent={
+            <div className="px-3.5 py-2 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2 min-w-0">
+                <Wrench className="w-4 h-4 text-cyan-400 shrink-0" />
+                <span className="text-sm font-bold text-slate-100 truncate">System Settings</span>
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                {isDirty ? (
+                  <span className="hidden sm:inline-flex items-center px-2 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/35 text-[11px] font-medium text-amber-300">
+                    Unsaved changes
+                  </span>
+                ) : savedMsg ? (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/35 text-[11px] font-medium text-emerald-300">
+                    <CheckCircle2 className="w-3.5 h-3.5" /> Saved
+                  </span>
+                ) : null}
+
+                <button
+                  type="button"
+                  onClick={() => void handleSave()}
+                  disabled={saving || !isDirty}
+                  title="Save changes (Ctrl+S)"
+                  className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-semibold transition ${
+                    isDirty
+                      ? "bg-cyan-500 hover:bg-cyan-400 text-slate-950 shadow-sm shadow-cyan-500/20"
+                      : "bg-slate-800/80 text-slate-400 border border-slate-700/80 cursor-default"
+                  } disabled:opacity-60`}
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  {saving ? "Saving..." : isDirty ? "Save Changes" : "Saved"}
+                </button>
+
+                {onExit && (
+                  <button
+                    type="button"
+                    onClick={onExit}
+                    title="Close System Settings (Esc)"
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs text-slate-300 hover:text-slate-100 transition"
+                  >
+                    <span className="font-mono text-[10px] text-slate-400">Esc</span>
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
               </div>
             </div>
+          }
+          tabs={tabs.map((tab) => ({
+            id: tab.id,
+            label: tab.label,
+            icon: tab.icon,
+            badge: tab.badge ? (
+              <span className="px-1.5 py-0.5 rounded bg-slate-950/80 text-[10px] font-mono text-slate-300">
+                {tab.badge}
+              </span>
+            ) : undefined,
+          }))}
+        />
 
-            <div className="flex items-center gap-2 shrink-0">
-              {isDirty ? (
-                <span className="hidden sm:inline-flex items-center px-2 py-1 rounded-full bg-amber-500/15 border border-amber-500/35 text-[11px] font-medium text-amber-300">
-                  Unsaved changes
-                </span>
-              ) : savedMsg ? (
-                <span className="inline-flex items-center gap-1 px-2 py-1 rounded-full bg-emerald-500/15 border border-emerald-500/35 text-[11px] font-medium text-emerald-300">
-                  <CheckCircle2 className="w-3.5 h-3.5" /> Saved
-                </span>
-              ) : null}
-
-              <button
-                type="button"
-                onClick={() => void handleSave()}
-                disabled={saving || !isDirty}
-                title="Save changes (Ctrl+S)"
-                className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition ${
-                  isDirty
-                    ? "bg-cyan-500 hover:bg-cyan-400 text-slate-950 shadow-sm shadow-cyan-500/20"
-                    : "bg-slate-800/80 text-slate-400 border border-slate-700/80 cursor-default"
-                } disabled:opacity-60`}
-              >
-                <Save className="w-3.5 h-3.5" />
-                {saving ? "Saving..." : isDirty ? "Save Changes" : "Saved"}
-              </button>
-
-              {onExit && (
-                <button
-                  type="button"
-                  onClick={onExit}
-                  title="Close System Settings (Esc)"
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs text-slate-300 hover:text-slate-100 transition"
-                >
-                  <span className="font-mono text-[10px] text-slate-400">Esc</span>
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              )}
-            </div>
-          </div>
-
-          <div
-            role="tablist"
-            aria-label="System Settings sections"
-            className="flex flex-wrap items-center gap-1.5"
-          >
-            {tabs.map((tab) => {
-              const active = activeTab === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  onClick={() => setActiveTab(tab.id)}
-                  className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-medium border transition ${
-                    active
-                      ? "bg-cyan-500/15 border-cyan-500/40 text-cyan-200"
-                      : "bg-slate-900/60 border-slate-800 text-slate-400 hover:text-slate-200 hover:bg-slate-800/60"
-                  }`}
-                >
-                  {tab.icon}
-                  <span>{tab.label}</span>
-                  {tab.badge && (
-                    <span
-                      className={`px-1.5 py-0.5 rounded text-[10px] font-mono ${
-                        active ? "bg-cyan-500/20 text-cyan-200" : "bg-slate-800 text-slate-400"
-                      }`}
-                    >
-                      {tab.badge}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-          </div>
-        </div>
+        <div className="relative isolate z-0 space-y-5">
 
         {errorMsg && (
           <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/35 text-xs text-rose-300">
@@ -726,6 +704,7 @@ export const SystemSettingsPage = React.forwardRef<SystemSettingsPageHandle, Pro
         )}
 
         {activeTab === "server" && <ServerTab />}
+        </div>
       </div>
     );
   }

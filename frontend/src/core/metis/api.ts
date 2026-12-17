@@ -11,6 +11,8 @@ import type {
   MetisLocalAudioResponse,
   MetisMemory,
   MetisPendingAction,
+  MetisPhrase,
+  MetisReplyStyle,
   MetisSpeedMode,
   MetisStateResponse,
   MetisStreamEvent,
@@ -41,6 +43,7 @@ export const metisApi = {
     screen_image_b64?: string | null;
     nudge_id?: number | null;
     speed_mode?: MetisSpeedMode;
+    reply_style?: MetisReplyStyle;
   }) =>
     request<MetisChatResponse>("/api/metis/chat", {
       method: "POST",
@@ -57,6 +60,7 @@ export const metisApi = {
       screen_image_b64?: string | null;
       nudge_id?: number | null;
       speed_mode?: MetisSpeedMode;
+      reply_style?: MetisReplyStyle;
     },
     onEvent: (ev: MetisStreamEvent) => void
   ): Promise<MetisChatResponse> => {
@@ -331,12 +335,54 @@ export const metisApi = {
       body: JSON.stringify(payload),
     }),
 
-  listTasks: (status: "open" | "done" | "all" = "all", limit = 80) =>
-    request<{ tasks: MetisTask[]; summary: MetisTaskRollupSummary }>(
-      `/api/metis/tasks?status=${encodeURIComponent(status)}&limit=${limit}`
+  snoozeNudge: (nudgeId: number, presetOrDue = "1h") =>
+    request<{ ok: boolean; nudge_id: number; task: MetisTask }>(`/api/metis/nudges/${nudgeId}/snooze`, {
+      method: "POST",
+      body: JSON.stringify({ preset_or_due: presetOrDue }),
+    }),
+
+  listPhrases: (appScope?: string) =>
+    request<{ phrases: MetisPhrase[] }>(
+      `/api/metis/phrases${appScope ? `?app_scope=${encodeURIComponent(appScope)}` : ""}`
     ),
 
-  createTask: (payload: { title: string; notes?: string; due_at?: string | null; source?: string }) =>
+  createPhrase: (payload: { label: string; prompt: string; app_scope?: string; sort_order?: number }) =>
+    request<{ phrase: MetisPhrase }>("/api/metis/phrases", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  updatePhrase: (
+    phraseId: number,
+    payload: { label?: string; prompt?: string; app_scope?: string; sort_order?: number }
+  ) =>
+    request<{ phrase: MetisPhrase }>(`/api/metis/phrases/${phraseId}`, {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+
+  deletePhrase: (phraseId: number) =>
+    request<{ ok: boolean }>(`/api/metis/phrases/${phraseId}`, {
+      method: "DELETE",
+    }),
+
+  listTasks: (status: "open" | "done" | "all" = "all", limit = 80, appTag?: string) =>
+    request<{ tasks: MetisTask[]; summary: MetisTaskRollupSummary }>(
+      `/api/metis/tasks?status=${encodeURIComponent(status)}&limit=${limit}${
+        appTag ? `&app_tag=${encodeURIComponent(appTag)}` : ""
+      }`
+    ),
+
+  createTask: (payload: {
+    title: string;
+    notes?: string;
+    due_at?: string | null;
+    priority?: number;
+    app_tag?: string;
+    recurrence?: string;
+    pinned_today?: boolean;
+    source?: string;
+  }) =>
     request<{ task: MetisTask }>("/api/metis/tasks", {
       method: "POST",
       body: JSON.stringify(payload),
@@ -350,6 +396,10 @@ export const metisApi = {
       status?: "open" | "done" | string;
       due_at?: string | null;
       clear_due_at?: boolean;
+      priority?: number;
+      app_tag?: string;
+      recurrence?: string;
+      pinned_today?: boolean;
     }
   ) =>
     request<{ task: MetisTask }>(`/api/metis/tasks/${taskId}`, {

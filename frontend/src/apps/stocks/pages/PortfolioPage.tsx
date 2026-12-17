@@ -25,6 +25,7 @@ import {
   X,
 } from "lucide-react";
 import { api } from "../api";
+import { folderTabClass } from "../../../core/components/FolderTabBar";
 import { AiRatingBadge } from "../components/AiRatingBadge";
 import { daysUntil } from "../components/CatalystsPanel";
 import { ClosedTradesPanel } from "../components/ClosedTradesPanel";
@@ -731,12 +732,7 @@ export const PortfolioPage: React.FC<Props> = ({
         const txCount = data.recent_transactions?.length ?? 0;
         const divCount = data.upcoming_dividends?.length ?? 0;
         const addFormOpen = showAddForm || data.holdings.length === 0;
-        const tabCls = (isActive: boolean) =>
-          `inline-flex items-center gap-1.5 px-3.5 py-2 rounded-t-lg text-xs font-semibold border-t border-x border-b-2 -mb-px transition ${
-            isActive
-              ? "bg-slate-900 border-t-slate-700/90 border-x-slate-700/90 border-b-cyan-400 text-cyan-300 shadow-sm"
-              : "bg-transparent border-t-transparent border-x-transparent border-b-transparent text-slate-400 hover:text-slate-200 hover:bg-slate-800/45"
-          }`;
+        const tabCls = folderTabClass;
 
         return (
           <>

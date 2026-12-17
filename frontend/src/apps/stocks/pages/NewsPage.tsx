@@ -18,6 +18,7 @@ import {
   X,
   Youtube,
 } from "lucide-react";
+import { FolderTabShell } from "../../../core/components/FolderTabBar";
 import { api } from "../api";
 import { InsiderForm4FeedPanel } from "../components/InsiderForm4FeedPanel";
 import { PreBuyPillButton } from "../components/PreBuyPillButton";
@@ -360,95 +361,57 @@ export const NewsPage: React.FC<Props> = ({
   }, [filteredArticles, groupStories, ownedSymbols]);
 
   return (
-    <div className="space-y-5">
-      {/* Header */}
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div className="flex items-center gap-2.5">
-          <Newspaper className="w-5 h-5 text-amber-400" />
-          <div>
-            <h1 className="text-xl font-bold text-slate-100">Market Scoop</h1>
-            <p className="text-xs text-slate-400">
-              WSJ, Seeking Alpha, CNBC, MarketWatch, FT, SEC 10-Q/10-K &amp; Form 4 filings &amp; analyst video theses
-            </p>
-          </div>
-        </div>
-
-        {scoopTab === "news" && data && (
-          <div className="flex items-center gap-3">
-            <span className="text-[11px] text-slate-500">
-              Updated: {new Date(data.updated_at).toLocaleTimeString()}
-            </span>
-            <button
-              onClick={() => loadNews(true)}
-              disabled={refreshing}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/30 text-cyan-300 text-xs font-medium disabled:opacity-50"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? "animate-spin" : ""}`} />
-              {refreshing ? "Refreshing..." : "Refresh Feed"}
-            </button>
-          </div>
-        )}
-      </div>
-
-      {/* Scoop Tabs */}
-      <div className="flex flex-wrap items-center gap-1.5 border-b border-slate-800 pb-2.5 text-xs">
-        <button
-          type="button"
-          onClick={() => setScoopTab("news")}
-          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-semibold transition border ${
-            scoopTab === "news"
-              ? "bg-cyan-500/20 border-cyan-500/45 text-cyan-200"
-              : "border-transparent text-slate-400 hover:text-slate-200 hover:bg-slate-800/80"
-          }`}
-        >
-          <Newspaper className="w-3.5 h-3.5" />
-          News &amp; Filings
-          {data && (
-            <span className="px-1.5 py-0.5 rounded bg-slate-900/90 text-[10px] text-slate-300 tabular-nums">
-              {data.articles.length}
-            </span>
-          )}
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setScoopTab("filings")}
-          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-semibold transition border ${
-            scoopTab === "filings"
-              ? "bg-cyan-500/20 border-cyan-500/45 text-cyan-200"
-              : "border-transparent text-slate-400 hover:text-slate-200 hover:bg-slate-800/80"
-          }`}
-        >
-          <FileText className="w-3.5 h-3.5 text-cyan-400" />
-          10-Q / 10-K Filings
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setScoopTab("form4")}
-          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-semibold transition border ${
-            scoopTab === "form4"
-              ? "bg-cyan-500/20 border-cyan-500/45 text-cyan-200"
-              : "border-transparent text-slate-400 hover:text-slate-200 hover:bg-slate-800/80"
-          }`}
-        >
-          <UserCheck className="w-3.5 h-3.5" />
-          Form 4 Insider Filings
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setScoopTab("videos")}
-          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-semibold transition border ${
-            scoopTab === "videos"
-              ? "bg-cyan-500/20 border-cyan-500/45 text-cyan-200"
-              : "border-transparent text-slate-400 hover:text-slate-200 hover:bg-slate-800/80"
-          }`}
-        >
-          <Youtube className="w-3.5 h-3.5 text-rose-400" />
-          Analyst Videos
-        </button>
-      </div>
+    <div className="space-y-4">
+      <FolderTabShell
+        ariaLabel="Media Coverage sections"
+        activeTab={scoopTab}
+        onTabChange={(id) => setScoopTab(id as "news" | "filings" | "form4" | "videos")}
+        tabs={[
+          {
+            id: "news",
+            label: "News & Filings",
+            icon: <Newspaper className="w-3.5 h-3.5" />,
+            badge: data ? (
+              <span className="px-1.5 py-0.5 rounded bg-slate-950/80 text-[10px] text-slate-300 tabular-nums">
+                {data.articles.length}
+              </span>
+            ) : undefined,
+          },
+          {
+            id: "filings",
+            label: "10-Q / 10-K Filings",
+            icon: <FileText className="w-3.5 h-3.5 text-cyan-400" />,
+          },
+          {
+            id: "form4",
+            label: "Form 4 Insider Filings",
+            icon: <UserCheck className="w-3.5 h-3.5" />,
+          },
+          {
+            id: "videos",
+            label: "Analyst Videos",
+            icon: <Youtube className="w-3.5 h-3.5 text-rose-400" />,
+          },
+        ]}
+        rightSlot={
+          scoopTab === "news" && data ? (
+            <>
+              <span className="text-[11px] text-slate-500">
+                Updated: {new Date(data.updated_at).toLocaleTimeString()}
+              </span>
+              <button
+                type="button"
+                onClick={() => loadNews(true)}
+                disabled={refreshing}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/30 text-cyan-300 text-xs font-medium disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? "animate-spin" : ""}`} />
+                {refreshing ? "Refreshing..." : "Refresh Feed"}
+              </button>
+            </>
+          ) : undefined
+        }
+      />
 
       {scoopTab === "videos" ? (
         <React.Suspense
@@ -941,8 +904,8 @@ export const NewsPage: React.FC<Props> = ({
                               }}
                               title={
                                 isPreBuy
-                                  ? `${sym} is in Pre-Buy Pad (click to remove)`
-                                  : `Stage ${sym} to Pre-Buy Pad (Researching)`
+                                  ? `${sym} is in Antechamber (click to remove)`
+                                  : `Stage ${sym} to Antechamber (Researching)`
                               }
                               className={`px-1 py-0.5 rounded-r border-y border-r text-[11px] transition ${
                                 isPreBuy

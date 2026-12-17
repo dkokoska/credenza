@@ -331,21 +331,11 @@ export const PtBuilderPage: React.FC<Props> = ({
   return (
     <div className="space-y-4">
       {/* Top Command Bar */}
-      <div className="bg-slate-900/80 border border-slate-800 rounded-xl p-4 flex flex-col gap-3">
+      <div className="bg-slate-900/95 border border-slate-800 rounded-xl px-3.5 py-2.5 shadow-lg shadow-black/40 flex flex-col gap-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-3">
-            <div className="flex items-center gap-2">
-              <div className="w-8 h-8 rounded-lg bg-cyan-500/15 border border-cyan-500/35 flex items-center justify-center text-cyan-300">
-                <Target className="w-4 h-4" />
-              </div>
-              <div>
-                <h1 className="text-base font-bold text-slate-100 leading-tight">
-                  Custom Price Target Studio
-                </h1>
-                <p className="text-[11px] text-slate-400">
-                  Override peer groups, haircuts, FCF/EPS fallbacks & 4-lens valuation weights
-                </p>
-              </div>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div className="w-7 h-7 rounded-lg bg-cyan-500/15 border border-cyan-500/35 flex items-center justify-center text-cyan-300 shrink-0">
+              <Target className="w-4 h-4" />
             </div>
 
             {/* Ticker Search Picker */}

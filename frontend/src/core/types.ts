@@ -761,28 +761,61 @@ export interface DailyBriefingResponse {
       due_today_count: number;
       upcoming_count: number;
       todo_count: number;
+      pinned_today_count?: number;
+      pinned_today_items?: Array<{
+        id: number;
+        title: string;
+        due_at: string | null;
+        is_overdue?: boolean;
+        priority?: number;
+        app_tag?: string;
+        recurrence?: string;
+        pinned_today?: boolean;
+      }>;
+      top_three_items?: Array<{
+        id: number;
+        title: string;
+        due_at: string | null;
+        is_overdue?: boolean;
+        priority?: number;
+        app_tag?: string;
+        recurrence?: string;
+        pinned_today?: boolean;
+      }>;
       overdue_items: Array<{
         id: number;
         title: string;
         due_at: string | null;
         is_overdue: boolean;
+        priority?: number;
+        app_tag?: string;
+        pinned_today?: boolean;
       }>;
       due_today_items: Array<{
         id: number;
         title: string;
         due_at: string | null;
         is_overdue: boolean;
+        priority?: number;
+        app_tag?: string;
+        pinned_today?: boolean;
       }>;
       upcoming_items: Array<{
         id: number;
         title: string;
         due_at: string | null;
         is_overdue: boolean;
+        priority?: number;
+        app_tag?: string;
+        pinned_today?: boolean;
       }>;
       todos: Array<{
         id: number;
         title: string;
         due_at: string | null;
+        priority?: number;
+        app_tag?: string;
+        pinned_today?: boolean;
       }>;
     };
   };
@@ -795,15 +828,50 @@ export interface GreatReadArticle {
   url: string;
   source: string;
   kicker: string;
+  topic?: string;
   author: string;
   published_at: string;
   image_url: string;
   read_minutes: number;
 }
 
+export interface GreatReadReaderBlock {
+  type: "h2" | "h3" | "p" | "blockquote" | string;
+  text: string;
+}
+
+export interface GreatReadTldr {
+  headline_takeaway: string;
+  bullets: string[];
+  why_it_matters: string;
+  model?: string;
+  provider?: string;
+  generated_at?: string;
+  cached?: boolean;
+}
+
+export interface GreatReadReaderResponse {
+  id: string;
+  title: string;
+  deck: string;
+  url: string;
+  source: string;
+  kicker: string;
+  topic: string;
+  author: string;
+  published_at: string;
+  lead_image: string;
+  read_minutes: number;
+  word_count: number;
+  blocks: GreatReadReaderBlock[];
+  tldr?: GreatReadTldr | null;
+  cached?: boolean;
+}
+
 export interface DailyBriefingGreatReads {
   featured: GreatReadArticle | null;
   more_reads: GreatReadArticle[];
+  articles?: GreatReadArticle[];
   pool_count: number;
   cursor: number;
   fetched_at: string | null;

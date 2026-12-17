@@ -14,6 +14,7 @@ import {
   Video,
   X,
 } from "lucide-react";
+import { FolderTabShell } from "../../../core/components/FolderTabBar";
 import { sidequestApi } from "../api";
 import type { SidequestVideoChannel, SidequestVideoFeedResponse, SidequestVideoItem } from "../types";
 import { SidequestVideoTheaterModal } from "./SidequestVideoTheaterModal";
@@ -195,27 +196,33 @@ export const SidequestVideoZoneView: React.FC<Props> = ({
 
   return (
     <div className="space-y-4 text-xs">
-      {/* Header + Source Tabs */}
-      <div className="bg-[#0d1424] border border-amber-500/25 rounded-xl p-4 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-xl bg-amber-500/15 border border-amber-500/40 text-amber-300 flex items-center justify-center shrink-0">
-              <Video className="w-5 h-5" />
-            </div>
-            <div>
-              <h1 className="text-base font-bold text-slate-100">Sidequest Video Zone</h1>
-              <p className="text-[11px] text-slate-400">
-                Gaming creators, official 1080p Steam trailers &amp; Twitch live streams matched to your library
-              </p>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
+      <FolderTabShell
+        accent="amber"
+        ariaLabel="Video Zone feeds"
+        activeTab={tab}
+        onTabChange={(id) => {
+          const next = id as FeedTab;
+          setTab(next);
+          if (next !== "youtube" && next !== "all") setChannelId("");
+        }}
+        tabs={tabs.map((t) => ({
+          id: t.id,
+          label: t.label,
+          icon: t.id === "all" ? <Video className="w-3.5 h-3.5" /> : undefined,
+          badge:
+            t.count != null && t.count > 0 ? (
+              <span className="px-1.5 py-0.5 rounded bg-slate-950/80 text-[10px] text-slate-300 tabular-nums">
+                {t.count}
+              </span>
+            ) : undefined,
+        }))}
+        rightSlot={
+          <>
             <button
               type="button"
               onClick={() => void loadFeed(true)}
               disabled={refreshing}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 font-semibold disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 font-semibold disabled:opacity-50"
             >
               <RefreshCw className={`w-3.5 h-3.5 text-amber-400 ${refreshing ? "animate-spin" : ""}`} />
               Refresh
@@ -223,43 +230,14 @@ export const SidequestVideoZoneView: React.FC<Props> = ({
             <button
               type="button"
               onClick={() => setChannelsOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-200 font-semibold"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-200 font-semibold"
             >
               <Settings2 className="w-3.5 h-3.5" />
               Channels ({feed?.channels.filter((c) => c.enabled).length ?? 0})
             </button>
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-800/80">
-          {tabs.map((t) => (
-            <button
-              key={t.id}
-              type="button"
-              onClick={() => {
-                setTab(t.id);
-                if (t.id !== "youtube" && t.id !== "all") setChannelId("");
-              }}
-              className={`px-3 py-1.5 rounded-lg font-semibold inline-flex items-center gap-1.5 transition ${
-                tab === t.id
-                  ? "bg-amber-500 text-slate-950"
-                  : "bg-slate-900/75 hover:bg-slate-800 border border-slate-800 text-slate-300"
-              }`}
-            >
-              <span>{t.label}</span>
-              {t.count != null && t.count > 0 && (
-                <span
-                  className={`px-1.5 py-0 rounded text-[10px] tabular-nums ${
-                    tab === t.id ? "bg-slate-950/20 text-slate-950" : "bg-slate-800 text-slate-300"
-                  }`}
-                >
-                  {t.count}
-                </span>
-              )}
-            </button>
-          ))}
-        </div>
-      </div>
+          </>
+        }
+      />
 
       {/* Filter Strip */}
       <div className="bg-[#0d1424] border border-slate-800 rounded-xl p-3 flex flex-wrap items-center justify-between gap-2">

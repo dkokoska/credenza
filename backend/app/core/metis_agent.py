@@ -94,19 +94,35 @@ _SCREEN_HASH_MAP: Dict[str, str] = {
     "youtube": "#/youtube",
     "compare": "#/compare",
     "scoring_settings": "#/settings",
+    "pt_builder": "#/pt-builder",
+    "target_lock": "#/pt-builder",
+    "antechamber": "#/prebuy",
+    "media_coverage": "#/news",
+    "briefing": "#/briefing",
+    "chronicle": "#/briefing",
+    "front_page": "#/briefing",
+    "companion": "#/companion",
+    "desk": "#/companion",
+    "tasks": "#/companion",
     "stocks_agent": "#/stocks/agent",
     "quant_agent": "#/stocks/agent",
     "sitroom": "#/sitroom/map",
     "briefcase": "#/sitroom/map",
     "sitroom_map": "#/sitroom/map",
     "sitroom_theaters": "#/sitroom/theaters",
+    "active_theaters": "#/sitroom/theaters",
     "theaters": "#/sitroom/theaters",
+    "sitroom_domestic": "#/sitroom/domestic",
+    "homeland": "#/sitroom/domestic",
+    "homeland_security": "#/sitroom/domestic",
+    "domestic": "#/sitroom/domestic",
     "sitroom_flashpoints": "#/sitroom/flashpoints",
     "flashpoints": "#/sitroom/flashpoints",
     "sitroom_news": "#/sitroom/news",
     "osint": "#/sitroom/news",
     "sitroom_video": "#/sitroom/video",
     "sitroom_agent": "#/sitroom/agent",
+    "whisper": "#/sitroom/agent",
     "watchroom": "#/watchroom/discover",
     "tube": "#/watchroom/discover",
     "watchroom_discover": "#/watchroom/discover",
@@ -468,6 +484,22 @@ METIS_TOOLS: List[Dict[str, Any]] = [
                     "type": "STRING",
                     "description": "For action='list': 'open' (default), 'done', or 'all'.",
                 },
+                "priority": {
+                    "type": "INTEGER",
+                    "description": "Task priority: 1 (high/P1), 2 (normal/P2), 3 (low/P3).",
+                },
+                "app_tag": {
+                    "type": "STRING",
+                    "description": "Optional workspace app tag (e.g. 'alpha', 'briefcase', 'chef', 'sidequest', 'bullpen', 'darkroom', 'tube', 'wayfinder', 'parlor', 'home').",
+                },
+                "recurrence": {
+                    "type": "STRING",
+                    "description": "Optional repeat schedule: '', 'daily', 'weekdays', or 'weekly'.",
+                },
+                "pinned_today": {
+                    "type": "BOOLEAN",
+                    "description": "Pin this task to Today's Top 3 focus strip (synced to Companion Deck and Chronicle).",
+                },
             },
             "required": ["action"],
         },
@@ -769,6 +801,7 @@ def build_metis_system_instruction(
     *,
     active_context: Optional[Dict[str, Any]] = None,
     voice_mode: bool = False,
+    reply_style: Optional[str] = None,
 ) -> str:
     alpha_unlocked = is_alpha_unlocked_in_context()
     memories = list_memories(conn, limit=18)
@@ -866,6 +899,22 @@ def build_metis_system_instruction(
         if voice_mode
         else ""
     )
+    eff_style = str(reply_style or cfg.get("reply_style") or "crisp").strip().lower()
+    style_and_chips_rules = (
+        ""
+        if voice_mode
+        else (
+            "\nCONVERSATIONAL DELIVERY & QUICK-REPLY CHIPS:\n"
+            + (
+                "- CRISP MODE (default): Lead with the direct answer, action, or recommendation in 2–4 tight bullets or 1–3 crisp sentences. Bold key tickers, numbers, and next actions; skip filler preambles.\n"
+                if eff_style != "detailed"
+                else "- DETAILED MODE: Provide thorough multi-angle analysis with explicit assumptions, tradeoffs, risks, and clearly structured sections.\n"
+            )
+            + "- DYNAMIC ANSWER CHIPS: At the very end of every reply, on a new final line, emit 2 to 4 short clickable follow-up answer chips formatted strictly as:\n"
+            "  [[REPLIES: Option 1 | Option 2 | Option 3]]\n"
+            "  Keep each option under 45 characters, phrased as direct user choices, follow-ups, or next actions (e.g. Yes, add as P1 | Compare vs MSFT | Remind me tomorrow 9am).\n"
+        )
+    )
 
     web_rule = (
         "- Web Search: check Credenza's local tools first; use `search_web` only for breaking catalysts, "
@@ -897,7 +946,8 @@ def build_metis_system_instruction(
         "- Kitchen & Chef: use `query_suite_app(app_id='chef')` or `manage_chef_kitchen` to search all 83,000+ indexed recipes by ingredient/cuisine/calories/source (`action='search_recipes'`), build zero-waste weekly dinner menus sharing perishables (`action='zero_waste_plan'`), check tonight's dinner, manage groceries/Telegram push, and set proactive thaw/prep reminders.\n"
         f"{alpha_privacy_rule}"
         f"{web_rule}"
-        f"{voice_rules}\n"
+        f"{voice_rules}"
+        f"{style_and_chips_rules}\n"
         f"CURRENT MARKET SESSION: {tape_hint}\n"
         f"CONNECTED COMMS: Gmail={gmail_status} | Telegram={tg_status} | WebSearch={'On' if web_search_enabled else 'Off'}\n"
         f"DESK TIMER: {timer_hint}\n"
@@ -2522,6 +2572,10 @@ def execute_metis_tool(
             due_at=args.get("due_at"),
             snooze=args.get("snooze"),
             status_filter=args.get("status_filter") or "open",
+            priority=args.get("priority"),
+            app_tag=args.get("app_tag"),
+            recurrence=args.get("recurrence"),
+            pinned_today=args.get("pinned_today"),
             source="metis",
         )
         emitted_task_cmds: List[Dict[str, Any]] = []
@@ -2538,24 +2592,38 @@ def execute_metis_tool(
             if ui_cmds_out is not None:
                 ui_cmds_out.append(cmd)
 
-        task_obj = res.get("task")
-        if task_obj:
-            due_lbl = format_due_label_et(task_obj.get("due_at"))
-            sub = f"{task_obj['title']}" + (f" · {due_lbl}" if due_lbl else " · No due date")
+        def _emit_task_card(t_obj: Dict[str, Any], header_label: str) -> None:
+            due_lbl = format_due_label_et(t_obj.get("due_at"))
+            prio_lbl = f"P{t_obj.get('priority', 2)}"
+            tag_lbl = f" · #{t_obj['app_tag']}" if t_obj.get("app_tag") else ""
+            sub = f"{t_obj['title']}" + (f" · {due_lbl}" if due_lbl else " · To-Do")
             add_action_card(
                 cards,
                 {
-                    "id": f"metis-task-{task_obj['id']}",
-                    "title": f"Task {res['status'].title()}",
-                    "subtitle": sub[:120],
-                    "badge": "Reminder" if task_obj.get("due_at") else "To-Do",
+                    "id": f"metis-task-{t_obj['id']}",
+                    "kind": "task",
+                    "task_id": t_obj["id"],
+                    "task": t_obj,
+                    "title": header_label,
+                    "subtitle": sub[:140],
+                    "badge": f"{prio_lbl} · Reminder" if t_obj.get("due_at") else f"{prio_lbl} · To-Do",
+                    "meta": tag_lbl.lstrip(" · "),
                     "action_hash": "#/companion",
                 },
             )
+
+        task_obj = res.get("task")
+        if task_obj:
+            _emit_task_card(task_obj, f"Task {res['status'].title()}")
+            if isinstance(task_obj.get("next_task"), dict):
+                _emit_task_card(task_obj["next_task"], "Next Recurrence Scheduled")
             summary = f"{res['status'].title()}: {task_obj['title']}"
         elif act == "delete":
             summary = f"Deleted reminder/to-do: {res.get('title')}"
         else:
+            listed = res.get("tasks") or []
+            for t_item in listed[:6]:
+                _emit_task_card(t_item, "Open Task" if t_item.get("status") == "open" else "Done Task")
             summary = f"Listed {res.get('count', 0)} reminder(s)/to-do(s)"
         return {"ok": True, **res, "ui_commands": emitted_task_cmds}, summary
 
@@ -4210,6 +4278,7 @@ def _prepare_metis_turn(
     active_context: Optional[Dict[str, Any]],
     screen_image_b64: Optional[str],
     speed_mode: str,
+    reply_style: Optional[str] = None,
 ) -> Dict[str, Any]:
     now = datetime.now(timezone.utc).isoformat()
     ctx_clean = active_context if isinstance(active_context, dict) else {}
@@ -4237,7 +4306,12 @@ def _prepare_metis_turn(
         ).fetchall()
         history_rows.reverse()
 
-    sys_inst = build_metis_system_instruction(conn, active_context=ctx_clean, voice_mode=False)
+    sys_inst = build_metis_system_instruction(
+        conn,
+        active_context=ctx_clean,
+        voice_mode=False,
+        reply_style=reply_style,
+    )
 
     contents: List[Dict[str, Any]] = []
     for hr in history_rows:
@@ -4327,6 +4401,108 @@ def _prepare_metis_turn(
     }
 
 
+_REPLIES_TRAILER_RE = re.compile(
+    r"(?:\n+|\s*)(?:`{1,3}\s*)?\[\[\s*REPLIES\s*:\s*(.+?)\s*\]\](?:\s*`{1,3})?\s*$",
+    flags=re.IGNORECASE | re.DOTALL,
+)
+
+
+def parse_quick_replies(text: str) -> Tuple[str, List[str]]:
+    """Extract and strip a trailing `[[REPLIES: opt1 | opt2 | ...]]` trailer."""
+    raw = str(text or "")
+    m = _REPLIES_TRAILER_RE.search(raw)
+    if not m:
+        return raw.strip(), []
+    clean = raw[: m.start()].rstrip()
+    inner = m.group(1).strip()
+    chips: List[str] = []
+    seen: set[str] = set()
+    for part in re.split(r"\s*\|\s*|\n+", inner):
+        item = re.sub(r"^[-*•\d.)\s]+", "", part).strip().strip("\"'`").strip()
+        if not item:
+            continue
+        if len(item) > 56:
+            item = item[:53].rstrip() + "..."
+        low = item.lower()
+        if low in seen:
+            continue
+        seen.add(low)
+        chips.append(item)
+        if len(chips) >= 4:
+            break
+    return clean, chips
+
+
+def build_fallback_quick_replies(
+    clean_msg: str,
+    reply_text: str,
+    tool_steps: List[Dict[str, Any]],
+    active_context: Optional[Dict[str, Any]] = None,
+) -> List[str]:
+    tools_used = {str(s.get("tool") or "") for s in (tool_steps or [])}
+    ctx = active_context or {}
+    active_app = str(ctx.get("active_app") or "").lower()
+
+    if "manage_tasks" in tools_used:
+        return ["Show my Top 3", "Add another /todo", "What's overdue?"]
+    if "socratic_stress_test" in tools_used or "query_alpha_and_endgame" in tools_used:
+        return ["Stress-test entry sizing", "Set a check reminder", "Pin summary to Desk Pad"]
+    if "deliver_proactive_briefing" in tools_used:
+        return ["What needs action first?", "Check my open tasks", "Any Pre-Buy strikes close?"]
+    if "query_suite_app" in tools_used:
+        if "briefcase" in active_app or "sitroom" in str(ctx.get("hash") or "").lower():
+            return ["Show active theaters", "Summarize homeland risk", "Pin brief to Desk Pad"]
+        if "chef" in active_app:
+            return ["Check missing groceries", "Suggest quick alternatives", "Set dinner prep reminder"]
+    if active_app == "stocks" or "alpha" in active_app:
+        return ["Check Antechamber near-strikes", "Portfolio risk check", "Go deeper on this"]
+    return ["Go deeper on this", "Summarize in 2 bullets", "Show my Top 3 tasks"]
+
+
+class _RepliesStreamFilter:
+    """Buffer potential `[[REPLIES: ...` suffix during token streaming so raw tags never flash."""
+
+    def __init__(self) -> None:
+        self._buf = ""
+        self._suppressed = False
+
+    def feed(self, chunk: str) -> str:
+        if self._suppressed or not chunk:
+            return ""
+        self._buf += chunk
+        idx = self._buf.find("[[")
+        if idx != -1:
+            tail = self._buf[idx:]
+            upper_tail = tail.upper()
+            if "REPLIES" in upper_tail or "[[REPLIES:".startswith(upper_tail):
+                emit = self._buf[:idx]
+                self._buf = tail
+                if "REPLIES" in upper_tail:
+                    self._suppressed = True
+                return emit
+        if self._buf.endswith("["):
+            emit = self._buf[:-1]
+            self._buf = "["
+            return emit
+        for k in range(min(len(self._buf), 11), 0, -1):
+            tail = self._buf[-k:].upper()
+            if "[[REPLIES:".startswith(tail):
+                emit = self._buf[:-k]
+                self._buf = self._buf[-k:]
+                return emit
+        emit = self._buf
+        self._buf = ""
+        return emit
+
+    def flush(self) -> str:
+        if self._suppressed or not self._buf:
+            self._buf = ""
+            return ""
+        clean, _ = parse_quick_replies(self._buf)
+        self._buf = ""
+        return clean
+
+
 def _finalize_metis_turn(
     conn: sqlite3.Connection,
     *,
@@ -4339,20 +4515,30 @@ def _finalize_metis_turn(
     ui_commands: List[Dict[str, Any]],
     pending_created: List[Dict[str, Any]],
     timings: Dict[str, Any],
+    quick_replies: Optional[List[str]] = None,
+    active_context: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     if not used_model:
         used_model = get_last_llm_model_used() or get_active_gemini_model()
+    cleaned_reply, parsed_chips = parse_quick_replies(final_text)
+    if not cleaned_reply:
+        cleaned_reply = "Done."
+    chips = list(quick_replies) if quick_replies is not None else parsed_chips
+    if not chips:
+        chips = build_fallback_quick_replies(clean_msg, cleaned_reply, tool_steps, active_context)
+    chips = chips[:4]
+
     card_list = list(cards.values())[:MAX_ACTION_CARDS]
     ts = datetime.now(timezone.utc).isoformat()
     conn.execute(
-        "INSERT INTO core_agent_messages (thread_id, role, content, tool_steps_json, cards_json, model, created_at) "
-        "VALUES (?, 'user', ?, '[]', '[]', '', ?)",
+        "INSERT INTO core_agent_messages (thread_id, role, content, tool_steps_json, cards_json, quick_replies_json, model, created_at) "
+        "VALUES (?, 'user', ?, '[]', '[]', '[]', '', ?)",
         (tid, clean_msg, ts),
     )
     cur_asst = conn.execute(
-        "INSERT INTO core_agent_messages (thread_id, role, content, tool_steps_json, cards_json, model, created_at) "
-        "VALUES (?, 'assistant', ?, ?, ?, ?, ?)",
-        (tid, final_text, json.dumps(tool_steps), json.dumps(card_list), used_model, ts),
+        "INSERT INTO core_agent_messages (thread_id, role, content, tool_steps_json, cards_json, quick_replies_json, model, created_at) "
+        "VALUES (?, 'assistant', ?, ?, ?, ?, ?, ?)",
+        (tid, cleaned_reply, json.dumps(tool_steps), json.dumps(card_list), json.dumps(chips), used_model, ts),
     )
     asst_id = int(cur_asst.lastrowid)
     conn.execute("UPDATE core_agent_threads SET updated_at = ? WHERE id = ?", (ts, tid))
@@ -4361,8 +4547,10 @@ def _finalize_metis_turn(
     detail = get_core_agent_thread(conn, "metis", tid)
     asst_msg = dict(next((m for m in detail["messages"] if m["id"] == asst_id), detail["messages"][-1]))
     asst_msg["timings"] = timings
+    asst_msg["quick_replies"] = chips
     return {
-        "reply": final_text,
+        "reply": cleaned_reply,
+        "quick_replies": chips,
         "model": used_model,
         "thread_id": tid,
         "thread": detail["thread"],
@@ -4385,6 +4573,7 @@ def run_metis_turn(
     active_context: Optional[Dict[str, Any]] = None,
     screen_image_b64: Optional[str] = None,
     speed_mode: str = "fast",
+    reply_style: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Execute one full multi-tool conversational turn for Metis and persist thread history."""
     clean_msg = (message or "").strip()
@@ -4407,6 +4596,7 @@ def run_metis_turn(
             active_context=active_context,
             screen_image_b64=screen_image_b64,
             speed_mode=eff_speed,
+            reply_style=reply_style,
         )
         tid = prep["tid"]
         sys_inst = prep["sys_inst"]
@@ -4523,6 +4713,7 @@ def run_metis_turn(
             ui_commands=ui_commands,
             pending_created=pending_created,
             timings=timings,
+            active_context=active_context,
         )
     finally:
         _PREFER_FAST_CACHE.reset(cache_tok)
@@ -4564,6 +4755,7 @@ def run_metis_turn_stream(
     active_context: Optional[Dict[str, Any]] = None,
     screen_image_b64: Optional[str] = None,
     speed_mode: str = "fast",
+    reply_style: Optional[str] = None,
 ) -> Iterator[Dict[str, Any]]:
     """Streaming generator for a Metis turn yielding status, tool_done, delta, and done events."""
     clean_msg = (message or "").strip()
@@ -4585,6 +4777,7 @@ def run_metis_turn_stream(
             active_context=active_context,
             screen_image_b64=screen_image_b64,
             speed_mode=eff_speed,
+            reply_style=reply_style,
         )
 
     tid = prep["tid"]
@@ -4647,8 +4840,9 @@ def run_metis_turn_stream(
             fcalls = turn["function_calls"]
             if not fcalls:
                 final_text = turn["text"] or "Done."
-                if final_text:
-                    yield {"event": "delta", "data": {"text": final_text}}
+                clean_streamed, _ = parse_quick_replies(final_text)
+                if clean_streamed:
+                    yield {"event": "delta", "data": {"text": clean_streamed}}
                 break
 
             yield {
@@ -4712,17 +4906,23 @@ def run_metis_turn_stream(
                     thinking_level=tool_thinking,
                 )
             )
+        stream_filter = _RepliesStreamFilter()
         while True:
             with _metis_turn_context(channel, prefer_cache, alpha_unlocked):
                 sev = next(stream_iter, None)
             if sev is None:
                 break
             if sev.get("type") == "delta" and sev.get("text"):
-                yield {"event": "delta", "data": {"text": sev["text"]}}
+                safe_chunk = stream_filter.feed(str(sev["text"]))
+                if safe_chunk:
+                    yield {"event": "delta", "data": {"text": safe_chunk}}
             elif sev.get("type") == "done":
                 final_text = str(sev.get("text") or "").strip() or final_text
                 if sev.get("model"):
                     used_model = str(sev["model"])
+        tail_chunk = stream_filter.flush()
+        if tail_chunk and not final_text:
+            yield {"event": "delta", "data": {"text": tail_chunk}}
         llm_ms += (time.perf_counter() - t_llm0) * 1000.0
         llm_calls += 1
         if not final_text:
@@ -4750,8 +4950,312 @@ def run_metis_turn_stream(
             ui_commands=ui_commands,
             pending_created=pending_created,
             timings=timings,
+            active_context=active_context,
         )
     yield {"event": "done", "data": result}
+
+
+def _ensure_fast_path_thread(
+    conn: sqlite3.Connection,
+    clean_msg: str,
+    *,
+    thread_id: Optional[int],
+    active_context: Optional[Dict[str, Any]],
+) -> int:
+    now_iso = datetime.now(timezone.utc).isoformat()
+    ctx_clean = active_context if isinstance(active_context, dict) else {}
+    if thread_id is None:
+        thread_title = clean_msg[:64] + ("..." if len(clean_msg) > 64 else "")
+        cur = conn.execute(
+            "INSERT INTO core_agent_threads (app_id, title, context_json, created_at, updated_at) VALUES ('metis', ?, ?, ?, ?)",
+            (thread_title, json.dumps(ctx_clean), now_iso, now_iso),
+        )
+        conn.commit()
+        return int(cur.lastrowid)
+    row = conn.execute(
+        "SELECT id FROM core_agent_threads WHERE id = ? AND app_id = 'metis'",
+        (thread_id,),
+    ).fetchone()
+    if not row:
+        raise ValueError("Metis conversation thread not found.")
+    return int(thread_id)
+
+
+def _extract_slash_task_modifiers(raw_body: str, default_due: Optional[str] = None) -> Dict[str, Any]:
+    """Parse `!p1..p3`, `#app_tag`, `*`/`--pin`, `every daily|weekdays|weekly`, and `@due` from a slash command body."""
+    text = (raw_body or "").strip()
+    priority = 2
+    app_tag = ""
+    recurrence = ""
+    pinned_today = False
+    due_at: Optional[str] = default_due
+
+    m_due = re.search(r"\s+@\s*(.+)$", text)
+    if m_due:
+        cand_due = m_due.group(1).strip()
+        if cand_due:
+            due_at = cand_due
+        text = text[: m_due.start()].strip()
+
+    m_prio = re.search(r"(?:^|\s)!p([123])(?=\s|$)", text, flags=re.IGNORECASE)
+    if m_prio:
+        priority = int(m_prio.group(1))
+        text = (text[: m_prio.start()] + " " + text[m_prio.end() :]).strip()
+
+    m_rec = re.search(r"(?:^|\s)every\s+(daily|weekdays|weekly)(?=\s|$)", text, flags=re.IGNORECASE)
+    if m_rec:
+        recurrence = m_rec.group(1).lower()
+        text = (text[: m_rec.start()] + " " + text[m_rec.end() :]).strip()
+
+    m_tag = re.search(r"(?:^|\s)#([a-zA-Z0-9_-]{2,24})(?=\s|$)", text)
+    if m_tag:
+        app_tag = m_tag.group(1).lower()
+        text = (text[: m_tag.start()] + " " + text[m_tag.end() :]).strip()
+
+    if re.search(r"(?:^|\s)(?:\*|--pin)(?=\s|$)", text, flags=re.IGNORECASE):
+        pinned_today = True
+        text = re.sub(r"(?:^|\s)(?:\*|--pin)(?=\s|$)", " ", text, flags=re.IGNORECASE).strip()
+
+    title = re.sub(r"\s+", " ", text).strip().strip("\"\u201c\u201d'").strip()
+    return {
+        "title": title,
+        "due_at": due_at,
+        "priority": priority,
+        "app_tag": app_tag,
+        "recurrence": recurrence,
+        "pinned_today": pinned_today,
+    }
+
+
+def _try_fast_path_slash_command(
+    conn: sqlite3.Connection,
+    message: str,
+    *,
+    thread_id: Optional[int] = None,
+    channel: str = "web",
+    active_context: Optional[Dict[str, Any]] = None,
+    speed_mode: str = "fast",
+    streamed: bool = False,
+) -> Optional[Dict[str, Any]]:
+    """Zero-LLM fast-path for `/` slash commands (`/todo`, `/remind`, `/tasks`, `/timer`, `/pad`, `/go`, `/help`)."""
+    clean_msg = (message or "").strip()
+    if not clean_msg.startswith("/"):
+        return None
+    m_cmd = re.match(r"^/([a-zA-Z]+)(?:\s+(.*))?$", clean_msg, flags=re.DOTALL)
+    if not m_cmd:
+        return None
+
+    cmd_name = m_cmd.group(1).lower()
+    arg_str = (m_cmd.group(2) or "").strip()
+    supported = {"todo", "remind", "tasks", "todos", "timer", "pad", "go", "help"}
+    if cmd_name not in supported:
+        return None
+
+    t_turn0 = time.perf_counter()
+    tid = _ensure_fast_path_thread(conn, clean_msg, thread_id=thread_id, active_context=active_context)
+    cards: Dict[str, Dict[str, Any]] = {}
+    ui_commands: List[Dict[str, Any]] = []
+    tool_steps: List[Dict[str, Any]] = []
+    quick_replies: List[str] = []
+    reply_text = ""
+
+    def _add_task_card(t_obj: Dict[str, Any], hdr: str) -> None:
+        due_lbl = format_due_label_et(t_obj.get("due_at"))
+        prio_lbl = f"P{t_obj.get('priority', 2)}"
+        sub = f"{t_obj['title']}" + (f" · {due_lbl}" if due_lbl else " · To-Do")
+        add_action_card(
+            cards,
+            {
+                "id": f"metis-task-{t_obj['id']}",
+                "kind": "task",
+                "task_id": t_obj["id"],
+                "task": t_obj,
+                "title": hdr,
+                "subtitle": sub[:140],
+                "badge": f"{prio_lbl} · Reminder" if t_obj.get("due_at") else f"{prio_lbl} · To-Do",
+                "meta": f"#{t_obj['app_tag']}" if t_obj.get("app_tag") else "",
+                "action_hash": "#/companion",
+            },
+        )
+
+    if cmd_name in ("todo", "remind"):
+        if not arg_str:
+            reply_text = (
+                f"Usage: `/{cmd_name} <task title>` — supports `!p1`/`!p2`, `#alpha`, `*` (pin Top 3), "
+                "`every daily|weekdays|weekly`, and `@ tomorrow 9am`."
+            )
+            quick_replies = ["/tasks", "/todo Check portfolio risk !p1 #alpha *", "/help"]
+        else:
+            parsed = _extract_slash_task_modifiers(arg_str)
+            due_val = parsed["due_at"]
+            title_val = parsed["title"]
+            if cmd_name == "remind" and not due_val:
+                natural = parse_quick_task_command(f"remind me {title_val}")
+                if natural and natural.get("due_at"):
+                    title_val = natural["title"]
+                    due_val = natural["due_at"]
+            if not title_val:
+                reply_text = f"Please provide a title after `/{cmd_name}`."
+                quick_replies = ["/tasks", "/help"]
+            else:
+                ctx_app = str((active_context or {}).get("active_app") or "").strip().lower()
+                tag = parsed["app_tag"] or ("alpha" if ctx_app == "stocks" else ctx_app)
+                task = create_task(
+                    conn,
+                    title=title_val,
+                    due_at=due_val,
+                    priority=parsed["priority"],
+                    app_tag=tag,
+                    recurrence=parsed["recurrence"],
+                    pinned_today=parsed["pinned_today"],
+                    source=channel or "web",
+                )
+                ui_commands.append(push_ui_command({"type": "tasks_changed", "action": "created", "task": task}))
+                _add_task_card(task, "Reminder Saved" if task.get("due_at") else "To-Do Saved")
+                due_lbl = format_due_label_et(task.get("due_at"))
+                bits = [f"**P{task['priority']}**"]
+                if task.get("app_tag"):
+                    bits.append(f"#{task['app_tag']}")
+                if task.get("recurrence"):
+                    bits.append(f"every {task['recurrence']}")
+                if task.get("pinned_today"):
+                    bits.append("Top 3 ★")
+                meta_txt = " · ".join(bits)
+                reply_text = (
+                    f"Saved **#{task['id']}**: \"{task['title']}\" ({meta_txt})"
+                    + (f" — due **{due_lbl}**." if due_lbl else ".")
+                )
+                tool_steps.append(
+                    {"tool": "manage_tasks", "status": "ok", "summary": f"Saved task #{task['id']}", "duration_ms": 0.0}
+                )
+                quick_replies = ["/tasks", "What are my Top 3 tasks?", "Add another /todo"]
+
+    elif cmd_name in ("tasks", "todos"):
+        open_list = list_tasks(conn, status="open", limit=8)
+        summary = get_task_rollup_summary(conn)
+        for item in open_list[:6]:
+            _add_task_card(item, "Top 3 Focus ★" if item.get("pinned_today") else "Open Task")
+        tool_steps.append(
+            {"tool": "manage_tasks", "status": "ok", "summary": f"Listed {len(open_list)} open tasks", "duration_ms": 0.0}
+        )
+        if not open_list:
+            reply_text = "You have **0 open tasks** right now. Use `/todo <title>` or `/remind <title> @ tomorrow 9am` to add one."
+            quick_replies = ["/todo Review market pulse * #alpha", "/timer 25m Focus", "Good morning, Metis"]
+        else:
+            reply_text = (
+                f"**{summary['open_count']} open tasks** "
+                f"({summary['overdue_count']} overdue · {summary['due_today_count']} due today · "
+                f"{summary['pinned_today_count']} pinned Top 3). Check off or snooze directly below:"
+            )
+            quick_replies = ["Prioritize my Top 3 tasks", "/todo ", "Good morning, Metis"]
+
+    elif cmd_name == "timer":
+        sub = arg_str.lower()
+        timer_kwargs: Dict[str, Any] = {}
+        if not sub or sub == "status":
+            timer_kwargs = {"action": "status"}
+        elif sub in ("pause", "stop", "resume", "reset"):
+            timer_kwargs = {"action": "pause" if sub == "stop" else sub}
+        else:
+            m_dur = re.match(r"^(\d+(?:\.\d+)?)\s*(m|min|mins|minute|minutes|s|sec|secs)?(?:\s+(.*))?$", arg_str, flags=re.I)
+            if m_dur:
+                num = float(m_dur.group(1))
+                unit = (m_dur.group(2) or "m").lower()
+                lbl = (m_dur.group(3) or "").strip() or None
+                if unit.startswith("s"):
+                    timer_kwargs = {"action": "start", "seconds": max(5, int(num)), "label": lbl}
+                else:
+                    timer_kwargs = {"action": "start", "minutes": max(0.25, num), "label": lbl}
+            else:
+                timer_kwargs = {"action": "start", "minutes": 25, "label": arg_str}
+        t_res = control_desk_timer(conn, **timer_kwargs)
+        ui_commands.append(push_ui_command({"type": "desk_timer", "timer": t_res}))
+        tool_steps.append(
+            {"tool": "desk_timer", "status": "ok", "summary": f"Timer {t_res['status']} ({t_res['remaining_formatted']})", "duration_ms": 0.0}
+        )
+        lbl_txt = f" (**{t_res['label']}**)" if t_res.get("label") else ""
+        reply_text = f"Desk Timer is **{t_res['status']}** — `{t_res['remaining_formatted']}`{lbl_txt}."
+        quick_replies = ["/timer pause" if t_res["status"] == "running" else "/timer resume", "/timer reset", "/timer 15m Sprint"]
+
+    elif cmd_name == "pad":
+        if not arg_str:
+            pad_res = get_desk_pad(conn)
+            preview = (pad_res.get("content") or "").strip()
+            reply_text = f"**Desk Pad ({pad_res.get('line_count', 0)} lines):**\n\n{preview or '_Empty scratchpad_'}"
+        else:
+            pad_res = manage_desk_pad(conn, action="append", content=arg_str, updated_by="user")
+            ui_commands.append(push_ui_command({"type": "desk_pad", "pad": pad_res}))
+            reply_text = f"Added to **Desk Pad**: \"{arg_str}\""
+        tool_steps.append({"tool": "manage_desk_pad", "status": "ok", "summary": "Updated Desk Pad", "duration_ms": 0.0})
+        quick_replies = ["/go companion", "/tasks", "Summarize my Desk Pad notes"]
+
+    elif cmd_name == "go":
+        key = re.sub(r"[^a-z0-9]+", "_", arg_str.lower()).strip("_")
+        target_hash = _SCREEN_HASH_MAP.get(key)
+        if not target_hash and arg_str:
+            for k, h in _SCREEN_HASH_MAP.items():
+                if key and (key in k or k in key):
+                    target_hash = h
+                    break
+        if not target_hash:
+            reply_text = "Unknown screen. Try `/go portfolio`, `/go target lock`, `/go antechamber`, `/go briefcase`, `/go chef`, `/go chronicle`, or `/go companion`."
+            quick_replies = ["/go portfolio", "/go briefcase", "/go chronicle"]
+        else:
+            ui_commands.append(push_ui_command({"type": "navigate_main", "hash": target_hash, "target_screen": key or target_hash}))
+            add_action_card(
+                cards,
+                {
+                    "id": f"nav-{key or 'screen'}",
+                    "title": f"Opened {arg_str or target_hash}",
+                    "subtitle": target_hash,
+                    "badge": "Navigate",
+                    "action_hash": target_hash,
+                },
+            )
+            tool_steps.append({"tool": "navigate_ui", "status": "ok", "summary": f"Navigated to {target_hash}", "duration_ms": 0.0})
+            reply_text = f"Navigated main workspace to `{target_hash}`."
+            quick_replies = ["/tasks", "/go companion", "Summarize what's on this screen"]
+
+    else:  # /help
+        reply_text = (
+            "**Metis Instant Slash Commands (0ms, zero-LLM):**\n"
+            "- `/todo <text>` — add task (`!p1`, `#alpha`, `*` Top 3, `every daily|weekdays|weekly`, `@ tomorrow 9am`)\n"
+            "- `/remind <text> @ <when>` — set timed reminder\n"
+            "- `/tasks` — interactive checklist of open tasks\n"
+            "- `/timer 25m [label]` | `pause` | `resume` | `reset`\n"
+            "- `/pad <note>` — append to Desk Scratchpad\n"
+            "- `/go <screen>` — jump to `portfolio`, `target lock`, `antechamber`, `briefcase`, `chef`, `chronicle`, `companion`"
+        )
+        quick_replies = ["/tasks", "/timer 25m Focus", "/go portfolio"]
+
+    total_ms = round((time.perf_counter() - t_turn0) * 1000.0, 1)
+    for st in tool_steps:
+        st["duration_ms"] = total_ms
+    timings = {
+        "total_ms": total_ms,
+        "llm_ms": 0.0,
+        "tools_ms": total_ms,
+        "llm_calls": 0,
+        "tools_count": len(tool_steps),
+        "tools_offered": 0,
+        "speed_mode": speed_mode or "fast",
+        "streamed": streamed,
+        "fast_path": True,
+    }
+    return _finalize_metis_turn(
+        conn,
+        tid=tid,
+        clean_msg=clean_msg,
+        final_text=reply_text,
+        used_model="fast-path",
+        tool_steps=tool_steps,
+        cards=cards,
+        ui_commands=ui_commands,
+        pending_created=[],
+        timings=timings,
+        quick_replies=quick_replies,
+        active_context=active_context,
+    )
 
 
 def _try_fast_path_task_turn(
@@ -4771,29 +5275,15 @@ def _try_fast_path_task_turn(
     if parsed is None:
         return None
 
-    now_iso = datetime.now(timezone.utc).isoformat()
-    ctx_clean = active_context if isinstance(active_context, dict) else {}
-    if thread_id is None:
-        thread_title = clean_msg[:64] + ("..." if len(clean_msg) > 64 else "")
-        cur = conn.execute(
-            "INSERT INTO core_agent_threads (app_id, title, context_json, created_at, updated_at) VALUES ('metis', ?, ?, ?, ?)",
-            (thread_title, json.dumps(ctx_clean), now_iso, now_iso),
-        )
-        conn.commit()
-        tid = int(cur.lastrowid)
-    else:
-        row = conn.execute(
-            "SELECT id FROM core_agent_threads WHERE id = ? AND app_id = 'metis'",
-            (thread_id,),
-        ).fetchone()
-        if not row:
-            raise ValueError("Metis conversation thread not found.")
-        tid = int(thread_id)
+    tid = _ensure_fast_path_thread(conn, clean_msg, thread_id=thread_id, active_context=active_context)
+    ctx_app = str((active_context or {}).get("active_app") or "").strip().lower()
+    inferred_tag = "alpha" if ctx_app == "stocks" else ctx_app
 
     task = create_task(
         conn,
         title=parsed["title"],
         due_at=parsed["due_at"],
+        app_tag=inferred_tag,
         source=channel or "web",
     )
     cmd = push_ui_command({"type": "tasks_changed", "action": "created", "task": task})
@@ -4807,9 +5297,13 @@ def _try_fast_path_task_turn(
     cards = {
         f"metis-task-{task['id']}": {
             "id": f"metis-task-{task['id']}",
+            "kind": "task",
+            "task_id": task["id"],
+            "task": task,
             "title": f"{kind_label} Saved",
             "subtitle": f"{task['title']}" + (f" · {due_lbl}" if due_lbl else " · Open to-do"),
-            "badge": kind_label,
+            "badge": f"P{task.get('priority', 2)} · {kind_label}",
+            "meta": f"#{task['app_tag']}" if task.get("app_tag") else "",
             "action_hash": "#/companion",
         }
     }
@@ -4843,6 +5337,8 @@ def _try_fast_path_task_turn(
         ui_commands=[cmd],
         pending_created=[],
         timings=timings,
+        quick_replies=["/tasks", "Pin to Top 3", "Snooze 1h"],
+        active_context=active_context,
     )
 
 
@@ -4859,7 +5355,19 @@ def run_metis_turn(  # type: ignore[no-redef]
     active_context: Optional[Dict[str, Any]] = None,
     screen_image_b64: Optional[str] = None,
     speed_mode: str = "fast",
+    reply_style: Optional[str] = None,
 ) -> Dict[str, Any]:
+    slash_res = _try_fast_path_slash_command(
+        conn,
+        message,
+        thread_id=thread_id,
+        channel=channel,
+        active_context=active_context,
+        speed_mode=speed_mode,
+        streamed=False,
+    )
+    if slash_res is not None:
+        return slash_res
     fast_res = _try_fast_path_task_turn(
         conn,
         message,
@@ -4879,6 +5387,7 @@ def run_metis_turn(  # type: ignore[no-redef]
         active_context=active_context,
         screen_image_b64=screen_image_b64,
         speed_mode=speed_mode,
+        reply_style=reply_style,
     )
 
 
@@ -4891,7 +5400,22 @@ def run_metis_turn_stream(  # type: ignore[no-redef]
     active_context: Optional[Dict[str, Any]] = None,
     screen_image_b64: Optional[str] = None,
     speed_mode: str = "fast",
+    reply_style: Optional[str] = None,
 ):
+    slash_res = _try_fast_path_slash_command(
+        conn,
+        message,
+        thread_id=thread_id,
+        channel=channel,
+        active_context=active_context,
+        speed_mode=speed_mode,
+        streamed=True,
+    )
+    if slash_res is not None:
+        yield {"event": "meta", "data": {"thread_id": slash_res["thread_id"], "fast_path": True}}
+        yield {"event": "delta", "data": {"text": slash_res["reply"]}}
+        yield {"event": "done", "data": slash_res}
+        return
     fast_res = _try_fast_path_task_turn(
         conn,
         message,
@@ -4914,6 +5438,7 @@ def run_metis_turn_stream(  # type: ignore[no-redef]
         active_context=active_context,
         screen_image_b64=screen_image_b64,
         speed_mode=speed_mode,
+        reply_style=reply_style,
     )
 
 

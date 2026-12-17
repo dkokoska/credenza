@@ -11,6 +11,8 @@ import type {
   MetisMemory,
   MetisNudge,
   MetisPendingAction,
+  MetisPhrase,
+  MetisReplyStyle,
   MetisSpeedMode,
   MetisTask,
   MetisThreadMessage,
@@ -135,6 +137,7 @@ export function useMetisController({
   const [memories, setMemories] = useState<MetisMemory[]>([]);
   const [tasks, setTasks] = useState<MetisTask[]>([]);
   const [openTaskCount, setOpenTaskCount] = useState(0);
+  const [phrases, setPhrases] = useState<MetisPhrase[]>([]);
   const [activeGame, setActiveGame] = useState<MetisArcadeSession | null>(null);
   const [deskTimer, setDeskTimer] = useState<MetisDeskTimerState | null>(null);
   const [deskPad, setDeskPad] = useState<MetisDeskPadState | null>(null);
@@ -144,6 +147,22 @@ export function useMetisController({
   const [messages, setMessages] = useState<MetisThreadMessage[]>([]);
   const [chatLoading, setChatLoading] = useState(false);
   const [chatError, setChatError] = useState<string | null>(null);
+  const [replyStyle, setReplyStyleState] = useState<MetisReplyStyle>(() => {
+    try {
+      const saved = window.localStorage.getItem("credenza_metis_reply_style");
+      return saved === "detailed" ? "detailed" : "crisp";
+    } catch {
+      return "crisp";
+    }
+  });
+  const setReplyStyle = useCallback((style: MetisReplyStyle) => {
+    setReplyStyleState(style);
+    try {
+      window.localStorage.setItem("credenza_metis_reply_style", style);
+    } catch {
+      // ignore storage failure
+    }
+  }, []);
   const [speedMode, setSpeedModeState] = useState<MetisSpeedMode>(() => {
     try {
       const saved = window.localStorage.getItem("credenza_metis_speed_mode");
@@ -347,6 +366,9 @@ export function useMetisController({
       setNudges(st.nudges || []);
       setUnreadNudgeCount(st.unread_nudge_count || 0);
       setMemories(st.memories || []);
+      if (Array.isArray(st.phrases)) {
+        setPhrases(st.phrases);
+      }
       if (Array.isArray(st.tasks)) {
         setTasks(st.tasks);
       }
@@ -438,7 +460,7 @@ export function useMetisController({
       } else if (msg.type === "desk_pad" && msg.pad && typeof msg.pad === "object") {
         const incoming = msg.pad as MetisDeskPadState;
         setDeskPad((prev) => (!prev || incoming.version >= prev.version ? incoming : prev));
-      } else if (msg.type === "alpha_lock_changed") {
+      } else if (msg.type === "alpha_lock_changed" || msg.type === "tasks_changed") {
         void refreshState();
       }
     };
@@ -1135,7 +1157,7 @@ export function useMetisController({
   const sendChat = useCallback(
     async (
       text: string,
-      opts?: { newThread?: boolean; nudgeId?: number | null; speedModeOverride?: MetisSpeedMode }
+      opts?: { newThread?: boolean; nudgeId?: number | null; speedModeOverride?: MetisSpeedMode; replyStyleOverride?: MetisReplyStyle }
     ) => {
       const clean = text.trim();
       if (!clean || chatLoading) return;
@@ -1186,6 +1208,7 @@ export function useMetisController({
           screen_image_b64: snap,
           nudge_id: opts?.nudgeId ?? null,
           speed_mode: opts?.speedModeOverride ?? speedMode,
+          reply_style: opts?.replyStyleOverride ?? replyStyle,
         };
         let res;
         try {
@@ -1206,9 +1229,11 @@ export function useMetisController({
           res = await metisApi.chat(reqPayload);
         }
         setThreadId(res.thread_id);
-        const msgWithTimings: MetisThreadMessage = res.timings
-          ? { ...res.message, timings: res.timings }
-          : res.message;
+        const msgWithTimings: MetisThreadMessage = {
+          ...res.message,
+          quick_replies: res.quick_replies ?? res.message.quick_replies ?? [],
+          ...(res.timings ? { timings: res.timings } : {}),
+        };
         setMessages((prev) => [...prev, msgWithTimings]);
         if (res.active_game !== undefined) setActiveGame(res.active_game);
         if (res.ui_commands && res.ui_commands.length > 0) {
@@ -1225,7 +1250,7 @@ export function useMetisController({
         setStreamTools([]);
       }
     },
-    [appendLiveTranscript, captureScreenSnapshot, chatLoading, dispatchUiCommands, refreshState, refreshThreads, screenPeekActive, speedMode, surface, threadId]
+    [appendLiveTranscript, captureScreenSnapshot, chatLoading, dispatchUiCommands, refreshState, refreshThreads, replyStyle, screenPeekActive, speedMode, surface, threadId]
   );
 
   const resetChat = useCallback(() => {
@@ -1284,6 +1309,17 @@ export function useMetisController({
     await metisApi.dismissNudges({});
   }, []);
 
+  const broadcastTasksChanged = useCallback(() => {
+    if (typeof BroadcastChannel === "undefined") return;
+    try {
+      const ch = new BroadcastChannel("credenza-companion");
+      ch.postMessage({ type: "tasks_changed" });
+      ch.close();
+    } catch {
+      // ignore
+    }
+  }, []);
+
   const refreshTasks = useCallback(async () => {
     const res = await metisApi.listTasks("all", 80);
     setTasks(res.tasks || []);
@@ -1292,12 +1328,45 @@ export function useMetisController({
   }, []);
 
   const createTask = useCallback(
-    async (payload: { title: string; notes?: string; due_at?: string | null; source?: string }) => {
+    async (payload: {
+      title: string;
+      notes?: string;
+      due_at?: string | null;
+      priority?: number;
+      app_tag?: string;
+      recurrence?: string;
+      pinned_today?: boolean;
+      source?: string;
+    }) => {
       const res = await metisApi.createTask(payload);
       await refreshTasks();
+      broadcastTasksChanged();
       return res.task;
     },
-    [refreshTasks]
+    [broadcastTasksChanged, refreshTasks]
+  );
+
+  const updateTask = useCallback(
+    async (
+      taskId: number,
+      payload: {
+        title?: string;
+        notes?: string;
+        status?: "open" | "done" | string;
+        due_at?: string | null;
+        clear_due_at?: boolean;
+        priority?: number;
+        app_tag?: string;
+        recurrence?: string;
+        pinned_today?: boolean;
+      }
+    ) => {
+      const res = await metisApi.updateTask(taskId, payload);
+      await refreshTasks();
+      broadcastTasksChanged();
+      return res.task;
+    },
+    [broadcastTasksChanged, refreshTasks]
   );
 
   const toggleTaskDone = useCallback(
@@ -1305,33 +1374,103 @@ export function useMetisController({
       const nextStatus = task.status === "done" ? "open" : "done";
       await metisApi.updateTask(task.id, { status: nextStatus });
       await refreshTasks();
+      broadcastTasksChanged();
     },
-    [refreshTasks]
+    [broadcastTasksChanged, refreshTasks]
+  );
+
+  const toggleTaskPin = useCallback(
+    async (task: MetisTask) => {
+      await metisApi.updateTask(task.id, { pinned_today: !task.pinned_today });
+      await refreshTasks();
+      broadcastTasksChanged();
+    },
+    [broadcastTasksChanged, refreshTasks]
   );
 
   const completeTask = useCallback(
     async (taskId: number) => {
       await metisApi.updateTask(taskId, { status: "done" });
       await refreshTasks();
+      broadcastTasksChanged();
     },
-    [refreshTasks]
+    [broadcastTasksChanged, refreshTasks]
   );
 
   const snoozeTask = useCallback(
     async (taskId: number, presetOrDue = "1h") => {
       const res = await metisApi.snoozeTask(taskId, presetOrDue);
       await refreshTasks();
+      broadcastTasksChanged();
       return res.task;
     },
-    [refreshTasks]
+    [broadcastTasksChanged, refreshTasks]
   );
 
   const deleteTask = useCallback(
     async (taskId: number) => {
       await metisApi.deleteTask(taskId);
       await refreshTasks();
+      broadcastTasksChanged();
     },
-    [refreshTasks]
+    [broadcastTasksChanged, refreshTasks]
+  );
+
+  const snoozeNudge = useCallback(
+    async (nudgeId: number, presetOrDue = "1h") => {
+      setNudges((prev) => {
+        const next = prev.filter((n) => n.id !== nudgeId);
+        setUnreadNudgeCount(next.filter((n) => !n.read).length);
+        return next;
+      });
+      await metisApi.snoozeNudge(nudgeId, presetOrDue);
+      await refreshTasks();
+      broadcastTasksChanged();
+    },
+    [broadcastTasksChanged, refreshTasks]
+  );
+
+  const refreshPhrases = useCallback(async () => {
+    const res = await metisApi.listPhrases();
+    setPhrases(res.phrases || []);
+    return res.phrases || [];
+  }, []);
+
+  const createPhrase = useCallback(
+    async (payload: { label: string; prompt: string; app_scope?: string; sort_order?: number }) => {
+      const res = await metisApi.createPhrase(payload);
+      await refreshPhrases();
+      return res.phrase;
+    },
+    [refreshPhrases]
+  );
+
+  const updatePhrase = useCallback(
+    async (phraseId: number, payload: { label?: string; prompt?: string; app_scope?: string; sort_order?: number }) => {
+      const res = await metisApi.updatePhrase(phraseId, payload);
+      await refreshPhrases();
+      return res.phrase;
+    },
+    [refreshPhrases]
+  );
+
+  const deletePhrase = useCallback(
+    async (phraseId: number) => {
+      await metisApi.deletePhrase(phraseId);
+      await refreshPhrases();
+    },
+    [refreshPhrases]
+  );
+
+  const appendToDeskPad = useCallback(
+    async (snippet: string) => {
+      const clean = snippet.trim();
+      if (!clean) return null;
+      const res = await metisApi.manageDeskPad({ action: "append", content: clean, updated_by: "user" });
+      if (res?.pad) setDeskPad(res.pad);
+      return res?.pad ?? null;
+    },
+    []
   );
 
   return {
@@ -1343,6 +1482,8 @@ export function useMetisController({
     memories,
     tasks,
     openTaskCount,
+    phrases,
+    activeContext,
     activeGame,
     deskTimer,
     setDeskTimer,
@@ -1355,6 +1496,8 @@ export function useMetisController({
     chatError,
     speedMode,
     setSpeedMode,
+    replyStyle,
+    setReplyStyle,
     streamStatus,
     streamText,
     streamTools,
@@ -1390,14 +1533,22 @@ export function useMetisController({
     markAllNudgesRead,
     markNudgeRead,
     dismissNudge,
+    snoozeNudge,
     clearReadNudges,
     clearAllNudges,
     refreshTasks,
     createTask,
+    updateTask,
     toggleTaskDone,
+    toggleTaskPin,
     completeTask,
     snoozeTask,
     deleteTask,
+    refreshPhrases,
+    createPhrase,
+    updatePhrase,
+    deletePhrase,
+    appendToDeskPad,
     setActiveGame,
   };
 }

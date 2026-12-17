@@ -10,6 +10,7 @@ import {
   ChefHat,
   Clock,
   Cloud,
+  Command,
   Cpu,
   Crosshair,
   EyeOff,
@@ -26,6 +27,7 @@ import {
   Send,
   ShieldAlert,
   Sparkles,
+  Star,
   Trophy,
   Tv,
   Utensils,
@@ -33,6 +35,8 @@ import {
   X,
 } from "lucide-react";
 import { coreApi } from "../api";
+import { GreatReadReaderModal } from "../components/GreatReadReaderModal";
+import { metisApi } from "../metis/api";
 import { OPTIONAL_APP_PLUGINS } from "../plugins";
 import { APP_REGISTRY } from "../registry";
 import type {
@@ -40,6 +44,7 @@ import type {
   DailyBriefingEditorialNote,
   DailyBriefingResponse,
   DeskWeatherResponse,
+  GreatReadArticle,
 } from "../types";
 
 interface Props {
@@ -218,11 +223,21 @@ function buildDeterministicLead(data: DailyBriefingResponse | null): {
   };
 }
 
-const FRONT_PAGE_CACHE_KEY = "credenza_front_page_cache_v1";
+const FRONT_PAGE_CACHE_KEY = "credenza_front_page_cache_v2";
+const FRONT_PAGE_WEATHER_CACHE_KEY = "credenza_front_page_weather_v1";
+const GREAT_READ_TOPICS = ["All", "Science", "Tech", "Ideas", "History & Art", "Curiosities"] as const;
+type GreatReadTopic = (typeof GREAT_READ_TOPICS)[number];
+
+function getEditionLabel(): string {
+  const hr = new Date().getHours();
+  if (hr < 12) return "Morning Edition";
+  if (hr < 17) return "Afternoon Edition";
+  return "Evening Edition";
+}
 
 function loadCachedFrontPage(): DailyBriefingResponse | null {
   try {
-    const raw = sessionStorage.getItem(FRONT_PAGE_CACHE_KEY);
+    const raw = localStorage.getItem(FRONT_PAGE_CACHE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as DailyBriefingResponse;
     return parsed && typeof parsed === "object" && parsed.meta ? parsed : null;
@@ -231,9 +246,20 @@ function loadCachedFrontPage(): DailyBriefingResponse | null {
   }
 }
 
+function loadCachedWeather(): DeskWeatherResponse | null {
+  try {
+    const raw = localStorage.getItem(FRONT_PAGE_WEATHER_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as DeskWeatherResponse;
+    return parsed && typeof parsed === "object" && typeof parsed.temp_f === "number" ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
 export const DailyBriefingPage: React.FC<Props> = ({ enabledApps, onNavigateHash }) => {
   const [data, setData] = useState<DailyBriefingResponse | null>(() => loadCachedFrontPage());
-  const [weather, setWeather] = useState<DeskWeatherResponse | null>(null);
+  const [weather, setWeather] = useState<DeskWeatherResponse | null>(() => loadCachedWeather());
   const [loading, setLoading] = useState(() => loadCachedFrontPage() === null);
   const [liveSports, setLiveSports] = useState(false);
   const [pushingTg, setPushingTg] = useState(false);
@@ -241,6 +267,8 @@ export const DailyBriefingPage: React.FC<Props> = ({ enabledApps, onNavigateHash
   const [photoActionBusy, setPhotoActionBusy] = useState<"" | "skip" | "reject">("");
   const [greatReadBusy, setGreatReadBusy] = useState<"" | "cycle" | "refresh">("");
   const [greatReadImgFailed, setGreatReadImgFailed] = useState(false);
+  const [greatReadTopic, setGreatReadTopic] = useState<GreatReadTopic>("All");
+  const [activeReadArticle, setActiveReadArticle] = useState<GreatReadArticle | null>(null);
   const greatReadAutoFetchedRef = useRef(false);
   const [statusMsg, setStatusMsg] = useState("");
   const [errMsg, setErrMsg] = useState("");
@@ -262,6 +290,42 @@ export const DailyBriefingPage: React.FC<Props> = ({ enabledApps, onNavigateHash
   const audioUrlRef = useRef<string | null>(null);
   const [photoImgFailed, setPhotoImgFailed] = useState(false);
 
+  const handleCompleteFrontPageTask = async (taskId: number) => {
+    try {
+      await metisApi.updateTask(taskId, { status: "done" });
+      setData((prev) => {
+        if (!prev?.suite?.tasks) return prev;
+        const filterOut = <T extends { id: number }>(arr?: T[]) => (arr || []).filter((x) => x.id !== taskId);
+        return {
+          ...prev,
+          suite: {
+            ...prev.suite,
+            tasks: {
+              ...prev.suite.tasks,
+              open_count: Math.max(0, (prev.suite.tasks.open_count || 1) - 1),
+              pinned_today_items: filterOut(prev.suite.tasks.pinned_today_items),
+              top_three_items: filterOut(prev.suite.tasks.top_three_items),
+              overdue_items: filterOut(prev.suite.tasks.overdue_items),
+              due_today_items: filterOut(prev.suite.tasks.due_today_items),
+              todos: filterOut(prev.suite.tasks.todos),
+            },
+          },
+        };
+      });
+      if (typeof BroadcastChannel !== "undefined") {
+        try {
+          const ch = new BroadcastChannel("credenza-companion");
+          ch.postMessage({ type: "tasks_changed" });
+          ch.close();
+        } catch {
+          // ignore
+        }
+      }
+    } catch {
+      // non-fatal
+    }
+  };
+
   const sectionApps = useMemo(
     () => (enabledApps && enabledApps.length > 0 ? enabledApps : APP_REGISTRY),
     [enabledApps]
@@ -275,7 +339,7 @@ export const DailyBriefingPage: React.FC<Props> = ({ enabledApps, onNavigateHash
         const res = await coreApi.getDailyBriefing(withLiveSports, force);
         setData(res);
         try {
-          sessionStorage.setItem(FRONT_PAGE_CACHE_KEY, JSON.stringify(res));
+          localStorage.setItem(FRONT_PAGE_CACHE_KEY, JSON.stringify(res));
         } catch {
           // ignore storage quota errors
         }
@@ -292,7 +356,14 @@ export const DailyBriefingPage: React.FC<Props> = ({ enabledApps, onNavigateHash
     void loadBriefing(false, false);
     coreApi
       .getDeskWeather({})
-      .then(setWeather)
+      .then((nextWeather) => {
+        setWeather(nextWeather);
+        try {
+          localStorage.setItem(FRONT_PAGE_WEATHER_CACHE_KEY, JSON.stringify(nextWeather));
+        } catch {
+          // ignore storage quota errors
+        }
+      })
       .catch(() => {
         // Optional weather readout; omit cleanly if unavailable
       });
@@ -336,7 +407,7 @@ export const DailyBriefingPage: React.FC<Props> = ({ enabledApps, onNavigateHash
 
   useEffect(() => {
     setGreatReadImgFailed(false);
-  }, [data?.great_reads?.featured?.id]);
+  }, [data?.great_reads?.featured?.id, greatReadTopic]);
 
   useEffect(() => {
     if (!data || greatReadAutoFetchedRef.current) return;
@@ -350,7 +421,7 @@ export const DailyBriefingPage: React.FC<Props> = ({ enabledApps, onNavigateHash
             if (!prev) return prev;
             const merged = { ...prev, great_reads: nextGr };
             try {
-              sessionStorage.setItem(FRONT_PAGE_CACHE_KEY, JSON.stringify(merged));
+              localStorage.setItem(FRONT_PAGE_CACHE_KEY, JSON.stringify(merged));
             } catch {
               // ignore storage errors
             }
@@ -368,7 +439,7 @@ export const DailyBriefingPage: React.FC<Props> = ({ enabledApps, onNavigateHash
       setNoteErr("");
       stopAudioPlayback(true);
       try {
-        sessionStorage.removeItem(FRONT_PAGE_CACHE_KEY);
+        localStorage.removeItem(FRONT_PAGE_CACHE_KEY);
       } catch {
         // ignore storage errors
       }
@@ -393,7 +464,7 @@ export const DailyBriefingPage: React.FC<Props> = ({ enabledApps, onNavigateHash
         if (!prev) return prev;
         const merged = { ...prev, great_reads: nextGr };
         try {
-          sessionStorage.setItem(FRONT_PAGE_CACHE_KEY, JSON.stringify(merged));
+          localStorage.setItem(FRONT_PAGE_CACHE_KEY, JSON.stringify(merged));
         } catch {
           // ignore
         }
@@ -416,7 +487,7 @@ export const DailyBriefingPage: React.FC<Props> = ({ enabledApps, onNavigateHash
         if (!prev) return prev;
         const merged = { ...prev, great_reads: nextGr };
         try {
-          sessionStorage.setItem(FRONT_PAGE_CACHE_KEY, JSON.stringify(merged));
+          localStorage.setItem(FRONT_PAGE_CACHE_KEY, JSON.stringify(merged));
         } catch {
           // ignore
         }
@@ -647,9 +718,33 @@ export const DailyBriefingPage: React.FC<Props> = ({ enabledApps, onNavigateHash
   const games = data?.games;
   const editorial = data?.editorial;
   const greatReads = data?.great_reads;
-  const greatFeatured = greatReads?.featured || null;
-  const greatMore = greatReads?.more_reads || [];
+  const greatPool: GreatReadArticle[] = (() => {
+    if (greatReads?.articles && greatReads.articles.length > 0) {
+      return greatReads.articles;
+    }
+    const items: GreatReadArticle[] = [];
+    if (greatReads?.featured) items.push(greatReads.featured);
+    for (const art of greatReads?.more_reads || []) {
+      if (!items.some((x) => x.id === art.id)) items.push(art);
+    }
+    return items;
+  })();
+  const filteredGreatPool =
+    greatReadTopic === "All"
+      ? greatPool
+      : greatPool.filter((art) => (art.topic || "") === greatReadTopic);
+  const greatFeatured =
+    greatReadTopic === "All" ? greatReads?.featured || filteredGreatPool[0] || null : filteredGreatPool[0] || null;
+  const greatMore =
+    greatReadTopic === "All"
+      ? greatReads?.more_reads || []
+      : filteredGreatPool.slice(1, 4);
   const suite = data?.suite;
+  const topTheaterDelta =
+    bc?.theater_deltas && bc.theater_deltas.length > 0
+      ? [...bc.theater_deltas].sort((a, b) => b.escalation_score - a.escalation_score)[0]
+      : null;
+  const editionLabel = getEditionLabel();
 
   const tapeQuotes = [...(alpha?.indices || []), ...(alpha?.commodities || [])];
   const editorialParagraphs = editorial?.body
@@ -660,16 +755,22 @@ export const DailyBriefingPage: React.FC<Props> = ({ enabledApps, onNavigateHash
     : [];
 
   return (
-    <main className="flex-1 px-4 py-4 lg:px-8 lg:py-5 max-w-[1600px] w-full mx-auto space-y-4 text-slate-100">
+    <main className="flex-1 px-4 py-3 lg:px-8 lg:py-3.5 max-w-[1600px] w-full mx-auto space-y-3 text-slate-100">
       {/* 1. Three-Zone Broadsheet Masthead */}
-      <header className="space-y-2.5">
-        <div className="grid grid-cols-1 lg:grid-cols-12 items-end gap-3 pb-3 border-b border-slate-800/90">
-          <div className="lg:col-span-3 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] uppercase tracking-[0.14em] text-slate-400">
-            <span className="font-semibold text-amber-300/90">Local Edition</span>
+      <header className="space-y-2">
+        <div className="grid grid-cols-1 lg:grid-cols-12 items-end gap-2.5 pb-2 border-b border-slate-800/90">
+          <div className="lg:col-span-3 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] uppercase tracking-[0.14em] text-slate-400">
+            <span className="font-semibold text-amber-300/90">{editionLabel}</span>
             <span className="text-slate-600">·</span>
             <span className="text-slate-200 font-medium normal-case tracking-normal">
               {meta?.date_label || "Today"}
             </span>
+            {loading && data && (
+              <span className="inline-flex items-center gap-1 text-[10px] text-cyan-300/90 font-mono normal-case tracking-normal">
+                <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                Syncing
+              </span>
+            )}
             {weather && (
               <span className="inline-flex items-center gap-1 text-slate-300 normal-case tracking-normal w-full pt-0.5">
                 <Cloud className="h-3.5 w-3.5 text-sky-400 shrink-0" />
@@ -683,8 +784,8 @@ export const DailyBriefingPage: React.FC<Props> = ({ enabledApps, onNavigateHash
             )}
           </div>
 
-          <div className="lg:col-span-6 text-center space-y-1">
-            <h1 className="font-broadsheet-display text-3xl sm:text-4xl lg:text-[2.85rem] font-bold tracking-tight text-slate-50 leading-none">
+          <div className="lg:col-span-6 text-center space-y-0.5">
+            <h1 className="font-broadsheet-display text-3xl sm:text-4xl lg:text-[2.55rem] font-bold tracking-tight text-slate-50 leading-none">
               THE CREDENZA CHRONICLE
             </h1>
             <p className="font-broadsheet-body text-[11px] italic text-slate-400">
@@ -815,6 +916,105 @@ export const DailyBriefingPage: React.FC<Props> = ({ enabledApps, onNavigateHash
             Tape: <span className="text-cyan-300">{alpha.regime}</span>
           </span>
         )}
+      </div>
+
+      {/* 4. Today's Command Strip (Above the Fold Actionable Chips) */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 pb-2 text-[11px] no-print">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="text-[10px] font-bold uppercase tracking-[0.16em] text-slate-500 mr-1">
+            Desk Command
+          </span>
+
+          <button
+            type="button"
+            onClick={() =>
+              window.dispatchEvent(new CustomEvent("metis:open-drawer", { detail: { tab: "tasks" } }))
+            }
+            className="inline-flex items-center gap-1.5 border border-cyan-500/35 bg-cyan-950/25 hover:bg-cyan-900/35 px-2.5 py-1 text-slate-200 transition"
+          >
+            <ListTodo className="h-3 w-3 text-cyan-300" />
+            <span className="font-semibold">Focus</span>
+            <span className="font-mono text-cyan-200">{suite?.tasks?.open_count ?? 0}</span>
+            {(suite?.tasks?.overdue_count ?? 0) > 0 && (
+              <span className="text-[10px] font-semibold text-rose-300">
+                ({suite?.tasks?.overdue_count} late)
+              </span>
+            )}
+          </button>
+
+          {!alpha?.locked && (
+            <button
+              type="button"
+              onClick={() => onNavigateHash("#/home")}
+              className="inline-flex items-center gap-1.5 border border-emerald-500/35 bg-emerald-950/25 hover:bg-emerald-900/35 px-2.5 py-1 text-slate-200 transition"
+            >
+              <Activity className="h-3 w-3 text-emerald-300" />
+              <span className="font-semibold">Alpha Setups</span>
+              <span className="font-mono text-emerald-200">
+                {(alpha?.prebuy?.in_buy_zone_count ?? 0) > 0
+                  ? `${alpha?.prebuy?.in_buy_zone_count} in zone`
+                  : `${alpha?.portfolio?.holding_count ?? 0} pos`}
+              </span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() => onNavigateHash("#/sitroom/news")}
+            className="inline-flex items-center gap-1.5 border border-rose-500/35 bg-rose-950/20 hover:bg-rose-900/30 px-2.5 py-1 text-slate-200 transition"
+          >
+            <Crosshair className="h-3 w-3 text-rose-300" />
+            <span className="font-semibold">Hotspot</span>
+            <span className="font-mono text-rose-200 capitalize">
+              {topTheaterDelta
+                ? `${topTheaterDelta.theater.replace(/_/g, " ")} (${topTheaterDelta.escalation_score})`
+                : `${bc?.osint_triage?.watch_alert_count ?? 0} alerts`}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() =>
+              onNavigateHash(
+                (chef?.expiring_soon_count ?? 0) > 0 ? "#/chef/tonight?use_expiring=1" : "#/chef/tonight"
+              )
+            }
+            className="inline-flex items-center gap-1.5 border border-amber-500/35 bg-amber-950/20 hover:bg-amber-900/30 px-2.5 py-1 text-slate-200 transition"
+          >
+            <Utensils className="h-3 w-3 text-amber-300" />
+            <span className="font-semibold">Chef</span>
+            <span className="font-mono text-amber-200 truncate max-w-[160px]">
+              {chef?.today_meals?.[0]?.title
+                ? chef.today_meals[0].title
+                : (chef?.expiring_soon_count ?? 0) > 0
+                ? `${chef?.expiring_soon_count} expiring`
+                : "Plan dinner"}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => window.dispatchEvent(new CustomEvent("metis:toggle-drawer"))}
+            className="inline-flex items-center gap-1.5 border border-indigo-500/35 bg-indigo-950/20 hover:bg-indigo-900/30 px-2.5 py-1 text-slate-200 transition"
+          >
+            <Bell className="h-3 w-3 text-indigo-300" />
+            <span className="font-semibold">Dispatches</span>
+            <span className="font-mono text-indigo-200">{suite?.nudges?.length ?? 0}</span>
+          </button>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => window.dispatchEvent(new CustomEvent("metis:open-quickbar"))}
+          title="Open Metis Command Quick-Bar (Ctrl+K)"
+          className="inline-flex items-center gap-1.5 border border-slate-700/80 bg-[#0d1424] hover:border-amber-500/50 hover:text-amber-200 px-2.5 py-1 text-slate-300 transition shrink-0"
+        >
+          <Command className="h-3 w-3 text-amber-300" />
+          <span>Quick-Bar</span>
+          <kbd className="font-mono text-[9.5px] px-1 py-0.5 rounded bg-slate-900 border border-slate-700 text-slate-400">
+            Ctrl+K
+          </kbd>
+        </button>
       </div>
 
       {statusMsg && (
@@ -1066,10 +1266,10 @@ export const DailyBriefingPage: React.FC<Props> = ({ enabledApps, onNavigateHash
                   <button
                     type="button"
                     onClick={() => onNavigateHash("#/photos/timeline")}
-                    className="w-full block text-left group border border-slate-800 bg-[#0d1424] overflow-hidden"
+                    className="w-full block text-left group p-1.5 border border-slate-600/80 bg-[#0f172a] ring-1 ring-inset ring-amber-400/20 shadow-[0_8px_24px_rgba(0,0,0,0.45)] hover:border-amber-400/55 transition-colors overflow-hidden"
                   >
                     {!photoImgFailed ? (
-                      <div className="relative aspect-[4/3] w-full bg-slate-950 overflow-hidden">
+                      <div className="relative aspect-[4/3] w-full bg-slate-950 border border-slate-700/80 overflow-hidden">
                         <img
                           src={photos.featured.thumb_url}
                           alt={photos.featured.ai_caption || photos.featured.filename}
@@ -1083,7 +1283,7 @@ export const DailyBriefingPage: React.FC<Props> = ({ enabledApps, onNavigateHash
                         </span>
                       </div>
                     ) : (
-                      <div className="aspect-[4/3] w-full bg-slate-950 flex flex-col items-center justify-center text-slate-500 gap-1.5 p-4">
+                      <div className="aspect-[4/3] w-full bg-slate-950 border border-slate-700/80 flex flex-col items-center justify-center text-slate-500 gap-1.5 p-4">
                         <Camera className="h-6 w-6 text-slate-600" />
                         <span className="text-[11px]">{photos.featured.filename}</span>
                       </div>
@@ -1096,6 +1296,9 @@ export const DailyBriefingPage: React.FC<Props> = ({ enabledApps, onNavigateHash
                     <div className="flex items-center justify-between text-[10.5px] text-slate-400 font-mono">
                       <span>{photos.featured.location_label || "Personal Archive"}</span>
                       <span>{photos.featured.captured_date}</span>
+                    </div>
+                    <div className="text-[10px] font-broadsheet-body italic text-slate-500">
+                      Photo · Darkroom Personal Archive
                     </div>
                     <div className="pt-1 flex items-center justify-between gap-2 border-t border-slate-800/70 no-print">
                       <button
@@ -1137,7 +1340,7 @@ export const DailyBriefingPage: React.FC<Props> = ({ enabledApps, onNavigateHash
           </div>
 
           {/* Spread 2: The Great Read (Free Curated Feature Article) */}
-          <section className="border-t-2 border-slate-700/80 pt-5 space-y-4">
+          <section className="border-t-2 border-slate-700/80 pt-5 space-y-3.5">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-1.5">
               <div className="flex items-center gap-2 text-[10.5px] font-bold uppercase tracking-[0.18em]">
                 <BookOpen className="h-3.5 w-3.5 text-amber-400" />
@@ -1150,7 +1353,7 @@ export const DailyBriefingPage: React.FC<Props> = ({ enabledApps, onNavigateHash
                 )}
               </div>
               <div className="flex items-center gap-2 text-[11px] no-print">
-                {(greatReads?.pool_count ?? 0) > 1 && (
+                {greatReadTopic === "All" && (greatReads?.pool_count ?? 0) > 1 && (
                   <button
                     type="button"
                     disabled={Boolean(greatReadBusy)}
@@ -1171,7 +1374,7 @@ export const DailyBriefingPage: React.FC<Props> = ({ enabledApps, onNavigateHash
                   type="button"
                   disabled={Boolean(greatReadBusy)}
                   onClick={() => void handleRefreshGreatReads()}
-                  title="Pull latest free articles from Quanta, Atlas Obscura, Aeon, Smithsonian & Public Domain Review"
+                  title="Pull latest free articles from Quanta, Atlas Obscura, Aeon, Smithsonian, Ars Technica & Public Domain Review"
                   className="inline-flex items-center gap-1 border border-slate-700/80 bg-slate-900 px-2 py-0.5 text-[10.5px] text-slate-300 hover:border-amber-500/40 hover:text-amber-200 disabled:opacity-45"
                 >
                   <RefreshCw className={`h-2.5 w-2.5 ${greatReadBusy === "refresh" ? "animate-spin" : ""}`} />
@@ -1180,12 +1383,46 @@ export const DailyBriefingPage: React.FC<Props> = ({ enabledApps, onNavigateHash
               </div>
             </div>
 
+            {greatPool.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5 no-print">
+                {GREAT_READ_TOPICS.map((topic) => {
+                  const count =
+                    topic === "All"
+                      ? greatPool.length
+                      : greatPool.filter((a) => (a.topic || "") === topic).length;
+                  const active = greatReadTopic === topic;
+                  return (
+                    <button
+                      key={topic}
+                      type="button"
+                      disabled={topic !== "All" && count === 0}
+                      onClick={() => setGreatReadTopic(topic)}
+                      className={`px-2 py-0.5 text-[10.5px] font-semibold uppercase tracking-[0.1em] border transition disabled:opacity-35 ${
+                        active
+                          ? "border-amber-500/60 bg-amber-500/15 text-amber-200"
+                          : "border-slate-800 bg-[#0d1424] text-slate-400 hover:text-slate-200 hover:border-slate-700"
+                      }`}
+                    >
+                      {topic}
+                      {count > 0 && <span className="ml-1 font-mono text-[9.5px] opacity-75">{count}</span>}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
             {greatFeatured ? (
               <div className="space-y-4">
                 <div className="grid grid-cols-1 md:grid-cols-12 gap-5 items-start">
                   <div className="md:col-span-7 space-y-2">
                     <div className="flex flex-wrap items-center gap-2 text-[10.5px] uppercase tracking-[0.14em] text-slate-400">
                       <span className="font-bold text-cyan-300">{greatFeatured.source}</span>
+                      {greatFeatured.topic && (
+                        <>
+                          <span className="text-slate-600">·</span>
+                          <span className="text-amber-300/80">{greatFeatured.topic}</span>
+                        </>
+                      )}
                       {greatFeatured.author && (
                         <>
                           <span className="text-slate-600">·</span>
@@ -1197,11 +1434,10 @@ export const DailyBriefingPage: React.FC<Props> = ({ enabledApps, onNavigateHash
                       <span className="text-slate-600">·</span>
                       <span className="font-mono text-amber-200/90">{greatFeatured.read_minutes} min read</span>
                     </div>
-                    <a
-                      href={greatFeatured.url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="block group space-y-2"
+                    <button
+                      type="button"
+                      onClick={() => setActiveReadArticle(greatFeatured)}
+                      className="block w-full text-left group space-y-2"
                     >
                       <h3 className="font-broadsheet-display text-xl sm:text-2xl font-bold text-slate-50 group-hover:text-amber-200 leading-snug transition">
                         {greatFeatured.title}
@@ -1211,21 +1447,36 @@ export const DailyBriefingPage: React.FC<Props> = ({ enabledApps, onNavigateHash
                           {greatFeatured.deck}
                         </p>
                       )}
-                      <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-300 group-hover:underline">
-                        Read at {greatFeatured.source} <ArrowUpRight className="h-3 w-3" />
-                      </span>
-                    </a>
+                    </button>
+                    <div className="flex flex-wrap items-center gap-3 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => setActiveReadArticle(greatFeatured)}
+                        className="inline-flex items-center gap-1.5 border border-amber-500/45 bg-amber-500/15 hover:bg-amber-500/25 px-2.5 py-1 text-[11px] font-semibold text-amber-200 transition"
+                      >
+                        <BookOpen className="h-3 w-3" />
+                        <span>Read Here</span>
+                      </button>
+                      <a
+                        href={greatFeatured.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-400 hover:text-amber-200 transition"
+                      >
+                        <span>{greatFeatured.source}</span>
+                        <ArrowUpRight className="h-3 w-3" />
+                      </a>
+                    </div>
                   </div>
 
                   <div className="md:col-span-5">
-                    <a
-                      href={greatFeatured.url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="block group border border-slate-800 bg-[#0d1424] overflow-hidden"
+                    <button
+                      type="button"
+                      onClick={() => setActiveReadArticle(greatFeatured)}
+                      className="block w-full text-left group p-1.5 border border-slate-600/80 bg-[#0f172a] ring-1 ring-inset ring-amber-400/20 shadow-[0_8px_24px_rgba(0,0,0,0.45)] hover:border-amber-400/55 transition-colors overflow-hidden"
                     >
                       {greatFeatured.image_url && !greatReadImgFailed ? (
-                        <div className="aspect-[16/10] w-full bg-slate-950 overflow-hidden">
+                        <div className="aspect-[16/10] w-full bg-slate-950 border border-slate-700/80 overflow-hidden">
                           <img
                             src={greatFeatured.image_url}
                             alt={greatFeatured.title}
@@ -1246,19 +1497,18 @@ export const DailyBriefingPage: React.FC<Props> = ({ enabledApps, onNavigateHash
                           </span>
                         </div>
                       )}
-                    </a>
+                    </button>
                   </div>
                 </div>
 
                 {greatMore.length > 0 && (
                   <div className="border-t border-slate-800/80 pt-3 grid grid-cols-1 sm:grid-cols-3 gap-4 sm:divide-x sm:divide-slate-800/80">
                     {greatMore.slice(0, 3).map((art, idx) => (
-                      <a
+                      <button
                         key={art.id}
-                        href={art.url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className={`block group space-y-1 ${idx > 0 ? "sm:pl-4" : ""}`}
+                        type="button"
+                        onClick={() => setActiveReadArticle(art)}
+                        className={`block w-full text-left group space-y-1 ${idx > 0 ? "sm:pl-4" : ""}`}
                       >
                         <div className="flex items-center justify-between gap-2 text-[10px] uppercase tracking-wider text-slate-400">
                           <span className="font-bold text-slate-300 truncate">{art.source}</span>
@@ -1267,7 +1517,7 @@ export const DailyBriefingPage: React.FC<Props> = ({ enabledApps, onNavigateHash
                         <div className="font-broadsheet-body text-[12.5px] font-semibold text-slate-200 group-hover:text-amber-200 leading-snug line-clamp-2 transition">
                           {art.title}
                         </div>
-                      </a>
+                      </button>
                     ))}
                   </div>
                 )}
@@ -1465,47 +1715,88 @@ export const DailyBriefingPage: React.FC<Props> = ({ enabledApps, onNavigateHash
                   <div className="flex items-center justify-between text-[10.5px] font-bold uppercase tracking-[0.14em] text-cyan-300">
                     <span className="inline-flex items-center gap-1.5">
                       <ListTodo className="h-3.5 w-3.5" />
-                      <span>Reminders &amp; To-Dos</span>
+                      <span>Today&apos;s Focus &amp; Tasks</span>
                     </span>
-                    <span className="font-mono text-[10px] normal-case tracking-normal text-slate-300">
-                      {suite.tasks.overdue_count > 0 && (
-                        <span className="text-rose-300 font-semibold mr-2">
-                          {suite.tasks.overdue_count} overdue
-                        </span>
-                      )}
-                      {suite.tasks.due_today_count > 0 && (
-                        <span className="text-amber-300 font-semibold mr-2">
-                          {suite.tasks.due_today_count} today
-                        </span>
-                      )}
-                      <span>{suite.tasks.todo_count} to-do</span>
-                    </span>
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono text-[10px] normal-case tracking-normal text-slate-300">
+                        {suite.tasks.overdue_count > 0 && (
+                          <span className="text-rose-300 font-semibold mr-2">
+                            {suite.tasks.overdue_count} overdue
+                          </span>
+                        )}
+                        {suite.tasks.due_today_count > 0 && (
+                          <span className="text-amber-300 font-semibold mr-2">
+                            {suite.tasks.due_today_count} today
+                          </span>
+                        )}
+                        <span>{suite.tasks.open_count} open</span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          window.dispatchEvent(
+                            new CustomEvent("metis:open-drawer", { detail: { tab: "tasks" } })
+                          )
+                        }
+                        className="text-[10px] font-semibold normal-case tracking-normal text-cyan-300 hover:underline"
+                      >
+                        Tasks →
+                      </button>
+                    </div>
                   </div>
-                  <ul className="space-y-1 text-xs">
-                    {[
-                      ...(suite.tasks.overdue_items || []),
-                      ...(suite.tasks.due_today_items || []),
-                      ...(suite.tasks.todos || []),
-                    ]
-                      .slice(0, 4)
-                      .map((t) => (
-                        <li key={t.id} className="flex items-center justify-between gap-2 text-[11px]">
+                  <ul className="space-y-1.5 text-xs">
+                    {(
+                      (suite.tasks.top_three_items && suite.tasks.top_three_items.length > 0
+                        ? suite.tasks.top_three_items
+                        : [
+                            ...(suite.tasks.overdue_items || []),
+                            ...(suite.tasks.due_today_items || []),
+                            ...(suite.tasks.todos || []),
+                          ]
+                      ).slice(0, 4)
+                    ).map((t) => (
+                      <li key={t.id} className="flex items-center justify-between gap-2 text-[11px]">
+                        <div className="flex items-center gap-1.5 min-w-0 flex-1">
                           <button
                             type="button"
-                            onClick={() => onNavigateHash("#/companion")}
+                            onClick={() => void handleCompleteFrontPageTask(t.id)}
+                            title="Mark complete"
+                            className="w-3.5 h-3.5 rounded border border-slate-600 hover:border-emerald-400 hover:bg-emerald-500/20 flex items-center justify-center shrink-0 text-transparent hover:text-emerald-300 transition"
+                          >
+                            <Check className="w-2.5 h-2.5" />
+                          </button>
+                          {"pinned_today" in t && t.pinned_today && (
+                            <Star className="w-3 h-3 fill-amber-400 text-amber-400 shrink-0" />
+                          )}
+                          {"priority" in t && t.priority === 1 && (
+                            <span className="px-1 rounded border border-rose-500/45 bg-rose-500/15 text-rose-200 text-[9px] font-bold shrink-0">
+                              P1
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              window.dispatchEvent(
+                                new CustomEvent("metis:open-drawer", { detail: { tab: "tasks" } })
+                              )
+                            }
                             className="truncate text-left text-slate-200 hover:text-cyan-200 transition"
                           >
-                            • {t.title}
+                            {t.title}
                           </button>
-                          {"is_overdue" in t && t.is_overdue ? (
-                            <span className="text-[10px] text-rose-300 font-semibold shrink-0">Overdue</span>
-                          ) : t.due_at ? (
-                            <span className="text-[10px] text-amber-300 shrink-0">Due Today</span>
-                          ) : (
-                            <span className="text-[10px] text-slate-500 shrink-0">To-Do</span>
+                          {"app_tag" in t && t.app_tag && (
+                            <span className="text-[9.5px] text-slate-500 shrink-0">#{t.app_tag}</span>
                           )}
-                        </li>
-                      ))}
+                        </div>
+                        {"is_overdue" in t && t.is_overdue ? (
+                          <span className="text-[10px] text-rose-300 font-semibold shrink-0">Overdue</span>
+                        ) : t.due_at ? (
+                          <span className="text-[10px] text-amber-300 shrink-0">Due Today</span>
+                        ) : (
+                          <span className="text-[10px] text-slate-500 shrink-0">To-Do</span>
+                        )}
+                      </li>
+                    ))}
                   </ul>
                 </div>
               )}
@@ -1970,6 +2261,11 @@ export const DailyBriefingPage: React.FC<Props> = ({ enabledApps, onNavigateHash
           </button>
         </div>
       </footer>
+
+      <GreatReadReaderModal
+        article={activeReadArticle}
+        onClose={() => setActiveReadArticle(null)}
+      />
     </main>
   );
 };

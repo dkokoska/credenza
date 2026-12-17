@@ -7,7 +7,6 @@ import {
   Clock,
   ExternalLink,
   Flame,
-  GraduationCap,
   Loader2,
   Play,
   Plus,
@@ -22,6 +21,7 @@ import {
   X,
   Youtube,
 } from "lucide-react";
+import { FolderTabShell } from "../../../core/components/FolderTabBar";
 import { chefApi } from "../api";
 import { GuideDrawerModal } from "../components/GuideDrawerModal";
 import {
@@ -442,55 +442,34 @@ export const KitchenSchoolPage: React.FC<Props> = ({
   return (
     <div className="space-y-5">
       {/* Header & Sub-tab Switcher */}
-      <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4 bg-[#0d1424] border border-slate-800 rounded-2xl p-4 sm:p-5">
-        <div className="flex items-start gap-3">
-          <div className="p-2.5 rounded-xl bg-gradient-to-br from-orange-500/20 to-amber-500/20 border border-orange-500/30 text-orange-300">
-            <GraduationCap className="w-6 h-6" />
-          </div>
-          <div>
-            <h1 className="text-xl sm:text-2xl font-bold text-slate-50">Kitchen School</h1>
-            <p className="text-xs sm:text-sm text-slate-400">
-              Watch 12 curated culinary YouTube channels inline, extract recipes directly into your Vault, and master core techniques &amp; kitchen charts.
-            </p>
-          </div>
-        </div>
-
-        <div className="flex items-center gap-1.5 bg-slate-900/90 border border-slate-800 rounded-xl p-1 self-start">
-          <button
-            type="button"
-            onClick={() => switchSubTab("videos")}
-            className={`px-3.5 py-2 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition ${
-              subTab === "videos"
-                ? "bg-orange-500 text-slate-950 font-bold"
-                : "text-slate-300 hover:bg-slate-800"
-            }`}
-          >
-            <Youtube className="w-4 h-4" /> Video Kitchen
-          </button>
-          <button
-            type="button"
-            onClick={() => switchSubTab("guides")}
-            className={`px-3.5 py-2 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition ${
-              subTab === "guides"
-                ? "bg-orange-500 text-slate-950 font-bold"
-                : "text-slate-300 hover:bg-slate-800"
-            }`}
-          >
-            <BookOpen className="w-4 h-4" /> Technique Guides ({guides.length || 16})
-          </button>
-          <button
-            type="button"
-            onClick={() => switchSubTab("reference")}
-            className={`px-3.5 py-2 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition ${
-              subTab === "reference"
-                ? "bg-orange-500 text-slate-950 font-bold"
-                : "text-slate-300 hover:bg-slate-800"
-            }`}
-          >
-            <Thermometer className="w-4 h-4" /> Kitchen Reference
-          </button>
-        </div>
-      </div>
+      <FolderTabShell
+        accent="orange"
+        ariaLabel="Kitchen School sections"
+        activeTab={subTab}
+        onTabChange={(id) => switchSubTab(id as SchoolSubTab)}
+        tabs={[
+          {
+            id: "videos",
+            label: "Video Kitchen",
+            icon: <Youtube className="w-3.5 h-3.5" />,
+          },
+          {
+            id: "guides",
+            label: "Technique Guides",
+            icon: <BookOpen className="w-3.5 h-3.5" />,
+            badge: (
+              <span className="px-1.5 py-0.5 rounded bg-slate-950/80 text-[10px] text-slate-300 tabular-nums">
+                {guides.length || 16}
+              </span>
+            ),
+          },
+          {
+            id: "reference",
+            label: "Kitchen Reference",
+            icon: <Thermometer className="w-3.5 h-3.5" />,
+          },
+        ]}
+      />
 
       {/* ================================================================= */}
       {/* TAB 1: VIDEO KITCHEN                                              */}

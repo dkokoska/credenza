@@ -13,6 +13,7 @@ import {
   Trash2,
   Youtube,
 } from "lucide-react";
+import { FolderTabShell } from "../../../core/components/FolderTabBar";
 import { baseballApi } from "../api";
 import { TagPillButton, type DraftTag } from "../components/TagPillButton";
 import type {
@@ -398,49 +399,24 @@ export const NewsVideoHubPage: React.FC<Props> = ({
 
   return (
     <div className="space-y-4">
-      {/* Header + 2-Sub-Tab Switcher */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2.5">
-          {subTab === "news" ? (
-            <Newspaper className="w-5 h-5 text-amber-400" />
-          ) : (
-            <Youtube className="w-5 h-5 text-rose-400" />
-          )}
-          <div>
-            <h1 className="text-xl font-bold text-slate-100">Fantasy Baseball News &amp; Video Hub</h1>
-            <p className="text-xs text-slate-400">
-              MLB Trade Rumors, RotoGraphs, Pitcher List, Official MLB Transactions, and Fantasy Baseball YouTube with automatic player linking &amp; Gemini AI summaries
-            </p>
-          </div>
-        </div>
-
-        <div className="flex items-center gap-1 bg-[#0d1424] border border-slate-800 rounded-xl p-1 text-xs">
-          <button
-            type="button"
-            onClick={() => setSubTab("news")}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg font-semibold transition ${
-              subTab === "news"
-                ? "bg-amber-500 text-slate-950"
-                : "text-slate-300 hover:text-slate-100"
-            }`}
-          >
-            <Newspaper className="w-3.5 h-3.5" />
-            News &amp; Roster Wire
-          </button>
-          <button
-            type="button"
-            onClick={() => setSubTab("video")}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg font-semibold transition ${
-              subTab === "video"
-                ? "bg-rose-500 text-white"
-                : "text-slate-300 hover:text-slate-100"
-            }`}
-          >
-            <Youtube className="w-3.5 h-3.5" />
-            Analyst Video Zone
-          </button>
-        </div>
-      </div>
+      <FolderTabShell
+        accent={subTab === "video" ? "rose" : "amber"}
+        ariaLabel="Bullpen News and Video sections"
+        activeTab={subTab}
+        onTabChange={(id) => setSubTab(id as "news" | "video")}
+        tabs={[
+          {
+            id: "news",
+            label: "News & Roster Wire",
+            icon: <Newspaper className="w-3.5 h-3.5" />,
+          },
+          {
+            id: "video",
+            label: "Analyst Video Zone",
+            icon: <Youtube className="w-3.5 h-3.5 text-rose-400" />,
+          },
+        ]}
+      />
 
       {subTab === "news" ? (
         <div className="space-y-4">

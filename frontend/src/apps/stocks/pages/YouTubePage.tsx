@@ -694,8 +694,8 @@ export const YouTubePage: React.FC<Props> = ({
                                   }}
                                   title={
                                     isPreBuy
-                                      ? `${sym} in Pre-Buy Pad (click to remove)`
-                                      : `Stage ${sym} to Pre-Buy Pad`
+                                      ? `${sym} in Antechamber (click to remove)`
+                                      : `Stage ${sym} to Antechamber`
                                   }
                                   className={`px-1 py-0.5 rounded-r border-y border-r text-[11px] transition ${
                                     isPreBuy

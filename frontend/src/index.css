@@ -273,6 +273,78 @@
   --cz-scroll-hover: #3f3f46;
 }
 
+[data-credenza-theme="catppuccin"] {
+  --cz-canvas: #11111b;
+  --cz-surface: #1e1e2e;
+  --cz-surface-soft: rgba(30, 30, 46, 0.86);
+  --cz-elevated: #26263a;
+  --cz-input: #0c0c14;
+  --cz-border: #313244;
+  --cz-border-strong: #45475a;
+  --cz-scroll-thumb: #313244;
+  --cz-scroll-hover: #45475a;
+}
+
+[data-credenza-theme="rosepine"] {
+  --cz-canvas: #12101b;
+  --cz-surface: #1f1d2e;
+  --cz-surface-soft: rgba(31, 29, 46, 0.86);
+  --cz-elevated: #28253a;
+  --cz-input: #0d0b14;
+  --cz-border: #2e2b42;
+  --cz-border-strong: #44415c;
+  --cz-scroll-thumb: #2e2b42;
+  --cz-scroll-hover: #44415c;
+}
+
+[data-credenza-theme="dracula"] {
+  --cz-canvas: #12131c;
+  --cz-surface: #212230;
+  --cz-surface-soft: rgba(33, 34, 48, 0.86);
+  --cz-elevated: #2c2e42;
+  --cz-input: #0c0d14;
+  --cz-border: #303244;
+  --cz-border-strong: #44475a;
+  --cz-scroll-thumb: #303244;
+  --cz-scroll-hover: #44475a;
+}
+
+[data-credenza-theme="solarized"] {
+  --cz-canvas: #001920;
+  --cz-surface: #052832;
+  --cz-surface-soft: rgba(5, 40, 50, 0.86);
+  --cz-elevated: #0a3643;
+  --cz-input: #001218;
+  --cz-border: #0c3844;
+  --cz-border-strong: #1c4854;
+  --cz-scroll-thumb: #0c3844;
+  --cz-scroll-hover: #1c4854;
+}
+
+[data-credenza-theme="copper"] {
+  --cz-canvas: #110b09;
+  --cz-surface: #201511;
+  --cz-surface-soft: rgba(32, 21, 17, 0.86);
+  --cz-elevated: #2d1e18;
+  --cz-input: #0b0706;
+  --cz-border: #34241d;
+  --cz-border-strong: #4c362c;
+  --cz-scroll-thumb: #34241d;
+  --cz-scroll-hover: #4c362c;
+}
+
+[data-credenza-theme="everforest"] {
+  --cz-canvas: #141917;
+  --cz-surface: #212825;
+  --cz-surface-soft: rgba(33, 40, 37, 0.86);
+  --cz-elevated: #2b3430;
+  --cz-input: #0f1311;
+  --cz-border: #303a35;
+  --cz-border-strong: #424e47;
+  --cz-scroll-thumb: #303a35;
+  --cz-scroll-hover: #424e47;
+}
+
 body[data-credenza-theme]:not([data-credenza-theme="midnight"]) {
   background-color: var(--cz-canvas) !important;
 }
@@ -360,4 +432,15 @@ body[data-credenza-theme]:not([data-credenza-theme="midnight"]) {
 [data-credenza-theme]:not([data-credenza-theme="midnight"]) .sitroom-tooltip {
   background: var(--cz-surface) !important;
   border-color: var(--cz-border-strong) !important;
+}
+
+/* Independent Main vs Companion Dock surface scaling compensation */
+html[data-surface-zoomed="1"] .h-screen {
+  height: calc(100vh / var(--credenza-zoom, 1));
+}
+html[data-surface-zoomed="1"] .min-h-screen {
+  min-height: calc(100vh / var(--credenza-zoom, 1));
+}
+html[data-surface-zoomed="1"] .w-screen {
+  width: calc(100vw / var(--credenza-zoom, 1));
 }

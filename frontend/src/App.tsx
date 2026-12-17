@@ -3,6 +3,7 @@ import { AlphaLockGate } from "./apps/stocks/components/AlphaLockGate";
 import { coreApi } from "./core/api";
 import { Sidebar } from "./core/components/Sidebar";
 import { MetisGlobalWidget } from "./core/components/MetisGlobalWidget";
+import { SurfaceZoomHud, useSurfaceZoom } from "./core/hooks/useSurfaceZoom";
 import { SystemSettingsPage, type SystemSettingsPageHandle } from "./core/pages/SystemSettingsPage";
 import { OPTIONAL_APP_PLUGINS } from "./core/plugins";
 import { APP_REGISTRY, resolveRoute } from "./core/registry";
@@ -366,6 +367,7 @@ export function App() {
   const isAlphaLocked = Boolean(alphaLock?.enabled && !alphaLock.unlocked);
   const alphaLockPending = routeManifest.id === "stocks" && alphaLock === null;
   const cleanStandaloneHash = hash.trim().toLowerCase().split("?")[0];
+  const surfaceZoom = useSurfaceZoom(route.isCompanion ? "dock" : "main");
 
   if (cleanStandaloneHash === "#/photos/upload") {
     return (
@@ -422,6 +424,7 @@ export function App() {
             <CredenzaCompanionDeck hash={hash} onNavigateHash={navigateHash} />
           </Suspense>
         </CompanionErrorBoundary>
+        <SurfaceZoomHud {...surfaceZoom} />
       </div>
     );
   }
@@ -448,6 +451,7 @@ export function App() {
             />
           </Suspense>
         )}
+        <SurfaceZoomHud {...surfaceZoom} />
       </div>
     );
   }
@@ -546,6 +550,7 @@ export function App() {
         hash={hash}
         onNavigateHash={navigateHash}
       />
+      <SurfaceZoomHud {...surfaceZoom} />
     </div>
   );
 }

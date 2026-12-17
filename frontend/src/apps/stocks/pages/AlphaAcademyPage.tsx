@@ -17,6 +17,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import { FolderTabShell } from "../../../core/components/FolderTabBar";
 import { api } from "../api";
 import type {
   AcademyGuideItem,
@@ -273,45 +274,29 @@ export const AlphaAcademyPage: React.FC<Props> = ({
   }, [stocks, labSearch]);
 
   return (
-    <div className="space-y-5">
-      {/* Header & Unified Consolidation Tabs */}
-      <div className="bg-[#0d1424] border border-slate-800 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3">
-          <div className="w-9 h-9 rounded-xl bg-cyan-500/15 border border-cyan-500/35 flex items-center justify-center text-cyan-300 shrink-0">
-            <GraduationCap className="w-5 h-5" />
-          </div>
-          <div>
-            <h1 className="text-base font-bold text-slate-100">Alpha Academy</h1>
-            <p className="text-xs text-slate-400">
-              Financial statements, valuation ratios, Alpha signal playbooks &amp; live ticker X-rays
-            </p>
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-1.5 bg-slate-950 border border-slate-800 rounded-xl p-1 text-xs">
-          {(
-            [
-              ["guides", "Playbook Guides", <BookOpen className="w-3.5 h-3.5" />],
-              ["lab", "Live Ticker Lab", <FlaskConical className="w-3.5 h-3.5" />],
-              ["reference", "Cheat Sheets", <FileSpreadsheet className="w-3.5 h-3.5" />],
-            ] as const
-          ).map(([id, label, icon]) => (
-            <button
-              key={id}
-              type="button"
-              onClick={() => setSubTab(id)}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-semibold transition ${
-                subTab === id
-                  ? "bg-cyan-500/20 border border-cyan-500/40 text-cyan-200"
-                  : "text-slate-400 hover:text-slate-200 border border-transparent"
-              }`}
-            >
-              {icon}
-              <span>{label}</span>
-            </button>
-          ))}
-        </div>
-      </div>
+    <div className="space-y-4">
+      <FolderTabShell
+        ariaLabel="Alpha Academy sections"
+        activeTab={subTab}
+        onTabChange={(id) => setSubTab(id as AcademySubTab)}
+        tabs={[
+          {
+            id: "guides",
+            label: "Playbook Guides",
+            icon: <BookOpen className="w-3.5 h-3.5" />,
+          },
+          {
+            id: "lab",
+            label: "Live Ticker Lab",
+            icon: <FlaskConical className="w-3.5 h-3.5" />,
+          },
+          {
+            id: "reference",
+            label: "Cheat Sheets",
+            icon: <FileSpreadsheet className="w-3.5 h-3.5" />,
+          },
+        ]}
+      />
 
       {/* TAB 1: PLAYBOOK GUIDES */}
       {subTab === "guides" && (

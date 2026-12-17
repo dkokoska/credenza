@@ -15,6 +15,7 @@ import {
   UserPlus,
   Users,
 } from "lucide-react";
+import { FolderTabShell } from "../../../core/components/FolderTabBar";
 import { baseballApi } from "../api";
 import { BreakoutBadge } from "../components/BreakoutBadge";
 import { ExposureBadge } from "../components/ExposureBadge";
@@ -542,29 +543,34 @@ export const DraftBoardPage: React.FC<Props> = ({
           </div>
 
           {/* Workspace Sub-tabs */}
-          <div className="inline-flex flex-wrap rounded-lg bg-[#0d1424] border border-slate-800 p-1 text-xs">
-            {(
-              [
-                { id: "desk", label: "Live Draft Desk" },
-                { id: "roster", label: `My 50-Man Roster (${board.filled_spots}/${board.total_roster_spots})` },
-                { id: "schedule", label: `50-Round Snake Grid & Log (${board.pick_log.length})` },
-                { id: "mock", label: "Mock Draft Sim (14 Bots)" },
-              ] as const
-            ).map((t) => (
-              <button
-                key={t.id}
-                type="button"
-                onClick={() => setSubTab(t.id)}
-                className={`px-3.5 py-1.5 rounded-md font-semibold transition ${
-                  subTab === t.id
-                    ? "bg-amber-500/20 text-amber-300"
-                    : "text-slate-400 hover:text-slate-200"
-                }`}
-              >
-                {t.label}
-              </button>
-            ))}
-          </div>
+          <FolderTabShell
+            accent="amber"
+            ariaLabel="Draft Board sections"
+            activeTab={subTab}
+            onTabChange={(id) => setSubTab(id as DraftSubTab)}
+            tabs={[
+              { id: "desk", label: "Live Draft Desk" },
+              {
+                id: "roster",
+                label: "My 50-Man Roster",
+                badge: (
+                  <span className="px-1.5 py-0.5 rounded bg-slate-950/80 text-[10px] text-slate-300 tabular-nums">
+                    {board.filled_spots}/{board.total_roster_spots}
+                  </span>
+                ),
+              },
+              {
+                id: "schedule",
+                label: "50-Round Snake Grid & Log",
+                badge: (
+                  <span className="px-1.5 py-0.5 rounded bg-slate-950/80 text-[10px] text-slate-300 tabular-nums">
+                    {board.pick_log.length}
+                  </span>
+                ),
+              },
+              { id: "mock", label: "Mock Draft Sim (14 Bots)" },
+            ]}
+          />
 
           {subTab === "desk" && (
             <div className="space-y-4">

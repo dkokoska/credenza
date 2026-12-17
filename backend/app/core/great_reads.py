@@ -12,11 +12,45 @@ from urllib.parse import urlparse
 import xml.etree.ElementTree as ET
 from zoneinfo import ZoneInfo
 
+from bs4 import BeautifulSoup
 import requests
 
 _GREAT_READS_CACHE_KEY = "front_page_great_reads_cache"
+_GREAT_READS_READER_CACHE_KEY = "front_page_great_reads_reader_cache"
 _GREAT_READS_TTL_SEC = 4 * 3600  # 4 hours
+_READER_TTL_SEC = 7 * 24 * 3600  # 7 days
+_MAX_READER_CACHE_ENTRIES = 20
 _ET_TZ = ZoneInfo("America/New_York")
+
+_READER_ALLOWED_DOMAINS: Tuple[str, ...] = (
+    "quantamagazine.org",
+    "atlasobscura.com",
+    "aeon.co",
+    "smithsonianmag.com",
+    "publicdomainreview.org",
+    "arstechnica.com",
+    "en.wikipedia.org",
+)
+
+_SOURCE_TOPICS: Dict[str, str] = {
+    "Quanta Magazine": "Science",
+    "Ars Technica": "Tech",
+    "Aeon": "Ideas",
+    "Smithsonian": "History & Art",
+    "Public Domain Review": "History & Art",
+    "Wikipedia": "History & Art",
+    "Atlas Obscura": "Curiosities",
+}
+
+_ARTICLE_HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) "
+        "Chrome/131.0.0.0 Safari/537.36"
+    ),
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "Accept-Language": "en-US,en;q=0.9",
+}
 
 _RSS_HEADERS = {
     "User-Agent": (
@@ -36,39 +70,60 @@ _FREE_RSS_SOURCES: Tuple[Dict[str, Any], ...] = (
         "source": "Quanta Magazine",
         "url": "https://api.quantamagazine.org/feed/",
         "kicker": "Science & Math",
+        "topic": "Science",
         "default_minutes": 7,
     },
     {
         "source": "Atlas Obscura",
         "url": "https://www.atlasobscura.com/feeds/latest",
         "kicker": "Curiosities & Places",
+        "topic": "Curiosities",
         "default_minutes": 4,
     },
     {
         "source": "Aeon",
         "url": "https://aeon.co/feed.rss",
         "kicker": "Ideas & Philosophy",
+        "topic": "Ideas",
         "default_minutes": 9,
     },
     {
         "source": "Smithsonian",
         "url": "https://www.smithsonianmag.com/rss/latest_articles/",
         "kicker": "History & Culture",
+        "topic": "History & Art",
         "default_minutes": 5,
     },
     {
         "source": "Public Domain Review",
         "url": "https://publicdomainreview.org/rss.xml",
         "kicker": "Archives & Art",
+        "topic": "History & Art",
         "default_minutes": 8,
     },
     {
         "source": "Ars Technica",
         "url": "https://feeds.arstechnica.com/arstechnica/features",
         "kicker": "Deep Tech",
+        "topic": "Tech",
         "default_minutes": 7,
     },
 )
+
+
+def _topic_for_source(source: str, kicker: str = "") -> str:
+    if source in _SOURCE_TOPICS:
+        return _SOURCE_TOPICS[source]
+    low = f"{source} {kicker}".lower()
+    if any(tok in low for tok in ("science", "math", "physics", "bio")):
+        return "Science"
+    if any(tok in low for tok in ("tech", "compute", "software", "ai")):
+        return "Tech"
+    if any(tok in low for tok in ("idea", "philosophy", "essay")):
+        return "Ideas"
+    if any(tok in low for tok in ("curios", "place", "travel", "wonder")):
+        return "Curiosities"
+    return "History & Art"
 
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
 _IMG_SRC_RE = re.compile(r"""<img[^>]+src=["']([^"']+)["']""", re.IGNORECASE)
@@ -206,6 +261,7 @@ def _fetch_rss_source(cfg: Dict[str, Any]) -> List[Dict[str, Any]]:
                 "url": url,
                 "source": cfg["source"],
                 "kicker": cfg["kicker"],
+                "topic": cfg.get("topic") or _topic_for_source(str(cfg["source"]), str(cfg["kicker"])),
                 "author": author,
                 "published_at": published_at,
                 "image_url": image_url,
@@ -246,6 +302,7 @@ def _fetch_wikipedia_featured(now_et: datetime) -> List[Dict[str, Any]]:
             "url": page_url,
             "source": "Wikipedia",
             "kicker": "Featured Essay",
+            "topic": "History & Art",
             "author": "",
             "published_at": now_et.strftime("%Y-%m-%d"),
             "image_url": orig_img or thumb_img,
@@ -329,16 +386,21 @@ def _is_cache_stale(record: Optional[Dict[str, Any]], today_et: str, now_dt: dat
 
 
 def _format_payload(record: Optional[Dict[str, Any]], stale: bool) -> Dict[str, Any]:
-    articles = [
-        a
-        for a in (record.get("articles") if isinstance(record, dict) else None) or []
-        if isinstance(a, dict) and a.get("title") and a.get("url")
-    ]
+    articles: List[Dict[str, Any]] = []
+    for raw in (record.get("articles") if isinstance(record, dict) else None) or []:
+        if not isinstance(raw, dict) or not raw.get("title") or not raw.get("url"):
+            continue
+        topic = str(raw.get("topic") or "").strip() or _topic_for_source(
+            str(raw.get("source") or ""),
+            str(raw.get("kicker") or ""),
+        )
+        articles.append({**raw, "topic": topic})
     pool_count = len(articles)
     if pool_count == 0:
         return {
             "featured": None,
             "more_reads": [],
+            "articles": [],
             "pool_count": 0,
             "cursor": 0,
             "fetched_at": record.get("fetched_at") if isinstance(record, dict) else None,
@@ -372,6 +434,7 @@ def _format_payload(record: Optional[Dict[str, Any]], stale: bool) -> Dict[str, 
     return {
         "featured": featured,
         "more_reads": more_reads,
+        "articles": articles,
         "pool_count": pool_count,
         "cursor": cursor,
         "fetched_at": record.get("fetched_at") if isinstance(record, dict) else None,
@@ -448,3 +511,372 @@ def cycle_great_read(
     _save_cache_record(core_conn, updated)
     stale = _is_cache_stale(updated, today_et, now_dt)
     return _format_payload(updated, stale=stale)
+
+
+def _is_allowed_reader_url(raw_url: Optional[str]) -> str:
+    """Validate an article URL against the curated non-paywalled domain allowlist."""
+    val = (raw_url or "").strip()
+    if not val:
+        raise ValueError("Article URL is required.")
+    parsed = urlparse(val)
+    if parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc:
+        raise ValueError("Only http/https article URLs are supported.")
+    if parsed.username or parsed.password:
+        raise ValueError("URLs with embedded credentials are not allowed.")
+    host = (parsed.hostname or "").lower().rstrip(".")
+    if not host:
+        raise ValueError("Invalid article host.")
+    if not any(host == dom or host.endswith(f".{dom}") for dom in _READER_ALLOWED_DOMAINS):
+        raise ValueError(f"Domain '{host}' is not in the curated Great Reads allowlist.")
+    return val
+
+
+def _load_reader_cache(core_conn: sqlite3.Connection) -> Dict[str, Dict[str, Any]]:
+    try:
+        row = core_conn.execute(
+            "SELECT value FROM core_settings WHERE key = ? LIMIT 1",
+            (_GREAT_READS_READER_CACHE_KEY,),
+        ).fetchone()
+        if not row or not row["value"]:
+            return {}
+        parsed = json.loads(row["value"])
+        entries = parsed.get("entries") if isinstance(parsed, dict) else None
+        return entries if isinstance(entries, dict) else {}
+    except Exception:
+        return {}
+
+
+def _save_reader_cache(core_conn: sqlite3.Connection, entries: Dict[str, Dict[str, Any]]) -> None:
+    # Retain only the newest N entries by cached timestamp to keep core_settings compact
+    ordered = sorted(
+        entries.items(),
+        key=lambda item: str((item[1] or {}).get("cached_at") or ""),
+        reverse=True,
+    )[:_MAX_READER_CACHE_ENTRIES]
+    payload = {"entries": dict(ordered)}
+    core_conn.execute(
+        "INSERT OR REPLACE INTO core_settings (key, value) VALUES (?, ?)",
+        (_GREAT_READS_READER_CACHE_KEY, json.dumps(payload)),
+    )
+    core_conn.commit()
+
+
+def _find_pooled_article_meta(core_conn: sqlite3.Connection, url: str) -> Dict[str, Any]:
+    record = _load_cache_record(core_conn)
+    if not record or not isinstance(record.get("articles"), list):
+        return {}
+    aid = _article_id(url)
+    for item in record["articles"]:
+        if isinstance(item, dict) and (item.get("url") == url or item.get("id") == aid):
+            return item
+    return {}
+
+
+def _reader_entry_fresh(entry: Optional[Dict[str, Any]], now_dt: datetime) -> bool:
+    if not isinstance(entry, dict):
+        return False
+    article = entry.get("article")
+    if not isinstance(article, dict) or not article.get("blocks"):
+        return False
+    cached_raw = str(entry.get("cached_at") or "").strip()
+    if not cached_raw:
+        return False
+    try:
+        cached_dt = datetime.fromisoformat(cached_raw.replace("Z", "+00:00"))
+        if cached_dt.tzinfo is None:
+            cached_dt = cached_dt.replace(tzinfo=timezone.utc)
+        return (now_dt - cached_dt) <= timedelta(seconds=_READER_TTL_SEC)
+    except Exception:
+        return False
+
+
+def _meta_content(soup: BeautifulSoup, *selectors: Tuple[str, str]) -> str:
+    for attr_name, attr_val in selectors:
+        tag = soup.find("meta", attrs={attr_name: attr_val})
+        if tag and tag.get("content"):
+            txt = " ".join(str(tag["content"]).split()).strip()
+            if txt:
+                return txt
+    return ""
+
+
+def _infer_source_from_url(url: str) -> str:
+    host = (urlparse(url).hostname or "").lower()
+    mapping = (
+        ("quantamagazine.org", "Quanta Magazine"),
+        ("atlasobscura.com", "Atlas Obscura"),
+        ("aeon.co", "Aeon"),
+        ("smithsonianmag.com", "Smithsonian"),
+        ("publicdomainreview.org", "Public Domain Review"),
+        ("arstechnica.com", "Ars Technica"),
+        ("en.wikipedia.org", "Wikipedia"),
+    )
+    for dom, label in mapping:
+        if host == dom or host.endswith(f".{dom}"):
+            return label
+    return host or "Great Reads"
+
+
+def _extract_reader_from_html(html_text: str, final_url: str, pooled_meta: Dict[str, Any]) -> Dict[str, Any]:
+    soup = BeautifulSoup(html_text, "html.parser")
+    host = (urlparse(final_url).hostname or "").lower()
+
+    title = (
+        _meta_content(soup, ("property", "og:title"), ("name", "twitter:title"))
+        or (soup.find("h1").get_text(" ", strip=True) if soup.find("h1") else "")
+        or str(pooled_meta.get("title") or "")
+        or (soup.title.get_text(" ", strip=True) if soup.title else "")
+    )
+    title = " ".join(title.split()).strip()
+
+    author = (
+        _meta_content(soup, ("name", "author"), ("property", "article:author"))
+        or str(pooled_meta.get("author") or "")
+    )
+    if not author:
+        byline_el = soup.select_one('[rel="author"], .byline, .author-name')
+        if byline_el:
+            author = " ".join(byline_el.get_text(" ", strip=True).split()).strip()[:120]
+
+    source = (
+        str(pooled_meta.get("source") or "").strip()
+        or _meta_content(soup, ("property", "og:site_name"))
+        or _infer_source_from_url(final_url)
+    )
+    published_at = (
+        _meta_content(soup, ("property", "article:published_time"), ("name", "pubdate"), ("name", "date"))
+        or str(pooled_meta.get("published_at") or "")
+    )
+    lead_image = _safe_http_url(
+        _meta_content(soup, ("property", "og:image"), ("name", "twitter:image"))
+    ) or _safe_http_url(str(pooled_meta.get("image_url") or ""))
+    deck = (
+        _meta_content(soup, ("property", "og:description"), ("name", "description"))
+        or str(pooled_meta.get("deck") or "")
+    )
+    deck = _clean_deck(deck) if deck else ""
+
+    # Choose main editorial container
+    root = None
+    if "wikipedia.org" in host:
+        root = soup.select_one("#mw-content-text .mw-parser-output") or soup.select_one("#mw-content-text")
+    if root is None:
+        root = (
+            soup.select_one("article")
+            or soup.select_one('[role="main"]')
+            or soup.select_one("main")
+            or soup.body
+            or soup
+        )
+
+    for bad in root.select(
+        "script, style, noscript, svg, nav, aside, footer, header, form, button, iframe, "
+        "[aria-hidden='true'], .newsletter, .subscribe, .related, .advertisement, .ad, "
+        ".mw-editsection, .navbox, .reflist, .reference, .toc, #toc, .hatnote"
+    ):
+        bad.decompose()
+
+    blocks: List[Dict[str, str]] = []
+    seen_texts: set[str] = set()
+    total_chars = 0
+    total_words = 0
+    skip_phrases = (
+        "sign up for our newsletter",
+        "subscribe to ",
+        "all rights reserved",
+        "accept cookies",
+        "cookie policy",
+        "support our journalism",
+    )
+
+    for el in root.find_all(["h2", "h3", "p", "blockquote"]):
+        tag = el.name.lower()
+        txt = " ".join(el.get_text(" ", strip=True).split()).strip()
+        if not txt:
+            continue
+        low = txt.lower()
+        if any(phrase in low for phrase in skip_phrases):
+            continue
+        if tag == "p" and len(txt) < 30 and not txt.endswith((".", "!", "?", '"', "”")):
+            continue
+        if tag in {"h2", "h3"} and low in {"see also", "references", "external links", "notes", "further reading", "related stories"}:
+            if "wikipedia.org" in host:
+                break
+            continue
+        if txt in seen_texts:
+            continue
+        seen_texts.add(txt)
+        blocks.append({"type": tag, "text": txt})
+        total_chars += len(txt)
+        total_words += len(txt.split())
+        if len(blocks) >= 120 or total_chars >= 26000:
+            break
+
+    if not blocks:
+        raise ValueError("Could not extract readable body text from this article.")
+
+    read_minutes = (
+        int(pooled_meta.get("read_minutes") or 0)
+        if total_words < 150
+        else max(2, min(25, round(total_words / 220)))
+    ) or 5
+    topic = str(pooled_meta.get("topic") or "").strip() or _topic_for_source(source, str(pooled_meta.get("kicker") or ""))
+
+    return {
+        "id": _article_id(final_url),
+        "title": title or source,
+        "deck": deck,
+        "url": final_url,
+        "source": source,
+        "kicker": str(pooled_meta.get("kicker") or topic),
+        "topic": topic,
+        "author": author,
+        "published_at": published_at,
+        "lead_image": lead_image,
+        "read_minutes": read_minutes,
+        "word_count": total_words,
+        "blocks": blocks,
+    }
+
+
+def fetch_great_read_reader_view(
+    core_conn: sqlite3.Connection,
+    *,
+    url: str,
+    force: bool = False,
+    now_utc: Optional[datetime] = None,
+) -> Dict[str, Any]:
+    """Fetch, sanitize, and SQLite-cache clean reader blocks for a Great Reads article."""
+    clean_url = _is_allowed_reader_url(url)
+    now_dt = now_utc or datetime.now(timezone.utc)
+    if now_dt.tzinfo is None:
+        now_dt = now_dt.replace(tzinfo=timezone.utc)
+
+    cache_id = _article_id(clean_url)
+    entries = _load_reader_cache(core_conn)
+    existing = entries.get(cache_id)
+
+    if not force and _reader_entry_fresh(existing, now_dt):
+        article = dict(existing["article"])
+        return {
+            **article,
+            "tldr": existing.get("tldr"),
+            "cached": True,
+        }
+
+    resp = requests.get(clean_url, headers=_ARTICLE_HEADERS, timeout=12, allow_redirects=True)
+    resp.raise_for_status()
+    resp.encoding = "utf-8"
+    final_url = _is_allowed_reader_url(getattr(resp, "url", None) or clean_url)
+
+    pooled_meta = _find_pooled_article_meta(core_conn, clean_url) or _find_pooled_article_meta(core_conn, final_url)
+    article = _extract_reader_from_html(resp.text, final_url, pooled_meta)
+
+    prev_tldr = existing.get("tldr") if isinstance(existing, dict) else None
+    new_entry = {
+        "url": clean_url,
+        "cached_at": now_dt.isoformat(),
+        "article": article,
+        "tldr": prev_tldr,
+    }
+    entries[cache_id] = new_entry
+    _save_reader_cache(core_conn, entries)
+
+    return {
+        **article,
+        "tldr": prev_tldr,
+        "cached": False,
+    }
+
+
+def summarize_great_read_tldr(
+    core_conn: sqlite3.Connection,
+    *,
+    url: str,
+    title: str = "",
+    force: bool = False,
+    now_utc: Optional[datetime] = None,
+) -> Dict[str, Any]:
+    """Generate and SQLite-cache an on-demand 3-bullet TL;DR for a Great Reads article."""
+    clean_url = _is_allowed_reader_url(url)
+    now_dt = now_utc or datetime.now(timezone.utc)
+    if now_dt.tzinfo is None:
+        now_dt = now_dt.replace(tzinfo=timezone.utc)
+
+    cache_id = _article_id(clean_url)
+    entries = _load_reader_cache(core_conn)
+    existing = entries.get(cache_id)
+
+    if (
+        not force
+        and isinstance(existing, dict)
+        and isinstance(existing.get("tldr"), dict)
+        and isinstance(existing["tldr"].get("bullets"), list)
+        and len(existing["tldr"]["bullets"]) > 0
+    ):
+        return {**existing["tldr"], "cached": True}
+
+    reader_doc = fetch_great_read_reader_view(core_conn, url=clean_url, force=False, now_utc=now_dt)
+    body_excerpt = "\n\n".join(str(b.get("text") or "") for b in (reader_doc.get("blocks") or [])[:45])[:8000]
+    if not body_excerpt.strip():
+        raise ValueError("No article text available to summarize.")
+
+    art_title = title.strip() or str(reader_doc.get("title") or "")
+    art_source = str(reader_doc.get("source") or "")
+    prompt = (
+        "You are an erudite magazine editor writing a crisp TL;DR card for a personal daily reader.\n"
+        "Summarize ONLY what is directly stated in the article excerpt below.\n"
+        "Respond strictly with JSON matching this schema:\n"
+        '{"headline_takeaway": "<1 concise sentence capturing the core thesis>", '
+        '"bullets": ["<sharp bullet 1>", "<sharp bullet 2>", "<sharp bullet 3>"], '
+        '"why_it_matters": "<1 short closing sentence on the broader significance>"}\n\n'
+        f"Title: {art_title}\nSource: {art_source}\n\nExcerpt:\n{body_excerpt}"
+    )
+
+    from . import llm as core_llm
+    from .database import get_core_settings
+
+    cfg = get_core_settings(core_conn)
+    local_enabled = bool(cfg.get("local_llm_enabled"))
+    if local_enabled:
+        try:
+            parsed, model_used = core_llm.call_local_loaded_json(core_conn, prompt, temperature=0.25, timeout=60)
+            provider_used = "local"
+        except Exception:
+            parsed, model_used = core_llm.call_gemini_cloud_only_json(core_conn, prompt, temperature=0.25, timeout=45)
+            provider_used = "cloud"
+    else:
+        parsed, model_used = core_llm.call_gemini_cloud_only_json(core_conn, prompt, temperature=0.25, timeout=45)
+        provider_used = "cloud"
+
+    if not isinstance(parsed, dict):
+        raise ValueError("AI response did not contain valid JSON.")
+
+    bullets = [
+        str(item).strip()
+        for item in (parsed.get("bullets") or [])
+        if str(item).strip()
+    ][:3]
+    if not bullets:
+        raise ValueError("AI summary did not produce any bullet points.")
+
+    tldr_payload = {
+        "headline_takeaway": str(parsed.get("headline_takeaway") or "").strip(),
+        "bullets": bullets,
+        "why_it_matters": str(parsed.get("why_it_matters") or "").strip(),
+        "model": str(model_used or ""),
+        "provider": provider_used,
+        "generated_at": now_dt.isoformat(),
+    }
+
+    refreshed_entries = _load_reader_cache(core_conn)
+    entry = refreshed_entries.get(cache_id) or {
+        "url": clean_url,
+        "cached_at": now_dt.isoformat(),
+        "article": reader_doc,
+    }
+    entry["tldr"] = tldr_payload
+    refreshed_entries[cache_id] = entry
+    _save_reader_cache(core_conn, refreshed_entries)
+
+    return {**tldr_payload, "cached": False}

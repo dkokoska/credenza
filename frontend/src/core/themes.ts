@@ -7,7 +7,13 @@ export type CredenzaThemeId =
   | "tokyo"
   | "nordic"
   | "gruvbox"
-  | "monochrome";
+  | "monochrome"
+  | "catppuccin"
+  | "rosepine"
+  | "dracula"
+  | "solarized"
+  | "copper"
+  | "everforest";
 
 export interface CredenzaThemeMeta {
   id: CredenzaThemeId;
@@ -112,6 +118,66 @@ export const CREDENZA_THEMES: CredenzaThemeMeta[] = [
     previewCard: "#19191c",
     previewBorder: "#2d2d32",
     previewAccent: "#e5e5e5",
+  },
+  {
+    id: "catppuccin",
+    name: "Catppuccin Mocha",
+    description: "Soft mocha espresso & lavender accents",
+    swatchCls: "bg-gradient-to-br from-[#1e1e2e] to-purple-300",
+    previewBg: "#11111b",
+    previewCard: "#1e1e2e",
+    previewBorder: "#313244",
+    previewAccent: "#cba6f7",
+  },
+  {
+    id: "rosepine",
+    name: "Rosé Pine",
+    description: "Velvet twilight slate & dusty rose pine",
+    swatchCls: "bg-gradient-to-br from-[#1f1d2e] to-rose-300",
+    previewBg: "#12101b",
+    previewCard: "#1f1d2e",
+    previewBorder: "#2e2b42",
+    previewAccent: "#ebbcba",
+  },
+  {
+    id: "dracula",
+    name: "Dracula Violet",
+    description: "Deep obsidian plum & electric violet",
+    swatchCls: "bg-gradient-to-br from-[#282a36] to-violet-400",
+    previewBg: "#12131c",
+    previewCard: "#212230",
+    previewBorder: "#303244",
+    previewAccent: "#bd93f9",
+  },
+  {
+    id: "solarized",
+    name: "Solarized Abyss",
+    description: "Classic deep cyan-teal ocean dark",
+    swatchCls: "bg-gradient-to-br from-[#002b36] to-teal-400",
+    previewBg: "#001920",
+    previewCard: "#052832",
+    previewBorder: "#0c3844",
+    previewAccent: "#2aa198",
+  },
+  {
+    id: "copper",
+    name: "Copper Study",
+    description: "Warm mahogany charcoal & burnished copper",
+    swatchCls: "bg-gradient-to-br from-[#2b1812] to-orange-300",
+    previewBg: "#110b09",
+    previewCard: "#201511",
+    previewBorder: "#34241d",
+    previewAccent: "#e07a5f",
+  },
+  {
+    id: "everforest",
+    name: "Everforest Moss",
+    description: "Muted sage woodland & soft moss panels",
+    swatchCls: "bg-gradient-to-br from-[#232a2e] to-lime-300",
+    previewBg: "#141917",
+    previewCard: "#212825",
+    previewBorder: "#303a35",
+    previewAccent: "#a7c080",
   },
 ];
 

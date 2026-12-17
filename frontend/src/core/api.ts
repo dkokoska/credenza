@@ -251,6 +251,25 @@ export const coreApi = {
       "/api/system/daily-briefing/great-reads/cycle",
       { method: "POST" }
     ),
+  getGreatReadReader: (url: string, force = false) => {
+    const qs = new URLSearchParams({
+      url,
+      force: force ? "true" : "false",
+    });
+    return request<import("./types").GreatReadReaderResponse>(
+      `/api/system/daily-briefing/great-reads/reader?${qs.toString()}`,
+      { timeoutMs: 25_000 }
+    );
+  },
+  generateGreatReadTldr: (body: { url: string; title?: string; force?: boolean }) =>
+    request<import("./types").GreatReadTldr>(
+      "/api/system/daily-briefing/great-reads/tldr",
+      {
+        method: "POST",
+        body: JSON.stringify(body),
+        timeoutMs: 65_000,
+      }
+    ),
   sendDailyBriefingTelegram: (liveSports = true) =>
     request<import("./types").DailyBriefingTelegramResponse>(
       `/api/system/daily-briefing/telegram?live_sports=${liveSports ? "true" : "false"}`,

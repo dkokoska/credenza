@@ -1178,7 +1178,7 @@ export const DashboardPage: React.FC<Props> = ({
                   ? "bg-cyan-500/20 border-cyan-400 text-cyan-200"
                   : "bg-slate-900 border-slate-800 text-slate-400 hover:text-cyan-300"
               }`}
-              title="Filter Screening Room to stocks staged in Pre-Buy Pad"
+              title="Filter Screening Room to stocks staged in Antechamber"
             >
               Pre-Buy Only ({Object.keys(prebuyMap ?? {}).length})
             </button>

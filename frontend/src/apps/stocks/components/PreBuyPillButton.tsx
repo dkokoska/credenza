@@ -129,7 +129,7 @@ export const PreBuyPillButton: React.FC<Props> = ({
             ? `Staged in Pre-Buy (${activeMeta?.label ?? item.stage})${
                 item.in_buy_zone ? " • IN BUY ZONE" : ""
               }`
-            : `Stage ${symbol} into Pre-Buy Pad`
+            : `Stage ${symbol} into Antechamber`
         }
         className={`inline-flex items-center gap-1 rounded-md border font-semibold transition whitespace-nowrap disabled:opacity-50 ${
           compact ? "px-1.5 py-0.5 text-[10px]" : "px-2.5 py-1.5 text-xs"

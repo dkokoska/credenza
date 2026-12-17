@@ -11,6 +11,7 @@ import {
   severityBadgeStyle,
   sitroomApi,
 } from "../api";
+import { FolderTabShell } from "../../../core/components/FolderTabBar";
 import { RefreshControls } from "../components/RefreshControls";
 import type { LocalOsintTriageResponse, NewsResponse, RssFeedItem, SitRoomArticle } from "../types";
 import type { SitRoomRefreshHandle } from "../useSitRoomRefresh";
@@ -231,40 +232,31 @@ export const OsintNewsPage: React.FC<Props> = ({ activeTheater, onChangeTheater,
 
   return (
     <div className="space-y-4">
-      {/* Intel Wire Folder Tabs */}
-      <div className="bg-[#0d1424] border border-slate-800 rounded-xl px-3.5 pt-2.5 pb-0 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-1 -mb-px">
-          <button
-            type="button"
-            onClick={() => setSubTab("wire")}
-            className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-t-lg border-b-2 transition-colors ${
-              subTab === "wire"
-                ? "border-sky-400 text-sky-200 bg-slate-900/70"
-                : "border-transparent text-slate-400 hover:text-slate-200"
-            }`}
-          >
-            <Newspaper className="w-3.5 h-3.5" />
-            OSINT &amp; Wire Dispatches
-          </button>
-          <button
-            type="button"
-            onClick={() => setSubTab("video")}
-            className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-t-lg border-b-2 transition-colors ${
-              subTab === "video"
-                ? "border-rose-400 text-rose-200 bg-slate-900/70"
-                : "border-transparent text-slate-400 hover:text-slate-200"
-            }`}
-          >
-            <Youtube className="w-3.5 h-3.5" />
-            Video Briefings
-          </button>
-        </div>
-        <span className="text-[11px] text-slate-500 pb-2 hidden sm:inline">
-          {subTab === "wire"
-            ? "Curated wire feeds, defense OSINT, and conflict dispatches"
-            : "Defense, geopolitical, and sovereign-risk video channels"}
-        </span>
-      </div>
+      <FolderTabShell
+        ariaLabel="Intel Wire sections"
+        activeTab={subTab}
+        onTabChange={(id) => setSubTab(id as "wire" | "video")}
+        accent={subTab === "video" ? "rose" : "cyan"}
+        tabs={[
+          {
+            id: "wire",
+            label: "OSINT & Wire Dispatches",
+            icon: <Newspaper className="w-3.5 h-3.5" />,
+          },
+          {
+            id: "video",
+            label: "Video Briefings",
+            icon: <Youtube className="w-3.5 h-3.5 text-rose-400" />,
+          },
+        ]}
+        rightSlot={
+          <span className="text-[11px] text-slate-500 hidden sm:inline">
+            {subTab === "wire"
+              ? "Curated wire feeds, defense OSINT, and conflict dispatches"
+              : "Defense, geopolitical, and sovereign-risk video channels"}
+          </span>
+        }
+      />
 
       {subTab === "video" ? (
         <React.Suspense
