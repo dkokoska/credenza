@@ -11,6 +11,7 @@ import type {
   PlacesExploreResponse,
   SubjectsExploreResponse,
   TimelineBucket,
+  TripPhotoMatchesResponse,
 } from "../../apps/photos/types";
 import {
   type DemoParsedRequest,
@@ -231,7 +232,7 @@ export function handlePhotosDemoRequest(req: DemoParsedRequest): unknown | undef
   }
 
   const facesMatch = path.match(/^\/api\/photos\/items\/(\d+)\/faces$/);
-  if (facesMatch) return [];
+  if (facesMatch) return { faces: [] };
 
   const itemMatch = path.match(/^\/api\/photos\/items\/(\d+)$/);
   if (itemMatch) {
@@ -297,7 +298,44 @@ export function handlePhotosDemoRequest(req: DemoParsedRequest): unknown | undef
   }
   if (path === "/api/photos/people/scan/status") return { running: false, phase: "idle", total_candidates: 0, processed: 0, scanned: 0, faces_found: 0, new_people: 0, remaining: 0, eta_sec: 0 };
   if (path === "/api/photos/import-status") return { running: false, kind: "takeout", source_label: "", phase: "idle", total_files: 0, processed: 0, imported: 0, duplicates: 0, skipped: 0, current_file: "", eta_sec: 0 };
-  if (path === "/api/photos/tv/devices") return [];
+  const tripMatch = path.match(/^\/api\/photos\/trip-matches\/(\d+)(?:\/(create-album))?$/);
+  if (tripMatch) {
+    const tripId = Number(tripMatch[1]);
+    const isCreate = tripMatch[2] === "create-album";
+    const matchedItems = st.items.filter(
+      (i) => !i.trashed && i.location_label.toLowerCase().includes("boston")
+    );
+    if (isCreate && method === "POST") {
+      const albumId = nextNumericId(st.albums, 1);
+      const name = "Boston & Fenway Weekend Album";
+      st.albums.push({
+        id: albumId,
+        name,
+        description: "Matched from Wayfinder trip",
+        cover_photo_id: matchedItems[0]?.id ?? 1,
+        item_count: matchedItems.length,
+        item_ids: matchedItems.map((m) => m.id),
+        created_at: nowIso(),
+        updated_at: nowIso(),
+      });
+      savePhotosState(st);
+      return { ok: true, album_id: albumId, name, matched: matchedItems.length };
+    }
+    return {
+      trip_id: tripId,
+      trip_name: "Boston & Fenway Weekend",
+      destination_city: "Boston",
+      start_date: "",
+      end_date: "",
+      total_matches: matchedItems.length,
+      items: matchedItems,
+      by_day: matchedItems.length > 0 ? { "1": matchedItems } : {},
+    } as TripPhotoMatchesResponse;
+  }
+
+  if (path === "/api/photos/tv/devices") {
+    return { devices: [], chromecast_available: false, airplay_available: false };
+  }
   if (path === "/api/photos/tv/session") return { active: false, session_id: "", device_name: "", device_type: "", source: "", total_items: 0, current_index: 0, playing: false, interval_sec: 10, tv_url: "", qr_svg: "", last_error: "", items: [] };
 
   return { ok: true };

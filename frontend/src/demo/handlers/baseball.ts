@@ -1,5 +1,7 @@
 import type {
   BaseballLeagueSettings,
+  BaseballNewsDigestResponse,
+  BaseballNewsFeedItem,
   BaseballNewsResponse,
   BaseballYouTubeFeedResponse,
   BreakoutRadarResponse,
@@ -7,6 +9,7 @@ import type {
   DepthChartsResponse,
   DraftBoardResponse,
   DraftSummary,
+  LocalPlayerBadgesResponse,
   PlayerAiScoutResponse,
   PlayerDetailResponse,
   PlayerRaterResponse,
@@ -18,6 +21,7 @@ import type {
 import {
   type DemoParsedRequest,
   loadSlice,
+  nextNumericId,
   nowIso,
   saveSlice,
 } from "../demoStore";
@@ -27,6 +31,7 @@ interface BaseballDemoState {
   drafts: DraftSummary[];
   activeDraftId: number;
   players: PlayerRaterRow[];
+  newsFeeds?: BaseballNewsFeedItem[];
 }
 
 function makePlayer(
@@ -112,7 +117,11 @@ function buildInitialBaseballState(): BaseballDemoState {
     { id: 1, name: "Main Event Demo Snake", num_teams: 12, draft_type: "snake", draft_rounds: 23, draft_slot: 4, current_pick: 1, current_round: 1, total_picks: 276, status: "active", entry_fee: 0, notes: "Synthetic 12-team draft room", my_team_count: 0, total_drafted_count: 0, created_at: now, updated_at: now },
   ];
 
-  return { settings, drafts, activeDraftId: 1, players };
+  const newsFeeds: BaseballNewsFeedItem[] = [
+    { id: 1, publisher: "Demo Baseball Wire", category: "Strategy", url: "https://example.com/baseball-rss", enabled: true, added_at: now },
+  ];
+
+  return { settings, drafts, activeDraftId: 1, players, newsFeeds };
 }
 
 function getBbState(): BaseballDemoState {
@@ -181,14 +190,23 @@ function buildDraftBoard(st: BaseballDemoState): DraftBoardResponse {
   };
 }
 
+function getBbNewsFeeds(st: BaseballDemoState): BaseballNewsFeedItem[] {
+  if (!Array.isArray(st.newsFeeds) || st.newsFeeds.length === 0) {
+    st.newsFeeds = [
+      { id: 1, publisher: "Demo Baseball Wire", category: "Strategy", url: "https://example.com/baseball-rss", enabled: true, added_at: nowIso() },
+    ];
+  }
+  return st.newsFeeds;
+}
+
 export function handleBaseballDemoRequest(req: DemoParsedRequest): unknown | undefined {
   const { path, method, query, body } = req;
   if (!path.startsWith("/api/baseball/")) return undefined;
 
   const st = getBbState();
 
-  if (path === "/api/baseball/settings") {
-    if (method === "PUT") {
+  if (path === "/api/baseball/settings" || path === "/api/baseball/settings/preset") {
+    if (method === "PUT" && path === "/api/baseball/settings") {
       st.settings = { ...st.settings, ...(body as Partial<BaseballLeagueSettings>), updated_at: nowIso() };
       saveBbState(st);
     }
@@ -196,11 +214,19 @@ export function handleBaseballDemoRequest(req: DemoParsedRequest): unknown | und
   }
 
   if (path === "/api/baseball/rater") {
-    const typeFilter = query.get("player_type");
-    const posFilter = query.get("position");
+    const typeFilter = query.get("pos_type") || query.get("player_type");
+    const posFilter = query.get("pos") || query.get("position");
+    const teamFilter = query.get("team");
+    const hideDrafted = query.get("hide_drafted") === "true";
+    const tagFilter = query.get("tag");
+    const q = (query.get("q") || "").trim().toLowerCase();
     const filtered = st.players.filter((p) => {
       if (typeFilter && typeFilter !== "all" && p.player_type !== typeFilter) return false;
       if (posFilter && posFilter !== "ALL" && !p.positions.includes(posFilter)) return false;
+      if (teamFilter && teamFilter !== "ALL" && p.team !== teamFilter) return false;
+      if (hideDrafted && p.draft_status !== "available") return false;
+      if (tagFilter && p.tag !== tagFilter) return false;
+      if (q && !p.name.toLowerCase().includes(q) && !p.team.toLowerCase().includes(q)) return false;
       return true;
     });
     return {
@@ -264,11 +290,130 @@ export function handleBaseballDemoRequest(req: DemoParsedRequest): unknown | und
     } as ScratchPadResponse;
   }
 
-  if (path === "/api/baseball/draft/board") {
+  if (path === "/api/baseball/draft" || path === "/api/baseball/draft/board") {
+    return buildDraftBoard(st);
+  }
+  if (path === "/api/baseball/draft/clock" && method === "PUT") {
+    const p = body as { draft_slot?: number; current_pick?: number };
+    const d = st.drafts.find((x) => x.id === st.activeDraftId) ?? st.drafts[0];
+    if (p.draft_slot != null) d.draft_slot = p.draft_slot;
+    if (p.current_pick != null) {
+      d.current_pick = Math.max(1, p.current_pick);
+      d.current_round = Math.ceil(d.current_pick / d.num_teams);
+    }
+    saveBbState(st);
+    return buildDraftBoard(st);
+  }
+  if (path === "/api/baseball/draft/undo" && method === "POST") {
+    const lastPicked = [...st.players].reverse().find((x) => x.draft_status !== "available");
+    if (lastPicked) {
+      lastPicked.draft_status = "available";
+      lastPicked.roster_slot = "";
+      lastPicked.drafted_price = null;
+      lastPicked.drafted_pick = null;
+      st.drafts[0].current_pick = Math.max(1, st.drafts[0].current_pick - 1);
+      saveBbState(st);
+    }
+    return buildDraftBoard(st);
+  }
+  if (path === "/api/baseball/draft/reset" && method === "POST") {
+    for (const pl of st.players) {
+      pl.draft_status = "available";
+      pl.roster_slot = "";
+      pl.drafted_price = null;
+      pl.drafted_pick = null;
+    }
+    st.drafts[0].current_pick = 1;
+    st.drafts[0].current_round = 1;
+    saveBbState(st);
+    return buildDraftBoard(st);
+  }
+  const draftStateMatch = path.match(/^\/api\/baseball\/draft\/(\d+)$/);
+  if (draftStateMatch && method === "PUT") {
+    const pid = Number(draftStateMatch[1]);
+    const p = body as {
+      status?: string;
+      drafted_price?: number | null;
+      roster_slot?: string;
+      tag?: string;
+      notes?: string;
+      auto_advance?: boolean;
+    };
+    const pl = st.players.find((x) => x.player_id === pid);
+    if (pl) {
+      if (p.status !== undefined) {
+        pl.draft_status = p.status;
+        if (p.status === "available") {
+          pl.roster_slot = "";
+          pl.drafted_price = null;
+        } else {
+          pl.roster_slot = p.roster_slot || pl.primary_pos;
+          pl.drafted_price = p.drafted_price ?? pl.dollars;
+        }
+      }
+      if (p.tag !== undefined) pl.tag = p.tag;
+      if (p.notes !== undefined) pl.notes = p.notes;
+      if (p.auto_advance) {
+        st.drafts[0].current_pick += 1;
+        st.drafts[0].current_round = Math.ceil(st.drafts[0].current_pick / st.drafts[0].num_teams);
+      }
+      saveBbState(st);
+    }
     return buildDraftBoard(st);
   }
   if (path === "/api/baseball/drafts") {
+    if (method === "POST") {
+      const p = body as Partial<DraftSummary>;
+      const created: DraftSummary = {
+        id: nextNumericId(st.drafts, 1),
+        name: p.name || "Demo Mock Draft",
+        num_teams: p.num_teams || 12,
+        draft_type: p.draft_type || "snake",
+        draft_rounds: p.draft_rounds || 23,
+        draft_slot: p.draft_slot || 4,
+        current_pick: 1,
+        current_round: 1,
+        total_picks: (p.num_teams || 12) * (p.draft_rounds || 23),
+        status: "active",
+        entry_fee: p.entry_fee ?? 0,
+        notes: p.notes || "",
+        my_team_count: 0,
+        total_drafted_count: 0,
+        created_at: nowIso(),
+        updated_at: nowIso(),
+      };
+      st.drafts.push(created);
+      saveBbState(st);
+      return created;
+    }
     return st.drafts;
+  }
+  const draftsItemMatch = path.match(/^\/api\/baseball\/drafts\/(\d+)$/);
+  if (draftsItemMatch) {
+    const did = Number(draftsItemMatch[1]);
+    if (method === "DELETE") {
+      st.drafts = st.drafts.filter((x) => x.id !== did);
+      saveBbState(st);
+      return { deleted_draft_id: did };
+    }
+    const found = st.drafts.find((x) => x.id === did) ?? st.drafts[0];
+    if (found && method === "PUT") {
+      Object.assign(found, body as Partial<DraftSummary>, { updated_at: nowIso() });
+      saveBbState(st);
+    }
+    return found;
+  }
+  if (path === "/api/baseball/imports") return [];
+  if (path === "/api/baseball/compare") {
+    const ids = (query.get("player_ids") || "")
+      .split(",")
+      .map((x) => Number(x.trim()))
+      .filter((n) => Number.isFinite(n) && n > 0);
+    const chosen = ids.length > 0 ? st.players.filter((p) => ids.includes(p.player_id)) : st.players.slice(0, 2);
+    return chosen.map((pl) => ({
+      player: pl,
+      projections: [{ system_name: "Steamer/ZiPS", season: 2026, player_type: pl.player_type, stats: pl.stats }],
+    })) as PlayerDetailResponse[];
   }
   if (path === "/api/baseball/portfolio/exposure") {
     return {
@@ -285,12 +430,77 @@ export function handleBaseballDemoRequest(req: DemoParsedRequest): unknown | und
   if (path === "/api/baseball/depth-charts") {
     return { draft_id: 1, draft_name: st.drafts[0].name, source: "Demo", synced_teams_count: 2, total_il_players: 0, closer_committee_count: 0, teams: [], all_il_players: [] } as DepthChartsResponse;
   }
+  if (path === "/api/baseball/news/feeds") {
+    const feeds = getBbNewsFeeds(st);
+    if (method === "POST") {
+      const p = body as { publisher?: string; url?: string; category?: string };
+      const created: BaseballNewsFeedItem = {
+        id: nextNumericId(feeds, 1),
+        publisher: p.publisher || "Custom Wire",
+        url: p.url || "https://example.com/rss",
+        category: p.category || "Strategy",
+        enabled: true,
+        added_at: nowIso(),
+      };
+      feeds.push(created);
+      saveBbState(st);
+      return created;
+    }
+    return feeds;
+  }
+  const bbFeedDel = path.match(/^\/api\/baseball\/news\/feeds\/(\d+)$/);
+  if (bbFeedDel && method === "DELETE") {
+    const fid = Number(bbFeedDel[1]);
+    st.newsFeeds = getBbNewsFeeds(st).filter((f) => f.id !== fid);
+    saveBbState(st);
+    return { deleted_feed_id: fid };
+  }
+  if (path === "/api/baseball/news/local-badges") {
+    return {
+      badges: [
+        {
+          player_id: 11,
+          player_name: "Garrett Crochet",
+          team: "BOS",
+          tag_type: "Velocity Surge",
+          severity: "positive",
+          note: "Fastball sitting 97+ mph in early bullpens.",
+          source_title: "Demo Baseball Wire",
+        },
+      ],
+      articles_scanned: 1,
+      model_used: "credenza-demo",
+      generated_at: nowIso(),
+      cached: true,
+    } as LocalPlayerBadgesResponse;
+  }
+  if (path === "/api/baseball/news/digest" && method === "POST") {
+    return {
+      headline: "Early Velocity & Closer Watch Leads Spring Camp Wire",
+      injury_alerts: ["No new acute starter IL placements flagged across top-25 consensus targets."],
+      role_and_closer_shifts: ["Garrett Crochet flashing 97+ mph fastball shape cleanly."],
+      breakout_and_stash_buzz: ["Wyatt Langford holding everyday top-of-order reps."],
+      my_players_watch: ["Track spring strikeout-to-walk gains for late-round SP targets."],
+      model_used: "credenza-demo",
+      cached: true,
+      generated_at: nowIso(),
+    } as BaseballNewsDigestResponse;
+  }
   if (path === "/api/baseball/news") {
-    return { articles: [{ title: "Garrett Crochet Impresses in Early Bullpen Sessions", url: "https://example.com", publisher: "Demo Baseball Wire", category: "Pitching", published_at: nowIso(), summary: "Fastball velocity sitting 97+ mph.", topics: ["Velocity"], matched_players: [], mentions_tagged: true, mentions_my_team: false }], feeds: [], categories: ["Pitching", "Injury"], publishers: ["Demo Baseball Wire"], updated_at: nowIso(), has_gemini_key: true } as BaseballNewsResponse;
+    return {
+      articles: [{ title: "Garrett Crochet Impresses in Early Bullpen Sessions", url: "https://example.com", publisher: "Demo Baseball Wire", category: "Pitching", published_at: nowIso(), summary: "Fastball velocity sitting 97+ mph.", topics: ["Velocity"], matched_players: [], mentions_tagged: true, mentions_my_team: false }],
+      feeds: getBbNewsFeeds(st),
+      categories: ["Pitching", "Injury"],
+      publishers: ["Demo Baseball Wire"],
+      updated_at: nowIso(),
+      has_gemini_key: true,
+    } as BaseballNewsResponse;
   }
   if (path === "/api/baseball/youtube") {
     return { channels: [], videos: [], updated_at: nowIso(), has_gemini_key: true } as BaseballYouTubeFeedResponse;
   }
+  const pNewsMatch = path.match(/^\/api\/baseball\/players\/(\d+)\/news$/);
+  if (pNewsMatch) return [];
 
   const pDraft = path.match(/^\/api\/baseball\/players\/(\d+)\/draft$/);
   if (pDraft && method === "POST") {

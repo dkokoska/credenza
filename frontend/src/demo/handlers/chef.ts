@@ -4,6 +4,9 @@ import type {
   ChefOverview,
   ChefReferenceData,
   ChefSettings,
+  ChefVideoItem,
+  ChefVideosFeedResponse,
+  ChefYouTubeChannel,
   CollectionItem,
   DiscoveryResponse,
   GroceryItem,
@@ -31,6 +34,8 @@ interface ChefDemoState {
   pantry: PantryItem[];
   collections: CollectionItem[];
   guides: ChefGuideItem[];
+  schoolChannels?: ChefYouTubeChannel[];
+  savedVideoIds?: string[];
   settings: ChefSettings;
 }
 
@@ -244,6 +249,11 @@ function buildInitialChefState(): ChefDemoState {
       { id: 1, name: "Weeknight 30-Min Favorites", description: "Fast reliable dinners", color: "#f59e0b", recipe_count: 2, created_at: now },
     ],
     guides,
+    schoolChannels: [
+      { id: "UCdemoChef1", channel_id: "UCdemoChef1", name: "Test Kitchen Techniques (Demo)", handle: "@testkitchen", style: "Technique & Science", description: "Sauce emulsions, knife work, and heat control.", added_at: now } as unknown as ChefYouTubeChannel,
+      { id: "UCdemoChef2", channel_id: "UCdemoChef2", name: "Weeknight Pantry Studio (Demo)", handle: "@weeknightpantry", style: "Modern Weeknight", description: "30-minute cast iron and pasta riffs.", added_at: now } as unknown as ChefYouTubeChannel,
+    ].map(({ channel_id, name, handle, style, description, added_at }) => ({ channel_id, name, handle, style, description, added_at })),
+    savedVideoIds: ["demo-v1"],
     settings: {
       default_servings: 2,
       dietary_notes: "High protein, Mediterranean & Asian weeknights",
@@ -292,13 +302,23 @@ export function handleChefDemoRequest(req: DemoParsedRequest): unknown | undefin
 
   if (path === "/api/chef/recipes" && method === "GET") {
     const q = (query.get("q") || "").toLowerCase();
-    const fav = query.get("favorite") === "true";
+    const fav = query.get("favorite") === "true" || query.get("favorite_only") === "true";
+    const category = query.get("category");
+    const cuisine = query.get("cuisine");
+    const maxMin = query.get("max_minutes") ? Number(query.get("max_minutes")) : null;
+    const maxCal = query.get("max_calories") ? Number(query.get("max_calories")) : null;
+    const minProt = query.get("min_protein") ? Number(query.get("min_protein")) : null;
     const list = st.recipes.filter((r) => {
       if (fav && !r.favorite) return false;
+      if (category && category !== "all" && r.category !== category) return false;
+      if (cuisine && cuisine !== "all" && !r.cuisine.toLowerCase().includes(cuisine.toLowerCase())) return false;
+      if (maxMin && r.total_minutes > maxMin) return false;
+      if (maxCal && (r.calories ?? 0) > maxCal) return false;
+      if (minProt && (r.protein_g ?? 0) < minProt) return false;
       if (q && !r.title.toLowerCase().includes(q) && !r.cuisine.toLowerCase().includes(q)) return false;
       return true;
     });
-    return { recipes: list, total: list.length };
+    return list;
   }
 
   if (path === "/api/chef/recipes" && method === "POST") {
@@ -349,6 +369,23 @@ export function handleChefDemoRequest(req: DemoParsedRequest): unknown | undefin
     }
   }
 
+  const favMatch = path.match(/^\/api\/chef\/recipes\/(\d+)\/favorite$/);
+  if (favMatch && method === "POST") {
+    const rid = Number(favMatch[1]);
+    const r = st.recipes.find((x) => x.id === rid) ?? st.recipes[0];
+    if (r) {
+      r.favorite = !r.favorite;
+      r.updated_at = nowIso();
+      saveChefState(st);
+    }
+    return r;
+  }
+
+  const colMatch = path.match(/^\/api\/chef\/recipes\/(\d+)\/collections$/);
+  if (colMatch) {
+    return { collection_ids: [1] };
+  }
+
   const recMatch = path.match(/^\/api\/chef\/recipes\/(\d+)$/);
   if (recMatch) {
     const rid = Number(recMatch[1]);
@@ -390,7 +427,8 @@ export function handleChefDemoRequest(req: DemoParsedRequest): unknown | undefin
   }
 
   if (path === "/api/chef/discover/roulette") {
-    return st.recipes[Math.floor(Math.random() * st.recipes.length)] ?? st.recipes[0];
+    const picked = st.recipes[Math.floor(Math.random() * st.recipes.length)] ?? st.recipes[0];
+    return { recipes: picked ? [picked] : [] };
   }
 
   if (path === "/api/chef/tonight") {
@@ -422,6 +460,14 @@ export function handleChefDemoRequest(req: DemoParsedRequest): unknown | undefin
     } as ZeroWastePlanResponse;
   }
 
+  if (path === "/api/chef/meal-plan/autofill" && method === "POST") {
+    return { entries: st.plan, model_used: "credenza-demo" };
+  }
+
+  if (path === "/api/chef/meal-plan/to-groceries" && method === "POST") {
+    return { recipes_processed: st.plan.length, ingredients_added: 0, items: st.groceries };
+  }
+
   if (path === "/api/chef/meal-plan") {
     if (method === "POST") {
       const p = body as { plan_date: string; meal_slot: string; recipe_id?: number; custom_title?: string; servings?: number };
@@ -444,14 +490,22 @@ export function handleChefDemoRequest(req: DemoParsedRequest): unknown | undefin
       saveChefState(st);
       return entry;
     }
-    return { entries: st.plan };
+    return st.plan;
   }
   const mpDel = path.match(/^\/api\/chef\/meal-plan\/(\d+)$/);
-  if (mpDel && method === "DELETE") {
+  if (mpDel) {
     const id = Number(mpDel[1]);
-    st.plan = st.plan.filter((e) => e.id !== id);
-    saveChefState(st);
-    return { deleted: true };
+    if (method === "DELETE") {
+      st.plan = st.plan.filter((e) => e.id !== id);
+      saveChefState(st);
+      return { deleted: id };
+    }
+    const found = st.plan.find((e) => e.id === id) ?? st.plan[0];
+    if (found && (method === "PUT" || method === "PATCH")) {
+      Object.assign(found, body as Partial<MealPlanEntryItem>, { updated_at: nowIso() });
+      saveChefState(st);
+    }
+    return found;
   }
 
   if (path === "/api/chef/groceries") {
@@ -462,12 +516,62 @@ export function handleChefDemoRequest(req: DemoParsedRequest): unknown | undefin
       saveChefState(st);
       return item;
     }
-    return { items: st.groceries };
+    return st.groceries;
   }
   if (path === "/api/chef/groceries/clear-checked" && method === "POST") {
+    const before = st.groceries.length;
     st.groceries = st.groceries.filter((g) => !g.checked);
     saveChefState(st);
-    return { items: st.groceries };
+    return { removed: before - st.groceries.length, items: st.groceries };
+  }
+  if (path === "/api/chef/groceries/move-to-pantry" && method === "POST") {
+    const checked = st.groceries.filter((g) => g.checked);
+    for (const g of checked) {
+      st.pantry.unshift({
+        id: nextNumericId(st.pantry, 1),
+        item_name: g.item_name,
+        amount: g.amount ?? 1,
+        unit: g.unit || "",
+        location: "Pantry",
+        aisle: g.aisle || "Pantry",
+        expires_on: "",
+        days_until_expiry: 14,
+        expiry_status: "fresh",
+        notes: g.notes || "",
+        created_at: nowIso(),
+        updated_at: nowIso(),
+      });
+    }
+    st.groceries = st.groceries.filter((g) => !g.checked);
+    saveChefState(st);
+    return { moved_count: checked.length, pantry_items: st.pantry, grocery_items: st.groceries };
+  }
+  const grocFromRec = path.match(/^\/api\/chef\/groceries\/from-recipe\/(\d+)$/);
+  if (grocFromRec && method === "POST") {
+    const rid = Number(grocFromRec[1]);
+    const rec = st.recipes.find((r) => r.id === rid) ?? st.recipes[0];
+    let added = 0;
+    if (rec) {
+      for (const ing of rec.ingredients) {
+        if (!st.groceries.some((g) => g.item_name.toLowerCase() === ing.item.toLowerCase())) {
+          st.groceries.push({
+            id: nextNumericId(st.groceries, 1),
+            item_name: ing.item,
+            amount: ing.amount ?? 1,
+            unit: ing.unit || "",
+            aisle: ing.aisle || "Pantry",
+            checked: false,
+            source_recipe_ids: [rec.id],
+            notes: "",
+            created_at: nowIso(),
+            updated_at: nowIso(),
+          });
+          added += 1;
+        }
+      }
+      saveChefState(st);
+    }
+    return { added_count: added, items: st.groceries };
   }
   const grocMatch = path.match(/^\/api\/chef\/groceries\/(\d+)$/);
   if (grocMatch) {
@@ -475,10 +579,10 @@ export function handleChefDemoRequest(req: DemoParsedRequest): unknown | undefin
     if (method === "DELETE") {
       st.groceries = st.groceries.filter((g) => g.id !== id);
       saveChefState(st);
-      return { deleted: true };
+      return { deleted: id };
     }
     const g = st.groceries.find((x) => x.id === id);
-    if (g && method === "PATCH") {
+    if (g && (method === "PUT" || method === "PATCH")) {
       Object.assign(g, body as Partial<GroceryItem>, { updated_at: nowIso() });
       saveChefState(st);
       return g;
@@ -493,7 +597,7 @@ export function handleChefDemoRequest(req: DemoParsedRequest): unknown | undefin
       saveChefState(st);
       return item;
     }
-    return { items: st.pantry };
+    return st.pantry;
   }
   const panMatch = path.match(/^\/api\/chef\/pantry\/(\d+)$/);
   if (panMatch) {
@@ -501,10 +605,10 @@ export function handleChefDemoRequest(req: DemoParsedRequest): unknown | undefin
     if (method === "DELETE") {
       st.pantry = st.pantry.filter((x) => x.id !== id);
       saveChefState(st);
-      return { deleted: true };
+      return { deleted: id };
     }
     const p = st.pantry.find((x) => x.id === id);
-    if (p && method === "PATCH") {
+    if (p && (method === "PUT" || method === "PATCH")) {
       Object.assign(p, body as Partial<PantryItem>, { updated_at: nowIso() });
       saveChefState(st);
       return p;
@@ -532,8 +636,180 @@ export function handleChefDemoRequest(req: DemoParsedRequest): unknown | undefin
       ],
     } as ChefReferenceData;
   }
-  if (path === "/api/chef/school/guides") return st.guides;
-  if (path === "/api/chef/videos") return { channels: [], styles: ["Technique", "Weeknight"], videos: [], saved_count: 0, fetched_at: nowIso() };
+  if (path === "/api/chef/school/guides") {
+    if (method === "POST") {
+      const p = body as Partial<ChefGuideItem>;
+      const created: ChefGuideItem = {
+        id: nextNumericId(st.guides, 1),
+        slug: `guide-${Date.now()}`,
+        title: p.title || "Custom Culinary Technique",
+        track: p.track || "Heat & Methods",
+        difficulty: p.difficulty || "Intermediate",
+        read_minutes: p.read_minutes || 4,
+        summary: p.summary || "Custom kitchen technique note.",
+        why_it_works: p.why_it_works || "Controlled heat and seasoning transfer.",
+        steps: p.steps || [],
+        mistakes: p.mistakes || [],
+        keywords: p.keywords || [],
+        video_url: p.video_url || "",
+        video_title: p.video_title || "",
+        favorite: Boolean(p.favorite),
+        is_custom: true,
+        created_at: nowIso(),
+        updated_at: nowIso(),
+      };
+      st.guides.unshift(created);
+      saveChefState(st);
+      return created;
+    }
+    return st.guides;
+  }
+  if (path === "/api/chef/school/guides/generate" && method === "POST") {
+    const p = body as { topic?: string; track?: string; video_url?: string };
+    const created: ChefGuideItem = {
+      id: nextNumericId(st.guides, 1),
+      slug: `ai-guide-${Date.now()}`,
+      title: p.topic || "Mastering High-Heat Sear & Pan Emulsion",
+      track: p.track || "Heat & Methods",
+      difficulty: "Intermediate",
+      read_minutes: 5,
+      summary: "Synthetic AI culinary breakdown for controlled Maillard crust and glossy reductions.",
+      why_it_works: "Dry surface moisture + preheated fat creates rapid browning before core overcooks.",
+      steps: [{ step_num: 1, title: "Pat Dry Thoroughly", detail: "Remove surface moisture before seasoning.", sensory_cue: "Matte protein surface" }],
+      mistakes: [{ mistake: "Crowding the pan", fix: "Leave 1 inch between pieces so steam escapes." }],
+      keywords: ["sear", "fond", "pan"],
+      video_url: p.video_url || "",
+      video_title: "",
+      favorite: false,
+      is_custom: true,
+      created_at: nowIso(),
+      updated_at: nowIso(),
+    };
+    st.guides.unshift(created);
+    saveChefState(st);
+    return created;
+  }
+  const guideMatch = path.match(/^\/api\/chef\/school\/guides\/(\d+)$/);
+  if (guideMatch) {
+    const gid = Number(guideMatch[1]);
+    if (method === "DELETE") {
+      st.guides = st.guides.filter((g) => g.id !== gid);
+      saveChefState(st);
+      return { deleted: gid };
+    }
+    const found = st.guides.find((g) => g.id === gid) ?? st.guides[0];
+    if (found && method === "PUT") {
+      Object.assign(found, body as Partial<ChefGuideItem>, { updated_at: nowIso() });
+      saveChefState(st);
+    }
+    return found;
+  }
+
+  const getSchoolChannels = (): ChefYouTubeChannel[] => {
+    if (!Array.isArray(st.schoolChannels) || st.schoolChannels.length === 0) {
+      st.schoolChannels = [
+        { channel_id: "UCdemoChef1", name: "Test Kitchen Techniques (Demo)", handle: "@testkitchen", style: "Technique & Science", description: "Sauce emulsions, knife work, and heat control.", added_at: nowIso() },
+        { channel_id: "UCdemoChef2", name: "Weeknight Pantry Studio (Demo)", handle: "@weeknightpantry", style: "Modern Weeknight", description: "30-minute cast iron and pasta riffs.", added_at: nowIso() },
+      ];
+    }
+    return st.schoolChannels;
+  };
+
+  if (path === "/api/chef/school/videos" || path === "/api/chef/videos") {
+    const channels = getSchoolChannels();
+    const savedIds = new Set(st.savedVideoIds ?? ["demo-v1"]);
+    const allVideos: ChefVideoItem[] = [
+      {
+        video_id: "demo-v1",
+        title: "Crispy Skin Salmon & Miso Butter Glaze — 3 Pan Control Keys",
+        channel_id: "UCdemoChef1",
+        channel_name: "Test Kitchen Techniques (Demo)",
+        style: "Technique & Science",
+        thumbnail_url: getDemoCardSvg("Crispy Skin Salmon", "TECHNIQUE · 8:40", "#f59e0b"),
+        video_url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+        published_at: nowIso(),
+        description: "Why drying the skin and moderate medium-high heat yield shatteringly crisp fillets.",
+        is_saved: savedIds.has("demo-v1"),
+        linked_recipe_id: 1,
+      },
+      {
+        video_id: "demo-v2",
+        title: "Emulsifying Creamy Tomato Pasta Off the Burner",
+        channel_id: "UCdemoChef2",
+        channel_name: "Weeknight Pantry Studio (Demo)",
+        style: "Modern Weeknight",
+        thumbnail_url: getDemoCardSvg("Pasta Emulsion", "WEEKNIGHT · 11:15", "#fb7185"),
+        video_url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+        published_at: nowIso(),
+        description: "Using starchy pasta water and finely grated parmesan off heat for zero graininess.",
+        is_saved: savedIds.has("demo-v2"),
+        linked_recipe_id: 2,
+      },
+    ];
+    const styleF = query.get("style");
+    const chF = query.get("channel_id");
+    const savedOnly = query.get("saved_only") === "true";
+    const videos = allVideos.filter((v) => {
+      if (styleF && styleF !== "all" && v.style !== styleF) return false;
+      if (chF && chF !== "all" && v.channel_id !== chF) return false;
+      if (savedOnly && !v.is_saved) return false;
+      return true;
+    });
+    return {
+      channels,
+      styles: ["Technique & Science", "Modern Weeknight"],
+      videos,
+      saved_count: savedIds.size,
+      fetched_at: nowIso(),
+    } as ChefVideosFeedResponse;
+  }
+  if (path === "/api/chef/school/channels" && method === "POST") {
+    const p = body as { channel_input?: string; style?: string; description?: string };
+    const ch: ChefYouTubeChannel = {
+      channel_id: `UCdemo-${Date.now()}`,
+      name: p.channel_input || "Custom Culinary Channel",
+      handle: "@customchef",
+      style: p.style || "General",
+      description: p.description || "Custom demo channel",
+      added_at: nowIso(),
+    };
+    getSchoolChannels().push(ch);
+    saveChefState(st);
+    return ch;
+  }
+  const schoolChDel = path.match(/^\/api\/chef\/school\/channels\/([^/]+)$/);
+  if (schoolChDel && method === "DELETE") {
+    const cid = decodeURIComponent(schoolChDel[1]);
+    st.schoolChannels = getSchoolChannels().filter((c) => c.channel_id !== cid);
+    saveChefState(st);
+    return { deleted: cid };
+  }
+  if (path === "/api/chef/school/videos/save" && method === "POST") {
+    const p = body as Partial<ChefVideoItem> & { recipe_id?: number | null };
+    const vid = `demo-saved-${Date.now()}`;
+    st.savedVideoIds = Array.from(new Set([...(st.savedVideoIds ?? ["demo-v1"]), vid]));
+    saveChefState(st);
+    return {
+      video_id: vid,
+      title: p.title || "Saved Technique Clip",
+      channel_id: p.channel_id || "",
+      channel_name: p.channel_name || "Custom",
+      style: p.style || "General",
+      thumbnail_url: p.thumbnail_url || getDemoCardSvg("Saved Video", "CHEF SCHOOL", "#f59e0b"),
+      video_url: p.video_url || "https://youtube.com",
+      published_at: p.published_at || nowIso(),
+      description: "",
+      is_saved: true,
+      linked_recipe_id: p.recipe_id ?? p.linked_recipe_id ?? null,
+    } as ChefVideoItem;
+  }
+  const schoolVidDel = path.match(/^\/api\/chef\/school\/videos\/save\/([^/]+)$/);
+  if (schoolVidDel && method === "DELETE") {
+    const vid = decodeURIComponent(schoolVidDel[1]);
+    st.savedVideoIds = (st.savedVideoIds ?? []).filter((id) => id !== vid);
+    saveChefState(st);
+    return { deleted: vid };
+  }
   if (path === "/api/chef/photos/status") return { ready: false, diffusers_installed: false, cuda_available: false, gpu_name: "Demo Browser", vram_total_gb: 0, vram_free_gb: 0, model_id: "", model_cached: false, pipeline_loaded: false, running: false, tier: "demo", total_target: 0, completed: 0, failed: 0, current_title: "", last_image_url: "", started_at: "", finished_at: "", avg_sec_per_image: 0, error: "", stop_requested: false, missing_cookbook_count: 0, missing_editorial_count: 0, total_with_photos_count: st.recipes.length };
 
   return { ok: true };

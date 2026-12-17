@@ -1,9 +1,13 @@
 import type {
+  SidequestAiOrganizeResponse,
+  SidequestEnrichJobStatus,
   SidequestGameIntelResponse,
   SidequestGameSummary,
+  SidequestGameVideosResponse,
   SidequestHubOverviewResponse,
   SidequestJournalItem,
   SidequestLibraryGameItem,
+  SidequestNewsItem,
   SidequestPinItem,
   SidequestPlayTonightResponse,
   SidequestQuestItem,
@@ -11,6 +15,7 @@ import type {
   SidequestShoppingItem,
   SidequestTechItem,
   SidequestVideoFeedResponse,
+  SidequestVideoItem,
   SidequestWishlistItem,
   SidequestWorkspaceResponse,
 } from "../../apps/sidequest/types";
@@ -53,8 +58,8 @@ function buildInitialSidequestState(): SidequestDemoState {
       { step: 1, title: "Outpost & Copper Forge", summary: "Establish harbor outpost and smelt iron tools.", focus_categories: ["Ore Vein", "Fast Travel"] },
       { step: 2, title: "Highland Relics", summary: "Clear Frostspire shrines and unlock glider mastery.", focus_categories: ["Shrine", "Boss"] },
     ],
-    base_x: 34,
-    base_y: 66,
+    base_x: 340,
+    base_y: 660,
     base_label: "Starfall Harbor Camp",
     active_stage: 1,
     pin_count: 5,
@@ -267,11 +272,11 @@ function buildInitialSidequestState(): SidequestDemoState {
   ];
 
   const pins: SidequestPinItem[] = [
-    { id: "pin-1", game_id: "starfall", title: "Starfall Harbor Beacon", group_name: "Navigation", category: "Fast Travel", region: "Starfall Harbor", x: 32, y: 68, description: "Primary coastal camp & shipwright dock.", difficulty: "Safe", notes: "Main base", found: true, is_custom: false, color: "#38bdf8", created_at: now },
-    { id: "pin-2", game_id: "starfall", title: "Glacial Iron Seam", group_name: "Resources", category: "Ore Vein", region: "Frostspire Peaks", x: 42, y: 26, description: "Rich high-purity iron cluster along ridge trail.", difficulty: "Moderate", notes: "Bring warm cloak", found: false, is_custom: false, color: "#f59e0b", created_at: now },
-    { id: "pin-3", game_id: "starfall", title: "Windward Shrine of Ash", group_name: "Progression", category: "Shrine", region: "Frostspire Peaks", x: 58, y: 22, description: "Grants upgraded glider updraft stamina.", difficulty: "Challenging", notes: "", found: true, is_custom: false, color: "#a78bfa", created_at: now },
-    { id: "pin-4", game_id: "starfall", title: "Heartland Ruins Vault", group_name: "Loot", category: "Treasure", region: "Heartland Basin", x: 61, y: 52, description: "Guarded relic chest containing Sunfire Core.", difficulty: "Moderate", notes: "", found: false, is_custom: false, color: "#34d399", created_at: now },
-    { id: "pin-5", game_id: "starfall", title: "Warden of the Citadel", group_name: "Encounters", category: "Boss", region: "Ashen Citadel", x: 74, y: 74, description: "Stage 2 Act Boss — weak to frost oil.", difficulty: "Hard", notes: "", found: false, is_custom: false, color: "#fb7185", created_at: now },
+    { id: "pin-1", game_id: "starfall", title: "Starfall Harbor Beacon", group_name: "Navigation", category: "Fast Travel", region: "Starfall Harbor", x: 320, y: 680, description: "Primary coastal camp & shipwright dock.", difficulty: "Safe", notes: "Main base", found: true, is_custom: false, color: "#38bdf8", created_at: now },
+    { id: "pin-2", game_id: "starfall", title: "Glacial Iron Seam", group_name: "Resources", category: "Ore Vein", region: "Frostspire Peaks", x: 420, y: 260, description: "Rich high-purity iron cluster along ridge trail.", difficulty: "Moderate", notes: "Bring warm cloak", found: false, is_custom: false, color: "#f59e0b", created_at: now },
+    { id: "pin-3", game_id: "starfall", title: "Windward Shrine of Ash", group_name: "Progression", category: "Shrine", region: "Frostspire Peaks", x: 580, y: 220, description: "Grants upgraded glider updraft stamina.", difficulty: "Challenging", notes: "", found: true, is_custom: false, color: "#a78bfa", created_at: now },
+    { id: "pin-4", game_id: "starfall", title: "Heartland Ruins Vault", group_name: "Loot", category: "Treasure", region: "Heartland Basin", x: 610, y: 520, description: "Guarded relic chest containing Sunfire Core.", difficulty: "Moderate", notes: "", found: false, is_custom: false, color: "#34d399", created_at: now },
+    { id: "pin-5", game_id: "starfall", title: "Warden of the Citadel", group_name: "Encounters", category: "Boss", region: "Ashen Citadel", x: 740, y: 740, description: "Stage 2 Act Boss — weak to frost oil.", difficulty: "Hard", notes: "", found: false, is_custom: false, color: "#fb7185", created_at: now },
   ];
 
   const recipes: SidequestRecipeItem[] = [
@@ -313,11 +318,29 @@ function saveSqState(st: SidequestDemoState): void {
   saveSlice("sidequest", st);
 }
 
+function buildWorkspace(st: SidequestDemoState, gameId?: string | null): SidequestWorkspaceResponse {
+  const game = (gameId ? st.games.find((g) => g.id === gameId) : null) ?? st.games[0];
+  return {
+    game,
+    games: st.games,
+    pins: st.pins[game.id] || [],
+    recipes: st.recipes[game.id] || [],
+    tech_nodes: st.tech[game.id] || [],
+    quests: st.quests[game.id] || [],
+    journal: st.journal[game.id] || [],
+    shopping_list: st.shopping,
+  };
+}
+
 export function handleSidequestDemoRequest(req: DemoParsedRequest): unknown | undefined {
   const { path, method, query, body } = req;
-  if (!path.startsWith("/api/sidequest/")) return undefined;
+  if (path !== "/api/sidequest" && !path.startsWith("/api/sidequest/")) return undefined;
 
   const st = getSqState();
+
+  if (path === "/api/sidequest" && method === "GET") {
+    return buildWorkspace(st, query.get("game_id"));
+  }
 
   if (path === "/api/sidequest/hub/overview") {
     return {
@@ -339,6 +362,56 @@ export function handleSidequestDemoRequest(req: DemoParsedRequest): unknown | un
       franchises: ["Elden Ring", "Baldur's Gate", "Starfall", "Hades"],
       settings: { has_steam_api_key: false, steam_id: "76561198000000000", extra_steam_paths: "", last_library_sync_at: nowIso(), last_wishlist_sync_at: nowIso() },
     } as SidequestHubOverviewResponse;
+  }
+
+  if (path === "/api/sidequest/hub/news") {
+    const items: SidequestNewsItem[] = [
+      {
+        gid: "news-1",
+        title: "Chronicles of Starfall — Frostspire Relics Content Update",
+        url: "https://store.steampowered.com",
+        feedlabel: "Steam Announcements (Demo)",
+        date_iso: nowIso(),
+        excerpt: "Added interactive waypoint snapping and 2 new Frostspire shrines.",
+        library_id: 3,
+        steam_appid: 990001,
+        game_title: "Chronicles of Starfall",
+        header_image_url: st.library[2]?.header_image_url,
+        companion_game_id: "starfall",
+      },
+      {
+        gid: "news-2",
+        title: "Hades II — Unseen Update Balance & Keepsake Tweaks",
+        url: "https://store.steampowered.com",
+        feedlabel: "Patch Notes (Demo)",
+        date_iso: nowIso(),
+        excerpt: "Weapon aspect tuning and Arcana card smoothing for faster surface runs.",
+        library_id: 4,
+        steam_appid: 1145350,
+        game_title: "Hades II",
+        header_image_url: st.library[3]?.header_image_url,
+        companion_game_id: "",
+      },
+    ];
+    return { items };
+  }
+
+  if (path === "/api/sidequest/library/enrich-job" || path === "/api/sidequest/library/enrich-job/start" || path === "/api/sidequest/library/enrich-job/stop") {
+    return {
+      running: false,
+      phase: "idle",
+      stop_requested: false,
+      last_message: "All 4 demo library titles enriched.",
+      error: "",
+      started_at: nowIso(),
+      finished_at: nowIso(),
+      steam_done: st.library.length,
+      steam_total: st.library.length,
+      igdb_done: st.library.length,
+      igdb_total: st.library.length,
+      ach_done: st.library.length,
+      ach_total: st.library.length,
+    } as SidequestEnrichJobStatus;
   }
 
   if (path === "/api/sidequest/library") {
@@ -377,7 +450,7 @@ export function handleSidequestDemoRequest(req: DemoParsedRequest): unknown | un
     return item;
   }
 
-  if (path === "/api/sidequest/library/play-tonight") {
+  if (path === "/api/sidequest/ai/tonight" || path === "/api/sidequest/library/play-tonight") {
     return {
       mood_summary: "Curated 90-minute evening picks from installed demo titles.",
       model_used: "credenza-demo",
@@ -388,18 +461,174 @@ export function handleSidequestDemoRequest(req: DemoParsedRequest): unknown | un
     } as SidequestPlayTonightResponse;
   }
 
+  if (path === "/api/sidequest/ai/organize") {
+    return {
+      summary: "Grouped your installed games into short-session and deep-campaign shelves (Demo).",
+      model_used: "credenza-demo",
+      shelves: [
+        { name: "Evening 45-Min Runs", description: "Fast loop games for weeknights", game_ids: [4], titles: ["Hades II"] },
+        { name: "Atlas Campaigns", description: "Story & crafting worlds", game_ids: [3], titles: ["Chronicles of Starfall"] },
+      ],
+      status_suggestions: [],
+    } as SidequestAiOrganizeResponse;
+  }
+
+  if (path === "/api/sidequest/steam-games") {
+    return { libraries_checked: ["C:/Program Files (x86)/Steam (Demo)"], games: [] };
+  }
+
   if (path === "/api/sidequest/wishlist") {
     return { items: st.wishlist, settings: { has_steam_api_key: false, steam_id: "demo", extra_steam_paths: "", last_library_sync_at: nowIso(), last_wishlist_sync_at: nowIso() } };
   }
 
+  const demoVideoItems: SidequestVideoItem[] = [
+    { video_key: "vid-1", source: "youtube", title: "Chronicles of Starfall — Frostspire Shrine Route & Boss Tips", channel_name: "Atlas Guides (Demo)", thumbnail_url: getDemoCardSvg("Starfall Guide", "YOUTUBE", "#ef4444"), watch_url: "https://youtube.com", embed_kind: "youtube", embed_target: "", fallback_mp4_url: "", published_at: nowIso(), duration_sec: 540, matched_game_title: "Chronicles of Starfall", matched_library_id: 3, matched_companion_game_id: "starfall", matched_status: "playing", in_watch_later: st.watchLaterKeys.includes("vid-1") },
+  ];
+
   if (path === "/api/sidequest/videos/feed") {
-    const items = [
-      { video_key: "vid-1", source: "youtube", title: "Chronicles of Starfall — Frostspire Shrine Route & Boss Tips", channel_name: "Atlas Guides (Demo)", thumbnail_url: getDemoCardSvg("Starfall Guide", "YOUTUBE", "#ef4444"), watch_url: "https://youtube.com", embed_kind: "youtube", embed_target: "", fallback_mp4_url: "", published_at: nowIso(), duration_sec: 540, matched_game_title: "Chronicles of Starfall", matched_library_id: 3, matched_companion_game_id: "starfall", matched_status: "playing", in_watch_later: st.watchLaterKeys.includes("vid-1") },
-    ];
-    return { tab: query.get("tab") || "all", twitch_configured: false, channels: [], watch_later_count: st.watchLaterKeys.length, counts: { youtube: 1, trailers: 0, twitch: 0, watch_later: st.watchLaterKeys.length }, items } as SidequestVideoFeedResponse;
+    return { tab: query.get("tab") || "all", twitch_configured: false, channels: [], watch_later_count: st.watchLaterKeys.length, counts: { youtube: 1, trailers: 0, twitch: 0, watch_later: st.watchLaterKeys.length }, items: demoVideoItems } as SidequestVideoFeedResponse;
+  }
+  if (path === "/api/sidequest/videos/channels") return { channels: [] };
+  if (path === "/api/sidequest/videos/watch-later") {
+    if (method === "POST") {
+      const p = body as Partial<SidequestVideoItem>;
+      if (p.video_key && !st.watchLaterKeys.includes(p.video_key)) {
+        st.watchLaterKeys.push(p.video_key);
+        saveSqState(st);
+      }
+      return p;
+    }
+    return { items: demoVideoItems.filter((v) => st.watchLaterKeys.includes(v.video_key)) };
+  }
+  const wlDelMatch = path.match(/^\/api\/sidequest\/videos\/watch-later\/([^/]+)$/);
+  if (wlDelMatch && method === "DELETE") {
+    const key = decodeURIComponent(wlDelMatch[1]);
+    st.watchLaterKeys = st.watchLaterKeys.filter((k) => k !== key);
+    saveSqState(st);
+    return { deleted: true, video_key: key };
+  }
+  if (path === "/api/sidequest/videos/game") {
+    return {
+      title: query.get("title") || "Chronicles of Starfall",
+      steam_appid: query.get("steam_appid") ? Number(query.get("steam_appid")) : null,
+      twitch_configured: false,
+      trailers: [],
+      youtube: demoVideoItems,
+      twitch: [],
+      saved: demoVideoItems.filter((v) => st.watchLaterKeys.includes(v.video_key)),
+    } as SidequestGameVideosResponse;
+  }
+
+  // Top-level mutation endpoints used by sidequestApi
+  const topPinMatch = path.match(/^\/api\/sidequest\/pins\/([^/]+)$/);
+  if (topPinMatch) {
+    const pid = decodeURIComponent(topPinMatch[1]);
+    for (const gid of Object.keys(st.pins)) {
+      const list = st.pins[gid] || [];
+      const found = list.find((x) => x.id === pid);
+      if (found) {
+        if (method === "DELETE") {
+          st.pins[gid] = list.filter((x) => x.id !== pid);
+          saveSqState(st);
+          return { deleted: true };
+        }
+        if (method === "PATCH") {
+          Object.assign(found, body as Partial<SidequestPinItem>);
+          const g = st.games.find((gm) => gm.id === gid);
+          if (g) g.found_count = list.filter((x) => x.found).length;
+          saveSqState(st);
+          return found;
+        }
+      }
+    }
+  }
+  const topTechMatch = path.match(/^\/api\/sidequest\/tech\/([^/]+)$/);
+  if (topTechMatch && method === "PATCH") {
+    const tid = decodeURIComponent(topTechMatch[1]);
+    for (const gid of Object.keys(st.tech)) {
+      const t = (st.tech[gid] || []).find((x) => x.id === tid);
+      if (t) {
+        Object.assign(t, body as Partial<SidequestTechItem>);
+        saveSqState(st);
+        return t;
+      }
+    }
+  }
+  const topQuestMatch = path.match(/^\/api\/sidequest\/quests\/([^/]+)$/);
+  if (topQuestMatch && method === "PATCH") {
+    const qid = decodeURIComponent(topQuestMatch[1]);
+    for (const gid of Object.keys(st.quests)) {
+      const q = (st.quests[gid] || []).find((x) => x.id === qid);
+      if (q) {
+        Object.assign(q, body as Partial<SidequestQuestItem>);
+        saveSqState(st);
+        return q;
+      }
+    }
+  }
+  const topJournalDel = path.match(/^\/api\/sidequest\/journal\/(\d+)$/);
+  if (topJournalDel && method === "DELETE") {
+    const jid = Number(topJournalDel[1]);
+    for (const gid of Object.keys(st.journal)) {
+      st.journal[gid] = (st.journal[gid] || []).filter((x) => x.id !== jid);
+    }
+    saveSqState(st);
+    return { deleted: true };
+  }
+  const topShopMatch = path.match(/^\/api\/sidequest\/shopping-list\/(\d+)$/);
+  if (topShopMatch) {
+    const sid = Number(topShopMatch[1]);
+    if (method === "DELETE") {
+      st.shopping = st.shopping.filter((x) => x.id !== sid);
+      saveSqState(st);
+      return { deleted: true };
+    }
+    const found = st.shopping.find((x) => x.id === sid);
+    if (found && method === "PATCH") {
+      Object.assign(found, body as Partial<SidequestShoppingItem>);
+      saveSqState(st);
+      return found;
+    }
   }
 
   if (path === "/api/sidequest/games") {
+    if (method === "POST") {
+      const p = body as { name?: string; world_name?: string; genre?: string; map_image_url?: string };
+      const gid = `game-${Date.now()}`;
+      const newGame: SidequestGameSummary = {
+        id: gid,
+        name: p.name || "New Companion Game",
+        world_name: p.world_name || "Custom Realm",
+        genre: p.genre || "Open World RPG",
+        accent: "amber",
+        map_mode: "custom_image",
+        map_image_url: p.map_image_url || getDemoAtlasMapSvg(),
+        regions: ["Region 1"],
+        stages: [],
+        base_x: 500,
+        base_y: 500,
+        base_label: "Home Camp",
+        active_stage: 1,
+        pin_count: 0,
+        found_count: 0,
+        recipe_count: 0,
+        tech_total: 0,
+        tech_unlocked: 0,
+        quest_total: 0,
+        quest_done: 0,
+        has_compendium: false,
+        capabilities: { interactive_map: true, crafting: true, tech_tree: true, quests: true },
+        updated_at: nowIso(),
+      };
+      st.games.push(newGame);
+      st.pins[gid] = [];
+      st.recipes[gid] = [];
+      st.tech[gid] = [];
+      st.quests[gid] = [];
+      st.journal[gid] = [];
+      saveSqState(st);
+      return buildWorkspace(st, gid);
+    }
     return { games: st.games };
   }
 
@@ -415,14 +644,14 @@ export function handleSidequestDemoRequest(req: DemoParsedRequest): unknown | un
     const gJournal = st.journal[game.id] || [];
 
     if (!tail || tail === "/workspace") {
-      return { game, games: st.games, pins: gPins, recipes: gRecipes, tech_nodes: gTech, quests: gQuests, journal: gJournal, shopping_list: st.shopping } as SidequestWorkspaceResponse;
+      return buildWorkspace(st, game.id);
     }
 
     const pinMatch = tail.match(/^\/pins(?:\/([^/]+))?$/);
     if (pinMatch) {
       if (method === "POST" && !pinMatch[1]) {
         const p = body as Partial<SidequestPinItem>;
-        const pin: SidequestPinItem = { id: `pin-${Date.now()}`, game_id: game.id, title: p.title || "Custom Pin", group_name: p.group_name || "Custom", category: p.category || "Marker", region: p.region || game.regions[0], x: p.x ?? 50, y: p.y ?? 50, description: p.description || "", difficulty: p.difficulty || "Safe", notes: p.notes || "", found: Boolean(p.found), is_custom: true, color: p.color || "#38bdf8", created_at: nowIso() };
+        const pin: SidequestPinItem = { id: `pin-${Date.now()}`, game_id: game.id, title: p.title || "Custom Pin", group_name: p.group_name || "Custom", category: p.category || "Marker", region: p.region || game.regions[0], x: p.x ?? 500, y: p.y ?? 500, description: p.description || "", difficulty: p.difficulty || "Safe", notes: p.notes || "", found: Boolean(p.found), is_custom: true, color: p.color || "#38bdf8", created_at: nowIso() };
         gPins.push(pin);
         game.pin_count = gPins.length;
         saveSqState(st);
@@ -481,17 +710,34 @@ export function handleSidequestDemoRequest(req: DemoParsedRequest): unknown | un
 
     if (tail === "/inventory") return { game_id: game.id, by_name: { "Iron Ore": 8, Charcoal: 5 }, count: 2, updated_at: nowIso() };
     if (tail === "/resource-finder") return { base_x: game.base_x, base_y: game.base_y, radius: 60, groups: [] };
-    if (tail === "/shopping") {
+    if (tail === "/saves/discover") return { game_id: game.id, supported: false, save_root: "", worlds: [] };
+    if (tail === "/search") {
+      const q = (query.get("q") || "").toLowerCase();
+      const hits = [
+        ...gPins.filter((p) => !q || p.title.toLowerCase().includes(q)).map((p) => ({ kind: "pin", id: p.id, title: p.title, subtitle: p.region, category: p.category })),
+        ...gRecipes.filter((r) => !q || r.name.toLowerCase().includes(q)).map((r) => ({ kind: "recipe", id: r.id, title: r.name, subtitle: r.station, category: r.category })),
+      ];
+      return { query: q, hits };
+    }
+    if (tail === "/journal" && method === "POST") {
+      const p = body as { title?: string; body?: string; tags?: string[] };
+      const j: SidequestJournalItem = { id: nextNumericId(gJournal, 1), game_id: game.id, title: p.title || "Note", body: p.body || "", tags: p.tags || [], created_at: nowIso() };
+      gJournal.unshift(j);
+      st.journal[game.id] = gJournal;
+      saveSqState(st);
+      return j;
+    }
+    if (tail === "/shopping-list" || tail === "/shopping") {
       if (method === "POST") {
-        const p = body as { recipe_id: string; item_name: string; quantity?: number };
-        const it = { id: nextNumericId(st.shopping, 1), game_id: game.id, recipe_id: p.recipe_id, item_name: p.item_name, quantity: p.quantity || 1, completed: false, created_at: nowIso() };
+        const p = body as { recipe_id?: string; item_name: string; quantity?: number };
+        const it = { id: nextNumericId(st.shopping, 1), game_id: game.id, recipe_id: p.recipe_id || "", item_name: p.item_name, quantity: p.quantity || 1, completed: false, created_at: nowIso() };
         st.shopping.push(it);
         saveSqState(st);
         return it;
       }
       return st.shopping;
     }
-    if (tail === "/shopping/bom") {
+    if (tail === "/shopping-bom" || tail === "/shopping/bom") {
       return { open_items_count: st.shopping.length, total_time_sec: 45, stations_needed: ["Runic Anvil"], raw_materials: [{ item_name: "Steel Ingot", total_needed: 4, gather_sources: ["Glacial Iron Seam"] }], map_categories: ["Ore Vein"] };
     }
     if (tail === "/ask" && method === "POST") {

@@ -177,6 +177,18 @@ export function handleTripsDemoRequest(req: DemoParsedRequest): unknown | undefi
   }
 
   if (path === "/api/trips/agent/threads") return st.threads;
+  const threadMatch = path.match(/^\/api\/trips\/agent\/threads\/(\d+)$/);
+  if (threadMatch) {
+    const tid = Number(threadMatch[1]);
+    if (method === "DELETE") {
+      st.threads = st.threads.filter((t) => t.id !== tid);
+      delete st.messages[tid];
+      saveTripsState(st);
+      return { deleted: true, id: tid };
+    }
+    const thread = st.threads.find((t) => t.id === tid) ?? { id: tid, trip_id: 1, title: "Trip Plan", message_count: 0, created_at: nowIso(), updated_at: nowIso() };
+    return { thread, messages: st.messages[tid] || [] } as TripAgentThreadDetailResponse;
+  }
   if (path === "/api/trips/agent/chat" && method === "POST") {
     const p = body as { message?: string; trip_id?: number; thread_id?: number | null };
     const tid = p.thread_id || nextNumericId(st.threads, 1);
@@ -212,6 +224,11 @@ export function handleTripsDemoRequest(req: DemoParsedRequest): unknown | undefi
     const packing = st.packingByTrip[trip.id] || [];
 
     if (!tail) {
+      if (method === "PATCH") {
+        Object.assign(trip, body as Partial<TripSummaryRecord>, { updated_at: nowIso() });
+        saveTripsState(st);
+        return { trip, items, expenses, packing } as TripDetailResponse;
+      }
       if (method === "DELETE") {
         st.trips = st.trips.filter((t) => t.id !== tid);
         saveTripsState(st);
@@ -221,12 +238,20 @@ export function handleTripsDemoRequest(req: DemoParsedRequest): unknown | undefi
     }
 
     if (tail === "overview") {
+      const startMs = Date.parse(`${trip.start_date}T00:00:00`) || Date.now();
+      const d1 = new Date(startMs).toISOString().slice(0, 10);
+      const d2 = new Date(startMs + 86_400_000).toISOString().slice(0, 10);
+      const d3 = new Date(startMs + 2 * 86_400_000).toISOString().slice(0, 10);
       return {
         trip_id: trip.id,
         weather: {
           is_historical_estimate: false,
           source: "Demo Forecast",
-          days: [{ date: trip.start_date, temp_max_f: 54, temp_min_f: 41, precip_prob_pct: 10, weather_code: 1, condition: "Sunny & Crisp" }],
+          days: [
+            { date: d1, temp_max_f: 54, temp_min_f: 41, precip_prob_pct: 10, weather_code: 1, condition: "Sunny & Crisp" },
+            { date: d2, temp_max_f: 57, temp_min_f: 43, precip_prob_pct: 15, weather_code: 2, condition: "Partly Cloudy" },
+            { date: d3, temp_max_f: 52, temp_min_f: 39, precip_prob_pct: 20, weather_code: 1, condition: "Clear Skies" },
+          ],
           packing_hints: ["Bring a medium jacket for evening ballpark breezes."],
         },
         travel_links: { google_flights: "https://www.google.com/travel/flights", google_hotels: "https://www.google.com/travel/hotels" },
@@ -300,11 +325,20 @@ export function handleTripsDemoRequest(req: DemoParsedRequest): unknown | undefi
       return exp;
     }
     const expMatch = tail.match(/^expenses\/(\d+)$/);
-    if (expMatch && method === "DELETE") {
+    if (expMatch) {
       const eid = Number(expMatch[1]);
-      st.expensesByTrip[trip.id] = expenses.filter((e) => e.id !== eid);
-      saveTripsState(st);
-      return { deleted: true, id: eid };
+      if (method === "DELETE") {
+        st.expensesByTrip[trip.id] = expenses.filter((e) => e.id !== eid);
+        saveTripsState(st);
+        return { deleted: true, id: eid };
+      }
+      const exp = expenses.find((e) => e.id === eid);
+      if (exp && method === "PATCH") {
+        Object.assign(exp, body as Partial<TripExpenseRecord>);
+        trip.total_expenses_usd = expenses.reduce((s, e) => s + e.amount_usd, 0);
+        saveTripsState(st);
+        return exp;
+      }
     }
 
     if (tail === "packing" && method === "POST") {

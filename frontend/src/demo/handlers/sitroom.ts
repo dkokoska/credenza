@@ -1,6 +1,7 @@
 import type {
   AcledConfigResponse,
   AcledMapPointsResponse,
+  DirectiveDossierResponse,
   DomesticOverviewResponse,
   FederalRegisterResponse,
   FlashpointsResponse,
@@ -14,15 +15,19 @@ import type {
   NewsResponse,
   PhysicalHazardsResponse,
   PredictionMarketsResponse,
+  RssFeedItem,
   SitRepResponse,
   SitRoomArticle,
   SitRoomRefreshStatus,
   StrategicSite,
+  SymbolGeoExposureResponse,
   TelemetryPulseResponse,
   TheaterDetailResponse,
   TheaterSummary,
   ThreatCrossCheckOverviewResponse,
+  ThreatCrossCheckResponse,
   TravelAdvisoryResponse,
+  VideoAnalysisResponse,
   WatchAlertsResponse,
 } from "../../apps/sitroom/types";
 import {
@@ -39,6 +44,7 @@ interface SitRoomDemoState {
   sites: StrategicSite[];
   global_brief: GlobalBriefResponse;
   watch_rules: WatchAlertsResponse["rules"];
+  rss_feeds?: RssFeedItem[];
   local_config: LocalSafetyWatchConfig;
   brief_updates: NonNullable<GlobalBriefResponse["updates"]>;
 }
@@ -86,6 +92,10 @@ function buildInitialSitRoomState(): SitRoomDemoState {
       { id: 1, keyword: "semiconductor", theater: "indopacific", min_severity: "elevated", enabled: true, created_at: now },
       { id: 2, keyword: "chokepoint", theater: "redsea", min_severity: "high", enabled: true, created_at: now },
     ],
+    rss_feeds: [
+      { id: 1, name: "Maritime Security Wire (Demo)", url: "https://example.com/rss", theater: "redsea", category: "maritime", enabled: true, created_at: now, last_status: "ok", last_item_count: 2 },
+      { id: 2, name: "Indo-Pacific Cable & Trade (Demo)", url: "https://example.com/rss2", theater: "indopacific", category: "infrastructure", enabled: true, created_at: now, last_status: "ok", last_item_count: 1 },
+    ],
     local_config: {
       state_code: "MA",
       locations: ["Boston, MA", "Cambridge, MA"],
@@ -102,6 +112,67 @@ function getSitState(): SitRoomDemoState {
 
 function saveSitState(st: SitRoomDemoState): void {
   saveSlice("briefcase", st);
+}
+
+function getRssFeeds(st: SitRoomDemoState): RssFeedItem[] {
+  if (!Array.isArray(st.rss_feeds) || st.rss_feeds.length === 0) {
+    const now = nowIso();
+    st.rss_feeds = [
+      { id: 1, name: "Maritime Security Wire (Demo)", url: "https://example.com/rss", theater: "redsea", category: "maritime", enabled: true, created_at: now, last_status: "ok", last_item_count: 2 },
+      { id: 2, name: "Indo-Pacific Cable & Trade (Demo)", url: "https://example.com/rss2", theater: "indopacific", category: "infrastructure", enabled: true, created_at: now, last_status: "ok", last_item_count: 1 },
+    ];
+  }
+  return st.rss_feeds;
+}
+
+function buildTheaterCrossCheck(st: SitRoomDemoState, theaterId: string): ThreatCrossCheckResponse {
+  const th = st.theaters.find((t) => t.id === theaterId);
+  const mediaScore = th?.escalation_score ?? 58;
+  const calibratedScore = th ? Math.max(0, th.escalation_score - 2) : 56;
+  const level = th?.alert_level ?? "ELEVATED";
+  return {
+    theater: th?.id ?? "global",
+    theater_name: th?.name ?? "Global Posture",
+    media_score: mediaScore,
+    media_level: level,
+    external_consensus_score: Math.max(0, calibratedScore - 2),
+    calibrated_score: calibratedScore,
+    calibrated_level: level,
+    spread: calibratedScore - mediaScore,
+    verdict: "ALIGNED",
+    verdict_label: "Aligned",
+    verdict_summary: th
+      ? `${th.name}: media intensity, prediction markets, and hard physical telemetry align cleanly.`
+      : "Media intensity, prediction markets, and hard physical telemetry align cleanly.",
+    pillars: [
+      { key: "media", label: "OSINT Media", score: mediaScore, available: true, level, detail: `${th?.events_total ?? 42} tracked regional dispatches` },
+      { key: "polymarket", label: "Prediction Odds", score: Math.max(10, calibratedScore - 4), available: true, level: "MODERATE", detail: "Regional odds steady" },
+      { key: "markets", label: "Market Proxies", score: 49, available: true, level: "MODERATE", detail: "Brent/Gold spreads calm" },
+      { key: "external", label: "Physical Telemetry", score: 55, available: true, level: "ELEVATED", detail: "Zero fab-zone seismic shocks" },
+    ],
+    external_sources: [
+      { id: "state_dept", name: "State Dept", available: true, score: 52, badge: "L2–L4", summary: "Regional travel advisories steady.", url: "https://travel.state.gov" },
+      { id: "cisa_kev", name: "CISA / GDACS", available: true, score: 48, badge: "Normal", summary: "No active elevated civil hazard bulletins.", url: "https://www.cisa.gov" },
+    ],
+    degraded_sources: [],
+    updated_at: nowIso(),
+  };
+}
+
+function buildLocalSafetyWatch(st: SitRoomDemoState): LocalSafetyWatchResponse {
+  return {
+    config: st.local_config,
+    nws_alerts: [
+      { id: "nws-1", event: "Coastal Wind Advisory", category: "weather", severity: "Moderate", urgency: "Expected", headline: "Gusts up to 35 mph along Massachusetts Bay overnight", area_desc: "Suffolk & Middlesex Counties", sent_at: nowIso(), expires_at: nowIso(), url: "https://weather.gov" },
+    ],
+    breaking_items: [
+      { id: "brk-1", title: "MBTA Commuter Rail Running on Normal Winter Schedule", source: "Local Transit Wire (Demo)", matched_location: "Boston, MA", category: "infrastructure", severity: "elevated", published_at: nowIso(), url: "https://example.com", summary: "No active service disruptions reported across downtown corridors." },
+    ],
+    authority_links: st.local_config.authority_links,
+    active_critical_count: 0,
+    sources_status: { nws: "ok", local_feeds: "ok" },
+    updated_at: nowIso(),
+  };
 }
 
 function sampleArticles(st: SitRoomDemoState): SitRoomArticle[] {
@@ -142,14 +213,15 @@ export function handleSitroomDemoRequest(req: DemoParsedRequest): unknown | unde
   if (path === "/api/sitroom/map") {
     const th = query.get("theater") || "all";
     const foundTh = st.theaters.find((t) => t.id === th);
+    const showAll = th === "all" || th === "global" || !foundTh;
     return {
       theater: th,
       window: query.get("window") || "7d",
       center_lat: foundTh?.center_lat ?? 26,
       center_lng: foundTh?.center_lng ?? 22,
       zoom: foundTh?.zoom ?? 2,
-      events: th === "all" ? events : events.filter((e) => e.theater === th),
-      sites: th === "all" ? st.sites : st.sites.filter((s) => s.theater === th),
+      events: showAll ? events : events.filter((e) => e.theater === th),
+      sites: showAll ? st.sites : st.sites.filter((s) => s.theater === th),
       overlays: [
         { id: "ov-1", name: "Suez–Red Sea Sea Lane", theater: "redsea", overlay_type: "corridor", color: "#f59e0b", summary: "Primary Europe–Asia shipping artery", points: [[30.0, 32.5], [22.0, 38.0], [12.6, 43.3], [12.0, 48.0]] },
       ],
@@ -185,28 +257,35 @@ export function handleSitroomDemoRequest(req: DemoParsedRequest): unknown | unde
   if (path === "/api/sitroom/theaters" && method === "GET") {
     return st.theaters;
   }
-  if (path === "/api/sitroom/theaters" && method === "POST") {
-    const p = body as { name: string; description?: string; center_lat: number; center_lng: number };
-    const id = `custom-${Date.now()}`;
+  if ((path === "/api/sitroom/theaters" || path === "/api/sitroom/theaters/custom") && method === "POST") {
+    const p = body as { name: string; short_name?: string; description?: string; center_lat?: number; center_lng?: number; zoom?: number; keywords?: string[]; gdelt_query?: string; market_channels?: string[]; theater_id?: string };
+    const id = p.theater_id || `custom-${Date.now()}`;
     const created: TheaterSummary = {
       id,
       name: p.name,
-      short_name: p.name.slice(0, 14),
+      short_name: p.short_name || p.name.slice(0, 14),
       description: p.description || "Custom demo watch theater",
       center_lat: p.center_lat || 25,
       center_lng: p.center_lng || 15,
-      zoom: 5,
+      zoom: p.zoom || 5,
       escalation_score: 42,
       alert_level: "WATCH",
       events_24h: 2,
       events_total: 5,
       surge_pct_24h: 0,
-      market_channels: ["Regional Equities"],
+      market_channels: p.market_channels?.length ? p.market_channels : ["Regional Equities"],
       is_custom: true,
     };
     st.theaters.push(created);
     saveSitState(st);
-    return { ...created, keywords: [], gdelt_query: p.name, created_at: nowIso() };
+    return { ...created, keywords: p.keywords || [], gdelt_query: p.gdelt_query || p.name, created_at: nowIso() };
+  }
+  const customDelMatch = path.match(/^\/api\/sitroom\/theaters\/custom\/([^/]+)$/);
+  if (customDelMatch && method === "DELETE") {
+    const tid = decodeURIComponent(customDelMatch[1]);
+    st.theaters = st.theaters.filter((x) => x.id !== tid);
+    saveSitState(st);
+    return { deleted: true, id: tid };
   }
 
   const thSitrepMatch = path.match(/^\/api\/sitroom\/theaters\/([^/]+)\/sitrep$/);
@@ -260,7 +339,12 @@ export function handleSitroomDemoRequest(req: DemoParsedRequest): unknown | unde
     } as TheaterDetailResponse;
   }
 
-  if (path === "/api/sitroom/brief" || path === "/api/sitroom/brief/update") {
+  if (
+    path === "/api/sitroom/global-brief" ||
+    path === "/api/sitroom/global-brief/update" ||
+    path === "/api/sitroom/brief" ||
+    path === "/api/sitroom/brief/update"
+  ) {
     if (method === "POST" && path.endsWith("/update")) {
       const upd = {
         id: `upd-${Date.now()}`,
@@ -281,30 +365,38 @@ export function handleSitroomDemoRequest(req: DemoParsedRequest): unknown | unde
   }
 
   if (path === "/api/sitroom/domestic/local-watch/config") {
-    if (method === "PUT") {
+    if (method === "PUT" || method === "POST") {
       st.local_config = { ...st.local_config, ...(body as Partial<LocalSafetyWatchConfig>), updated_at: nowIso() };
       saveSitState(st);
     }
-    return st.local_config;
+    return buildLocalSafetyWatch(st);
   }
 
   if (path === "/api/sitroom/domestic/local-watch") {
-    return {
-      config: st.local_config,
-      nws_alerts: [
-        { id: "nws-1", event: "Coastal Wind Advisory", category: "weather", severity: "Moderate", urgency: "Expected", headline: "Gusts up to 35 mph along Massachusetts Bay overnight", area_desc: "Suffolk & Middlesex Counties", sent_at: nowIso(), expires_at: nowIso(), url: "https://weather.gov" },
-      ],
-      breaking_items: [
-        { id: "brk-1", title: "MBTA Commuter Rail Running on Normal Winter Schedule", source: "Local Transit Wire (Demo)", matched_location: "Boston, MA", category: "infrastructure", severity: "elevated", published_at: nowIso(), url: "https://example.com", summary: "No active service disruptions reported across downtown corridors." },
-      ],
-      authority_links: st.local_config.authority_links,
-      active_critical_count: 0,
-      sources_status: { nws: "ok", local_feeds: "ok" },
-      updated_at: nowIso(),
-    } as LocalSafetyWatchResponse;
+    return buildLocalSafetyWatch(st);
   }
 
-  if (path === "/api/sitroom/domestic") {
+  if (path === "/api/sitroom/domestic/directives/analyze" && method === "POST") {
+    const p = body as { directive_id?: string; title?: string; source_tier?: string; url?: string };
+    return {
+      directive_key: p.directive_id || "dir-1",
+      title: p.title || "Winter Grid Reliability & Reserve Margin Guidance",
+      tier: "standing_policy",
+      source_tier: p.source_tier || "primary_agency",
+      origin_and_provenance: "Issued as routine seasonal utility coordination notice (Demo).",
+      why_now: "Winter peak demand preparedness cycle across regional interconnects.",
+      threat_vector_and_actors: "Weather-driven load balancing & transmission reserve margins.",
+      severity_vs_baseline: "Normal seasonal baseline",
+      what_to_expect: "Routine grid operator advisories with no acute outage posture expected.",
+      primary_links: p.url ? [{ title: "Primary Agency Release", url: p.url, agency: "FERC / NERC" }] : [],
+      confidence_note: "Demo synthetic dossier",
+      model: "credenza-demo",
+      generated_at: nowIso(),
+      cached: true,
+    } as DirectiveDossierResponse;
+  }
+
+  if (path === "/api/sitroom/domestic/overview" || path === "/api/sitroom/domestic") {
     return {
       ground_truth: {
         ground_truth_index: 22,
@@ -363,7 +455,7 @@ export function handleSitroomDemoRequest(req: DemoParsedRequest): unknown | unde
     } as MarketImpactResponse;
   }
 
-  if (path === "/api/sitroom/telemetry-pulse") {
+  if (path === "/api/sitroom/telemetry/pulse" || path === "/api/sitroom/telemetry-pulse") {
     return {
       hazards: [{ id: "eq-1", kind: "earthquake", title: "M4.8 Offshore Kuril Islands", category: "Seismic", severity: "moderate", magnitude: 4.8, depth_km: 35, lat: 46.2, lon: 151.1, tsunami: false, fab_zone_risk: false, theater: "indopacific", occurred_at: nowIso(), url: "https://earthquake.usgs.gov" }],
       fab_zone_alerts: [],
@@ -386,77 +478,142 @@ export function handleSitroomDemoRequest(req: DemoParsedRequest): unknown | unde
     } as PredictionMarketsResponse;
   }
 
-  if (path === "/api/sitroom/cross-check") {
+  if (path === "/api/sitroom/threat-crosscheck/overview" || path === "/api/sitroom/cross-check") {
     return {
-      global_check: {
-        theater: "global",
-        theater_name: "Global Posture",
-        media_score: 58,
-        media_level: "ELEVATED",
-        external_consensus_score: 54,
-        calibrated_score: 56,
-        calibrated_level: "ELEVATED",
-        spread: 4,
+      global_check: buildTheaterCrossCheck(st, "global"),
+      theaters: st.theaters.map((t) => ({
+        theater: t.id,
+        media_score: t.escalation_score,
+        external_consensus_score: Math.max(0, t.escalation_score - 3),
+        calibrated_score: Math.max(0, t.escalation_score - 1),
+        calibrated_level: t.alert_level,
+        spread: -1,
         verdict: "ALIGNED",
         verdict_label: "Aligned",
-        verdict_summary: "Media intensity, prediction markets, and hard physical telemetry align cleanly.",
-        pillars: [
-          { key: "media", label: "OSINT Media", score: 58, available: true, level: "ELEVATED", detail: "42 tracked regional dispatches" },
-          { key: "polymarket", label: "Prediction Odds", score: 52, available: true, level: "MODERATE", detail: "Shipping odds steady" },
-          { key: "markets", label: "Market Proxies", score: 49, available: true, level: "MODERATE", detail: "Brent/Gold calm" },
-          { key: "external", label: "Physical Telemetry", score: 55, available: true, level: "ELEVATED", detail: "Zero fab-zone seismic shocks" },
-        ],
-        external_sources: [],
-        degraded_sources: [],
-        updated_at: nowIso(),
-      },
-      theaters: st.theaters.map((t) => ({ theater: t.id, media_score: t.escalation_score, external_consensus_score: t.escalation_score - 3, calibrated_score: t.escalation_score - 1, calibrated_level: t.alert_level, spread: 3, verdict: "ALIGNED", verdict_label: "Aligned" })),
+      })),
       updated_at: nowIso(),
     } as ThreatCrossCheckOverviewResponse;
+  }
+
+  if (path === "/api/sitroom/threat-crosscheck") {
+    const th = query.get("theater") || "global";
+    return buildTheaterCrossCheck(st, th);
+  }
+
+  if (path === "/api/sitroom/rss-feeds") {
+    const feeds = getRssFeeds(st);
+    if (method === "POST") {
+      const p = body as { name: string; url: string; theater?: string; category?: string };
+      const created: RssFeedItem = {
+        id: nextNumericId(feeds, 1),
+        name: p.name || "Custom RSS Feed",
+        url: p.url || "https://example.com/rss",
+        theater: p.theater || "global",
+        category: p.category || "general",
+        enabled: true,
+        created_at: nowIso(),
+        last_status: "ok",
+        last_item_count: 0,
+      };
+      feeds.push(created);
+      saveSitState(st);
+      return created;
+    }
+    return feeds;
+  }
+  const rssMatch = path.match(/^\/api\/sitroom\/rss-feeds\/(\d+)$/);
+  if (rssMatch) {
+    const fid = Number(rssMatch[1]);
+    const feeds = getRssFeeds(st);
+    if (method === "DELETE") {
+      st.rss_feeds = feeds.filter((f) => f.id !== fid);
+      saveSitState(st);
+      return { deleted: true, id: fid };
+    }
+    const found = feeds.find((f) => f.id === fid) ?? feeds[0];
+    if (found && method === "PATCH") {
+      Object.assign(found, body as Partial<RssFeedItem>);
+      saveSitState(st);
+    }
+    return found;
   }
 
   if (path === "/api/sitroom/news") {
     return {
       articles,
-      feeds: [
-        { id: 1, name: "Maritime Security Wire (Demo)", url: "https://example.com/rss", theater: "redsea", category: "maritime", enabled: true, created_at: nowIso(), last_status: "ok", last_item_count: 2 },
-        { id: 2, name: "Indo-Pacific Cable & Trade (Demo)", url: "https://example.com/rss2", theater: "indopacific", category: "infrastructure", enabled: true, created_at: nowIso(), last_status: "ok", last_item_count: 1 },
-      ],
+      feeds: getRssFeeds(st),
       total: articles.length,
       updated_at: nowIso(),
     } as NewsResponse;
   }
 
-  if (path === "/api/sitroom/watch-alerts") {
+  if (path === "/api/sitroom/watches" || path === "/api/sitroom/watch-alerts") {
     if (method === "POST") {
       const p = body as { keyword: string; theater?: string; min_severity?: string };
-      st.watch_rules.push({ id: nextNumericId(st.watch_rules, 1), keyword: p.keyword, theater: p.theater || "all", min_severity: p.min_severity || "all", enabled: true, created_at: nowIso() });
+      const rule = { id: nextNumericId(st.watch_rules, 1), keyword: p.keyword, theater: p.theater || "all", min_severity: p.min_severity || "all", enabled: true, created_at: nowIso() };
+      st.watch_rules.push(rule);
       saveSitState(st);
+      if (path === "/api/sitroom/watches") return rule;
     }
     return { rules: st.watch_rules, matches: [], total_matches: 0 } as WatchAlertsResponse;
   }
-  const waDel = path.match(/^\/api\/sitroom\/watch-alerts\/(\d+)$/);
-  if (waDel && method === "DELETE") {
+  const waDel = path.match(/^\/api\/sitroom\/(?:watches|watch-alerts)\/(\d+)$/);
+  if (waDel) {
     const wid = Number(waDel[1]);
-    st.watch_rules = st.watch_rules.filter((r) => r.id !== wid);
-    saveSitState(st);
-    return { deleted: wid };
+    if (method === "PATCH") {
+      const rule = st.watch_rules.find((r) => r.id === wid) ?? st.watch_rules[0];
+      if (rule) {
+        Object.assign(rule, body as Record<string, unknown>);
+        saveSitState(st);
+      }
+      return rule;
+    }
+    if (method === "DELETE") {
+      st.watch_rules = st.watch_rules.filter((r) => r.id !== wid);
+      saveSitState(st);
+      return { deleted: true, id: wid };
+    }
   }
 
   if (path === "/api/sitroom/refresh-status" || path === "/api/sitroom/refresh") {
-    return { running: false, stage: "done", mode: "fast", finished_at: nowIso(), last_rss_at: nowIso(), last_market_at: nowIso(), feeds_total: 2, feeds_ok: 2, feeds_failed: 0, articles_count: articles.length, gdelt_timelines_warmed: 4, gdelt_geo_count: 4, revision: 1 } as SitRoomRefreshStatus;
+    return { running: false, stage: "done", mode: "fast", finished_at: nowIso(), last_rss_at: nowIso(), last_market_at: nowIso(), feeds_total: getRssFeeds(st).length, feeds_ok: getRssFeeds(st).length, feeds_failed: 0, articles_count: articles.length, gdelt_timelines_warmed: 4, gdelt_geo_count: 4, revision: 1 } as SitRoomRefreshStatus;
   }
 
-  if (path === "/api/sitroom/physical-hazards") return { hazards: [], total: 0, earthquake_count: 0, eonet_count: 0, fab_zone_alerts: [], degraded: false, updated_at: nowIso() } as PhysicalHazardsResponse;
-  if (path === "/api/sitroom/outages") return { alerts: [], total_active: 0, by_theater: {}, degraded: false, updated_at: nowIso() } as InternetOutagesResponse;
-  if (path === "/api/sitroom/federal-register") return { documents: [], total: 0, degraded: false, updated_at: nowIso() } as FederalRegisterResponse;
-  if (path === "/api/sitroom/mil-air") return { aircraft: [], total: 0, by_theater: {}, by_role: {}, degraded: false, rate_limited: false, updated_at: nowIso() } as MilAirResponse;
-  if (path === "/api/sitroom/acled/config") return { configured: false, auth_mode: "none", email_masked: "", has_password: false, has_api_key: false, regions: [], auto_sync_enabled: false, row_count: 0, region_counts: {}, available_regions: [] } as AcledConfigResponse;
-  if (path === "/api/sitroom/acled/points") return { theater: "all", weeks: 12, total_events: 0, total_fatalities: 0, points: [] } as AcledMapPointsResponse;
+  if (path === "/api/sitroom/telemetry/hazards" || path === "/api/sitroom/physical-hazards") return { hazards: [], total: 0, earthquake_count: 0, eonet_count: 0, fab_zone_alerts: [], degraded: false, updated_at: nowIso() } as PhysicalHazardsResponse;
+  if (path === "/api/sitroom/telemetry/outages" || path === "/api/sitroom/outages") return { alerts: [], total_active: 0, by_theater: {}, degraded: false, updated_at: nowIso() } as InternetOutagesResponse;
+  if (path === "/api/sitroom/telemetry/federal-register" || path === "/api/sitroom/federal-register") return { documents: [], total: 0, degraded: false, updated_at: nowIso() } as FederalRegisterResponse;
+  if (path === "/api/sitroom/telemetry/mil-air" || path === "/api/sitroom/mil-air") return { aircraft: [], total: 0, by_theater: {}, by_role: {}, degraded: false, rate_limited: false, updated_at: nowIso() } as MilAirResponse;
+  if (path === "/api/sitroom/domestic/acled-config" || path === "/api/sitroom/acled/status" || path === "/api/sitroom/acled/config") return { configured: false, auth_mode: "none", email_masked: "", has_password: false, has_api_key: false, regions: [], auto_sync_enabled: false, row_count: 0, region_counts: {}, available_regions: [] } as AcledConfigResponse;
+  if (path === "/api/sitroom/acled/map-points" || path === "/api/sitroom/acled/points") return { theater: query.get("theater") || "global", weeks: Number(query.get("weeks") || 4), total_events: 0, total_fatalities: 0, points: [] } as AcledMapPointsResponse;
   if (path === "/api/sitroom/travel-advisory") return { destination: query.get("destination") || "", matched: false, gdacs_alerts: [], severity: "normal" } as TravelAdvisoryResponse;
-  if (path === "/api/sitroom/local-osint-triage") return { triage: null };
+  if (path === "/api/sitroom/local-triage" || path === "/api/sitroom/local-osint-triage") {
+    if (method === "POST") {
+      return { clusters: [], watch_triage: [], emerging_theaters: [], total_articles_scanned: articles.length, deduped_count: articles.length, model_used: "credenza-demo", generated_at: nowIso(), cached: true };
+    }
+    return { triage: null };
+  }
+  if (path === "/api/sitroom/youtube/analyze" && method === "POST") {
+    const p = body as { url_or_id?: string; title?: string; channel_name?: string };
+    return {
+      video_id: p.url_or_id || "demo-vid",
+      title: p.title || "Regional Briefcase Video Summary (Demo)",
+      channel_name: p.channel_name || "Briefcase Analyst",
+      video_url: "https://youtube.com",
+      executive_summary: "Demo briefing summary: maritime transit lanes and infrastructure posture remain stable.",
+      theaters_covered: ["redsea", "indopacific"],
+      key_takeaways: ["Commercial shipping routing stays steady around key chokepoints."],
+      escalation_signals: [],
+      market_angles: ["Monitor Brent crude spreads and semiconductor transit lead times."],
+      model: "credenza-demo",
+      analyzed_at: nowIso(),
+      cached: true,
+    } as VideoAnalysisResponse;
+  }
   if (path === "/api/sitroom/youtube") return { videos: [], channels: [], has_gemini_key: true, updated_at: nowIso() };
-  if (path.startsWith("/api/sitroom/symbol-exposure/")) return { symbol: "NVDA", exposed: true, channel: "Semiconductor Supply", sensitivity: "Moderate", theaters: [], highest_score: 54, highest_level: "ELEVATED", summary: "Normal supply monitoring." };
+  if (path.startsWith("/api/sitroom/exposure/") || path.startsWith("/api/sitroom/symbol-exposure/")) {
+    const sym = decodeURIComponent(path.split("/").pop() || "NVDA").toUpperCase();
+    return { symbol: sym, exposed: true, channel: "Semiconductor Supply", sensitivity: "Moderate", theaters: [], highest_score: 54, highest_level: "ELEVATED", summary: "Normal supply monitoring." } as SymbolGeoExposureResponse;
+  }
 
   return {};
 }
