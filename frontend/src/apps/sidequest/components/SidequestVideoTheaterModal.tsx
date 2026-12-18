@@ -1,6 +1,20 @@
 import React, { useEffect, useRef, useState } from "react";
 import Hls from "hls.js";
-import { Bookmark, ExternalLink, Gamepad2, Loader2, Radio, RefreshCw, X } from "lucide-react";
+import {
+  Bookmark,
+  ExternalLink,
+  Gamepad2,
+  GripHorizontal,
+  Loader2,
+  Maximize2,
+  Minimize2,
+  MonitorPlay,
+  Radio,
+  RefreshCw,
+  RotateCcw,
+  X,
+} from "lucide-react";
+import { pingCompanionDock, sendVideoToCompanionDock } from "../../../core/desk/deskVideoBridge";
 import type { SidequestVideoItem } from "../types";
 
 interface Props {
@@ -33,11 +47,17 @@ export const SidequestVideoTheaterModal: React.FC<Props> = ({
   onOpenMatchedGame,
 }) => {
   const videoElRef = useRef<HTMLVideoElement | null>(null);
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  const dragOffsetRef = useRef<{ dx: number; dy: number }>({ dx: 0, dy: 0 });
   const [hlsFallbackMp4, setHlsFallbackMp4] = useState(false);
   const [forceTwitchEmbed, setForceTwitchEmbed] = useState(false);
   const [forceTwitchRelay, setForceTwitchRelay] = useState(false);
   const [twitchRelayError, setTwitchRelayError] = useState<string | null>(null);
   const [twitchRelayLoading, setTwitchRelayLoading] = useState(false);
+  const [compactMode, setCompactMode] = useState(false);
+  const [pos, setPos] = useState<{ x: number; y: number } | null>(null);
+  const [isDragging, setIsDragging] = useState(false);
+  const [dockFeedback, setDockFeedback] = useState<string | null>(null);
 
   const isDemoMode = import.meta.env.VITE_DEMO_MODE === "true";
   const host =
@@ -72,7 +92,52 @@ export const SidequestVideoTheaterModal: React.FC<Props> = ({
     setForceTwitchRelay(false);
     setTwitchRelayError(null);
     setTwitchRelayLoading(false);
+    setDockFeedback(null);
+    if (video) {
+      pingCompanionDock();
+    }
   }, [video?.video_key]);
+
+  const clampPosition = (x: number, y: number, width: number) => {
+    const vw = typeof window !== "undefined" ? window.innerWidth : 1280;
+    const vh = typeof window !== "undefined" ? window.innerHeight : 720;
+    const minX = -(width - 160);
+    const maxX = vw - 160;
+    const minY = 8;
+    const maxY = Math.max(8, vh - 64);
+    return {
+      x: Math.max(minX, Math.min(maxX, x)),
+      y: Math.max(minY, Math.min(maxY, y)),
+    };
+  };
+
+  useEffect(() => {
+    if (!isDragging) return;
+    const onMove = (e: PointerEvent) => {
+      const width = panelRef.current?.offsetWidth ?? (compactMode ? 480 : 860);
+      setPos(clampPosition(e.clientX - dragOffsetRef.current.dx, e.clientY - dragOffsetRef.current.dy, width));
+    };
+    const onUp = () => setIsDragging(false);
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
+    return () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+    };
+  }, [isDragging, compactMode]);
+
+  useEffect(() => {
+    if (!pos) return;
+    const onResize = () => {
+      const width = panelRef.current?.offsetWidth ?? (compactMode ? 480 : 860);
+      setPos((prev) => (prev ? clampPosition(prev.x, prev.y, width) : prev));
+    };
+    onResize();
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, [compactMode]);
 
   useEffect(() => {
     if (!video) return;
@@ -316,28 +381,118 @@ export const SidequestVideoTheaterModal: React.FC<Props> = ({
     );
   };
 
+  const vw = typeof window !== "undefined" ? window.innerWidth : 1280;
+  const vh = typeof window !== "undefined" ? window.innerHeight : 720;
+  const panelWidth = compactMode ? Math.min(480, vw - 24) : Math.min(860, vw - 24);
+  const estHeight = Math.round((panelWidth * 9) / 16) + 110;
+  const resolvedPos = pos ?? {
+    x: Math.max(12, Math.round((vw - panelWidth) / 2)),
+    y: Math.max(16, Math.round((vh - estHeight) / 2)),
+  };
+
+  const handleDragStart = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const rect = panelRef.current?.getBoundingClientRect();
+    const startX = rect ? rect.left : resolvedPos.x;
+    const startY = rect ? rect.top : resolvedPos.y;
+    dragOffsetRef.current = { dx: e.clientX - startX, dy: e.clientY - startY };
+    setPos({ x: startX, y: startY });
+    setIsDragging(true);
+  };
+
+  const dockVideoUrl =
+    video.embed_kind === "youtube"
+      ? `https://www.youtube.com/watch?v=${encodeURIComponent(video.embed_target)}`
+      : video.embed_kind === "twitch_stream"
+      ? `https://www.twitch.tv/${encodeURIComponent(video.embed_target)}`
+      : video.watch_url || video.embed_target || video.fallback_mp4_url;
+
+  const handlePlayInDock = () => {
+    if (!dockVideoUrl) return;
+    const outcome = sendVideoToCompanionDock({
+      url: dockVideoUrl,
+      title: video.title,
+      channel_name: video.channel_name,
+      source: video.matched_game_title ? `Sidequest · ${video.matched_game_title}` : "Sidequest",
+      thumbnail_url: video.thumbnail_url,
+    });
+    if (outcome === "blocked") {
+      setDockFeedback("Popup blocked — allow popups or open Companion Dock from the sidebar.");
+      return;
+    }
+    onClose();
+  };
+
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5"
-      onClick={onClose}
+      ref={panelRef}
+      style={{
+        left: `${resolvedPos.x}px`,
+        top: `${resolvedPos.y}px`,
+        width: `${panelWidth}px`,
+      }}
+      className={`fixed z-50 bg-[#0b1120] border border-amber-500/40 rounded-2xl overflow-hidden shadow-[0_20px_60px_rgba(0,0,0,0.75)] flex flex-col ${
+        isDragging ? "ring-2 ring-amber-400/50" : ""
+      }`}
     >
+      {/* Moveable drag bar */}
       <div
-        className="w-full max-w-5xl bg-[#0b1120] border border-amber-500/35 rounded-2xl overflow-hidden shadow-2xl flex flex-col"
-        onClick={(e) => e.stopPropagation()}
+        onPointerDown={handleDragStart}
+        className="group flex items-center justify-between gap-2 px-3 py-1.5 bg-[#0f172a] border-b border-slate-800/90 cursor-grab active:cursor-grabbing select-none touch-none"
       >
-        <div className="aspect-video w-full bg-black relative">
-          {renderPlayer()}
+        <div className="flex items-center gap-2 min-w-0">
+          <GripHorizontal className="w-4 h-4 text-slate-400 group-hover:text-amber-300 shrink-0" />
+          <span className="text-[11px] font-semibold text-slate-200 truncate">
+            {video.channel_name ? `${video.channel_name} — ` : ""}
+            {video.title}
+          </span>
+          <span className="hidden sm:inline text-[10px] text-slate-500 group-hover:text-slate-400 shrink-0">
+            Drag to move
+          </span>
+        </div>
+        <div
+          className="flex items-center gap-1 shrink-0"
+          onPointerDown={(e) => e.stopPropagation()}
+        >
+          {pos && (
+            <button
+              type="button"
+              onClick={() => setPos(null)}
+              title="Re-center window"
+              className="p-1 rounded-md text-slate-400 hover:text-slate-100 hover:bg-slate-800 transition"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setCompactMode((v) => !v)}
+            title={compactMode ? "Expand to Theater size" : "Shrink to Compact PiP"}
+            className="p-1 rounded-md text-slate-400 hover:text-amber-300 hover:bg-slate-800 transition"
+          >
+            {compactMode ? <Maximize2 className="w-3.5 h-3.5" /> : <Minimize2 className="w-3.5 h-3.5" />}
+          </button>
           <button
             type="button"
             onClick={onClose}
             aria-label="Close video theater"
-            className="absolute top-3 right-3 p-2 rounded-full bg-slate-950/85 border border-slate-700 text-slate-200 hover:text-amber-300 transition shadow"
+            className="p-1 rounded-md text-slate-300 hover:text-rose-300 hover:bg-slate-800 transition"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
+      </div>
 
-        <div className="p-4 flex flex-wrap items-center justify-between gap-3 bg-[#0d1424] border-t border-slate-800 text-xs">
+      {/* 16:9 player with iframe drag shield while dragging */}
+      <div className={`aspect-video w-full bg-black relative ${isDragging ? "pointer-events-none" : ""}`}>
+        {renderPlayer()}
+        {isDragging && <div className="absolute inset-0 z-10 bg-transparent" />}
+      </div>
+
+      {/* Compact info & actions bar */}
+      <div className={`${compactMode ? "p-2.5" : "p-3.5"} flex flex-wrap items-center justify-between gap-2.5 bg-[#0d1424] border-t border-slate-800 text-xs`}>
+        {!compactMode && (
           <div className="min-w-0 flex-1 space-y-1">
             <div className="flex flex-wrap items-center gap-2">
               {video.is_live && (
@@ -372,59 +527,75 @@ export const SidequestVideoTheaterModal: React.FC<Props> = ({
                 </button>
               )}
             </div>
-            <h3 className="text-sm font-bold text-slate-100 leading-snug">{video.title}</h3>
+            <h3 className="text-sm font-bold text-slate-100 leading-snug truncate">{video.title}</h3>
           </div>
+        )}
 
-          <div className="flex items-center gap-2 shrink-0">
-            {isTwitchVideo && !isDemoMode && (
-              <button
-                type="button"
-                onClick={() => {
-                  setTwitchRelayError(null);
-                  if (useTwitchRelay) {
-                    setForceTwitchRelay(false);
-                    setForceTwitchEmbed(true);
-                  } else {
-                    setForceTwitchEmbed(false);
-                    setForceTwitchRelay(true);
-                  }
-                }}
-                className={`px-2.5 py-1.5 rounded-lg border font-semibold transition ${
-                  useTwitchRelay
-                    ? "bg-cyan-500/20 border-cyan-500/45 text-cyan-200"
-                    : "bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-300"
-                }`}
-                title="Switch between Twitch iframe embed and Credenza LAN HLS relay"
-              >
-                {useTwitchRelay ? "HLS Relay ON" : "Use HLS Relay"}
-              </button>
-            )}
-            {onToggleWatchLater && (
-              <button
-                type="button"
-                onClick={() => onToggleWatchLater(video)}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border font-semibold transition ${
-                  video.in_watch_later
-                    ? "bg-amber-500 text-slate-950 border-amber-400"
-                    : "bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200"
-                }`}
-              >
-                <Bookmark className="w-3.5 h-3.5" />
-                {video.in_watch_later ? "Saved in Watch Later" : "Watch Later"}
-              </button>
-            )}
-            {video.watch_url && (
-              <a
-                href={video.watch_url}
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 font-semibold"
-              >
-                Open Source <ExternalLink className="w-3.5 h-3.5" />
-              </a>
-            )}
-          </div>
+        <div className={`flex flex-wrap items-center gap-1.5 ${compactMode ? "w-full justify-end" : "shrink-0"}`}>
+          {isTwitchVideo && !isDemoMode && (
+            <button
+              type="button"
+              onClick={() => {
+                setTwitchRelayError(null);
+                if (useTwitchRelay) {
+                  setForceTwitchRelay(false);
+                  setForceTwitchEmbed(true);
+                } else {
+                  setForceTwitchEmbed(false);
+                  setForceTwitchRelay(true);
+                }
+              }}
+              className={`px-2.5 py-1.5 rounded-lg border font-semibold transition ${
+                useTwitchRelay
+                  ? "bg-cyan-500/20 border-cyan-500/45 text-cyan-200"
+                  : "bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-300"
+              }`}
+              title="Switch between Twitch iframe embed and Credenza LAN HLS relay"
+            >
+              {useTwitchRelay ? "HLS Relay ON" : "Use HLS Relay"}
+            </button>
+          )}
+          {dockVideoUrl && (
+            <button
+              type="button"
+              onClick={handlePlayInDock}
+              title="Send this video to your Companion Dock window"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/50 text-cyan-100 font-semibold transition"
+            >
+              <MonitorPlay className="w-3.5 h-3.5" />
+              Play in Dock
+            </button>
+          )}
+          {onToggleWatchLater && (
+            <button
+              type="button"
+              onClick={() => onToggleWatchLater(video)}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border font-semibold transition ${
+                video.in_watch_later
+                  ? "bg-amber-500 text-slate-950 border-amber-400"
+                  : "bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200"
+              }`}
+            >
+              <Bookmark className="w-3.5 h-3.5" />
+              {video.in_watch_later ? "Saved" : "Watch Later"}
+            </button>
+          )}
+          {video.watch_url && (
+            <a
+              href={video.watch_url}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 font-semibold"
+            >
+              Open Source <ExternalLink className="w-3.5 h-3.5" />
+            </a>
+          )}
         </div>
+        {dockFeedback && (
+          <div className="w-full text-[11px] text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded-lg px-2.5 py-1">
+            {dockFeedback}
+          </div>
+        )}
       </div>
     </div>
   );

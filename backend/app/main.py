@@ -280,5 +280,13 @@ if FRONTEND_DIST.exists():
         if full_path:
             candidate = (_dist_root / full_path).resolve()
             if candidate.is_relative_to(_dist_root) and candidate.is_file():
+                if full_path == "manifest.webmanifest":
+                    return FileResponse(candidate, media_type="application/manifest+json")
+                if full_path == "sw.js":
+                    return FileResponse(
+                        candidate,
+                        media_type="application/javascript",
+                        headers={"Cache-Control": "no-cache"},
+                    )
                 return FileResponse(candidate)
         return FileResponse(_dist_root / "index.html", headers={"Cache-Control": "no-store"})

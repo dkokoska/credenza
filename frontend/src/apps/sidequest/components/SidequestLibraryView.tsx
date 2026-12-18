@@ -3,6 +3,7 @@ import {
   Check,
   ChevronDown,
   Compass,
+  ExternalLink,
   FolderKanban,
   Gamepad2,
   Grid3X3,
@@ -10,6 +11,7 @@ import {
   KeyRound,
   List,
   Loader2,
+  Map as MapIcon,
   Play,
   Plus,
   RefreshCw,
@@ -58,6 +60,7 @@ const FILTER_PILLS = [
   { id: "backlog", label: "Backlog" },
   { id: "completed", label: "Completed" },
   { id: "atlas", label: "Has Atlas" },
+  { id: "mapgenie", label: "Has MapGenie" },
   { id: "shelved", label: "Shelved" },
 ] as const;
 
@@ -119,6 +122,8 @@ export const SidequestLibraryView: React.FC<Props> = ({
   const [igdbClientSecret, setIgdbClientSecret] = useState("");
   const [igdbBusy, setIgdbBusy] = useState(false);
   const [jobStatus, setJobStatus] = useState<SidequestEnrichJobStatus | null>(null);
+  const [mapgenieBusy, setMapgenieBusy] = useState(false);
+  const [mapViewerItem, setMapViewerItem] = useState<SidequestLibraryGameItem | null>(null);
 
   const [scannerOpen, setScannerOpen] = useState(false);
   const [addModalOpen, setAddModalOpen] = useState(false);
@@ -191,6 +196,7 @@ export const SidequestLibraryView: React.FC<Props> = ({
       if (filterPill === "backlog" && g.status !== "backlog") return false;
       if (filterPill === "completed" && g.status !== "completed") return false;
       if (filterPill === "atlas" && !g.companion_game_id) return false;
+      if (filterPill === "mapgenie" && !g.mapgenie_url) return false;
       if (filterPill === "shelved" && g.status !== "shelved") return false;
       if (activeCollection !== "all" && !g.collections.includes(activeCollection)) return false;
       if (activeGenre !== "all" && !g.genres.includes(activeGenre)) return false;
@@ -513,6 +519,31 @@ export const SidequestLibraryView: React.FC<Props> = ({
                       ? "IGDB Time-to-Beat & Critic (40)"
                       : "Connect IGDB (Twitch)"}
                   </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setToolsOpen(false);
+                    setMapgenieBusy(true);
+                    setErr(null);
+                    void sidequestApi
+                      .sweepMapgenie(false)
+                      .then(async (res) => {
+                        setNotice(
+                          `MapGenie Sweep: matched ${res.matched_library}/${res.total_library} library games (${res.updated_library} newly tagged, ${res.updated_companions} companion map embeds filled).`
+                        );
+                        await loadLibrary();
+                      })
+                      .catch((e) =>
+                        setErr(e instanceof Error ? e.message : "MapGenie sweep failed")
+                      )
+                      .finally(() => setMapgenieBusy(false));
+                  }}
+                  disabled={mapgenieBusy}
+                  className="w-full px-3 py-2 rounded-lg text-left hover:bg-slate-800/80 text-slate-200 flex items-center gap-2"
+                >
+                  <MapIcon className="w-3.5 h-3.5 text-emerald-400" />
+                  <span>{mapgenieBusy ? "Sweeping MapGenie..." : "MapGenie Library Sweep"}</span>
                 </button>
                 <button
                   type="button"
@@ -934,6 +965,19 @@ export const SidequestLibraryView: React.FC<Props> = ({
                               Atlas
                             </span>
                           )}
+                          {g.mapgenie_url && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setMapViewerItem(g);
+                              }}
+                              className="px-1.5 py-0 rounded bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-200 font-semibold inline-flex items-center gap-0.5"
+                              title="Open interactive MapGenie map"
+                            >
+                              <MapIcon className="w-2.5 h-2.5" /> Map
+                            </button>
+                          )}
                         </div>
                       </div>
                     </div>
@@ -1048,6 +1092,19 @@ export const SidequestLibraryView: React.FC<Props> = ({
                       <span className="px-1.5 py-0.5 rounded bg-amber-500/90 text-slate-950 font-bold text-[9px] uppercase">
                         Atlas
                       </span>
+                    )}
+                    {g.mapgenie_url && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setMapViewerItem(g);
+                        }}
+                        title="Open interactive MapGenie map"
+                        className="px-1.5 py-0.5 rounded bg-emerald-500/90 hover:bg-emerald-400 text-slate-950 font-bold text-[9px] uppercase inline-flex items-center gap-0.5"
+                      >
+                        <MapIcon className="w-2.5 h-2.5" /> Map
+                      </button>
                     )}
                     {g.installed && (
                       <span className="px-1.5 py-0.5 rounded bg-emerald-500/90 text-slate-950 font-bold text-[9px] uppercase">
@@ -1477,6 +1534,61 @@ export const SidequestLibraryView: React.FC<Props> = ({
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {mapViewerItem && mapViewerItem.mapgenie_url && (
+        <div
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5"
+          onClick={() => setMapViewerItem(null)}
+        >
+          <div
+            className="w-full max-w-6xl h-[86vh] bg-[#0d1424] border border-emerald-500/40 rounded-2xl flex flex-col overflow-hidden shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-4 py-2.5 border-b border-slate-800 flex items-center justify-between gap-3 shrink-0">
+              <div className="flex items-center gap-2 min-w-0">
+                <MapIcon className="w-4 h-4 text-emerald-400 shrink-0" />
+                <span className="text-sm font-bold text-slate-100 truncate">
+                  {mapViewerItem.title} — Interactive MapGenie
+                </span>
+              </div>
+              <div className="flex items-center gap-2 shrink-0 text-xs">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = mapViewerItem;
+                    setMapViewerItem(null);
+                    onOpenLibraryItem(target);
+                  }}
+                  className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-medium"
+                >
+                  Open Game
+                </button>
+                <a
+                  href={mapViewerItem.mapgenie_url.replace(/\?embed=light|&embed=light/, "")}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-200 font-semibold inline-flex items-center gap-1"
+                >
+                  <ExternalLink className="w-3 h-3" /> Open Tab
+                </a>
+                <button
+                  type="button"
+                  onClick={() => setMapViewerItem(null)}
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+            <iframe
+              src={mapViewerItem.mapgenie_url}
+              title={`${mapViewerItem.title} MapGenie`}
+              className="w-full flex-1 bg-slate-950 border-0"
+              allowFullScreen
+            />
+          </div>
         </div>
       )}
     </div>

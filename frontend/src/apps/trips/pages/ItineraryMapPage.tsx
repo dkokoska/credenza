@@ -512,13 +512,13 @@ export const ItineraryMapPage: React.FC<Props> = ({
         <div className="lg:col-span-6 bg-[#0d1424] border border-slate-800 rounded-xl p-4 space-y-3 text-xs">
           {/* Day Tabs & Optimize Button */}
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap gap-1">
+            <div className="w-full sm:w-auto flex flex-nowrap sm:flex-wrap gap-1 overflow-x-auto no-scrollbar pb-0.5">
               {dayList.map((d) => (
                 <button
                   key={d}
                   type="button"
                   onClick={() => setSelectedDay(d)}
-                  className={`px-3 py-1 rounded-lg border font-semibold transition ${
+                  className={`shrink-0 px-3 py-1.5 sm:py-1 rounded-lg border font-semibold transition touch-manipulation ${
                     selectedDay === d
                       ? "bg-sky-500/20 border-sky-400 text-sky-200"
                       : "bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200"

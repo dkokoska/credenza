@@ -44,7 +44,7 @@ CHEF_TOOLS: List[Dict[str, Any]] = [
     },
     {
         "name": "get_chef_meal_plan",
-        "description": "List planned meals and prep/thaw reminders in Chef for the upcoming days.",
+        "description": "List Dinner Hopper candidates, pinned meals/prep reminders, and expiring Fridge & Pantry items in Chef.",
         "parameters": {
             "type": "OBJECT",
             "properties": {
@@ -107,9 +107,11 @@ def _exec_chef_tool(
         create_meal_plan_entry,
         format_grocery_list_for_telegram,
         get_chef_connection,
+        get_dinner_hopper,
         init_chef_db,
         list_grocery_items,
         list_meal_plan,
+        list_pantry_items,
     )
     from ...apps.chef.search_engine import (
         build_zero_waste_week_plan,
@@ -263,17 +265,37 @@ def _exec_chef_tool(
                 start_date=args.get("start_date"),
                 end_date=args.get("end_date"),
             )
+            hopper = get_dinner_hopper(cconn)
+            hopper_active = [
+                {
+                    "id": int(h["id"]),
+                    "recipe_id": h.get("recipe_id"),
+                    "title": (h.get("recipe") or {}).get("title") or h.get("custom_title") or "Dinner",
+                    "use_first": bool(h.get("use_first")),
+                    "plan_date": str(h.get("plan_date") or ""),
+                    "servings": int(h.get("servings") or 4),
+                    "total_minutes": (h.get("recipe") or {}).get("total_minutes"),
+                }
+                for h in (hopper.get("active") or [])
+            ]
+            expiring = list_pantry_items(cconn, expiring_within_days=3)
             add_action_card(
                 cards,
                 {
                     "id": "chef-plan",
-                    "title": f"Chef Meal Plan ({len(plan)} scheduled)",
-                    "subtitle": "Open weekly calendar & prep reminders",
-                    "badge": "Meal Plan",
+                    "title": f"Dinner Hopper ({len(hopper_active)} ready · {len(plan)} pinned)",
+                    "subtitle": "Open Dinner Hopper, pinned dates & prep reminders",
+                    "badge": "Hopper",
                     "action_hash": "#/chef/plan",
                 },
             )
-            return {"count": len(plan), "entries": plan[:20]}, f"Loaded {len(plan)} meal plan entry(s)"
+            return {
+                "count": len(plan),
+                "entries": plan[:20],
+                "hopper_active": hopper_active,
+                "hopper_unsynced_count": int(hopper.get("unsynced_count") or 0),
+                "expiring_pantry": expiring[:12],
+            }, f"Loaded {len(hopper_active)} Dinner Hopper item(s), {len(plan)} pinned entry(s), & {len(expiring)} expiring pantry item(s)"
 
         if fn == "manage_chef_groceries":
             act = str(args.get("action") or "list").strip().lower()

@@ -212,13 +212,21 @@ _SCREEN_HASH_MAP: Dict[str, str] = {
     "chef": "#/chef/tonight",
     "chef_tonight": "#/chef/tonight",
     "chef_plan": "#/chef/plan",
+    "chef_hopper": "#/chef/plan",
+    "hopper": "#/chef/plan",
+    "dinner_hopper": "#/chef/plan",
     "chef_groceries": "#/chef/groceries",
+    "pantry": "#/chef/groceries?view=pantry",
     "chef_vault": "#/chef/vault",
     "chef_import": "#/chef/import",
     "chef_agent": "#/chef/agent",
     "dinner": "#/chef/tonight",
     "groceries": "#/chef/groceries",
     "recipes": "#/chef/vault",
+    "trips_bucket": "#/trips/discover?tab=bucket",
+    "bucket_list": "#/trips/discover?tab=bucket",
+    "trips_scrapbook": "#/trips/scrapbook",
+    "scrapbook": "#/trips/scrapbook",
     "system": "#/system",
     "settings": "#/system",
 }
@@ -577,9 +585,9 @@ METIS_TOOLS: List[Dict[str, Any]] = [
         "description": (
             "Read data from any other Credenza app: 'watchroom'/'tube' (streaming queue, live sports, TV devices), "
             "'sitroom' (OSINT/theaters/Polymarket/impact), 'baseball'/'bullpen' (valuations, Statcast breakouts, exposure, scratchpad), "
-            "'chef' (tonight's dinner plan, saved recipes, calorie/macro info, aisle grocery list), "
-            "'photos'/'darkroom' (photo library overview, FTS search, On This Day, burst stacks), "
-            "'trips'/'wayfinder' (trips, itineraries, expenses, packing), "
+            "'chef' (Dinner Hopper, expiring Fridge & Pantry, tonight's meals, saved recipes, calorie/macro info, aisle grocery list), "
+            "'photos'/'darkroom' (photo library overview, FTS search, On This Day memories, burst stacks), "
+            "'trips'/'wayfinder' (trips, itineraries, expenses, packing, Bucket List ideas, Scrapbook completed trips), "
             + (
                 "'games'/'parlor' (active game rooms, scoreboard), or "
                 + ", ".join(p.metis_tool_description for p in discover_app_plugins() if p.metis_tool_description)
@@ -607,8 +615,9 @@ METIS_TOOLS: List[Dict[str, Any]] = [
                         "Optional sub-view: watchroom=('queue'|'sports'|'search'|'discover'|'devices'), "
                         "sitroom=('overview'|'theater'|'wire'|'polymarket'|'impact'), "
                         "baseball=('valuations'|'breakouts'|'recommendations'|'exposure'|'scratchpad'), "
-                        "chef=('tonight'|'plan'|'groceries'|'recipes'), "
-                        "trips=('list'|'detail'), games=('rooms'|'scoreboard')."
+                        "chef=('hopper'|'pantry'|'tonight'|'plan'|'groceries'|'recipes'), "
+                        "photos=('overview'|'on_this_day'|'duplicates'|'search'), "
+                        "trips=('list'|'detail'|'bucket'|'scrapbook'), games=('rooms'|'scoreboard')."
                     ),
                 },
                 "query": {"type": "STRING", "description": "Optional search topic, team, show/movie title, player, or theater."},
@@ -732,15 +741,15 @@ METIS_TOOLS: List[Dict[str, Any]] = [
     },
     {
         "name": "manage_chef_kitchen",
-        "description": "Search Chef's 83k+ recipe library, manage meals, build zero-waste menus, add grocery items, push groceries to Telegram, and set thaw/prep reminders.",
+        "description": "Manage Chef's Dinner Hopper, expiring Fridge/Pantry matching, 83k+ recipe library, zero-waste menus, grocery items, Telegram pushes, and thaw/prep reminders.",
         "parameters": {
             "type": "OBJECT",
             "properties": {
                 "action": {
                     "type": "STRING",
-                    "description": "One of: 'tonight', 'search_recipes', 'zero_waste_plan', 'add_grocery', 'send_grocery_telegram', 'set_prep_reminder', 'plan_meal'.",
+                    "description": "One of: 'hopper', 'add_to_hopper', 'mark_hopper_cooked', 'send_hopper_telegram', 'tonight', 'search_recipes', 'zero_waste_plan', 'add_grocery', 'send_grocery_telegram', 'set_prep_reminder', 'plan_meal'.",
                 },
-                "query": {"type": "STRING", "description": "Search keyword or mood when action='search_recipes'."},
+                "query": {"type": "STRING", "description": "Search keyword/mood (action='search_recipes') or dinner title match (action='mark_hopper_cooked')."},
                 "cuisine": {"type": "STRING", "description": "Cuisine filter e.g. French, Italian when action='search_recipes'."},
                 "source_domain": {"type": "STRING", "description": "Domain filter e.g. seriouseats.com when action='search_recipes'."},
                 "scope": {"type": "STRING", "description": "'all', 'cookbook', or 'library' when action='search_recipes' or 'zero_waste_plan'."},
@@ -748,15 +757,17 @@ METIS_TOOLS: List[Dict[str, Any]] = [
                 "max_calories": {"type": "INTEGER", "description": "Optional max calories per serving."},
                 "min_protein": {"type": "INTEGER", "description": "Optional minimum protein grams per serving."},
                 "days": {"type": "INTEGER", "description": "Number of days (default 5) when action='zero_waste_plan'."},
-                "save_to_plan": {"type": "BOOLEAN", "description": "When action='zero_waste_plan', set true to save entries into Meal Plan."},
+                "save_to_plan": {"type": "BOOLEAN", "description": "When action='zero_waste_plan', set true to save entries into Meal Plan / Dinner Hopper."},
                 "items": {
                     "type": "ARRAY",
                     "items": {"type": "STRING"},
                     "description": "Grocery item strings (action='add_grocery') or on-hand ingredients (action='search_recipes').",
                 },
-                "plan_date": {"type": "STRING", "description": "YYYY-MM-DD target date (defaults to today ET)."},
+                "entry_id": {"type": "INTEGER", "description": "Optional Dinner Hopper entry ID for action='mark_hopper_cooked'."},
+                "use_first": {"type": "BOOLEAN", "description": "Flag as 'Use First' priority when action='add_to_hopper'."},
+                "plan_date": {"type": "STRING", "description": "YYYY-MM-DD target date (defaults to today ET for plan_meal/tonight; omit for unpinned Hopper)."},
                 "meal_slot": {"type": "STRING", "description": "Meal slot: 'dinner', 'lunch', 'breakfast', or 'prep'."},
-                "recipe_id": {"type": "INTEGER", "description": "Optional recipe ID for plan_meal or set_prep_reminder."},
+                "recipe_id": {"type": "INTEGER", "description": "Optional recipe ID for plan_meal, add_to_hopper, or set_prep_reminder."},
                 "title": {"type": "STRING", "description": "Custom meal title if recipe_id is omitted."},
                 "prep_reminder_time": {"type": "STRING", "description": "24h ET reminder time e.g. '16:00' for thaw/prep nudge."},
                 "prep_reminder_text": {"type": "STRING", "description": "Reminder message e.g. 'Take short ribs out to temper'."},
@@ -951,7 +962,8 @@ def build_metis_system_instruction(
         "- Reminders & To-Dos: use `manage_tasks` to create, list, complete, snooze, update, or delete timed reminders and open to-dos (distinct from long-term `manage_mentor_memory`).\n"
         "- Tiered Guardrails: execute UI navigation, Desk switching, Spotify playback, Desk Timer control, Desk Pad edits via `manage_desk_pad`, `manage_tasks`, lookups, Sidequest map highlights, and self-emails right away; use `stage_guarded_financial_action` for portfolio trades/cash edits, and note that external emails staged via `send_email_via_metis` require an on-screen or Telegram button tap.\n"
         "- Gaming Co-Pilot: in Sidequest keep hints spoiler-light unless asked for spoilers, and pan Monitor 2 automatically when focusing resources/pins. You can also host Trivia Duel, 20 Questions, Tactical Riddles, and Parlor hints via `play_interactive_game`.\n"
-        "- Kitchen & Chef: use `query_suite_app(app_id='chef')` or `manage_chef_kitchen` to search all 83,000+ indexed recipes by ingredient/cuisine/calories/source (`action='search_recipes'`), build zero-waste weekly dinner menus sharing perishables (`action='zero_waste_plan'`), check tonight's dinner, manage groceries/Telegram push, and set proactive thaw/prep reminders.\n"
+        "- Kitchen & Chef: use `query_suite_app(app_id='chef')` or `manage_chef_kitchen` to inspect Dinner Hopper candidates (`action='hopper'`, `'add_to_hopper'`, `'mark_hopper_cooked'`, `'send_hopper_telegram'`), match expiring Fridge/Pantry items, search all 83,000+ indexed recipes (`action='search_recipes'`), build zero-waste menus (`action='zero_waste_plan'`), manage groceries/Telegram push, and set proactive thaw/prep reminders.\n"
+        "- Travel & Archive: use `query_suite_app(app_id='trips', action='list'|'bucket'|'scrapbook')` for Wayfinder upcoming trips, Bucket List ideas, and past trip Scrapbooks, and `query_suite_app(app_id='photos', action='on_this_day'|'overview')` for Darkroom On This Day memories and photo archive lookups.\n"
         f"{alpha_privacy_rule}"
         f"{web_rule}"
         f"{voice_rules}"
@@ -2258,7 +2270,80 @@ def execute_metis_tool(
             init_trips_db()
             tconn = get_trips_connection()
             try:
-                trip_rows = [dict(r) for r in tconn.execute("SELECT * FROM trips ORDER BY updated_at DESC LIMIT 20").fetchall()]
+                today_et = _eastern_now().date().isoformat()
+                trip_rows = [dict(r) for r in tconn.execute("SELECT * FROM trips ORDER BY updated_at DESC LIMIT 25").fetchall()]
+                try:
+                    idea_rows = [
+                        dict(r)
+                        for r in tconn.execute(
+                            """
+                            SELECT id, title, destination_city, destination_state, country, airport,
+                                   target_season, est_days, est_budget_usd, drive_hours, flight_note,
+                                   hook, priority, source
+                            FROM trip_ideas
+                            ORDER BY CASE WHEN priority = 'next' THEN 0 ELSE 1 END, id DESC
+                            LIMIT 20
+                            """
+                        ).fetchall()
+                    ]
+                except Exception:
+                    idea_rows = []
+                try:
+                    saved_places = [
+                        dict(r)
+                        for r in tconn.execute(
+                            """
+                            SELECT id, name, category, destination_city, destination_state, rating, price_tier, summary
+                            FROM trip_saved_places
+                            ORDER BY id DESC
+                            LIMIT 20
+                            """
+                        ).fetchall()
+                    ]
+                except Exception:
+                    saved_places = []
+
+                completed_trips = [
+                    t
+                    for t in trip_rows
+                    if str(t.get("status") or "").lower() == "completed"
+                    or (str(t.get("status") or "auto").lower() != "active" and str(t.get("end_date") or "") < today_et)
+                ]
+
+                if act == "bucket" or "bucket" in ql or "idea" in ql:
+                    add_action_card(
+                        cards,
+                        {
+                            "id": "trips-bucket-list",
+                            "title": f"Wayfinder Bucket List ({len(idea_rows)} ideas)",
+                            "subtitle": f"{len(saved_places)} saved spot(s)",
+                            "badge": "Wayfinder",
+                            "action_hash": "#/trips/discover?tab=bucket",
+                        },
+                    )
+                    return {
+                        "bucket_ideas_count": len(idea_rows),
+                        "bucket_ideas": idea_rows,
+                        "saved_places_count": len(saved_places),
+                        "saved_places": saved_places[:15],
+                    }, f"Loaded {len(idea_rows)} Wayfinder Bucket List idea(s) & {len(saved_places)} saved place(s)"
+
+                if act == "scrapbook" or "scrapbook" in ql or "past trip" in ql or "completed" in ql:
+                    add_action_card(
+                        cards,
+                        {
+                            "id": "trips-scrapbook",
+                            "title": f"Wayfinder Scrapbook ({len(completed_trips)} trips)",
+                            "subtitle": "Past trip memories, ratings & highlights",
+                            "badge": "Scrapbook",
+                            "action_hash": "#/trips/scrapbook",
+                        },
+                    )
+                    return {
+                        "completed_count": len(completed_trips),
+                        "completed_trips": completed_trips,
+                    }, f"Loaded {len(completed_trips)} completed Wayfinder trip(s)"
+
                 did = int(args["detail_id"]) if args.get("detail_id") is not None else None
                 chosen = None
                 if did is not None:
@@ -2316,7 +2401,11 @@ def execute_metis_tool(
                     "count": len(trip_rows),
                     "trips": trip_rows,
                     "active_detail": active_detail,
-                }, f"Loaded {len(trip_rows)} Wayfinder trip(s)"
+                    "bucket_ideas_count": len(idea_rows),
+                    "bucket_ideas_preview": idea_rows[:8],
+                    "saved_places_count": len(saved_places),
+                    "completed_trips_count": len(completed_trips),
+                }, f"Loaded {len(trip_rows)} Wayfinder trip(s) & {len(idea_rows)} Bucket List idea(s)"
             finally:
                 tconn.close()
 
@@ -2337,9 +2426,11 @@ def execute_metis_tool(
         if app_id == "chef":
             from ..apps.chef.db import (
                 get_chef_connection,
+                get_dinner_hopper,
                 init_chef_db,
                 list_grocery_items,
                 list_meal_plan,
+                list_pantry_items,
                 list_recipes,
             )
             from ..apps.chef.search_engine import search_recipes_indexed
@@ -2352,9 +2443,70 @@ def execute_metis_tool(
                 week_end = (today_et + timedelta(days=6)).isoformat()
                 plan_week = list_meal_plan(cconn, start_date=today_str, end_date=week_end)
                 tonight = [m for m in plan_week if m["plan_date"] == today_str]
+                hopper = get_dinner_hopper(cconn)
+                hopper_active = [
+                    {
+                        "id": int(h["id"]),
+                        "recipe_id": h.get("recipe_id"),
+                        "title": (h.get("recipe") or {}).get("title") or h.get("custom_title") or "Dinner",
+                        "use_first": bool(h.get("use_first")),
+                        "plan_date": str(h.get("plan_date") or ""),
+                        "servings": int(h.get("servings") or 4),
+                        "groceries_synced": bool(h.get("groceries_synced_at")),
+                        "total_minutes": (h.get("recipe") or {}).get("total_minutes"),
+                        "cuisine": (h.get("recipe") or {}).get("cuisine") or "",
+                    }
+                    for h in (hopper.get("active") or [])
+                ]
+                all_pantry = list_pantry_items(cconn)
+                expiring_pantry = list_pantry_items(cconn, expiring_within_days=3)
                 groceries = [g for g in list_grocery_items(cconn) if not g["checked"]]
                 total_recipes = int(cconn.execute("SELECT COUNT(*) FROM chef_recipes").fetchone()[0])
                 recipes = search_recipes_indexed(cconn, q=q, limit=10) if q else list_recipes(cconn, limit=10)
+
+                if act == "hopper" or "hopper" in ql:
+                    add_action_card(
+                        cards,
+                        {
+                            "id": "chef-dinner-hopper",
+                            "title": f"Dinner Hopper ({len(hopper_active)} stocked)",
+                            "subtitle": ", ".join(h["title"] for h in hopper_active[:3]) or "Hopper is empty",
+                            "badge": "Hopper",
+                            "action_hash": "#/chef/plan",
+                        },
+                    )
+                    return {
+                        "active": hopper_active,
+                        "unsynced_count": int(hopper.get("unsynced_count") or 0),
+                        "pinned_count": int(hopper.get("pinned_count") or 0),
+                        "cooked_recent": [
+                            {
+                                "id": int(c["id"]),
+                                "title": (c.get("recipe") or {}).get("title") or c.get("custom_title") or "Dinner",
+                                "cooked_at": c.get("cooked_at") or "",
+                            }
+                            for c in (hopper.get("cooked_recent") or [])[:5]
+                        ],
+                        "expiring_pantry": expiring_pantry[:12],
+                    }, f"{len(hopper_active)} active dinner(s) in Hopper ({int(hopper.get('unsynced_count') or 0)} unsynced)"
+
+                if act == "pantry" or "pantry" in ql or "fridge" in ql or "expir" in ql:
+                    add_action_card(
+                        cards,
+                        {
+                            "id": "chef-pantry",
+                            "title": f"Fridge & Pantry ({len(all_pantry)} items)",
+                            "subtitle": f"{len(expiring_pantry)} expiring soon (<=3d)",
+                            "badge": "Pantry",
+                            "action_hash": "#/chef/groceries?view=pantry",
+                        },
+                    )
+                    return {
+                        "pantry_count": len(all_pantry),
+                        "expiring_soon_count": len(expiring_pantry),
+                        "expiring_pantry": expiring_pantry[:20],
+                        "pantry_items": all_pantry[:40],
+                    }, f"{len(all_pantry)} pantry item(s) ({len(expiring_pantry)} expiring soon)"
 
                 if act == "groceries":
                     add_action_card(
@@ -2369,11 +2521,11 @@ def execute_metis_tool(
                     )
                     return {"unchecked_count": len(groceries), "groceries": groceries[:40]}, f"{len(groceries)} unchecked grocery item(s)"
 
-                target_hash = "#/chef/plan" if tonight else "#/chef/tonight"
+                target_hash = "#/chef/plan" if (tonight or hopper_active) else "#/chef/tonight"
                 subtitle_txt = (
                     ", ".join((m["recipe"]["title"] if m.get("recipe") else m["custom_title"]) or "Planned meal" for m in tonight)
                     if tonight
-                    else f"{total_recipes:,} indexed recipes · {len(groceries)} grocery item(s)"
+                    else f"{len(hopper_active)} in Hopper · {len(expiring_pantry)} expiring pantry · {len(groceries)} groceries"
                 )
                 add_action_card(
                     cards,
@@ -2390,6 +2542,10 @@ def execute_metis_tool(
                     "total_recipes": total_recipes,
                     "tonight_meals": tonight,
                     "week_plan": plan_week,
+                    "hopper_active": hopper_active,
+                    "hopper_unsynced_count": int(hopper.get("unsynced_count") or 0),
+                    "pantry_count": len(all_pantry),
+                    "expiring_pantry": expiring_pantry[:10],
                     "unchecked_grocery_count": len(groceries),
                     "unchecked_groceries_preview": groceries[:15],
                     "recipes": [
@@ -2404,7 +2560,7 @@ def execute_metis_tool(
                         }
                         for r in recipes
                     ],
-                }, f"Loaded Chef ({total_recipes:,} recipes): {len(tonight)} meal(s) tonight, {len(plan_week)} this week, {len(groceries)} grocery items"
+                }, f"Loaded Chef ({total_recipes:,} recipes): {len(hopper_active)} in Hopper, {len(tonight)} pinned tonight, {len(expiring_pantry)} expiring pantry, {len(groceries)} grocery items"
             finally:
                 cconn.close()
 
@@ -2826,10 +2982,14 @@ def execute_metis_tool(
             add_or_merge_grocery_item,
             create_meal_plan_entry,
             format_grocery_list_for_telegram,
+            format_hopper_for_telegram,
             get_chef_connection,
+            get_dinner_hopper,
             init_chef_db,
             list_grocery_items,
             list_meal_plan,
+            list_pantry_items,
+            mark_hopper_entry_cooked,
             update_meal_plan_entry,
         )
 
@@ -2840,6 +3000,119 @@ def execute_metis_tool(
             today_str = _eastern_now().date().isoformat()
             p_date = str(args.get("plan_date") or today_str).strip() or today_str
             slot = str(args.get("meal_slot") or "dinner").strip().lower() or "dinner"
+
+            if act == "hopper":
+                hopper = get_dinner_hopper(cconn)
+                active_list = [
+                    {
+                        "id": int(h["id"]),
+                        "recipe_id": h.get("recipe_id"),
+                        "title": (h.get("recipe") or {}).get("title") or h.get("custom_title") or "Dinner",
+                        "use_first": bool(h.get("use_first")),
+                        "plan_date": str(h.get("plan_date") or ""),
+                        "servings": int(h.get("servings") or 4),
+                        "groceries_synced": bool(h.get("groceries_synced_at")),
+                        "total_minutes": (h.get("recipe") or {}).get("total_minutes"),
+                    }
+                    for h in (hopper.get("active") or [])
+                ]
+                expiring = list_pantry_items(cconn, expiring_within_days=3)
+                add_action_card(
+                    cards,
+                    {
+                        "id": "chef-dinner-hopper",
+                        "title": f"Dinner Hopper ({len(active_list)} dinners)",
+                        "subtitle": ", ".join(h["title"] for h in active_list[:3]) or "Hopper is empty",
+                        "badge": "Hopper",
+                        "action_hash": "#/chef/plan",
+                    },
+                )
+                return {
+                    "active": active_list,
+                    "use_first_items": [h for h in active_list if h["use_first"]],
+                    "unsynced_count": int(hopper.get("unsynced_count") or 0),
+                    "pinned_count": int(hopper.get("pinned_count") or 0),
+                    "cooked_recent": [
+                        {
+                            "id": int(c["id"]),
+                            "title": (c.get("recipe") or {}).get("title") or c.get("custom_title") or "Dinner",
+                            "cooked_at": c.get("cooked_at") or "",
+                        }
+                        for c in (hopper.get("cooked_recent") or [])[:5]
+                    ],
+                    "expiring_pantry": expiring[:12],
+                }, f"{len(active_list)} active dinner(s) in Hopper ({int(hopper.get('unsynced_count') or 0)} unsynced)"
+
+            if act == "add_to_hopper":
+                rid = int(args["recipe_id"]) if args.get("recipe_id") is not None else None
+                raw_title = str(args.get("title") or args.get("query") or "").strip()
+                if rid is None and not raw_title:
+                    raise ValueError("recipe_id or title is required for add_to_hopper.")
+                entry = create_meal_plan_entry(
+                    cconn,
+                    {
+                        "plan_date": "",
+                        "meal_slot": slot,
+                        "recipe_id": rid,
+                        "custom_title": raw_title,
+                        "servings": 4,
+                        "status": "active",
+                        "use_first": bool(args.get("use_first", False)),
+                    },
+                )
+                lbl = (entry.get("recipe") or {}).get("title") or entry.get("custom_title") or "Dinner"
+                add_action_card(
+                    cards,
+                    {
+                        "id": f"chef-hopper-{entry['id']}",
+                        "title": f"Added to Hopper: {lbl}",
+                        "subtitle": "Use First priority" if entry.get("use_first") else "Ready in Dinner Hopper",
+                        "badge": "Hopper",
+                        "action_hash": "#/chef/plan",
+                    },
+                )
+                return {"entry": entry}, f"Added '{lbl}' to Dinner Hopper"
+
+            if act == "mark_hopper_cooked":
+                hopper = get_dinner_hopper(cconn)
+                active = hopper.get("active") or []
+                target = None
+                if args.get("entry_id") is not None:
+                    eid = int(args["entry_id"])
+                    target = next((h for h in active if int(h["id"]) == eid), None)
+                else:
+                    match_q = str(args.get("title") or args.get("query") or "").strip().lower()
+                    if match_q:
+                        target = next(
+                            (
+                                h
+                                for h in active
+                                if match_q in str((h.get("recipe") or {}).get("title") or h.get("custom_title") or "").lower()
+                            ),
+                            None,
+                        )
+                if target is None:
+                    raise ValueError("Matching active Dinner Hopper entry not found.")
+                updated = mark_hopper_entry_cooked(cconn, int(target["id"]), log_cook=True)
+                lbl = ((updated or target).get("recipe") or {}).get("title") or (updated or target).get("custom_title") or "Dinner"
+                add_action_card(
+                    cards,
+                    {
+                        "id": f"chef-cooked-{target['id']}",
+                        "title": f"Cooked: {lbl}",
+                        "subtitle": "Moved to Cooked Recently",
+                        "badge": "Chef",
+                        "action_hash": "#/chef/plan",
+                    },
+                )
+                return {"entry": updated}, f"Marked '{lbl}' cooked"
+
+            if act == "send_hopper_telegram":
+                msg = format_hopper_for_telegram(cconn)
+                res = send_telegram_push(conn, msg)
+                if not res.get("ok"):
+                    raise ValueError(str(res.get("error") or "Telegram send failed"))
+                return {"ok": True, "message": msg}, "Sent Dinner Hopper lineup to Telegram"
 
             if act == "search_recipes":
                 from ..apps.chef.search_engine import (
@@ -2983,6 +3256,21 @@ def execute_metis_tool(
 
             if act == "tonight":
                 meals = list_meal_plan(cconn, start_date=p_date, end_date=p_date)
+                hopper = get_dinner_hopper(cconn)
+                hopper_active = [
+                    {
+                        "id": int(h["id"]),
+                        "recipe_id": h.get("recipe_id"),
+                        "title": (h.get("recipe") or {}).get("title") or h.get("custom_title") or "Dinner",
+                        "use_first": bool(h.get("use_first")),
+                        "plan_date": str(h.get("plan_date") or ""),
+                        "servings": int(h.get("servings") or 4),
+                        "total_minutes": (h.get("recipe") or {}).get("total_minutes"),
+                    }
+                    for h in (hopper.get("active") or [])
+                ]
+                all_pantry = list_pantry_items(cconn)
+                expiring = list_pantry_items(cconn, expiring_within_days=3)
                 for m in meals[:2]:
                     rec = m.get("recipe")
                     add_action_card(
@@ -2995,7 +3283,24 @@ def execute_metis_tool(
                             "action_hash": f"#/chef/cook/{rec['id']}" if rec else "#/chef/plan",
                         },
                     )
-                return {"plan_date": p_date, "meals": meals}, f"Found {len(meals)} meal(s) planned for {p_date}"
+                if not meals and hopper_active:
+                    add_action_card(
+                        cards,
+                        {
+                            "id": "chef-tonight-hopper",
+                            "title": f"Dinner Hopper ({len(hopper_active)} ready)",
+                            "subtitle": ", ".join(h["title"] for h in hopper_active[:3]),
+                            "badge": "Hopper",
+                            "action_hash": "#/chef/plan",
+                        },
+                    )
+                return {
+                    "plan_date": p_date,
+                    "meals": meals,
+                    "hopper_active": hopper_active,
+                    "expiring_pantry": expiring[:12],
+                    "pantry_count": len(all_pantry),
+                }, f"Found {len(meals)} pinned meal(s) for {p_date}, {len(hopper_active)} in Hopper, {len(expiring)} expiring pantry item(s)"
 
             if act == "add_grocery":
                 raw_items = args.get("items") or []
@@ -3983,13 +4288,14 @@ def select_metis_tools(
     ):
         selected.update({"check_gmail_inbox", "send_email_via_metis", "send_telegram_note"})
 
-    if app_ctx in ("baseball", "sitroom", "watchroom", "tripdesk", "photos", "games", "mollab") or any(
+    if app_ctx in ("baseball", "sitroom", "watchroom", "tripdesk", "trips", "photos", "games", "mollab") or any(
         k in low
         for k in (
             "baseball", "fantasy", "draft", "briefcase", "osint", "sitroom",
             "conflict", "watchroom", "tv", "movie", "sports", "team",
-            "tripdesk", "trip", "flight", "hotel", "photos", "picture",
-            "album", "gameroom", "mollab",
+            "tripdesk", "trips", "wayfinder", "trip", "flight", "hotel",
+            "bucket list", "bucket", "scrapbook", "photos", "darkroom", "picture",
+            "album", "on this day", "memory", "memories", "gameroom", "mollab",
         )
     ):
         selected.add("query_suite_app")
@@ -4002,7 +4308,11 @@ def select_metis_tools(
 
     if app_ctx == "chef" or any(
         k in low
-        for k in ("chef", "dinner", "cook", "recipe", "pantry", "grocery", "meal", "ingredient", "kitchen", "calorie")
+        for k in (
+            "chef", "dinner", "supper", "hopper", "cook", "recipe", "pantry",
+            "fridge", "expiring", "use first", "barcode", "grocery", "meal",
+            "ingredient", "kitchen", "calorie",
+        )
     ):
         selected.add("manage_chef_kitchen")
 

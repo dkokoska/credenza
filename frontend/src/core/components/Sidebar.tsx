@@ -460,6 +460,12 @@ export const Sidebar: React.FC<Props> = ({
   };
 
   useEffect(() => {
+    const onToggleMobileDrawer = () => setMobileOpen((o) => !o);
+    window.addEventListener("credenza:toggle-mobile-drawer", onToggleMobileDrawer);
+    return () => window.removeEventListener("credenza:toggle-mobile-drawer", onToggleMobileDrawer);
+  }, []);
+
+  useEffect(() => {
     const onDocClick = (e: MouseEvent) => {
       if (switcherRef.current && !switcherRef.current.contains(e.target as Node)) {
         setSwitcherOpen(false);
@@ -581,6 +587,33 @@ export const Sidebar: React.FC<Props> = ({
           {mobileOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
         </button>
       </header>
+
+      {/* Mobile active-app horizontal quick sub-tab strip */}
+      {!isBriefingActive &&
+        !isSystemActive &&
+        activeApp.navItems.length > 1 &&
+        !(activeApp.id === "stocks" && alphaLocked) && (
+          <div className="md:hidden sticky top-12 z-30 bg-[#0b1120]/95 backdrop-blur-sm border-b border-slate-800/80 px-2.5 py-1.5 flex items-center gap-1.5 overflow-x-auto no-scrollbar shrink-0">
+            {activeApp.navItems.map((item) => {
+              const active = activeTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => onNavigateHash(item.hash)}
+                  className={`shrink-0 whitespace-nowrap px-2.5 py-1.5 rounded-lg text-[11.5px] font-semibold flex items-center gap-1.5 transition touch-manipulation ${
+                    active
+                      ? activeApp.activeNavCls
+                      : "bg-slate-900/75 border border-slate-800/90 text-slate-400 hover:text-slate-100"
+                  }`}
+                >
+                  <span className="shrink-0">{item.icon}</span>
+                  <span>{item.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
 
       {/* Mobile slide-over drawer */}
       {mobileOpen && (

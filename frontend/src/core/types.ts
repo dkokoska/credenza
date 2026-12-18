@@ -705,6 +705,18 @@ export interface DailyBriefingResponse {
       days_until_expiry: number | null;
       expiry_status: string;
     }>;
+    hopper_active?: Array<{
+      id: number;
+      recipe_id: number | null;
+      title: string;
+      use_first: boolean;
+      plan_date: string;
+      servings: number;
+      groceries_synced: boolean;
+      total_minutes?: number | null;
+    }>;
+    hopper_count?: number;
+    hopper_unsynced_count?: number;
     pantry_count: number;
     expiring_soon_count: number;
     unchecked_groceries_count: number;
@@ -748,10 +760,22 @@ export interface DailyBriefingResponse {
       end_date: string;
       days_until: number;
     }>;
+    bucket_count?: number;
+    bucket_next?: Array<{
+      id: number;
+      title: string;
+      destination_city: string;
+      destination_state: string;
+      target_season: string;
+      est_days: number;
+      priority: string;
+    }>;
+    completed_count?: number;
   };
   photos?: {
     enabled: boolean;
     total_photos: number;
+    on_this_day_count?: number;
     featured: {
       id: number;
       mode: "on_this_day" | "featured" | string;

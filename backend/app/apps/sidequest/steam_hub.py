@@ -613,6 +613,9 @@ def _row_to_library_item(r: sqlite3.Row) -> Dict[str, Any]:
         "ttb_normally_hr": round(float(r["ttb_normally_hr"]), 1) if ("ttb_normally_hr" in keys and r["ttb_normally_hr"] is not None) else None,
         "ttb_completely_hr": round(float(r["ttb_completely_hr"]), 1) if ("ttb_completely_hr" in keys and r["ttb_completely_hr"] is not None) else None,
         "igdb_enriched_at": str(r["igdb_enriched_at"] or "") if "igdb_enriched_at" in keys else "",
+        "mapgenie_url": str(r["mapgenie_url"] or "") if "mapgenie_url" in keys else "",
+        "mechanics": _safe_json_list(r["mechanics_json"]) if "mechanics_json" in keys else [],
+        "taste_stance": str(r["taste_stance"] or "") if "taste_stance" in keys else "",
         "status": str(r["status"] or "backlog"),
         "priority": int(r["priority"] or 0),
         "user_rating": int(r["user_rating"]) if r["user_rating"] is not None else None,
@@ -1243,7 +1246,11 @@ def update_library_game(
     collections: Optional[List[str]] = None,
     notes: Optional[str] = None,
     hidden: Optional[bool] = None,
+    mapgenie_url: Optional[str] = None,
+    taste_stance: Optional[str] = None,
 ) -> Dict[str, Any]:
+    from .db import _normalize_embed_url
+
     row = conn.execute("SELECT * FROM sq_library_games WHERE id = ?", (int(item_id),)).fetchone()
     if row is None:
         raise LookupError("Library game not found.")
@@ -1275,6 +1282,16 @@ def update_library_game(
     if hidden is not None:
         updates.append("hidden = ?")
         params.append(1 if hidden else 0)
+    if mapgenie_url is not None:
+        clean_mg = _normalize_embed_url(mapgenie_url) if mapgenie_url.strip() else ""
+        updates.append("mapgenie_url = ?")
+        params.append(clean_mg)
+    if taste_stance is not None:
+        stance = taste_stance.strip().lower()
+        if stance not in ("", "loved", "bounced"):
+            raise ValueError("taste_stance must be '', 'loved', or 'bounced'.")
+        updates.append("taste_stance = ?")
+        params.append(stance)
     params.append(int(item_id))
     conn.execute(f"UPDATE sq_library_games SET {', '.join(updates)} WHERE id = ?", params)
     conn.commit()
@@ -1354,6 +1371,7 @@ def promote_library_game_to_companion(
 ) -> Dict[str, Any]:
     from .ai_builder import generate_game_companion_pack
     from .db import create_game, get_workspace
+    from .mapgenie_catalog import match_mapgenie_for_title
 
     row = sq_conn.execute("SELECT * FROM sq_library_games WHERE id = ?", (int(item_id),)).fetchone()
     if row is None:
@@ -1369,6 +1387,11 @@ def promote_library_game_to_companion(
 
     genres = item.get("genres") or []
     genre_label = ", ".join(genres[:2]) if genres else (f"PC / {item.get('engine')}" if item.get("engine") else "PC Game")
+    mg_url = str(item.get("mapgenie_url") or "").strip()
+    if not mg_url:
+        mg_match = match_mapgenie_for_title(item["title"])
+        if mg_match:
+            mg_url = mg_match["embed_url"]
 
     if mode == "ai":
         res = generate_game_companion_pack(
@@ -1380,23 +1403,37 @@ def promote_library_game_to_companion(
             local_only=local_only,
         )
         new_game_id = str(res["game_id"])
-        ws = res["workspace"]
+        if mg_url:
+            sq_conn.execute(
+                "UPDATE sq_games SET map_embed_url = ? WHERE id = ? AND map_embed_url = ''",
+                (mg_url, new_game_id),
+            )
+            sq_conn.commit()
+        ws = get_workspace(sq_conn, new_game_id)
     else:
         created_game = create_game(
             sq_conn,
             name=item["title"],
             world_name="Overworld",
             genre=genre_label,
-            map_image_url=item.get("header_image_url") or "",
+            map_mode="embed_url" if mg_url else "grid",
+            map_image_url="" if mg_url else (item.get("header_image_url") or ""),
+            map_embed_url=mg_url,
         )
         new_game_id = str(created_game.id)
         ws = get_workspace(sq_conn, new_game_id)
 
     now = datetime.now(timezone.utc).isoformat()
-    sq_conn.execute(
-        "UPDATE sq_library_games SET companion_game_id = ?, updated_at = ? WHERE id = ?",
-        (new_game_id, now, int(item_id)),
-    )
+    if mg_url and not item.get("mapgenie_url"):
+        sq_conn.execute(
+            "UPDATE sq_library_games SET companion_game_id = ?, mapgenie_url = ?, updated_at = ? WHERE id = ?",
+            (new_game_id, mg_url, now, int(item_id)),
+        )
+    else:
+        sq_conn.execute(
+            "UPDATE sq_library_games SET companion_game_id = ?, updated_at = ? WHERE id = ?",
+            (new_game_id, now, int(item_id)),
+        )
     sq_conn.commit()
     refreshed = sq_conn.execute("SELECT * FROM sq_library_games WHERE id = ?", (int(item_id),)).fetchone()
     return {

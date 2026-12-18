@@ -741,6 +741,13 @@ function buildDailyBriefing(st: CoreDemoState): DailyBriefingResponse {
       pantry_count: chefSlice?.pantry?.length ?? 4,
       expiring_soon_count: 2,
       unchecked_groceries_count: chefSlice?.groceries ? chefSlice.groceries.filter((g) => !g.checked).length : 3,
+      hopper_count: 3,
+      hopper_unsynced_count: 1,
+      hopper_active: [
+        { id: 1, recipe_id: 1, title: "Miso Butter Seared Salmon", use_first: true, plan_date: todayStr, servings: 2, groceries_synced: true, total_minutes: 20 },
+        { id: 2, recipe_id: 2, title: "Rigatoni alla Vodka with Calabrian Chili", use_first: false, plan_date: "", servings: 4, groceries_synced: false, total_minutes: 25 },
+        { id: 3, recipe_id: 3, title: "Crispy Skin Chicken Thighs & Herb Jus", use_first: false, plan_date: "", servings: 4, groceries_synced: true, total_minutes: 30 },
+      ],
     },
     watchroom: {
       enabled: st.settings.enabled_apps.watchroom ?? true,
@@ -762,10 +769,17 @@ function buildDailyBriefing(st: CoreDemoState): DailyBriefingResponse {
       upcoming: [
         { id: 1, name: "Boston & Fenway Weekend", destination_city: "Boston", destination_state: "MA", start_date: todayStr, end_date: todayStr, days_until: 12 },
       ],
+      bucket_count: 4,
+      completed_count: 2,
+      bucket_next: [
+        { id: 1, title: "Acadia Autumn Foliage & Lobsters", destination_city: "Bar Harbor", destination_state: "ME", target_season: "Fall", est_days: 4, priority: "next" },
+        { id: 2, title: "Chicago River Architecture & Wrigley", destination_city: "Chicago", destination_state: "IL", target_season: "Summer", est_days: 3, priority: "someday" },
+      ],
     },
     photos: {
       enabled: st.settings.enabled_apps.photos ?? true,
       total_photos: 8,
+      on_this_day_count: 3,
       featured: {
         id: featuredPhotoId,
         mode: "featured",

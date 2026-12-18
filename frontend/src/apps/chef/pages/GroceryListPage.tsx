@@ -303,11 +303,11 @@ export const GroceryListPage: React.FC<Props> = ({ hash, onNavigateHash }) => {
           </p>
         </div>
 
-        <div className="inline-flex items-center gap-1 rounded-xl border border-slate-800 bg-slate-900 p-1 text-xs font-semibold">
+        <div className="w-full sm:w-auto grid grid-cols-2 sm:inline-flex items-center gap-1 rounded-xl border border-slate-800 bg-slate-900 p-1 text-xs font-semibold">
           <button
             type="button"
             onClick={() => switchView("groceries")}
-            className={`px-3.5 py-2 rounded-lg flex items-center gap-1.5 transition ${
+            className={`px-3 py-2 rounded-lg flex items-center justify-center gap-1.5 transition touch-manipulation ${
               view === "groceries"
                 ? "bg-orange-500 text-slate-950 font-bold"
                 : "text-slate-300 hover:bg-slate-800"
@@ -319,7 +319,7 @@ export const GroceryListPage: React.FC<Props> = ({ hash, onNavigateHash }) => {
           <button
             type="button"
             onClick={() => switchView("pantry")}
-            className={`px-3.5 py-2 rounded-lg flex items-center gap-1.5 transition ${
+            className={`px-3 py-2 rounded-lg flex items-center justify-center gap-1.5 transition touch-manipulation ${
               view === "pantry"
                 ? "bg-emerald-500 text-slate-950 font-bold"
                 : "text-slate-300 hover:bg-slate-800"
@@ -385,7 +385,7 @@ export const GroceryListPage: React.FC<Props> = ({ hash, onNavigateHash }) => {
 
           <form
             onSubmit={handleAdd}
-            className="bg-[#0d1424] border border-slate-800 rounded-2xl p-3.5 grid grid-cols-1 sm:grid-cols-12 gap-2.5"
+            className="bg-[#0d1424] border border-slate-800 rounded-2xl p-3 sm:p-3.5 grid grid-cols-2 sm:grid-cols-12 gap-2"
           >
             <input
               type="number"
@@ -393,26 +393,26 @@ export const GroceryListPage: React.FC<Props> = ({ hash, onNavigateHash }) => {
               placeholder="Qty"
               value={newAmount}
               onChange={(e) => setNewAmount(e.target.value)}
-              className="sm:col-span-2 px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-sm text-slate-100"
+              className="col-span-1 sm:col-span-2 px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-sm text-slate-100"
             />
             <input
               type="text"
               placeholder="Unit (lb, bunch)"
               value={newUnit}
               onChange={(e) => setNewUnit(e.target.value)}
-              className="sm:col-span-2 px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-sm text-slate-100"
+              className="col-span-1 sm:col-span-2 px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-sm text-slate-100"
             />
             <input
               type="text"
               placeholder="Item (e.g. shallots, heavy cream, pappardelle)..."
               value={newItemName}
               onChange={(e) => setNewItemName(e.target.value)}
-              className="sm:col-span-5 px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-sm text-slate-100"
+              className="col-span-2 sm:col-span-5 px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-sm text-slate-100"
             />
             <select
               value={newAisle}
               onChange={(e) => setNewAisle(e.target.value)}
-              className="sm:col-span-2 px-2.5 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs text-slate-200"
+              className="col-span-1 sm:col-span-2 px-2.5 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs text-slate-200"
             >
               <option value="">Auto Aisle</option>
               {AISLE_ORDER.map((a) => (
@@ -423,7 +423,7 @@ export const GroceryListPage: React.FC<Props> = ({ hash, onNavigateHash }) => {
             </select>
             <button
               type="submit"
-              className="sm:col-span-1 py-2 rounded-xl bg-orange-500 hover:bg-orange-400 text-slate-950 font-bold text-sm flex items-center justify-center"
+              className="col-span-1 sm:col-span-1 min-h-[40px] py-2 rounded-xl bg-orange-500 hover:bg-orange-400 text-slate-950 font-bold text-sm flex items-center justify-center touch-manipulation"
             >
               <Plus className="w-4 h-4" />
             </button>
@@ -457,9 +457,9 @@ export const GroceryListPage: React.FC<Props> = ({ hash, onNavigateHash }) => {
                             <button
                               type="button"
                               onClick={() => handleToggle(it)}
-                              className="flex-1 flex items-center gap-3.5 text-left"
+                              className="flex-1 flex items-center gap-3.5 text-left py-1 touch-manipulation"
                             >
-                              <span className="w-6 h-6 rounded-lg border-2 border-slate-600 hover:border-orange-400 flex items-center justify-center shrink-0 transition" />
+                              <span className="w-7 h-7 sm:w-6 sm:h-6 rounded-lg border-2 border-slate-600 hover:border-orange-400 flex items-center justify-center shrink-0 transition" />
                               <span className="text-sm sm:text-base text-slate-100">
                                 {(qty || it.unit) && (
                                   <span className="font-semibold text-orange-300 mr-1.5">
@@ -503,9 +503,9 @@ export const GroceryListPage: React.FC<Props> = ({ hash, onNavigateHash }) => {
                         <button
                           type="button"
                           onClick={() => handleToggle(it)}
-                          className="flex-1 flex items-center gap-3.5 text-left"
+                          className="flex-1 flex items-center gap-3.5 text-left py-1 touch-manipulation"
                         >
-                          <span className="w-6 h-6 rounded-lg bg-emerald-500/20 border border-emerald-500/50 text-emerald-300 flex items-center justify-center shrink-0">
+                          <span className="w-7 h-7 sm:w-6 sm:h-6 rounded-lg bg-emerald-500/20 border border-emerald-500/50 text-emerald-300 flex items-center justify-center shrink-0">
                             <Check className="w-4 h-4" />
                           </span>
                           <span className="text-sm line-through text-slate-400">
@@ -575,17 +575,17 @@ export const GroceryListPage: React.FC<Props> = ({ hash, onNavigateHash }) => {
               ))}
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="w-full sm:w-auto grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2">
               <button
                 type="button"
                 onClick={() => setBarcodeModalOpen(true)}
-                className="px-3.5 py-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-xs font-semibold text-emerald-200 flex items-center gap-1.5"
+                className="min-h-[40px] px-3.5 py-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-xs font-semibold text-emerald-200 flex items-center justify-center gap-1.5 touch-manipulation"
               >
                 <ScanBarcode className="w-4 h-4" />
                 Scan Barcode
               </button>
 
-              <label className="cursor-pointer px-3.5 py-2 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/35 text-xs font-semibold text-cyan-200 flex items-center gap-1.5">
+              <label className="min-h-[40px] cursor-pointer px-3.5 py-2 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/35 text-xs font-semibold text-cyan-200 flex items-center justify-center gap-1.5 touch-manipulation">
                 {scanningFridge ? <Loader2 className="w-4 h-4 animate-spin" /> : <Camera className="w-4 h-4" />}
                 {scanningFridge ? "Scanning Fridge..." : "Snap Fridge Photo"}
                 <input
@@ -602,7 +602,7 @@ export const GroceryListPage: React.FC<Props> = ({ hash, onNavigateHash }) => {
           {/* Quick Add Pantry Form */}
           <form
             onSubmit={handleAddPantry}
-            className="bg-[#0d1424] border border-slate-800 rounded-2xl p-3.5 grid grid-cols-1 sm:grid-cols-12 gap-2.5"
+            className="bg-[#0d1424] border border-slate-800 rounded-2xl p-3 sm:p-3.5 grid grid-cols-2 sm:grid-cols-12 gap-2"
           >
             <input
               type="number"
@@ -610,26 +610,26 @@ export const GroceryListPage: React.FC<Props> = ({ hash, onNavigateHash }) => {
               placeholder="Qty"
               value={pAmount}
               onChange={(e) => setPAmount(e.target.value)}
-              className="sm:col-span-1 px-2.5 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs text-slate-100"
+              className="col-span-1 sm:col-span-1 px-2.5 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs text-slate-100"
             />
             <input
               type="text"
               placeholder="Unit"
               value={pUnit}
               onChange={(e) => setPUnit(e.target.value)}
-              className="sm:col-span-2 px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs text-slate-100"
+              className="col-span-1 sm:col-span-2 px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs text-slate-100"
             />
             <input
               type="text"
               placeholder="Stock fridge/pantry (e.g. chicken thighs, baby spinach, cream)..."
               value={pName}
               onChange={(e) => setPName(e.target.value)}
-              className="sm:col-span-4 px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs text-slate-100"
+              className="col-span-2 sm:col-span-4 px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs text-slate-100"
             />
             <select
               value={pLocation}
               onChange={(e) => setPLocation(e.target.value)}
-              className="sm:col-span-2 px-2.5 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs text-slate-200"
+              className="col-span-1 sm:col-span-2 px-2.5 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs text-slate-200"
             >
               {PANTRY_LOCATIONS.map((loc) => (
                 <option key={loc} value={loc}>
@@ -642,11 +642,11 @@ export const GroceryListPage: React.FC<Props> = ({ hash, onNavigateHash }) => {
               value={pExpires}
               onChange={(e) => setPExpires(e.target.value)}
               title="Optional expiration date (auto-estimated for Fridge items)"
-              className="sm:col-span-2 px-2 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs text-slate-200"
+              className="col-span-1 sm:col-span-2 px-2 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs text-slate-200"
             />
             <button
               type="submit"
-              className="sm:col-span-1 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-sm flex items-center justify-center"
+              className="col-span-2 sm:col-span-1 min-h-[40px] py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-sm flex items-center justify-center touch-manipulation"
             >
               <Plus className="w-4 h-4" />
             </button>

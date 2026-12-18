@@ -207,7 +207,7 @@ export const MetisGlobalWidget: React.FC<Props> = ({
     <>
       {/* Active Desk Timer Pill (when running/paused/finished) */}
       {!open && showTimerPill && dt && (
-        <div className="fixed bottom-5 right-5 z-40 flex items-center gap-2">
+        <div className="fixed bottom-[4.75rem] md:bottom-5 right-4 md:right-5 z-40 flex items-center gap-2">
           <div
             className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-full border shadow-2xl backdrop-blur-md text-xs font-bold tabular-nums transition ${
               dtDone
@@ -277,7 +277,7 @@ export const MetisGlobalWidget: React.FC<Props> = ({
         <div
           style={glassStyle}
           data-metis-glass={isFrosted ? "on" : "off"}
-          className="metis-glass-surface fixed inset-y-3 right-3 z-50 w-[min(94vw,520px)] rounded-2xl border border-white/15 flex flex-col p-4 transition-[background-color,backdrop-filter] duration-200"
+          className="metis-glass-surface fixed inset-2 md:inset-y-3 md:left-auto md:right-3 z-50 md:w-[min(94vw,520px)] rounded-2xl border border-white/15 flex flex-col p-3.5 sm:p-4 transition-[background-color,backdrop-filter] duration-200"
         >
           <div className="flex items-center justify-between gap-2 pb-2 mb-1 border-b border-slate-800/80 shrink-0">
             <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 truncate">

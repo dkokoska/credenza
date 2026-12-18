@@ -26,6 +26,7 @@ import {
   type TickerItem,
   playTimerChime,
 } from "../desk/deskUtils";
+import { consumePendingDeskVideo, type DeskRequestedVideo } from "../desk/deskVideoBridge";
 import { metisApi } from "../metis/api";
 import type { MetisDeskPadState, MetisDeskTimerState, MetisUiCommand } from "../metis/types";
 import { useMetisController } from "../metis/useMetisController";
@@ -69,7 +70,12 @@ export const CredenzaCompanionDeck: React.FC<Props> = ({ hash, onNavigateHash })
     autoFollowRef.current = autoFollow;
   }, [autoFollow]);
 
+  const [requestedVideo, setRequestedVideo] = useState<DeskRequestedVideo | null>(() =>
+    consumePendingDeskVideo()
+  );
+
   const [viewMode, setViewMode] = useState<DeskViewMode>(() => {
+    if (requestedVideo) return "video";
     if (initialAppParam === "sidequest") return "sidequest";
     if (initialAppParam === "watchroom") return "video";
     if (initialAppParam === "photos") return "frame";
@@ -80,7 +86,9 @@ export const CredenzaCompanionDeck: React.FC<Props> = ({ hash, onNavigateHash })
     viewModeRef.current = viewMode;
   }, [viewMode]);
 
-  const [videoMounted, setVideoMounted] = useState(() => initialAppParam === "watchroom");
+  const [videoMounted, setVideoMounted] = useState(
+    () => initialAppParam === "watchroom" || Boolean(requestedVideo)
+  );
   useEffect(() => {
     if (viewMode === "video") {
       setVideoMounted(true);
@@ -492,6 +500,27 @@ export const CredenzaCompanionDeck: React.FC<Props> = ({ hash, onNavigateHash })
       }
       if (msg.type === "desk_pad" && msg.pad && typeof msg.pad === "object") {
         applyRemoteDeskPad(msg.pad as MetisDeskPadState);
+        return;
+      }
+      if (msg.type === "play_video" && msg.video && typeof msg.video === "object") {
+        const v = msg.video as Partial<DeskRequestedVideo>;
+        if (typeof v.url === "string" && v.url.trim()) {
+          setViewMode("video");
+          setVideoMounted(true);
+          setRequestedVideo({
+            url: v.url.trim(),
+            title: typeof v.title === "string" && v.title.trim() ? v.title : "Video",
+            channel_name: typeof v.channel_name === "string" ? v.channel_name : undefined,
+            source: typeof v.source === "string" ? v.source : "Sidequest",
+            thumbnail_url: v.thumbnail_url ?? null,
+            nonce: Date.now(),
+          });
+          try {
+            window.focus();
+          } catch {
+            // ignore
+          }
+        }
         return;
       }
       if (msg.type === "set_desk_mode") {
@@ -1189,6 +1218,7 @@ export const CredenzaCompanionDeck: React.FC<Props> = ({ hash, onNavigateHash })
               onPlaybackStart={handleVideoPlaybackStart}
               onPlaybackStop={handleVideoPlaybackStop}
               requestedPreset={requestedVideoPreset}
+              requestedVideo={requestedVideo}
             />
           </div>
         )}

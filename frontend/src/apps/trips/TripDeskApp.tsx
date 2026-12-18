@@ -227,11 +227,11 @@ export const TripDeskApp: React.FC<AppShellProps> = ({ activeTab, onNavigateHash
   }, [activeTrip?.id, activeTrip?.destination_city, activeTrip?.destination_state]);
 
   return (
-    <main className="flex-1 p-4 lg:p-6 max-w-[1600px] w-full mx-auto space-y-5">
+    <main className="flex-1 p-3 sm:p-4 lg:p-6 max-w-[1600px] w-full mx-auto space-y-5">
       {/* Slim Single-Row Header + Popovers */}
-      <div className="bg-[#0d1424] border border-slate-800 rounded-xl px-4 py-2.5 space-y-2.5 text-xs">
+      <div className="bg-[#0d1424] border border-slate-800 rounded-xl px-3 sm:px-4 py-2.5 space-y-2.5 text-xs">
         <div className="flex flex-wrap items-center justify-between gap-2.5">
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto min-w-0">
             <span className="font-semibold text-sky-300 inline-flex items-center gap-1.5">
               <Plane className="w-4 h-4" />
               Wayfinder
@@ -244,7 +244,7 @@ export const TripDeskApp: React.FC<AppShellProps> = ({ activeTab, onNavigateHash
                   setShowEdit(false);
                   setActiveTripId(Number(e.target.value));
                 }}
-                className="px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-700 text-slate-100 font-semibold max-w-[280px]"
+                className="w-full sm:w-auto sm:max-w-[280px] min-w-0 px-2.5 py-1.5 sm:py-1 rounded-lg bg-slate-900 border border-slate-700 text-slate-100 font-semibold"
               >
                 {activeTrips.length > 0 && (
                   <optgroup label="Active Trips">

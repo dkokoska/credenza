@@ -436,6 +436,9 @@ def _build_chef_section(now_et: datetime, *, enabled: bool) -> Dict[str, Any]:
         "enabled": enabled,
         "today_meals": [],
         "tomorrow_meals": [],
+        "hopper_active": [],
+        "hopper_count": 0,
+        "hopper_unsynced_count": 0,
         "expiring_pantry": [],
         "pantry_count": 0,
         "expiring_soon_count": 0,
@@ -446,7 +449,7 @@ def _build_chef_section(now_et: datetime, *, enabled: bool) -> Dict[str, Any]:
 
     chef_conn = None
     try:
-        from ..apps.chef.db import get_chef_connection, list_meal_plan, list_pantry_items
+        from ..apps.chef.db import get_chef_connection, get_dinner_hopper, list_meal_plan, list_pantry_items
 
         chef_conn = get_chef_connection()
         plans = list_meal_plan(chef_conn, start_date=today_str, end_date=tomorrow_str)
@@ -467,6 +470,24 @@ def _build_chef_section(now_et: datetime, *, enabled: bool) -> Dict[str, Any]:
                 section["today_meals"].append(entry)
             else:
                 section["tomorrow_meals"].append(entry)
+
+        hopper = get_dinner_hopper(chef_conn)
+        h_active = list(hopper.get("active") or [])
+        section["hopper_count"] = len(h_active)
+        section["hopper_unsynced_count"] = int(hopper.get("unsynced_count") or 0)
+        section["hopper_active"] = [
+            {
+                "id": int(h["id"]),
+                "recipe_id": h.get("recipe_id"),
+                "title": str((h.get("recipe") or {}).get("title") or h.get("custom_title") or "Dinner").strip(),
+                "use_first": bool(h.get("use_first")),
+                "plan_date": str(h.get("plan_date") or ""),
+                "servings": int(h.get("servings") or 4),
+                "groceries_synced": bool(h.get("groceries_synced_at")),
+                "total_minutes": (h.get("recipe") or {}).get("total_minutes"),
+            }
+            for h in h_active[:6]
+        ]
 
         all_pantry = list_pantry_items(chef_conn)
         expiring = list_pantry_items(chef_conn, expiring_within_days=3)
@@ -582,6 +603,9 @@ def _build_trips_section(now_et: datetime, *, enabled: bool) -> Dict[str, Any]:
     section: Dict[str, Any] = {
         "enabled": enabled,
         "upcoming": [],
+        "bucket_count": 0,
+        "bucket_next": [],
+        "completed_count": 0,
     }
     if not enabled:
         return section
@@ -626,6 +650,46 @@ def _build_trips_section(now_et: datetime, *, enabled: bool) -> Dict[str, Any]:
                 }
             )
         section["upcoming"] = upcoming
+
+        try:
+            bc_row = tconn.execute("SELECT COUNT(*) AS cnt FROM trip_ideas").fetchone()
+            section["bucket_count"] = int(bc_row["cnt"] or 0) if bc_row else 0
+            idea_rows = tconn.execute(
+                """
+                SELECT id, title, destination_city, destination_state, target_season, est_days, priority
+                FROM trip_ideas
+                ORDER BY CASE WHEN priority = 'next' THEN 0 ELSE 1 END, id DESC
+                LIMIT 4
+                """
+            ).fetchall()
+            section["bucket_next"] = [
+                {
+                    "id": int(ir["id"]),
+                    "title": str(ir["title"] or ""),
+                    "destination_city": str(ir["destination_city"] or ""),
+                    "destination_state": str(ir["destination_state"] or ""),
+                    "target_season": str(ir["target_season"] or ""),
+                    "est_days": int(ir["est_days"] or 3),
+                    "priority": str(ir["priority"] or "someday"),
+                }
+                for ir in idea_rows
+            ]
+        except Exception:
+            pass
+
+        try:
+            comp_row = tconn.execute(
+                """
+                SELECT COUNT(*) AS cnt
+                FROM trips
+                WHERE status = 'completed'
+                   OR (COALESCE(status, 'auto') != 'active' AND end_date < ?)
+                """,
+                (today_str,),
+            ).fetchone()
+            section["completed_count"] = int(comp_row["cnt"] or 0) if comp_row else 0
+        except Exception:
+            pass
     except Exception:
         pass
     finally:
@@ -790,6 +854,7 @@ def _query_photos_section_from_db(
     section: Dict[str, Any] = {
         "enabled": True,
         "total_photos": 0,
+        "on_this_day_count": 0,
         "featured": None,
     }
     pconn = None
@@ -845,6 +910,7 @@ def _query_photos_section_from_db(
             if ok:
                 eligible_otd.append((sc, str(r["captured_date"] or ""), pid_r, r))
         eligible_otd.sort(key=lambda item: (item[0], item[1], item[2]), reverse=True)
+        section["on_this_day_count"] = len(eligible_otd)
 
         picked: Optional[Dict[str, Any]] = None
         mode = "featured"
@@ -921,6 +987,7 @@ def _build_photos_section(
     section: Dict[str, Any] = {
         "enabled": enabled,
         "total_photos": 0,
+        "on_this_day_count": 0,
         "featured": None,
     }
     if not enabled:
@@ -1175,9 +1242,14 @@ def build_briefing_spoken_script(payload: Dict[str, Any]) -> str:
     chef = payload.get("chef") or {}
     if chef.get("enabled"):
         meals = chef.get("today_meals") or []
+        hopper_items = chef.get("hopper_active") or []
         exp = chef.get("expiring_pantry") or []
         if meals:
             parts.append(f"Tonight in the kitchen: {meals[0].get('title')}.")
+        elif hopper_items:
+            h_names = ", ".join(str(h.get("title") or "") for h in hopper_items[:3] if h.get("title"))
+            if h_names:
+                parts.append(f"In your Dinner Hopper: {h_names}.")
         if exp:
             names = ", ".join(str(e.get("name") or "") for e in exp[:3] if e.get("name"))
             parts.append(f"Use soon from the fridge: {names}.")
@@ -1358,6 +1430,7 @@ def generate_editors_note(
         },
         "chef": {
             "today_meals": snapshot["chef"].get("today_meals"),
+            "hopper_active": [h.get("title") for h in (snapshot["chef"].get("hopper_active") or [])[:5]],
             "expiring_pantry": snapshot["chef"].get("expiring_pantry"),
             "unchecked_groceries_count": snapshot["chef"].get("unchecked_groceries_count"),
         },
@@ -1534,9 +1607,9 @@ def build_daily_briefing(
                     skipped_ids=set(photos_skipped_list),
                 )
             else:
-                photos_sec = {"enabled": True, "total_photos": 0, "featured": None}
+                photos_sec = {"enabled": True, "total_photos": 0, "on_this_day_count": 0, "featured": None}
         elif not photos_enabled:
-            photos_sec = {"enabled": False, "total_photos": 0, "featured": None}
+            photos_sec = {"enabled": False, "total_photos": 0, "on_this_day_count": 0, "featured": None}
 
         plugin_futs: Dict[str, Any] = {}
         for _plugin in plugins:
@@ -1712,7 +1785,15 @@ def format_daily_briefing_telegram(payload: Dict[str, Any]) -> str:
     chef = payload.get("chef") or {}
     if chef.get("enabled"):
         meals = chef.get("today_meals") or []
-        meal_txt = ", ".join(m["title"] for m in meals[:3]) if meals else "No meal planned tonight"
+        hopper_items = chef.get("hopper_active") or []
+        if meals:
+            meal_txt = ", ".join(m["title"] for m in meals[:3])
+        elif hopper_items:
+            meal_txt = f"Hopper ({len(hopper_items)}): " + ", ".join(
+                str(h.get("title") or "") for h in hopper_items[:3] if h.get("title")
+            )
+        else:
+            meal_txt = "No meal planned tonight"
         exp = chef.get("expiring_pantry") or []
         exp_txt = f" · Expiring soon ({len(exp)}): " + ", ".join(e["name"] for e in exp[:4]) if exp else ""
         lines.append(f"**Chef:** {meal_txt}{exp_txt}")

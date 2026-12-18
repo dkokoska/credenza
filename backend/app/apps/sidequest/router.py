@@ -76,8 +76,10 @@ from .models import (
     SidequestQuestCreate,
     SidequestQuestItem,
     SidequestQuestUpdate,
+    SidequestQuestVideosToggleRequest,
     SidequestRecipeCreate,
     SidequestRecipeItem,
+    SidequestReconRequest,
     SidequestResourceFinderRequest,
     SidequestResourceFinderResponse,
     SidequestSaveSyncRequest,
@@ -93,6 +95,8 @@ from .models import (
     SidequestSteamScanResponse,
     SidequestSteamSettingsSaveRequest,
     SidequestSteamSyncRequest,
+    SidequestTasteDiscoverRequest,
+    SidequestTasteHydrateRequest,
     SidequestTechCreate,
     SidequestTechItem,
     SidequestTechUpdate,
@@ -103,15 +107,23 @@ from .models import (
     SidequestWishlistUpdateRequest,
     SidequestWorkspaceResponse,
 )
+from .taste_matrix import (
+    compute_taste_profile,
+    discover_by_mechanics,
+    hydrate_library_mechanics,
+)
 from .video_zone import (
     add_video_channel,
     add_watch_later,
     delete_video_channel,
+    find_quest_walkthrough_videos,
     get_game_videos,
+    get_quest_videos_enabled,
     get_video_zone_feed,
     list_video_channels,
     list_watch_later,
     remove_watch_later,
+    set_quest_videos_enabled,
     update_video_channel,
 )
 
@@ -1073,6 +1085,35 @@ def probe_sidequest_steam_game(req: SidequestSteamProbeRequest):
     return _probe_steam_game_install(req.install_path, req.game_name)
 
 
+@router.post("/library/mapgenie-sweep")
+def run_sidequest_mapgenie_sweep(overwrite: bool = Query(default=False)) -> Dict[str, Any]:
+    from .mapgenie_catalog import sweep_library_mapgenie
+
+    conn = get_sidequest_connection()
+    try:
+        return sweep_library_mapgenie(conn, overwrite=overwrite)
+    finally:
+        conn.close()
+
+
+@router.post("/recon")
+def run_sidequest_pre_import_recon(payload: SidequestReconRequest) -> Dict[str, Any]:
+    from .recon import build_pre_import_recon
+
+    conn = get_sidequest_connection()
+    try:
+        return build_pre_import_recon(
+            conn,
+            library_id=payload.library_id,
+            game_name=payload.game_name,
+            install_path=payload.install_path,
+            deep_ue_peek=payload.deep_ue_peek,
+            probe_fn=_probe_steam_game_install,
+        )
+    finally:
+        conn.close()
+
+
 @router.get("/games/{game_id}/export")
 def export_sidequest_game_pack(game_id: str) -> Dict[str, Any]:
     conn = get_sidequest_connection()
@@ -1504,6 +1545,8 @@ def patch_sidequest_library_entry(item_id: int, payload: SidequestLibraryUpdateR
             collections=payload.collections,
             notes=payload.notes,
             hidden=payload.hidden,
+            mapgenie_url=payload.mapgenie_url,
+            taste_stance=payload.taste_stance,
         )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
@@ -1787,5 +1830,98 @@ def delete_sidequest_watch_later(video_key: str) -> Dict[str, Any]:
     try:
         removed = remove_watch_later(conn, video_key)
         return {"deleted": removed, "video_key": video_key}
+    finally:
+        conn.close()
+
+
+# ---------------------------------------------------------------------------
+# Quest-to-YouTube Walkthrough Guides (Per-Game Toggle + 7-Day Cache)
+# ---------------------------------------------------------------------------
+
+
+@router.get("/games/{game_id}/quest-videos/settings")
+def read_sidequest_quest_videos_settings(game_id: str) -> Dict[str, Any]:
+    conn = get_sidequest_connection()
+    try:
+        return {"game_id": game_id, "enabled": get_quest_videos_enabled(conn, game_id)}
+    finally:
+        conn.close()
+
+
+@router.put("/games/{game_id}/quest-videos/settings")
+def save_sidequest_quest_videos_settings(
+    game_id: str,
+    payload: SidequestQuestVideosToggleRequest,
+) -> Dict[str, Any]:
+    conn = get_sidequest_connection()
+    try:
+        enabled = set_quest_videos_enabled(conn, game_id, payload.enabled)
+        return {"game_id": game_id, "enabled": enabled}
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.get("/games/{game_id}/quests/{quest_id}/videos")
+def fetch_sidequest_quest_walkthrough_videos(
+    game_id: str,
+    quest_id: str,
+    force: bool = Query(default=False),
+) -> Dict[str, Any]:
+    conn = get_sidequest_connection()
+    try:
+        return find_quest_walkthrough_videos(conn, game_id, quest_id, force=force)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    finally:
+        conn.close()
+
+
+# ---------------------------------------------------------------------------
+# Game Mechanics Matrix & Taste Lab
+# ---------------------------------------------------------------------------
+
+
+@router.get("/taste/profile")
+def read_sidequest_taste_profile() -> Dict[str, Any]:
+    conn = get_sidequest_connection()
+    try:
+        return compute_taste_profile(conn)
+    finally:
+        conn.close()
+
+
+@router.post("/taste/hydrate")
+def run_sidequest_taste_hydrate(payload: SidequestTasteHydrateRequest) -> Dict[str, Any]:
+    conn = get_sidequest_connection()
+    try:
+        return hydrate_library_mechanics(
+            conn,
+            include_igdb=payload.include_igdb,
+            include_steamspy=payload.include_steamspy,
+            steamspy_limit=payload.steamspy_limit,
+            force=payload.force,
+        )
+    finally:
+        conn.close()
+
+
+@router.post("/taste/discover")
+def run_sidequest_taste_discover(payload: SidequestTasteDiscoverRequest) -> Dict[str, Any]:
+    conn = get_sidequest_connection()
+    try:
+        return discover_by_mechanics(
+            conn,
+            want_mechanics=payload.want_mechanics,
+            exclude_mechanics=payload.exclude_mechanics,
+            scope=payload.scope,
+            unplayed_only=payload.unplayed_only,
+            installed_only=payload.installed_only,
+            max_ttb_hr=payload.max_ttb_hr,
+            min_rating=payload.min_rating,
+            use_dna_boost=payload.use_dna_boost,
+            limit=payload.limit,
+        )
     finally:
         conn.close()

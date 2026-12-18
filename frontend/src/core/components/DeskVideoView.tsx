@@ -23,6 +23,7 @@ import { sitroomApi } from "../../apps/sitroom/api";
 import { api as stocksApi } from "../../apps/stocks/api";
 import { coreApi } from "../api";
 import type { DeskSurfaceTheme } from "../desk/deskThemes";
+import type { DeskRequestedVideo } from "../desk/deskVideoBridge";
 import type { DeskLiveStreamPreset } from "../types";
 
 export type DeskVideoTheme = DeskSurfaceTheme;
@@ -34,6 +35,7 @@ interface DeskVideoViewProps {
   onPlaybackStart?: (info: { title: string; subtitle?: string }) => void;
   onPlaybackStop?: () => void;
   requestedPreset?: { presetId: string; nonce: number } | null;
+  requestedVideo?: DeskRequestedVideo | null;
 }
 
 type FeedSourceFilter = "Live247" | "All" | "Alpha" | "Gaming" | "SitRoom" | "Baseball" | "Kitchen" | "Pins";
@@ -354,6 +356,7 @@ export const DeskVideoView: React.FC<DeskVideoViewProps> = ({
   onPlaybackStart,
   onPlaybackStop,
   requestedPreset = null,
+  requestedVideo = null,
 }) => {
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [leftTab, setLeftTab] = useState<"live247" | "pins">("live247");
@@ -739,6 +742,23 @@ export const DeskVideoView: React.FC<DeskVideoViewProps> = ({
       void playLivePreset(found, false);
     }
   }, [requestedPreset, livePresets]);
+
+  const prevRequestedVideoNonceRef = useRef<number>(-1);
+  useEffect(() => {
+    if (!requestedVideo || !requestedVideo.url) return;
+    if (requestedVideo.nonce === prevRequestedVideoNonceRef.current) return;
+    prevRequestedVideoNonceRef.current = requestedVideo.nonce;
+    setStreamError(null);
+    setHlsError(null);
+    startPlayback({
+      title: requestedVideo.title,
+      url: requestedVideo.url,
+      source: requestedVideo.source || "Sidequest",
+      channel_name: requestedVideo.channel_name,
+      thumbnail_url: requestedVideo.thumbnail_url ?? null,
+      autoplay: true,
+    });
+  }, [requestedVideo, startPlayback]);
 
   const playPinnedItem = async (pin: PinnedVideoItem) => {
     setStreamError(null);

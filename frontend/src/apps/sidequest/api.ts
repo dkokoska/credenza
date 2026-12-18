@@ -22,12 +22,15 @@ import type {
   SidequestLibraryListResponse,
   SidequestLivePositionPushPayload,
   SidequestLivePositionResponse,
+  SidequestMapgenieSweepResponse,
   SidequestNewsItem,
   SidequestPinItem,
   SidequestPlayTonightResponse,
   SidequestQuestItem,
   SidequestQuestStep,
+  SidequestQuestVideosResponse,
   SidequestRecipeItem,
+  SidequestReconResponse,
   SidequestResourceFinderResponse,
   SidequestSaveDiscoverResponse,
   SidequestSaveSyncRequest,
@@ -40,6 +43,8 @@ import type {
   SidequestSteamSettings,
   SidequestSteamSyncResponse,
   SidequestSubMap,
+  SidequestTasteDiscoverResponse,
+  SidequestTasteProfileResponse,
   SidequestTechItem,
   SidequestVideoChannel,
   SidequestVideoFeedResponse,
@@ -327,7 +332,14 @@ export const sidequestApi = {
 
   updateQuest: (
     questId: string,
-    patch: { status?: string; steps?: SidequestQuestStep[]; notes?: string }
+    patch: {
+      status?: string;
+      steps?: SidequestQuestStep[];
+      notes?: string;
+      video_url?: string;
+      video_id?: string;
+      video_title?: string;
+    }
   ) =>
     request<SidequestQuestItem>(`/api/sidequest/quests/${encodeURIComponent(questId)}`, {
       method: "PATCH",
@@ -514,11 +526,13 @@ export const sidequestApi = {
     patch: Partial<{
       status: string;
       priority: number;
-      user_rating: number;
+      user_rating: number | null;
       tags: string[];
       collections: string[];
       notes: string;
       hidden: boolean;
+      mapgenie_url: string;
+      taste_stance: "" | "loved" | "bounced";
     }>
   ) =>
     request<SidequestLibraryGameItem>(`/api/sidequest/library/${itemId}`, {
@@ -766,4 +780,81 @@ export const sidequestApi = {
       `/api/sidequest/videos/watch-later/${encodeURIComponent(videoKey)}`,
       { method: "DELETE" }
     ),
+
+  sweepMapgenie: (overwrite = false) =>
+    request<SidequestMapgenieSweepResponse>(
+      `/api/sidequest/library/mapgenie-sweep${overwrite ? "?overwrite=true" : ""}`,
+      { method: "POST" }
+    ),
+
+  runRecon: (payload: {
+    library_id?: number;
+    game_name?: string;
+    install_path?: string;
+    deep_ue_peek?: boolean;
+  }) =>
+    request<SidequestReconResponse>("/api/sidequest/recon", {
+      method: "POST",
+      body: JSON.stringify(payload),
+      timeoutMs: 35_000,
+    }),
+
+  getQuestVideosSettings: (gameId: string) =>
+    request<{ game_id: string; enabled: boolean }>(
+      `/api/sidequest/games/${encodeURIComponent(gameId)}/quest-videos/settings`
+    ),
+
+  setQuestVideosSettings: (gameId: string, enabled: boolean) =>
+    request<{ game_id: string; enabled: boolean }>(
+      `/api/sidequest/games/${encodeURIComponent(gameId)}/quest-videos/settings`,
+      {
+        method: "PUT",
+        body: JSON.stringify({ enabled }),
+      }
+    ),
+
+  getQuestWalkthroughVideos: (gameId: string, questId: string, force = false) =>
+    request<SidequestQuestVideosResponse>(
+      `/api/sidequest/games/${encodeURIComponent(gameId)}/quests/${encodeURIComponent(questId)}/videos${
+        force ? "?force=true" : ""
+      }`,
+      { timeoutMs: 25_000 }
+    ),
+
+  getTasteProfile: () =>
+    request<SidequestTasteProfileResponse>("/api/sidequest/taste/profile"),
+
+  hydrateTasteMechanics: (payload: {
+    include_igdb?: boolean;
+    include_steamspy?: boolean;
+    steamspy_limit?: number;
+    force?: boolean;
+  }) =>
+    request<{
+      igdb_updated: number;
+      steamspy_updated: number;
+      mechanics_recomputed: number;
+      errors: string[];
+    }>("/api/sidequest/taste/hydrate", {
+      method: "POST",
+      body: JSON.stringify(payload),
+      timeoutMs: 120_000,
+    }),
+
+  discoverByMechanics: (payload: {
+    want_mechanics: string[];
+    exclude_mechanics: string[];
+    scope: string;
+    unplayed_only?: boolean;
+    installed_only?: boolean;
+    max_ttb_hr?: number | null;
+    min_rating?: number;
+    use_dna_boost?: boolean;
+    limit?: number;
+  }) =>
+    request<SidequestTasteDiscoverResponse>("/api/sidequest/taste/discover", {
+      method: "POST",
+      body: JSON.stringify(payload),
+      timeoutMs: 30_000,
+    }),
 };

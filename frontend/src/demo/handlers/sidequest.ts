@@ -7,12 +7,17 @@ import type {
   SidequestHubOverviewResponse,
   SidequestJournalItem,
   SidequestLibraryGameItem,
+  SidequestMapgenieSweepResponse,
   SidequestNewsItem,
   SidequestPinItem,
   SidequestPlayTonightResponse,
   SidequestQuestItem,
+  SidequestQuestVideosResponse,
   SidequestRecipeItem,
+  SidequestReconResponse,
   SidequestShoppingItem,
+  SidequestTasteDiscoverResponse,
+  SidequestTasteProfileResponse,
   SidequestTechItem,
   SidequestVideoFeedResponse,
   SidequestVideoItem,
@@ -39,6 +44,7 @@ interface SidequestDemoState {
   journal: Record<string, SidequestJournalItem[]>;
   shopping: SidequestShoppingItem[];
   watchLaterKeys: string[];
+  questVideosEnabled?: Record<string, boolean>;
 }
 
 function buildInitialSidequestState(): SidequestDemoState {
@@ -396,6 +402,224 @@ export function handleSidequestDemoRequest(req: DemoParsedRequest): unknown | un
     return { items };
   }
 
+  if (path === "/api/sidequest/library/mapgenie-sweep" && method === "POST") {
+    let matched = 0;
+    let updated = 0;
+    const samples: { title: string; url: string; embed_url: string }[] = [];
+    for (const g of st.library) {
+      const lower = g.title.toLowerCase();
+      let slug = "";
+      if (lower.includes("elden ring")) slug = "elden-ring";
+      else if (lower.includes("baldur")) slug = "baldurs-gate-3";
+      if (slug) {
+        matched += 1;
+        const url = `https://mapgenie.io/${slug}/maps/world`;
+        const embedUrl = `https://mapgenie.io/${slug}/maps/world?embed=light`;
+        if (!g.mapgenie_url) {
+          g.mapgenie_url = url;
+          g.updated_at = nowIso();
+          updated += 1;
+        }
+        samples.push({ title: g.title, url, embed_url: embedUrl });
+      }
+    }
+    saveSqState(st);
+    return {
+      total_library: st.library.length,
+      matched_library: matched,
+      updated_library: updated,
+      updated_companions: 0,
+      catalog_size: 112,
+      sample_matches: samples,
+    } as SidequestMapgenieSweepResponse;
+  }
+
+  if (path === "/api/sidequest/recon" && method === "POST") {
+    const p = (body || {}) as { library_id?: number; game_name?: string; install_path?: string };
+    const lib = p.library_id ? st.library.find((g) => g.id === p.library_id) : undefined;
+    const gameName = p.game_name || lib?.title || "Chronicles of Starfall";
+    const mgUrl = lib?.mapgenie_url || (gameName.toLowerCase().includes("elden") ? "https://mapgenie.io/elden-ring/maps/world" : "");
+    return {
+      game_name: gameName,
+      install_path: p.install_path || lib?.install_path || "",
+      verdict_badge: mgUrl ? "Great Match (MapGenie + Wiki)" : "Wiki + AI Ready",
+      verdict_summary: "Demo recon scan checked curated MapGenie coverage, local install structure, and public MediaWiki endpoints.",
+      what_you_can_grab: [
+        ...(mgUrl ? ["Embedded interactive MapGenie atlas ready on promote"] : []),
+        "Community wiki tables & quest progression notes",
+        "AI-structured starter pins, crafting tree, and quest tracker",
+      ],
+      disk_probe: null,
+      ue_peek: { available: false, note: "UE5 local peek runs on the desktop backend." },
+      mapgenie: {
+        found: Boolean(mgUrl),
+        source: mgUrl ? "catalog" : "",
+        title: mgUrl ? gameName : "",
+        url: mgUrl,
+        embed_url: mgUrl ? `${mgUrl}?embed=light` : "",
+      },
+      wiki: {
+        found: true,
+        best: { host: "wiki.gg", url: "https://wiki.gg", article_count: 1420 },
+        sources: [{ host: "wiki.gg", url: "https://wiki.gg", article_count: 1420 }],
+      },
+    } as SidequestReconResponse;
+  }
+
+  if (path === "/api/sidequest/taste/profile" && method === "GET") {
+    const buckets = [
+      { id: "core_loops", label: "Core Loops" },
+      { id: "combat_gameplay", label: "Combat & Gameplay" },
+      { id: "progression", label: "Progression & Builds" },
+      { id: "world_pacing", label: "World & Pacing" },
+      { id: "mode_camera", label: "Mode & Camera" },
+    ];
+    const mechanics = [
+      { id: "open_world", label: "Open World", bucket: "core_loops", short_desc: "Seamless maps & free exploration." },
+      { id: "survival_crafting", label: "Survival Crafting", bucket: "core_loops", short_desc: "Gather, survive & craft." },
+      { id: "base_building", label: "Base Building", bucket: "core_loops", short_desc: "Build your settlement." },
+      { id: "loot_chase", label: "Loot Chase", bucket: "core_loops", short_desc: "Farm rarity tiers & rolls." },
+      { id: "exploration_discovery", label: "Exploration & Secrets", bucket: "core_loops", short_desc: "Hidden shrines & lore." },
+      { id: "action_combat", label: "Real-Time Action", bucket: "combat_gameplay", short_desc: "Parry, dodge & combos." },
+      { id: "tactical_turn_based", label: "Tactical Turn-Based", bucket: "combat_gameplay", short_desc: "Thoughtful grid combat." },
+      { id: "roguelite_runs", label: "Roguelite Runs", bucket: "combat_gameplay", short_desc: "Repeatable quick runs." },
+      { id: "deep_builds", label: "Deep Buildcrafting", bucket: "progression", short_desc: "Skill trees & synergies." },
+      { id: "story_choices", label: "Choices & Narrative", bucket: "progression", short_desc: "Branching story arcs." },
+      { id: "companion_party", label: "Companions & Party", bucket: "progression", short_desc: "Recruit & bond allies." },
+      { id: "dark_fantasy", label: "Dark / High Fantasy", bucket: "world_pacing", short_desc: "Magic, steel & ruins." },
+      { id: "short_sessions", label: "Short Sessions (<15h)", bucket: "world_pacing", short_desc: "Tight evening bursts." },
+      { id: "solo_friendly", label: "Solo-Friendly", bucket: "mode_camera", short_desc: "Great standalone play." },
+      { id: "coop_multiplayer", label: "Co-op & Friends", bucket: "mode_camera", short_desc: "Play together online." },
+    ];
+    return {
+      buckets,
+      mechanics,
+      coverage: {
+        total: st.library.length,
+        with_mechanics: st.library.length,
+        with_igdb_keywords: st.library.length,
+        with_steam_tags: 2,
+        rated_count: st.library.filter((g) => g.user_rating != null).length,
+        loved_count: st.library.filter((g) => g.taste_stance === "loved").length,
+        bounced_count: st.library.filter((g) => g.taste_stance === "bounced").length,
+      },
+      dna_ranking: [
+        { id: "open_world", label: "Open World", bucket: "core_loops", score: 12.4, game_count: 3, total_hours: 185 },
+        { id: "action_combat", label: "Real-Time Action", bucket: "combat_gameplay", score: 10.1, game_count: 3, total_hours: 162 },
+        { id: "deep_builds", label: "Deep Buildcrafting", bucket: "progression", score: 9.2, game_count: 4, total_hours: 210 },
+        { id: "story_choices", label: "Choices & Narrative", bucket: "progression", score: 7.4, game_count: 2, total_hours: 94 },
+        { id: "exploration_discovery", label: "Exploration & Secrets", bucket: "core_loops", score: 6.8, game_count: 3, total_hours: 140 },
+        { id: "dark_fantasy", label: "Dark / High Fantasy", bucket: "world_pacing", score: 6.1, game_count: 3, total_hours: 170 },
+      ],
+      top_backlog_gems: [],
+    } as SidequestTasteProfileResponse;
+  }
+
+  if (path === "/api/sidequest/taste/hydrate" && method === "POST") {
+    return {
+      igdb_updated: st.library.length,
+      steamspy_updated: 0,
+      mechanics_recomputed: st.library.length,
+      errors: [],
+    };
+  }
+
+  if (path === "/api/sidequest/taste/discover" && method === "POST") {
+    const p = (body || {}) as {
+      want_mechanics?: string[];
+      exclude_mechanics?: string[];
+      scope?: string;
+      unplayed_only?: boolean;
+      installed_only?: boolean;
+    };
+    const want = p.want_mechanics || [];
+    const sc = p.scope || "all";
+    const sampleCatalog = [
+      ...st.library.map((g, idx) => ({
+        source: "backlog" as const,
+        id: g.id,
+        igdb_id: g.igdb_id,
+        steam_appid: g.steam_appid,
+        title: g.title,
+        cover_image_url: g.cover_image_url || g.header_image_url,
+        header_image_url: g.header_image_url,
+        status: g.status,
+        installed: g.installed,
+        playtime_hours: g.playtime_hours,
+        user_rating: g.user_rating,
+        taste_stance: g.taste_stance || "",
+        critic_score: g.critic_score,
+        ttb_normally_hr: g.ttb_normally_hr,
+        release_year: (g.release_date || "").slice(0, 4),
+        match_pct: Math.max(58, 94 - idx * 8),
+        score: 94 - idx * 8,
+        mechanics:
+          idx === 0
+            ? ["open_world", "action_combat", "deep_builds", "dark_fantasy", "solo_friendly"]
+            : idx === 1
+            ? ["tactical_turn_based", "story_choices", "companion_party", "deep_builds"]
+            : idx === 2
+            ? ["open_world", "survival_crafting", "base_building", "exploration_discovery", "coop_multiplayer"]
+            : ["roguelite_runs", "action_combat", "short_sessions", "solo_friendly"],
+        matched_mechanics: [] as string[],
+        excluded_hits: [] as string[],
+        similar_to: idx === 2 ? ["Enshrouded", "Palworld"] : [],
+        summary: g.short_description,
+        steam_search_url: "",
+        companion_game_id: g.companion_game_id,
+      })),
+      {
+        source: "igdb" as const,
+        igdb_id: 299999,
+        steam_appid: null,
+        title: "Dragons of the Ashveil",
+        cover_image_url: getDemoCardSvg("Ashveil", "IGDB NEW", "#22d3ee"),
+        header_image_url: "",
+        status: "",
+        installed: false,
+        playtime_hours: 0,
+        user_rating: null,
+        taste_stance: "",
+        critic_score: 89,
+        ttb_normally_hr: 48,
+        release_year: "2026",
+        match_pct: 91,
+        score: 91,
+        mechanics: ["open_world", "survival_crafting", "base_building", "action_combat", "dark_fantasy", "coop_multiplayer"],
+        matched_mechanics: [] as string[],
+        excluded_hits: [] as string[],
+        similar_to: ["Chronicles of Starfall"],
+        summary: "Unowned demo discovery matching your open-world crafting & action DNA.",
+        steam_search_url: "https://store.steampowered.com/search/?term=Dragons+of+the+Ashveil",
+        companion_game_id: "",
+      },
+    ];
+
+    const filtered = sampleCatalog
+      .filter((it) => {
+        if (sc !== "all" && it.source !== sc) return false;
+        if (p.installed_only && !it.installed) return false;
+        if (p.unplayed_only && it.playtime_hours >= 2) return false;
+        if (want.length > 0 && !want.some((w) => it.mechanics.includes(w))) return false;
+        return true;
+      })
+      .map((it) => ({
+        ...it,
+        matched_mechanics: want.filter((w) => it.mechanics.includes(w)),
+      }));
+
+    return {
+      results: filtered,
+      counts: {
+        backlog: filtered.filter((x) => x.source === "backlog").length,
+        wishlist: 0,
+        igdb: filtered.filter((x) => x.source === "igdb").length,
+      },
+      igdb_live_used: sc === "all" || sc === "igdb",
+      igdb_error: "",
+    } as SidequestTasteDiscoverResponse;
+  }
+
   if (path === "/api/sidequest/library/enrich-job" || path === "/api/sidequest/library/enrich-job/start" || path === "/api/sidequest/library/enrich-job/stop") {
     return {
       running: false,
@@ -686,6 +910,73 @@ export function handleSidequestDemoRequest(req: DemoParsedRequest): unknown | un
         raw_materials: r.ingredients.map((ing) => ({ item_name: ing.item_name, total_needed: ing.qty * qty, owned: 0, remaining: ing.qty * qty, gather_sources: r.gather_sources })),
         steps: [{ recipe_id: r.id, item_name: r.name, station: r.station, skill_req: r.skill_req, depth: 0, needed_qty: qty, owned: 0, net_needed: qty, batches: qty, produced_qty: qty, leftover_qty: 0, step_time_sec: r.craft_time_sec * qty }],
       };
+    }
+
+    if (tail === "/quest-videos/settings") {
+      const map = st.questVideosEnabled || {};
+      if (method === "PUT") {
+        const p = (body || {}) as { enabled?: boolean };
+        map[game.id] = Boolean(p.enabled);
+        st.questVideosEnabled = map;
+        saveSqState(st);
+      }
+      return {
+        game_id: game.id,
+        enabled: map[game.id] ?? game.id === "crimson-desert",
+      };
+    }
+
+    const qVideosMatch = tail.match(/^\/quests\/([^/]+)\/videos$/);
+    if (qVideosMatch && method === "GET") {
+      const q = gQuests.find((x) => x.id === qVideosMatch[1]);
+      if (q) {
+        return {
+          quest_id: q.id,
+          game_id: game.id,
+          query: `${game.name} ${q.title} walkthrough guide`,
+          cached: false,
+          pinned: q.video_id
+            ? {
+                video_id: q.video_id,
+                video_url: q.video_url || `https://www.youtube.com/watch?v=${q.video_id}`,
+                video_title: q.video_title || q.title,
+              }
+            : null,
+          videos: [
+            {
+              video_key: "yt:dQw4w9WgXcQ",
+              video_id: "dQw4w9WgXcQ",
+              source: "youtube",
+              title: `${game.name} — ${q.title} Full Walkthrough & Tips`,
+              channel_name: "Fextralife (Demo)",
+              duration_text: "12:44",
+              view_count_text: "48K views",
+              published_text: "2 weeks ago",
+              thumbnail_url: getDemoCardSvg(q.title, "GUIDE 12:44", "#fb7185"),
+              watch_url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+              embed_kind: "youtube",
+              embed_target: "dQw4w9WgXcQ",
+              from_subscribed: true,
+            },
+            {
+              video_key: "yt:M7lc1UVf-VE",
+              video_id: "M7lc1UVf-VE",
+              source: "youtube",
+              title: `${q.title} — All Loot & Hidden Route Guide`,
+              channel_name: "Mortismal Gaming (Demo)",
+              duration_text: "08:19",
+              view_count_text: "19K views",
+              published_text: "5 days ago",
+              thumbnail_url: getDemoCardSvg("Hidden Route", "GUIDE 08:19", "#f59e0b"),
+              watch_url: "https://www.youtube.com/watch?v=M7lc1UVf-VE",
+              embed_kind: "youtube",
+              embed_target: "M7lc1UVf-VE",
+              from_subscribed: false,
+            },
+          ],
+          error: "",
+        } as SidequestQuestVideosResponse;
+      }
     }
 
     const qMatch = tail.match(/^\/quests\/([^/]+)$/);

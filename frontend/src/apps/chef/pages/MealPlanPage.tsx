@@ -496,7 +496,7 @@ export const MealPlanPage: React.FC<Props> = ({ onOpenCook, onNavigateHash }) =>
           <button
             type="button"
             onClick={() => setViewMode("hopper")}
-            className={`px-3 py-1.5 rounded-xl text-xs font-semibold border flex items-center gap-1.5 transition ${
+            className={`px-3 py-2 sm:py-1.5 rounded-xl text-xs font-semibold border flex items-center gap-1.5 transition touch-manipulation ${
               viewMode === "hopper"
                 ? "bg-orange-500/20 border-orange-500/45 text-orange-200"
                 : "bg-[#0d1424] border-slate-800 text-slate-400 hover:text-slate-200"
@@ -512,7 +512,7 @@ export const MealPlanPage: React.FC<Props> = ({ onOpenCook, onNavigateHash }) =>
           <button
             type="button"
             onClick={() => setViewMode("calendar")}
-            className={`px-3 py-1.5 rounded-xl text-xs font-semibold border flex items-center gap-1.5 transition ${
+            className={`px-3 py-2 sm:py-1.5 rounded-xl text-xs font-semibold border flex items-center gap-1.5 transition touch-manipulation ${
               viewMode === "calendar"
                 ? "bg-orange-500/20 border-orange-500/45 text-orange-200"
                 : "bg-[#0d1424] border-slate-800 text-slate-400 hover:text-slate-200"
@@ -528,7 +528,7 @@ export const MealPlanPage: React.FC<Props> = ({ onOpenCook, onNavigateHash }) =>
           </button>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto justify-between sm:justify-end">
           {viewMode === "calendar" && (
             <div className="flex items-center bg-[#0d1424] border border-slate-800 rounded-xl overflow-hidden">
               <button
@@ -562,7 +562,7 @@ export const MealPlanPage: React.FC<Props> = ({ onOpenCook, onNavigateHash }) =>
               type="button"
               onClick={() => handleBuildGroceries()}
               disabled={busyAction === "groceries"}
-              className="px-3.5 py-1.5 rounded-xl bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-400 hover:to-amber-400 text-slate-950 font-bold text-xs flex items-center gap-1.5 transition"
+              className="px-3.5 py-2 sm:py-1.5 rounded-xl bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-400 hover:to-amber-400 text-slate-950 font-bold text-xs flex items-center gap-1.5 transition touch-manipulation"
             >
               {busyAction === "groceries" ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -575,7 +575,7 @@ export const MealPlanPage: React.FC<Props> = ({ onOpenCook, onNavigateHash }) =>
             <button
               type="button"
               onClick={() => onNavigateHash("#/chef/groceries")}
-              className="px-3 py-1.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-200 font-semibold text-xs flex items-center gap-1.5 transition"
+              className="px-3 py-2 sm:py-1.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-200 font-semibold text-xs flex items-center gap-1.5 transition touch-manipulation"
             >
               <Check className="w-3.5 h-3.5" />
               Groceries Synced
@@ -586,7 +586,7 @@ export const MealPlanPage: React.FC<Props> = ({ onOpenCook, onNavigateHash }) =>
             <button
               type="button"
               onClick={() => setToolsOpen((v) => !v)}
-              className="px-3 py-1.5 rounded-xl bg-[#0d1424] hover:bg-slate-800 border border-slate-700 text-xs font-medium text-slate-200 flex items-center gap-1.5 transition"
+              className="px-3 py-2 sm:py-1.5 rounded-xl bg-[#0d1424] hover:bg-slate-800 border border-slate-700 text-xs font-medium text-slate-200 flex items-center gap-1.5 transition touch-manipulation"
             >
               <Wrench className="w-3.5 h-3.5 text-orange-400" />
               Tools
@@ -796,11 +796,11 @@ export const MealPlanPage: React.FC<Props> = ({ onOpenCook, onNavigateHash }) =>
           {/* Quick-Add Dinner Bar */}
           <div className="relative" ref={quickBoxRef}>
             <form onSubmit={handleQuickAddFreeText} className="flex items-center gap-2">
-              <div className="relative flex-1">
+              <div className="relative flex-1 min-w-0">
                 <Search className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   type="text"
-                  placeholder="+ Add dinner (type any meal + Enter, or search your recipe vault)..."
+                  placeholder="+ Add dinner (type meal + Enter, or search vault)..."
                   value={quickQuery}
                   onFocus={() => {
                     if (quickQuery.trim()) setQuickDropdownOpen(true);
@@ -818,10 +818,11 @@ export const MealPlanPage: React.FC<Props> = ({ onOpenCook, onNavigateHash }) =>
               <button
                 type="submit"
                 disabled={!quickQuery.trim()}
-                className="px-3.5 py-2.5 rounded-xl bg-orange-500 hover:bg-orange-400 disabled:opacity-40 text-slate-950 font-bold text-xs flex items-center gap-1.5 transition shrink-0"
+                className="px-3 sm:px-3.5 py-2.5 rounded-xl bg-orange-500 hover:bg-orange-400 disabled:opacity-40 text-slate-950 font-bold text-xs flex items-center gap-1.5 transition shrink-0 touch-manipulation"
               >
                 <Plus className="w-4 h-4" />
-                Add Dinner
+                <span className="hidden sm:inline">Add Dinner</span>
+                <span className="sm:hidden">Add</span>
               </button>
             </form>
 

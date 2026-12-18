@@ -3,11 +3,13 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 import json
+import os
 import re
 import sqlite3
 import threading
 import time
 from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import quote_plus
 
 import requests
 
@@ -1246,4 +1248,302 @@ def get_game_videos(
         "youtube": youtube_matches,
         "twitch": twitch_matches,
         "saved": saved_matches,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Quest-to-YouTube Walkthrough Guides (Per-Game Toggle + 7-Day Cache)
+# ---------------------------------------------------------------------------
+
+_QUEST_VIDEO_CACHE_TTL_SEC = 7 * 86400
+_YT_VIDEO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
+_YT_INITIAL_DATA_RE = re.compile(r"var\s+ytInitialData\s*=\s*(\{.+?\})\s*;\s*</script>", re.DOTALL)
+_YT_INITIAL_DATA_ALT_RE = re.compile(r"window\[\"ytInitialData\"\]\s*=\s*(\{.+?\})\s*;\s*", re.DOTALL)
+_QUEST_STOPWORDS = {
+    "the", "and", "for", "with", "from", "into", "that", "this", "what", "when",
+    "where", "quest", "main", "side", "story", "part", "act", "chapter", "find",
+    "talk", "meet", "kill", "defeat", "clear", "explore", "help", "save", "take",
+}
+
+
+def _extract_yt_text(node: Any) -> str:
+    if not isinstance(node, dict):
+        return ""
+    simple = node.get("simpleText")
+    if isinstance(simple, str) and simple.strip():
+        return simple.strip()
+    runs = node.get("runs")
+    if isinstance(runs, list):
+        text = "".join(str(r.get("text") or "") for r in runs if isinstance(r, dict)).strip()
+        if text:
+            return text
+    return ""
+
+
+def _iter_video_renderers(obj: Any):
+    if isinstance(obj, dict):
+        vr = obj.get("videoRenderer")
+        if isinstance(vr, dict):
+            yield vr
+        for val in obj.values():
+            if isinstance(val, (dict, list)):
+                yield from _iter_video_renderers(val)
+    elif isinstance(obj, list):
+        for item in obj:
+            if isinstance(item, (dict, list)):
+                yield from _iter_video_renderers(item)
+
+
+def parse_youtube_search_html(html_text: str, limit: int = 4) -> List[Dict[str, Any]]:
+    if not html_text:
+        return []
+    payload: Any = None
+    for rx in (_YT_INITIAL_DATA_RE, _YT_INITIAL_DATA_ALT_RE):
+        m = rx.search(html_text)
+        if m:
+            try:
+                payload = json.loads(m.group(1))
+                break
+            except Exception:
+                continue
+
+    results: List[Dict[str, Any]] = []
+    seen: set[str] = set()
+    max_items = max(1, min(20, int(limit or 4)))
+
+    if isinstance(payload, dict):
+        for vr in _iter_video_renderers(payload):
+            vid = str(vr.get("videoId") or "").strip()
+            if not _YT_VIDEO_ID_RE.match(vid) or vid in seen:
+                continue
+            title = _extract_yt_text(vr.get("title"))
+            if not title:
+                continue
+            channel_name = (
+                _extract_yt_text(vr.get("ownerText"))
+                or _extract_yt_text(vr.get("longBylineText"))
+                or _extract_yt_text(vr.get("shortBylineText"))
+                or "YouTube"
+            )
+            duration_text = _extract_yt_text(vr.get("lengthText"))
+            view_count_text = (
+                _extract_yt_text(vr.get("shortViewCountText"))
+                or _extract_yt_text(vr.get("viewCountText"))
+            )
+            published_text = _extract_yt_text(vr.get("publishedTimeText"))
+            seen.add(vid)
+            results.append(
+                {
+                    "video_key": f"yt:{vid}",
+                    "video_id": vid,
+                    "source": "youtube",
+                    "title": title[:220],
+                    "channel_name": channel_name[:120],
+                    "duration_text": duration_text[:40],
+                    "view_count_text": view_count_text[:60],
+                    "published_text": published_text[:60],
+                    "thumbnail_url": f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg",
+                    "watch_url": f"https://www.youtube.com/watch?v={vid}",
+                    "embed_kind": "youtube",
+                    "embed_target": vid,
+                    "from_subscribed": False,
+                }
+            )
+            if len(results) >= max_items:
+                break
+
+    return results
+
+
+def _read_game_data_dict(conn: sqlite3.Connection, game_id: str, data_key: str) -> Dict[str, Any]:
+    row = conn.execute(
+        "SELECT payload_json FROM sq_game_data WHERE game_id = ? AND data_key = ?",
+        (game_id, data_key),
+    ).fetchone()
+    if not row:
+        return {}
+    try:
+        parsed = json.loads(row["payload_json"] or "{}")
+        return parsed if isinstance(parsed, dict) else {}
+    except Exception:
+        return {}
+
+
+def _write_game_data_dict(conn: sqlite3.Connection, game_id: str, data_key: str, payload: Dict[str, Any]) -> None:
+    now_iso = datetime.now(timezone.utc).isoformat()
+    conn.execute(
+        """
+        INSERT INTO sq_game_data (game_id, data_key, payload_json, updated_at)
+        VALUES (?, ?, ?, ?)
+        ON CONFLICT(game_id, data_key) DO UPDATE SET payload_json = excluded.payload_json, updated_at = excluded.updated_at
+        """,
+        (game_id, data_key, json.dumps(payload), now_iso),
+    )
+    conn.commit()
+
+
+def get_quest_videos_enabled(conn: sqlite3.Connection, game_id: str) -> bool:
+    gid = (game_id or "").strip()
+    data = _read_game_data_dict(conn, gid, "quest_videos_settings")
+    if "enabled" in data:
+        return bool(data["enabled"])
+    return gid == "crimson-desert"
+
+
+def set_quest_videos_enabled(conn: sqlite3.Connection, game_id: str, enabled: bool) -> bool:
+    gid = (game_id or "").strip()
+    game_row = conn.execute("SELECT id FROM sq_games WHERE id = ?", (gid,)).fetchone()
+    if game_row is None:
+        raise LookupError(f"Companion game '{gid}' not found.")
+    flag = bool(enabled)
+    _write_game_data_dict(
+        conn,
+        gid,
+        "quest_videos_settings",
+        {"enabled": flag, "updated_at": datetime.now(timezone.utc).isoformat()},
+    )
+    return flag
+
+
+def _fetch_youtube_search_html(query: str) -> str:
+    if os.environ.get("CREDENZA_TESTING") == "1":
+        return ""
+    url = f"https://www.youtube.com/results?search_query={quote_plus(query)}"
+    headers = {
+        **_HEADERS,
+        "Accept-Language": "en-US,en;q=0.9",
+    }
+    resp = requests.get(url, headers=headers, timeout=10)
+    resp.encoding = "utf-8"
+    if resp.status_code != 200:
+        raise RuntimeError(f"YouTube search returned HTTP {resp.status_code}")
+    return resp.text or ""
+
+
+def find_quest_walkthrough_videos(
+    conn: sqlite3.Connection,
+    game_id: str,
+    quest_id: str,
+    *,
+    force: bool = False,
+    limit: int = 4,
+) -> Dict[str, Any]:
+    gid = (game_id or "").strip()
+    qid = (quest_id or "").strip()
+    game_row = conn.execute("SELECT id, name FROM sq_games WHERE id = ?", (gid,)).fetchone()
+    if game_row is None:
+        raise LookupError(f"Companion game '{gid}' not found.")
+    quest_row = conn.execute(
+        "SELECT id, title, video_id, video_url, video_title FROM sq_quests WHERE game_id = ? AND id = ?",
+        (gid, qid),
+    ).fetchone()
+    if quest_row is None:
+        raise LookupError(f"Quest '{qid}' not found in '{gid}'.")
+
+    game_name = str(game_row["name"] or gid).strip()
+    quest_title = str(quest_row["title"] or "").strip()
+    query = f"{game_name} {quest_title} walkthrough guide".strip()
+    pinned_vid = str(quest_row["video_id"] or "").strip()
+    pinned = (
+        {
+            "video_id": pinned_vid,
+            "video_url": str(quest_row["video_url"] or f"https://www.youtube.com/watch?v={pinned_vid}"),
+            "video_title": str(quest_row["video_title"] or ""),
+        }
+        if pinned_vid
+        else None
+    )
+
+    max_items = max(1, min(10, int(limit or 4)))
+    cache = _read_game_data_dict(conn, gid, "quest_videos_cache")
+    now_epoch = time.time()
+    entry = cache.get(qid)
+    if (
+        not force
+        and isinstance(entry, dict)
+        and isinstance(entry.get("videos"), list)
+        and (now_epoch - float(entry.get("ts") or 0)) < _QUEST_VIDEO_CACHE_TTL_SEC
+    ):
+        return {
+            "quest_id": qid,
+            "game_id": gid,
+            "query": str(entry.get("query") or query),
+            "cached": True,
+            "pinned": pinned,
+            "videos": entry["videos"][:max_items],
+            "error": "",
+        }
+
+    # Check subscribed Video Zone items first for instant matches
+    sub_matches: List[Dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    game_norm = steam_hub.norm_title(game_name)
+    quest_tokens = [
+        tok for tok in re.findall(r"[a-z0-9]+", steam_hub.norm_title(quest_title))
+        if len(tok) >= 4 and tok not in _QUEST_STOPWORDS
+    ]
+    if game_norm and quest_tokens:
+        try:
+            yt_feed = get_youtube_video_items(conn, force=False)
+        except Exception:
+            yt_feed = []
+        for yv in yt_feed:
+            yt_norm = steam_hub.norm_title(yv.get("title") or "")
+            if game_norm not in yt_norm:
+                continue
+            token_hits = sum(1 for tok in quest_tokens if tok in yt_norm)
+            if token_hits >= 1 and (len(quest_tokens) == 1 or token_hits >= 2):
+                vid = str(yv.get("embed_target") or "").strip()
+                if _YT_VIDEO_ID_RE.match(vid) and vid not in seen_ids:
+                    seen_ids.add(vid)
+                    sub_matches.append(
+                        {
+                            "video_key": f"yt:{vid}",
+                            "video_id": vid,
+                            "source": "youtube",
+                            "title": str(yv.get("title") or ""),
+                            "channel_name": str(yv.get("channel_name") or "Subscribed Creator"),
+                            "duration_text": "",
+                            "view_count_text": "",
+                            "published_text": str(yv.get("published_at") or "")[:10],
+                            "thumbnail_url": str(yv.get("thumbnail_url") or f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg"),
+                            "watch_url": str(yv.get("watch_url") or f"https://www.youtube.com/watch?v={vid}"),
+                            "embed_kind": "youtube",
+                            "embed_target": vid,
+                            "from_subscribed": True,
+                        }
+                    )
+
+    error_msg = ""
+    search_matches: List[Dict[str, Any]] = []
+    if len(sub_matches) < max_items:
+        try:
+            html_text = _fetch_youtube_search_html(query)
+            parsed = parse_youtube_search_html(html_text, limit=max_items * 2)
+            for item in parsed:
+                vid = item["video_id"]
+                if vid in seen_ids:
+                    continue
+                seen_ids.add(vid)
+                search_matches.append(item)
+        except Exception as exc:
+            error_msg = str(exc)[:200]
+
+    combined = (sub_matches + search_matches)[:max_items]
+    if combined or not error_msg:
+        cache[qid] = {
+            "ts": now_epoch,
+            "query": query,
+            "videos": combined,
+        }
+        _write_game_data_dict(conn, gid, "quest_videos_cache", cache)
+
+    return {
+        "quest_id": qid,
+        "game_id": gid,
+        "query": query,
+        "cached": False,
+        "pinned": pinned,
+        "videos": combined,
+        "error": error_msg,
     }

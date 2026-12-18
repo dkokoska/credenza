@@ -154,6 +154,8 @@ function buildDeterministicLead(data: DailyBriefingResponse | null): {
   }
   if (chef?.enabled && chef.today_meals.length > 0) {
     deckParts.push(`Tonight: ${chef.today_meals[0].title}`);
+  } else if (chef?.enabled && (chef.hopper_active?.length ?? 0) > 0) {
+    deckParts.push(`Hopper: ${chef.hopper_count ?? chef.hopper_active!.length} dinners ready`);
   }
   const deck =
     deckParts.join(" · ") ||
@@ -177,6 +179,13 @@ function buildDeterministicLead(data: DailyBriefingResponse | null): {
   if (chef?.enabled) {
     if (chef.today_meals.length > 0) {
       p2Bits.push(`Tonight's table features ${chef.today_meals.map((m) => m.title).join(", ")}.`);
+    } else if (chef.hopper_active && chef.hopper_active.length > 0) {
+      p2Bits.push(
+        `Dinner Hopper holds ${chef.hopper_count ?? chef.hopper_active.length} options including ${chef.hopper_active
+          .slice(0, 2)
+          .map((h) => h.title)
+          .join(" and ")}.`
+      );
     } else if (chef.expiring_pantry.length > 0) {
       p2Bits.push(
         `No dinner is scheduled yet, while ${chef.expiring_pantry.length} fridge/pantry items expire soon.`
@@ -1435,13 +1444,24 @@ export const DailyBriefingPage: React.FC<Props> = ({ onNavigateHash }) => {
                   <Camera className="h-3.5 w-3.5 text-amber-400" />
                   <span>From the Darkroom</span>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => onNavigateHash("#/photos/explore")}
-                  className="text-[11px] text-slate-400 hover:text-amber-200 inline-flex items-center gap-0.5"
-                >
-                  Explore <ArrowUpRight className="h-3 w-3" />
-                </button>
+                <div className="flex items-center gap-2">
+                  {(photos?.on_this_day_count ?? 0) > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => onNavigateHash("#/photos/explore")}
+                      className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/35 text-amber-200 hover:bg-amber-500/25 font-semibold"
+                    >
+                      +{photos!.on_this_day_count! - 1} OTD
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => onNavigateHash("#/photos/explore")}
+                    className="text-[11px] text-slate-400 hover:text-amber-200 inline-flex items-center gap-0.5"
+                  >
+                    Explore <ArrowUpRight className="h-3 w-3" />
+                  </button>
+                </div>
               </div>
 
               {photos?.featured ? (
@@ -2351,6 +2371,13 @@ export const DailyBriefingPage: React.FC<Props> = ({ onNavigateHash }) => {
               <div className="flex items-center gap-2 text-[11px]">
                 <button
                   type="button"
+                  onClick={() => onNavigateHash("#/chef/plan")}
+                  className="text-orange-300 hover:underline"
+                >
+                  Hopper
+                </button>
+                <button
+                  type="button"
                   onClick={() => onNavigateHash("#/chef/groceries?view=pantry")}
                   className="text-cyan-300 hover:underline"
                 >
@@ -2366,7 +2393,7 @@ export const DailyBriefingPage: React.FC<Props> = ({ onNavigateHash }) => {
               </div>
             </div>
 
-            {chef?.today_meals && chef.today_meals.length > 0 ? (
+            {chef?.today_meals && chef.today_meals.length > 0 && (
               <div className="space-y-1.5">
                 {chef.today_meals.map((m) => (
                   <div
@@ -2392,17 +2419,71 @@ export const DailyBriefingPage: React.FC<Props> = ({ onNavigateHash }) => {
                   </div>
                 ))}
               </div>
-            ) : (
-              <div className="border border-slate-800 bg-[#0d1424] px-3 py-2 text-xs text-slate-400 flex items-center justify-between gap-2">
-                <span>No dinner scheduled.</span>
-                <button
-                  type="button"
-                  onClick={() => onNavigateHash("#/chef/tonight")}
-                  className="text-emerald-300 font-semibold hover:underline shrink-0"
-                >
-                  Pick Meal →
-                </button>
+            )}
+
+            {chef?.hopper_active && chef.hopper_active.length > 0 ? (
+              <div className="border border-slate-800/90 bg-[#0d1424]/80 p-2.5 space-y-1.5">
+                <div className="flex items-center justify-between gap-2 text-[10.5px]">
+                  <span className="font-bold uppercase tracking-wider text-orange-300">
+                    Dinner Hopper ({chef.hopper_count ?? chef.hopper_active.length})
+                  </span>
+                  <div className="flex items-center gap-2">
+                    {(chef.hopper_unsynced_count ?? 0) > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => onNavigateHash("#/chef/plan")}
+                        className="text-amber-300 hover:underline font-medium"
+                      >
+                        {chef.hopper_unsynced_count} unsynced
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => onNavigateHash("#/chef/tonight")}
+                      className="text-emerald-300 font-semibold hover:underline"
+                    >
+                      Pick One →
+                    </button>
+                  </div>
+                </div>
+                <div className="divide-y divide-slate-800/70">
+                  {chef.hopper_active.slice(0, 4).map((h) => (
+                    <button
+                      key={h.id}
+                      type="button"
+                      onClick={() =>
+                        onNavigateHash(h.recipe_id ? `#/chef/cook/${h.recipe_id}` : "#/chef/plan")
+                      }
+                      className="w-full py-1.5 text-left flex items-center justify-between gap-2 hover:text-orange-200 transition text-xs"
+                    >
+                      <span className="inline-flex items-center gap-1.5 min-w-0">
+                        {h.use_first && (
+                          <span className="px-1 py-0.2 rounded bg-amber-500/20 border border-amber-500/40 text-[9px] font-bold uppercase text-amber-200 shrink-0">
+                            Use 1st
+                          </span>
+                        )}
+                        <span className="truncate text-slate-200">{h.title}</span>
+                      </span>
+                      <span className="text-[10px] font-mono text-slate-400 shrink-0">
+                        {h.total_minutes ? `${h.total_minutes}m` : `${h.servings} srv`}
+                      </span>
+                    </button>
+                  ))}
+                </div>
               </div>
+            ) : (
+              (!chef?.today_meals || chef.today_meals.length === 0) && (
+                <div className="border border-slate-800 bg-[#0d1424] px-3 py-2 text-xs text-slate-400 flex items-center justify-between gap-2">
+                  <span>No dinner scheduled.</span>
+                  <button
+                    type="button"
+                    onClick={() => onNavigateHash("#/chef/tonight")}
+                    className="text-emerald-300 font-semibold hover:underline shrink-0"
+                  >
+                    Pick Meal →
+                  </button>
+                </div>
+              )
             )}
 
             {chef?.expiring_pantry && chef.expiring_pantry.length > 0 && (
@@ -2525,44 +2606,99 @@ export const DailyBriefingPage: React.FC<Props> = ({ onNavigateHash }) => {
             )}
           </section>
 
-          {/* Wayfinder Upcoming Trips */}
-          {trips?.enabled && trips.upcoming && trips.upcoming.length > 0 && (
+          {/* Wayfinder Upcoming Trips & Bucket List */}
+          {trips?.enabled &&
+            ((trips.upcoming && trips.upcoming.length > 0) ||
+              (trips.bucket_next && trips.bucket_next.length > 0)) && (
             <section className="space-y-2.5 pt-4 border-t border-slate-800">
               <div className="flex items-center justify-between border-b border-slate-700 pb-1.5">
                 <div className="flex items-center gap-1.5 text-[10.5px] font-bold uppercase tracking-[0.16em] text-sky-300">
                   <Plane className="h-3.5 w-3.5" />
                   <span>Wayfinder Dispatch</span>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => onNavigateHash("#/trips/itinerary")}
-                  className="text-[11px] text-slate-400 hover:text-sky-300 inline-flex items-center gap-0.5"
-                >
-                  Trips <ArrowUpRight className="h-3 w-3" />
-                </button>
-              </div>
-
-              <div className="space-y-1.5">
-                {trips.upcoming.map((t) => (
+                <div className="flex items-center gap-2 text-[11px]">
+                  {(trips.completed_count ?? 0) > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => onNavigateHash("#/trips/scrapbook")}
+                      className="text-amber-300 hover:underline"
+                    >
+                      Scrapbook ({trips.completed_count})
+                    </button>
+                  )}
                   <button
-                    key={t.id}
                     type="button"
                     onClick={() => onNavigateHash("#/trips/itinerary")}
-                    className="w-full text-left border border-slate-800/90 bg-[#0d1424] hover:border-sky-500/40 px-3 py-2 flex items-center justify-between gap-2 transition"
+                    className="text-slate-400 hover:text-sky-300 inline-flex items-center gap-0.5"
                   >
-                    <div className="min-w-0">
-                      <div className="text-xs font-semibold text-white truncate">{t.name}</div>
-                      <div className="text-[11px] text-slate-400 truncate">
-                        {t.destination_city}
-                        {t.destination_state ? `, ${t.destination_state}` : ""} · {t.start_date}
-                      </div>
-                    </div>
-                    <span className="font-mono text-[11px] font-bold text-sky-300 shrink-0">
-                      {t.days_until <= 0 ? "Now" : `In ${t.days_until}d`}
-                    </span>
+                    Trips <ArrowUpRight className="h-3 w-3" />
                   </button>
-                ))}
+                </div>
               </div>
+
+              {trips.upcoming && trips.upcoming.length > 0 && (
+                <div className="space-y-1.5">
+                  {trips.upcoming.map((t) => (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => onNavigateHash("#/trips/itinerary")}
+                      className="w-full text-left border border-slate-800/90 bg-[#0d1424] hover:border-sky-500/40 px-3 py-2 flex items-center justify-between gap-2 transition"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-white truncate">{t.name}</div>
+                        <div className="text-[11px] text-slate-400 truncate">
+                          {t.destination_city}
+                          {t.destination_state ? `, ${t.destination_state}` : ""} · {t.start_date}
+                        </div>
+                      </div>
+                      <span className="font-mono text-[11px] font-bold text-sky-300 shrink-0">
+                        {t.days_until <= 0 ? "Now" : `In ${t.days_until}d`}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {trips.bucket_next && trips.bucket_next.length > 0 && (
+                <div className="border border-slate-800/80 bg-[#0d1424]/70 p-2.5 space-y-1.5">
+                  <div className="flex items-center justify-between text-[10.5px]">
+                    <span className="font-bold uppercase tracking-wider text-sky-300/90">
+                      Bucket List ({trips.bucket_count ?? trips.bucket_next.length})
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => onNavigateHash("#/trips/discover?tab=bucket")}
+                      className="text-sky-300 font-semibold hover:underline"
+                    >
+                      Ideas →
+                    </button>
+                  </div>
+                  <div className="divide-y divide-slate-800/60">
+                    {trips.bucket_next.slice(0, 3).map((b) => (
+                      <button
+                        key={b.id}
+                        type="button"
+                        onClick={() => onNavigateHash("#/trips/discover?tab=bucket")}
+                        className="w-full py-1 text-left flex items-center justify-between gap-2 text-xs hover:text-sky-200 transition"
+                      >
+                        <span className="truncate text-slate-200">
+                          {b.priority === "next" && (
+                            <span className="mr-1.5 text-[9.5px] font-bold uppercase text-amber-300">
+                              ★ Next
+                            </span>
+                          )}
+                          {b.title || `${b.destination_city}, ${b.destination_state}`}
+                        </span>
+                        <span className="text-[10px] font-mono text-slate-400 shrink-0">
+                          {b.target_season ? `${b.target_season} · ` : ""}
+                          {b.est_days}d
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
             </section>
           )}
         </div>

@@ -492,3 +492,11 @@ html[data-credenza-theme] .metis-glass-surface[data-metis-glass="on"] .bg-\[\#0c
 .darkroom-kenburns-active {
   animation: darkroom-kenburns var(--kenburns-dur, 6s) ease-out forwards;
 }
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}

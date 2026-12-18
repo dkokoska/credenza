@@ -540,7 +540,7 @@ export const FireTvRemotePage: React.FC<Props> = ({
       {/* Main 12-Col Living Room Remote Deck & App Launcher */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
         {/* Left (5 cols): Ergonomic Remote Deck */}
-        <div className="lg:col-span-5 bg-[#0d1424] border border-slate-800 rounded-2xl p-5 space-y-5">
+        <div className="lg:col-span-5 bg-[#0d1424] border border-slate-800 rounded-2xl p-3.5 sm:p-5 space-y-4 sm:space-y-5 touch-manipulation select-none">
           <div className="flex items-center justify-between gap-2">
             <div>
               <div className="text-xs font-semibold uppercase tracking-wider text-slate-200">
@@ -580,7 +580,7 @@ export const FireTvRemotePage: React.FC<Props> = ({
               disabled={!activeTv}
               onClick={() => void sendKey("sleep")}
               title="Power / Sleep"
-              className={`px-2 py-2.5 rounded-xl border text-amber-300 inline-flex items-center justify-center gap-1 transition disabled:opacity-45 ${keyHighlightCls(
+              className={`min-h-[44px] px-2 py-2.5 rounded-xl border text-amber-300 inline-flex items-center justify-center gap-1 transition touch-manipulation active:scale-95 disabled:opacity-45 ${keyHighlightCls(
                 "sleep",
                 "bg-slate-900 hover:bg-slate-800 border-slate-700"
               )}`}
@@ -593,7 +593,7 @@ export const FireTvRemotePage: React.FC<Props> = ({
               disabled={!activeTv}
               onClick={() => void sendKey("home")}
               title="Home"
-              className={`px-2 py-2.5 rounded-xl border text-slate-200 inline-flex items-center justify-center gap-1 transition disabled:opacity-45 ${keyHighlightCls(
+              className={`min-h-[44px] px-2 py-2.5 rounded-xl border text-slate-200 inline-flex items-center justify-center gap-1 transition touch-manipulation active:scale-95 disabled:opacity-45 ${keyHighlightCls(
                 "home",
                 "bg-slate-800 hover:bg-slate-700 border-slate-700"
               )}`}
@@ -606,7 +606,7 @@ export const FireTvRemotePage: React.FC<Props> = ({
               disabled={!activeTv}
               onClick={() => void sendKey("menu")}
               title="Menu / Options"
-              className={`px-2 py-2.5 rounded-xl border text-slate-200 inline-flex items-center justify-center gap-1 transition disabled:opacity-45 ${keyHighlightCls(
+              className={`min-h-[44px] px-2 py-2.5 rounded-xl border text-slate-200 inline-flex items-center justify-center gap-1 transition touch-manipulation active:scale-95 disabled:opacity-45 ${keyHighlightCls(
                 "menu",
                 "bg-slate-800 hover:bg-slate-700 border-slate-700"
               )}`}
@@ -619,7 +619,7 @@ export const FireTvRemotePage: React.FC<Props> = ({
               disabled={!activeTv}
               onClick={() => void sendKey("back")}
               title="Back"
-              className={`px-2 py-2.5 rounded-xl border text-slate-200 inline-flex items-center justify-center gap-1 transition disabled:opacity-45 ${keyHighlightCls(
+              className={`min-h-[44px] px-2 py-2.5 rounded-xl border text-slate-200 inline-flex items-center justify-center gap-1 transition touch-manipulation active:scale-95 disabled:opacity-45 ${keyHighlightCls(
                 "back",
                 "bg-slate-800 hover:bg-slate-700 border-slate-700"
               )}`}
@@ -631,14 +631,14 @@ export const FireTvRemotePage: React.FC<Props> = ({
 
           {/* Centered Circular D-Pad */}
           <div className="flex justify-center py-1">
-            <div className="w-52 h-52 rounded-full bg-slate-950/80 border border-slate-800 p-3 grid grid-cols-3 grid-rows-3 gap-2 items-center justify-items-center shadow-inner">
+            <div className="w-56 h-56 sm:w-52 sm:h-52 rounded-full bg-slate-950/80 border border-slate-800 p-3 grid grid-cols-3 grid-rows-3 gap-2 items-center justify-items-center shadow-inner touch-manipulation select-none">
               <div />
               <button
                 type="button"
                 disabled={!activeTv}
                 onClick={() => void sendKey("up")}
                 title="Up"
-                className={`w-12 h-11 rounded-xl border flex items-center justify-center text-slate-200 transition disabled:opacity-45 ${keyHighlightCls(
+                className={`w-14 h-12 sm:w-12 sm:h-11 rounded-xl border flex items-center justify-center text-slate-200 transition touch-manipulation active:scale-95 disabled:opacity-45 ${keyHighlightCls(
                   "up",
                   "bg-slate-800 hover:bg-slate-700 border-slate-700"
                 )}`}
@@ -652,7 +652,7 @@ export const FireTvRemotePage: React.FC<Props> = ({
                 disabled={!activeTv}
                 onClick={() => void sendKey("left")}
                 title="Left"
-                className={`w-12 h-12 rounded-xl border flex items-center justify-center text-slate-200 transition disabled:opacity-45 ${keyHighlightCls(
+                className={`w-14 h-12 sm:w-12 sm:h-12 rounded-xl border flex items-center justify-center text-slate-200 transition touch-manipulation active:scale-95 disabled:opacity-45 ${keyHighlightCls(
                   "left",
                   "bg-slate-800 hover:bg-slate-700 border-slate-700"
                 )}`}
@@ -664,7 +664,7 @@ export const FireTvRemotePage: React.FC<Props> = ({
                 disabled={!activeTv}
                 onClick={() => void sendKey("select")}
                 title="Select / OK (also toggles Play/Pause in many Google TV apps)"
-                className={`w-16 h-16 rounded-full font-bold text-xs tracking-wide transition shadow disabled:opacity-45 ${
+                className={`w-16 h-16 rounded-full font-bold text-xs tracking-wide transition touch-manipulation active:scale-95 shadow disabled:opacity-45 ${
                   activeKey === "select"
                     ? "bg-cyan-400 text-slate-950 scale-95"
                     : "bg-violet-500 hover:bg-violet-400 text-slate-950"
@@ -677,7 +677,7 @@ export const FireTvRemotePage: React.FC<Props> = ({
                 disabled={!activeTv}
                 onClick={() => void sendKey("right")}
                 title="Right"
-                className={`w-12 h-12 rounded-xl border flex items-center justify-center text-slate-200 transition disabled:opacity-45 ${keyHighlightCls(
+                className={`w-14 h-12 sm:w-12 sm:h-12 rounded-xl border flex items-center justify-center text-slate-200 transition touch-manipulation active:scale-95 disabled:opacity-45 ${keyHighlightCls(
                   "right",
                   "bg-slate-800 hover:bg-slate-700 border-slate-700"
                 )}`}
@@ -691,7 +691,7 @@ export const FireTvRemotePage: React.FC<Props> = ({
                 disabled={!activeTv}
                 onClick={() => void sendKey("down")}
                 title="Down"
-                className={`w-12 h-11 rounded-xl border flex items-center justify-center text-slate-200 transition disabled:opacity-45 ${keyHighlightCls(
+                className={`w-14 h-12 sm:w-12 sm:h-11 rounded-xl border flex items-center justify-center text-slate-200 transition touch-manipulation active:scale-95 disabled:opacity-45 ${keyHighlightCls(
                   "down",
                   "bg-slate-800 hover:bg-slate-700 border-slate-700"
                 )}`}
@@ -710,7 +710,7 @@ export const FireTvRemotePage: React.FC<Props> = ({
                 disabled={!activeTv}
                 onClick={() => void sendKey("rewind")}
                 title="Rewind"
-                className={`py-2 px-1 rounded-xl border text-slate-200 flex flex-col items-center justify-center gap-1 transition disabled:opacity-45 ${keyHighlightCls(
+                className={`min-h-[44px] py-2 px-1 rounded-xl border text-slate-200 flex flex-col items-center justify-center gap-1 transition touch-manipulation active:scale-95 disabled:opacity-45 ${keyHighlightCls(
                   "rewind",
                   "bg-slate-900 hover:bg-slate-800 border-slate-700"
                 )}`}
@@ -723,7 +723,7 @@ export const FireTvRemotePage: React.FC<Props> = ({
                 disabled={!activeTv}
                 onClick={() => void sendKey("play")}
                 title="Dedicated Play (MEDIA_PLAY)"
-                className={`py-2 px-1 rounded-xl border text-emerald-300 flex flex-col items-center justify-center gap-1 transition disabled:opacity-45 ${keyHighlightCls(
+                className={`min-h-[44px] py-2 px-1 rounded-xl border text-emerald-300 flex flex-col items-center justify-center gap-1 transition touch-manipulation active:scale-95 disabled:opacity-45 ${keyHighlightCls(
                   "play",
                   "bg-slate-900 hover:bg-slate-800 border-slate-700"
                 )}`}
@@ -736,7 +736,7 @@ export const FireTvRemotePage: React.FC<Props> = ({
                 disabled={!activeTv}
                 onClick={() => void sendKey("play_pause")}
                 title="Toggle Play / Pause (MEDIA_PLAY_PAUSE)"
-                className={`py-2 px-1 rounded-xl border text-cyan-200 flex flex-col items-center justify-center gap-1 transition disabled:opacity-45 ${keyHighlightCls(
+                className={`min-h-[44px] py-2 px-1 rounded-xl border text-cyan-200 flex flex-col items-center justify-center gap-1 transition touch-manipulation active:scale-95 disabled:opacity-45 ${keyHighlightCls(
                   "play_pause",
                   "bg-cyan-500/15 hover:bg-cyan-500/25 border-cyan-500/40"
                 )}`}
@@ -752,7 +752,7 @@ export const FireTvRemotePage: React.FC<Props> = ({
                 disabled={!activeTv}
                 onClick={() => void sendKey("pause")}
                 title="Dedicated Pause (MEDIA_PAUSE)"
-                className={`py-2 px-1 rounded-xl border text-amber-300 flex flex-col items-center justify-center gap-1 transition disabled:opacity-45 ${keyHighlightCls(
+                className={`min-h-[44px] py-2 px-1 rounded-xl border text-amber-300 flex flex-col items-center justify-center gap-1 transition touch-manipulation active:scale-95 disabled:opacity-45 ${keyHighlightCls(
                   "pause",
                   "bg-slate-900 hover:bg-slate-800 border-slate-700"
                 )}`}
@@ -765,7 +765,7 @@ export const FireTvRemotePage: React.FC<Props> = ({
                 disabled={!activeTv}
                 onClick={() => void sendKey("fast_forward")}
                 title="Fast Forward"
-                className={`py-2 px-1 rounded-xl border text-slate-200 flex flex-col items-center justify-center gap-1 transition disabled:opacity-45 ${keyHighlightCls(
+                className={`min-h-[44px] py-2 px-1 rounded-xl border text-slate-200 flex flex-col items-center justify-center gap-1 transition touch-manipulation active:scale-95 disabled:opacity-45 ${keyHighlightCls(
                   "fast_forward",
                   "bg-slate-900 hover:bg-slate-800 border-slate-700"
                 )}`}
@@ -788,7 +788,7 @@ export const FireTvRemotePage: React.FC<Props> = ({
               disabled={!activeTv}
               onClick={() => void sendKey("volume_down")}
               title="Volume Down"
-              className={`px-2 py-2.5 rounded-xl border text-slate-300 font-medium transition disabled:opacity-45 ${keyHighlightCls(
+              className={`min-h-[44px] px-2 py-2.5 rounded-xl border text-slate-300 font-medium transition touch-manipulation active:scale-95 disabled:opacity-45 ${keyHighlightCls(
                 "volume_down",
                 "bg-slate-900 hover:bg-slate-800 border-slate-700"
               )}`}
@@ -800,7 +800,7 @@ export const FireTvRemotePage: React.FC<Props> = ({
               disabled={!activeTv}
               onClick={() => void sendKey("mute")}
               title="Mute"
-              className={`px-2 py-2.5 rounded-xl border text-slate-300 inline-flex items-center justify-center gap-1 transition disabled:opacity-45 ${keyHighlightCls(
+              className={`min-h-[44px] px-2 py-2.5 rounded-xl border text-slate-300 inline-flex items-center justify-center gap-1 transition touch-manipulation active:scale-95 disabled:opacity-45 ${keyHighlightCls(
                 "mute",
                 "bg-slate-900 hover:bg-slate-800 border-slate-700"
               )}`}
@@ -813,7 +813,7 @@ export const FireTvRemotePage: React.FC<Props> = ({
               disabled={!activeTv}
               onClick={() => void sendKey("volume_up")}
               title="Volume Up"
-              className={`px-2 py-2.5 rounded-xl border text-slate-300 inline-flex items-center justify-center gap-1 transition disabled:opacity-45 ${keyHighlightCls(
+              className={`min-h-[44px] px-2 py-2.5 rounded-xl border text-slate-300 inline-flex items-center justify-center gap-1 transition touch-manipulation active:scale-95 disabled:opacity-45 ${keyHighlightCls(
                 "volume_up",
                 "bg-slate-900 hover:bg-slate-800 border-slate-700"
               )}`}
@@ -826,7 +826,7 @@ export const FireTvRemotePage: React.FC<Props> = ({
               disabled={!activeTv}
               onClick={() => void sendKey("stop")}
               title="Stop Playback"
-              className={`px-2 py-2.5 rounded-xl border text-rose-300 inline-flex items-center justify-center gap-1 transition disabled:opacity-45 ${keyHighlightCls(
+              className={`min-h-[44px] px-2 py-2.5 rounded-xl border text-rose-300 inline-flex items-center justify-center gap-1 transition touch-manipulation active:scale-95 disabled:opacity-45 ${keyHighlightCls(
                 "stop",
                 "bg-slate-900 hover:bg-slate-800 border-slate-700"
               )}`}

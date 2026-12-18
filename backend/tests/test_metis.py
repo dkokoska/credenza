@@ -1993,6 +1993,79 @@ def test_metis_desk_timer_resume_from_idle_and_restart_persistence(metis_client)
         conn2.close()
 
 
+def test_metis_chef_hopper_and_wayfinder_bucket_tools(metis_client, tmp_path, monkeypatch):
+    from app.apps.chef import db as chef_db
+    from app.apps.trips import db as trips_db
+
+    core_db, _, _ = metis_client
+    c_db = tmp_path / "metis_chef_hopper.db"
+    t_db = tmp_path / "metis_trips_bucket.db"
+    monkeypatch.setattr(chef_db, "CHEF_DB_PATH", c_db)
+    monkeypatch.setattr(trips_db, "TRIPS_DB_PATH", t_db)
+    chef_db.init_chef_db(c_db)
+    trips_db.init_trips_db(t_db)
+
+    tconn = trips_db.get_trips_connection(t_db)
+    try:
+        tconn.execute(
+            """
+            INSERT INTO trip_ideas (title, destination_city, destination_state, target_season, est_days, priority, created_at)
+            VALUES ('Kyoto Cherry Blossoms', 'Kyoto', 'JP', 'Spring', 7, 'next', '2026-12-18T00:00:00Z')
+            """
+        )
+        tconn.commit()
+    finally:
+        tconn.close()
+
+    conn = database.get_connection(core_db)
+    try:
+        cards: Dict[str, Dict[str, Any]] = {}
+
+        added, _ = metis_agent.execute_metis_tool(
+            conn,
+            "manage_chef_kitchen",
+            {"action": "add_to_hopper", "title": "Steak Frites au Poivre", "use_first": True},
+            cards,
+        )
+        entry_id = added["entry"]["id"]
+
+        hopper_res, _ = metis_agent.execute_metis_tool(
+            conn,
+            "manage_chef_kitchen",
+            {"action": "hopper"},
+            cards,
+        )
+        assert any(h["title"] == "Steak Frites au Poivre" and h["use_first"] for h in hopper_res["active"])
+
+        suite_hopper, _ = metis_agent.execute_metis_tool(
+            conn,
+            "query_suite_app",
+            {"app_id": "chef", "action": "hopper"},
+            cards,
+        )
+        assert any(h["title"] == "Steak Frites au Poivre" for h in suite_hopper["active"])
+
+        cooked, _ = metis_agent.execute_metis_tool(
+            conn,
+            "manage_chef_kitchen",
+            {"action": "mark_hopper_cooked", "entry_id": entry_id},
+            cards,
+        )
+        assert cooked["entry"]["status"] == "cooked"
+
+        bucket_res, _ = metis_agent.execute_metis_tool(
+            conn,
+            "query_suite_app",
+            {"app_id": "wayfinder", "action": "bucket"},
+            cards,
+        )
+        assert bucket_res["bucket_ideas_count"] >= 1
+        assert any(b["title"] == "Kyoto Cherry Blossoms" for b in bucket_res["bucket_ideas"])
+    finally:
+        conn.close()
+
+
+
 
 
 

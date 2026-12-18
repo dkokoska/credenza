@@ -396,6 +396,14 @@ def init_sidequest_db(db_path: Optional[Path] = None) -> None:
                     conn.execute(f"ALTER TABLE {tbl} ADD COLUMN icon_url TEXT NOT NULL DEFAULT ''")
                 if tbl == "sq_recipes" and "stats_json" not in tcols:
                     conn.execute("ALTER TABLE sq_recipes ADD COLUMN stats_json TEXT NOT NULL DEFAULT '{}'")
+                if tbl == "sq_quests":
+                    for qcol, qdef in (
+                        ("video_url", "TEXT NOT NULL DEFAULT ''"),
+                        ("video_id", "TEXT NOT NULL DEFAULT ''"),
+                        ("video_title", "TEXT NOT NULL DEFAULT ''"),
+                    ):
+                        if qcol not in tcols:
+                            conn.execute(f"ALTER TABLE sq_quests ADD COLUMN {qcol} {qdef}")
                 if "source_key" not in tcols:
                     conn.execute(f"ALTER TABLE {tbl} ADD COLUMN source_key TEXT NOT NULL DEFAULT ''")
             # Additive schema migrations for sq_library_games
@@ -417,6 +425,13 @@ def init_sidequest_db(db_path: Optional[Path] = None) -> None:
                 ("ttb_completely_hr", "REAL"),
                 ("igdb_enriched_at", "TEXT NOT NULL DEFAULT ''"),
                 ("hero_image_url", "TEXT NOT NULL DEFAULT ''"),
+                ("mapgenie_url", "TEXT NOT NULL DEFAULT ''"),
+                ("igdb_keywords_json", "TEXT NOT NULL DEFAULT '[]'"),
+                ("igdb_themes_json", "TEXT NOT NULL DEFAULT '[]'"),
+                ("igdb_perspectives_json", "TEXT NOT NULL DEFAULT '[]'"),
+                ("igdb_similar_json", "TEXT NOT NULL DEFAULT '[]'"),
+                ("mechanics_json", "TEXT NOT NULL DEFAULT '[]'"),
+                ("taste_stance", "TEXT NOT NULL DEFAULT ''"),
             ]
             for col_name, col_def in lib_migrations:
                 if col_name not in lcols:
@@ -958,6 +973,9 @@ def get_workspace(conn: sqlite3.Connection, game_id: Optional[str] = None) -> Si
                 steps=steps,
                 notes=r["notes"] or "",
                 sort_order=int(r["sort_order"] or 0),
+                video_url=(r["video_url"] or "") if "video_url" in r.keys() else "",
+                video_id=(r["video_id"] or "") if "video_id" in r.keys() else "",
+                video_title=(r["video_title"] or "") if "video_title" in r.keys() else "",
             )
         )
 
@@ -1973,6 +1991,9 @@ def create_quest(conn: sqlite3.Connection, game_id: str, payload: Dict[str, Any]
         steps=[SidequestQuestStep(**s) for s in json.loads(r["steps_json"] or "[]")],
         notes=r["notes"] or "",
         sort_order=int(r["sort_order"]),
+        video_url=(r["video_url"] or "") if "video_url" in r.keys() else "",
+        video_id=(r["video_id"] or "") if "video_id" in r.keys() else "",
+        video_title=(r["video_title"] or "") if "video_title" in r.keys() else "",
     )
 
 
@@ -2000,6 +2021,18 @@ def update_quest(conn: sqlite3.Connection, quest_id: str, patch: Dict[str, Any])
                 updates["status"] = "active"
     if patch.get("notes") is not None:
         updates["notes"] = str(patch["notes"]).strip()[:500]
+    if patch.get("video_url") is not None:
+        vurl = str(patch["video_url"]).strip()
+        if vurl and not vurl.lower().startswith(("https://", "http://")):
+            raise ValueError("Quest video_url must start with https:// or http://.")
+        updates["video_url"] = vurl[:400]
+    if patch.get("video_id") is not None:
+        vid = str(patch["video_id"]).strip()
+        if vid and not re.match(r"^[A-Za-z0-9_-]{6,20}$", vid):
+            raise ValueError("Invalid YouTube video_id format.")
+        updates["video_id"] = vid
+    if patch.get("video_title") is not None:
+        updates["video_title"] = str(patch["video_title"]).strip()[:200]
     if updates:
         cols = ", ".join(f"{k} = ?" for k in updates.keys())
         conn.execute(f"UPDATE sq_quests SET {cols} WHERE id = ?", list(updates.values()) + [quest_id])
@@ -2020,6 +2053,9 @@ def update_quest(conn: sqlite3.Connection, quest_id: str, patch: Dict[str, Any])
         steps=[SidequestQuestStep(**s) for s in json.loads(r2["steps_json"] or "[]")],
         notes=r2["notes"] or "",
         sort_order=int(r2["sort_order"]),
+        video_url=(r2["video_url"] or "") if "video_url" in r2.keys() else "",
+        video_id=(r2["video_id"] or "") if "video_id" in r2.keys() else "",
+        video_title=(r2["video_title"] or "") if "video_title" in r2.keys() else "",
     )
 
 

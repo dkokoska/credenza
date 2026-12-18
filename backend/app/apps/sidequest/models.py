@@ -361,6 +361,9 @@ class SidequestQuestItem(BaseModel):
     steps: List[SidequestQuestStep] = Field(default_factory=list)
     notes: str = ""
     sort_order: int = 0
+    video_url: str = ""
+    video_id: str = ""
+    video_title: str = ""
 
 
 class SidequestQuestCreate(BaseModel):
@@ -379,6 +382,9 @@ class SidequestQuestUpdate(BaseModel):
     status: Optional[str] = None
     steps: Optional[List[SidequestQuestStep]] = None
     notes: Optional[str] = None
+    video_url: Optional[str] = None
+    video_id: Optional[str] = None
+    video_title: Optional[str] = None
 
 
 class SidequestJournalItem(BaseModel):
@@ -656,6 +662,38 @@ class SidequestLibraryUpdateRequest(BaseModel):
     collections: Optional[List[str]] = None
     notes: Optional[str] = None
     hidden: Optional[bool] = None
+    mapgenie_url: Optional[str] = None
+    taste_stance: Optional[str] = None
+
+
+class SidequestReconRequest(BaseModel):
+    library_id: Optional[int] = None
+    game_name: str = ""
+    install_path: str = ""
+    deep_ue_peek: bool = False
+
+
+class SidequestQuestVideosToggleRequest(BaseModel):
+    enabled: bool
+
+
+class SidequestTasteHydrateRequest(BaseModel):
+    include_igdb: bool = True
+    include_steamspy: bool = False
+    steamspy_limit: int = Field(default=25, ge=1, le=60)
+    force: bool = False
+
+
+class SidequestTasteDiscoverRequest(BaseModel):
+    want_mechanics: List[str] = Field(default_factory=list)
+    exclude_mechanics: List[str] = Field(default_factory=list)
+    scope: str = "all"  # backlog | wishlist | igdb | all
+    unplayed_only: bool = False
+    installed_only: bool = False
+    max_ttb_hr: Optional[float] = None
+    min_rating: int = Field(default=0, ge=0, le=100)
+    use_dna_boost: bool = True
+    limit: int = Field(default=30, ge=1, le=80)
 
 
 class SidequestLibraryBulkRequest(BaseModel):

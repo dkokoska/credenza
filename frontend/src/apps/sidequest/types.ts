@@ -241,6 +241,9 @@ export interface SidequestQuestItem {
   steps: SidequestQuestStep[];
   notes: string;
   sort_order: number;
+  video_url?: string;
+  video_id?: string;
+  video_title?: string;
 }
 
 export interface SidequestJournalItem {
@@ -662,6 +665,9 @@ export interface SidequestLibraryGameItem {
   ttb_normally_hr: number | null;
   ttb_completely_hr: number | null;
   igdb_enriched_at: string;
+  mapgenie_url?: string;
+  mechanics?: string[];
+  taste_stance?: "" | "loved" | "bounced" | string;
   status: SidequestLibraryStatus;
   priority: number;
   user_rating: number | null;
@@ -902,4 +908,133 @@ export interface SidequestGameVideosResponse {
   youtube: SidequestVideoItem[];
   twitch: SidequestVideoItem[];
   saved: SidequestVideoItem[];
+}
+
+export interface SidequestMapgenieSweepResponse {
+  total_library: number;
+  matched_library: number;
+  updated_library: number;
+  updated_companions: number;
+  catalog_size: number;
+  sample_matches: { title: string; url: string; embed_url: string }[];
+}
+
+export interface SidequestReconResponse {
+  game_name: string;
+  install_path: string;
+  verdict_badge: string;
+  verdict_summary: string;
+  what_you_can_grab: string[];
+  disk_probe: SidequestSteamProbeResponse | null;
+  ue_peek: {
+    available: boolean;
+    ok?: boolean;
+    total_lines?: number;
+    counts?: Record<string, number>;
+    note?: string;
+  } | null;
+  mapgenie: {
+    found: boolean;
+    source: string;
+    title: string;
+    url: string;
+    embed_url: string;
+  };
+  wiki: {
+    found: boolean;
+    best: { host: string; url: string; article_count: number } | null;
+    sources: { host: string; url: string; article_count: number }[];
+  };
+}
+
+export interface SidequestQuestWalkthroughVideo {
+  video_key: string;
+  video_id: string;
+  source: string;
+  title: string;
+  channel_name: string;
+  duration_text?: string;
+  view_count_text?: string;
+  published_text?: string;
+  thumbnail_url: string;
+  watch_url: string;
+  embed_kind: string;
+  embed_target: string;
+  from_subscribed?: boolean;
+}
+
+export interface SidequestQuestVideosResponse {
+  quest_id: string;
+  game_id: string;
+  query: string;
+  cached: boolean;
+  pinned: { video_id: string; video_url: string; video_title: string } | null;
+  videos: SidequestQuestWalkthroughVideo[];
+  error?: string;
+}
+
+export interface SidequestMechanicDef {
+  id: string;
+  label: string;
+  bucket: string;
+  short_desc: string;
+}
+
+export interface SidequestTasteDnaItem {
+  id: string;
+  label: string;
+  bucket: string;
+  score: number;
+  game_count: number;
+  total_hours: number;
+}
+
+export interface SidequestTasteResultItem {
+  source: "backlog" | "wishlist" | "igdb" | string;
+  id?: number;
+  igdb_id?: number | null;
+  steam_appid?: number | null;
+  title: string;
+  cover_image_url: string;
+  header_image_url?: string;
+  status?: string;
+  installed?: boolean;
+  playtime_hours?: number;
+  user_rating?: number | null;
+  taste_stance?: string;
+  critic_score?: number | null;
+  ttb_normally_hr?: number | null;
+  release_year?: string;
+  match_pct: number;
+  score: number;
+  mechanics: string[];
+  matched_mechanics: string[];
+  excluded_hits?: string[];
+  similar_to: string[];
+  summary?: string;
+  steam_search_url?: string;
+  companion_game_id?: string;
+}
+
+export interface SidequestTasteProfileResponse {
+  buckets: { id: string; label: string }[];
+  mechanics: SidequestMechanicDef[];
+  coverage: {
+    total: number;
+    with_mechanics: number;
+    with_igdb_keywords: number;
+    with_steam_tags: number;
+    rated_count: number;
+    loved_count: number;
+    bounced_count: number;
+  };
+  dna_ranking: SidequestTasteDnaItem[];
+  top_backlog_gems: SidequestTasteResultItem[];
+}
+
+export interface SidequestTasteDiscoverResponse {
+  results: SidequestTasteResultItem[];
+  counts: Record<string, number>;
+  igdb_live_used: boolean;
+  igdb_error?: string;
 }

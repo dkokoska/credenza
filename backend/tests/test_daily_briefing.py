@@ -618,3 +618,68 @@ def test_daily_briefing_alpha_playbook_macro_and_lock_redaction(briefing_clients
     assert "playbook" not in alpha_locked
     assert "macro" not in alpha_locked
     assert "portfolio" not in alpha_locked
+
+
+def test_daily_briefing_surfaces_dinner_hopper_and_wayfinder_bucket_list(
+    briefing_clients, tmp_path, monkeypatch
+):
+    from app.apps.trips import db as trips_db
+    from app.core import daily_briefing
+
+    t_db = tmp_path / "briefing_trips.db"
+    monkeypatch.setattr(trips_db, "TRIPS_DB_PATH", t_db)
+    trips_db.init_trips_db(t_db)
+
+    core_db, owner, _ = briefing_clients
+
+    # Add an unpinned Dinner Hopper item (without pinning to today)
+    r_hop = owner.post(
+        "/api/chef/meal-plan",
+        json={
+            "plan_date": "",
+            "meal_slot": "dinner",
+            "custom_title": "Miso Glazed Black Cod",
+            "use_first": True,
+        },
+    )
+    assert r_hop.status_code == 200, r_hop.text
+
+    # Add a high-priority 'next' Bucket List idea in Wayfinder
+    tconn = trips_db.get_trips_connection(t_db)
+    try:
+        tconn.execute(
+            """
+            INSERT INTO trip_ideas (title, destination_city, destination_state, target_season, est_days, priority, created_at)
+            VALUES ('Acadia Fall Foliage', 'Bar Harbor', 'ME', 'Fall', 4, 'next', '2026-12-18T00:00:00Z')
+            """
+        )
+        tconn.commit()
+    finally:
+        tconn.close()
+
+    res = owner.get("/api/system/daily-briefing", params={"force": "true"})
+    assert res.status_code == 200, res.text
+    payload = res.json()
+
+    chef_sec = payload["chef"]
+    assert chef_sec["hopper_count"] >= 1
+    assert any(
+        h["title"] == "Miso Glazed Black Cod" and h["use_first"] is True
+        for h in chef_sec["hopper_active"]
+    )
+
+    trips_sec = payload["trips"]
+    assert trips_sec["bucket_count"] >= 1
+    assert any(
+        b["title"] == "Acadia Fall Foliage" and b["priority"] == "next"
+        for b in trips_sec["bucket_next"]
+    )
+
+    spoken = daily_briefing.build_briefing_spoken_script(payload)
+    assert "Dinner Hopper" in spoken
+    assert "Miso Glazed Black Cod" in spoken
+
+    tg = daily_briefing.format_daily_briefing_telegram(payload)
+    assert "Hopper" in tg
+    assert "Miso Glazed Black Cod" in tg
+

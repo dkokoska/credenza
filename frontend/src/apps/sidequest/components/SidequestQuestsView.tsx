@@ -5,22 +5,32 @@ import {
   ChevronDown,
   ChevronRight,
   Cpu,
+  ExternalLink,
   EyeOff,
   Hammer,
   ListChecks,
   MapPin,
+  Pin,
+  PinOff,
+  Play,
   Plus,
+  RefreshCw,
   Search,
   Sparkles,
   Trash2,
+  Video,
 } from "lucide-react";
 import { sidequestApi } from "../api";
+import { SidequestVideoTheaterModal } from "./SidequestVideoTheaterModal";
 import type {
   SidequestAskResponse,
   SidequestJournalItem,
   SidequestPinItem,
   SidequestQuestItem,
+  SidequestQuestVideosResponse,
+  SidequestQuestWalkthroughVideo,
   SidequestRecipeItem,
+  SidequestVideoItem,
 } from "../types";
 
 interface Props {
@@ -95,6 +105,104 @@ export const SidequestQuestsView: React.FC<Props> = ({
   const [asking, setAsking] = useState(false);
   const [askErr, setAskErr] = useState<string | null>(null);
   const [answer, setAnswer] = useState<SidequestAskResponse | null>(null);
+
+  // Per-game YouTube Walkthrough Guides
+  const [ytGuidesEnabled, setYtGuidesEnabled] = useState(false);
+  const [ytGuidesLoading, setYtGuidesLoading] = useState(false);
+  const [questVideosById, setQuestVideosById] = useState<Record<string, SidequestQuestVideosResponse>>({});
+  const [questVideosLoadingId, setQuestVideosLoadingId] = useState<string | null>(null);
+  const [activeTheaterVideo, setActiveTheaterVideo] = useState<SidequestVideoItem | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    setQuestVideosById({});
+    setQuestVideosLoadingId(null);
+    sidequestApi
+      .getQuestVideosSettings(gameId)
+      .then((res) => {
+        if (active) setYtGuidesEnabled(Boolean(res.enabled));
+      })
+      .catch(() => {
+        if (active) setYtGuidesEnabled(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [gameId]);
+
+  const toTheaterItem = (
+    videoId: string,
+    title: string,
+    channelName: string,
+    watchUrl: string,
+    thumbnailUrl?: string,
+    publishedText?: string
+  ): SidequestVideoItem => ({
+    video_key: `yt:${videoId}`,
+    source: "youtube",
+    title: title || "Walkthrough Guide",
+    channel_name: channelName || "YouTube",
+    thumbnail_url: thumbnailUrl || `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
+    watch_url: watchUrl || `https://www.youtube.com/watch?v=${videoId}`,
+    embed_kind: "youtube",
+    embed_target: videoId,
+    fallback_mp4_url: "",
+    published_at: publishedText || "",
+    matched_game_title: gameName,
+    matched_library_id: null,
+    matched_steam_appid: null,
+    matched_companion_game_id: gameId,
+    matched_status: "atlas",
+    in_watch_later: false,
+    is_live: false,
+    viewer_count: null,
+    duration_sec: null,
+  });
+
+  const handleToggleYtGuides = async () => {
+    if (ytGuidesLoading) return;
+    setYtGuidesLoading(true);
+    try {
+      const res = await sidequestApi.setQuestVideosSettings(gameId, !ytGuidesEnabled);
+      setYtGuidesEnabled(Boolean(res.enabled));
+    } catch {
+      // keep previous state on transient error
+    } finally {
+      setYtGuidesLoading(false);
+    }
+  };
+
+  const handleFindQuestVideos = async (questId: string, force = false) => {
+    setQuestVideosLoadingId(questId);
+    try {
+      const res = await sidequestApi.getQuestWalkthroughVideos(gameId, questId, force);
+      setQuestVideosById((prev) => ({ ...prev, [questId]: res }));
+    } catch (err) {
+      setQuestVideosById((prev) => ({
+        ...prev,
+        [questId]: {
+          quest_id: questId,
+          game_id: gameId,
+          query: "",
+          cached: false,
+          pinned: null,
+          videos: [],
+          error: err instanceof Error ? err.message : "Failed to load YouTube guides.",
+        },
+      }));
+    } finally {
+      setQuestVideosLoadingId(null);
+    }
+  };
+
+  const handlePinQuestVideo = async (q: SidequestQuestItem, v: SidequestQuestWalkthroughVideo | null) => {
+    const updated = await sidequestApi.updateQuest(q.id, {
+      video_id: v ? v.video_id : "",
+      video_url: v ? v.watch_url : "",
+      video_title: v ? v.title : "",
+    });
+    onQuestUpdated(updated);
+  };
 
   const recipesLongestFirst = useMemo(() => {
     return [...recipes]
@@ -321,6 +429,20 @@ export const SidequestQuestsView: React.FC<Props> = ({
             </select>
             <button
               type="button"
+              onClick={() => void handleToggleYtGuides()}
+              disabled={ytGuidesLoading}
+              title="Enable on-demand YouTube walkthrough lookup inside quests for this game"
+              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-semibold transition-colors disabled:opacity-60 ${
+                ytGuidesEnabled
+                  ? "bg-rose-500/15 border-rose-500/45 text-rose-200 hover:bg-rose-500/25"
+                  : "bg-slate-900 border-slate-700 text-slate-400 hover:text-slate-200"
+              }`}
+            >
+              <Video className="w-3 h-3" />
+              YT Guides: {ytGuidesEnabled ? "On" : "Off"}
+            </button>
+            <button
+              type="button"
               onClick={() => setShowAddQ(true)}
               className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-500/40 text-amber-200 font-semibold"
             >
@@ -356,6 +478,14 @@ export const SidequestQuestsView: React.FC<Props> = ({
                     </div>
                   </div>
                   <div className="flex items-center gap-2 shrink-0 text-[10px]">
+                    {q.video_id && (
+                      <span
+                        title={q.video_title || "Pinned YouTube walkthrough"}
+                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-rose-500/15 border border-rose-500/35 text-rose-200 font-semibold"
+                      >
+                        <Play className="w-2.5 h-2.5" /> Guide
+                      </span>
+                    )}
                     {q.steps.length > 0 && (
                       <span className="text-slate-400 tabular-nums">
                         {doneSteps}/{q.steps.length}
@@ -438,6 +568,191 @@ export const SidequestQuestsView: React.FC<Props> = ({
                         })}
                       </div>
                     )}
+
+                    {/* Pinned YouTube Walkthrough Strip */}
+                    {q.video_id && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-2 rounded-lg bg-rose-950/25 border border-rose-500/30">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <Pin className="w-3.5 h-3.5 text-rose-300 shrink-0" />
+                          <div className="min-w-0">
+                            <div className="text-[10px] uppercase tracking-wider font-semibold text-rose-300">
+                              Pinned Walkthrough
+                            </div>
+                            <div className="text-[11px] text-slate-100 truncate">
+                              {q.video_title || `YouTube Guide (${q.video_id})`}
+                            </div>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setActiveTheaterVideo(
+                                toTheaterItem(
+                                  q.video_id || "",
+                                  q.video_title || `${q.title} Walkthrough`,
+                                  "YouTube",
+                                  q.video_url || `https://www.youtube.com/watch?v=${q.video_id}`
+                                )
+                              )
+                            }
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/45 text-rose-100 text-[10px] font-semibold"
+                          >
+                            <Play className="w-2.5 h-2.5" /> Play
+                          </button>
+                          <a
+                            href={q.video_url || `https://www.youtube.com/watch?v=${q.video_id}`}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 text-[10px]"
+                          >
+                            <ExternalLink className="w-2.5 h-2.5" /> YouTube
+                          </a>
+                          <button
+                            type="button"
+                            onClick={() => void handlePinQuestVideo(q, null)}
+                            title="Unpin walkthrough"
+                            className="inline-flex items-center gap-1 px-1.5 py-1 rounded bg-slate-900 hover:bg-rose-950/60 border border-slate-700 text-slate-400 hover:text-rose-200 text-[10px]"
+                          >
+                            <PinOff className="w-2.5 h-2.5" />
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* On-demand YouTube Walkthrough Lookup (per-game toggle) */}
+                    {ytGuidesEnabled && (() => {
+                      const vidRes = questVideosById[q.id];
+                      const isLoadingVids = questVideosLoadingId === q.id;
+                      return (
+                        <div className="pt-2 border-t border-slate-800/70 space-y-2">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-1.5 text-[11px] font-semibold text-rose-200">
+                              <Video className="w-3.5 h-3.5 text-rose-400" />
+                              YouTube Walkthroughs
+                              {vidRes?.cached && (
+                                <span className="px-1.5 py-0.5 rounded bg-slate-800 text-[9px] text-slate-400 font-normal">
+                                  cached
+                                </span>
+                              )}
+                            </div>
+                            <button
+                              type="button"
+                              disabled={isLoadingVids}
+                              onClick={() => void handleFindQuestVideos(q.id, Boolean(vidRes))}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/40 text-rose-200 text-[11px] font-semibold disabled:opacity-50"
+                            >
+                              {vidRes ? (
+                                <RefreshCw className={`w-3 h-3 ${isLoadingVids ? "animate-spin" : ""}`} />
+                              ) : (
+                                <Search className={`w-3 h-3 ${isLoadingVids ? "animate-spin" : ""}`} />
+                              )}
+                              {isLoadingVids
+                                ? "Searching..."
+                                : vidRes
+                                ? "Refresh"
+                                : "Find Walkthrough"}
+                            </button>
+                          </div>
+
+                          {vidRes?.error && (
+                            <div className="text-[11px] text-rose-400">{vidRes.error}</div>
+                          )}
+
+                          {vidRes && !vidRes.error && vidRes.videos.length === 0 && (
+                            <div className="text-[11px] text-slate-500">
+                              No walkthrough videos found for this quest yet.
+                            </div>
+                          )}
+
+                          {vidRes && vidRes.videos.length > 0 && (
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                              {vidRes.videos.map((v) => {
+                                const isPinned = q.video_id === v.video_id;
+                                return (
+                                  <div
+                                    key={v.video_id}
+                                    className="flex gap-2 p-2 rounded-lg bg-slate-900/75 border border-slate-800 hover:border-slate-700"
+                                  >
+                                    <div className="w-24 h-14 rounded overflow-hidden bg-slate-950 shrink-0 relative">
+                                      <img
+                                        src={v.thumbnail_url}
+                                        alt={v.title}
+                                        className="w-full h-full object-cover"
+                                        onError={(e) => {
+                                          (e.currentTarget as HTMLImageElement).style.display = "none";
+                                        }}
+                                      />
+                                      {v.duration_text && (
+                                        <span className="absolute bottom-0.5 right-0.5 px-1 py-0.2 rounded bg-black/80 text-[9px] text-slate-100 tabular-nums">
+                                          {v.duration_text}
+                                        </span>
+                                      )}
+                                    </div>
+                                    <div className="min-w-0 flex-1 flex flex-col justify-between gap-1">
+                                      <div>
+                                        <div className="text-[11px] font-semibold text-slate-100 line-clamp-2 leading-tight">
+                                          {v.title}
+                                        </div>
+                                        <div className="flex flex-wrap items-center gap-1 text-[10px] text-slate-400 mt-0.5 truncate">
+                                          <span className="truncate">{v.channel_name}</span>
+                                          {v.view_count_text && <span>· {v.view_count_text}</span>}
+                                          {v.from_subscribed && (
+                                            <span className="px-1 py-0 rounded bg-emerald-500/20 text-emerald-300 text-[9px] font-semibold">
+                                              Subscribed
+                                            </span>
+                                          )}
+                                        </div>
+                                      </div>
+                                      <div className="flex flex-wrap items-center gap-1">
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setActiveTheaterVideo(
+                                              toTheaterItem(
+                                                v.video_id,
+                                                v.title,
+                                                v.channel_name,
+                                                v.watch_url,
+                                                v.thumbnail_url,
+                                                v.published_text
+                                              )
+                                            )
+                                          }
+                                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-rose-100 text-[10px] font-semibold"
+                                        >
+                                          <Play className="w-2.5 h-2.5" /> Play
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => void handlePinQuestVideo(q, isPinned ? null : v)}
+                                          className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-semibold ${
+                                            isPinned
+                                              ? "bg-emerald-500/20 border-emerald-500/45 text-emerald-200"
+                                              : "bg-slate-950 hover:bg-slate-800 border-slate-700 text-slate-300"
+                                          }`}
+                                        >
+                                          <Pin className="w-2.5 h-2.5" />
+                                          {isPinned ? "Pinned" : "Pin"}
+                                        </button>
+                                        <a
+                                          href={v.watch_url}
+                                          target="_blank"
+                                          rel="noreferrer"
+                                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-950 hover:bg-slate-800 border border-slate-700 text-slate-400 hover:text-slate-200 text-[10px]"
+                                        >
+                                          <ExternalLink className="w-2.5 h-2.5" />
+                                        </a>
+                                      </div>
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
                   </div>
                 )}
               </div>
@@ -666,6 +981,11 @@ export const SidequestQuestsView: React.FC<Props> = ({
           </form>
         </div>
       )}
+
+      <SidequestVideoTheaterModal
+        video={activeTheaterVideo}
+        onClose={() => setActiveTheaterVideo(null)}
+      />
     </div>
   );
 };

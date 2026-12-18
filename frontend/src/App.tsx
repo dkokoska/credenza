@@ -2,6 +2,7 @@ import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } fr
 import { AlphaLockGate } from "./apps/stocks/components/AlphaLockGate";
 import { coreApi } from "./core/api";
 import { Sidebar } from "./core/components/Sidebar";
+import { MobileBottomNav } from "./core/components/MobileBottomNav";
 import { MetisGlobalWidget } from "./core/components/MetisGlobalWidget";
 import { SurfaceZoomHud, useSurfaceZoom } from "./core/hooks/useSurfaceZoom";
 import { SystemSettingsPage, type SystemSettingsPageHandle } from "./core/pages/SystemSettingsPage";
@@ -471,7 +472,7 @@ export function App() {
         onToggleSystem={handleToggleSystem}
       />
 
-      <div className="flex-1 flex flex-col min-w-0">
+      <div className="flex-1 flex flex-col min-w-0 pb-16 md:pb-0">
         {import.meta.env.VITE_DEMO_MODE === "true" && (
           <DemoBanner onNavigateHash={navigateHash} />
         )}
@@ -544,6 +545,14 @@ export function App() {
           </Suspense>
         )}
       </div>
+      <MobileBottomNav
+        apps={enabledApps}
+        activeAppId={routeManifest.id}
+        activeTab={route.tab}
+        isBriefingActive={route.isBriefing}
+        isSystemActive={route.isSystem}
+        onNavigateHash={navigateHash}
+      />
       <MetisGlobalWidget
         activeAppId={routeManifest.id}
         activeTab={route.tab}
