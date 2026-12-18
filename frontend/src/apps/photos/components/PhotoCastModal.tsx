@@ -27,6 +27,7 @@ interface Props {
   albums: PhotoAlbum[];
   initialPhotoIds?: number[];
   initialSourceLabel?: string;
+  initialSource?: string;
   initialFilter?: CastFilterPreset | null;
   onCastStarted: (session: TvCastSessionState) => void;
   onClose: () => void;
@@ -59,6 +60,7 @@ export const PhotoCastModal: React.FC<Props> = ({
   albums,
   initialPhotoIds = [],
   initialSourceLabel,
+  initialSource,
   initialFilter = null,
   onCastStarted,
   onClose,
@@ -78,8 +80,10 @@ export const PhotoCastModal: React.FC<Props> = ({
   const [facets, setFacets] = useState<PhotoFacetsResponse | null>(null);
   const [peopleList, setPeopleList] = useState<PhotoPerson[]>([]);
   const [selectedDeviceId, setSelectedDeviceId] = useState<number | "browser" | null>(null);
-  const [source, setSource] = useState<string>(() =>
-    initialPhotoIds.length > 0 ? "selected" : hasInitialFilter ? "filter" : "favorites"
+  const [source, setSource] = useState<string>(
+    () =>
+      initialSource ||
+      (initialPhotoIds.length > 0 ? "selected" : hasInitialFilter ? "filter" : "favorites")
   );
   const [filterPersonId, setFilterPersonId] = useState<string>(() =>
     initialFilter?.person_id != null ? String(initialFilter.person_id) : ""

@@ -7,6 +7,14 @@ from typing import Any, Dict, List, Optional
 from ...core.database import get_connection, get_core_settings
 from ...core.llm import DEFAULT_GEMINI_MODEL, call_gemini_json, call_gemini_tool_turn, get_active_gemini_model, require_gemini_key
 from .catalog import lookup_us_city
+from .discover import (
+    compute_trip_is_completed,
+    fetch_wikivoyage_guide,
+    get_place_detail,
+    list_bucket,
+    search_national_parks,
+    synthesize_place_reviews,
+)
 from .providers import (
     compute_route,
     fetch_trip_weather,
@@ -23,11 +31,11 @@ MAX_SUGGESTED_STOPS = 12
 TRIP_AGENT_TOOLS: List[Dict[str, Any]] = [
     {
         "name": "lookup_city_and_travel_time",
-        "description": "Resolve a U.S. destination city (lat/lon, state, airport, MLB teams) and optionally calculate driving distance/duration from a home city.",
+        "description": "Resolve a U.S. or Canadian destination city (lat/lon, state/province, airport, MLB teams) and optionally calculate driving distance/duration from a home city.",
         "parameters": {
             "type": "OBJECT",
             "properties": {
-                "destination_query": {"type": "STRING", "description": "Destination city e.g. 'Chicago, IL', 'Boston'."},
+                "destination_query": {"type": "STRING", "description": "Destination city e.g. 'Chicago, IL', 'Asheville, NC', 'Montreal, QC'."},
                 "home_city": {"type": "STRING", "description": "Optional home origin city for drive-time estimate."},
             },
             "required": ["destination_query"],
@@ -166,8 +174,8 @@ TRIP_AGENT_TOOLS: List[Dict[str, Any]] = [
             "type": "OBJECT",
             "properties": {
                 "name": {"type": "STRING", "description": "Short trip title e.g. 'Boston Fenway Weekend'."},
-                "destination_city": {"type": "STRING", "description": "Destination U.S. city e.g. 'Boston'."},
-                "destination_state": {"type": "STRING", "description": "2-letter U.S. state code e.g. 'MA'."},
+                "destination_city": {"type": "STRING", "description": "Destination U.S./Canada city e.g. 'Boston' or 'Montreal'."},
+                "destination_state": {"type": "STRING", "description": "2-letter U.S. state or Canadian province code e.g. 'MA' or 'QC'."},
                 "start_date": {"type": "STRING", "description": "Optional YYYY-MM-DD."},
                 "end_date": {"type": "STRING", "description": "Optional YYYY-MM-DD."},
                 "budget_usd": {"type": "NUMBER"},
@@ -193,6 +201,60 @@ TRIP_AGENT_TOOLS: List[Dict[str, Any]] = [
                 },
             },
             "required": ["name", "destination_city", "items"],
+        },
+    },
+    {
+        "name": "get_place_reviews_and_verdict",
+        "description": "Fetch Google user reviews (if place_id is known) and synthesize public consensus across Yelp, TripAdvisor, Eater, Michelin/James Beard guides, and Reddit for a restaurant, bar, museum, or attraction (Must-Order items, best timing, reservation tips, tourist-trap watch-outs).",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "name": {"type": "STRING", "description": "Venue or restaurant name e.g. 'Curate Bar de Tapas'."},
+                "city": {"type": "STRING", "description": "City e.g. 'Asheville'."},
+                "state": {"type": "STRING", "description": "Optional 2-letter state/province e.g. 'NC'."},
+                "category": {"type": "STRING", "description": "Optional category e.g. 'dining', 'museum', 'attraction'."},
+                "place_id": {"type": "STRING", "description": "Optional Google Places ID from search_places_and_museums."},
+            },
+            "required": ["name", "city"],
+        },
+    },
+    {
+        "name": "get_wikivoyage_city_guide",
+        "description": "Fetch structured Wikivoyage travel guide sections (Overview, Get around, See, Do, Eat, Drink, Sleep) for any U.S. or Canadian city (falls back to Wikipedia).",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "city": {"type": "STRING", "description": "City name e.g. 'Asheville' or 'Montreal'."},
+                "state": {"type": "STRING", "description": "Optional 2-letter state/province code."},
+            },
+            "required": ["city"],
+        },
+    },
+    {
+        "name": "search_national_parks",
+        "description": "Search U.S. and Canadian National Parks (uses live National Park Service API with alerts and fees when configured, else curated U.S. + Canada parks directory).",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "state_code": {"type": "STRING", "description": "Optional 2-letter state/province code e.g. 'UT', 'NC', 'AB'."},
+                "query": {"type": "STRING", "description": "Optional park name or keyword e.g. 'Smoky', 'Dunes', 'Banff'."},
+            },
+        },
+    },
+    {
+        "name": "get_trip_bucket_list",
+        "description": "Read the user's saved Bucket List destination ideas (trip_ideas) and bookmarked restaurants/attractions (trip_saved_places) from trips.db.",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {},
+        },
+    },
+    {
+        "name": "get_trip_scrapbook",
+        "description": "Read the user's completed Prior Trips Scrapbook (visited cities, states/provinces, star ratings, favorite meals, favorite memories, and trip notes) so you avoid repeating already-visited cities and tailor new suggestions to what they loved.",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {},
         },
     },
 ]
@@ -643,6 +705,80 @@ def _execute_trip_tool(
             "item_count": len(raw_items),
         }, f"Created trip #{new_tid} with {len(raw_items)} stop(s)"
 
+    if tool_name == "get_place_reviews_and_verdict":
+        nm = str(args.get("name") or "").strip()
+        cty = str(args.get("city") or "").strip()
+        st = str(args.get("state") or "").strip()
+        cat = str(args.get("category") or "dining").strip()
+        pid = str(args.get("place_id") or "").strip()
+        detail_data: Optional[Dict[str, Any]] = None
+        if pid:
+            try:
+                detail_data = get_place_detail(conn, pid, name=nm, city=cty, state=st, category=cat)
+            except Exception:
+                detail_data = None
+        verdict = synthesize_place_reviews(conn, name=nm, city=cty, state=st, category=cat, place_id=pid)
+        out = {
+            **verdict,
+            "google_review_summary": (detail_data or {}).get("review_summary_text") or "",
+            "google_reviews": ((detail_data or {}).get("reviews") or [])[:3],
+        }
+        return out, f"Synthesized reviews for '{nm}' ({verdict['worth_it_rating']})"
+
+    if tool_name == "get_wikivoyage_city_guide":
+        cty = str(args.get("city") or "").strip()
+        st = str(args.get("state") or "").strip()
+        guide = fetch_wikivoyage_guide(conn, cty, st)
+        return guide, f"Loaded {guide['source']} guide for {guide['title']} ({len(guide.get('sections') or [])} section(s))"
+
+    if tool_name == "search_national_parks":
+        st = str(args.get("state_code") or "").strip()
+        q = str(args.get("query") or "").strip()
+        pk = search_national_parks(conn, state_code=st, query=q)
+        return {
+            "source": pk["source"],
+            "nps_configured": pk["nps_configured"],
+            "parks": pk["parks"][:12],
+        }, f"Found {len(pk['parks'])} park(s) via {pk['source']}"
+
+    if tool_name == "get_trip_bucket_list":
+        bkt = list_bucket(conn)
+        return bkt, f"Loaded {len(bkt['ideas'])} saved trip idea(s) & {len(bkt['places'])} bookmarked spot(s)"
+
+    if tool_name == "get_trip_scrapbook":
+        rows = conn.execute(
+            "SELECT * FROM trips ORDER BY start_date DESC, id DESC"
+        ).fetchall()
+        completed_list: List[Dict[str, Any]] = []
+        visited_states: set[str] = set()
+        for r in rows:
+            st_val = str(r["status"] or "auto")
+            end_val = str(r["end_date"] or "")
+            if not compute_trip_is_completed(st_val, end_val):
+                continue
+            dstate = str(r["destination_state"] or "").strip()
+            if dstate:
+                visited_states.add(dstate)
+            completed_list.append(
+                {
+                    "id": int(r["id"]),
+                    "name": str(r["name"]),
+                    "destination_city": str(r["destination_city"]),
+                    "destination_state": dstate,
+                    "start_date": str(r["start_date"]),
+                    "end_date": end_val,
+                    "trip_rating": int(r["trip_rating"]) if r["trip_rating"] is not None else None,
+                    "favorite_meal": str(r["favorite_meal"] or ""),
+                    "favorite_memory": str(r["favorite_memory"] or ""),
+                    "notes": str(r["notes"] or ""),
+                }
+            )
+        return {
+            "completed_trips": completed_list,
+            "total_completed": len(completed_list),
+            "visited_states_provinces": sorted(visited_states),
+        }, f"Loaded {len(completed_list)} completed trip(s) across {len(visited_states)} state(s)/province(s)"
+
     raise ValueError(f"Unknown travel agent tool '{tool_name}'.")
 
 
@@ -770,12 +906,12 @@ def run_trip_agent_chat(
     contents.append({"role": "user", "parts": [{"text": trip_ctx + clean_msg}]})
 
     system_instruction = (
-        "You are TripDesk's expert U.S. Travel & Sports Concierge Agent.\n"
-        "You have live tool access to MLB & MiLB StatsAPI, ESPN Pro/College/Racing/Golf, Gemini Live Web Shows, Google Places / OpenStreetMap, OSRM routing, Open-Meteo weather/climate, and the user's `trips.db` itinerary.\n"
+        "You are Wayfinder's expert U.S. & Canada Travel, Dining & Sports Concierge Agent.\n"
+        "You have live tool access to MLB & MiLB StatsAPI, ESPN Pro/College/Racing/Golf, Gemini Live Web Shows, Google Places / OpenStreetMap, cross-site dining & review synthesis (Yelp/TripAdvisor/Eater/Reddit), Wikivoyage travel guides, National Park Service (NPS) parks & alerts, the user's saved Bucket List, their Prior Trips Scrapbook, OSRM routing, Open-Meteo weather/climate, and `trips.db`.\n"
         "Rules:\n"
-        "1. NEVER invent game schedules, stadium locations, restaurant ratings, driving times, or weather forecasts — always call your tools and report exact tool data.\n"
-        "2. Group nearby stops by neighborhood to minimize backtracking, and pair outdoor ballgames/parks with indoor museums on rain-risk days.\n"
-        "3. When the user explicitly asks to add stops, optimize a day, add expenses/packing items, or save a brand-new trip, invoke `add_itinerary_stop`, `optimize_itinerary_day`, `add_expense_or_packing_item`, or `create_trip_with_itinerary`.\n"
+        "1. NEVER invent game schedules, stadium locations, restaurant ratings, driving times, park alerts, or weather forecasts — always call your tools and report exact tool data.\n"
+        "2. Group nearby stops by neighborhood to minimize backtracking, cross-check dining/attraction recommendations with `get_place_reviews_and_verdict` when reviewing options, and pair outdoor ballgames/parks with indoor museums on rain-risk days.\n"
+        "3. When recommending new destinations or asking about past trips, check `get_trip_scrapbook` and `get_trip_bucket_list` so you avoid suggesting places already visited (unless asked) and build from saved ideas; when adding stops, optimizing a day, adding expenses/packing items, or saving a brand-new trip, invoke `add_itinerary_stop`, `optimize_itinerary_day`, `add_expense_or_packing_item`, or `create_trip_with_itinerary`.\n"
         "4. Present clear day-by-day recommendations with realistic timing and transit advice."
     )
 

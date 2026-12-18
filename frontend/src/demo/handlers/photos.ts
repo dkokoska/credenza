@@ -7,6 +7,7 @@ import type {
   PhotoItem,
   PhotoLibraryStats,
   PhotoListResponse,
+  PhotoMemoriesResponse,
   PhotoPeopleResponse,
   PlacesExploreResponse,
   SubjectsExploreResponse,
@@ -246,13 +247,42 @@ export function handlePhotosDemoRequest(req: DemoParsedRequest): unknown | undef
   }
 
   if (path === "/api/photos/items/batch" && method === "POST") {
-    const p = body as { ids: number[]; patch: Partial<PhotoItem> };
-    for (const id of p.ids || []) {
+    const p = body as {
+      photo_ids?: number[];
+      ids?: number[];
+      action?: string;
+      favorite?: boolean;
+      rating?: number;
+      flag?: string;
+      trash_reason?: string;
+      patch?: Partial<PhotoItem>;
+    };
+    const ids = p.photo_ids || p.ids || [];
+    const act = (p.action || "update").toLowerCase();
+    let affected = 0;
+    for (const id of ids) {
       const it = st.items.find((x) => x.id === id);
-      if (it) Object.assign(it, p.patch, { updated_at: nowIso() });
+      if (!it) continue;
+      if (act === "trash") {
+        it.trashed = true;
+        it.trash_reason = p.trash_reason || "";
+      } else if (act === "restore") {
+        it.trashed = false;
+        it.trash_reason = "";
+        it.auto_cull_exempt = true;
+      } else if (act === "exempt_cull") {
+        it.auto_cull_exempt = true;
+      } else {
+        if (p.favorite !== undefined) it.favorite = p.favorite;
+        if (p.rating !== undefined) it.rating = p.rating;
+        if (p.flag !== undefined) it.flag = p.flag;
+        if (p.patch) Object.assign(it, p.patch);
+      }
+      it.updated_at = nowIso();
+      affected += 1;
     }
     savePhotosState(st);
-    return { updated: (p.ids || []).length };
+    return { ok: true, action: act, affected, updated: affected };
   }
 
   if (path === "/api/photos/albums") {
@@ -293,6 +323,149 @@ export function handlePhotosDemoRequest(req: DemoParsedRequest): unknown | undef
   if (path === "/api/photos/explore/subjects") {
     return { scenes: [{ scene: "landscape", label: "Landscape", count: 2, cover_photo_id: 1, cover_thumb_version: 1, sample_photo_ids: [1, 3] }], tags: [{ tag: "landscape", label: "Landscape", count: 2, source: "ai", cover_photo_id: 1, cover_thumb_version: 1 }], topics: [], total_photos: st.items.length, analyzed_count: st.items.length, unanalyzed_count: 0 } as SubjectsExploreResponse;
   }
+  if (path === "/api/photos/people/auto-tag" && method === "POST") {
+    const p = body as { threshold?: number; dry_run?: boolean };
+    return {
+      dry_run: Boolean(p.dry_run),
+      threshold: p.threshold ?? 0.62,
+      matched_faces: 0,
+      affected_clusters: 0,
+      matches_by_person: [],
+      batch_id: p.dry_run ? null : 1,
+    };
+  }
+  if (path === "/api/photos/people/auto-tag/last") {
+    return { last_batch: null };
+  }
+  if (path === "/api/photos/people/auto-tag/undo" && method === "POST") {
+    return { ok: true, batch_id: 1, restored_faces: 0 };
+  }
+  if (path === "/api/photos/people/consolidate-names" && method === "POST") {
+    return { ok: true, merged_groups: 0, merged_clusters: 0, names_merged: [] };
+  }
+  const faceReassignMatch = path.match(/^\/api\/photos\/faces\/(\d+)$/);
+  if (faceReassignMatch && method === "PATCH") {
+    return { face_id: Number(faceReassignMatch[1]), photo_id: 1, person_id: 1, faces: [] };
+  }
+
+  const similarMatch = path.match(/^\/api\/photos\/items\/(\d+)\/similar$/);
+  if (similarMatch) {
+    const anchorId = Number(similarMatch[1]);
+    const mode = query.get("mode") || "hybrid";
+    const anchor = st.items.find((x) => x.id === anchorId) ?? st.items[0];
+    const results = st.items
+      .filter((x) => !x.trashed && x.id !== anchor.id)
+      .slice(0, 6)
+      .map((item, idx) => ({
+        item,
+        score: Math.max(0.45, 0.91 - idx * 0.11),
+        match_pct: Math.max(45, 91 - idx * 11),
+        reasons: idx === 0 ? ["Visual 91%", "Same Scene"] : ["Similar Palette", "Semantic Tags"],
+      }));
+    return {
+      anchor,
+      mode,
+      visual_index: {
+        available: true,
+        model: "resnet50_imagenet",
+        indexed: st.items.length,
+        total: st.items.length,
+        progress: {
+          running: false,
+          phase: "done",
+          total_candidates: st.items.length,
+          processed: st.items.length,
+          indexed: st.items.length,
+          remaining: 0,
+          photos_per_sec: 120,
+        },
+      },
+      results,
+    };
+  }
+  if (path === "/api/photos/similarity/status" || path === "/api/photos/similarity/index") {
+    return {
+      available: true,
+      model: "resnet50_imagenet",
+      indexed: st.items.length,
+      total: st.items.length,
+      progress: { running: false, phase: "done", total_candidates: st.items.length, processed: st.items.length, indexed: st.items.length, remaining: 0, photos_per_sec: 120 },
+    };
+  }
+  if (path === "/api/photos/cull/documents/scan" && method === "POST") {
+    return {
+      total_scanned: st.items.filter((i) => !i.trashed).length,
+      unanalyzed_photo_count: 0,
+      counts_by_category: { receipt: 0, financial_statement: 0, paper_doc_screenshot: 0 },
+      candidates: [],
+    };
+  }
+  if (path === "/api/photos/cull/documents/verify-local" && method === "POST") {
+    return { verified: 0, results: [], errors: [] };
+  }
+
+  if (path === "/api/photos/memories") {
+    const active = st.items.filter((i) => !i.trashed);
+    const favs = active.filter((i) => i.favorite);
+    const memories: PhotoMemoriesResponse["memories"] = [];
+    if (favs.length > 0) {
+      memories.push({
+        id: "favorites_reel",
+        kind: "favorites",
+        title: "Favorites Reel",
+        subtitle: `${favs.length} starred moments`,
+        badge: "FAVORITES",
+        count: favs.length,
+        cover_photo_id: favs[0].id,
+        cover_thumb_version: favs[0].thumb_version,
+        filter: { favorites_only: true },
+        items: favs,
+      });
+    }
+    const years = Array.from(new Set(active.map((i) => i.captured_date.slice(0, 4)).filter(Boolean))).sort().reverse();
+    for (const yr of years.slice(0, 2)) {
+      const yrItems = active.filter((i) => i.captured_date.startsWith(yr));
+      if (yrItems.length > 0) {
+        memories.push({
+          id: `year_${yr}`,
+          kind: "year_best",
+          title: `Best of ${yr}`,
+          subtitle: `${yrItems.length} photos curated`,
+          badge: `BEST OF ${yr}`,
+          count: yrItems.length,
+          cover_photo_id: yrItems[0].id,
+          cover_thumb_version: yrItems[0].thumb_version,
+          filter: { date_from: `${yr}-01-01`, date_to: `${yr}-12-31` },
+          items: yrItems,
+        });
+      }
+    }
+    const locMap = new Map<string, PhotoItem[]>();
+    for (const it of active) {
+      if (!it.location_label) continue;
+      const arr = locMap.get(it.location_label) || [];
+      arr.push(it);
+      locMap.set(it.location_label, arr);
+    }
+    const topLoc = Array.from(locMap.entries()).sort((a, b) => b[1].length - a[1].length)[0];
+    if (topLoc && topLoc[1].length > 0) {
+      const shortLoc = topLoc[0].split(",")[0].trim() || topLoc[0];
+      memories.push({
+        id: `place_${shortLoc.toLowerCase().replace(/\s+/g, "_")}`,
+        kind: "place",
+        title: `Highlights in ${shortLoc}`,
+        subtitle: `${topLoc[1].length} photos`,
+        badge: "PLACE",
+        count: topLoc[1].length,
+        cover_photo_id: topLoc[1][0].id,
+        cover_thumb_version: topLoc[1][0].thumb_version,
+        filter: { location_label: topLoc[0] },
+        items: topLoc[1],
+      });
+    }
+    return { memories } as PhotoMemoriesResponse;
+  }
+
   if (path === "/api/photos/people") {
     return { people: [], scanned_photos: st.items.length, unscanned_photos: 0, total_faces: 0, named_people: 0, unnamed_clusters: 0, engine_available: false } as PhotoPeopleResponse;
   }

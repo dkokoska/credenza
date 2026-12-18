@@ -134,7 +134,7 @@ class RecipeItem(BaseModel):
 
 
 class MealPlanEntryCreate(BaseModel):
-    plan_date: str
+    plan_date: str = ""
     meal_slot: str = "dinner"
     recipe_id: Optional[int] = None
     custom_title: str = ""
@@ -142,6 +142,7 @@ class MealPlanEntryCreate(BaseModel):
     prep_reminder_time: str = ""
     prep_reminder_text: str = ""
     notes: str = ""
+    use_first: bool = False
 
 
 class MealPlanEntryUpdate(BaseModel):
@@ -153,11 +154,15 @@ class MealPlanEntryUpdate(BaseModel):
     prep_reminder_time: Optional[str] = None
     prep_reminder_text: Optional[str] = None
     notes: Optional[str] = None
+    status: Optional[str] = None
+    use_first: Optional[bool] = None
+    groceries_synced_at: Optional[str] = None
+    cooked_at: Optional[str] = None
 
 
 class MealPlanEntryItem(BaseModel):
     id: int
-    plan_date: str
+    plan_date: str = ""
     meal_slot: str = "dinner"
     recipe_id: Optional[int] = None
     custom_title: str = ""
@@ -165,9 +170,31 @@ class MealPlanEntryItem(BaseModel):
     prep_reminder_time: str = ""
     prep_reminder_text: str = ""
     notes: str = ""
+    status: str = "active"
+    use_first: bool = False
+    groceries_synced_at: Optional[str] = None
+    cooked_at: Optional[str] = None
     created_at: str
     updated_at: str
     recipe: Optional[RecipeItem] = None
+
+
+class HopperResponse(BaseModel):
+    active: List[MealPlanEntryItem] = Field(default_factory=list)
+    cooked_recent: List[MealPlanEntryItem] = Field(default_factory=list)
+    rotation: List[RecipeItem] = Field(default_factory=list)
+    unsynced_count: int = 0
+    pinned_count: int = 0
+
+
+class HopperCookedRequest(BaseModel):
+    log_cook: bool = True
+
+
+class HopperToGroceriesRequest(BaseModel):
+    entry_ids: Optional[List[int]] = None
+    force_all: bool = False
+    clear_checked_first: bool = False
 
 
 class GroceryItemCreate(BaseModel):
@@ -463,3 +490,31 @@ class PantryItem(BaseModel):
 class CookDeductRequest(BaseModel):
     servings: Optional[int] = Field(default=None, ge=1, le=48)
     log_cook: bool = True
+
+
+class BarcodeLookupResponse(BaseModel):
+    found: bool = False
+    cached: bool = False
+    barcode: str = ""
+    item_name: str = ""
+    brand: str = ""
+    amount: Optional[float] = 1.0
+    unit: str = ""
+    aisle: str = "Other"
+    location: str = "Pantry"
+    image_url: str = ""
+    source: str = ""
+    model_used: str = ""
+
+
+class BarcodeStockRequest(BaseModel):
+    barcode: str = ""
+    item_name: str
+    brand: str = ""
+    amount: Optional[float] = 1.0
+    unit: str = ""
+    location: Optional[str] = None
+    aisle: Optional[str] = None
+    expires_on: Optional[str] = None
+    notes: str = ""
+    remember_barcode: bool = True

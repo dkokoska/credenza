@@ -1,7 +1,7 @@
 {
   "name": "credenza-frontend",
   "private": true,
-  "version": "1.12.0",
+  "version": "1.13.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -11,6 +11,8 @@
     "preview:demo": "vite preview --config vite.demo.config.ts --outDir dist-demo"
   },
   "dependencies": {
+    "@zxing/browser": "^0.2.1",
+    "@zxing/library": "^0.23.0",
     "hls.js": "^1.7.5",
     "leaflet": "^1.9.4",
     "lightweight-charts": "^4.2.0",

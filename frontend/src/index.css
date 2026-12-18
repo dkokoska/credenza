@@ -478,3 +478,17 @@ html[data-credenza-theme] .metis-glass-surface[data-metis-glass="on"] .bg-\[\#0c
 .metis-glass-surface[data-metis-glass="on"] .bg-\[\#0c1322\] {
   background-color: color-mix(in srgb, var(--cz-surface, #0d1424) var(--metis-glass-card-alpha, 86%), transparent) !important;
 }
+
+
+@keyframes darkroom-kenburns {
+  0% {
+    transform: scale(1) translate3d(0, 0, 0);
+  }
+  100% {
+    transform: scale(1.08) translate3d(-1.2%, -0.8%, 0);
+  }
+}
+
+.darkroom-kenburns-active {
+  animation: darkroom-kenburns var(--kenburns-dur, 6s) ease-out forwards;
+}

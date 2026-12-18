@@ -6,6 +6,10 @@ const apiUrl = (path: string) => path;
 import type {
   DarkroomTvDevice,
   DiscoveredTvDevice,
+  DocumentClutterScanResponse,
+  DocumentLocalVerifyResponse,
+  FaceAutoTagBatchInfo,
+  FaceAutoTagResponse,
   FaceScanProgressStatus,
   ImportProgressStatus,
   ParlorPhotoPackResponse,
@@ -21,17 +25,20 @@ import type {
   PhotoItem,
   PhotoLibraryStats,
   PhotoListResponse,
+  PhotoMemoriesResponse,
   PhotoPeopleResponse,
   PhotoPerson,
   PhotoSortBy,
   PhotoSortDir,
   PlacesExploreResponse,
   ScanProgressStatus,
+  SimilarPhotosResponse,
   SmartTopic,
   SubjectsExploreResponse,
   TimelineBucket,
   TripPhotoMatchesResponse,
   TvCastSessionState,
+  VisualIndexStatusResponse,
 } from "./types";
 
 export const DEFAULT_RECIPE: PhotoEditRecipe = {
@@ -233,7 +240,8 @@ export const photosApi = {
     favorite?: boolean;
     add_tag?: string;
     album_id?: number;
-    action?: "update" | "trash" | "restore" | "permanent_delete";
+    action?: "update" | "trash" | "restore" | "permanent_delete" | "exempt_cull";
+    trash_reason?: string;
   }): Promise<{ ok: boolean; action: string; affected: number }> =>
     apiFetch("/api/photos/items/batch", {
       method: "POST",
@@ -526,6 +534,9 @@ export const photosApi = {
   getExplorePlaces: (): Promise<PlacesExploreResponse> =>
     apiFetch("/api/photos/explore/places"),
 
+  getMemories: (limit = 6): Promise<PhotoMemoriesResponse> =>
+    apiFetch(`/api/photos/memories?limit=${limit}`),
+
   listPeople: (includeHidden = false): Promise<PhotoPeopleResponse> =>
     apiFetch(`/api/photos/people?include_hidden=${includeHidden ? "true" : "false"}`),
 
@@ -560,6 +571,91 @@ export const photosApi = {
       body: JSON.stringify({ source_ids, target_id }),
     }),
 
+  consolidateDuplicatePeople: (): Promise<{
+    ok: boolean;
+    merged_groups: number;
+    merged_clusters: number;
+    names_merged: string[];
+  }> =>
+    apiFetch("/api/photos/people/consolidate-names", {
+      method: "POST",
+    }),
+
   getPhotoFaces: (photoId: number): Promise<{ faces: PhotoFaceTag[] }> =>
     apiFetch(`/api/photos/items/${photoId}/faces`),
+
+  autoTagFaces: (payload: {
+    threshold?: number;
+    dry_run?: boolean;
+  }): Promise<FaceAutoTagResponse> =>
+    apiFetch("/api/photos/people/auto-tag", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+
+  getLastAutoTag: (): Promise<{ last_batch: FaceAutoTagBatchInfo | null }> =>
+    apiFetch("/api/photos/people/auto-tag/last"),
+
+  undoAutoTagFaces: (batch_id?: number): Promise<{ ok: boolean; batch_id: number; restored_faces: number }> =>
+    apiFetch("/api/photos/people/auto-tag/undo", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(batch_id != null ? { batch_id } : {}),
+    }),
+
+  reassignFace: (
+    faceId: number,
+    payload: { person_id?: number; unassign?: boolean }
+  ): Promise<{ face_id: number; photo_id: number; person_id: number; faces: PhotoFaceTag[] }> =>
+    apiFetch(`/api/photos/faces/${faceId}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+
+  findSimilarPhotos: (
+    photoId: number,
+    opts?: { mode?: "hybrid" | "visual" | "people"; limit?: number; min_score?: number }
+  ): Promise<SimilarPhotosResponse> => {
+    const sp = new URLSearchParams();
+    if (opts?.mode) sp.set("mode", opts.mode);
+    if (opts?.limit != null) sp.set("limit", String(opts.limit));
+    if (opts?.min_score != null) sp.set("min_score", String(opts.min_score));
+    const q = sp.toString();
+    return apiFetch(`/api/photos/items/${photoId}/similar${q ? `?${q}` : ""}`);
+  },
+
+  getVisualIndexStatus: (): Promise<VisualIndexStatusResponse> =>
+    apiFetch("/api/photos/similarity/status"),
+
+  startVisualIndex: (payload?: {
+    limit?: number;
+    recompute?: boolean;
+    background?: boolean;
+  }): Promise<VisualIndexStatusResponse> =>
+    apiFetch("/api/photos/similarity/index", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload ?? { limit: 2000, background: true }),
+    }),
+
+  scanDocumentClutter: (payload?: {
+    categories?: string[];
+    include_visual_heuristic?: boolean;
+    limit?: number;
+  }): Promise<DocumentClutterScanResponse> =>
+    apiFetch("/api/photos/cull/documents/scan", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload ?? {}),
+    }),
+
+  verifyDocumentClutterLocal: (photo_ids: number[]): Promise<DocumentLocalVerifyResponse> =>
+    apiFetch("/api/photos/cull/documents/verify-local", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ photo_ids }),
+      timeoutMs: 180_000,
+    }),
 };

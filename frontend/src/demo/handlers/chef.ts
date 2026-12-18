@@ -1,4 +1,5 @@
 import type {
+  BarcodeLookupResult,
   ChefGuideItem,
   ChefLibraryStats,
   ChefOverview,
@@ -8,6 +9,7 @@ import type {
   ChefVideosFeedResponse,
   ChefYouTubeChannel,
   CollectionItem,
+  DinnerHopperResponse,
   DiscoveryResponse,
   GroceryItem,
   MealPlanEntryItem,
@@ -24,7 +26,6 @@ import {
   nextNumericId,
   nowIso,
   saveSlice,
-  todayIsoDate,
 } from "../demoStore";
 
 interface ChefDemoState {
@@ -41,7 +42,6 @@ interface ChefDemoState {
 
 function buildInitialChefState(): ChefDemoState {
   const now = nowIso();
-  const today = todayIsoDate();
   const tomorrow = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
 
   const recipes: RecipeItem[] = [
@@ -197,8 +197,9 @@ function buildInitialChefState(): ChefDemoState {
   ];
 
   const plan: MealPlanEntryItem[] = [
-    { id: 1, plan_date: today, meal_slot: "dinner", recipe_id: 1, custom_title: "Miso Butter Seared Salmon", servings: 2, prep_reminder_time: "17:45", prep_reminder_text: "Pat fillets dry 20 min before cooking", notes: "", created_at: now, updated_at: now, recipe: recipes[0] },
-    { id: 2, plan_date: tomorrow, meal_slot: "dinner", recipe_id: 2, custom_title: "Rigatoni alla Vodka with Calabrian Chili", servings: 4, prep_reminder_time: "18:00", prep_reminder_text: "Reserve pasta water", notes: "", created_at: now, updated_at: now, recipe: recipes[1] },
+    { id: 1, plan_date: "", meal_slot: "dinner", recipe_id: 1, custom_title: "Miso Butter Seared Salmon", servings: 2, prep_reminder_time: "", prep_reminder_text: "Pat fillets dry 20 min before cooking", notes: "", status: "active", use_first: true, groceries_synced_at: now, cooked_at: null, created_at: now, updated_at: now, recipe: recipes[0] },
+    { id: 2, plan_date: tomorrow, meal_slot: "dinner", recipe_id: 2, custom_title: "Rigatoni alla Vodka with Calabrian Chili", servings: 4, prep_reminder_time: "18:00", prep_reminder_text: "Reserve pasta water", notes: "", status: "active", use_first: false, groceries_synced_at: null, cooked_at: null, created_at: now, updated_at: now, recipe: recipes[1] },
+    { id: 3, plan_date: "", meal_slot: "dinner", recipe_id: 3, custom_title: "Crispy Skin Chicken Thighs & Herb Pan Jus", servings: 4, prep_reminder_time: "", prep_reminder_text: "", notes: "", status: "cooked", use_first: false, groceries_synced_at: now, cooked_at: now, created_at: now, updated_at: now, recipe: recipes[2] },
   ];
 
   const groceries: GroceryItem[] = [
@@ -279,15 +280,16 @@ export function handleChefDemoRequest(req: DemoParsedRequest): unknown | undefin
   const st = getChefState();
 
   if (path === "/api/chef/overview") {
+    const activePlan = st.plan.filter((p) => (p.status ?? "active") === "active");
     return {
       recipe_count: st.recipes.length,
       favorite_count: st.recipes.filter((r) => r.favorite).length,
-      planned_this_week_count: st.plan.length,
+      planned_this_week_count: activePlan.length,
       unchecked_grocery_count: st.groceries.filter((g) => !g.checked).length,
       pantry_count: st.pantry.length,
       expiring_soon_count: st.pantry.filter((p) => p.expiry_status === "soon").length,
       settings: st.settings,
-      tonight_meals: st.plan,
+      tonight_meals: activePlan,
       recent_recipes: st.recipes.slice(0, 4),
     } as ChefOverview;
   }
@@ -357,14 +359,28 @@ export function handleChefDemoRequest(req: DemoParsedRequest): unknown | undefin
     return created;
   }
 
-  const cookMatch = path.match(/^\/api\/chef\/recipes\/(\d+)\/cook$/);
-  if (cookMatch && method === "POST") {
-    const rid = Number(cookMatch[1]);
+  const cookDeductMatch = path.match(/^\/api\/chef\/recipes\/(\d+)\/(?:cook|logs|cook-deduct)$/);
+  if (cookDeductMatch && method === "POST") {
+    const rid = Number(cookDeductMatch[1]);
     const r = st.recipes.find((x) => x.id === rid);
+    const ts = nowIso();
     if (r) {
       r.cook_count += 1;
-      r.last_cooked_at = nowIso();
+      r.last_cooked_at = ts;
+      for (const p of st.plan) {
+        if (p.recipe_id === rid && (p.status ?? "active") === "active") {
+          p.status = "cooked";
+          p.cooked_at = ts;
+          p.updated_at = ts;
+        }
+      }
       saveChefState(st);
+      if (path.endsWith("/logs")) {
+        return { id: Date.now(), recipe_id: rid, cooked_at: ts, rating: (body as { rating?: number })?.rating ?? null, notes: (body as { notes?: string })?.notes ?? "", tweaks: (body as { tweaks?: string })?.tweaks ?? "", photo_url: "" };
+      }
+      if (path.endsWith("/cook-deduct")) {
+        return { recipe_id: rid, recipe_title: r.title, servings: r.servings, matched_count: 1, updated_items: [], removed_items: [], unmatched_count: 0, cook_log_id: 1, remaining_pantry_count: st.pantry.length };
+      }
       return r;
     }
   }
@@ -468,22 +484,178 @@ export function handleChefDemoRequest(req: DemoParsedRequest): unknown | undefin
     return { recipes_processed: st.plan.length, ingredients_added: 0, items: st.groceries };
   }
 
-  if (path === "/api/chef/meal-plan") {
-    if (method === "POST") {
-      const p = body as { plan_date: string; meal_slot: string; recipe_id?: number; custom_title?: string; servings?: number };
-      const rec = st.recipes.find((r) => r.id === p.recipe_id);
+  if (path === "/api/chef/hopper" && method === "GET") {
+    const active = st.plan
+      .filter((e) => (e.status ?? "active") === "active")
+      .slice()
+      .sort((a, b) => {
+        const ufDiff = (b.use_first ? 1 : 0) - (a.use_first ? 1 : 0);
+        if (ufDiff !== 0) return ufDiff;
+        const pinA = a.plan_date ? 0 : 1;
+        const pinB = b.plan_date ? 0 : 1;
+        if (pinA !== pinB) return pinA - pinB;
+        if (a.plan_date !== b.plan_date) return a.plan_date.localeCompare(b.plan_date);
+        return b.id - a.id;
+      });
+    const cooked_recent = st.plan
+      .filter((e) => e.status === "cooked")
+      .slice()
+      .sort((a, b) => (b.cooked_at || b.updated_at).localeCompare(a.cooked_at || a.updated_at))
+      .slice(0, 12);
+    const activeRids = new Set(active.map((a) => a.recipe_id).filter((x): x is number => x != null));
+    const rotation = st.recipes
+      .filter((r) => (r.favorite || r.cook_count > 0) && !activeRids.has(r.id))
+      .slice(0, 12);
+    const unsynced_count = active.filter((e) => e.recipe_id != null && !e.groceries_synced_at).length;
+    const pinned_count = active.filter((e) => Boolean(e.plan_date)).length;
+    return { active, cooked_recent, rotation, unsynced_count, pinned_count } as DinnerHopperResponse;
+  }
+
+  const hopperCookedMatch = path.match(/^\/api\/chef\/hopper\/(\d+)\/cooked$/);
+  if (hopperCookedMatch && method === "POST") {
+    const id = Number(hopperCookedMatch[1]);
+    const found = st.plan.find((e) => e.id === id);
+    if (found) {
+      const ts = nowIso();
+      found.status = "cooked";
+      found.cooked_at = ts;
+      found.updated_at = ts;
+      if (found.recipe_id != null) {
+        const rec = st.recipes.find((r) => r.id === found.recipe_id);
+        if (rec) {
+          rec.cook_count += 1;
+          rec.last_cooked_at = ts;
+        }
+      }
+      saveChefState(st);
+      return found;
+    }
+  }
+
+  const hopperReaddMatch = path.match(/^\/api\/chef\/hopper\/(\d+)\/readd$/);
+  if (hopperReaddMatch && method === "POST") {
+    const id = Number(hopperReaddMatch[1]);
+    const src = st.plan.find((e) => e.id === id);
+    if (src) {
+      const ts = nowIso();
+      const rec = src.recipe_id ? st.recipes.find((r) => r.id === src.recipe_id) ?? null : null;
       const entry: MealPlanEntryItem = {
         id: nextNumericId(st.plan, 1),
-        plan_date: p.plan_date || todayIsoDate(),
-        meal_slot: p.meal_slot || "dinner",
-        recipe_id: rec?.id ?? null,
-        custom_title: p.custom_title || rec?.title || "Planned Meal",
-        servings: p.servings || rec?.servings || 2,
+        plan_date: "",
+        meal_slot: src.meal_slot || "dinner",
+        recipe_id: rec?.id ?? src.recipe_id ?? null,
+        custom_title: src.custom_title || rec?.title || "Dinner",
+        servings: src.servings || rec?.servings || 4,
         prep_reminder_time: "",
         prep_reminder_text: "",
-        notes: "",
-        created_at: nowIso(),
-        updated_at: nowIso(),
+        notes: src.notes || "",
+        status: "active",
+        use_first: false,
+        groceries_synced_at: null,
+        cooked_at: null,
+        created_at: ts,
+        updated_at: ts,
+        recipe: rec,
+      };
+      st.plan.unshift(entry);
+      saveChefState(st);
+      return entry;
+    }
+  }
+
+  if (path === "/api/chef/hopper/to-groceries" && method === "POST") {
+    const p = (body as { entry_ids?: number[]; force_all?: boolean; clear_checked_first?: boolean }) || {};
+    if (p.clear_checked_first) {
+      st.groceries = st.groceries.filter((g) => !g.checked);
+    }
+    const active = st.plan.filter((e) => (e.status ?? "active") === "active");
+    let skipped_already_synced = 0;
+    const candidates = p.entry_ids?.length
+      ? active.filter((e) => p.entry_ids!.includes(e.id))
+      : p.force_all
+      ? active
+      : active.filter((e) => {
+          if (e.groceries_synced_at) {
+            if (e.recipe_id != null) skipped_already_synced += 1;
+            return false;
+          }
+          return true;
+        });
+
+    const ts = nowIso();
+    let recipes_processed = 0;
+    let entries_synced = 0;
+    let skipped_custom = 0;
+    let ingredients_added = 0;
+    for (const ent of candidates) {
+      const rec = ent.recipe_id ? st.recipes.find((r) => r.id === ent.recipe_id) : undefined;
+      if (!rec) {
+        skipped_custom += 1;
+        continue;
+      }
+      for (const ing of rec.ingredients) {
+        if (!st.groceries.some((g) => !g.checked && g.item_name.toLowerCase() === ing.item.toLowerCase())) {
+          st.groceries.push({
+            id: nextNumericId(st.groceries, 1),
+            item_name: ing.item,
+            amount: ing.amount ?? 1,
+            unit: ing.unit || "",
+            aisle: ing.aisle || "Pantry",
+            checked: false,
+            source_recipe_ids: [rec.id],
+            notes: "",
+            created_at: ts,
+            updated_at: ts,
+          });
+        }
+        ingredients_added += 1;
+      }
+      ent.groceries_synced_at = ts;
+      ent.updated_at = ts;
+      recipes_processed += 1;
+      entries_synced += 1;
+    }
+    saveChefState(st);
+    return {
+      recipes_processed,
+      entries_synced,
+      skipped_already_synced,
+      skipped_custom,
+      ingredients_added,
+      items: st.groceries,
+    };
+  }
+
+  if (path === "/api/chef/hopper/send-telegram" && method === "POST") {
+    const active = st.plan.filter((e) => (e.status ?? "active") === "active");
+    const lines = active.map((e) => `${e.use_first ? "🔥 " : "• "}${e.recipe?.title || e.custom_title}`);
+    return {
+      ok: true,
+      message: `🍽️ Tonight's Dinner Hopper (${active.length} stocked)\n\n${lines.join("\n")}`,
+    };
+  }
+
+  if (path === "/api/chef/meal-plan") {
+    if (method === "POST") {
+      const p = body as { plan_date?: string; meal_slot?: string; recipe_id?: number; custom_title?: string; servings?: number; use_first?: boolean; prep_reminder_time?: string; prep_reminder_text?: string; notes?: string };
+      const rec = st.recipes.find((r) => r.id === p.recipe_id);
+      const ts = nowIso();
+      const entry: MealPlanEntryItem = {
+        id: nextNumericId(st.plan, 1),
+        plan_date: p.plan_date ?? "",
+        meal_slot: p.meal_slot || "dinner",
+        recipe_id: rec?.id ?? null,
+        custom_title: p.custom_title || rec?.title || "Dinner",
+        servings: p.servings || rec?.servings || 4,
+        prep_reminder_time: p.prep_reminder_time || "",
+        prep_reminder_text: p.prep_reminder_text || "",
+        notes: p.notes || "",
+        status: "active",
+        use_first: Boolean(p.use_first),
+        groceries_synced_at: null,
+        cooked_at: null,
+        created_at: ts,
+        updated_at: ts,
         recipe: rec || null,
       };
       st.plan.push(entry);
@@ -587,6 +759,95 @@ export function handleChefDemoRequest(req: DemoParsedRequest): unknown | undefin
       saveChefState(st);
       return g;
     }
+  }
+
+  if (path === "/api/chef/pantry/barcode/stock" && method === "POST") {
+    const p = body as Partial<PantryItem> & { barcode?: string };
+    const ts = nowIso();
+    const existing = st.pantry.find(
+      (x) =>
+        x.item_name.toLowerCase() === (p.item_name || "").trim().toLowerCase() &&
+        x.location.toLowerCase() === (p.location || "Pantry").trim().toLowerCase()
+    );
+    if (existing) {
+      existing.amount = Number(existing.amount ?? 0) + Number(p.amount ?? 1);
+      existing.updated_at = ts;
+      saveChefState(st);
+      return { pantry_item: existing, cached: true };
+    }
+    const item: PantryItem = {
+      id: nextNumericId(st.pantry, 1),
+      item_name: p.item_name || "Scanned Item",
+      amount: p.amount ?? 1,
+      unit: p.unit || "",
+      location: p.location || "Pantry",
+      aisle: p.aisle || "Pantry & Dry Goods",
+      expires_on: p.expires_on || "",
+      days_until_expiry: p.expires_on ? 14 : null,
+      expiry_status: p.expires_on ? "fresh" : "none",
+      notes: p.notes || (p.barcode ? `UPC ${p.barcode}` : ""),
+      created_at: ts,
+      updated_at: ts,
+    };
+    st.pantry.unshift(item);
+    saveChefState(st);
+    return { pantry_item: item, cached: true };
+  }
+
+  if (path === "/api/chef/pantry/barcode/scan-photo" && method === "POST") {
+    return {
+      found: true,
+      cached: false,
+      barcode: "0041196010121",
+      item_name: "Progresso Minestrone",
+      brand: "Progresso",
+      amount: 19,
+      unit: "oz",
+      aisle: "Pantry & Dry Goods",
+      location: "Pantry",
+      image_url: "",
+      source: "credenza-demo",
+      model_used: "credenza-demo",
+    } as BarcodeLookupResult;
+  }
+
+  const barcodeLookupMatch = path.match(/^\/api\/chef\/pantry\/barcode\/([^/]+)$/);
+  if (barcodeLookupMatch && method === "GET") {
+    const raw = decodeURIComponent(barcodeLookupMatch[1]).replace(/\D+/g, "");
+    const demoCatalog: Record<string, Partial<BarcodeLookupResult>> = {
+      "0041196010121": { item_name: "Progresso Minestrone", brand: "Progresso", amount: 19, unit: "oz", aisle: "Pantry & Dry Goods", location: "Pantry" },
+      "0038000138416": { item_name: "Pringles Original", brand: "Pringles", amount: 5.5, unit: "oz", aisle: "Pantry & Dry Goods", location: "Pantry" },
+      "0011110838025": { item_name: "Kroger Whole Milk", brand: "Kroger", amount: 1, unit: "gal", aisle: "Dairy & Eggs", location: "Fridge" },
+    };
+    const hit = demoCatalog[raw];
+    if (hit) {
+      return {
+        found: true,
+        cached: false,
+        barcode: raw,
+        item_name: hit.item_name || "Demo Grocery Item",
+        brand: hit.brand || "",
+        amount: hit.amount ?? 1,
+        unit: hit.unit || "",
+        aisle: hit.aisle || "Pantry & Dry Goods",
+        location: hit.location || "Pantry",
+        image_url: "",
+        source: "credenza-demo",
+      } as BarcodeLookupResult;
+    }
+    return {
+      found: true,
+      cached: false,
+      barcode: raw || "000000000000",
+      item_name: `Scanned Pantry Item (${raw.slice(-4) || "Demo"})`,
+      brand: "Credenza Demo",
+      amount: 1,
+      unit: "pack",
+      aisle: "Pantry & Dry Goods",
+      location: "Pantry",
+      image_url: "",
+      source: "credenza-demo",
+    } as BarcodeLookupResult;
   }
 
   if (path === "/api/chef/pantry") {

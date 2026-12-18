@@ -45,6 +45,10 @@ def init_trips_db(db_path: Optional[Path] = None) -> None:
                     end_date TEXT NOT NULL,
                     budget_usd REAL NOT NULL DEFAULT 1500.0,
                     notes TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL DEFAULT 'auto',
+                    trip_rating INTEGER,
+                    favorite_meal TEXT NOT NULL DEFAULT '',
+                    favorite_memory TEXT NOT NULL DEFAULT '',
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 )
@@ -146,14 +150,194 @@ def init_trips_db(db_path: Optional[Path] = None) -> None:
                 """
             )
 
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS trip_ideas (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    title TEXT NOT NULL,
+                    destination_city TEXT NOT NULL,
+                    destination_state TEXT NOT NULL DEFAULT '',
+                    country TEXT NOT NULL DEFAULT 'US',
+                    lat REAL,
+                    lon REAL,
+                    airport TEXT NOT NULL DEFAULT '',
+                    target_season TEXT NOT NULL DEFAULT '',
+                    vibes_json TEXT NOT NULL DEFAULT '[]',
+                    est_days INTEGER NOT NULL DEFAULT 3,
+                    est_budget_usd REAL NOT NULL DEFAULT 1500.0,
+                    drive_hours REAL,
+                    flight_note TEXT NOT NULL DEFAULT '',
+                    hook TEXT NOT NULL DEFAULT '',
+                    highlights_json TEXT NOT NULL DEFAULT '[]',
+                    notes TEXT NOT NULL DEFAULT '',
+                    source TEXT NOT NULL DEFAULT 'discover',
+                    priority TEXT NOT NULL DEFAULT 'someday',
+                    pack_id TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL
+                )
+                """
+            )
+
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS trip_saved_places (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    place_id TEXT NOT NULL DEFAULT '',
+                    name TEXT NOT NULL,
+                    category TEXT NOT NULL DEFAULT 'attraction',
+                    destination_city TEXT NOT NULL DEFAULT '',
+                    destination_state TEXT NOT NULL DEFAULT '',
+                    address TEXT NOT NULL DEFAULT '',
+                    lat REAL,
+                    lon REAL,
+                    rating REAL,
+                    review_count INTEGER,
+                    price_tier TEXT NOT NULL DEFAULT '',
+                    summary TEXT NOT NULL DEFAULT '',
+                    website TEXT NOT NULL DEFAULT '',
+                    maps_url TEXT NOT NULL DEFAULT '',
+                    review_links_json TEXT NOT NULL DEFAULT '{}',
+                    notes TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL
+                )
+                """
+            )
+
+            _ensure_column_migrations(conn)
+
             cnt_row = conn.execute("SELECT COUNT(*) AS cnt FROM trips").fetchone()
             if cnt_row and int(cnt_row["cnt"]) == 0:
                 _seed_sample_trip(conn)
+
+            _seed_default_bucket_list(conn)
 
             conn.commit()
             _TRIPS_INITIALIZED_PATHS.add(resolved)
         finally:
             conn.close()
+
+
+def _ensure_column_migrations(conn: sqlite3.Connection) -> None:
+    trip_cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(trips)").fetchall()}
+    if "status" not in trip_cols:
+        conn.execute("ALTER TABLE trips ADD COLUMN status TEXT NOT NULL DEFAULT 'auto'")
+    if "trip_rating" not in trip_cols:
+        conn.execute("ALTER TABLE trips ADD COLUMN trip_rating INTEGER")
+    if "favorite_meal" not in trip_cols:
+        conn.execute("ALTER TABLE trips ADD COLUMN favorite_meal TEXT NOT NULL DEFAULT ''")
+    if "favorite_memory" not in trip_cols:
+        conn.execute("ALTER TABLE trips ADD COLUMN favorite_memory TEXT NOT NULL DEFAULT ''")
+
+    idea_cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(trip_ideas)").fetchall()}
+    if "priority" not in idea_cols:
+        conn.execute("ALTER TABLE trip_ideas ADD COLUMN priority TEXT NOT NULL DEFAULT 'someday'")
+    if "pack_id" not in idea_cols:
+        conn.execute("ALTER TABLE trip_ideas ADD COLUMN pack_id TEXT NOT NULL DEFAULT ''")
+
+
+def _seed_default_bucket_list(conn: sqlite3.Connection) -> None:
+    flag = conn.execute(
+        "SELECT cache_key FROM trip_cache WHERE cache_key = 'meta:bucket_starter_v1_seeded'"
+    ).fetchone()
+    if flag is not None:
+        return
+
+    from .catalog import DEFAULT_BUCKET_STARTER_SEED, build_place_review_links, lookup_us_city
+
+    now = datetime.now(timezone.utc).isoformat()
+    for idea in DEFAULT_BUCKET_STARTER_SEED.get("ideas", []):
+        city = str(idea.get("destination_city") or "").strip()
+        state = str(idea.get("destination_state") or "").strip()
+        if not city:
+            continue
+        existing = conn.execute(
+            "SELECT id FROM trip_ideas WHERE lower(destination_city) = lower(?) AND lower(destination_state) = lower(?)",
+            (city, state),
+        ).fetchone()
+        if existing:
+            continue
+        city_meta = lookup_us_city(f"{city}, {state}" if state else city)
+        lat = float(city_meta["lat"]) if city_meta else None
+        lon = float(city_meta["lon"]) if city_meta else None
+        airport = str(city_meta.get("airport") or "") if city_meta else ""
+        conn.execute(
+            """
+            INSERT INTO trip_ideas (
+                title, destination_city, destination_state, country, lat, lon, airport,
+                target_season, vibes_json, est_days, est_budget_usd, drive_hours, flight_note,
+                hook, highlights_json, notes, source, priority, pack_id, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, '', ?, ?, '', 'starter_pack', ?, ?, ?)
+            """,
+            (
+                str(idea.get("title") or f"{city} Getaway"),
+                city,
+                state,
+                str(idea.get("country") or "US"),
+                lat,
+                lon,
+                airport,
+                str(idea.get("target_season") or ""),
+                json.dumps(idea.get("vibes") or []),
+                int(idea.get("est_days") or 3),
+                float(idea.get("est_budget_usd") or 1500.0),
+                str(idea.get("hook") or ""),
+                json.dumps(idea.get("highlights") or []),
+                str(idea.get("priority") or "someday"),
+                str(idea.get("pack_id") or "starter_default"),
+                now,
+            ),
+        )
+
+    for pl in DEFAULT_BUCKET_STARTER_SEED.get("places", []):
+        name = str(pl.get("name") or "").strip()
+        city = str(pl.get("destination_city") or "").strip()
+        state = str(pl.get("destination_state") or "").strip()
+        if not name:
+            continue
+        existing = conn.execute(
+            "SELECT id FROM trip_saved_places WHERE lower(name) = lower(?) AND lower(destination_city) = lower(?)",
+            (name, city),
+        ).fetchone()
+        if existing:
+            continue
+        city_meta = lookup_us_city(f"{city}, {state}" if state else city)
+        lat = float(city_meta["lat"]) if city_meta else None
+        lon = float(city_meta["lon"]) if city_meta else None
+        category = str(pl.get("category") or "dining")
+        links = build_place_review_links(name, city, state, category)
+        conn.execute(
+            """
+            INSERT INTO trip_saved_places (
+                place_id, name, category, destination_city, destination_state, address,
+                lat, lon, rating, review_count, price_tier, summary, website, maps_url,
+                review_links_json, notes, created_at
+            ) VALUES ('', ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, '', ?, ?, '', ?)
+            """,
+            (
+                name,
+                category,
+                city,
+                state,
+                f"{city}, {state}".strip(", "),
+                lat,
+                lon,
+                float(pl["rating"]) if pl.get("rating") is not None else None,
+                str(pl.get("price_tier") or ""),
+                str(pl.get("summary") or ""),
+                links.get("google_maps", ""),
+                json.dumps(links),
+                now,
+            ),
+        )
+
+    conn.execute(
+        """
+        INSERT INTO trip_cache (cache_key, payload_json, updated_at)
+        VALUES ('meta:bucket_starter_v1_seeded', ?, ?)
+        ON CONFLICT(cache_key) DO NOTHING
+        """,
+        (json.dumps({"seeded": True, "version": 1}), now),
+    )
 
 
 def _seed_sample_trip(conn: sqlite3.Connection) -> None:

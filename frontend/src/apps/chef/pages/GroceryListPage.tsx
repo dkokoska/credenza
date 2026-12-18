@@ -9,12 +9,14 @@ import {
   Loader2,
   PackageCheck,
   Plus,
+  ScanBarcode,
   Send,
   ShoppingCart,
   Trash2,
 } from "lucide-react";
 import { getHashQueryParam, setHashQueryParam } from "../../../core/navigation";
 import { chefApi } from "../api";
+import { PantryBarcodeScannerModal } from "../components/PantryBarcodeScannerModal";
 import type { GroceryItem, PantryItem } from "../types";
 import { AISLE_ORDER, formatKitchenAmount } from "../utils";
 
@@ -85,6 +87,7 @@ export const GroceryListPage: React.FC<Props> = ({ hash, onNavigateHash }) => {
   const [pLocation, setPLocation] = useState("Fridge");
   const [pExpires, setPExpires] = useState("");
   const [scanningFridge, setScanningFridge] = useState(false);
+  const [barcodeModalOpen, setBarcodeModalOpen] = useState(false);
 
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -430,7 +433,7 @@ export const GroceryListPage: React.FC<Props> = ({ hash, onNavigateHash }) => {
             <div className="py-12 text-center text-sm text-slate-400">Loading grocery list...</div>
           ) : items.length === 0 ? (
             <div className="bg-[#0d1424] border border-slate-800 rounded-2xl p-8 text-center text-sm text-slate-400">
-              Your grocery list is spotless. Add items above or push ingredients from your Meal Plan or Recipe Vault.
+              Your grocery list is spotless. Add items above or push ingredients from your Dinner Hopper or Recipe Vault.
             </div>
           ) : (
             <div className="space-y-4">
@@ -572,17 +575,28 @@ export const GroceryListPage: React.FC<Props> = ({ hash, onNavigateHash }) => {
               ))}
             </div>
 
-            <label className="cursor-pointer px-3.5 py-2 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/35 text-xs font-semibold text-cyan-200 flex items-center gap-1.5">
-              {scanningFridge ? <Loader2 className="w-4 h-4 animate-spin" /> : <Camera className="w-4 h-4" />}
-              {scanningFridge ? "Scanning Fridge..." : "Snap Fridge Photo"}
-              <input
-                type="file"
-                accept="image/*"
-                capture="environment"
-                onChange={handleSnapFridgePhoto}
-                className="hidden"
-              />
-            </label>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setBarcodeModalOpen(true)}
+                className="px-3.5 py-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-xs font-semibold text-emerald-200 flex items-center gap-1.5"
+              >
+                <ScanBarcode className="w-4 h-4" />
+                Scan Barcode
+              </button>
+
+              <label className="cursor-pointer px-3.5 py-2 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/35 text-xs font-semibold text-cyan-200 flex items-center gap-1.5">
+                {scanningFridge ? <Loader2 className="w-4 h-4 animate-spin" /> : <Camera className="w-4 h-4" />}
+                {scanningFridge ? "Scanning Fridge..." : "Snap Fridge Photo"}
+                <input
+                  type="file"
+                  accept="image/*"
+                  capture="environment"
+                  onChange={handleSnapFridgePhoto}
+                  className="hidden"
+                />
+              </label>
+            </div>
           </div>
 
           {/* Quick Add Pantry Form */}
@@ -710,6 +724,13 @@ export const GroceryListPage: React.FC<Props> = ({ hash, onNavigateHash }) => {
           )}
         </div>
       )}
+
+      <PantryBarcodeScannerModal
+        open={barcodeModalOpen}
+        defaultLocation={pantryLocFilter !== "all" ? pantryLocFilter : "Auto"}
+        onClose={() => setBarcodeModalOpen(false)}
+        onStocked={loadAll}
+      />
     </div>
   );
 };

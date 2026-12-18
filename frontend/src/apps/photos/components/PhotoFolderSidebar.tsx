@@ -28,7 +28,6 @@ interface Props {
   sceneFilter: string;
   noGpsOnly: boolean;
   noCameraExif: boolean;
-  viewingTrash: boolean;
   hasAnyFilter?: boolean;
   onSelectMedia: (media: string) => void;
   onSelectMinRating: (rating: number) => void;
@@ -40,7 +39,7 @@ interface Props {
   onSelectScene: (scene: string) => void;
   onToggleNoGps: () => void;
   onToggleNoCameraExif: () => void;
-  onToggleTrash: (open: boolean) => void;
+  onOpenCleanupTrash: () => void;
   onResetFilters?: () => void;
 }
 
@@ -57,7 +56,6 @@ export const PhotoFolderSidebar: React.FC<Props> = ({
   sceneFilter,
   noGpsOnly,
   noCameraExif,
-  viewingTrash,
   hasAnyFilter = false,
   onSelectMedia,
   onSelectMinRating,
@@ -69,11 +67,11 @@ export const PhotoFolderSidebar: React.FC<Props> = ({
   onSelectScene,
   onToggleNoGps,
   onToggleNoCameraExif,
-  onToggleTrash,
+  onOpenCleanupTrash,
   onResetFilters,
 }) => {
   const [auditOpen, setAuditOpen] = useState(
-    Boolean(noGpsOnly || noCameraExif || viewingTrash)
+    Boolean(noGpsOnly || noCameraExif)
   );
   const trashedCount = facets?.trashed_count ?? 0;
 
@@ -111,12 +109,9 @@ export const PhotoFolderSidebar: React.FC<Props> = ({
             <button
               key={m.key || "all"}
               type="button"
-              onClick={() => {
-                onToggleTrash(false);
-                onSelectMedia(mediaFilter === m.key && m.key !== "" ? "" : m.key);
-              }}
+              onClick={() => onSelectMedia(mediaFilter === m.key && m.key !== "" ? "" : m.key)}
               className={`px-2 py-1 rounded text-[10.5px] border text-center transition ${
-                !viewingTrash && mediaFilter === m.key
+                mediaFilter === m.key
                   ? "bg-amber-500/20 border-amber-500/45 text-amber-200 font-semibold"
                   : "bg-slate-900/70 border-slate-800 text-slate-300 hover:border-slate-700"
               }`}
@@ -143,12 +138,9 @@ export const PhotoFolderSidebar: React.FC<Props> = ({
             <button
               key={r.val}
               type="button"
-              onClick={() => {
-                onToggleTrash(false);
-                onSelectMinRating(minRating === r.val && r.val !== 0 ? 0 : r.val);
-              }}
+              onClick={() => onSelectMinRating(minRating === r.val && r.val !== 0 ? 0 : r.val)}
               className={`px-1.5 py-1 rounded text-[10.5px] border text-center transition ${
-                !viewingTrash && minRating === r.val
+                minRating === r.val
                   ? "bg-amber-500/20 border-amber-500/45 text-amber-200 font-semibold"
                   : "bg-slate-900/70 border-slate-800 text-slate-300 hover:border-slate-700"
               }`}
@@ -175,12 +167,9 @@ export const PhotoFolderSidebar: React.FC<Props> = ({
             <button
               key={f.key || "all"}
               type="button"
-              onClick={() => {
-                onToggleTrash(false);
-                onSelectFlag(activeFlag === f.key ? "" : f.key);
-              }}
+              onClick={() => onSelectFlag(activeFlag === f.key ? "" : f.key)}
               className={`flex items-center justify-between px-2 py-1 rounded text-[10.5px] border transition ${
-                !viewingTrash && activeFlag === f.key
+                activeFlag === f.key
                   ? "bg-emerald-500/20 border-emerald-500/45 text-emerald-200 font-semibold"
                   : "bg-slate-900/70 border-slate-800 text-slate-300 hover:border-slate-700"
               }`}
@@ -211,15 +200,12 @@ export const PhotoFolderSidebar: React.FC<Props> = ({
           <div className="max-h-36 overflow-y-auto space-y-0.5 pr-0.5">
             {facets.people.slice(0, 14).map((p) => {
               const pid = Number(p.value);
-              const active = !viewingTrash && personId === pid;
+              const active = personId === pid;
               return (
                 <button
                   key={p.value}
                   type="button"
-                  onClick={() => {
-                    onToggleTrash(false);
-                    onSelectPerson(active ? null : pid, active ? "" : p.label);
-                  }}
+                  onClick={() => onSelectPerson(active ? null : pid, active ? "" : p.label)}
                   className={`w-full flex items-center justify-between px-2 py-0.5 rounded text-[10.5px] transition ${
                     active
                       ? "bg-rose-500/20 text-rose-200 font-semibold"
@@ -244,15 +230,12 @@ export const PhotoFolderSidebar: React.FC<Props> = ({
           </div>
           <div className="max-h-36 overflow-y-auto space-y-0.5 pr-0.5">
             {facets.scenes.slice(0, 14).map((sc) => {
-              const active = !viewingTrash && sceneFilter === sc.value;
+              const active = sceneFilter === sc.value;
               return (
                 <button
                   key={sc.value}
                   type="button"
-                  onClick={() => {
-                    onToggleTrash(false);
-                    onSelectScene(active ? "" : sc.value);
-                  }}
+                  onClick={() => onSelectScene(active ? "" : sc.value)}
                   className={`w-full flex items-center justify-between px-2 py-0.5 rounded text-[10.5px] transition ${
                     active
                       ? "bg-fuchsia-500/20 text-fuchsia-200 font-semibold"
@@ -280,12 +263,9 @@ export const PhotoFolderSidebar: React.FC<Props> = ({
               <button
                 key={loc.value}
                 type="button"
-                onClick={() => {
-                  onToggleTrash(false);
-                  onSelectLocation(locationFilter === loc.value ? "" : loc.value);
-                }}
+                onClick={() => onSelectLocation(locationFilter === loc.value ? "" : loc.value)}
                 className={`w-full flex items-center justify-between px-2 py-0.5 rounded text-[10.5px] transition ${
-                  !viewingTrash && locationFilter === loc.value
+                  locationFilter === loc.value
                     ? "bg-amber-500/20 text-amber-200 font-semibold"
                     : "text-slate-300 hover:bg-slate-800/60"
                 }`}
@@ -310,12 +290,9 @@ export const PhotoFolderSidebar: React.FC<Props> = ({
               <button
                 key={cam.value}
                 type="button"
-                onClick={() => {
-                  onToggleTrash(false);
-                  onSelectCamera(cameraFilter === cam.value ? "" : cam.value);
-                }}
+                onClick={() => onSelectCamera(cameraFilter === cam.value ? "" : cam.value)}
                 className={`w-full flex items-center justify-between px-2 py-0.5 rounded text-[10.5px] transition ${
-                  !viewingTrash && cameraFilter === cam.value
+                  cameraFilter === cam.value
                     ? "bg-sky-500/20 text-sky-200 font-semibold"
                     : "text-slate-300 hover:bg-slate-800/60"
                 }`}
@@ -351,10 +328,7 @@ export const PhotoFolderSidebar: React.FC<Props> = ({
           <div className="space-y-1 pt-1">
             <button
               type="button"
-              onClick={() => {
-                onToggleTrash(false);
-                onToggleNoGps();
-              }}
+              onClick={onToggleNoGps}
               className={`w-full flex items-center justify-between px-2 py-1 rounded text-[11px] transition ${
                 noGpsOnly
                   ? "bg-amber-500/20 text-amber-200 font-semibold"
@@ -372,10 +346,7 @@ export const PhotoFolderSidebar: React.FC<Props> = ({
 
             <button
               type="button"
-              onClick={() => {
-                onToggleTrash(false);
-                onToggleNoCameraExif();
-              }}
+              onClick={onToggleNoCameraExif}
               className={`w-full flex items-center justify-between px-2 py-1 rounded text-[11px] transition ${
                 noCameraExif
                   ? "bg-amber-500/20 text-amber-200 font-semibold"
@@ -393,16 +364,13 @@ export const PhotoFolderSidebar: React.FC<Props> = ({
 
             <button
               type="button"
-              onClick={() => onToggleTrash(!viewingTrash)}
-              className={`w-full flex items-center justify-between px-2 py-1 rounded text-[11px] transition ${
-                viewingTrash
-                  ? "bg-rose-500/25 border border-rose-500/50 text-rose-200 font-semibold"
-                  : "text-slate-300 hover:bg-slate-800/60"
-              }`}
+              onClick={onOpenCleanupTrash}
+              title="Open Trash Bin inside Cleanup"
+              className="w-full flex items-center justify-between px-2 py-1 rounded text-[11px] text-slate-300 hover:bg-slate-800/60 transition"
             >
               <span className="inline-flex items-center gap-1.5">
                 <Trash2 className="w-3.5 h-3.5 text-rose-400" />
-                Trash Bin
+                Open Cleanup Trash
               </span>
               <span className="text-[10px] tabular-nums text-rose-300">{trashedCount}</span>
             </button>

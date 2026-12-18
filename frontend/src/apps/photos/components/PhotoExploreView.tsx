@@ -1,15 +1,20 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Calendar,
+  Check,
   Eye,
   EyeOff,
   FolderPlus,
   GitMerge,
+  LayoutGrid,
   Loader2,
+  Map as MapIcon,
   MapPin,
   Pencil,
   Plus,
+  RotateCcw,
   ScanFace,
+  Sliders,
   Sparkles,
   Tag,
   Trash2,
@@ -20,9 +25,12 @@ import {
 } from "lucide-react";
 import { FolderTabShell } from "../../../core/components/FolderTabBar";
 import { faceThumbUrl, photosApi, photoThumbUrl } from "../api";
+import { PhotoWorldMapView } from "./PhotoWorldMapView";
 import type {
   AutoTripCard,
   CastFilterPreset,
+  FaceAutoTagBatchInfo,
+  FaceAutoTagResponse,
   FaceScanProgressStatus,
   PhotoFacetsResponse,
   PhotoPeopleResponse,
@@ -46,7 +54,10 @@ export interface TimelineExploreFilter {
 
 interface Props {
   facets: PhotoFacetsResponse | null;
+  initialSubTab?: ExploreSubTab;
+  initialPlacesMode?: "map" | "cards";
   onOpenInTimeline: (filters: TimelineExploreFilter) => void;
+  onOpenLightbox: (id: number) => void;
   onCastPreset: (preset: CastFilterPreset, label: string) => void;
   onMetadataChanged: () => void;
 }
@@ -55,11 +66,23 @@ type ExploreSubTab = "people" | "places" | "subjects";
 
 export const PhotoExploreView: React.FC<Props> = ({
   facets,
+  initialSubTab = "people",
+  initialPlacesMode = "map",
   onOpenInTimeline,
+  onOpenLightbox,
   onCastPreset,
   onMetadataChanged,
 }) => {
-  const [subTab, setSubTab] = useState<ExploreSubTab>("people");
+  const [subTab, setSubTab] = useState<ExploreSubTab>(initialSubTab);
+  const [placesMode, setPlacesMode] = useState<"map" | "cards">(initialPlacesMode);
+
+  useEffect(() => {
+    setSubTab(initialSubTab);
+  }, [initialSubTab]);
+
+  useEffect(() => {
+    setPlacesMode(initialPlacesMode);
+  }, [initialPlacesMode]);
 
   // People state
   const [peopleData, setPeopleData] = useState<PhotoPeopleResponse | null>(null);
@@ -70,6 +93,12 @@ export const PhotoExploreView: React.FC<Props> = ({
   const [mergeMode, setMergeMode] = useState(false);
   const [mergeIds, setMergeIds] = useState<number[]>([]);
   const [brokenAvatars, setBrokenAvatars] = useState<Set<number>>(new Set());
+  const [autoTagThreshold, setAutoTagThreshold] = useState<number>(0.62);
+  const [autoTagPreview, setAutoTagPreview] = useState<FaceAutoTagResponse | null>(null);
+  const [lastAutoTag, setLastAutoTag] = useState<FaceAutoTagBatchInfo | null>(null);
+  const [autoTagBusy, setAutoTagBusy] = useState(false);
+  const [savingDrafts, setSavingDrafts] = useState(false);
+  const [consolidatingNames, setConsolidatingNames] = useState(false);
 
   // Places & Trips state
   const [placesData, setPlacesData] = useState<PlacesExploreResponse | null>(null);
@@ -93,15 +122,17 @@ export const PhotoExploreView: React.FC<Props> = ({
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
-      const [ppl, plc, sub, fst] = await Promise.all([
+      const [ppl, plc, sub, fst, lastBatchRes] = await Promise.all([
         photosApi.listPeople(includeHidden),
         photosApi.getExplorePlaces(),
         photosApi.getExploreSubjects(),
         photosApi.getFaceScanStatus().catch(() => null),
+        photosApi.getLastAutoTag().catch(() => ({ last_batch: null })),
       ]);
       setPeopleData(ppl);
       setPlacesData(plc);
       setSubjectsData(sub);
+      setLastAutoTag(lastBatchRes?.last_batch ?? null);
       if (fst && fst.running) setScanStatus(fst);
     } catch (err) {
       setNotice(err instanceof Error ? err.message : "Failed to load Explore data");
@@ -249,6 +280,147 @@ export const PhotoExploreView: React.FC<Props> = ({
     [peopleData]
   );
 
+  const distinctKnownNames = useMemo(() => {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const p of namedPeople) {
+      const clean = p.name.trim();
+      if (!clean) continue;
+      const low = clean.toLowerCase();
+      if (!seen.has(low)) {
+        seen.add(low);
+        out.push(clean);
+      }
+    }
+    return out;
+  }, [namedPeople]);
+
+  const duplicateNameGroupsCount = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const p of namedPeople) {
+      if (p.hidden) continue;
+      const low = p.name.trim().toLowerCase();
+      if (!low) continue;
+      counts.set(low, (counts.get(low) ?? 0) + 1);
+    }
+    let dups = 0;
+    counts.forEach((c) => {
+      if (c > 1) dups += 1;
+    });
+    return dups;
+  }, [namedPeople]);
+
+  const pendingDraftEntries = useMemo(() => {
+    const unnamedIds = new Set(unnamedClusters.map((p) => p.id));
+    return Object.entries(draftNames)
+      .map(([idStr, val]) => ({ id: Number(idStr), name: (val || "").trim() }))
+      .filter((entry) => entry.name.length > 0 && unnamedIds.has(entry.id));
+  }, [draftNames, unnamedClusters]);
+
+  const handleSaveAllDraftNames = async () => {
+    if (pendingDraftEntries.length === 0 || savingDrafts) return;
+    setSavingDrafts(true);
+    setNotice(null);
+    let savedCount = 0;
+    try {
+      for (const entry of pendingDraftEntries) {
+        await photosApi.updatePerson(entry.id, { name: entry.name });
+        savedCount += 1;
+      }
+      setDraftNames((prev) => {
+        const next = { ...prev };
+        for (const entry of pendingDraftEntries) delete next[entry.id];
+        return next;
+      });
+      setNotice(`Saved ${savedCount} typed name${savedCount === 1 ? "" : "s"} (matching names auto-merged).`);
+      await loadAll();
+      onMetadataChanged();
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : "Failed saving names");
+    } finally {
+      setSavingDrafts(false);
+    }
+  };
+
+  const handleConsolidateDuplicateNames = async () => {
+    if (consolidatingNames) return;
+    setConsolidatingNames(true);
+    setNotice(null);
+    try {
+      const res = await photosApi.consolidateDuplicatePeople();
+      setNotice(
+        res.merged_groups > 0
+          ? `Merged ${res.merged_clusters} duplicate cluster(s) across ${res.merged_groups} name(s): ${res.names_merged.join(", ")}.`
+          : "No duplicate named clusters to merge."
+      );
+      await loadAll();
+      onMetadataChanged();
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : "Failed merging duplicate names");
+    } finally {
+      setConsolidatingNames(false);
+    }
+  };
+
+  // Live dry-run preview whenever threshold or people data changes
+  useEffect(() => {
+    if (subTab !== "people" || namedPeople.length === 0) {
+      setAutoTagPreview(null);
+      return;
+    }
+    let active = true;
+    const timer = window.setTimeout(() => {
+      photosApi
+        .autoTagFaces({ threshold: autoTagThreshold, dry_run: true })
+        .then((res) => {
+          if (active) setAutoTagPreview(res);
+        })
+        .catch(() => {
+          if (active) setAutoTagPreview(null);
+        });
+    }, 180);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [subTab, autoTagThreshold, namedPeople.length, unnamedClusters.length, peopleData?.total_faces]);
+
+  const handleRunAutoTag = async () => {
+    if (autoTagBusy) return;
+    setAutoTagBusy(true);
+    setNotice(null);
+    try {
+      const res = await photosApi.autoTagFaces({ threshold: autoTagThreshold, dry_run: false });
+      setNotice(
+        res.matched_faces > 0
+          ? `Auto-tagged ${res.matched_faces} face(s) across ${res.affected_clusters} cluster(s) into your named people.`
+          : "No unnamed faces met the confidence threshold—try lowering the slider slightly."
+      );
+      await loadAll();
+      onMetadataChanged();
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : "Auto-tag failed");
+    } finally {
+      setAutoTagBusy(false);
+    }
+  };
+
+  const handleUndoAutoTag = async () => {
+    if (!lastAutoTag || autoTagBusy) return;
+    setAutoTagBusy(true);
+    setNotice(null);
+    try {
+      const res = await photosApi.undoAutoTagFaces(lastAutoTag.batch_id);
+      setNotice(`Undid auto-tag batch #${res.batch_id}: restored ${res.restored_faces} face(s).`);
+      await loadAll();
+      onMetadataChanged();
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : "Could not undo auto-tag");
+    } finally {
+      setAutoTagBusy(false);
+    }
+  };
+
   const filteredPlaces = useMemo(() => {
     const all = placesData?.places || [];
     if (!activeRegion) return all;
@@ -334,6 +506,11 @@ export const PhotoExploreView: React.FC<Props> = ({
       {/* PEOPLE TAB */}
       {subTab === "people" && (
         <div className="space-y-4">
+          <datalist id="darkroom-known-people">
+            {distinctKnownNames.map((nm) => (
+              <option key={nm} value={nm} />
+            ))}
+          </datalist>
           <div className="rounded-xl border border-slate-800 bg-[#0b1120] p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs">
             <div className="space-y-0.5">
               <div className="font-bold text-slate-100 flex items-center gap-2">
@@ -352,6 +529,31 @@ export const PhotoExploreView: React.FC<Props> = ({
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
+              {pendingDraftEntries.length > 0 && (
+                <button
+                  type="button"
+                  disabled={savingDrafts}
+                  onClick={() => void handleSaveAllDraftNames()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold disabled:opacity-50"
+                >
+                  {savingDrafts ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
+                  Save Typed Names ({pendingDraftEntries.length})
+                </button>
+              )}
+
+              {duplicateNameGroupsCount > 0 && (
+                <button
+                  type="button"
+                  disabled={consolidatingNames}
+                  onClick={() => void handleConsolidateDuplicateNames()}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/50 text-amber-200 font-semibold disabled:opacity-50"
+                  title="Combine multiple People cards that already have the same name"
+                >
+                  {consolidatingNames ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <GitMerge className="w-3.5 h-3.5" />}
+                  Merge Duplicate Names ({duplicateNameGroupsCount})
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={() => {
@@ -434,6 +636,97 @@ export const PhotoExploreView: React.FC<Props> = ({
                   style={{ width: `${Math.max(4, scanPct)}%` }}
                 />
               </div>
+            </div>
+          )}
+
+          {/* Auto-Tag Unnamed Faces Bar */}
+          {(namedPeople.length > 0 || lastAutoTag) && (
+            <div className="rounded-xl border border-emerald-500/30 bg-[#0b1120] p-3.5 space-y-2.5 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="space-y-0.5">
+                  <div className="font-bold text-slate-100 flex items-center gap-2">
+                    <Sparkles className="w-4 h-4 text-emerald-400" />
+                    <span>Auto-Tag Unnamed Faces from Tagged People</span>
+                  </div>
+                  <p className="text-[11px] text-slate-400">
+                    {autoTagPreview
+                      ? autoTagPreview.matched_faces > 0
+                        ? `Ready to match ${autoTagPreview.matched_faces} face(s) across ${autoTagPreview.affected_clusters} unnamed cluster(s) at ${Math.round(autoTagThreshold * 100)}% confidence.`
+                        : `0 unnamed faces match above ${Math.round(autoTagThreshold * 100)}% confidence (with safety margin).`
+                      : "Match remaining unnamed faces against the people you already named."}
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <label className="flex items-center gap-2 px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-700 text-[11px] text-slate-300">
+                    <Sliders className="w-3.5 h-3.5 text-emerald-300" />
+                    <span>Confidence:</span>
+                    <input
+                      type="range"
+                      min={50}
+                      max={80}
+                      step={2}
+                      value={Math.round(autoTagThreshold * 100)}
+                      onChange={(e) => setAutoTagThreshold(Number(e.target.value) / 100)}
+                      className="w-24 accent-emerald-400"
+                    />
+                    <span className="font-mono text-emerald-300 font-bold w-8 text-right">
+                      {Math.round(autoTagThreshold * 100)}%
+                    </span>
+                  </label>
+
+                  {lastAutoTag && (
+                    <button
+                      type="button"
+                      disabled={autoTagBusy}
+                      onClick={() => void handleUndoAutoTag()}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 font-semibold disabled:opacity-50"
+                      title={`Undo last auto-tag (${lastAutoTag.matched_faces} faces)`}
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      Undo Last ({lastAutoTag.matched_faces})
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    disabled={autoTagBusy || !autoTagPreview || autoTagPreview.matched_faces === 0}
+                    onClick={() => void handleRunAutoTag()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold disabled:opacity-50"
+                  >
+                    {autoTagBusy ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Sparkles className="w-3.5 h-3.5" />
+                    )}
+                    Auto-Tag {autoTagPreview?.matched_faces ? `(${autoTagPreview.matched_faces})` : "Now"}
+                  </button>
+                </div>
+              </div>
+
+              {autoTagPreview && autoTagPreview.matches_by_person.length > 0 && (
+                <div className="flex flex-wrap gap-1.5 pt-1 border-t border-slate-800/80">
+                  {autoTagPreview.matches_by_person.map((mp) => (
+                    <span
+                      key={mp.person_id}
+                      className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-emerald-200 text-[11px]"
+                    >
+                      {mp.sample_face_ids[0] && (
+                        <img
+                          src={faceThumbUrl(mp.sample_face_ids[0])}
+                          alt={mp.name}
+                          className="w-4 h-4 rounded-full object-cover"
+                          onError={(e) => {
+                            e.currentTarget.style.display = "none";
+                          }}
+                        />
+                      )}
+                      <span className="font-semibold">{mp.name}</span>
+                      <span className="text-emerald-300 font-bold">+{mp.count}</span>
+                    </span>
+                  ))}
+                </div>
+              )}
             </div>
           )}
 
@@ -526,12 +819,20 @@ export const PhotoExploreView: React.FC<Props> = ({
                           <input
                             type="text"
                             autoFocus
+                            list="darkroom-known-people"
                             value={draft}
                             onChange={(e) =>
                               setDraftNames((prev) => ({ ...prev, [person.id]: e.target.value }))
                             }
-                            className="w-full px-1.5 py-0.5 rounded bg-slate-950 border border-amber-400 text-[11px] text-slate-100 text-center focus:outline-none"
+                            className="w-full min-w-0 px-1.5 py-0.5 rounded bg-slate-950 border border-amber-400 text-[11px] text-slate-100 text-center focus:outline-none"
                           />
+                          <button
+                            type="submit"
+                            title="Save name"
+                            className="px-1.5 py-0.5 rounded bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold shrink-0"
+                          >
+                            <Check className="w-3 h-3" />
+                          </button>
                         </form>
                       ) : (
                         <div className="w-full text-center space-y-0.5">
@@ -576,9 +877,22 @@ export const PhotoExploreView: React.FC<Props> = ({
           {/* Unnamed Face Clusters */}
           {unnamedClusters.length > 0 && (
             <section className="space-y-2.5">
-              <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400 px-1">
-                Who Is This? ({unnamedClusters.length} clusters)
-              </h3>
+              <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">
+                  Who Is This? ({unnamedClusters.length} clusters)
+                </h3>
+                {pendingDraftEntries.length > 0 && (
+                  <button
+                    type="button"
+                    disabled={savingDrafts}
+                    onClick={() => void handleSaveAllDraftNames()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-bold disabled:opacity-50"
+                  >
+                    {savingDrafts ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
+                    Save All Typed Names ({pendingDraftEntries.length})
+                  </button>
+                )}
+              </div>
               <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 lg:grid-cols-8 gap-3">
                 {unnamedClusters.map((person) => {
                   const isMergedSelected = mergeIds.includes(person.id);
@@ -635,17 +949,27 @@ export const PhotoExploreView: React.FC<Props> = ({
                           e.preventDefault();
                           void handleSavePersonName(person, draft);
                         }}
-                        className="w-full"
+                        className="w-full flex items-center gap-1"
                       >
                         <input
                           type="text"
+                          list="darkroom-known-people"
                           value={draft}
                           onChange={(e) =>
                             setDraftNames((prev) => ({ ...prev, [person.id]: e.target.value }))
                           }
                           placeholder="Add name..."
-                          className="w-full px-2 py-1 rounded-lg bg-slate-950 border border-slate-800 focus:border-amber-400 text-[11px] text-slate-100 text-center focus:outline-none"
+                          className="w-full min-w-0 px-2 py-1 rounded-lg bg-slate-950 border border-slate-800 focus:border-amber-400 text-[11px] text-slate-100 text-center focus:outline-none"
                         />
+                        {draft.trim().length > 0 && (
+                          <button
+                            type="submit"
+                            title="Save name (auto-merges matching names)"
+                            className="p-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 shrink-0"
+                          >
+                            <Check className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                       </form>
 
                       <div className="flex items-center justify-between w-full px-1 text-[10px] text-slate-500">
@@ -678,8 +1002,48 @@ export const PhotoExploreView: React.FC<Props> = ({
 
       {/* PLACES & TRIPS TAB */}
       {subTab === "places" && (
-        <div className="space-y-5">
-          {/* Auto-Detected Trips */}
+        <div className="space-y-4 flex flex-col flex-1 min-h-0">
+          {/* Split Toggle Header: Map View (Default) vs. Trips & Places Cards */}
+          <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl border border-slate-800 bg-[#0d1424] text-xs">
+            <div className="inline-flex items-center rounded-lg border border-slate-800 bg-slate-950 p-0.5">
+              <button
+                type="button"
+                onClick={() => setPlacesMode("map")}
+                className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-md font-semibold transition ${
+                  placesMode === "map"
+                    ? "bg-amber-500/25 text-amber-200"
+                    : "text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                <MapIcon className="w-3.5 h-3.5" />
+                Map View
+              </button>
+              <button
+                type="button"
+                onClick={() => setPlacesMode("cards")}
+                className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-md font-semibold transition ${
+                  placesMode === "cards"
+                    ? "bg-amber-500/25 text-amber-200"
+                    : "text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                <LayoutGrid className="w-3.5 h-3.5" />
+                Trips &amp; Places ({(placesData?.trips.length ?? 0) + (placesData?.places.length ?? 0)})
+              </button>
+            </div>
+            <span className="text-[11px] text-slate-400 tabular-nums">
+              {(placesData?.geotagged_count ?? 0).toLocaleString()} geotagged · {placesData?.places.length ?? 0} places ·{" "}
+              {placesData?.trips.length ?? 0} auto-trips
+            </span>
+          </div>
+
+          {placesMode === "map" ? (
+            <div className="relative isolate z-0 flex-1 min-h-[540px] flex flex-col">
+              <PhotoWorldMapView onOpenLightbox={onOpenLightbox} />
+            </div>
+          ) : (
+            <div className="space-y-5">
+              {/* Auto-Detected Trips */}
           <section className="space-y-2.5">
             <div className="flex items-center justify-between px-1">
               <h3 className="text-xs font-bold uppercase tracking-wider text-slate-300 flex items-center gap-1.5">
@@ -867,7 +1231,9 @@ export const PhotoExploreView: React.FC<Props> = ({
                 ))}
               </div>
             )}
-          </section>
+              </section>
+            </div>
+          )}
         </div>
       )}
 

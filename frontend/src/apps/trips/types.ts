@@ -19,6 +19,7 @@ export interface UsCityItem {
 export interface TripStatusResponse {
   google_places_configured: boolean;
   ticketmaster_configured: boolean;
+  nps_configured?: boolean;
   gemini_configured: boolean;
   home_city: string;
   home_airport: string;
@@ -41,6 +42,11 @@ export interface TripSummaryRecord {
   end_date: string;
   budget_usd: number;
   notes: string;
+  status?: string;
+  is_completed?: boolean;
+  trip_rating?: number | null;
+  favorite_meal?: string;
+  favorite_memory?: string;
   item_count: number;
   total_expenses_usd: number;
   created_at: string;
@@ -192,6 +198,252 @@ export interface PlaceItem {
   summary: string;
   website: string;
   maps_url: string;
+  photo_ref?: string;
+  attributes?: string[];
+  review_links?: Record<string, string>;
+}
+
+export interface PlaceReviewItem {
+  author: string;
+  author_url: string;
+  rating?: number | null;
+  relative_time: string;
+  text: string;
+}
+
+export interface PlaceDetailResponse {
+  place_id: string;
+  source: string;
+  name: string;
+  address: string;
+  phone: string;
+  rating?: number | null;
+  review_count?: number | null;
+  price_tier: string;
+  hours: string[];
+  editorial_summary: string;
+  review_summary_text: string;
+  review_summary_uri: string;
+  reviews: PlaceReviewItem[];
+  photo_refs: string[];
+  attributes: string[];
+  website: string;
+  maps_url: string;
+  review_links: Record<string, string>;
+  cached: boolean;
+}
+
+export interface PlaceReviewVerdictResponse {
+  name: string;
+  city: string;
+  verdict_headline: string;
+  worth_it_rating: string;
+  consensus_summary: string;
+  must_order_or_do: string[];
+  best_time_to_visit: string;
+  reservation_tip: string;
+  watch_outs: string[];
+  sources_cited: string[];
+  review_links: Record<string, string>;
+  model: string;
+  cached: boolean;
+}
+
+export interface GuideSectionItem {
+  heading: string;
+  content: string;
+}
+
+export interface WikivoyageGuideResponse {
+  title: string;
+  city: string;
+  state: string;
+  source: string;
+  url: string;
+  thumbnail_url: string;
+  summary: string;
+  sections: GuideSectionItem[];
+  cached: boolean;
+}
+
+export interface ParkItem {
+  park_code: string;
+  full_name: string;
+  states: string;
+  country: string;
+  lat?: number | null;
+  lon?: number | null;
+  designation: string;
+  best_months: string;
+  description: string;
+  highlights: string[];
+  alerts: { title: string; category: string; description: string }[];
+  entrance_fee: string;
+  url: string;
+  alltrails_url: string;
+}
+
+export interface ParksSearchResponse {
+  source: string;
+  nps_configured: boolean;
+  state_code: string;
+  query: string;
+  warnings: string[];
+  parks: ParkItem[];
+}
+
+export interface TripPitchItem {
+  id: string;
+  title: string;
+  destination_city: string;
+  destination_state: string;
+  country: string;
+  lat?: number | null;
+  lon?: number | null;
+  airport: string;
+  target_season: string;
+  vibes: string[];
+  est_days: number;
+  est_budget_usd: number;
+  distance_miles?: number | null;
+  drive_hours?: number | null;
+  flight_note: string;
+  hook: string;
+  signature_eat: string;
+  highlights: string[];
+  travel_links: Record<string, string>;
+  review_links: Record<string, string>;
+  source: string;
+}
+
+export interface SeasonalRadarDeck {
+  id: string;
+  season: string;
+  months: number[];
+  title: string;
+  summary: string;
+  destinations: { city: string; state: string; why: string }[];
+}
+
+export interface TripDiscoverResponse {
+  home_city: string;
+  home_airport: string;
+  mode_used: string;
+  gemini_configured: boolean;
+  suggestions: TripPitchItem[];
+  seasonal_radar: SeasonalRadarDeck[];
+  warnings: string[];
+  cached: boolean;
+}
+
+export interface TripIdeaRecord {
+  id: number;
+  title: string;
+  destination_city: string;
+  destination_state: string;
+  country: string;
+  lat?: number | null;
+  lon?: number | null;
+  airport: string;
+  target_season: string;
+  vibes: string[];
+  est_days: number;
+  est_budget_usd: number;
+  drive_hours?: number | null;
+  flight_note: string;
+  hook: string;
+  highlights: string[];
+  notes: string;
+  source: string;
+  priority: "next_up" | "someday" | "visited";
+  pack_id?: string;
+  created_at: string;
+}
+
+export interface BucketPackInfo {
+  id: string;
+  name: string;
+  description: string;
+  idea_count: number;
+  place_count: number;
+  already_added_ideas: number;
+  preview_cities: string[];
+}
+
+export interface BucketPackApplyResponse {
+  pack_id: string;
+  pack_name: string;
+  ideas_added: number;
+  places_added: number;
+  skipped: number;
+}
+
+export interface BucketGeneratedIdea {
+  title: string;
+  destination_city: string;
+  destination_state: string;
+  country: string;
+  lat?: number | null;
+  lon?: number | null;
+  airport?: string;
+  target_season?: string;
+  vibes: string[];
+  est_days: number;
+  est_budget_usd: number;
+  drive_hours?: number | null;
+  flight_note?: string;
+  hook: string;
+  highlights: string[];
+  priority: "next_up" | "someday" | "visited";
+}
+
+export interface BucketGeneratedPlace {
+  name: string;
+  category: string;
+  destination_city: string;
+  destination_state: string;
+  price_tier: string;
+  summary: string;
+  review_links: Record<string, string>;
+}
+
+export interface BucketGenerateResponse {
+  prompt_used: string;
+  excluded_cities: string[];
+  ideas: BucketGeneratedIdea[];
+  places: BucketGeneratedPlace[];
+  model: string;
+}
+
+export interface ScrapbookImportResponse {
+  created: TripSummaryRecord[];
+  skipped: string[];
+}
+
+export interface SavedPlaceRecord {
+  id: number;
+  place_id: string;
+  name: string;
+  category: string;
+  destination_city: string;
+  destination_state: string;
+  address: string;
+  lat?: number | null;
+  lon?: number | null;
+  rating?: number | null;
+  review_count?: number | null;
+  price_tier: string;
+  summary: string;
+  website: string;
+  maps_url: string;
+  review_links: Record<string, string>;
+  notes: string;
+  created_at: string;
+}
+
+export interface TripBucketResponse {
+  ideas: TripIdeaRecord[];
+  places: SavedPlaceRecord[];
 }
 
 export interface PlacesSearchResponse {

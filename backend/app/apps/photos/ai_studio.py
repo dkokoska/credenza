@@ -214,6 +214,97 @@ def analyze_photos_vision(
     }
 
 
+_DOC_VERIFY_PROMPT = (
+    "Strictly classify this private photo for clutter cleanup (local-only, never uploaded).\n"
+    "Is this a financial/bank statement, a store receipt/invoice, another paper document/screenshot, OR a normal personal photo to keep?\n"
+    "Return JSON with exact shape:\n"
+    "{\n"
+    '  "category": "receipt" | "financial_statement" | "paper_doc_screenshot" | "keep_photo",\n'
+    '  "reason": "Brief 1-sentence reason (e.g. Grocery store itemized receipt or Monthly checking statement)",\n'
+    '  "caption": "Short objective caption",\n'
+    '  "tags": ["up", "to", "6", "lowercase", "tags"],\n'
+    '  "ocr_summary": "Main header/merchant/institution name visible, or empty string"\n'
+    "}"
+)
+
+
+def verify_document_candidates_local(
+    core_conn: sqlite3.Connection,
+    photos_conn: sqlite3.Connection,
+    root: Path,
+    photo_ids: List[int],
+) -> Dict[str, Any]:
+    """Verify suspected receipt/statement/paper photos strictly using Local Vision LLM (zero cloud upload)."""
+    loaded_local = get_loaded_local_model(core_conn)
+    if not loaded_local:
+        raise ValueError(
+            "Local Vision LLM is not currently active. Start a local vision model in System Settings first—financial documents are never sent to cloud APIs."
+        )
+
+    verified = 0
+    results: List[Dict[str, Any]] = []
+    errors: List[str] = []
+    now_iso = datetime.now(timezone.utc).isoformat()
+
+    for pid in photo_ids[:40]:
+        row = photos_conn.execute(
+            "SELECT * FROM photos WHERE id = ? AND trashed = 0 AND media_type = 'photo'",
+            (int(pid),),
+        ).fetchone()
+        if row is None:
+            continue
+        try:
+            jpeg_bytes = _get_preview_jpeg_bytes(root, row, max_dim=1024)
+            parsed, model_used = _call_local_vision_json(
+                core_conn,
+                [jpeg_bytes],
+                prompt=_DOC_VERIFY_PROMPT,
+            )
+            raw_cat = str(parsed.get("category") or "paper_doc_screenshot").strip().lower()
+            if raw_cat not in ("receipt", "financial_statement", "paper_doc_screenshot", "keep_photo"):
+                raw_cat = "paper_doc_screenshot"
+            reason = str(parsed.get("reason") or "").strip()[:240]
+            caption = str(parsed.get("caption") or reason).strip()[:400]
+            raw_tags = parsed.get("tags") or []
+            tags = [str(t).strip().lower()[:40] for t in raw_tags if str(t).strip()][:10] if isinstance(raw_tags, list) else []
+            if raw_cat == "receipt" and "receipt" not in tags:
+                tags.insert(0, "receipt")
+            elif raw_cat == "financial_statement" and "bank statement" not in tags:
+                tags.insert(0, "bank statement")
+            ocr = str(parsed.get("ocr_summary") or "").strip()[:500]
+            scene_map = {
+                "receipt": "Document",
+                "financial_statement": "Document",
+                "paper_doc_screenshot": "Document",
+                "keep_photo": str(row["ai_scene"] or "Photo"),
+            }
+            exempt_val = 1 if raw_cat == "keep_photo" else int(row["auto_cull_exempt"] or 0)
+            photos_conn.execute(
+                """
+                UPDATE photos
+                SET ai_caption = ?, ai_tags_json = ?, ocr_text = CASE WHEN ? != '' THEN ? ELSE ocr_text END,
+                    ai_scene = ?, ai_model = ?, ai_analyzed_at = ?, auto_cull_exempt = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (caption, json.dumps(tags), ocr, ocr, scene_map[raw_cat], model_used, now_iso, exempt_val, now_iso, int(pid)),
+            )
+            sync_photo_fts(photos_conn, int(pid))
+            photos_conn.commit()
+            verified += 1
+            results.append(
+                {
+                    "photo_id": int(pid),
+                    "category": raw_cat,
+                    "reason": reason or f"Local AI: {raw_cat}",
+                    "model": model_used,
+                }
+            )
+        except Exception as exc:
+            errors.append(f"#{pid}: {exc}")
+
+    return {"verified": verified, "results": results, "errors": errors}
+
+
 def clear_placeholder_video_vision_tags(photos_conn: sqlite3.Connection) -> Dict[str, Any]:
     """Reset synthetic 'VIDEO REEL' placeholder vision tags on videos while keeping genuine frame captions."""
     rows = photos_conn.execute(

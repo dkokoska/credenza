@@ -917,3 +917,621 @@ def test_create_trip_from_agent_message_and_tool(trips_client, monkeypatch):
     assert any(tr["tool"] == "create_trip_with_itinerary" and tr["status"] == "ok" for tr in direct_res.json()["message"]["tool_steps"])
     all_trips = client.get("/api/trips").json()
     assert any(t["name"] == "Nashville Honky Tonk Weekend" for t in all_trips)
+
+
+def test_discover_reviews_wikivoyage_nps_autodraft_and_bucket(trips_client, monkeypatch):
+    from app.apps.trips import discover, providers
+    from app.core import database
+
+    core_db, _, client = trips_client
+
+    # 1. Core nps_api_key round-trip + /api/trips/status nps_configured
+    st0 = client.get("/api/trips/status").json()
+    assert st0["nps_configured"] is False
+
+    upd = client.put("/api/system/settings", json={"nps_api_key": "nps_test_secret_1234", "google_places_api_key": "gp_test_1234", "gemini_api_key": "gem_test_1234"})
+    assert upd.status_code == 200
+    assert upd.json()["nps_api_key_configured"] is True
+    st1 = client.get("/api/trips/status").json()
+    assert st1["nps_configured"] is True
+    assert st1["google_places_configured"] is True
+
+    class DummyResp:
+        def __init__(self, status_code=200, payload=None, content=b"", content_type="application/json"):
+            self.status_code = status_code
+            self._payload = payload or {}
+            self.content = content
+            self.headers = {"Content-Type": content_type}
+            self.encoding = "utf-8"
+
+        def json(self):
+            return self._payload
+
+    gplaces_calls = {"detail": 0, "photo": 0}
+
+    def fake_get(url, params=None, headers=None, timeout=None):
+        if "places.googleapis.com/v1/places/" in url and url.endswith("/media"):
+            gplaces_calls["photo"] += 1
+            return DummyResp(200, content=b"JPEGDATA", content_type="image/jpeg")
+        if "places.googleapis.com/v1/places/" in url:
+            gplaces_calls["detail"] += 1
+            return DummyResp(
+                200,
+                {
+                    "id": "gp-curate",
+                    "displayName": {"text": "Curate Bar de Tapas"},
+                    "formattedAddress": "13 Biltmore Ave, Asheville, NC",
+                    "nationalPhoneNumber": "(828) 239-2946",
+                    "rating": 4.8,
+                    "userRatingCount": 5400,
+                    "priceLevel": "PRICE_LEVEL_EXPENSIVE",
+                    "regularOpeningHours": {"weekdayDescriptions": ["Mon: Closed", "Tue: 11:30 AM – 10:00 PM"]},
+                    "editorialSummary": {"text": "Acclaimed Spanish tapas spot"},
+                    "reviewSummary": {"text": {"text": "Guests love the jamon iberico and vermouth."}, "reviewsUri": "https://maps.google.com/?cid=1"},
+                    "reviews": [
+                        {
+                            "rating": 5,
+                            "relativePublishTimeDescription": "a week ago",
+                            "text": {"text": "Book 2 weeks early for the tapas counter."},
+                            "authorAttribution": {"displayName": "Jamie K.", "uri": "https://maps.google.com/u/1"},
+                        }
+                    ],
+                    "photos": [{"name": "places/gp-curate/photos/ph001"}],
+                    "reservable": True,
+                    "outdoorSeating": True,
+                    "servesCocktails": True,
+                    "websiteUri": "https://curatetapasbar.com",
+                    "googleMapsUri": "https://maps.google.com/?cid=1",
+                },
+            )
+        if "wikivoyage.org/w/api.php" in url:
+            return DummyResp(
+                200,
+                {
+                    "parse": {
+                        "title": "Asheville",
+                        "text": {
+                            "*": (
+                                "<div><p>Asheville is a vibrant mountain city tucked in the Blue Ridge.</p>"
+                                "<h2>Eat</h2><p>Downtown Biltmore Ave offers Spanish tapas and Appalachian wood-fired dining.</p>"
+                                "<h2>Do</h2><p>Drive the Blue Ridge Parkway overlooks and tour the River Arts District.</p></div>"
+                            )
+                        },
+                    }
+                },
+            )
+        if "developer.nps.gov/api/v1/parks" in url:
+            return DummyResp(
+                200,
+                {
+                    "data": [
+                        {
+                            "parkCode": "grsm",
+                            "fullName": "Great Smoky Mountains National Park",
+                            "states": "NC,TN",
+                            "latitude": "35.6118",
+                            "longitude": "-83.4895",
+                            "designation": "National Park",
+                            "description": "Misty Appalachian ridges and wildlife loops.",
+                            "activities": [{"name": "Hiking"}, {"name": "Scenic Driving"}],
+                            "entranceFees": [{"cost": "0.00", "title": "Free Park Entry"}],
+                            "url": "https://www.nps.gov/grsm/index.htm",
+                        }
+                    ]
+                },
+            )
+        if "developer.nps.gov/api/v1/alerts" in url:
+            return DummyResp(
+                200,
+                {"data": [{"parkCode": "grsm", "title": "Newfound Gap Road Clear", "category": "Information", "description": "Open all lanes."}]},
+            )
+        raise AssertionError(f"Unexpected GET {url}")
+
+    def fake_post(url, headers=None, json=None, data=None, timeout=None):
+        if "places:searchText" in url:
+            return DummyResp(
+                200,
+                {
+                    "places": [
+                        {
+                            "id": "gp-curate",
+                            "displayName": {"text": "Curate Bar de Tapas"},
+                            "primaryTypeDisplayName": {"text": "Spanish Restaurant"},
+                            "formattedAddress": "13 Biltmore Ave, Asheville, NC",
+                            "location": {"latitude": 35.5944, "longitude": -82.5514},
+                            "rating": 4.8,
+                            "userRatingCount": 5400,
+                            "priceLevel": "PRICE_LEVEL_EXPENSIVE",
+                            "photos": [{"name": "places/gp-curate/photos/ph001"}],
+                            "reservable": True,
+                            "servesCocktails": True,
+                            "websiteUri": "https://curatetapasbar.com",
+                            "googleMapsUri": "https://maps.google.com/?cid=1",
+                        }
+                    ]
+                },
+            )
+        raise AssertionError(f"Unexpected POST {url}")
+
+    monkeypatch.setattr(providers.requests, "get", fake_get)
+    monkeypatch.setattr(providers.requests, "post", fake_post)
+    monkeypatch.setattr(discover.requests, "get", fake_get)
+
+    # 2. places/search enriched fields + review_links
+    p_res = client.post("/api/trips/places/search", json={"city": "Asheville", "state": "NC", "category": "dining", "force": True})
+    assert p_res.status_code == 200
+    pl0 = p_res.json()["places"][0]
+    assert pl0["photo_ref"] == "places/gp-curate/photos/ph001"
+    assert "Reservations" in pl0["attributes"]
+    assert "yelp" in pl0["review_links"]
+    assert "tripadvisor" in pl0["review_links"]
+    assert "opentable" in pl0["review_links"]
+    assert "resy" in pl0["review_links"]
+
+    # 3. places/detail + SQLite cache + photo proxy validation
+    d1 = client.post("/api/trips/places/detail", json={"place_id": "gp-curate", "name": "Curate Bar de Tapas", "city": "Asheville", "state": "NC", "category": "dining"})
+    assert d1.status_code == 200
+    assert d1.json()["cached"] is False
+    assert d1.json()["reviews"][0]["author"] == "Jamie K."
+    assert "jamon iberico" in d1.json()["review_summary_text"]
+
+    d2 = client.post("/api/trips/places/detail", json={"place_id": "gp-curate", "city": "Asheville"})
+    assert d2.status_code == 200
+    assert d2.json()["cached"] is True
+    assert gplaces_calls["detail"] == 1
+
+    assert client.get("/api/trips/places/photo?ref=https://evil.example/a").status_code == 400
+    ph_ok = client.get("/api/trips/places/photo?ref=places/gp-curate/photos/ph001")
+    assert ph_ok.status_code == 200
+    assert ph_ok.content == b"JPEGDATA"
+
+    # 4. On-demand cross-site review verdict + cache
+    verdict_calls = {"n": 0}
+
+    def fake_grounded(api_key, prompt, **kwargs):
+        verdict_calls["n"] += 1
+        if "suggestions" in prompt:
+            return {
+                "suggestions": [
+                    {
+                        "title": "Asheville Mountains & Tapas",
+                        "destination_city": "Asheville",
+                        "destination_state": "NC",
+                        "country": "US",
+                        "airport": "AVL",
+                        "target_season": "Fall",
+                        "vibes": ["food", "outdoors"],
+                        "est_days": 3,
+                        "est_budget_usd": 1400,
+                        "flight_note": "6.2h drive from Fishers",
+                        "hook": "Blue Ridge hikes meet Spanish tapas.",
+                        "signature_eat": "Curate Tapas",
+                        "highlights": ["Blue Ridge Parkway", "Curate Tapas"],
+                    }
+                ]
+            }
+        return {
+            "verdict_headline": "Worth booking early for counter tapas",
+            "worth_it_rating": "Must-Go",
+            "consensus_summary": "Praised across Yelp, Eater & Reddit for Spanish small plates.",
+            "must_order_or_do": ["Pan con tomate", "Jamon Iberico"],
+            "best_time_to_visit": "5:15 PM counter seating",
+            "reservation_tip": "OpenTable releases 30 days ahead",
+            "watch_outs": ["Noisy room"],
+            "sources_cited": ["Yelp", "TripAdvisor", "Eater"],
+        }
+
+    monkeypatch.setattr(discover, "call_gemini_grounded_json", fake_grounded)
+    v1 = client.post("/api/trips/places/review-verdict", json={"name": "Curate Bar de Tapas", "city": "Asheville", "state": "NC", "category": "dining"})
+    assert v1.status_code == 200
+    assert v1.json()["worth_it_rating"] == "Must-Go"
+    v2 = client.post("/api/trips/places/review-verdict", json={"name": "Curate Bar de Tapas", "city": "Asheville", "state": "NC", "category": "dining"})
+    assert v2.status_code == 200
+    assert v2.json()["cached"] is True
+
+    # 5. Wikivoyage guide + National Parks live NPS API + alerts
+    g1 = client.get("/api/trips/guide?city=Asheville&state=NC")
+    assert g1.status_code == 200
+    assert g1.json()["source"] == "Wikivoyage"
+    assert any(sec["heading"] == "Eat" for sec in g1.json()["sections"])
+
+    pk_res = client.get("/api/trips/parks?state=NC")
+    assert pk_res.status_code == 200
+    assert pk_res.json()["nps_configured"] is True
+    assert pk_res.json()["parks"][0]["alerts"][0]["title"] == "Newfound Gap Road Clear"
+
+    # 6. Discover suggest (instant + AI) & Bucket List & Auto-Draft Trip
+    disc_inst = client.post("/api/trips/discover/suggest", json={"home_city": "Indianapolis, IN", "travel_radius": "drive_8h", "vibes": ["food", "outdoors"], "days": 3, "budget_usd": 1800, "mode": "instant"})
+    assert disc_inst.status_code == 200
+    assert len(disc_inst.json()["suggestions"]) >= 1
+    assert len(disc_inst.json()["seasonal_radar"]) >= 4
+
+    disc_ai = client.post("/api/trips/discover/suggest", json={"home_city": "Indianapolis, IN", "mode": "ai", "vibes": ["food"]})
+    assert disc_ai.status_code == 200
+    assert disc_ai.json()["mode_used"] == "ai"
+    assert disc_ai.json()["suggestions"][0]["destination_city"] == "Asheville"
+
+    idea_res = client.post("/api/trips/bucket/ideas", json={"title": "Asheville Mountains & Tapas", "destination_city": "Asheville", "destination_state": "NC", "vibes": ["food"], "highlights": ["Blue Ridge Parkway"]})
+    assert idea_res.status_code == 200
+    idea_id = idea_res.json()["id"]
+
+    sp_res = client.post("/api/trips/bucket/places", json={"place_id": "gp-curate", "name": "Curate Bar de Tapas", "category": "dining", "destination_city": "Asheville", "destination_state": "NC"})
+    assert sp_res.status_code == 200
+    sp_id = sp_res.json()["id"]
+
+    bkt = client.get("/api/trips/bucket").json()
+    assert len(bkt["ideas"]) >= 9
+    assert any(i["id"] == idea_id for i in bkt["ideas"])
+    assert len(bkt["places"]) >= 9
+    assert any(p["id"] == sp_id for p in bkt["places"])
+
+    monkeypatch.setattr(
+        discover,
+        "call_gemini_json",
+        lambda api_key, prompt, **kwargs: {
+            "items": [
+                {"day_number": 1, "category": "dining", "title": "Curate Tapas Dinner", "start_time": "19:00", "end_time": "20:30", "venue_name": "Curate", "address": "Asheville, NC", "cost_usd": 110, "notes": "Order jamon"}
+            ],
+            "expenses": [
+                {"category": "lodging", "label": "Downtown Asheville Hotel", "amount_usd": 480}
+            ],
+        },
+    )
+    monkeypatch.setattr(discover, "fetch_trip_weather", lambda *a, **kw: {"days": [], "packing_hints": []})
+
+    drafted = client.post("/api/trips/discover/draft-trip", json={"name": "Asheville Discovery", "destination_city": "Asheville", "destination_state": "NC", "start_date": "2026-10-10", "end_date": "2026-10-12", "budget_usd": 1400, "vibes": ["food", "outdoors"], "highlights": ["Blue Ridge Parkway"]})
+    assert drafted.status_code == 200
+    assert drafted.json()["trip"]["destination_city"] == "Asheville"
+    assert drafted.json()["items"][0]["title"] == "Curate Tapas Dinner"
+    assert len(drafted.json()["expenses"]) == 1
+
+    assert client.delete(f"/api/trips/bucket/ideas/{idea_id}").status_code == 200
+    assert client.delete(f"/api/trips/bucket/places/{sp_id}").status_code == 200
+
+
+def test_sports_season_gating_cache_and_new_agent_tools(trips_client, monkeypatch):
+    from app.apps.trips import agent, discover, providers
+    from app.core import database
+
+    core_db, trips_db, client = trips_client
+
+    conn_core = database.get_connection(core_db)
+    database.save_core_settings(conn_core, {"gemini_api_key": "fake-gemini-key"})
+    conn_core.close()
+
+    # Track HTTP calls by URL
+    called_urls = []
+    gemini_calls = {"n": 0}
+
+    class FakeResp:
+        def __init__(self, status_code=200, payload=None):
+            self.status_code = status_code
+            self._payload = payload or {}
+            self.encoding = "utf-8"
+
+        def json(self):
+            return self._payload
+
+    def fake_get(url, params=None, headers=None, timeout=None):
+        called_urls.append(url)
+        if "site.api.espn.com" in url:
+            if "/basketball/nba/" in url:
+                return FakeResp(
+                    200,
+                    {
+                        "events": [
+                            {
+                                "id": "nba-99",
+                                "name": "Celtics at Pacers",
+                                "date": "2026-12-18T23:00Z",
+                                "competitions": [
+                                    {
+                                        "venue": {
+                                            "fullName": "Gainbridge Fieldhouse",
+                                            "address": {"city": "Indianapolis", "state": "IN"},
+                                        }
+                                    }
+                                ],
+                                "links": [{"href": "https://espn.com/nba/99"}],
+                            }
+                        ]
+                    },
+                )
+            return FakeResp(200, {"events": []})
+        if "statsapi.mlb.com" in url:
+            return FakeResp(200, {"dates": []})
+        return FakeResp(404, {})
+
+    def fake_grounded(*a, **kw):
+        gemini_calls["n"] += 1
+        return {"events": []}
+
+    monkeypatch.setattr(providers.requests, "get", fake_get)
+    monkeypatch.setattr(providers, "call_gemini_grounded_json", fake_grounded)
+
+    # 1. December search with include_ai_shows=False skips WNBA/MLB/Gemini and hits ESPN NBA
+    r_dec = client.post(
+        "/api/trips/events/search",
+        json={
+            "city": "Indianapolis",
+            "state": "IN",
+            "start_date": "2026-12-18",
+            "end_date": "2026-12-18",
+            "include_ai_shows": False,
+        },
+    )
+    assert r_dec.status_code == 200
+    assert gemini_calls["n"] == 0
+    assert not any("statsapi.mlb.com" in u for u in called_urls)
+    assert not any("/basketball/wnba/" in u for u in called_urls)
+    assert any("Celtics at Pacers" in e["title"] for e in r_dec.json()["events"])
+
+    # 2. Second city on same date reuses per-league ESPN cache (0 additional ESPN NBA calls)
+    nba_calls_before = sum(1 for u in called_urls if "/basketball/nba/" in u)
+    r_chi = client.post(
+        "/api/trips/events/search",
+        json={
+            "city": "Chicago",
+            "state": "IL",
+            "start_date": "2026-12-18",
+            "end_date": "2026-12-18",
+            "include_ai_shows": False,
+        },
+    )
+    assert r_chi.status_code == 200
+    nba_calls_after = sum(1 for u in called_urls if "/basketball/nba/" in u)
+    assert nba_calls_after == nba_calls_before
+
+    # 3. July search skips NFL & NBA (out of season)
+    called_urls.clear()
+    r_jul = client.post(
+        "/api/trips/events/search",
+        json={
+            "city": "Indianapolis",
+            "state": "IN",
+            "start_date": "2026-07-18",
+            "end_date": "2026-07-18",
+            "include_ai_shows": False,
+        },
+    )
+    assert r_jul.status_code == 200
+    assert not any("/football/nfl/" in u for u in called_urls)
+    assert not any("/basketball/nba/" in u for u in called_urls)
+
+    # 4. Verify all 4 new Travel Agent tools via _execute_trip_tool
+    client.post("/api/trips/bucket/ideas", json={"title": "Asheville Escape", "destination_city": "Asheville", "destination_state": "NC"})
+    client.post("/api/trips/bucket/places", json={"name": "Curate", "category": "dining", "destination_city": "Asheville", "destination_state": "NC"})
+
+    monkeypatch.setattr(
+        agent,
+        "synthesize_place_reviews",
+        lambda conn, **kw: {
+            "name": kw.get("name"),
+            "city": "Asheville, NC",
+            "verdict_headline": "Standout tapas",
+            "worth_it_rating": "Must-Go",
+            "consensus_summary": "Great food.",
+            "must_order_or_do": ["Jamon"],
+            "best_time_to_visit": "5 PM",
+            "reservation_tip": "Book early",
+            "watch_outs": [],
+            "sources_cited": ["Yelp"],
+            "review_links": {},
+            "model": "test",
+            "cached": False,
+        },
+    )
+    monkeypatch.setattr(
+        agent,
+        "fetch_wikivoyage_guide",
+        lambda conn, cty, st="": {
+            "title": "Asheville",
+            "city": cty,
+            "state": st,
+            "source": "Wikivoyage",
+            "url": "https://en.wikivoyage.org/wiki/Asheville",
+            "thumbnail_url": "",
+            "summary": "Mountain city",
+            "sections": [{"heading": "Eat", "content": "Biltmore Ave dining"}],
+            "cached": False,
+        },
+    )
+
+    tconn = database.get_connection(trips_db)
+    try:
+        sugs = {}
+        o1, m1 = agent._execute_trip_tool(tconn, "get_place_reviews_and_verdict", {"name": "Curate", "city": "Asheville", "state": "NC"}, sugs)
+        assert o1["worth_it_rating"] == "Must-Go"
+        assert "Curate" in m1
+
+        o2, m2 = agent._execute_trip_tool(tconn, "get_wikivoyage_city_guide", {"city": "Asheville", "state": "NC"}, sugs)
+        assert o2["source"] == "Wikivoyage"
+        assert "Wikivoyage" in m2
+
+        o3, m3 = agent._execute_trip_tool(tconn, "search_national_parks", {"state_code": "NC", "query": "Smoky"}, sugs)
+        assert len(o3["parks"]) >= 1
+        assert "park(s)" in m3
+
+        o4, m4 = agent._execute_trip_tool(tconn, "get_trip_bucket_list", {}, sugs)
+        assert len(o4["ideas"]) >= 1
+        assert len(o4["places"]) >= 1
+        assert "saved trip idea" in m4
+    finally:
+        tconn.close()
+
+
+def test_bucket_populator_scrapbook_and_agent_tool(trips_client, monkeypatch):
+    from app.apps.trips import agent, db as trips_db_mod, discover
+    from app.core import database
+
+    core_db, trips_db, client = trips_client
+
+    conn_core = database.get_connection(core_db)
+    database.save_core_settings(conn_core, {"gemini_api_key": "fake-gemini-key", "home_city": "Fishers, IN", "home_airport": "IND"})
+    conn_core.close()
+
+    # 1. Idempotent starter seeding guarded by meta:bucket_starter_v1_seeded
+    bkt0 = client.get("/api/trips/bucket").json()
+    assert len(bkt0["ideas"]) == 8
+    assert len(bkt0["places"]) == 8
+    victim_id = bkt0["ideas"][0]["id"]
+    assert client.delete(f"/api/trips/bucket/ideas/{victim_id}").status_code == 200
+
+    # Re-run init_trips_db on same path after discarding cache; deleted item must NOT respawn
+    trips_db_mod._TRIPS_INITIALIZED_PATHS.discard(str(trips_db.resolve()))
+    trips_db_mod.init_trips_db(trips_db)
+    bkt1 = client.get("/api/trips/bucket").json()
+    assert len(bkt1["ideas"]) == 7
+    assert not any(i["id"] == victim_id for i in bkt1["ideas"])
+
+    # 2. Themed Starter Packs list + 1-click apply + deduplication on second apply
+    packs_res = client.get("/api/trips/bucket/packs")
+    assert packs_res.status_code == 200
+    packs = packs_res.json()
+    assert len(packs) == 5
+    assert any(p["id"] == "midwest_weekenders" for p in packs)
+
+    ap1 = client.post("/api/trips/bucket/packs/midwest_weekenders/apply")
+    assert ap1.status_code == 200
+    assert ap1.json()["ideas_added"] >= 4
+    assert ap1.json()["places_added"] >= 3
+
+    ap2 = client.post("/api/trips/bucket/packs/midwest_weekenders/apply")
+    assert ap2.status_code == 200
+    assert ap2.json()["ideas_added"] == 0
+    assert ap2.json()["places_added"] == 0
+    assert ap2.json()["skipped"] >= 7
+
+    # 3. Priority PATCH on Bucket Idea
+    bkt2 = client.get("/api/trips/bucket").json()
+    target_idea = next(i for i in bkt2["ideas"] if i["destination_city"] == "Nashville")
+    p_res = client.patch(f"/api/trips/bucket/ideas/{target_idea['id']}", json={"priority": "next_up"})
+    assert p_res.status_code == 200
+    assert p_res.json()["priority"] == "next_up"
+
+    # 4. Log Prior Trip into Scrapbook (month_year normalization + auto-mark bucket idea visited)
+    log_res = client.post(
+        "/api/trips/scrapbook/log",
+        json={
+            "destination_city": "Nashville",
+            "destination_state": "TN",
+            "month_year": "2023-07",
+            "trip_rating": 5,
+            "favorite_meal": "Hattie B's hot chicken & pimento mac",
+            "favorite_memory": "Acoustic show at Ryman Auditorium",
+        },
+    )
+    assert log_res.status_code == 200
+    logged_trip = log_res.json()["trip"]
+    assert logged_trip["status"] == "completed"
+    assert logged_trip["is_completed"] is True
+    assert logged_trip["start_date"] == "2023-07-01"
+    assert logged_trip["end_date"] == "2023-07-04"
+    assert logged_trip["trip_rating"] == 5
+    assert "Hattie B" in logged_trip["favorite_meal"]
+
+    # Verify Nashville bucket idea auto-transitioned to 'visited'
+    bkt3 = client.get("/api/trips/bucket").json()
+    nash_idea = next(i for i in bkt3["ideas"] if i["id"] == target_idea["id"])
+    assert nash_idea["priority"] == "visited"
+
+    # 5. Offline Batch Quick-Import Prior Trips (zero network)
+    monkeypatch.setattr(discover, "geocode_place", lambda conn, q: (_ for _ in ()).throw(ValueError("not found offline")))
+    imp2 = client.post(
+        "/api/trips/scrapbook/import",
+        json={
+            "raw_text": (
+                "Quebec City, QC - Oct 2022 | 5* | Tourtiere at Aux Anciens Canadiens | Old Town cobblestone walk\n"
+                "Austin, TX - Nov 2022 | 5* | Brisket at Franklin BBQ | Live set on South Congress\n"
+                "Denver, CO - 2021 | 4* | Green chili | Red Rocks amphitheater\n"
+                "Unknown Atlantis - 2020"
+            )
+        },
+    )
+    assert imp2.status_code == 200
+    assert len(imp2.json()["created"]) == 3
+    assert len(imp2.json()["skipped"]) == 1
+    austin_trip = next(t for t in imp2.json()["created"] if t["destination_city"] == "Austin")
+    assert austin_trip["is_completed"] is True
+    assert austin_trip["trip_rating"] == 5
+    assert austin_trip["start_date"] == "2022-11-01"
+    assert "Franklin BBQ" in austin_trip["favorite_meal"]
+
+    # 6. AI Bucket List Generator (mocked Gemini) excludes visited Scrapbook & existing Bucket cities
+    captured_prompts = []
+
+    def fake_gemini_bucket(api_key, prompt, **kwargs):
+        captured_prompts.append(prompt)
+        return {
+            "ideas": [
+                {
+                    "title": "Louisville Bourbon & NuLu Weekend",
+                    "destination_city": "Louisville",
+                    "destination_state": "KY",
+                    "country": "US",
+                    "target_season": "Oct",
+                    "vibes": ["food", "bourbon"],
+                    "est_days": 3,
+                    "est_budget_usd": 1200,
+                    "hook": "Distillery tours and chef-driven NuLu dining.",
+                    "highlights": ["NuLu", "Old Forester", "Churchill Downs"],
+                    "priority": "next_up",
+                },
+                {
+                    # Duplicate visited city Austin should be filtered out in Python too
+                    "title": "Austin Repeat",
+                    "destination_city": "Austin",
+                    "destination_state": "TX",
+                    "country": "US",
+                    "est_days": 3,
+                    "est_budget_usd": 1500,
+                    "hook": "Duplicate",
+                    "highlights": [],
+                    "priority": "someday",
+                },
+            ],
+            "places": [
+                {
+                    "name": "610 Magnolia",
+                    "category": "dining",
+                    "destination_city": "Louisville",
+                    "destination_state": "KY",
+                    "price_tier": "$$$$",
+                    "summary": "Edward Lee's Southern-tasting flagship in Old Louisville.",
+                }
+            ],
+        }
+
+    monkeypatch.setattr(discover, "call_gemini_json", fake_gemini_bucket)
+    gen_res = client.post("/api/trips/bucket/generate", json={"prompt": "Short drive bourbon and food", "count": 4})
+    assert gen_res.status_code == 200
+    gen_data = gen_res.json()
+    assert "Austin" in gen_data["excluded_cities"] or any("Austin" in c for c in gen_data["excluded_cities"])
+    assert "Nashville" in captured_prompts[0]
+    assert len(gen_data["ideas"]) == 1
+    assert gen_data["ideas"][0]["destination_city"] == "Louisville"
+    assert "yelp" in gen_data["places"][0]["review_links"]
+
+    # 7. PATCH trip status ('auto' / 'active' / 'completed') & scrapbook memory edits
+    reopen_res = client.patch(f"/api/trips/{austin_trip['id']}", json={"status": "active", "favorite_memory": "Sunset tacos"})
+    assert reopen_res.status_code == 200
+    assert reopen_res.json()["trip"]["is_completed"] is False
+    assert reopen_res.json()["trip"]["favorite_memory"] == "Sunset tacos"
+
+    close_res = client.patch(f"/api/trips/{austin_trip['id']}", json={"status": "completed"})
+    assert close_res.status_code == 200
+    assert close_res.json()["trip"]["is_completed"] is True
+
+    # 8. Travel Agent get_trip_scrapbook tool
+    tconn = database.get_connection(trips_db)
+    try:
+        scrap_out, scrap_msg = agent._execute_trip_tool(tconn, "get_trip_scrapbook", {}, {})
+        assert scrap_out["total_completed"] >= 3
+        assert "TN" in scrap_out["visited_states_provinces"]
+        assert "TX" in scrap_out["visited_states_provinces"]
+        assert "completed trip" in scrap_msg
+    finally:
+        tconn.close()
+
+
+

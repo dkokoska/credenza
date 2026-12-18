@@ -1,13 +1,13 @@
 from __future__ import annotations
 
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 import json
 import math
 import re
 import sqlite3
 from typing import Any, Dict, List, Optional, Tuple
 
-from .db import _loads_dict, _loads_list
+from .db import _loads_dict, _loads_list, row_to_photo_item
 
 _FTS_TOKEN_RE = re.compile(r"[A-Za-z0-9]+")
 
@@ -447,3 +447,292 @@ def get_places_and_trips(pconn: sqlite3.Connection) -> Dict[str, Any]:
             ).fetchone()[0]
         ),
     }
+
+
+def get_curated_memories(
+    pconn: sqlite3.Connection,
+    max_memories: int = 6,
+    max_items_per_memory: int = 30,
+) -> List[Dict[str, Any]]:
+    """Build local curated memory reels from On This Day, top years, detected trips, people, and favorites."""
+    memories: List[Dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    today = date.today()
+    cur_year_str = f"{today.year:04d}"
+
+    def _pick_cover(rows: List[sqlite3.Row]) -> Tuple[Optional[int], int]:
+        if not rows:
+            return None, 1
+        best = max(
+            rows,
+            key=lambda r: (
+                int(r["favorite"] or 0),
+                int(r["rating"] or 0),
+                float(r["sharpness"] or 0.0),
+                int(r["id"]),
+            ),
+        )
+        return int(best["id"]), int(best["thumb_version"] or 1)
+
+    def _append_memory(
+        mem_id: str,
+        kind: str,
+        title: str,
+        subtitle: str,
+        badge: str,
+        rows: List[sqlite3.Row],
+        flt: Dict[str, Any],
+        total_count: Optional[int] = None,
+    ) -> None:
+        if mem_id in seen_ids or not rows or len(memories) >= max_memories:
+            return
+        seen_ids.add(mem_id)
+        cov_id, cov_tv = _pick_cover(rows)
+        memories.append(
+            {
+                "id": mem_id,
+                "kind": kind,
+                "title": title,
+                "subtitle": subtitle,
+                "badge": badge,
+                "count": int(total_count if total_count is not None else len(rows)),
+                "cover_photo_id": cov_id,
+                "cover_thumb_version": cov_tv,
+                "filter": flt,
+                "items": [row_to_photo_item(r) for r in rows[:max_items_per_memory]],
+            }
+        )
+
+    # 1. On This Day (±2 calendar days, preferring prior years)
+    md_window = [(today + timedelta(days=delta)).strftime("%m-%d") for delta in range(-2, 3)]
+    md_ph = ",".join("?" for _ in md_window)
+    otd_rows = pconn.execute(
+        f"""
+        SELECT * FROM photos
+        WHERE trashed = 0 AND media_type IN ('photo', 'raw')
+          AND month_day IN ({md_ph})
+          AND captured_date != ''
+          AND SUBSTR(captured_date, 1, 4) < ?
+        ORDER BY favorite DESC, rating DESC, captured_at DESC, id DESC
+        LIMIT ?
+        """,
+        [*md_window, cur_year_str, max_items_per_memory],
+    ).fetchall()
+    if not otd_rows:
+        otd_rows = pconn.execute(
+            f"""
+            SELECT * FROM photos
+            WHERE trashed = 0 AND media_type IN ('photo', 'raw')
+              AND month_day IN ({md_ph})
+              AND captured_date != ''
+            ORDER BY favorite DESC, rating DESC, captured_at DESC, id DESC
+            LIMIT ?
+            """,
+            [*md_window, max_items_per_memory],
+        ).fetchall()
+    if otd_rows:
+        yrs = sorted({str(r["captured_date"])[:4] for r in otd_rows if len(str(r["captured_date"] or "")) >= 4})
+        sub = f"{yrs[0]} – {yrs[-1]}" if len(yrs) > 1 else (yrs[0] if yrs else today.strftime("%b %d"))
+        _append_memory(
+            "on_this_day",
+            "on_this_day",
+            "On This Day",
+            sub,
+            "ON THIS DAY",
+            otd_rows,
+            {"on_this_day": True},
+        )
+
+    # 2. Best of [Year] (up to 2 recent years with >= 8 active photos)
+    year_rows = pconn.execute(
+        """
+        SELECT SUBSTR(captured_date, 1, 4) AS yr, COUNT(*) AS cnt
+        FROM photos
+        WHERE trashed = 0 AND media_type IN ('photo', 'raw')
+          AND LENGTH(captured_date) >= 4
+        GROUP BY yr
+        HAVING cnt >= 8
+        ORDER BY yr DESC
+        LIMIT 2
+        """
+    ).fetchall()
+    for yr_row in year_rows:
+        if len(memories) >= max_memories:
+            break
+        yr = str(yr_row["yr"])
+        cnt = int(yr_row["cnt"])
+        best_rows = pconn.execute(
+            """
+            SELECT * FROM photos
+            WHERE trashed = 0 AND media_type IN ('photo', 'raw')
+              AND captured_date >= ? AND captured_date <= ?
+            ORDER BY favorite DESC, rating DESC, sharpness DESC, captured_at DESC, id DESC
+            LIMIT ?
+            """,
+            (f"{yr}-01-01", f"{yr}-12-31", max_items_per_memory),
+        ).fetchall()
+        _append_memory(
+            f"year_{yr}",
+            "year_best",
+            f"Best of {yr}",
+            f"{cnt} photos curated",
+            f"BEST OF {yr}",
+            best_rows,
+            {"date_from": f"{yr}-01-01", "date_to": f"{yr}-12-31"},
+            total_count=cnt,
+        )
+
+    # 3. Trip / Event Highlights (up to 2 top trips with >= 5 photos)
+    trips_data = get_places_and_trips(pconn).get("trips") or []
+    trips_added = 0
+    for tr in trips_data:
+        if trips_added >= 2 or len(memories) >= max_memories:
+            break
+        if int(tr.get("count") or 0) < 5:
+            continue
+        p_ids = [int(x) for x in (tr.get("photo_ids") or [])[: max_items_per_memory * 2]]
+        if not p_ids:
+            continue
+        ph = ",".join("?" for _ in p_ids)
+        t_rows = pconn.execute(
+            f"""
+            SELECT * FROM photos
+            WHERE id IN ({ph}) AND trashed = 0
+            ORDER BY favorite DESC, rating DESC, sharpness DESC, captured_at ASC
+            LIMIT ?
+            """,
+            [*p_ids, max_items_per_memory],
+        ).fetchall()
+        if not t_rows:
+            continue
+        flt: Dict[str, Any] = {
+            "date_from": tr.get("start_date"),
+            "date_to": tr.get("end_date"),
+        }
+        if tr.get("primary_location"):
+            flt["location_label"] = tr["primary_location"]
+        _append_memory(
+            f"trip_{tr.get('trip_key')}",
+            "trip",
+            str(tr.get("title") or "Trip Highlights"),
+            f"{tr.get('start_date')} – {tr.get('end_date')}",
+            "TRIP",
+            t_rows,
+            flt,
+            total_count=int(tr.get("count") or len(t_rows)),
+        )
+        trips_added += 1
+
+    # 4. Person Through the Years (up to 2 named people with >= 6 photos, rotated daily)
+    ppl_rows = pconn.execute(
+        """
+        SELECT pp.id, pp.name, COUNT(DISTINCT pf.photo_id) AS cnt
+        FROM photo_people pp
+        JOIN photo_faces pf ON pf.person_id = pp.id
+        JOIN photos p ON p.id = pf.photo_id
+        WHERE p.trashed = 0 AND pp.hidden = 0 AND TRIM(pp.name) != ''
+        GROUP BY pp.id
+        HAVING cnt >= 6
+        ORDER BY cnt DESC, pp.id ASC
+        LIMIT 12
+        """
+    ).fetchall()
+    if ppl_rows and len(memories) < max_memories:
+        start_idx = today.toordinal() % len(ppl_rows)
+        rotated = list(ppl_rows[start_idx:]) + list(ppl_rows[:start_idx])
+        ppl_added = 0
+        for pr in rotated:
+            if ppl_added >= 2 or len(memories) >= max_memories:
+                break
+            pid = int(pr["id"])
+            pname = str(pr["name"]).strip()
+            pcnt = int(pr["cnt"])
+            p_rows = pconn.execute(
+                """
+                SELECT DISTINCT p.*
+                FROM photos p
+                JOIN photo_faces pf ON pf.photo_id = p.id
+                WHERE p.trashed = 0 AND pf.person_id = ?
+                ORDER BY p.favorite DESC, p.rating DESC, p.sharpness DESC, p.captured_at DESC
+                LIMIT ?
+                """,
+                (pid, max_items_per_memory),
+            ).fetchall()
+            if p_rows:
+                _append_memory(
+                    f"person_{pid}",
+                    "person",
+                    f"{pname} Through the Years",
+                    f"{pcnt} photos",
+                    "PEOPLE",
+                    p_rows,
+                    {"person_id": pid, "person_name": pname},
+                    total_count=pcnt,
+                )
+                ppl_added += 1
+
+    # 5. Fallbacks: Favorites Reel & Top Geotagged Place if fewer than 4 memories
+    if len(memories) < min(4, max_memories):
+        fav_rows = pconn.execute(
+            """
+            SELECT * FROM photos
+            WHERE trashed = 0 AND favorite = 1
+            ORDER BY rating DESC, sharpness DESC, captured_at DESC, id DESC
+            LIMIT ?
+            """,
+            (max_items_per_memory,),
+        ).fetchall()
+        if fav_rows:
+            fav_total = int(
+                pconn.execute("SELECT COUNT(*) FROM photos WHERE trashed = 0 AND favorite = 1").fetchone()[0]
+            )
+            _append_memory(
+                "favorites_reel",
+                "favorites",
+                "Favorites Reel",
+                f"{fav_total} starred moments",
+                "FAVORITES",
+                fav_rows,
+                {"favorites_only": True},
+                total_count=fav_total,
+            )
+
+    if len(memories) < min(4, max_memories):
+        top_places = pconn.execute(
+            """
+            SELECT location_label, COUNT(*) AS cnt
+            FROM photos
+            WHERE trashed = 0 AND TRIM(location_label) != ''
+            GROUP BY location_label
+            HAVING cnt >= 3
+            ORDER BY cnt DESC
+            LIMIT 2
+            """
+        ).fetchall()
+        for pl in top_places:
+            if len(memories) >= max_memories:
+                break
+            loc = str(pl["location_label"])
+            lcnt = int(pl["cnt"])
+            l_rows = pconn.execute(
+                """
+                SELECT * FROM photos
+                WHERE trashed = 0 AND location_label = ?
+                ORDER BY favorite DESC, rating DESC, sharpness DESC, captured_at DESC
+                LIMIT ?
+                """,
+                (loc, max_items_per_memory),
+            ).fetchall()
+            short_loc = loc.split(",")[0].strip() or loc
+            _append_memory(
+                f"place_{short_loc.lower().replace(' ', '_')}",
+                "place",
+                f"Highlights in {short_loc}",
+                f"{lcnt} photos",
+                "PLACE",
+                l_rows,
+                {"location_label": loc},
+                total_count=lcnt,
+            )
+
+    return memories[:max_memories]

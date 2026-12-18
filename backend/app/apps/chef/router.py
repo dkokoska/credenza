@@ -22,6 +22,7 @@ from .ai_chef import (
     polish_recipe_with_ai,
     remix_recipe,
 )
+from .barcode import extract_barcode_from_photo, lookup_barcode_product
 from .dataset_import import (
     import_dataset_source,
     preview_dataset_source,
@@ -46,8 +47,10 @@ from .db import (
     delete_pantry_item,
     delete_recipe,
     format_grocery_list_for_telegram,
+    format_hopper_for_telegram,
     get_chef_connection,
     get_chef_settings,
+    get_dinner_hopper,
     get_recipe,
     get_recipe_collection_ids,
     list_collections,
@@ -55,9 +58,12 @@ from .db import (
     list_meal_plan,
     list_pantry_items,
     list_recipes,
+    mark_hopper_entry_cooked,
     move_checked_groceries_to_pantry,
     prune_orphan_chef_media,
+    readd_hopper_entry,
     remove_recipe_from_collection,
+    sync_hopper_to_grocery_list,
     sync_meal_plan_to_grocery_list,
     toggle_favorite,
     update_chef_settings,
@@ -65,6 +71,7 @@ from .db import (
     update_meal_plan_entry,
     update_pantry_item,
     update_recipe,
+    upsert_cached_barcode,
 )
 from .ingest import (
     _image_bytes_to_jpeg,
@@ -78,6 +85,8 @@ from .models import (
     AiGenerateRecipeRequest,
     AskChefRequest,
     AutofillMealPlanRequest,
+    BarcodeLookupResponse,
+    BarcodeStockRequest,
     ChefChannelCreate,
     ChefGuideCreate,
     ChefGuideGenerateRequest,
@@ -96,6 +105,9 @@ from .models import (
     GroceryItem,
     GroceryItemCreate,
     GroceryItemUpdate,
+    HopperCookedRequest,
+    HopperResponse,
+    HopperToGroceriesRequest,
     ImportUrlRequest,
     ImportYouTubeRequest,
     LibraryEnrichRequest,
@@ -168,8 +180,12 @@ def get_overview():
 
         rec_cnt = conn.execute("SELECT COUNT(*) AS c FROM chef_recipes").fetchone()["c"]
         fav_cnt = conn.execute("SELECT COUNT(*) AS c FROM chef_recipes WHERE favorite = 1").fetchone()["c"]
-        plan_week = list_meal_plan(conn, start_date=today_str, end_date=week_end)
+        active_hopper = list_meal_plan(conn, status="active")
+        plan_week = list_meal_plan(conn, start_date=today_str, end_date=week_end, status="active")
         tonight = [m for m in plan_week if m["plan_date"] == today_str]
+        hopper_count = sum(
+            1 for m in active_hopper if not m["plan_date"] or (today_str <= m["plan_date"] <= week_end)
+        )
         unchecked_cnt = conn.execute(
             "SELECT COUNT(*) AS c FROM chef_grocery_items WHERE checked = 0"
         ).fetchone()["c"]
@@ -184,7 +200,7 @@ def get_overview():
         return {
             "recipe_count": int(rec_cnt),
             "favorite_count": int(fav_cnt),
-            "planned_this_week_count": len(plan_week),
+            "planned_this_week_count": hopper_count,
             "unchecked_grocery_count": int(unchecked_cnt),
             "pantry_count": len(pantry_items),
             "expiring_soon_count": int(expiring_cnt),
@@ -961,6 +977,71 @@ def meal_plan_to_groceries_endpoint(payload: MealPlanToGroceriesRequest):
         conn.close()
 
 
+@router.get("/hopper", response_model=HopperResponse)
+def read_dinner_hopper():
+    conn = get_chef_connection()
+    try:
+        return get_dinner_hopper(conn)
+    finally:
+        conn.close()
+
+
+@router.post("/hopper/{entry_id}/cooked", response_model=MealPlanEntryItem)
+def mark_hopper_cooked_endpoint(entry_id: int, payload: HopperCookedRequest = HopperCookedRequest()):
+    conn = get_chef_connection()
+    try:
+        updated = mark_hopper_entry_cooked(conn, entry_id, log_cook=payload.log_cook)
+        if updated is None:
+            raise HTTPException(status_code=404, detail=f"Hopper entry #{entry_id} not found")
+        return updated
+    finally:
+        conn.close()
+
+
+@router.post("/hopper/{entry_id}/readd", response_model=MealPlanEntryItem)
+def readd_hopper_endpoint(entry_id: int):
+    conn = get_chef_connection()
+    try:
+        created = readd_hopper_entry(conn, entry_id)
+        if created is None:
+            raise HTTPException(status_code=404, detail=f"Hopper entry #{entry_id} not found")
+        return created
+    finally:
+        conn.close()
+
+
+@router.post("/hopper/to-groceries")
+def hopper_to_groceries_endpoint(payload: HopperToGroceriesRequest = HopperToGroceriesRequest()):
+    conn = get_chef_connection()
+    try:
+        return sync_hopper_to_grocery_list(
+            conn,
+            entry_ids=payload.entry_ids,
+            force_all=payload.force_all,
+            clear_checked_first=payload.clear_checked_first,
+        )
+    finally:
+        conn.close()
+
+
+@router.post("/hopper/send-telegram")
+def send_hopper_telegram_endpoint():
+    chef_conn = get_chef_connection()
+    core_conn = get_connection()
+    try:
+        msg = format_hopper_for_telegram(chef_conn)
+        res = send_telegram_push(core_conn, msg)
+        if not res.get("ok"):
+            raise HTTPException(
+                status_code=400,
+                detail=str(res.get("error") or "Telegram is not configured or failed to send."),
+            )
+        return {"ok": True, "message": msg}
+    finally:
+        chef_conn.close()
+        core_conn.close()
+
+
 @router.get("/groceries", response_model=List[GroceryItem])
 def read_groceries():
     conn = get_chef_connection()
@@ -1283,6 +1364,66 @@ def create_pantry_item_endpoint(payload: PantryItemCreate):
         raise HTTPException(status_code=400, detail=str(exc))
     finally:
         conn.close()
+
+
+@router.get("/pantry/barcode/{barcode}", response_model=BarcodeLookupResponse)
+def lookup_pantry_barcode_endpoint(barcode: str):
+    conn = get_chef_connection()
+    try:
+        return lookup_barcode_product(conn, barcode)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.post("/pantry/barcode/stock")
+def stock_pantry_barcode_endpoint(payload: BarcodeStockRequest):
+    conn = get_chef_connection()
+    try:
+        cached = False
+        if payload.remember_barcode and (payload.barcode or "").strip():
+            upsert_cached_barcode(
+                conn,
+                barcode=payload.barcode,
+                item_name=payload.item_name,
+                brand=payload.brand,
+                amount=payload.amount,
+                unit=payload.unit,
+                aisle=payload.aisle,
+                location=payload.location,
+                source="manual",
+            )
+            cached = True
+        item = add_or_merge_pantry_item(
+            conn,
+            item_name=payload.item_name,
+            amount=payload.amount,
+            unit=payload.unit,
+            location=payload.location,
+            aisle=payload.aisle,
+            expires_on=payload.expires_on,
+            notes=payload.notes,
+        )
+        return {"pantry_item": item, "cached": cached}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.post("/pantry/barcode/scan-photo", response_model=BarcodeLookupResponse)
+async def scan_barcode_photo_endpoint(file: UploadFile = File(...)):
+    raw = await file.read()
+    chef_conn = get_chef_connection()
+    core_conn = get_connection()
+    try:
+        return extract_barcode_from_photo(core_conn, chef_conn, raw)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        chef_conn.close()
+        core_conn.close()
 
 
 @router.put("/pantry/{item_id}", response_model=PantryItem)

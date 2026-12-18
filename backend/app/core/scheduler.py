@@ -650,10 +650,36 @@ def _execute_job_handler(
         return f"{cnt} new mentor nudge(s)" if cnt > 0 else "Suite checked (no new nudges)"
 
     if job_id == "photos_library_scan":
+        from ..apps.photos.db import init_photos_db
+        from ..apps.photos.faces import is_face_engine_available, scan_faces_batch
         from ..apps.photos.indexer import scan_photos_library
+        from ..apps.photos.similarity import index_visual_embeddings_for_ids, is_visual_engine_available
 
         res = scan_photos_library()
-        return f"Scanned {res['scanned']} file(s): +{res['added']} new, {res['total']} total"
+        new_ids = [int(x) for x in (res.get("newly_added_photo_ids") or [])][:60]
+        vis_indexed = 0
+        faces_found = 0
+        if new_ids:
+            active_root = init_photos_db()
+            if is_visual_engine_available():
+                try:
+                    vis_res = index_visual_embeddings_for_ids(active_root, new_ids)
+                    vis_indexed = int(vis_res.get("indexed") or 0)
+                except Exception:
+                    pass
+            if is_face_engine_available():
+                try:
+                    face_res = scan_faces_batch(active_root, photo_ids=new_ids, limit=len(new_ids))
+                    faces_found = int(face_res.get("faces_found") or 0)
+                except Exception:
+                    pass
+        extras: List[str] = []
+        if vis_indexed > 0:
+            extras.append(f"+{vis_indexed} visual")
+        if faces_found > 0:
+            extras.append(f"+{faces_found} faces")
+        suffix = f" ({', '.join(extras)})" if extras else ""
+        return f"Scanned {res['scanned']} file(s): +{res['added']} new, {res['total']} total{suffix}"
 
     if job_id == "photos_local_vision":
         from ..apps.photos.ai_studio import run_background_local_vision_sweep

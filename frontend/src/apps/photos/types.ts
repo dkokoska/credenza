@@ -2,11 +2,7 @@ export type PhotosTab =
   | "photos_timeline"
   | "photos_explore"
   | "photos_albums"
-  | "photos_studio"
-  | "photos_ai_lab"
   | "photos_cull"
-  | "photos_map"
-  | "photos_import"
   | "photos_agent";
 
 export interface PhotoCropRect {
@@ -207,9 +203,9 @@ export type PhotoSortBy =
   | "random";
 
 export type PhotoSortDir = "asc" | "desc";
-export type PhotoViewLayout = "grid" | "loupe" | "table";
+export type PhotoViewLayout = "grid" | "table";
 export type PhotoGroupBy = "none" | "month" | "day" | "folder";
-export type PhotoAspectMode = "cover" | "contain";
+export type PhotoAspectMode = "justified" | "cover" | "contain";
 
 export interface PhotoFacetBucket {
   value: string;
@@ -464,4 +460,106 @@ export interface CastFilterPreset {
   date_from?: string;
   date_to?: string;
   favorites_only?: boolean;
+}
+
+export interface FaceAutoTagPersonSummary {
+  person_id: number;
+  name: string;
+  count: number;
+  sample_face_ids: number[];
+}
+
+export interface FaceAutoTagResponse {
+  dry_run: boolean;
+  threshold: number;
+  matched_faces: number;
+  affected_clusters: number;
+  matches_by_person: FaceAutoTagPersonSummary[];
+  batch_id?: number | null;
+}
+
+export interface FaceAutoTagBatchInfo {
+  batch_id: number;
+  threshold: number;
+  matched_faces: number;
+  created_at: string;
+}
+
+export interface VisualIndexProgress {
+  running: boolean;
+  phase: string;
+  total_candidates: number;
+  processed: number;
+  indexed: number;
+  remaining: number;
+  photos_per_sec: number;
+  eta_sec?: number | null;
+  started_at?: string | null;
+  finished_at?: string | null;
+  last_error?: string;
+}
+
+export interface VisualIndexStatusResponse {
+  available: boolean;
+  model: string;
+  indexed: number;
+  total: number;
+  progress: VisualIndexProgress;
+}
+
+export interface SimilarPhotoHit {
+  item: PhotoItem;
+  score: number;
+  match_pct: number;
+  reasons: string[];
+}
+
+export interface SimilarPhotosResponse {
+  anchor: PhotoItem;
+  mode: "hybrid" | "visual" | "people" | string;
+  visual_index: VisualIndexStatusResponse;
+  results: SimilarPhotoHit[];
+}
+
+export interface DocumentClutterCandidate {
+  item: PhotoItem;
+  category: "receipt" | "financial_statement" | "paper_doc_screenshot" | string;
+  confidence: number;
+  reason: string;
+  needs_local_verify: boolean;
+}
+
+export interface DocumentClutterScanResponse {
+  total_scanned: number;
+  unanalyzed_photo_count: number;
+  counts_by_category: Record<string, number>;
+  candidates: DocumentClutterCandidate[];
+}
+
+export interface DocumentLocalVerifyResponse {
+  verified: number;
+  results: Array<{
+    photo_id: number;
+    category: string;
+    reason: string;
+    model: string;
+  }>;
+  errors: string[];
+}
+
+export interface PhotoMemoryCard {
+  id: string;
+  kind: "on_this_day" | "year_best" | "trip" | "person" | "favorites" | "place" | string;
+  title: string;
+  subtitle: string;
+  badge: string;
+  count: number;
+  cover_photo_id?: number | null;
+  cover_thumb_version: number;
+  filter: CastFilterPreset & { on_this_day?: boolean };
+  items: PhotoItem[];
+}
+
+export interface PhotoMemoriesResponse {
+  memories: PhotoMemoryCard[];
 }

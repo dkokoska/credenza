@@ -1,14 +1,17 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   Camera,
+  Check,
   ChevronLeft,
   ChevronRight,
   Flag,
   Heart,
+  Info,
   MapPin,
   RotateCcw,
+  ScanFace,
+  ScanSearch,
   Sliders,
-  Sparkles,
   Star,
   Tag,
   Trash2,
@@ -16,9 +19,13 @@ import {
   User,
   Users,
   X,
+  ZoomIn,
+  ZoomOut,
 } from "lucide-react";
 import { faceThumbUrl, photoMediaUrl, photoThumbUrl, photosApi } from "../api";
-import type { PhotoFaceTag, PhotoItem } from "../types";
+import type { PhotoFaceTag, PhotoItem, PhotoPerson } from "../types";
+
+const LIGHTBOX_INFO_KEY = "credenza.darkroom.lightboxInfoOpen";
 
 interface Props {
   item: PhotoItem;
@@ -33,6 +40,8 @@ interface Props {
   onOpenAiLab: (item: PhotoItem) => void;
   onCastPhoto?: (item: PhotoItem) => void;
   onFilterByPerson?: (personId: number, personName: string) => void;
+  onFindSimilar?: (item: PhotoItem) => void;
+  onFacesChanged?: () => void;
 }
 
 export const PhotoLightboxModal: React.FC<Props> = ({
@@ -48,6 +57,8 @@ export const PhotoLightboxModal: React.FC<Props> = ({
   onOpenAiLab,
   onCastPhoto,
   onFilterByPerson,
+  onFindSimilar,
+  onFacesChanged,
 }) => {
   const [notes, setNotes] = useState(item.notes || "");
   const [tagInput, setTagInput] = useState("");
@@ -55,9 +66,57 @@ export const PhotoLightboxModal: React.FC<Props> = ({
   const [editingDate, setEditingDate] = useState(false);
   const [saving, setSaving] = useState(false);
   const [faces, setFaces] = useState<PhotoFaceTag[]>([]);
+  const [knownPeople, setKnownPeople] = useState<PhotoPerson[]>([]);
   const [namingFaceId, setNamingFaceId] = useState<number | null>(null);
   const [faceNameDraft, setFaceNameDraft] = useState("");
   const [brokenFaceThumbs, setBrokenFaceThumbs] = useState<Set<number>>(new Set());
+  const [infoOpen, setInfoOpen] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(LIGHTBOX_INFO_KEY) === "1";
+    } catch {
+      return false;
+    }
+  });
+  const [zoomed, setZoomed] = useState(false);
+  const [stageHovered, setStageHovered] = useState(false);
+  const [showFacesOverlay, setShowFacesOverlay] = useState(false);
+  const [activeFaceId, setActiveFaceId] = useState<number | null>(null);
+  const [overlayFaceDraft, setOverlayFaceDraft] = useState("");
+  const [savingFaceOverlay, setSavingFaceOverlay] = useState(false);
+
+  const toggleInfoOpen = () => {
+    setInfoOpen((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(LIGHTBOX_INFO_KEY, next ? "1" : "0");
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
+
+  useEffect(() => {
+    photosApi
+      .listPeople(false)
+      .then((res) => setKnownPeople((res.people || []).filter((p) => Boolean(p.name.trim()))))
+      .catch(() => {});
+  }, []);
+
+  const distinctKnownNames = useMemo(() => {
+    const seen = new Set<string>();
+    const names: string[] = [];
+    for (const p of knownPeople) {
+      const clean = p.name.trim();
+      if (!clean) continue;
+      const low = clean.toLowerCase();
+      if (!seen.has(low)) {
+        seen.add(low);
+        names.push(clean);
+      }
+    }
+    return names;
+  }, [knownPeople]);
 
   useEffect(() => {
     setNotes(item.notes || "");
@@ -65,6 +124,9 @@ export const PhotoLightboxModal: React.FC<Props> = ({
     setEditingDate(false);
     setNamingFaceId(null);
     setFaceNameDraft("");
+    setActiveFaceId(null);
+    setOverlayFaceDraft("");
+    setZoomed(false);
     let active = true;
     photosApi
       .getPhotoFaces(item.id)
@@ -123,6 +185,14 @@ export const PhotoLightboxModal: React.FC<Props> = ({
       }
       if (ev.key === "Escape") {
         ev.preventDefault();
+        if (activeFaceId != null) {
+          setActiveFaceId(null);
+          return;
+        }
+        if (zoomed) {
+          setZoomed(false);
+          return;
+        }
         onClose();
       } else if (ev.key === "ArrowLeft" && hasPrev) {
         ev.preventDefault();
@@ -130,6 +200,12 @@ export const PhotoLightboxModal: React.FC<Props> = ({
       } else if (ev.key === "ArrowRight" && hasNext) {
         ev.preventDefault();
         onNext();
+      } else if (ev.key.toLowerCase() === "i") {
+        ev.preventDefault();
+        toggleInfoOpen();
+      } else if (ev.key.toLowerCase() === "z" && item.media_type !== "video") {
+        ev.preventDefault();
+        setZoomed((z) => !z);
       } else if (/^[1-5]$/.test(ev.key)) {
         const val = Number(ev.key);
         void patch({ rating: item.rating === val ? 0 : val });
@@ -139,6 +215,9 @@ export const PhotoLightboxModal: React.FC<Props> = ({
         void patch({ flag: item.flag === "pick" ? "unflagged" : "pick" });
       } else if (ev.key.toLowerCase() === "x") {
         void patch({ flag: item.flag === "reject" ? "unflagged" : "reject" });
+      } else if (ev.key === "Delete" && !item.trashed) {
+        ev.preventDefault();
+        void handleTrash();
       } else if (ev.key.toLowerCase() === "e" && item.media_type !== "video") {
         onOpenStudio(item);
       } else if (ev.key.toLowerCase() === "g" && item.media_type !== "video") {
@@ -148,6 +227,52 @@ export const PhotoLightboxModal: React.FC<Props> = ({
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   });
+
+  const handleSaveOverlayFace = async (face: PhotoFaceTag, rawName: string) => {
+    const clean = rawName.trim();
+    if (!clean || savingFaceOverlay) return;
+    setSavingFaceOverlay(true);
+    try {
+      const match = knownPeople.find((p) => p.name.trim().toLowerCase() === clean.toLowerCase());
+      if (match) {
+        if (!face.person_name && face.person_id != null) {
+          await photosApi.updatePerson(face.person_id, { name: clean });
+        } else {
+          await photosApi.reassignFace(face.face_id, { person_id: match.id });
+        }
+      } else if (!face.person_name && face.person_id != null) {
+        await photosApi.updatePerson(face.person_id, { name: clean });
+      } else {
+        const split = await photosApi.reassignFace(face.face_id, { unassign: true });
+        await photosApi.updatePerson(split.person_id, { name: clean });
+      }
+      const [facesRes, pplRes] = await Promise.all([
+        photosApi.getPhotoFaces(item.id),
+        photosApi.listPeople(false).catch(() => null),
+      ]);
+      setFaces(facesRes.faces || []);
+      if (pplRes) {
+        setKnownPeople((pplRes.people || []).filter((p) => Boolean(p.name.trim())));
+      }
+      setActiveFaceId(null);
+      setOverlayFaceDraft("");
+      onFacesChanged?.();
+    } finally {
+      setSavingFaceOverlay(false);
+    }
+  };
+
+  const handleUnassignOverlayFace = async (faceId: number) => {
+    setSavingFaceOverlay(true);
+    try {
+      const res = await photosApi.reassignFace(faceId, { unassign: true });
+      setFaces(res.faces || []);
+      setActiveFaceId(null);
+      onFacesChanged?.();
+    } finally {
+      setSavingFaceOverlay(false);
+    }
+  };
 
   const handleAddTag = (e: React.FormEvent) => {
     e.preventDefault();
@@ -177,7 +302,48 @@ export const PhotoLightboxModal: React.FC<Props> = ({
             )}
           </div>
 
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {faces.length > 0 && item.media_type !== "video" && (
+              <button
+                type="button"
+                onClick={() => setShowFacesOverlay((v) => !v)}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition ${
+                  showFacesOverlay
+                    ? "border-amber-400 bg-amber-500/25 text-amber-100"
+                    : "border-slate-700 bg-slate-900 text-slate-300 hover:border-amber-500/45"
+                }`}
+                title="Toggle clickable face boxes on photo"
+              >
+                <ScanFace className="w-3.5 h-3.5" />
+                Faces ({faces.length})
+              </button>
+            )}
+            {item.media_type !== "video" && (
+              <button
+                type="button"
+                onClick={() => setZoomed((z) => !z)}
+                className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition ${
+                  zoomed
+                    ? "border-sky-400 bg-sky-500/25 text-sky-100"
+                    : "border-slate-700 bg-slate-900 text-slate-300 hover:border-slate-600"
+                }`}
+                title="Toggle 100% zoom (Z)"
+              >
+                {zoomed ? <ZoomOut className="w-3.5 h-3.5" /> : <ZoomIn className="w-3.5 h-3.5" />}
+                {zoomed ? "Fit" : "Zoom"}
+              </button>
+            )}
+            {onFindSimilar && (
+              <button
+                type="button"
+                onClick={() => onFindSimilar(item)}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-sky-500/40 bg-sky-500/15 text-sky-200 text-xs font-semibold hover:bg-sky-500/25"
+                title="Find visually & semantically similar photos"
+              >
+                <ScanSearch className="w-3.5 h-3.5" />
+                Find Similar
+              </button>
+            )}
             {onCastPhoto && (
               <button
                 type="button"
@@ -190,27 +356,29 @@ export const PhotoLightboxModal: React.FC<Props> = ({
               </button>
             )}
             {item.media_type !== "video" && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => onOpenStudio(item)}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-amber-500/40 bg-amber-500/15 text-amber-200 text-xs font-semibold hover:bg-amber-500/25"
-                  title="Edit in Darkroom Studio (E)"
-                >
-                  <Sliders className="w-3.5 h-3.5" />
-                  Darkroom
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onOpenAiLab(item)}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-fuchsia-500/40 bg-fuchsia-500/15 text-fuchsia-200 text-xs font-semibold hover:bg-fuchsia-500/25"
-                  title="Open Gemini AI Lab (G)"
-                >
-                  <Sparkles className="w-3.5 h-3.5" />
-                  AI Lab
-                </button>
-              </>
+              <button
+                type="button"
+                onClick={() => onOpenStudio(item)}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-amber-500/40 bg-amber-500/15 text-amber-200 text-xs font-semibold hover:bg-amber-500/25"
+                title="Edit (Adjust E · AI Lab G)"
+              >
+                <Sliders className="w-3.5 h-3.5" />
+                Edit
+              </button>
             )}
+            <button
+              type="button"
+              onClick={toggleInfoOpen}
+              className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition ${
+                infoOpen
+                  ? "border-amber-400/60 bg-amber-500/20 text-amber-100"
+                  : "border-slate-700 bg-slate-900 text-slate-300 hover:border-slate-600"
+              }`}
+              title="Toggle EXIF, People & Notes inspector (I)"
+            >
+              <Info className="w-3.5 h-3.5" />
+              Info
+            </button>
             <button
               type="button"
               onClick={onClose}
@@ -223,12 +391,26 @@ export const PhotoLightboxModal: React.FC<Props> = ({
         </div>
 
         {/* Media Viewport */}
-        <div className="flex-1 min-h-0 flex items-center justify-center relative rounded-xl bg-black/60 border border-slate-800/80 overflow-hidden">
-          {hasPrev && (
+        <div
+          onMouseEnter={() => setStageHovered(true)}
+          onMouseLeave={() => setStageHovered(false)}
+          onClick={() => {
+            if (activeFaceId != null) setActiveFaceId(null);
+          }}
+          className={`flex-1 min-h-0 flex relative rounded-xl bg-black/75 border border-slate-800/80 ${
+            zoomed
+              ? "overflow-auto items-start justify-start p-4"
+              : "overflow-hidden items-center justify-center"
+          }`}
+        >
+          {hasPrev && !zoomed && (
             <button
               type="button"
-              onClick={onPrev}
-              className="absolute left-3 z-10 p-2 rounded-full bg-slate-950/80 border border-slate-700 text-slate-200 hover:text-white"
+              onClick={(e) => {
+                e.stopPropagation();
+                onPrev();
+              }}
+              className="absolute left-3 z-20 p-2 rounded-full bg-slate-950/80 border border-slate-700 text-slate-200 hover:text-white"
               title="Previous (←)"
             >
               <ChevronLeft className="w-5 h-5" />
@@ -244,21 +426,158 @@ export const PhotoLightboxModal: React.FC<Props> = ({
               className="max-w-full max-h-full rounded-lg"
             />
           ) : (
-            <img
-              src={
-                item.has_edits || item.media_type === "raw"
-                  ? photoThumbUrl(item.id, "lg", item.thumb_version)
-                  : photoMediaUrl(item.id)
-              }
-              alt={item.filename}
-              className="max-w-full max-h-full object-contain select-none"
-            />
+            <div className="relative inline-block leading-none">
+              <img
+                src={
+                  item.has_edits || item.media_type === "raw"
+                    ? photoThumbUrl(item.id, "lg", item.thumb_version)
+                    : photoMediaUrl(item.id)
+                }
+                alt={item.filename}
+                onClick={(e) => {
+                  if (activeFaceId != null) return;
+                  e.stopPropagation();
+                  setZoomed((z) => !z);
+                }}
+                className={
+                  zoomed
+                    ? "max-w-none w-auto h-auto select-none block cursor-zoom-out"
+                    : "max-w-full max-h-[calc(100vh-145px)] w-auto h-auto select-none block cursor-zoom-in"
+                }
+              />
+
+              {/* Clickable Face Bounding-Box Overlays */}
+              {!zoomed &&
+                faces.length > 0 &&
+                (showFacesOverlay || stageHovered || activeFaceId !== null) && (
+                  <div className="absolute inset-0 pointer-events-none z-10">
+                    <datalist id="lightbox-known-people">
+                      {distinctKnownNames.map((n) => (
+                        <option key={n} value={n} />
+                      ))}
+                    </datalist>
+                    {faces.map((f) => {
+                      if (!Array.isArray(f.bbox) || f.bbox.length < 4) return null;
+                      const [nx1, ny1, nx2, ny2] = f.bbox;
+                      const wPct = Math.max(2, (nx2 - nx1) * 100);
+                      const hPct = Math.max(2, (ny2 - ny1) * 100);
+                      const isActive = activeFaceId === f.face_id;
+                      const isNamed = Boolean(f.person_name);
+                      return (
+                        <div
+                          key={f.face_id}
+                          style={{
+                            left: `${Math.max(0, Math.min(98, nx1 * 100))}%`,
+                            top: `${Math.max(0, Math.min(98, ny1 * 100))}%`,
+                            width: `${Math.min(100 - nx1 * 100, wPct)}%`,
+                            height: `${Math.min(100 - ny1 * 100, hPct)}%`,
+                          }}
+                          className="absolute pointer-events-auto"
+                        >
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (isActive) {
+                                setActiveFaceId(null);
+                              } else {
+                                setActiveFaceId(f.face_id);
+                                setOverlayFaceDraft(f.person_name || "");
+                              }
+                            }}
+                            className={`w-full h-full rounded-lg border-2 transition relative ${
+                              isActive
+                                ? "border-amber-300 bg-amber-400/10 ring-2 ring-amber-400/40"
+                                : isNamed
+                                ? "border-emerald-400/75 hover:border-emerald-300"
+                                : "border-amber-400/80 border-dashed hover:border-amber-300"
+                            }`}
+                            title={f.person_name ? `${f.person_name} — click to edit` : "Click to name face"}
+                          >
+                            <span
+                              className={`absolute -bottom-5 left-1/2 -translate-x-1/2 px-1.5 py-0.5 rounded text-[10px] font-bold whitespace-nowrap shadow ${
+                                isNamed
+                                  ? "bg-slate-950/90 border border-emerald-400/50 text-emerald-200"
+                                  : "bg-amber-400 text-slate-950"
+                              }`}
+                            >
+                              {f.person_name || "Who?"}
+                            </span>
+                          </button>
+
+                          {isActive && (
+                            <div
+                              onClick={(e) => e.stopPropagation()}
+                              className="absolute left-1/2 -translate-x-1/2 top-full mt-6 w-56 rounded-xl border border-slate-700 bg-[#0d1424]/95 backdrop-blur-md p-2.5 shadow-2xl z-30 space-y-2 text-xs"
+                            >
+                              <form
+                                onSubmit={(e) => {
+                                  e.preventDefault();
+                                  void handleSaveOverlayFace(f, overlayFaceDraft);
+                                }}
+                                className="flex items-center gap-1"
+                              >
+                                <input
+                                  type="text"
+                                  autoFocus
+                                  list="lightbox-known-people"
+                                  value={overlayFaceDraft}
+                                  onChange={(e) => setOverlayFaceDraft(e.target.value)}
+                                  placeholder="Type or pick name..."
+                                  className="flex-1 min-w-0 px-2 py-1 rounded-lg bg-slate-950 border border-slate-700 text-slate-100 text-[11px] focus:outline-none focus:border-amber-400"
+                                />
+                                <button
+                                  type="submit"
+                                  disabled={savingFaceOverlay || !overlayFaceDraft.trim()}
+                                  className="p-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 disabled:opacity-40"
+                                  title="Save person name"
+                                >
+                                  <Check className="w-3.5 h-3.5" />
+                                </button>
+                              </form>
+                              <div className="flex items-center justify-between gap-1 text-[10.5px]">
+                                {f.person_name && f.person_id != null && onFilterByPerson ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      onFilterByPerson(f.person_id!, f.person_name);
+                                      onClose();
+                                    }}
+                                    className="text-amber-300 hover:text-amber-200 font-semibold"
+                                  >
+                                    View all photos
+                                  </button>
+                                ) : (
+                                  <span className="text-slate-500">Local Face Tag</span>
+                                )}
+                                {f.person_name && (
+                                  <button
+                                    type="button"
+                                    disabled={savingFaceOverlay}
+                                    onClick={() => void handleUnassignOverlayFace(f.face_id)}
+                                    className="text-rose-300 hover:text-rose-200"
+                                  >
+                                    Not this person
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+            </div>
           )}
-          {hasNext && (
+          {hasNext && !zoomed && (
             <button
               type="button"
-              onClick={onNext}
-              className="absolute right-3 z-10 p-2 rounded-full bg-slate-950/80 border border-slate-700 text-slate-200 hover:text-white"
+              onClick={(e) => {
+                e.stopPropagation();
+                onNext();
+              }}
+              className="absolute right-3 z-20 p-2 rounded-full bg-slate-950/80 border border-slate-700 text-slate-200 hover:text-white"
               title="Next (→)"
             >
               <ChevronRight className="w-5 h-5" />
@@ -351,16 +670,18 @@ export const PhotoLightboxModal: React.FC<Props> = ({
             <button
               type="button"
               onClick={() => void handleTrash()}
+              title="Move to Trash (Del)"
               className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-700 bg-slate-900 text-slate-300 hover:text-rose-300 hover:border-rose-500/40"
             >
               <Trash2 className="w-3.5 h-3.5" />
-              Move to Trash
+              Trash (Del)
             </button>
           )}
         </div>
       </div>
 
-      {/* Right EXIF, Palette, AI OCR & Notes Inspector */}
+      {/* Right EXIF, Palette, AI OCR & Notes Inspector (toggled via Info button or 'I' key) */}
+      {infoOpen && (
       <aside className="w-full lg:w-80 shrink-0 border-t lg:border-t-0 lg:border-l border-slate-800 bg-[#0b1120] p-4 overflow-y-auto space-y-4 text-xs">
         <div className="space-y-1.5">
           <div className="font-bold uppercase tracking-wider text-[10.5px] text-slate-400 flex items-center gap-1.5">
@@ -515,19 +836,33 @@ export const PhotoLightboxModal: React.FC<Props> = ({
                         />
                       </form>
                     ) : f.person_name && f.person_id != null ? (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (onFilterByPerson) {
-                            onFilterByPerson(f.person_id!, f.person_name);
-                            onClose();
-                          }
-                        }}
-                        title={`View all photos of ${f.person_name}`}
-                        className="font-semibold text-amber-200 hover:text-amber-100"
-                      >
-                        {f.person_name}
-                      </button>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (onFilterByPerson) {
+                              onFilterByPerson(f.person_id!, f.person_name);
+                              onClose();
+                            }
+                          }}
+                          title={`View all photos of ${f.person_name}`}
+                          className="font-semibold text-amber-200 hover:text-amber-100"
+                        >
+                          {f.person_name}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void photosApi
+                              .reassignFace(f.face_id, { unassign: true })
+                              .then((res) => setFaces(res.faces || []));
+                          }}
+                          title="Not this person — split face to unnamed cluster"
+                          className="text-slate-500 hover:text-rose-300 pl-0.5"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </div>
                     ) : (
                       <button
                         type="button"
@@ -641,6 +976,7 @@ export const PhotoLightboxModal: React.FC<Props> = ({
           </button>
         </div>
       </aside>
+      )}
     </div>
   );
 };

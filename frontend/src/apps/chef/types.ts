@@ -105,9 +105,30 @@ export interface MealPlanEntryItem {
   prep_reminder_time: string;
   prep_reminder_text: string;
   notes: string;
+  status?: "active" | "cooked" | string;
+  use_first?: boolean;
+  groceries_synced_at?: string | null;
+  cooked_at?: string | null;
   created_at: string;
   updated_at: string;
   recipe?: RecipeItem | null;
+}
+
+export interface DinnerHopperResponse {
+  active: MealPlanEntryItem[];
+  cooked_recent: MealPlanEntryItem[];
+  rotation: RecipeItem[];
+  unsynced_count: number;
+  pinned_count: number;
+}
+
+export interface HopperToGroceriesResponse {
+  recipes_processed: number;
+  entries_synced: number;
+  skipped_already_synced: number;
+  skipped_custom: number;
+  ingredients_added: number;
+  items: GroceryItem[];
 }
 
 export interface GroceryItem {
@@ -459,4 +480,19 @@ export interface CookDeductPantryResponse {
   unmatched_count: number;
   cook_log_id: number | null;
   remaining_pantry_count: number;
+}
+
+export interface BarcodeLookupResult {
+  found: boolean;
+  cached: boolean;
+  barcode: string;
+  item_name: string;
+  brand: string;
+  amount?: number | null;
+  unit: string;
+  aisle: string;
+  location: string;
+  image_url: string;
+  source: string;
+  model_used?: string;
 }

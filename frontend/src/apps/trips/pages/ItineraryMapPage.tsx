@@ -1,10 +1,16 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
+  ArrowDown,
+  ArrowUp,
+  Bookmark,
+  BookOpen,
   Camera,
+  Check,
   CloudRain,
   ExternalLink,
   FolderPlus,
   MapPin,
+  Pencil,
   Plus,
   Route,
   Sparkles,
@@ -15,8 +21,16 @@ import {
 import { tripsApi } from "../api";
 import { photoThumbUrl, photosApi } from "../../photos/api";
 import type { TripPhotoMatchesResponse } from "../../photos/types";
+import { PlaceDetailDrawer } from "../components/PlaceDetailDrawer";
 import { TripMap } from "../components/TripMap";
-import type { TripDetailResponse, TripOverviewResponse } from "../types";
+import type {
+  PlaceItem,
+  SavedPlaceRecord,
+  TripDetailResponse,
+  TripItemRecord,
+  TripOverviewResponse,
+  WikivoyageGuideResponse,
+} from "../types";
 
 interface Props {
   detail: TripDetailResponse | null;
@@ -43,6 +57,23 @@ function calcDayCount(start: string, end: string): number {
   return Math.max(1, Math.min(14, Math.round((e.getTime() - s.getTime()) / 86400000) + 1));
 }
 
+function buildQuickReviewLinks(it: TripItemRecord, city: string, state: string): Record<string, string> {
+  const name = (it.venue_name || it.title || "").trim();
+  const loc = [city, state].filter(Boolean).join(", ");
+  const fullQ = encodeURIComponent([name, loc].filter(Boolean).join(" "));
+  const nameQ = encodeURIComponent(name || loc);
+  const locQ = encodeURIComponent(loc);
+  const links: Record<string, string> = {
+    google_maps: `https://www.google.com/maps/search/?api=1&query=${fullQ}`,
+    yelp: `https://www.yelp.com/search?find_desc=${nameQ}&find_loc=${locQ}`,
+    tripadvisor: `https://www.tripadvisor.com/Search?q=${fullQ}`,
+  };
+  if (it.category === "dining") {
+    links.opentable = `https://www.opentable.com/s?term=${fullQ}`;
+  }
+  return links;
+}
+
 export const ItineraryMapPage: React.FC<Props> = ({
   detail,
   overview,
@@ -65,11 +96,46 @@ export const ItineraryMapPage: React.FC<Props> = ({
   const [notes, setNotes] = useState("");
   const [adding, setAdding] = useState(false);
 
+  // Inline Edit Stop state
+  const [editingStopId, setEditingStopId] = useState<number | null>(null);
+  const [editStopTitle, setEditStopTitle] = useState("");
+  const [editStopTime, setEditStopTime] = useState("");
+  const [editStopVenue, setEditStopVenue] = useState("");
+  const [editStopCost, setEditStopCost] = useState("0");
+  const [editStopStatus, setEditStopStatus] = useState("planned");
+  const [editStopConf, setEditStopConf] = useState("");
+  const [editStopNotes, setEditStopNotes] = useState("");
+  const [savingStop, setSavingStop] = useState(false);
+
+  // Reviews Drawer for Stops
+  const [drawerPlace, setDrawerPlace] = useState<PlaceItem | null>(null);
+
+  // Bucket List Quick-Drop
+  const [savedPlaces, setSavedPlaces] = useState<SavedPlaceRecord[]>([]);
+  const [showAllSaved, setShowAllSaved] = useState(false);
+  const [bucketOpen, setBucketOpen] = useState(true);
+
+  // Wikivoyage Destination Guide
+  const [guide, setGuide] = useState<WikivoyageGuideResponse | null>(null);
+  const [activeGuideSec, setActiveGuideSec] = useState(0);
+
+  // Darkroom Scrapbook
   const [tripPhotos, setTripPhotos] = useState<TripPhotoMatchesResponse | null>(null);
   const [savingAlbum, setSavingAlbum] = useState(false);
   const [albumMsg, setAlbumMsg] = useState<string | null>(null);
 
   const trip = detail?.trip ?? null;
+
+  const loadBucket = useCallback(() => {
+    tripsApi
+      .getBucket()
+      .then((res) => setSavedPlaces(res.places || []))
+      .catch(() => setSavedPlaces([]));
+  }, []);
+
+  useEffect(() => {
+    loadBucket();
+  }, [loadBucket]);
 
   useEffect(() => {
     setAlbumMsg(null);
@@ -90,6 +156,27 @@ export const ItineraryMapPage: React.FC<Props> = ({
       cancelled = true;
     };
   }, [trip?.id]);
+
+  useEffect(() => {
+    if (!trip?.destination_city) {
+      setGuide(null);
+      return;
+    }
+    let cancelled = false;
+    setActiveGuideSec(0);
+    tripsApi
+      .getDestinationGuide(trip.destination_city, trip.destination_state || "")
+      .then((res) => {
+        if (!cancelled) setGuide(res);
+      })
+      .catch(() => {
+        if (!cancelled) setGuide(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [trip?.destination_city, trip?.destination_state]);
+
   const numDays = useMemo(() => {
     if (!trip) return 3;
     const byDates = calcDayCount(trip.start_date, trip.end_date);
@@ -104,13 +191,22 @@ export const ItineraryMapPage: React.FC<Props> = ({
     return detail.items.filter((it) => it.day_number === selectedDay);
   }, [detail, selectedDay]);
 
+  const matchingBucketPlaces = useMemo(() => {
+    if (!trip) return [];
+    const destLow = trip.destination_city.trim().toLowerCase();
+    const cityMatches = savedPlaces.filter(
+      (p) => p.destination_city.trim().toLowerCase() === destLow || p.address.toLowerCase().includes(destLow)
+    );
+    return showAllSaved ? savedPlaces : cityMatches;
+  }, [savedPlaces, trip, showAllSaved]);
+
   const dayRoute = overview?.day_routes?.[String(selectedDay)] ?? null;
   const dayWx = overview?.weather?.days?.[selectedDay - 1] ?? null;
 
   if (!trip || !detail) {
     return (
       <div className="bg-[#0d1424] border border-slate-800 rounded-xl p-8 text-center text-sm text-slate-400">
-        Create or select a trip above to view your itinerary &amp; interactive route map.
+        Create or select a trip above — or draft one from Discover — to view your itinerary &amp; interactive route map.
       </div>
     );
   }
@@ -163,6 +259,74 @@ export const ItineraryMapPage: React.FC<Props> = ({
     }
   };
 
+  const beginEditStop = (it: TripItemRecord) => {
+    if (editingStopId === it.id) {
+      setEditingStopId(null);
+      return;
+    }
+    setEditingStopId(it.id);
+    setEditStopTitle(it.title);
+    setEditStopTime(it.start_time || "");
+    setEditStopVenue(it.venue_name || "");
+    setEditStopCost(String(it.cost_usd || 0));
+    setEditStopStatus(it.booking_status || "planned");
+    setEditStopConf(it.confirmation_code || "");
+    setEditStopNotes(it.notes || "");
+  };
+
+  const handleSaveStopEdit = async (e: React.FormEvent, itemId: number) => {
+    e.preventDefault();
+    if (savingStop) return;
+    setSavingStop(true);
+    setErr(null);
+    try {
+      await tripsApi.updateItem(trip.id, itemId, {
+        title: editStopTitle.trim() || "Stop",
+        start_time: editStopTime.trim(),
+        venue_name: editStopVenue.trim(),
+        cost_usd: Math.max(0, Number(editStopCost) || 0),
+        booking_status: editStopStatus,
+        confirmation_code: editStopConf.trim(),
+        notes: editStopNotes.trim(),
+      });
+      setEditingStopId(null);
+      await onRefresh();
+    } catch (e2) {
+      setErr(e2 instanceof Error ? e2.message : "Could not save stop edits");
+    } finally {
+      setSavingStop(false);
+    }
+  };
+
+  const handleToggleBooked = async (it: TripItemRecord) => {
+    try {
+      await tripsApi.updateItem(trip.id, it.id, {
+        booking_status: it.booking_status === "booked" ? "planned" : "booked",
+      });
+      await onRefresh();
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : "Could not toggle status");
+    }
+  };
+
+  const handleReorderStop = async (idx: number, delta: -1 | 1) => {
+    const swapIdx = idx + delta;
+    if (swapIdx < 0 || swapIdx >= activeDayItems.length) return;
+    const reordered = [...activeDayItems];
+    const [moved] = reordered.splice(idx, 1);
+    reordered.splice(swapIdx, 0, moved);
+    try {
+      await Promise.all(
+        reordered.map((item, pos) =>
+          tripsApi.updateItem(trip.id, item.id, { sort_order: pos })
+        )
+      );
+      await onRefresh();
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : "Could not reorder stops");
+    }
+  };
+
   const handleMoveDay = async (itemId: number, newDay: number) => {
     try {
       await tripsApi.updateItem(trip.id, itemId, { day_number: newDay });
@@ -179,6 +343,56 @@ export const ItineraryMapPage: React.FC<Props> = ({
     } catch (e) {
       setErr(e instanceof Error ? e.message : "Could not delete stop");
     }
+  };
+
+  const handleDropSavedPlace = async (sp: SavedPlaceRecord) => {
+    const cat = sp.category.toLowerCase();
+    const mapped = cat.includes("museum")
+      ? "museum"
+      : cat.includes("hotel")
+      ? "hotel"
+      : cat.includes("dining") || cat.includes("restaurant") || cat.includes("food") || cat.includes("coffee") || cat.includes("bar")
+      ? "dining"
+      : "attraction";
+    try {
+      await tripsApi.addItem(trip.id, {
+        day_number: selectedDay,
+        category: mapped,
+        title: sp.name,
+        venue_name: sp.name,
+        address: sp.address || `${sp.destination_city}, ${sp.destination_state}`.trim(),
+        lat: sp.lat ?? undefined,
+        lon: sp.lon ?? undefined,
+        external_url: sp.maps_url || sp.website,
+        notes: [sp.rating ? `Rated ${sp.rating}★` : "", sp.price_tier || "", "From Bucket List"].filter(Boolean).join(" · "),
+      });
+      await onRefresh();
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : "Could not drop Bucket List spot");
+    }
+  };
+
+  const openStopReviews = (it: TripItemRecord) => {
+    const qLinks = buildQuickReviewLinks(it, trip.destination_city, trip.destination_state);
+    setDrawerPlace({
+      place_id: `osm-stop-${it.id}`,
+      source: "Itinerary Stop",
+      name: it.venue_name || it.title,
+      category: it.category,
+      address: it.address || `${trip.destination_city}, ${trip.destination_state}`,
+      lat: it.lat ?? trip.dest_lat,
+      lon: it.lon ?? trip.dest_lon,
+      rating: null,
+      review_count: null,
+      price_tier: "",
+      hours_summary: it.start_time || "",
+      summary: it.notes || "",
+      website: it.external_url || "",
+      maps_url: qLinks.google_maps || "",
+      photo_ref: "",
+      attributes: [],
+      review_links: qLinks,
+    });
   };
 
   return (
@@ -207,10 +421,10 @@ export const ItineraryMapPage: React.FC<Props> = ({
             <button
               type="button"
               onClick={onOpenExplore}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-violet-500/15 hover:bg-violet-500/25 border border-violet-500/40 text-violet-200 font-semibold"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-cyan-200 font-semibold"
             >
               <MapPin className="w-3.5 h-3.5" />
-              Explore Museums &amp; Food
+              Discover Dining &amp; Spots
             </button>
           </div>
         </div>
@@ -250,6 +464,48 @@ export const ItineraryMapPage: React.FC<Props> = ({
           </div>
         )}
       </div>
+
+      {/* Bucket List Quick-Drop Strip */}
+      {savedPlaces.length > 0 && (
+        <div className="bg-[#0d1424] border border-slate-800 rounded-xl px-4 py-2.5 text-xs space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => setBucketOpen((v) => !v)}
+              className="inline-flex items-center gap-1.5 font-semibold text-amber-200"
+            >
+              <Bookmark className="w-3.5 h-3.5" />
+              Bucket List Quick-Drop ({matchingBucketPlaces.length} matching {trip.destination_city})
+            </button>
+            <div className="flex items-center gap-2 text-[11px]">
+              <button
+                type="button"
+                onClick={() => setShowAllSaved((v) => !v)}
+                className="text-sky-300 hover:underline"
+              >
+                {showAllSaved ? `Only ${trip.destination_city}` : `Show all ${savedPlaces.length} saved`}
+              </button>
+            </div>
+          </div>
+          {bucketOpen && matchingBucketPlaces.length > 0 && (
+            <div className="flex flex-wrap gap-1.5">
+              {matchingBucketPlaces.slice(0, 12).map((sp) => (
+                <button
+                  key={sp.id}
+                  type="button"
+                  onClick={() => void handleDropSavedPlace(sp)}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 text-[11px]"
+                  title={`Add ${sp.name} to Day ${selectedDay}`}
+                >
+                  <Plus className="w-3 h-3 text-sky-400" />
+                  <span>{sp.name}</span>
+                  <span className="text-[10px] text-slate-400">{sp.destination_city}</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Main Split View: Day Timeline (Left) + Leaflet Route Map (Right) */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
@@ -390,77 +646,210 @@ export const ItineraryMapPage: React.FC<Props> = ({
               <Sparkles className="w-5 h-5 text-sky-400 mx-auto" />
               <div>No stops planned for Day {selectedDay} yet.</div>
               <div className="text-[11px] text-slate-500">
-                Add a ballgame from Sports &amp; Events, pick museums in Explore, or ask the Travel Agent!
+                Add a ballgame from Sports &amp; Events, pick spots in Discover Dining &amp; Spots, or ask the Travel Agent!
               </div>
             </div>
           ) : (
             <div className="space-y-2.5">
               {activeDayItems.map((it, idx) => {
                 const leg = dayRoute?.legs?.[idx] ?? null;
+                const isEditing = editingStopId === it.id;
+                const canReview = ["dining", "museum", "attraction", "hotel", "event"].includes(it.category);
                 return (
                   <React.Fragment key={it.id}>
-                    <div className="bg-slate-900/75 border border-slate-800 rounded-xl p-3 flex items-start justify-between gap-2">
-                      <div className="flex items-start gap-2.5 min-w-0">
-                        <span className="w-6 h-6 rounded-full bg-sky-500/20 border border-sky-400/50 text-sky-200 font-bold flex items-center justify-center shrink-0 mt-0.5">
-                          {idx + 1}
-                        </span>
-                        <div className="min-w-0 space-y-1">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <span
-                              className={`px-1.5 py-0.5 rounded border text-[9.5px] font-bold uppercase ${
-                                CAT_BADGE[it.category] ?? CAT_BADGE.attraction
-                              }`}
-                            >
-                              {it.category}
-                            </span>
-                            {it.start_time && (
-                              <span className="font-mono text-[10.5px] text-cyan-300">{it.start_time}</span>
-                            )}
-                            {it.confirmation_code && (
-                              <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-200">
-                                Conf: {it.confirmation_code}
+                    <div className="bg-slate-900/75 border border-slate-800 rounded-xl p-3 space-y-2">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex items-start gap-2.5 min-w-0">
+                          <span className="w-6 h-6 rounded-full bg-sky-500/20 border border-sky-400/50 text-sky-200 font-bold flex items-center justify-center shrink-0 mt-0.5">
+                            {idx + 1}
+                          </span>
+                          <div className="min-w-0 space-y-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span
+                                className={`px-1.5 py-0.5 rounded border text-[9.5px] font-bold uppercase ${
+                                  CAT_BADGE[it.category] ?? CAT_BADGE.attraction
+                                }`}
+                              >
+                                {it.category}
                               </span>
-                            )}
-                            {it.cost_usd > 0 && (
-                              <span className="text-[10.5px] text-amber-300 font-semibold tabular-nums">
-                                ${it.cost_usd.toFixed(0)}
-                              </span>
-                            )}
-                          </div>
-                          <div className="font-semibold text-slate-100 text-[13px]">{it.title}</div>
-                          {(it.venue_name || it.address) && (
-                            <div className="text-[11px] text-slate-400">
-                              {it.venue_name}
-                              {it.venue_name && it.address ? " · " : ""}
-                              {it.address}
+                              <button
+                                type="button"
+                                onClick={() => void handleToggleBooked(it)}
+                                className={`px-1.5 py-0.5 rounded border text-[9.5px] font-semibold inline-flex items-center gap-0.5 ${
+                                  it.booking_status === "booked"
+                                    ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-200"
+                                    : "bg-slate-950 border-slate-700 text-slate-400 hover:text-slate-200"
+                                }`}
+                                title="Toggle planned / booked status"
+                              >
+                                {it.booking_status === "booked" && <Check className="w-2.5 h-2.5" />}
+                                {it.booking_status === "booked" ? "Booked" : "Planned"}
+                              </button>
+                              {it.start_time && (
+                                <span className="font-mono text-[10.5px] text-cyan-300">{it.start_time}</span>
+                              )}
+                              {it.confirmation_code && (
+                                <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-200">
+                                  Conf: {it.confirmation_code}
+                                </span>
+                              )}
+                              {it.cost_usd > 0 && (
+                                <span className="text-[10.5px] text-amber-300 font-semibold tabular-nums">
+                                  ${it.cost_usd.toFixed(0)}
+                                </span>
+                              )}
                             </div>
+                            <div className="font-semibold text-slate-100 text-[13px]">{it.title}</div>
+                            {(it.venue_name || it.address) && (
+                              <div className="text-[11px] text-slate-400">
+                                {it.venue_name}
+                                {it.venue_name && it.address ? " · " : ""}
+                                {it.address}
+                              </div>
+                            )}
+                            {it.notes && <div className="text-[11px] text-slate-300">{it.notes}</div>}
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-1 shrink-0">
+                          {canReview && (
+                            <button
+                              type="button"
+                              onClick={() => openStopReviews(it)}
+                              className="px-2 py-1 rounded bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/35 text-cyan-200 text-[10px] font-semibold"
+                              title="Open Yelp / TripAdvisor / Google Reviews verdict"
+                            >
+                              Reviews
+                            </button>
                           )}
-                          {it.notes && <div className="text-[11px] text-slate-300">{it.notes}</div>}
+                          <button
+                            type="button"
+                            disabled={idx === 0}
+                            onClick={() => void handleReorderStop(idx, -1)}
+                            className="p-1 rounded bg-slate-950 border border-slate-800 text-slate-400 hover:text-slate-200 disabled:opacity-30"
+                            title="Move up"
+                          >
+                            <ArrowUp className="w-3 h-3" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={idx === activeDayItems.length - 1}
+                            onClick={() => void handleReorderStop(idx, 1)}
+                            className="p-1 rounded bg-slate-950 border border-slate-800 text-slate-400 hover:text-slate-200 disabled:opacity-30"
+                            title="Move down"
+                          >
+                            <ArrowDown className="w-3 h-3" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => beginEditStop(it)}
+                            className={`p-1 rounded border ${
+                              isEditing
+                                ? "bg-sky-500/20 border-sky-400 text-sky-200"
+                                : "bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200"
+                            }`}
+                            title="Edit stop"
+                          >
+                            <Pencil className="w-3 h-3" />
+                          </button>
+                          <select
+                            value={it.day_number}
+                            onChange={(e) => void handleMoveDay(it.id, Number(e.target.value))}
+                            className="px-1.5 py-1 rounded bg-slate-950 border border-slate-800 text-[10px] text-slate-300"
+                            title="Move to day"
+                          >
+                            {dayList.map((d) => (
+                              <option key={d} value={d}>
+                                D{d}
+                              </option>
+                            ))}
+                          </select>
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteStop(it.id)}
+                            className="p-1 rounded bg-slate-950 hover:bg-rose-500/20 border border-slate-800 text-slate-500 hover:text-rose-300"
+                            title="Remove stop"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-1 shrink-0">
-                        <select
-                          value={it.day_number}
-                          onChange={(e) => void handleMoveDay(it.id, Number(e.target.value))}
-                          className="px-1.5 py-1 rounded bg-slate-950 border border-slate-800 text-[10px] text-slate-300"
-                          title="Move to day"
+                      {isEditing && (
+                        <form
+                          onSubmit={(e) => void handleSaveStopEdit(e, it.id)}
+                          className="pt-2 border-t border-slate-800 grid grid-cols-1 sm:grid-cols-6 gap-2 text-[11px]"
                         >
-                          {dayList.map((d) => (
-                            <option key={d} value={d}>
-                              D{d}
-                            </option>
-                          ))}
-                        </select>
-                        <button
-                          type="button"
-                          onClick={() => void handleDeleteStop(it.id)}
-                          className="p-1.5 rounded bg-slate-950 hover:bg-rose-500/20 border border-slate-800 text-slate-500 hover:text-rose-300"
-                          title="Remove stop"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
+                          <input
+                            type="text"
+                            required
+                            value={editStopTitle}
+                            onChange={(e) => setEditStopTitle(e.target.value)}
+                            placeholder="Title"
+                            className="sm:col-span-3 px-2 py-1 rounded bg-slate-950 border border-slate-700 text-slate-100"
+                          />
+                          <input
+                            type="text"
+                            value={editStopTime}
+                            onChange={(e) => setEditStopTime(e.target.value)}
+                            placeholder="HH:MM"
+                            className="px-2 py-1 rounded bg-slate-950 border border-slate-700 text-slate-100"
+                          />
+                          <input
+                            type="number"
+                            min={0}
+                            value={editStopCost}
+                            onChange={(e) => setEditStopCost(e.target.value)}
+                            placeholder="Cost $"
+                            className="px-2 py-1 rounded bg-slate-950 border border-slate-700 text-slate-100"
+                          />
+                          <select
+                            value={editStopStatus}
+                            onChange={(e) => setEditStopStatus(e.target.value)}
+                            className="px-2 py-1 rounded bg-slate-950 border border-slate-700 text-slate-100"
+                          >
+                            <option value="planned">Planned</option>
+                            <option value="booked">Booked</option>
+                          </select>
+                          <input
+                            type="text"
+                            value={editStopVenue}
+                            onChange={(e) => setEditStopVenue(e.target.value)}
+                            placeholder="Venue"
+                            className="sm:col-span-2 px-2 py-1 rounded bg-slate-950 border border-slate-700 text-slate-100"
+                          />
+                          <input
+                            type="text"
+                            value={editStopConf}
+                            onChange={(e) => setEditStopConf(e.target.value)}
+                            placeholder="Confirmation #"
+                            className="sm:col-span-2 px-2 py-1 rounded bg-slate-950 border border-slate-700 text-slate-100"
+                          />
+                          <input
+                            type="text"
+                            value={editStopNotes}
+                            onChange={(e) => setEditStopNotes(e.target.value)}
+                            placeholder="Notes"
+                            className="sm:col-span-4 px-2 py-1 rounded bg-slate-950 border border-slate-700 text-slate-100"
+                          />
+                          <div className="sm:col-span-2 flex justify-end gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => setEditingStopId(null)}
+                              className="px-2.5 py-1 rounded bg-slate-800 text-slate-300"
+                            >
+                              Cancel
+                            </button>
+                            <button
+                              type="submit"
+                              disabled={savingStop}
+                              className="px-2.5 py-1 rounded bg-emerald-500 text-slate-950 font-semibold"
+                            >
+                              {savingStop ? "Saving..." : "Save"}
+                            </button>
+                          </div>
+                        </form>
+                      )}
                     </div>
                     {leg && idx < activeDayItems.length - 1 && (
                       <div className="pl-8 text-[10px] text-slate-500 flex items-center gap-1.5">
@@ -477,9 +866,9 @@ export const ItineraryMapPage: React.FC<Props> = ({
           )}
         </div>
 
-        {/* Right Column: Interactive Leaflet Map & City Brief */}
+        {/* Right Column: Interactive Leaflet Map, Wikivoyage Guide & Scrapbook */}
         <div className="lg:col-span-6 space-y-4">
-          <div className="bg-[#0d1424] border border-slate-800 rounded-xl p-3 space-y-2">
+          <div className="bg-[#0d1424] border border-slate-800 rounded-xl p-3 space-y-2 relative isolate z-0">
             <div className="flex items-center justify-between text-xs px-1">
               <span className="font-semibold text-slate-200">
                 Day {selectedDay} Interactive Route Map
@@ -497,9 +886,44 @@ export const ItineraryMapPage: React.FC<Props> = ({
             />
           </div>
 
-          {(overview?.city_guide?.extract || (overview?.weather?.packing_hints?.length ?? 0) > 0) && (
+          {(guide || overview?.city_guide?.extract || (overview?.weather?.packing_hints?.length ?? 0) > 0) && (
             <div className="bg-[#0d1424] border border-slate-800 rounded-xl p-4 space-y-2.5 text-xs">
-              {overview?.city_guide?.extract && (
+              {guide && guide.sections.length > 0 ? (
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-semibold text-slate-200 inline-flex items-center gap-1.5">
+                      <BookOpen className="w-3.5 h-3.5 text-cyan-400" />
+                      {guide.title} ({guide.source})
+                    </span>
+                    {guide.url && (
+                      <a href={guide.url} target="_blank" rel="noreferrer" className="text-[11px] text-sky-300 hover:underline inline-flex items-center gap-1">
+                        Full Guide <ExternalLink className="w-3 h-3" />
+                      </a>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap gap-1">
+                    {guide.sections.map((sec, idx) => (
+                      <button
+                        key={sec.heading}
+                        type="button"
+                        onClick={() => setActiveGuideSec(idx)}
+                        className={`px-2 py-0.5 rounded border text-[10.5px] font-medium transition ${
+                          activeGuideSec === idx
+                            ? "bg-cyan-500/20 border-cyan-400 text-cyan-200"
+                            : "bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200"
+                        }`}
+                      >
+                        {sec.heading}
+                      </button>
+                    ))}
+                  </div>
+                  {guide.sections[activeGuideSec] && (
+                    <p className="text-[11.5px] text-slate-300 leading-relaxed whitespace-pre-line max-h-44 overflow-y-auto">
+                      {guide.sections[activeGuideSec].content}
+                    </p>
+                  )}
+                </div>
+              ) : overview?.city_guide?.extract ? (
                 <div>
                   <div className="font-semibold text-slate-200 mb-1">
                     Destination Brief: {overview.city_guide.title}
@@ -508,7 +932,8 @@ export const ItineraryMapPage: React.FC<Props> = ({
                     {overview.city_guide.extract}
                   </p>
                 </div>
-              )}
+              ) : null}
+
               {overview?.weather?.packing_hints && overview.weather.packing_hints.length > 0 && (
                 <div className="pt-2 border-t border-slate-800/80 space-y-1">
                   <div className="text-[10.5px] font-semibold uppercase tracking-wider text-amber-300">
@@ -608,6 +1033,18 @@ export const ItineraryMapPage: React.FC<Props> = ({
           </div>
         </div>
       </div>
+
+      <PlaceDetailDrawer
+        place={drawerPlace}
+        city={trip.destination_city}
+        stateCode={trip.destination_state}
+        targetDay={selectedDay}
+        hasActiveTrip={false}
+        isBookmarked={false}
+        onClose={() => setDrawerPlace(null)}
+        onAddToTrip={() => {}}
+        onToggleBookmark={() => {}}
+      />
     </div>
   );
 };

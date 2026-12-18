@@ -52,6 +52,10 @@ function formatBucketMonth(m: string): string {
 
 const HEADER_HEIGHT = 38;
 const OVERSCAN_PX = 600;
+const JUSTIFIED_GAP = 8;
+
+type CardEntry = { item: PhotoItem; flatIndex: number };
+type JustifiedEntry = CardEntry & { widthPx: number };
 
 type VirtualRow =
   | {
@@ -65,10 +69,70 @@ type VirtualRow =
   | {
       kind: "cards";
       key: string;
-      entries: { item: PhotoItem; flatIndex: number }[];
+      entries: CardEntry[];
+      widthsPx?: number[];
+      justified?: boolean;
       top: number;
       height: number;
     };
+
+function itemAspectRatio(item: PhotoItem): number {
+  if (item.width > 0 && item.height > 0) {
+    return Math.max(0.55, Math.min(2.4, item.width / item.height));
+  }
+  return 1.33;
+}
+
+function packJustifiedRows(
+  entries: CardEntry[],
+  containerWidth: number,
+  targetRowHeight: number,
+  gap: number
+): Array<{ entries: JustifiedEntry[]; rowHeight: number }> {
+  const safeWidth = Math.max(240, containerWidth);
+  const rows: Array<{ entries: JustifiedEntry[]; rowHeight: number }> = [];
+  let rowItems: { entry: CardEntry; ar: number }[] = [];
+  let sumAr = 0;
+
+  for (const entry of entries) {
+    const ar = itemAspectRatio(entry.item);
+    rowItems.push({ entry, ar });
+    sumAr += ar;
+
+    const availW = safeWidth - gap * Math.max(0, rowItems.length - 1);
+    if (sumAr * targetRowHeight >= availW) {
+      const exactH = Math.round(
+        Math.max(targetRowHeight * 0.65, Math.min(targetRowHeight * 1.45, availW / sumAr))
+      );
+      let usedW = 0;
+      const packed: JustifiedEntry[] = rowItems.map((ri, idx) => {
+        const w =
+          idx === rowItems.length - 1
+            ? Math.max(60, availW - usedW)
+            : Math.max(60, Math.round(ri.ar * exactH));
+        usedW += w;
+        return { ...ri.entry, widthPx: w };
+      });
+      rows.push({ entries: packed, rowHeight: exactH });
+      rowItems = [];
+      sumAr = 0;
+    }
+  }
+
+  if (rowItems.length > 0) {
+    const availW = safeWidth - gap * Math.max(0, rowItems.length - 1);
+    const totalNaturalW = sumAr * targetRowHeight;
+    const scale = totalNaturalW > availW ? availW / totalNaturalW : 1;
+    const rowH = Math.max(90, Math.round(targetRowHeight * scale));
+    const packed: JustifiedEntry[] = rowItems.map((ri) => ({
+      ...ri.entry,
+      widthPx: Math.max(60, Math.min(safeWidth, Math.round(ri.ar * rowH))),
+    }));
+    rows.push({ entries: packed, rowHeight: rowH });
+  }
+
+  return rows;
+}
 
 export const VirtualizedPhotoGrid: React.FC<Props> = ({
   items,
@@ -97,6 +161,7 @@ export const VirtualizedPhotoGrid: React.FC<Props> = ({
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [cols, setCols] = useState(densityCols || 5);
+  const [gridWidth, setGridWidth] = useState(960);
   const [scrollTop, setScrollTop] = useState(0);
   const [viewportH, setViewportH] = useState(640);
   const [brokenIds, setBrokenIds] = useState<Set<number>>(new Set());
@@ -115,6 +180,7 @@ export const VirtualizedPhotoGrid: React.FC<Props> = ({
     const target = Math.max(2, Math.min(10, densityCols || 5));
     const maxFitting = w >= 1450 ? 10 : w >= 1120 ? 8 : w >= 820 ? 6 : w >= 540 ? 4 : 3;
     setCols(Math.min(target, maxFitting));
+    setGridWidth(Math.max(240, w - 24));
     setViewportH(el.clientHeight || 640);
   }, [densityCols]);
 
@@ -126,27 +192,50 @@ export const VirtualizedPhotoGrid: React.FC<Props> = ({
   }, [measure]);
 
   const cardHeight = cols >= 8 ? 140 : cols >= 6 ? 186 : cols >= 4 ? 224 : 310;
-  const useLgThumb = cols <= 3;
+  const targetJustifiedHeight = Math.round(
+    Math.max(115, Math.min(300, 340 - (Math.max(2, Math.min(10, densityCols || 5)) - 2) * 28))
+  );
+  const useLgThumb = cols <= 3 || aspectMode === "justified" && densityCols <= 3;
 
   const { virtualRows, totalHeight, headerRows } = useMemo(() => {
     const rows: VirtualRow[] = [];
     const headers: Extract<VirtualRow, { kind: "header" }>[] = [];
     let y = hasPrev ? 40 : 0;
 
-    if (groupBy === "none") {
-      for (let i = 0; i < items.length; i += cols) {
-        const entries = items.slice(i, i + cols).map((item, k) => ({ item, flatIndex: i + k }));
-        rows.push({
-          kind: "cards",
-          key: `row-${i}`,
-          entries,
-          top: y,
-          height: cardHeight,
+    const pushBucketRows = (bucket: CardEntry[], keyPrefix: string) => {
+      if (aspectMode === "justified") {
+        const packedRows = packJustifiedRows(bucket, gridWidth, targetJustifiedHeight, JUSTIFIED_GAP);
+        packedRows.forEach((pr, rIdx) => {
+          rows.push({
+            kind: "cards",
+            key: `${keyPrefix}-j-${rIdx}`,
+            entries: pr.entries,
+            widthsPx: pr.entries.map((e) => e.widthPx),
+            justified: true,
+            top: y,
+            height: pr.rowHeight + JUSTIFIED_GAP,
+          });
+          y += pr.rowHeight + JUSTIFIED_GAP;
         });
-        y += cardHeight;
+      } else {
+        for (let i = 0; i < bucket.length; i += cols) {
+          rows.push({
+            kind: "cards",
+            key: `${keyPrefix}-${i}`,
+            entries: bucket.slice(i, i + cols),
+            top: y,
+            height: cardHeight,
+          });
+          y += cardHeight;
+        }
       }
+    };
+
+    if (groupBy === "none") {
+      const flat = items.map((item, flatIndex) => ({ item, flatIndex }));
+      pushBucketRows(flat, "row");
     } else {
-      const grouped = new Map<string, { item: PhotoItem; flatIndex: number }[]>();
+      const grouped = new Map<string, CardEntry[]>();
       items.forEach((item, idx) => {
         const key =
           groupBy === "month"
@@ -173,21 +262,12 @@ export const VirtualizedPhotoGrid: React.FC<Props> = ({
         headers.push(hRow);
         y += HEADER_HEIGHT;
 
-        for (let i = 0; i < bucket.length; i += cols) {
-          rows.push({
-            kind: "cards",
-            key: `row-${label}-${i}`,
-            entries: bucket.slice(i, i + cols),
-            top: y,
-            height: cardHeight,
-          });
-          y += cardHeight;
-        }
+        pushBucketRows(bucket, `row-${label}`);
       }
     }
 
     return { virtualRows: rows, totalHeight: y, headerRows: headers };
-  }, [items, cols, groupBy, cardHeight, hasPrev]);
+  }, [items, cols, gridWidth, groupBy, cardHeight, targetJustifiedHeight, aspectMode, hasPrev]);
 
   useLayoutEffect(() => {
     const el = containerRef.current;
@@ -374,25 +454,45 @@ export const VirtualizedPhotoGrid: React.FC<Props> = ({
                   );
                 }
 
+                const isJustified = Boolean(vRow.justified);
                 return (
                   <div
                     key={vRow.key}
-                    style={{
-                      position: "absolute",
-                      top: vRow.top,
-                      left: 0,
-                      right: 0,
-                      height: vRow.height - 10,
-                      display: "grid",
-                      gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`,
-                      gap: "10px",
-                    }}
+                    style={
+                      isJustified
+                        ? {
+                            position: "absolute",
+                            top: vRow.top,
+                            left: 0,
+                            right: 0,
+                            height: vRow.height - JUSTIFIED_GAP,
+                            display: "flex",
+                            alignItems: "stretch",
+                            gap: `${JUSTIFIED_GAP}px`,
+                          }
+                        : {
+                            position: "absolute",
+                            top: vRow.top,
+                            left: 0,
+                            right: 0,
+                            height: vRow.height - 10,
+                            display: "grid",
+                            gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`,
+                            gap: "10px",
+                          }
+                    }
                   >
-                    {vRow.entries.map(({ item, flatIndex }) => {
+                    {vRow.entries.map(({ item, flatIndex }, eIdx) => {
                       const selected = selectedIds.has(item.id);
+                      const cardW = vRow.widthsPx?.[eIdx];
                       return (
                         <div
                           key={item.id}
+                          style={
+                            isJustified && cardW != null
+                              ? { width: cardW, height: vRow.height - JUSTIFIED_GAP, flexShrink: 0 }
+                              : undefined
+                          }
                           onClick={(e) => {
                             if (e.shiftKey) {
                               e.preventDefault();

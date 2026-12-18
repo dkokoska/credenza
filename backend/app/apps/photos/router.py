@@ -13,7 +13,12 @@ from fastapi.responses import FileResponse, Response, StreamingResponse
 from PIL import Image, ImageOps
 
 from ...core.database import get_connection as get_core_connection, save_core_settings
-from .ai_studio import analyze_photos_vision, pick_burst_winner_with_vision, run_generative_photo_edit
+from .ai_studio import (
+    analyze_photos_vision,
+    pick_burst_winner_with_vision,
+    run_generative_photo_edit,
+    verify_document_candidates_local,
+)
 from .db import (
     get_configured_photos_root,
     get_photos_auto_trash_on_scan,
@@ -33,19 +38,31 @@ from .explore import (
     _escape_like_json_tag,
     create_smart_topic,
     delete_smart_topic,
+    get_curated_memories,
     get_places_and_trips,
     get_subjects_summary,
 )
 from .faces import (
+    auto_tag_faces_to_named_people,
+    consolidate_duplicate_named_people,
     get_face_scan_progress,
+    get_last_face_autotag_batch,
     get_photo_faces,
     list_people,
     merge_people,
+    reassign_face,
     scan_faces_batch,
     start_background_face_scan,
+    undo_face_autotag,
     update_person,
 )
-from .quality import classify_auto_trash_candidate, evaluate_photo_showcase_quality
+from .quality import classify_auto_trash_candidate, evaluate_photo_showcase_quality, scan_document_clutter
+from .similarity import (
+    find_similar_photos,
+    get_visual_index_status,
+    index_visual_embeddings_batch,
+    start_background_visual_index,
+)
 from .imaging import (
     _open_display_image,
     apply_edit_recipe_pil,
@@ -72,6 +89,13 @@ from .integrations import (
     match_photos_for_trip,
 )
 from .models import (
+    DocumentClutterScanRequest,
+    DocumentClutterScanResponse,
+    DocumentLocalVerifyRequest,
+    FaceAutoTagRequest,
+    FaceAutoTagResponse,
+    FaceAutoTagUndoRequest,
+    FaceReassignRequest,
     FaceScanRequest,
     ParlorPhotoPackRequest,
     ParlorPhotoPackResponse,
@@ -100,8 +124,10 @@ from .models import (
     PhotoItemPatch,
     PhotoLibraryStats,
     PhotoListResponse,
+    PhotoMemoriesResponse,
     PhotosSettingsUpdate,
     PhotoVisionAnalyzeRequest,
+    SimilarPhotosResponse,
     SmartTopicCreateRequest,
     TakeoutImportRequest,
     TimelineBucket,
@@ -112,6 +138,7 @@ from .models import (
     TvPinPairRequest,
     TvSessionControlRequest,
     TvSessionStartRequest,
+    VisualIndexStartRequest,
 )
 from ...apps.watchroom.firetv import add_tv_device, delete_tv_device
 from .tv_cast import (
@@ -851,8 +878,9 @@ def batch_update_photos(payload: PhotoBatchUpdateRequest):
         now_iso = datetime.now(timezone.utc).isoformat()
 
         if act == "trash":
+            clean_reason = (payload.trash_reason or "").strip()[:64]
             for pid in ids:
-                if trash_photo_by_id(conn, active_root, pid):
+                if trash_photo_by_id(conn, active_root, pid, reason=clean_reason):
                     affected += 1
         elif act == "restore":
             for pid in ids:
@@ -862,6 +890,14 @@ def batch_update_photos(payload: PhotoBatchUpdateRequest):
             for pid in ids:
                 if permanent_delete_photo_by_id(conn, active_root, pid):
                     affected += 1
+        elif act == "exempt_cull":
+            ph = ",".join("?" for _ in ids)
+            cur = conn.execute(
+                f"UPDATE photos SET auto_cull_exempt = 1, updated_at = ? WHERE id IN ({ph})",
+                [now_iso, *ids],
+            )
+            conn.commit()
+            affected = int(cur.rowcount or 0)
         else:
             for pid in ids:
                 row = conn.execute("SELECT * FROM photos WHERE id = ?", (pid,)).fetchone()
@@ -1723,6 +1759,16 @@ def read_explore_places_endpoint():
         pconn.close()
 
 
+@router.get("/memories", response_model=PhotoMemoriesResponse)
+def read_memories_endpoint(limit: int = Query(default=6, ge=1, le=12)):
+    _, active_root, _ = _vault_ctx()
+    pconn = get_photos_connection(active_root)
+    try:
+        return {"memories": get_curated_memories(pconn, max_memories=limit)}
+    finally:
+        pconn.close()
+
+
 @router.get("/people")
 def read_people_endpoint(include_hidden: bool = Query(default=False)):
     _, active_root, _ = _vault_ctx()
@@ -1784,6 +1830,16 @@ def merge_people_endpoint(payload: PersonMergeRequest):
         pconn.close()
 
 
+@router.post("/people/consolidate-names")
+def consolidate_people_names_endpoint():
+    _, active_root, _ = _vault_ctx()
+    pconn = get_photos_connection(active_root)
+    try:
+        return consolidate_duplicate_named_people(pconn)
+    finally:
+        pconn.close()
+
+
 @router.get("/faces/{face_id}/thumb")
 def read_face_thumb_endpoint(face_id: int):
     _, active_root, _ = _vault_ctx()
@@ -1801,3 +1857,144 @@ def read_photo_faces_endpoint(photo_id: int):
         return {"faces": get_photo_faces(pconn, photo_id)}
     finally:
         pconn.close()
+
+
+@router.post("/people/auto-tag", response_model=FaceAutoTagResponse)
+def auto_tag_faces_endpoint(payload: FaceAutoTagRequest):
+    _, active_root, _ = _vault_ctx()
+    pconn = get_photos_connection(active_root)
+    try:
+        return auto_tag_faces_to_named_people(
+            pconn,
+            threshold=payload.threshold,
+            dry_run=payload.dry_run,
+        )
+    finally:
+        pconn.close()
+
+
+@router.get("/people/auto-tag/last")
+def read_last_autotag_endpoint():
+    _, active_root, _ = _vault_ctx()
+    pconn = get_photos_connection(active_root)
+    try:
+        return {"last_batch": get_last_face_autotag_batch(pconn)}
+    finally:
+        pconn.close()
+
+
+@router.post("/people/auto-tag/undo")
+def undo_autotag_endpoint(payload: Optional[FaceAutoTagUndoRequest] = None):
+    _, active_root, _ = _vault_ctx()
+    pconn = get_photos_connection(active_root)
+    try:
+        bid = payload.batch_id if payload is not None else None
+        return undo_face_autotag(pconn, batch_id=bid)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    finally:
+        pconn.close()
+
+
+@router.patch("/faces/{face_id}")
+def patch_face_assignment_endpoint(face_id: int, payload: FaceReassignRequest):
+    _, active_root, _ = _vault_ctx()
+    pconn = get_photos_connection(active_root)
+    try:
+        return reassign_face(
+            pconn,
+            face_id,
+            person_id=payload.person_id,
+            unassign=payload.unassign,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    finally:
+        pconn.close()
+
+
+@router.get("/items/{photo_id}/similar", response_model=SimilarPhotosResponse)
+def read_similar_photos_endpoint(
+    photo_id: int,
+    mode: str = Query(default="hybrid"),
+    limit: int = Query(default=36, ge=1, le=100),
+    min_score: float = Query(default=0.22, ge=0.0, le=0.95),
+):
+    _, active_root, _ = _vault_ctx()
+    pconn = get_photos_connection(active_root)
+    try:
+        return find_similar_photos(
+            pconn,
+            photo_id,
+            mode=mode,
+            limit=limit,
+            min_score=min_score,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    finally:
+        pconn.close()
+
+
+@router.get("/similarity/status")
+def read_similarity_index_status_endpoint():
+    _, active_root, _ = _vault_ctx()
+    pconn = get_photos_connection(active_root)
+    try:
+        return get_visual_index_status(pconn)
+    finally:
+        pconn.close()
+
+
+@router.post("/similarity/index")
+def trigger_similarity_index_endpoint(payload: VisualIndexStartRequest):
+    _, active_root, _ = _vault_ctx()
+    if payload.background:
+        return start_background_visual_index(
+            active_root,
+            limit=payload.limit,
+            recompute=payload.recompute,
+        )
+    try:
+        res = index_visual_embeddings_batch(
+            active_root,
+            limit=payload.limit,
+            recompute=payload.recompute,
+        )
+        return {"ok": True, **res}
+    except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/cull/documents/scan", response_model=DocumentClutterScanResponse)
+def scan_document_clutter_endpoint(payload: DocumentClutterScanRequest):
+    _, active_root, _ = _vault_ctx()
+    pconn = get_photos_connection(active_root)
+    try:
+        return scan_document_clutter(
+            pconn,
+            root=active_root,
+            categories=payload.categories,
+            include_visual_heuristic=payload.include_visual_heuristic,
+            limit=payload.limit,
+        )
+    finally:
+        pconn.close()
+
+
+@router.post("/cull/documents/verify-local")
+def verify_document_clutter_local_endpoint(payload: DocumentLocalVerifyRequest):
+    _, active_root, _ = _vault_ctx()
+    core_conn = get_core_connection()
+    pconn = get_photos_connection(active_root)
+    try:
+        if not payload.photo_ids:
+            raise HTTPException(status_code=400, detail="photo_ids cannot be empty.")
+        return verify_document_candidates_local(core_conn, pconn, active_root, payload.photo_ids)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    finally:
+        pconn.close()
+        core_conn.close()

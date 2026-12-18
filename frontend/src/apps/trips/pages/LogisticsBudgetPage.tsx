@@ -33,6 +33,7 @@ export const LogisticsBudgetPage: React.FC<Props> = ({ detail, onRefresh }) => {
   const [packCat, setPackCat] = useState("Essentials");
   const [packName, setPackName] = useState("");
   const [genPacking, setGenPacking] = useState(false);
+  const [syncingCosts, setSyncingCosts] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
 
@@ -48,6 +49,16 @@ export const LogisticsBudgetPage: React.FC<Props> = ({ detail, onRefresh }) => {
     }));
   }, [detail?.expenses]);
 
+  const missingStopExpenses = useMemo(() => {
+    if (!detail) return [];
+    const existingLabels = new Set(
+      detail.expenses.map((e) => e.label.trim().toLowerCase())
+    );
+    return detail.items.filter(
+      (it) => it.cost_usd > 0 && !existingLabels.has(it.title.trim().toLowerCase())
+    );
+  }, [detail]);
+
   if (!detail) {
     return (
       <div className="bg-[#0d1424] border border-slate-800 rounded-xl p-8 text-center text-sm text-slate-400">
@@ -58,8 +69,46 @@ export const LogisticsBudgetPage: React.FC<Props> = ({ detail, onRefresh }) => {
 
   const { trip, expenses, packing } = detail;
   const totalExp = expenses.reduce((s, e) => s + e.amount_usd, 0);
+  const bookedTotal = expenses.filter((e) => e.is_booked).reduce((s, e) => s + e.amount_usd, 0);
+  const plannedTotal = totalExp - bookedTotal;
+  const remainingUsd = trip.budget_usd - totalExp;
+  const bookedPct = trip.budget_usd > 0 ? Math.min(100, Math.round((bookedTotal / trip.budget_usd) * 100)) : 0;
+  const plannedPct = trip.budget_usd > 0 ? Math.min(Math.max(0, 100 - bookedPct), Math.round((plannedTotal / trip.budget_usd) * 100)) : 0;
   const pctBudget = trip.budget_usd > 0 ? Math.min(100, Math.round((totalExp / trip.budget_usd) * 100)) : 0;
   const packedCount = packing.filter((p) => p.is_packed).length;
+
+  const handleSyncStopCosts = async () => {
+    if (!missingStopExpenses.length || syncingCosts) return;
+    setSyncingCosts(true);
+    setErr(null);
+    setMsg(null);
+    const catMap: Record<string, string> = {
+      hotel: "lodging",
+      sports: "tickets",
+      event: "tickets",
+      flight: "transport",
+      museum: "attractions",
+      attraction: "attractions",
+      dining: "dining",
+    };
+    try {
+      for (const it of missingStopExpenses) {
+        await tripsApi.addExpense(trip.id, {
+          category: catMap[it.category] || "other",
+          label: it.title,
+          amount_usd: it.cost_usd,
+          is_booked: it.booking_status === "booked",
+          notes: `Synced from Day ${it.day_number}`,
+        });
+      }
+      setMsg(`Synced ${missingStopExpenses.length} itinerary stop cost(s) into the budget.`);
+      await onRefresh();
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : "Could not sync stop costs");
+    } finally {
+      setSyncingCosts(false);
+    }
+  };
 
   const handleImport = async () => {
     if (!file && !rawText.trim()) {
@@ -233,19 +282,49 @@ export const LogisticsBudgetPage: React.FC<Props> = ({ detail, onRefresh }) => {
       {/* 2. Budget & Packing Split */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
         <div className="lg:col-span-6 bg-[#0d1424] border border-slate-800 rounded-xl p-4 space-y-3 text-xs">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-sm font-bold text-slate-100 flex items-center gap-1.5">
               <DollarSign className="w-4 h-4 text-emerald-400" />
               Trip Budget (${totalExp.toFixed(0)} / ${trip.budget_usd.toFixed(0)})
             </h3>
-            <span className="text-cyan-300 font-semibold tabular-nums">{pctBudget}% allocated</span>
+            <div className="flex items-center gap-2">
+              {missingStopExpenses.length > 0 && (
+                <button
+                  type="button"
+                  disabled={syncingCosts}
+                  onClick={() => void handleSyncStopCosts()}
+                  className="px-2.5 py-1 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 border border-sky-500/45 text-sky-200 text-[11px] font-semibold disabled:opacity-50"
+                >
+                  {syncingCosts ? "Syncing..." : `Sync Stop Costs (+${missingStopExpenses.length})`}
+                </button>
+              )}
+              <span className="text-cyan-300 font-semibold tabular-nums">{pctBudget}% allocated</span>
+            </div>
           </div>
 
-          <div className="h-2 bg-slate-900 rounded-full overflow-hidden">
-            <div
-              className={`h-full ${totalExp > trip.budget_usd ? "bg-rose-500" : "bg-emerald-500"}`}
-              style={{ width: `${pctBudget}%` }}
-            />
+          <div className="flex flex-wrap items-center gap-2 text-[11px]">
+            <span className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/35 text-emerald-200 tabular-nums">
+              Booked: ${bookedTotal.toFixed(0)}
+            </span>
+            <span className="px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/35 text-amber-200 tabular-nums">
+              Planned: ${plannedTotal.toFixed(0)}
+            </span>
+            <span
+              className={`px-2 py-0.5 rounded border tabular-nums ${
+                remainingUsd >= 0
+                  ? "bg-slate-900 border-slate-700 text-slate-200"
+                  : "bg-rose-500/15 border-rose-500/35 text-rose-200"
+              }`}
+            >
+              {remainingUsd >= 0
+                ? `Remaining: $${remainingUsd.toFixed(0)}`
+                : `Over Budget: $${Math.abs(remainingUsd).toFixed(0)}`}
+            </span>
+          </div>
+
+          <div className="h-2 bg-slate-900 rounded-full overflow-hidden flex">
+            <div className="h-full bg-emerald-500" style={{ width: `${bookedPct}%` }} title={`Booked: $${bookedTotal.toFixed(0)}`} />
+            <div className="h-full bg-amber-400" style={{ width: `${plannedPct}%` }} title={`Planned: $${plannedTotal.toFixed(0)}`} />
           </div>
 
           {catTotals.length > 0 && (

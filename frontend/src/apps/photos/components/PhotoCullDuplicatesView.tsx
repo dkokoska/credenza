@@ -1,7 +1,23 @@
-import React, { useCallback, useEffect, useState } from "react";
-import { CheckCircle2, Crown, Filter, Loader2, RotateCcw, Sparkles, Trash2 } from "lucide-react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  CheckCircle2,
+  CheckSquare,
+  Crown,
+  FileText,
+  Filter,
+  Layers,
+  Loader2,
+  RotateCcw,
+  ShieldCheck,
+  Sparkles,
+  Square,
+  Trash2,
+} from "lucide-react";
+import { FolderTabShell } from "../../../core/components/FolderTabBar";
 import { photoThumbUrl, photosApi } from "../api";
 import type {
+  DocumentClutterCandidate,
+  DocumentClutterScanResponse,
   PhotoAutoTrashResponse,
   PhotoBurstAiPickResponse,
   PhotoDuplicateGroup,
@@ -26,19 +42,40 @@ const REASON_LABELS: Record<string, { label: string; badgeCls: string }> = {
     label: "AI Blurry",
     badgeCls: "bg-slate-900/90 border-violet-500/45 text-violet-200",
   },
+  receipt: {
+    label: "Receipt / Invoice",
+    badgeCls: "bg-slate-900/90 border-amber-500/45 text-amber-200",
+  },
+  financial_statement: {
+    label: "Bank / Fin Statement",
+    badgeCls: "bg-slate-900/90 border-rose-500/45 text-rose-200",
+  },
+  paper_doc_screenshot: {
+    label: "Paper Doc / Screen",
+    badgeCls: "bg-slate-900/90 border-cyan-500/45 text-cyan-200",
+  },
 };
+
+export type CleanupSubTab = "bursts" | "blurry" | "docs" | "trash";
 
 interface Props {
   onOpenLightbox: (id: number) => void;
   onChanged: () => void;
   refreshToken?: number;
+  initialSubTab?: CleanupSubTab;
 }
 
 export const PhotoCullDuplicatesView: React.FC<Props> = ({
   onOpenLightbox,
   onChanged,
   refreshToken = 0,
+  initialSubTab = "bursts",
 }) => {
+  const [subTab, setSubTab] = useState<CleanupSubTab>(initialSubTab);
+
+  useEffect(() => {
+    setSubTab(initialSubTab);
+  }, [initialSubTab]);
   const [dups, setDups] = useState<PhotoDuplicatesResponse | null>(null);
   const [trashedItems, setTrashedItems] = useState<PhotoItem[]>([]);
   const [trashedTotal, setTrashedTotal] = useState(0);
@@ -58,6 +95,21 @@ export const PhotoCullDuplicatesView: React.FC<Props> = ({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [pickingGroupId, setPickingGroupId] = useState<string | null>(null);
   const [aiPickByGroup, setAiPickByGroup] = useState<Record<string, PhotoBurstAiPickResponse>>({});
+  const [batchAiPicking, setBatchAiPicking] = useState(false);
+  const [batchAiProgress, setBatchAiProgress] = useState<{ done: number; total: number } | null>(null);
+  const batchAiStopRef = useRef(false);
+  const [batchResolving, setBatchResolving] = useState(false);
+
+  // Private Local Receipt / Statement / Document Clutter Cleaner
+  const [docScan, setDocScan] = useState<DocumentClutterScanResponse | null>(null);
+  const [docCategoryFilter, setDocCategoryFilter] = useState<
+    "all" | "receipt" | "financial_statement" | "paper_doc_screenshot"
+  >("all");
+  const [docIncludeVisual, setDocIncludeVisual] = useState(true);
+  const [docScanning, setDocScanning] = useState(false);
+  const [docVerifying, setDocVerifying] = useState(false);
+  const [docMutating, setDocMutating] = useState(false);
+  const [selectedDocIds, setSelectedDocIds] = useState<Set<number>>(new Set());
 
   const fetchTrashPage = useCallback(
     async (filter: TrashFilter, offset: number, append: boolean) => {
@@ -99,18 +151,42 @@ export const PhotoCullDuplicatesView: React.FC<Props> = ({
     [trashFilter, includeAiBlur]
   );
 
+  const refreshDocScan = useCallback(async (visualOverride?: boolean) => {
+    setDocScanning(true);
+    try {
+      const res = await photosApi.scanDocumentClutter({
+        include_visual_heuristic: visualOverride ?? docIncludeVisual,
+        limit: 200,
+      });
+      setDocScan(res);
+      setSelectedDocIds((prev) => {
+        const valid = new Set(res.candidates.map((c) => c.item.id));
+        const next = new Set<number>();
+        prev.forEach((id) => {
+          if (valid.has(id)) next.add(id);
+        });
+        return next;
+      });
+    } catch {
+      // non-fatal
+    } finally {
+      setDocScanning(false);
+    }
+  }, [docIncludeVisual]);
+
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
       const [dRes] = await Promise.all([
         photosApi.getDuplicates(),
         refreshTrashAndPreview(),
+        refreshDocScan(),
       ]);
       setDups(dRes);
     } finally {
       setLoading(false);
     }
-  }, [refreshTrashAndPreview]);
+  }, [refreshTrashAndPreview, refreshDocScan]);
 
   useEffect(() => {
     void loadData();
@@ -222,6 +298,111 @@ export const PhotoCullDuplicatesView: React.FC<Props> = ({
     await loadData();
   };
 
+  const unpickedBursts = useMemo(
+    () => (dups?.burst_groups ?? []).filter((g) => !aiPickByGroup[g.group_id]),
+    [dups, aiPickByGroup]
+  );
+
+  const pickedBursts = useMemo(
+    () => (dups?.burst_groups ?? []).filter((g) => Boolean(aiPickByGroup[g.group_id])),
+    [dups, aiPickByGroup]
+  );
+
+  const handleAiPickAllBursts = async () => {
+    if (batchAiPicking || unpickedBursts.length === 0) return;
+    batchAiStopRef.current = false;
+    setBatchAiPicking(true);
+    setErrorMsg(null);
+    const queue = [...unpickedBursts];
+    setBatchAiProgress({ done: 0, total: queue.length });
+    let picked = 0;
+    let errors = 0;
+    try {
+      for (let idx = 0; idx < queue.length; idx += 1) {
+        if (batchAiStopRef.current) break;
+        const grp = queue[idx];
+        setPickingGroupId(grp.group_id);
+        try {
+          const pick = await photosApi.aiPickBurstWinner(grp.items.map((i) => i.id));
+          setAiPickByGroup((prev) => ({ ...prev, [grp.group_id]: pick }));
+          picked += 1;
+        } catch (err) {
+          errors += 1;
+          if (picked === 0 && errors === 1) {
+            setErrorMsg(err instanceof Error ? err.message : "Local Vision burst pick failed.");
+            break;
+          }
+        } finally {
+          setBatchAiProgress({ done: idx + 1, total: queue.length });
+        }
+      }
+      if (picked > 0) {
+        setStatusMsg(
+          `AI Pick Best finished for ${picked} burst group(s)${
+            batchAiStopRef.current ? " (stopped early)" : ""
+          }${errors > 0 ? ` · ${errors} skipped` : ""}. Review AI BEST badges below or click Resolve All AI-Picked.`
+        );
+      }
+    } finally {
+      setPickingGroupId(null);
+      setBatchAiPicking(false);
+    }
+  };
+
+  const handleResolveAllPickedBursts = async () => {
+    if (batchResolving || pickedBursts.length === 0) return;
+    setBatchResolving(true);
+    setErrorMsg(null);
+    let resolvedGroups = 0;
+    let trashedShots = 0;
+    try {
+      for (const grp of pickedBursts) {
+        const aiPick = aiPickByGroup[grp.group_id];
+        const keepId = aiPick?.winner_id ?? grp.recommended_keep_id;
+        const removeIds = grp.items.filter((i) => i.id !== keepId).map((i) => i.id);
+        if (removeIds.length === 0) continue;
+        await photosApi.resolveDuplicate({ keep_id: keepId, remove_ids: removeIds, mode: "trash" });
+        resolvedGroups += 1;
+        trashedShots += removeIds.length;
+      }
+      setStatusMsg(
+        `Resolved ${resolvedGroups} AI-picked burst group(s) and moved ${trashedShots} non-keeper(s) to .trash.`
+      );
+      onChanged();
+      await loadData();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Batch burst resolve failed.");
+    } finally {
+      setBatchResolving(false);
+    }
+  };
+
+  const handleResolveAllExactDuplicates = async () => {
+    const exact = dups?.exact_groups ?? [];
+    if (batchResolving || exact.length === 0) return;
+    setBatchResolving(true);
+    setErrorMsg(null);
+    let trashedShots = 0;
+    try {
+      for (const grp of exact) {
+        const keepId = grp.recommended_keep_id;
+        const removeIds = grp.items.filter((i) => i.id !== keepId).map((i) => i.id);
+        if (removeIds.length === 0) continue;
+        await photosApi.resolveDuplicate({ keep_id: keepId, remove_ids: removeIds, mode: "trash" });
+        trashedShots += removeIds.length;
+      }
+      setStatusMsg(
+        `Resolved ${exact.length} exact duplicate group(s) and moved ${trashedShots} redundant copy/copies to .trash.`
+      );
+      onChanged();
+      await loadData();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Batch duplicate resolve failed.");
+    } finally {
+      setBatchResolving(false);
+    }
+  };
+
   const handleRestore = async (id: number) => {
     await photosApi.batchUpdate({ photo_ids: [id], action: "restore" });
     setStatusMsg(`Restored #${id} to the active vault and exempted it from future auto-trash sweeps.`);
@@ -242,6 +423,103 @@ export const PhotoCullDuplicatesView: React.FC<Props> = ({
     setStatusMsg(`Permanently deleted ${res.deleted} item(s) from .trash.`);
     onChanged();
     await refreshTrashAndPreview();
+  };
+
+  const visibleDocCandidates = useMemo(() => {
+    const all = docScan?.candidates ?? [];
+    if (docCategoryFilter === "all") return all;
+    return all.filter((c) => c.category === docCategoryFilter);
+  }, [docScan, docCategoryFilter]);
+
+  const toggleDocSelected = (id: number) => {
+    setSelectedDocIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const handleTrashSelectedDocs = async () => {
+    const ids = Array.from(selectedDocIds);
+    if (!ids.length || docMutating) return;
+    setDocMutating(true);
+    setErrorMsg(null);
+    try {
+      const byCat: Record<string, number[]> = {
+        receipt: [],
+        financial_statement: [],
+        paper_doc_screenshot: [],
+      };
+      for (const c of docScan?.candidates ?? []) {
+        if (selectedDocIds.has(c.item.id)) {
+          const bucket = byCat[c.category] ?? byCat.paper_doc_screenshot;
+          bucket.push(c.item.id);
+        }
+      }
+      let moved = 0;
+      for (const [reason, catIds] of Object.entries(byCat)) {
+        if (!catIds.length) continue;
+        const r = await photosApi.batchUpdate({
+          photo_ids: catIds,
+          action: "trash",
+          trash_reason: reason,
+        });
+        moved += r.affected;
+      }
+      setStatusMsg(
+        `Moved ${moved} receipt/statement/document photo(s) to .trash (review & restore anytime below).`
+      );
+      setSelectedDocIds(new Set());
+      setTrashFilter("auto_flagged");
+      onChanged();
+      await Promise.all([refreshDocScan(), refreshTrashAndPreview("auto_flagged")]);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Failed to move documents to .trash.");
+    } finally {
+      setDocMutating(false);
+    }
+  };
+
+  const handleExemptSelectedDocs = async () => {
+    const ids = Array.from(selectedDocIds);
+    if (!ids.length || docMutating) return;
+    setDocMutating(true);
+    setErrorMsg(null);
+    try {
+      const res = await photosApi.batchUpdate({ photo_ids: ids, action: "exempt_cull" });
+      setStatusMsg(`Kept & exempted ${res.affected} photo(s) from future clutter scans.`);
+      setSelectedDocIds(new Set());
+      onChanged();
+      await refreshDocScan();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Failed to exempt photos.");
+    } finally {
+      setDocMutating(false);
+    }
+  };
+
+  const handleVerifyDocsLocal = async () => {
+    const targetIds =
+      selectedDocIds.size > 0
+        ? Array.from(selectedDocIds)
+        : visibleDocCandidates.filter((c) => c.needs_local_verify).map((c) => c.item.id);
+    if (!targetIds.length || docVerifying) return;
+    setDocVerifying(true);
+    setErrorMsg(null);
+    try {
+      const res = await photosApi.verifyDocumentClutterLocal(targetIds);
+      setStatusMsg(
+        `Local Vision AI verified ${res.verified} photo(s) offline (0 cloud uploads)${
+          res.errors.length ? ` · ${res.errors.length} warning(s)` : ""
+        }.`
+      );
+      await refreshDocScan();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Local Vision verification failed.");
+    } finally {
+      setDocVerifying(false);
+    }
   };
 
   const renderGroup = (grp: PhotoDuplicateGroup) => {
@@ -346,9 +624,69 @@ export const PhotoCullDuplicatesView: React.FC<Props> = ({
   const severeCnt = autoTrashPreview?.counts_by_reason?.severe_blur ?? 0;
   const aiBlurCnt = autoTrashPreview?.counts_by_reason?.ai_blur ?? 0;
   const matchedTotal = autoTrashPreview?.matched_count ?? 0;
+  const burstsTotal = (dups?.exact_groups.length ?? 0) + (dups?.burst_groups.length ?? 0);
+  const docsTotal = docScan?.candidates.length ?? 0;
 
   return (
-    <div className="flex-1 min-h-0 overflow-y-auto space-y-4 pr-1 text-xs">
+    <div className="flex-1 min-h-0 overflow-y-auto space-y-4 pr-1 pb-6 text-xs">
+      <FolderTabShell
+        accent="rose"
+        ariaLabel="Darkroom Cleanup sections"
+        activeTab={subTab}
+        onTabChange={(id) => setSubTab(id as CleanupSubTab)}
+        tabs={[
+          {
+            id: "bursts",
+            label: "Bursts & Dupes",
+            icon: <Layers className="w-3.5 h-3.5" />,
+            badge:
+              burstsTotal > 0 ? (
+                <span className="px-1.5 py-0.5 rounded bg-slate-950/80 text-[10px] text-amber-300 tabular-nums">
+                  {burstsTotal}
+                </span>
+              ) : undefined,
+          },
+          {
+            id: "blurry",
+            label: "Blurry & Blank",
+            icon: <Filter className="w-3.5 h-3.5" />,
+            badge:
+              matchedTotal > 0 ? (
+                <span className="px-1.5 py-0.5 rounded bg-slate-950/80 text-[10px] text-rose-300 tabular-nums">
+                  {matchedTotal}
+                </span>
+              ) : undefined,
+          },
+          {
+            id: "docs",
+            label: "Receipts & Docs",
+            icon: <FileText className="w-3.5 h-3.5" />,
+            badge:
+              docsTotal > 0 ? (
+                <span className="px-1.5 py-0.5 rounded bg-slate-950/80 text-[10px] text-cyan-300 tabular-nums">
+                  {docsTotal}
+                </span>
+              ) : undefined,
+          },
+          {
+            id: "trash",
+            label: "Trash",
+            icon: <Trash2 className="w-3.5 h-3.5" />,
+            badge:
+              trashedTotal > 0 ? (
+                <span className="px-1.5 py-0.5 rounded bg-slate-950/80 text-[10px] text-rose-300 tabular-nums">
+                  {trashedTotal}
+                </span>
+              ) : undefined,
+          },
+        ]}
+        rightSlot={
+          <span className="text-[11px] text-slate-400 tabular-nums">
+            Reclaimable stacks: <strong className="text-amber-300">{dups?.total_reclaimable_items ?? 0}</strong>
+          </span>
+        }
+      />
+
       {statusMsg && (
         <div className="px-3 py-2 rounded-lg bg-emerald-500/15 border border-emerald-500/40 text-emerald-200">
           {statusMsg}
@@ -361,6 +699,7 @@ export const PhotoCullDuplicatesView: React.FC<Props> = ({
       )}
 
       {/* Blurry & Blank Auto-Trash Panel */}
+      {subTab === "blurry" && (
       <section className="rounded-xl border border-slate-800 bg-[#0d1424] p-4 space-y-3">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="space-y-1">
@@ -425,7 +764,216 @@ export const PhotoCullDuplicatesView: React.FC<Props> = ({
           </label>
         </div>
       </section>
+      )}
 
+      {/* Receipts, Bank Statements & Paper Docs Cleaner (100% Local & Private) */}
+      {subTab === "docs" && (
+      <section className="rounded-xl border border-slate-800 bg-[#0d1424] p-4 space-y-3">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="space-y-1">
+            <div className="font-bold uppercase tracking-wider text-cyan-300 flex flex-wrap items-center gap-2">
+              <FileText className="w-4 h-4" />
+              <span>Receipts, Bank Statements &amp; Paper Docs</span>
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/35 text-emerald-200 text-[10px] font-bold normal-case">
+                <ShieldCheck className="w-3 h-3" />
+                100% Local &amp; Private
+              </span>
+            </div>
+            <p className="text-slate-400">
+              Detects receipts, bank/tax statements, screenshots, and scanned pages offline using local AI tags, OCR, filenames, and white-paper visual layout checks. Never uploaded to cloud APIs.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={docScanning}
+              onClick={() => void refreshDocScan()}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 font-semibold"
+            >
+              {docScanning ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-cyan-400" />
+              ) : (
+                <Filter className="w-3.5 h-3.5 text-cyan-400" />
+              )}
+              Rescan ({docScan?.total_scanned ?? 0})
+            </button>
+          </div>
+        </div>
+
+        {/* Category Filter Pills + Visual Detector Toggle */}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {([
+              { id: "all", label: `All (${docScan?.candidates.length ?? 0})`, cls: "border-cyan-400 bg-cyan-500/20 text-cyan-100" },
+              { id: "receipt", label: `Receipts & Invoices (${docScan?.counts_by_category?.receipt ?? 0})`, cls: "border-amber-400 bg-amber-500/20 text-amber-100" },
+              { id: "financial_statement", label: `Bank & Financial Statements (${docScan?.counts_by_category?.financial_statement ?? 0})`, cls: "border-rose-400 bg-rose-500/20 text-rose-100" },
+              { id: "paper_doc_screenshot", label: `Paper Docs & Screenshots (${docScan?.counts_by_category?.paper_doc_screenshot ?? 0})`, cls: "border-sky-400 bg-sky-500/20 text-sky-100" },
+            ] as const).map((pill) => (
+              <button
+                key={pill.id}
+                type="button"
+                onClick={() => setDocCategoryFilter(pill.id)}
+                className={`px-2.5 py-1 rounded-full border font-semibold transition ${
+                  docCategoryFilter === pill.id
+                    ? pill.cls
+                    : "bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                {pill.label}
+              </button>
+            ))}
+          </div>
+
+          <label className="inline-flex items-center gap-2 cursor-pointer select-none text-[11px] text-slate-300">
+            <input
+              type="checkbox"
+              checked={docIncludeVisual}
+              onChange={(e) => {
+                const next = e.target.checked;
+                setDocIncludeVisual(next);
+                void refreshDocScan(next);
+              }}
+              className="rounded border-slate-600 bg-slate-900 accent-cyan-400"
+            />
+            <span>Scan un-analyzed thumbnails for paper pages</span>
+          </label>
+        </div>
+
+        {/* Review Selection Actions */}
+        {visibleDocCandidates.length > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-800/80">
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  if (selectedDocIds.size === visibleDocCandidates.length) {
+                    setSelectedDocIds(new Set());
+                  } else {
+                    setSelectedDocIds(new Set(visibleDocCandidates.map((c) => c.item.id)));
+                  }
+                }}
+                className="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 font-semibold"
+              >
+                {selectedDocIds.size === visibleDocCandidates.length
+                  ? "Deselect All"
+                  : `Select All (${visibleDocCandidates.length})`}
+              </button>
+              <span className="text-slate-400">{selectedDocIds.size} selected</span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(visibleDocCandidates.some((c) => c.needs_local_verify) || selectedDocIds.size > 0) && (
+                <button
+                  type="button"
+                  disabled={docVerifying}
+                  onClick={() => void handleVerifyDocsLocal()}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-violet-500/20 hover:bg-violet-500/30 border border-violet-500/40 text-violet-200 font-semibold disabled:opacity-50"
+                  title="Classify ambiguous pages strictly with Local Vision LLM (never sends to cloud)"
+                >
+                  {docVerifying ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Sparkles className="w-3.5 h-3.5" />
+                  )}
+                  {docVerifying ? "Verifying Offline..." : "Verify (Local AI)"}
+                </button>
+              )}
+
+              <button
+                type="button"
+                disabled={docMutating || selectedDocIds.size === 0}
+                onClick={() => void handleExemptSelectedDocs()}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-emerald-500/15 border border-slate-700 hover:border-emerald-500/40 text-emerald-200 font-semibold disabled:opacity-40"
+              >
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                Keep &amp; Exempt ({selectedDocIds.size})
+              </button>
+
+              <button
+                type="button"
+                disabled={docMutating || selectedDocIds.size === 0}
+                onClick={() => void handleTrashSelectedDocs()}
+                className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-rose-500 hover:bg-rose-400 text-slate-950 font-bold disabled:opacity-40"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                Move Selected to .trash ({selectedDocIds.size})
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Candidate Review Grid */}
+        {visibleDocCandidates.length === 0 ? (
+          <div className="rounded-lg bg-slate-950/60 border border-slate-800/80 p-4 text-center text-slate-400">
+            No receipts, bank statements, or paper document clutter detected right now.
+            {(docScan?.unanalyzed_photo_count ?? 0) > 0 && (
+              <span className="block text-[11px] text-slate-500 mt-1">
+                {docScan!.unanalyzed_photo_count.toLocaleString()} photo(s) have not run Local AI Vision caption/OCR yet—running Local Vision in Darkroom increases receipt &amp; statement recall.
+              </span>
+            )}
+          </div>
+        ) : (
+          <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 gap-2.5">
+            {visibleDocCandidates.map((cand: DocumentClutterCandidate) => {
+              const it = cand.item;
+              const isSel = selectedDocIds.has(it.id);
+              const meta = REASON_LABELS[cand.category] ?? REASON_LABELS.paper_doc_screenshot;
+              return (
+                <div
+                  key={it.id}
+                  className={`rounded-xl border overflow-hidden flex flex-col justify-between bg-slate-950/80 transition ${
+                    isSel ? "border-cyan-400 ring-1 ring-cyan-400/40" : "border-slate-800 hover:border-slate-700"
+                  }`}
+                >
+                  <div className="aspect-square relative bg-slate-900">
+                    <button
+                      type="button"
+                      onClick={() => onOpenLightbox(it.id)}
+                      className="w-full h-full block"
+                      title={`Inspect ${it.filename}`}
+                    >
+                      <img
+                        src={photoThumbUrl(it.id, "sm", it.thumb_version)}
+                        alt={it.filename}
+                        loading="lazy"
+                        className="w-full h-full object-cover"
+                        onError={(e) => {
+                          e.currentTarget.style.display = "none";
+                        }}
+                      />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => toggleDocSelected(it.id)}
+                      className="absolute top-1.5 left-1.5 p-1 rounded bg-slate-950/85 border border-slate-700 text-slate-200 hover:text-cyan-300"
+                    >
+                      {isSel ? (
+                        <CheckSquare className="w-3.5 h-3.5 text-cyan-400" />
+                      ) : (
+                        <Square className="w-3.5 h-3.5" />
+                      )}
+                    </button>
+                    <span
+                      className={`absolute bottom-1.5 left-1.5 right-1.5 truncate px-1.5 py-0.5 rounded border text-[9.5px] font-bold ${meta.badgeCls}`}
+                    >
+                      {meta.label} · {Math.round(cand.confidence * 100)}%
+                    </span>
+                  </div>
+                  <div className="p-2 space-y-0.5 text-[10px]">
+                    <div className="truncate font-semibold text-slate-200">{it.filename}</div>
+                    <div className="text-slate-400 line-clamp-2">{cand.reason}</div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+      )}
+
+      {subTab === "bursts" && (
+      <div className="space-y-4">
       <div className="rounded-xl border border-slate-800 bg-[#0d1424] p-4 flex flex-wrap items-center justify-between gap-2">
         <div>
           <div className="font-bold uppercase tracking-wider text-amber-300 flex items-center gap-1.5">
@@ -450,8 +998,19 @@ export const PhotoCullDuplicatesView: React.FC<Props> = ({
         <>
           {dups && dups.exact_groups.length > 0 && (
             <div className="space-y-2">
-              <div className="font-bold uppercase tracking-wider text-slate-400">
-                Exact SHA-256 Duplicates ({dups.exact_groups.length})
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="font-bold uppercase tracking-wider text-slate-400">
+                  Exact SHA-256 Duplicates ({dups.exact_groups.length})
+                </div>
+                <button
+                  type="button"
+                  disabled={batchResolving}
+                  onClick={() => void handleResolveAllExactDuplicates()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 text-emerald-200 font-bold text-[11px] disabled:opacity-50"
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  Resolve All Exact ({dups.exact_groups.length})
+                </button>
               </div>
               {dups.exact_groups.map(renderGroup)}
             </div>
@@ -459,8 +1018,53 @@ export const PhotoCullDuplicatesView: React.FC<Props> = ({
 
           {dups && dups.burst_groups.length > 0 && (
             <div className="space-y-2">
-              <div className="font-bold uppercase tracking-wider text-slate-400">
-                Similar / Burst Stacks ({dups.burst_groups.length})
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="font-bold uppercase tracking-wider text-slate-400">
+                  Similar / Burst Stacks ({dups.burst_groups.length})
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  {batchAiPicking ? (
+                    <>
+                      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-violet-500/15 border border-violet-500/40 text-violet-200 text-[11px] font-semibold tabular-nums">
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        Picking {batchAiProgress?.done ?? 0} / {batchAiProgress?.total ?? 0}...
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          batchAiStopRef.current = true;
+                        }}
+                        className="px-2.5 py-1 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-rose-200 text-[11px] font-semibold"
+                      >
+                        Stop
+                      </button>
+                    </>
+                  ) : (
+                    unpickedBursts.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => void handleAiPickAllBursts()}
+                        className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-violet-500/20 hover:bg-violet-500/30 border border-violet-500/45 text-violet-100 text-[11px] font-bold"
+                        title="Sequentially run AI Pick Best across every unpicked burst stack in this queue"
+                      >
+                        <Sparkles className="w-3.5 h-3.5" />
+                        AI Pick Best for All ({unpickedBursts.length})
+                      </button>
+                    )
+                  )}
+
+                  {pickedBursts.length > 0 && (
+                    <button
+                      type="button"
+                      disabled={batchResolving || batchAiPicking}
+                      onClick={() => void handleResolveAllPickedBursts()}
+                      className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-[11px] font-bold disabled:opacity-50"
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      Resolve All AI-Picked ({pickedBursts.length})
+                    </button>
+                  )}
+                </div>
               </div>
               {dups.burst_groups.map(renderGroup)}
             </div>
@@ -473,8 +1077,11 @@ export const PhotoCullDuplicatesView: React.FC<Props> = ({
           )}
         </>
       )}
+      </div>
+      )}
 
       {/* .trash Recovery Bin */}
+      {subTab === "trash" && (
       <section className="rounded-xl border border-slate-800 bg-[#0d1424] p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-3">
@@ -625,6 +1232,7 @@ export const PhotoCullDuplicatesView: React.FC<Props> = ({
           </>
         )}
       </section>
+      )}
     </div>
   );
 };

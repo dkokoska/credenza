@@ -234,6 +234,9 @@ class SystemSettingsResponse(BaseModel):
     ticketmaster_api_key: str = ""
     ticketmaster_api_key_configured: bool = False
     ticketmaster_api_key_masked: str = ""
+    nps_api_key: str = ""
+    nps_api_key_configured: bool = False
+    nps_api_key_masked: str = ""
     home_city: str = ""
     home_airport: str = ""
     ui_theme: str = DEFAULT_UI_THEME
@@ -266,6 +269,8 @@ class SystemSettingsUpdate(BaseModel):
     clear_google_places_api_key: bool = False
     ticketmaster_api_key: Optional[str] = None
     clear_ticketmaster_api_key: bool = False
+    nps_api_key: Optional[str] = None
+    clear_nps_api_key: bool = False
     home_city: Optional[str] = None
     home_airport: Optional[str] = None
     ui_theme: Optional[str] = None
@@ -296,6 +301,7 @@ def _build_response(cfg: Dict, conn=None) -> SystemSettingsResponse:
     raw_tmdb = str(cfg.get("tmdb_api_key") or "").strip()
     raw_gplaces = str(cfg.get("google_places_api_key") or "").strip()
     raw_tm = str(cfg.get("ticketmaster_api_key") or "").strip()
+    raw_nps = str(cfg.get("nps_api_key") or "").strip()
     raw_model = str(cfg.get("gemini_model") or "").strip()
     raw_live = str(cfg.get("gemini_live_model") or "").strip()
     raw_local_routing = str(cfg.get("local_llm_routing") or "hybrid").strip().lower()
@@ -325,6 +331,9 @@ def _build_response(cfg: Dict, conn=None) -> SystemSettingsResponse:
         ticketmaster_api_key="",
         ticketmaster_api_key_configured=bool(raw_tm),
         ticketmaster_api_key_masked=_mask_api_key(raw_tm),
+        nps_api_key="",
+        nps_api_key_configured=bool(raw_nps),
+        nps_api_key_masked=_mask_api_key(raw_nps),
         home_city=str(cfg.get("home_city") or "").strip(),
         home_airport=str(cfg.get("home_airport") or "").strip(),
         ui_theme=normalize_ui_theme(cfg.get("ui_theme")),
@@ -448,6 +457,11 @@ def update_system_settings(payload: SystemSettingsUpdate):
             update_dict["ticketmaster_api_key"] = ""
         elif payload.ticketmaster_api_key is not None and payload.ticketmaster_api_key.strip():
             update_dict["ticketmaster_api_key"] = payload.ticketmaster_api_key.strip()
+
+        if payload.clear_nps_api_key:
+            update_dict["nps_api_key"] = ""
+        elif payload.nps_api_key is not None and payload.nps_api_key.strip():
+            update_dict["nps_api_key"] = payload.nps_api_key.strip()
 
         if payload.home_city is not None:
             update_dict["home_city"] = payload.home_city.strip()[:80]

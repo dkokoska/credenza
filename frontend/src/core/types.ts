@@ -177,6 +177,9 @@ export interface SystemSettingsResponse {
   ticketmaster_api_key?: string;
   ticketmaster_api_key_configured?: boolean;
   ticketmaster_api_key_masked?: string;
+  nps_api_key?: string;
+  nps_api_key_configured?: boolean;
+  nps_api_key_masked?: string;
   home_city?: string;
   home_airport?: string;
   ui_theme?: string;
@@ -209,6 +212,8 @@ export interface SystemSettingsUpdate {
   clear_google_places_api_key?: boolean;
   ticketmaster_api_key?: string;
   clear_ticketmaster_api_key?: boolean;
+  nps_api_key?: string;
+  clear_nps_api_key?: boolean;
   home_city?: string;
   home_airport?: string;
   ui_theme?: string;

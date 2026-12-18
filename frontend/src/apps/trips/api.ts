@@ -1,20 +1,37 @@
 import { request } from "../../core/http";
 import type {
   BookingImportResponse,
+  BucketGenerateResponse,
+  BucketPackApplyResponse,
+  BucketPackInfo,
   EventsSearchResponse,
   OptimizeDayResponse,
+  ParksSearchResponse,
+  PlaceDetailResponse,
+  PlaceReviewVerdictResponse,
   PlacesSearchResponse,
+  SavedPlaceRecord,
+  ScrapbookImportResponse,
   TripAgentChatResponse,
   TripAgentThreadDetailResponse,
   TripAgentThreadSummary,
+  TripBucketResponse,
   TripDetailResponse,
+  TripDiscoverResponse,
   TripExpenseRecord,
+  TripIdeaRecord,
   TripItemRecord,
   TripOverviewResponse,
   TripPackingRecord,
   TripStatusResponse,
   TripSummaryRecord,
+  WikivoyageGuideResponse,
 } from "./types";
+
+export const getPlacePhotoUrl = (photoRef: string, maxWidth = 640): string => {
+  if (!photoRef || import.meta.env.VITE_DEMO_MODE === "true") return "";
+  return `/api/trips/places/photo?ref=${encodeURIComponent(photoRef)}&max_width=${maxWidth}`;
+};
 
 export const tripsApi = {
   getStatus: () => request<TripStatusResponse>("/api/trips/status"),
@@ -33,6 +50,10 @@ export const tripsApi = {
     end_date: string;
     budget_usd?: number;
     notes?: string;
+    status?: string;
+    trip_rating?: number | null;
+    favorite_meal?: string;
+    favorite_memory?: string;
   }) =>
     request<TripDetailResponse>("/api/trips", {
       method: "POST",
@@ -52,6 +73,10 @@ export const tripsApi = {
       travel_mode?: string;
       budget_usd?: number;
       notes?: string;
+      status?: string;
+      trip_rating?: number | null;
+      favorite_meal?: string;
+      favorite_memory?: string;
     }
   ) =>
     request<TripDetailResponse>(`/api/trips/${tripId}`, {
@@ -128,6 +153,7 @@ export const tripsApi = {
     start_date: string;
     end_date: string;
     categories?: string[];
+    include_ai_shows?: boolean;
     force?: boolean;
   }) =>
     request<EventsSearchResponse>("/api/trips/events/search", {
@@ -149,6 +175,200 @@ export const tripsApi = {
       method: "POST",
       body: JSON.stringify(payload),
       timeoutMs: 120_000,
+    }),
+
+  getPlaceDetail: (payload: {
+    place_id: string;
+    name?: string;
+    city?: string;
+    state?: string;
+    category?: string;
+    force?: boolean;
+  }) =>
+    request<PlaceDetailResponse>("/api/trips/places/detail", {
+      method: "POST",
+      body: JSON.stringify(payload),
+      timeoutMs: 60_000,
+    }),
+
+  getPlaceReviewVerdict: (payload: {
+    place_id?: string;
+    name: string;
+    city: string;
+    state?: string;
+    category?: string;
+    force?: boolean;
+  }) =>
+    request<PlaceReviewVerdictResponse>("/api/trips/places/review-verdict", {
+      method: "POST",
+      body: JSON.stringify(payload),
+      timeoutMs: 120_000,
+    }),
+
+  getDestinationGuide: (city: string, state = "", force = false) =>
+    request<WikivoyageGuideResponse>(
+      `/api/trips/guide?city=${encodeURIComponent(city)}&state=${encodeURIComponent(state)}&force=${force ? "true" : "false"}`,
+      { timeoutMs: 60_000 }
+    ),
+
+  searchParks: (params?: { state?: string; q?: string; force?: boolean }) =>
+    request<ParksSearchResponse>(
+      `/api/trips/parks?state=${encodeURIComponent(params?.state || "")}&q=${encodeURIComponent(params?.q || "")}&force=${params?.force ? "true" : "false"}`,
+      { timeoutMs: 60_000 }
+    ),
+
+  discoverSuggest: (payload: {
+    home_city?: string;
+    home_airport?: string;
+    travel_radius?: string;
+    vibes?: string[];
+    month?: string;
+    days?: number;
+    budget_usd?: number;
+    custom_prompt?: string;
+    mode?: "instant" | "ai";
+    force?: boolean;
+  }) =>
+    request<TripDiscoverResponse>("/api/trips/discover/suggest", {
+      method: "POST",
+      body: JSON.stringify(payload),
+      timeoutMs: 120_000,
+    }),
+
+  draftTripFromIdea: (payload: {
+    name?: string;
+    destination_city: string;
+    destination_state?: string;
+    country?: string;
+    lat?: number | null;
+    lon?: number | null;
+    airport?: string;
+    start_date: string;
+    end_date: string;
+    budget_usd?: number;
+    vibes?: string[];
+    highlights?: string[];
+    hook?: string;
+    use_ai?: boolean;
+  }) =>
+    request<TripDetailResponse>("/api/trips/discover/draft-trip", {
+      method: "POST",
+      body: JSON.stringify(payload),
+      timeoutMs: 120_000,
+    }),
+
+  getBucket: () => request<TripBucketResponse>("/api/trips/bucket"),
+
+  saveIdea: (payload: {
+    title: string;
+    destination_city: string;
+    destination_state?: string;
+    country?: string;
+    lat?: number | null;
+    lon?: number | null;
+    airport?: string;
+    target_season?: string;
+    vibes?: string[];
+    est_days?: number;
+    est_budget_usd?: number;
+    drive_hours?: number | null;
+    flight_note?: string;
+    hook?: string;
+    highlights?: string[];
+    notes?: string;
+    source?: string;
+    priority?: "next_up" | "someday" | "visited";
+    pack_id?: string;
+  }) =>
+    request<TripIdeaRecord>("/api/trips/bucket/ideas", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  deleteIdea: (ideaId: number) =>
+    request<{ deleted: boolean; id: number }>(`/api/trips/bucket/ideas/${ideaId}`, {
+      method: "DELETE",
+    }),
+
+  savePlace: (payload: {
+    place_id?: string;
+    name: string;
+    category?: string;
+    destination_city?: string;
+    destination_state?: string;
+    address?: string;
+    lat?: number | null;
+    lon?: number | null;
+    rating?: number | null;
+    review_count?: number | null;
+    price_tier?: string;
+    summary?: string;
+    website?: string;
+    maps_url?: string;
+    review_links?: Record<string, string>;
+    notes?: string;
+  }) =>
+    request<SavedPlaceRecord>("/api/trips/bucket/places", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  deleteSavedPlace: (savedId: number) =>
+    request<{ deleted: boolean; id: number }>(`/api/trips/bucket/places/${savedId}`, {
+      method: "DELETE",
+    }),
+
+  listBucketPacks: () => request<BucketPackInfo[]>("/api/trips/bucket/packs"),
+
+  applyBucketPack: (packId: string) =>
+    request<BucketPackApplyResponse>(`/api/trips/bucket/packs/${encodeURIComponent(packId)}/apply`, {
+      method: "POST",
+    }),
+
+  generateBucketIdeas: (payload: { prompt?: string; count?: number }) =>
+    request<BucketGenerateResponse>("/api/trips/bucket/generate", {
+      method: "POST",
+      body: JSON.stringify(payload),
+      timeoutMs: 120_000,
+    }),
+
+  updateIdea: (
+    ideaId: number,
+    payload: {
+      priority?: "next_up" | "someday" | "visited";
+      target_season?: string;
+      est_days?: number;
+      est_budget_usd?: number;
+      notes?: string;
+      hook?: string;
+    }
+  ) =>
+    request<TripIdeaRecord>(`/api/trips/bucket/ideas/${ideaId}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+
+  logPriorTrip: (payload: {
+    name?: string;
+    destination_city: string;
+    destination_state?: string;
+    start_date?: string;
+    end_date?: string;
+    month_year?: string;
+    trip_rating?: number | null;
+    favorite_meal?: string;
+    favorite_memory?: string;
+    notes?: string;
+  }) =>
+    request<TripDetailResponse>("/api/trips/scrapbook/log", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  importPriorTrips: (rawText: string) =>
+    request<ScrapbookImportResponse>("/api/trips/scrapbook/import", {
+      method: "POST",
+      body: JSON.stringify({ raw_text: rawText }),
     }),
 
   addExpense: (

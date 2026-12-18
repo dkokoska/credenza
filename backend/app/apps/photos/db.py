@@ -250,6 +250,23 @@ def init_photos_db(root: Optional[Path] = None) -> Path:
                     created_at TEXT NOT NULL
                 );
 
+                CREATE TABLE IF NOT EXISTS photo_face_autotag_batches (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    threshold REAL NOT NULL,
+                    changes_json TEXT NOT NULL DEFAULT '[]',
+                    removed_people_json TEXT NOT NULL DEFAULT '[]',
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS photo_visual_embeddings (
+                    photo_id INTEGER PRIMARY KEY,
+                    model TEXT NOT NULL,
+                    dim INTEGER NOT NULL,
+                    embedding_blob BLOB NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    FOREIGN KEY (photo_id) REFERENCES photos(id) ON DELETE CASCADE
+                );
+
                 CREATE INDEX IF NOT EXISTS idx_photo_faces_photo
                     ON photo_faces(photo_id);
                 CREATE INDEX IF NOT EXISTS idx_photo_faces_person

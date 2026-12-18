@@ -6,6 +6,7 @@ from pydantic import BaseModel, Field
 class TripStatusResponse(BaseModel):
     google_places_configured: bool = False
     ticketmaster_configured: bool = False
+    nps_configured: bool = False
     gemini_configured: bool = False
     home_city: str = ""
     home_airport: str = ""
@@ -24,6 +25,10 @@ class TripCreateRequest(BaseModel):
     end_date: str
     budget_usd: float = Field(1500.0, ge=0.0)
     notes: str = ""
+    status: str = "auto"
+    trip_rating: Optional[int] = Field(None, ge=1, le=5)
+    favorite_meal: str = ""
+    favorite_memory: str = ""
 
 
 class TripUpdateRequest(BaseModel):
@@ -35,6 +40,10 @@ class TripUpdateRequest(BaseModel):
     travel_mode: Optional[str] = None
     budget_usd: Optional[float] = Field(None, ge=0.0)
     notes: Optional[str] = None
+    status: Optional[str] = None
+    trip_rating: Optional[int] = Field(None, ge=1, le=5)
+    favorite_meal: Optional[str] = None
+    favorite_memory: Optional[str] = None
 
 
 class TripItemCreateRequest(BaseModel):
@@ -149,6 +158,11 @@ class TripSummaryRecord(BaseModel):
     end_date: str
     budget_usd: float
     notes: str
+    status: str = "auto"
+    is_completed: bool = False
+    trip_rating: Optional[int] = None
+    favorite_meal: str = ""
+    favorite_memory: str = ""
     item_count: int = 0
     total_expenses_usd: float = 0.0
     created_at: str
@@ -185,6 +199,7 @@ class EventsSearchRequest(BaseModel):
     start_date: str
     end_date: str
     categories: Optional[List[str]] = None
+    include_ai_shows: bool = True
     force: bool = False
 
 
@@ -245,6 +260,345 @@ class PlaceItem(BaseModel):
     summary: str = ""
     website: str = ""
     maps_url: str = ""
+    photo_ref: str = ""
+    attributes: List[str] = Field(default_factory=list)
+    review_links: Dict[str, str] = Field(default_factory=dict)
+
+
+class PlaceDetailRequest(BaseModel):
+    place_id: str
+    name: str = ""
+    city: str = ""
+    state: str = ""
+    category: str = ""
+    force: bool = False
+
+
+class PlaceReviewItem(BaseModel):
+    author: str = "Visitor"
+    author_url: str = ""
+    rating: Optional[float] = None
+    relative_time: str = ""
+    text: str = ""
+
+
+class PlaceDetailResponse(BaseModel):
+    place_id: str
+    source: str = ""
+    name: str
+    address: str = ""
+    phone: str = ""
+    rating: Optional[float] = None
+    review_count: Optional[int] = None
+    price_tier: str = ""
+    hours: List[str] = Field(default_factory=list)
+    editorial_summary: str = ""
+    review_summary_text: str = ""
+    review_summary_uri: str = ""
+    reviews: List[PlaceReviewItem] = Field(default_factory=list)
+    photo_refs: List[str] = Field(default_factory=list)
+    attributes: List[str] = Field(default_factory=list)
+    website: str = ""
+    maps_url: str = ""
+    review_links: Dict[str, str] = Field(default_factory=dict)
+    cached: bool = False
+
+
+class PlaceReviewVerdictRequest(BaseModel):
+    place_id: str = ""
+    name: str
+    city: str
+    state: str = ""
+    category: str = ""
+    force: bool = False
+
+
+class PlaceReviewVerdictResponse(BaseModel):
+    name: str
+    city: str
+    verdict_headline: str
+    worth_it_rating: str = "Solid Pick"
+    consensus_summary: str = ""
+    must_order_or_do: List[str] = Field(default_factory=list)
+    best_time_to_visit: str = ""
+    reservation_tip: str = ""
+    watch_outs: List[str] = Field(default_factory=list)
+    sources_cited: List[str] = Field(default_factory=list)
+    review_links: Dict[str, str] = Field(default_factory=dict)
+    model: str = ""
+    cached: bool = False
+
+
+class GuideSectionItem(BaseModel):
+    heading: str
+    content: str
+
+
+class WikivoyageGuideResponse(BaseModel):
+    title: str
+    city: str
+    state: str = ""
+    source: str = "Wikivoyage"
+    url: str = ""
+    thumbnail_url: str = ""
+    summary: str = ""
+    sections: List[GuideSectionItem] = Field(default_factory=list)
+    cached: bool = False
+
+
+class ParkItem(BaseModel):
+    park_code: str
+    full_name: str
+    states: str = ""
+    country: str = "US"
+    lat: Optional[float] = None
+    lon: Optional[float] = None
+    designation: str = "National Park"
+    best_months: str = ""
+    description: str = ""
+    highlights: List[str] = Field(default_factory=list)
+    alerts: List[Dict[str, str]] = Field(default_factory=list)
+    entrance_fee: str = ""
+    url: str = ""
+    alltrails_url: str = ""
+
+
+class ParksSearchResponse(BaseModel):
+    source: str
+    nps_configured: bool = False
+    state_code: str = ""
+    query: str = ""
+    warnings: List[str] = Field(default_factory=list)
+    parks: List[ParkItem] = Field(default_factory=list)
+
+
+class TripDiscoverRequest(BaseModel):
+    home_city: str = ""
+    home_airport: str = ""
+    travel_radius: str = "anywhere_na"
+    vibes: List[str] = Field(default_factory=list)
+    month: str = ""
+    days: int = Field(3, ge=1, le=14)
+    budget_usd: float = Field(1800.0, ge=100.0)
+    custom_prompt: str = ""
+    mode: str = "instant"
+    force: bool = False
+
+
+class TripPitchItem(BaseModel):
+    id: str
+    title: str
+    destination_city: str
+    destination_state: str = ""
+    country: str = "US"
+    lat: Optional[float] = None
+    lon: Optional[float] = None
+    airport: str = ""
+    target_season: str = ""
+    vibes: List[str] = Field(default_factory=list)
+    est_days: int = 3
+    est_budget_usd: float = 1500.0
+    distance_miles: Optional[int] = None
+    drive_hours: Optional[float] = None
+    flight_note: str = ""
+    hook: str = ""
+    signature_eat: str = ""
+    highlights: List[str] = Field(default_factory=list)
+    travel_links: Dict[str, str] = Field(default_factory=dict)
+    review_links: Dict[str, str] = Field(default_factory=dict)
+    source: str = "catalog"
+
+
+class TripDiscoverResponse(BaseModel):
+    home_city: str = ""
+    home_airport: str = ""
+    mode_used: str = "instant"
+    gemini_configured: bool = False
+    suggestions: List[TripPitchItem] = Field(default_factory=list)
+    seasonal_radar: List[Dict[str, Any]] = Field(default_factory=list)
+    warnings: List[str] = Field(default_factory=list)
+    cached: bool = False
+
+
+class DraftTripFromIdeaRequest(BaseModel):
+    name: str = ""
+    destination_city: str
+    destination_state: str = ""
+    country: str = "US"
+    lat: Optional[float] = None
+    lon: Optional[float] = None
+    airport: str = ""
+    start_date: str
+    end_date: str
+    budget_usd: float = Field(1600.0, ge=0.0)
+    vibes: List[str] = Field(default_factory=list)
+    highlights: List[str] = Field(default_factory=list)
+    hook: str = ""
+    use_ai: bool = True
+
+
+class TripIdeaCreateRequest(BaseModel):
+    title: str
+    destination_city: str
+    destination_state: str = ""
+    country: str = "US"
+    lat: Optional[float] = None
+    lon: Optional[float] = None
+    airport: str = ""
+    target_season: str = ""
+    vibes: List[str] = Field(default_factory=list)
+    est_days: int = Field(3, ge=1, le=21)
+    est_budget_usd: float = Field(1500.0, ge=0.0)
+    drive_hours: Optional[float] = None
+    flight_note: str = ""
+    hook: str = ""
+    highlights: List[str] = Field(default_factory=list)
+    notes: str = ""
+    source: str = "discover"
+    priority: str = "someday"
+    pack_id: str = ""
+
+
+class TripIdeaUpdateRequest(BaseModel):
+    priority: Optional[str] = None
+    target_season: Optional[str] = None
+    est_days: Optional[int] = Field(None, ge=1, le=21)
+    est_budget_usd: Optional[float] = Field(None, ge=0.0)
+    notes: Optional[str] = None
+    hook: Optional[str] = None
+
+
+class TripIdeaRecord(BaseModel):
+    id: int
+    title: str
+    destination_city: str
+    destination_state: str = ""
+    country: str = "US"
+    lat: Optional[float] = None
+    lon: Optional[float] = None
+    airport: str = ""
+    target_season: str = ""
+    vibes: List[str] = Field(default_factory=list)
+    est_days: int = 3
+    est_budget_usd: float = 1500.0
+    drive_hours: Optional[float] = None
+    flight_note: str = ""
+    hook: str = ""
+    highlights: List[str] = Field(default_factory=list)
+    notes: str = ""
+    source: str = "discover"
+    priority: str = "someday"
+    pack_id: str = ""
+    created_at: str
+
+
+class SavedPlaceCreateRequest(BaseModel):
+    place_id: str = ""
+    name: str
+    category: str = "attraction"
+    destination_city: str = ""
+    destination_state: str = ""
+    address: str = ""
+    lat: Optional[float] = None
+    lon: Optional[float] = None
+    rating: Optional[float] = None
+    review_count: Optional[int] = None
+    price_tier: str = ""
+    summary: str = ""
+    website: str = ""
+    maps_url: str = ""
+    review_links: Dict[str, str] = Field(default_factory=dict)
+    notes: str = ""
+
+
+class SavedPlaceRecord(BaseModel):
+    id: int
+    place_id: str = ""
+    name: str
+    category: str = "attraction"
+    destination_city: str = ""
+    destination_state: str = ""
+    address: str = ""
+    lat: Optional[float] = None
+    lon: Optional[float] = None
+    rating: Optional[float] = None
+    review_count: Optional[int] = None
+    price_tier: str = ""
+    summary: str = ""
+    website: str = ""
+    maps_url: str = ""
+    review_links: Dict[str, str] = Field(default_factory=dict)
+    notes: str = ""
+    created_at: str
+
+
+class TripBucketResponse(BaseModel):
+    ideas: List[TripIdeaRecord] = Field(default_factory=list)
+    places: List[SavedPlaceRecord] = Field(default_factory=list)
+
+
+class BucketPackInfo(BaseModel):
+    id: str
+    name: str
+    description: str
+    idea_count: int = 0
+    place_count: int = 0
+    already_added_ideas: int = 0
+    preview_cities: List[str] = Field(default_factory=list)
+
+
+class BucketPackApplyResponse(BaseModel):
+    pack_id: str
+    pack_name: str
+    ideas_added: int = 0
+    places_added: int = 0
+    skipped: int = 0
+
+
+class BucketGenerateRequest(BaseModel):
+    prompt: str = ""
+    count: int = Field(5, ge=2, le=8)
+
+
+class BucketGeneratedPlace(BaseModel):
+    name: str
+    category: str = "dining"
+    destination_city: str
+    destination_state: str = ""
+    price_tier: str = ""
+    summary: str = ""
+    review_links: Dict[str, str] = Field(default_factory=dict)
+
+
+class BucketGenerateResponse(BaseModel):
+    prompt_used: str
+    excluded_cities: List[str] = Field(default_factory=list)
+    ideas: List[Dict[str, Any]] = Field(default_factory=list)
+    places: List[BucketGeneratedPlace] = Field(default_factory=list)
+    model: str = ""
+
+
+class ScrapbookLogRequest(BaseModel):
+    name: str = ""
+    destination_city: str
+    destination_state: str = ""
+    start_date: str = ""
+    end_date: str = ""
+    month_year: str = ""
+    trip_rating: Optional[int] = Field(None, ge=1, le=5)
+    favorite_meal: str = ""
+    favorite_memory: str = ""
+    notes: str = ""
+    budget_usd: float = Field(0.0, ge=0.0)
+
+
+class ScrapbookImportRequest(BaseModel):
+    raw_text: str
+
+
+class ScrapbookImportResponse(BaseModel):
+    created: List[TripSummaryRecord] = Field(default_factory=list)
+    skipped: List[str] = Field(default_factory=list)
 
 
 class PlacesSearchResponse(BaseModel):

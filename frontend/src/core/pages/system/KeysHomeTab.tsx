@@ -150,6 +150,12 @@ interface Props {
   onChangeTmKey: (val: string) => void;
   clearTmKey: boolean;
   onSetClearTmKey: (clear: boolean) => void;
+  npsConfigured?: boolean;
+  npsMasked?: string;
+  newNpsKey: string;
+  onChangeNpsKey: (val: string) => void;
+  clearNpsKey: boolean;
+  onSetClearNpsKey: (clear: boolean) => void;
   homeCity: string;
   onChangeHomeCity: (city: string) => void;
   homeAirport: string;
@@ -184,6 +190,12 @@ export const KeysHomeTab: React.FC<Props> = ({
   onChangeTmKey,
   clearTmKey,
   onSetClearTmKey,
+  npsConfigured,
+  npsMasked,
+  newNpsKey,
+  onChangeNpsKey,
+  clearNpsKey,
+  onSetClearNpsKey,
   homeCity,
   onChangeHomeCity,
   homeAirport,
@@ -252,6 +264,18 @@ export const KeysHomeTab: React.FC<Props> = ({
             onChange={onChangeTmKey}
             clearFlag={clearTmKey}
             onSetClearFlag={onSetClearTmKey}
+          />
+          <ApiKeyRow
+            label="National Park Service (NPS) API Key (Wayfinder)"
+            helper="Optional free key from nps.gov/subjects/developer for live park alerts, campgrounds & trails"
+            configured={npsConfigured}
+            masked={npsMasked}
+            optionalBadge="Optional (park directory active)"
+            placeholder="NPS Developer API Key..."
+            value={newNpsKey}
+            onChange={onChangeNpsKey}
+            clearFlag={clearNpsKey}
+            onSetClearFlag={onSetClearNpsKey}
           />
         </div>
       </div>

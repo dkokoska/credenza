@@ -33,6 +33,22 @@ interface Props {
 
 const SAMPLE_PROMPTS = [
   {
+    id: "bucket_list_trip",
+    tag: "Bucket List",
+    title: "Build a Trip from My Bucket List",
+    build: () =>
+      "Check my saved Bucket List destinations and spots, pull Wikivoyage dining/sightseeing tips, cross-check any saved restaurants on Yelp/TripAdvisor/Reddit, and build a 3-day starter itinerary.",
+  },
+  {
+    id: "dining_verdict",
+    tag: "Dining & Reviews",
+    title: "Best Restaurants & Cross-Site Reviews",
+    build: (tr: TripSummaryRecord | null) =>
+      tr
+        ? `Find the highest-rated local restaurants near my stops in ${tr.destination_city}, ${tr.destination_state}, run a cross-site review check (Yelp/TripAdvisor/Eater/Reddit) on the top 2 picks so I avoid tourist traps, and suggest reservation tips.`
+        : "Find top restaurants in Asheville, NC, cross-check their Yelp/TripAdvisor/Reddit consensus, and recommend must-order dishes and booking tips.",
+  },
+  {
     id: "ballpark_museums",
     tag: "Sports + Culture",
     title: "Plan a Ballpark & Museums Weekend",
@@ -42,13 +58,11 @@ const SAMPLE_PROMPTS = [
         : "Plan a 3-day Boston trip centered around a Red Sox game at Fenway Park, the Museum of Fine Arts, and North End Italian dining.",
   },
   {
-    id: "games_on_dates",
-    tag: "Live Sports Hunt",
-    title: "What Games or Concerts Overlap My Dates?",
-    build: (tr: TripSummaryRecord | null) =>
-      tr
-        ? `Search all MLB, NBA, NHL, NFL, MLS games and live concerts in ${tr.destination_city} from ${tr.start_date} to ${tr.end_date}. Rank the best options and suggest pre-game dining nearby.`
-        : "Find all MLB games happening next weekend in Chicago and New York, and recommend the best single matchup to attend.",
+    id: "parks_adventure",
+    tag: "National Parks",
+    title: "National Park + Town Weekend",
+    build: () =>
+      "Search National Parks within driving range of Indiana or in the Southeast (or check Great Smoky Mountains alerts), pull a nearby city Wikivoyage guide, and outline a 4-day hiking + dining trip.",
   },
   {
     id: "optimize_trip",
@@ -60,29 +74,13 @@ const SAMPLE_PROMPTS = [
         : "Review my active itinerary and suggest how to group stops by neighborhood to minimize cross-town transit.",
   },
   {
-    id: "rain_backup",
-    tag: "Weather Pivot",
-    title: "Check Weather & Build a Rain-Day Backup",
-    build: (tr: TripSummaryRecord | null) =>
-      tr
-        ? `Fetch the weather forecast for ${tr.destination_city} (${tr.start_date} to ${tr.end_date}) and suggest great indoor museums, food halls, and attractions in case of rain.`
-        : "Check weather for Chicago next weekend and recommend an indoor museum & food backup plan.",
-  },
-  {
-    id: "mlb_roadtrip",
-    tag: "Road Trip",
-    title: "2-City Midwest MLB Ballpark Road Trip",
-    build: () =>
-      "Find overlapping MLB home games between Chicago, Milwaukee, and Cleveland next week, calculate real driving times between those cities, and sketch a 4-day multi-ballpark road trip.",
-  },
-  {
     id: "budget_pack",
     tag: "Logistics",
     title: "Budget Check & Smart Packing Audit",
     build: (tr: TripSummaryRecord | null) =>
       tr
-        ? `Look at trip #${tr.id} (${tr.name}), check weather and stadium/museum rules, tell me if my $${tr.budget_usd} budget looks realistic, and add any missing essentials to my packing list.`
-        : "Audit my trip budget for 3 days in a major U.S. city with 1 ballgame, 2 museums, and dining.",
+        ? `Look at trip #${tr.id} (${tr.name}), check weather and stadium/park rules, tell me if my $${tr.budget_usd} budget looks realistic, and add any missing essentials to my packing list.`
+        : "Audit my trip budget for 3 days in a major U.S./Canada city with 1 ballgame, 2 museums, and dining.",
   },
 ];
 

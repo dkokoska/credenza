@@ -192,7 +192,8 @@ class PhotoBatchUpdateRequest(BaseModel):
     favorite: Optional[bool] = None
     add_tag: Optional[str] = None
     album_id: Optional[int] = None
-    action: str = "update"  # "update" | "trash" | "restore" | "permanent_delete"
+    action: str = "update"  # "update" | "trash" | "restore" | "permanent_delete" | "exempt_cull"
+    trash_reason: Optional[str] = None
 
 
 class PhotoDuplicateGroup(BaseModel):
@@ -372,3 +373,95 @@ class PhotoAutoTrashResponse(BaseModel):
     trashed_count: int = 0
     counts_by_reason: Dict[str, int] = Field(default_factory=dict)
     sample_ids: List[int] = Field(default_factory=list)
+
+
+class FaceAutoTagRequest(BaseModel):
+    threshold: float = Field(default=0.62, ge=0.45, le=0.90)
+    dry_run: bool = False
+
+
+class FaceAutoTagPersonSummary(BaseModel):
+    person_id: int
+    name: str
+    count: int
+    sample_face_ids: List[int] = Field(default_factory=list)
+
+
+class FaceAutoTagResponse(BaseModel):
+    dry_run: bool = False
+    threshold: float = 0.62
+    matched_faces: int = 0
+    affected_clusters: int = 0
+    matches_by_person: List[FaceAutoTagPersonSummary] = Field(default_factory=list)
+    batch_id: Optional[int] = None
+
+
+class FaceAutoTagUndoRequest(BaseModel):
+    batch_id: Optional[int] = None
+
+
+class FaceReassignRequest(BaseModel):
+    person_id: Optional[int] = None
+    unassign: bool = False
+
+
+class VisualIndexStartRequest(BaseModel):
+    limit: int = Field(default=2000, ge=1, le=20000)
+    recompute: bool = False
+    background: bool = True
+
+
+class SimilarPhotoHit(BaseModel):
+    item: PhotoItem
+    score: float
+    match_pct: int
+    reasons: List[str] = Field(default_factory=list)
+
+
+class SimilarPhotosResponse(BaseModel):
+    anchor: PhotoItem
+    mode: str = "hybrid"
+    visual_index: Dict[str, Any] = Field(default_factory=dict)
+    results: List[SimilarPhotoHit] = Field(default_factory=list)
+
+
+class DocumentClutterScanRequest(BaseModel):
+    categories: List[str] = Field(default_factory=list)
+    include_visual_heuristic: bool = True
+    limit: int = Field(default=200, ge=1, le=500)
+
+
+class DocumentClutterCandidate(BaseModel):
+    item: PhotoItem
+    category: str
+    confidence: float
+    reason: str
+    needs_local_verify: bool = False
+
+
+class DocumentClutterScanResponse(BaseModel):
+    total_scanned: int = 0
+    unanalyzed_photo_count: int = 0
+    counts_by_category: Dict[str, int] = Field(default_factory=dict)
+    candidates: List[DocumentClutterCandidate] = Field(default_factory=list)
+
+
+class DocumentLocalVerifyRequest(BaseModel):
+    photo_ids: List[int] = Field(default_factory=list)
+
+
+class PhotoMemoryCard(BaseModel):
+    id: str
+    kind: str
+    title: str
+    subtitle: str = ""
+    badge: str = ""
+    count: int = 0
+    cover_photo_id: Optional[int] = None
+    cover_thumb_version: int = 1
+    filter: Dict[str, Any] = Field(default_factory=dict)
+    items: List[PhotoItem] = Field(default_factory=list)
+
+
+class PhotoMemoriesResponse(BaseModel):
+    memories: List[PhotoMemoryCard] = Field(default_factory=list)

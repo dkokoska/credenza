@@ -1,7 +1,5 @@
-import React, { useEffect, useState } from "react";
+import React, { useState } from "react";
 import { Calendar, Folder, Gamepad2, Heart, Image as ImageIcon, Plus, Sliders, Sparkles, Trash2, Tv } from "lucide-react";
-import { watchroomApi } from "../../watchroom/api";
-import type { TvDeviceItem } from "../../watchroom/types";
 import { photoThumbUrl, photosApi } from "../api";
 import type { PhotoAlbum, PhotoFolderNode, PhotoLibraryStats } from "../types";
 
@@ -18,8 +16,9 @@ interface Props {
     has_edits?: boolean;
     creations_only?: boolean;
     media_type?: string;
-    trashed?: boolean;
   }) => void;
+  onOpenCleanupTrash: () => void;
+  onCastAlbum: (album: PhotoAlbum) => void;
   onNavigateHash: (hash: string) => void;
 }
 
@@ -29,6 +28,8 @@ export const PhotoAlbumsFoldersView: React.FC<Props> = ({
   folders,
   onRefreshMeta,
   onOpenFilterInTimeline,
+  onOpenCleanupTrash,
+  onCastAlbum,
   onNavigateHash,
 }) => {
   const [newName, setNewName] = useState("");
@@ -43,25 +44,8 @@ export const PhotoAlbumsFoldersView: React.FC<Props> = ({
   const [buildingPack, setBuildingPack] = useState(false);
   const [packResult, setPackResult] = useState<{ title: string; launch_hash: string } | null>(null);
 
-  // Tube Living-Room TV Cast
-  const [tvDevices, setTvDevices] = useState<TvDeviceItem[]>([]);
-  const [tvDeviceId, setTvDeviceId] = useState<string>("");
-  const [tvSource, setTvSource] = useState("favorites");
-  const [casting, setCasting] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errMsg, setErrMsg] = useState<string | null>(null);
-
-  useEffect(() => {
-    watchroomApi
-      .getTvDevices()
-      .then((devs) => {
-        setTvDevices(devs);
-        if (devs.length > 0) setTvDeviceId(String(devs[0].id));
-      })
-      .catch(() => {
-        // non-fatal
-      });
-  }, []);
 
   const handleCreateAlbum = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -101,26 +85,6 @@ export const PhotoAlbumsFoldersView: React.FC<Props> = ({
     }
   };
 
-  const handleCastTv = async () => {
-    if (!tvDeviceId) {
-      onNavigateHash(`#/photos/tv?source=${encodeURIComponent(tvSource)}`);
-      return;
-    }
-    setCasting(true);
-    setErrMsg(null);
-    try {
-      const res = await photosApi.castToTv({
-        device_id: Number(tvDeviceId),
-        source: tvSource,
-      });
-      setStatusMsg(res.message);
-    } catch (err) {
-      setErrMsg(err instanceof Error ? err.message : "Failed to cast to TV");
-    } finally {
-      setCasting(false);
-    }
-  };
-
   return (
     <div className="flex-1 min-h-0 overflow-y-auto space-y-4 pr-1 text-xs">
       {statusMsg && (
@@ -155,13 +119,13 @@ export const PhotoAlbumsFoldersView: React.FC<Props> = ({
             { label: "AI Creations", count: stats?.creations_count ?? 0, icon: <Sparkles className="w-4 h-4 text-fuchsia-400" />, filter: { creations_only: true } },
             { label: "Edited", count: stats?.edited_count ?? 0, icon: <Sliders className="w-4 h-4 text-emerald-400" />, filter: { has_edits: true } },
             { label: "Camera RAW", count: stats?.raw_count ?? 0, icon: <ImageIcon className="w-4 h-4 text-amber-300" />, filter: { media_type: "raw" } },
-            { label: "Home Videos", count: stats?.video_count ?? 0, icon: <Tv className="w-4 h-4 text-sky-400" />, filter: { media_type: "video" } },
-            { label: "Trash Bin", count: stats?.trashed_count ?? 0, icon: <Trash2 className="w-4 h-4 text-rose-400" />, filter: { trashed: true } },
+            { label: "Home Videos", count: stats?.video_count ?? 0, icon: <Tv className="w-4 h-4 text-sky-400" />, filter: { media_type: "video" }, isTrash: false },
+            { label: "Trash Bin", count: stats?.trashed_count ?? 0, icon: <Trash2 className="w-4 h-4 text-rose-400" />, filter: {}, isTrash: true },
           ].map((c) => (
             <button
               key={c.label}
               type="button"
-              onClick={() => onOpenFilterInTimeline(c.filter)}
+              onClick={() => (c.isTrash ? onOpenCleanupTrash() : onOpenFilterInTimeline(c.filter))}
               className="rounded-xl border border-slate-800 bg-[#0d1424] hover:border-amber-500/45 p-3 text-left transition space-y-1"
             >
               <div className="flex items-center justify-between">
@@ -223,17 +187,30 @@ export const PhotoAlbumsFoldersView: React.FC<Props> = ({
                 ) : (
                   <ImageIcon className="w-7 h-7 text-slate-700" />
                 )}
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    void photosApi.deleteAlbum(alb.id).then(onRefreshMeta);
-                  }}
-                  title="Delete album"
-                  className="absolute top-2 right-2 p-1 rounded bg-slate-950/80 text-slate-400 hover:text-rose-400 opacity-0 group-hover:opacity-100"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
+                <div className="absolute top-2 right-2 flex items-center gap-1 opacity-0 group-hover:opacity-100 transition">
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onCastAlbum(alb);
+                    }}
+                    title="Cast album to TV"
+                    className="p-1 rounded bg-slate-950/85 border border-cyan-500/40 text-cyan-300 hover:bg-cyan-500 hover:text-slate-950"
+                  >
+                    <Tv className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void photosApi.deleteAlbum(alb.id).then(onRefreshMeta);
+                    }}
+                    title="Delete album"
+                    className="p-1 rounded bg-slate-950/85 border border-slate-700 text-slate-400 hover:text-rose-400"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
               </div>
               <div className="p-2.5">
                 <div className="font-bold text-slate-100 truncate">{alb.name}</div>
@@ -246,125 +223,69 @@ export const PhotoAlbumsFoldersView: React.FC<Props> = ({
         </div>
       </section>
 
-      {/* Suite Bridges: Parlor Couch Game Pack + Living Room TV Cast */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        <form
-          onSubmit={handleBuildParlor}
-          className="rounded-xl border border-slate-800 bg-[#0d1424] p-4 space-y-2.5"
-        >
-          <div className="font-bold uppercase tracking-wider text-emerald-300 flex items-center gap-1.5">
-            <Gamepad2 className="w-4 h-4" />
-            Parlor 2-Device Family Game Builder
-          </div>
-          <p className="text-[11.5px] text-slate-400">
-            Turn your favorites or any album into a playable 2-device Trivia Duel or Picture Crossword pack in Parlor.
-          </p>
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-            <input
-              type="text"
-              value={packTitle}
-              onChange={(e) => setPackTitle(e.target.value)}
-              placeholder="Pack title"
-              className="px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-slate-100"
-            />
-            <select
-              value={packType}
-              onChange={(e) => setPackType(e.target.value as "trivia" | "crossword")}
-              className="px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-slate-100"
-            >
-              <option value="trivia">Photo Trivia Duel</option>
-              <option value="crossword">Picture Crossword</option>
-            </select>
-            <select
-              value={packAlbumId}
-              onChange={(e) => setPackAlbumId(e.target.value)}
-              className="px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-slate-100"
-            >
-              <option value="">Favorites / Top Shots</option>
-              {albums.map((a) => (
-                <option key={a.id} value={String(a.id)}>
-                  {a.name}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div className="flex items-center justify-between pt-1">
-            <label className="inline-flex items-center gap-1.5 text-slate-300 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={packUseGemini}
-                onChange={(e) => setPackUseGemini(e.target.checked)}
-              />
-              Generate custom clues with Gemini Vision
-            </label>
-            <button
-              type="submit"
-              disabled={buildingPack}
-              className="px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold"
-            >
-              {buildingPack ? "Building..." : "Build Parlor Pack"}
-            </button>
-          </div>
-        </form>
-
-        <div className="rounded-xl border border-slate-800 bg-[#0d1424] p-4 space-y-2.5">
-          <div className="font-bold uppercase tracking-wider text-violet-300 flex items-center gap-1.5">
-            <Tv className="w-4 h-4" />
-            Living Room TV Ambient Gallery (Tube Cast)
-          </div>
-          <p className="text-[11.5px] text-slate-400">
-            Open the borderless 10-foot slideshow or cast directly to a Fire TV / Google TV Streamer paired in Tube.
-          </p>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-            <select
-              value={tvSource}
-              onChange={(e) => setTvSource(e.target.value)}
-              className="px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-slate-100"
-            >
-              <option value="favorites">Favorites</option>
-              <option value="on_this_day">On This Day</option>
-              <option value="all">All Library</option>
-              {albums.map((a) => (
-                <option key={a.id} value={`album:${a.id}`}>
-                  Album: {a.name}
-                </option>
-              ))}
-            </select>
-            <select
-              value={tvDeviceId}
-              onChange={(e) => setTvDeviceId(e.target.value)}
-              className="px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-slate-100"
-            >
-              {tvDevices.length === 0 ? (
-                <option value="">No TV Remotes paired (open in browser)</option>
-              ) : (
-                tvDevices.map((d) => (
-                  <option key={d.id} value={String(d.id)}>
-                    {d.name} ({d.device_type})
-                  </option>
-                ))
-              )}
-            </select>
-          </div>
-          <div className="flex items-center justify-end gap-2 pt-1">
-            <button
-              type="button"
-              onClick={() => onNavigateHash(`#/photos/tv?source=${encodeURIComponent(tvSource)}`)}
-              className="px-3 py-1.5 rounded-lg border border-slate-700 bg-slate-900 text-slate-200 font-semibold"
-            >
-              Preview 10-Ft Mode
-            </button>
-            <button
-              type="button"
-              onClick={() => void handleCastTv()}
-              disabled={casting}
-              className="px-3 py-1.5 rounded-lg bg-violet-500 hover:bg-violet-400 text-slate-950 font-bold"
-            >
-              {casting ? "Casting..." : tvDevices.length ? "Cast to TV" : "Launch TV View"}
-            </button>
+      {/* Parlor Couch Game Pack Builder */}
+      <form
+        onSubmit={handleBuildParlor}
+        className="rounded-xl border border-slate-800 bg-[#0d1424] p-4 space-y-2.5"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div className="font-bold uppercase tracking-wider text-emerald-300 flex items-center gap-1.5">
+              <Gamepad2 className="w-4 h-4" />
+              Parlor 2-Device Family Game Builder
+            </div>
+            <p className="text-[11.5px] text-slate-400 mt-0.5">
+              Turn your favorites or any album into a playable 2-device Trivia Duel or Picture Crossword pack in Parlor.
+            </p>
           </div>
         </div>
-      </div>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+          <input
+            type="text"
+            value={packTitle}
+            onChange={(e) => setPackTitle(e.target.value)}
+            placeholder="Pack title"
+            className="px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-slate-100"
+          />
+          <select
+            value={packType}
+            onChange={(e) => setPackType(e.target.value as "trivia" | "crossword")}
+            className="px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-slate-100"
+          >
+            <option value="trivia">Photo Trivia Duel</option>
+            <option value="crossword">Picture Crossword</option>
+          </select>
+          <select
+            value={packAlbumId}
+            onChange={(e) => setPackAlbumId(e.target.value)}
+            className="px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-slate-100"
+          >
+            <option value="">Favorites / Top Shots</option>
+            {albums.map((a) => (
+              <option key={a.id} value={String(a.id)}>
+                {a.name}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div className="flex items-center justify-between pt-1">
+          <label className="inline-flex items-center gap-1.5 text-slate-300 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={packUseGemini}
+              onChange={(e) => setPackUseGemini(e.target.checked)}
+            />
+            Generate custom clues with Gemini Vision
+          </label>
+          <button
+            type="submit"
+            disabled={buildingPack}
+            className="px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold"
+          >
+            {buildingPack ? "Building..." : "Build Parlor Pack"}
+          </button>
+        </div>
+      </form>
 
       {/* In-Place Vault Folders */}
       <section className="rounded-xl border border-slate-800 bg-[#0d1424] p-4 space-y-2.5">

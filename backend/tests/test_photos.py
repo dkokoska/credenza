@@ -1642,3 +1642,520 @@ def test_auto_trash_on_scan_toggle_only_affects_new_adds(photos_env):
 
     # Disable toggle and verify it persists in status
     assert client.put("/api/photos/settings", json={"auto_trash_on_scan": False}).json()["auto_trash_on_scan"] is False
+
+
+def test_face_auto_tag_undo_reassign_and_scan_clustering(photos_env):
+    import numpy as np
+    from app.apps.photos import faces as faces_mod
+
+    vault: Path = photos_env["vault_root"]
+    client: TestClient = photos_env["client"]
+
+    # Create 4 simple photos & index them
+    for idx in range(1, 5):
+        (vault / f"face_{idx}.jpg").write_bytes(_make_jpeg_bytes(color=(30 * idx, 100, 180)))
+    assert client.post("/api/photos/scan").status_code == 200
+    items = client.get("/api/photos/items", params={"limit": 50}).json()["items"]
+    ids = [it["id"] for it in items]
+
+    def _unit(seed_idx: int) -> np.ndarray:
+        v = np.zeros(512, dtype=np.float32)
+        v[seed_idx] = 1.0
+        return v
+
+    v_alice = _unit(10)
+    v_alice_near = (0.92 * _unit(10) + 0.39 * _unit(11)).astype(np.float32)
+    v_alice_near /= float(np.linalg.norm(v_alice_near))
+    v_bob = _unit(50)
+    v_ambig = (0.707 * _unit(10) + 0.707 * _unit(50)).astype(np.float32)
+    v_ambig /= float(np.linalg.norm(v_ambig))
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    pconn = photos_db.get_photos_connection(vault)
+    try:
+        # Named clusters: Alice (pid 1) & Bob (pid 2)
+        alice_pid = int(
+            pconn.execute(
+                "INSERT INTO photo_people (name, cover_face_id, hidden, created_at, updated_at) VALUES ('Alice', NULL, 0, ?, ?)",
+                (now_iso, now_iso),
+            ).lastrowid
+        )
+        bob_pid = int(
+            pconn.execute(
+                "INSERT INTO photo_people (name, cover_face_id, hidden, created_at, updated_at) VALUES ('Bob', NULL, 0, ?, ?)",
+                (now_iso, now_iso),
+            ).lastrowid
+        )
+        # Unnamed cluster 3 (two Alice-like faces) & cluster 4 (ambiguous)
+        un1_pid = int(
+            pconn.execute(
+                "INSERT INTO photo_people (name, cover_face_id, hidden, created_at, updated_at) VALUES ('', NULL, 0, ?, ?)",
+                (now_iso, now_iso),
+            ).lastrowid
+        )
+        un2_pid = int(
+            pconn.execute(
+                "INSERT INTO photo_people (name, cover_face_id, hidden, created_at, updated_at) VALUES ('', NULL, 0, ?, ?)",
+                (now_iso, now_iso),
+            ).lastrowid
+        )
+
+        f_alice = int(
+            pconn.execute(
+                "INSERT INTO photo_faces (photo_id, person_id, bbox_json, embedding_blob, confidence, created_at) VALUES (?, ?, '[10,10,50,50]', ?, 0.99, ?)",
+                (ids[0], alice_pid, v_alice.tobytes(), now_iso),
+            ).lastrowid
+        )
+        f_bob = int(
+            pconn.execute(
+                "INSERT INTO photo_faces (photo_id, person_id, bbox_json, embedding_blob, confidence, created_at) VALUES (?, ?, '[10,10,50,50]', ?, 0.99, ?)",
+                (ids[0], bob_pid, v_bob.tobytes(), now_iso),
+            ).lastrowid
+        )
+        f_u1 = int(
+            pconn.execute(
+                "INSERT INTO photo_faces (photo_id, person_id, bbox_json, embedding_blob, confidence, created_at) VALUES (?, ?, '[10,10,50,50]', ?, 0.95, ?)",
+                (ids[1], un1_pid, v_alice_near.tobytes(), now_iso),
+            ).lastrowid
+        )
+        f_u2 = int(
+            pconn.execute(
+                "INSERT INTO photo_faces (photo_id, person_id, bbox_json, embedding_blob, confidence, created_at) VALUES (?, ?, '[10,10,50,50]', ?, 0.93, ?)",
+                (ids[2], un1_pid, v_alice.tobytes(), now_iso),
+            ).lastrowid
+        )
+        f_ambig = int(
+            pconn.execute(
+                "INSERT INTO photo_faces (photo_id, person_id, bbox_json, embedding_blob, confidence, created_at) VALUES (?, ?, '[10,10,50,50]', ?, 0.90, ?)",
+                (ids[3], un2_pid, v_ambig.tobytes(), now_iso),
+            ).lastrowid
+        )
+        pconn.execute("UPDATE photo_people SET cover_face_id = ? WHERE id = ?", (f_alice, alice_pid))
+        pconn.execute("UPDATE photo_people SET cover_face_id = ? WHERE id = ?", (f_bob, bob_pid))
+        pconn.execute("UPDATE photo_people SET cover_face_id = ? WHERE id = ?", (f_u1, un1_pid))
+        pconn.execute("UPDATE photo_people SET cover_face_id = ? WHERE id = ?", (f_ambig, un2_pid))
+        pconn.commit()
+    finally:
+        pconn.close()
+
+    # 1. Dry-run preview matches Alice faces (2) and skips ambiguous face (margin = 0 < 0.04)
+    dry = client.post("/api/photos/people/auto-tag", json={"threshold": 0.62, "dry_run": True})
+    assert dry.status_code == 200
+    assert dry.json()["dry_run"] is True
+    assert dry.json()["matched_faces"] == 2
+    assert dry.json()["matches_by_person"][0]["name"] == "Alice"
+
+    # 2. Execute auto-tag + check /last + verify Alice now has 3 faces total
+    run_res = client.post("/api/photos/people/auto-tag", json={"threshold": 0.62, "dry_run": False})
+    assert run_res.status_code == 200
+    batch_id = run_res.json()["batch_id"]
+    assert batch_id is not None
+    assert run_res.json()["matched_faces"] == 2
+
+    last_res = client.get("/api/photos/people/auto-tag/last").json()
+    assert last_res["last_batch"]["batch_id"] == batch_id
+    assert last_res["last_batch"]["matched_faces"] == 2
+
+    ppl_after = client.get("/api/photos/people").json()["people"]
+    alice_after = next(p for p in ppl_after if p["id"] == alice_pid)
+    assert alice_after["face_count"] == 3
+
+    # 3. Undo batch restores unnamed cluster & original face count
+    undo_res = client.post("/api/photos/people/auto-tag/undo", json={"batch_id": batch_id})
+    assert undo_res.status_code == 200
+    assert undo_res.json()["restored_faces"] == 2
+    ppl_undone = client.get("/api/photos/people").json()["people"]
+    assert next(p for p in ppl_undone if p["id"] == alice_pid)["face_count"] == 1
+    assert any(p["name"] == "" and p["face_count"] == 2 for p in ppl_undone)
+
+    # 4. Single-face reassign & unassign via PATCH /api/photos/faces/{face_id}
+    re_res = client.patch(f"/api/photos/faces/{f_u1}", json={"person_id": alice_pid})
+    assert re_res.status_code == 200
+    un_res = client.patch(f"/api/photos/faces/{f_u1}", json={"unassign": True})
+    assert un_res.status_code == 200
+    assert un_res.json()["person_id"] != alice_pid
+
+    # 5. New unassigned face automatically matches named person during cluster_unassigned_faces
+    pconn2 = photos_db.get_photos_connection(vault)
+    try:
+        pconn2.execute(
+            "INSERT INTO photo_faces (photo_id, person_id, bbox_json, embedding_blob, confidence, created_at) VALUES (?, NULL, '[5,5,40,40]', ?, 0.98, ?)",
+            (ids[3], v_alice.tobytes(), now_iso),
+        )
+        pconn2.commit()
+        cl_res = faces_mod.cluster_unassigned_faces(pconn2, threshold=0.62)
+        assert cl_res["assigned"] >= 1
+        row_chk = pconn2.execute(
+            "SELECT person_id FROM photo_faces WHERE photo_id = ? AND confidence = 0.98",
+            (ids[3],),
+        ).fetchone()
+        assert int(row_chk["person_id"]) == alice_pid
+    finally:
+        pconn2.close()
+
+
+def test_find_similar_photos_hybrid_visual_and_people(photos_env):
+    import numpy as np
+
+    vault: Path = photos_env["vault_root"]
+    client: TestClient = photos_env["client"]
+
+    (vault / "beach_1.jpg").write_bytes(_make_jpeg_bytes(color=(30, 140, 220), stripe=True, dt_str="2025:07:10 12:00:00"))
+    (vault / "beach_2.jpg").write_bytes(_make_jpeg_bytes(color=(32, 142, 222), stripe=True, dt_str="2025:07:10 12:05:00"))
+    (vault / "mountain_diff_color.jpg").write_bytes(_make_jpeg_bytes(color=(200, 40, 40), stripe=False, dt_str="2025:01:02 09:00:00"))
+    assert client.post("/api/photos/scan").status_code == 200
+
+    items = client.get("/api/photos/items", params={"limit": 50}).json()["items"]
+    by_name = {it["filename"]: it for it in items}
+    anchor_id = by_name["beach_1.jpg"]["id"]
+    beach2_id = by_name["beach_2.jpg"]["id"]
+    mount_id = by_name["mountain_diff_color.jpg"]["id"]
+
+    # Attach AI scene/tags + visual embeddings + shared person
+    now_iso = datetime.now(timezone.utc).isoformat()
+    v1 = np.zeros(32, dtype=np.float32)
+    v1[0] = 1.0
+    v2 = np.zeros(32, dtype=np.float32)
+    v2[0] = 0.95
+    v2[1] = 0.31
+    v2 /= float(np.linalg.norm(v2))
+    v3 = np.zeros(32, dtype=np.float32)
+    v3[15] = 1.0
+
+    pconn = photos_db.get_photos_connection(vault)
+    try:
+        for pid, vec in ((anchor_id, v1), (beach2_id, v2), (mount_id, v3)):
+            pconn.execute(
+                "INSERT INTO photo_visual_embeddings (photo_id, model, dim, embedding_blob, updated_at) VALUES (?, 'resnet50_imagenet', 32, ?, ?)",
+                (pid, vec.astype(np.float16).tobytes(), now_iso),
+            )
+        pconn.execute("UPDATE photos SET ai_scene = 'Beach', ai_tags_json = '[\"ocean\", \"sunset\"]' WHERE id IN (?, ?)", (anchor_id, beach2_id))
+        pp_id = int(
+            pconn.execute(
+                "INSERT INTO photo_people (name, cover_face_id, hidden, created_at, updated_at) VALUES ('Sam', NULL, 0, ?, ?)",
+                (now_iso, now_iso),
+            ).lastrowid
+        )
+        for pid in (anchor_id, mount_id):
+            pconn.execute(
+                "INSERT INTO photo_faces (photo_id, person_id, bbox_json, embedding_blob, confidence, created_at) VALUES (?, ?, '[1,1,10,10]', NULL, 0.9, ?)",
+                (pid, pp_id, now_iso),
+            )
+        pconn.commit()
+    finally:
+        pconn.close()
+
+    # Hybrid mode ranks beach_2 first with strong visual + scene reasons
+    r_hyb = client.get(f"/api/photos/items/{anchor_id}/similar", params={"mode": "hybrid"})
+    assert r_hyb.status_code == 200
+    hyb = r_hyb.json()
+    assert hyb["anchor"]["id"] == anchor_id
+    assert hyb["results"][0]["item"]["id"] == beach2_id
+    assert hyb["results"][0]["match_pct"] >= 70
+    assert any("Visual" in rs or "Scene" in rs or "Near-Duplicate" in rs for rs in hyb["results"][0]["reasons"])
+
+    # Visual mode returns beach_2 strongly ahead of unrelated color
+    r_vis = client.get(f"/api/photos/items/{anchor_id}/similar", params={"mode": "visual"})
+    assert r_vis.status_code == 200
+    assert r_vis.json()["results"][0]["item"]["id"] == beach2_id
+
+    # People mode filters strictly to photos sharing Sam (mountain_diff_color)
+    r_ppl = client.get(f"/api/photos/items/{anchor_id}/similar", params={"mode": "people"})
+    assert r_ppl.status_code == 200
+    ppl_ids = [h["item"]["id"] for h in r_ppl.json()["results"]]
+    assert mount_id in ppl_ids
+    assert beach2_id not in ppl_ids
+
+    st_res = client.get("/api/photos/similarity/status")
+    assert st_res.status_code == 200
+    assert st_res.json()["indexed"] == 3
+
+
+def _make_white_paper_receipt_bytes() -> bytes:
+    im = Image.new("RGB", (240, 320), (242, 242, 240))
+    draw = ImageDraw.Draw(im)
+    for y in range(24, 296, 12):
+        w = 180 if (y % 24 == 0) else 135
+        draw.rectangle([28, y, 28 + w, y + 4], fill=(22, 22, 25))
+    buf = io.BytesIO()
+    im.save(buf, format="JPEG", quality=92)
+    return buf.getvalue()
+
+
+def test_receipt_statement_and_paper_doc_cleaner(photos_env, monkeypatch):
+    from app.apps.photos import ai_studio
+
+    vault: Path = photos_env["vault_root"]
+    client: TestClient = photos_env["client"]
+
+    # 1. White paper text document image (unanalyzed — caught by local visual detector)
+    (vault / "paper_scan_01.jpg").write_bytes(_make_white_paper_receipt_bytes())
+    # 2. Colorful scenic photo (should NEVER be flagged)
+    (vault / "scenic_beach.jpg").write_bytes(_make_jpeg_bytes(color=(25, 130, 210), stripe=True))
+    # 3. Receipt photo + Bank Statement photo + Favorite Receipt (protected!)
+    (vault / "grocery_trip.jpg").write_bytes(_make_jpeg_bytes(color=(90, 90, 90), stripe=True))
+    (vault / "chase_oct.jpg").write_bytes(_make_jpeg_bytes(color=(95, 95, 95), stripe=True))
+    (vault / "fav_tax_keep.jpg").write_bytes(_make_jpeg_bytes(color=(92, 92, 92), stripe=True))
+
+    assert client.post("/api/photos/scan").status_code == 200
+    items = client.get("/api/photos/items", params={"limit": 50}).json()["items"]
+    by_name = {it["filename"]: it for it in items}
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    pconn = photos_db.get_photos_connection(vault)
+    try:
+        pconn.execute(
+            "UPDATE photos SET ai_scene = 'Document', ai_caption = 'Itemized grocery receipt with subtotal and sales tax', ai_tags_json = '[\"receipt\"]', ai_analyzed_at = ? WHERE id = ?",
+            (now_iso, by_name["grocery_trip.jpg"]["id"]),
+        )
+        pconn.execute(
+            "UPDATE photos SET ai_scene = 'Document', ai_caption = 'Monthly bank statement showing beginning balance and routing number', ocr_text = 'Checking Account Statement Ending Balance', ai_analyzed_at = ? WHERE id = ?",
+            (now_iso, by_name["chase_oct.jpg"]["id"]),
+        )
+        pconn.execute(
+            "UPDATE photos SET ai_scene = 'Document', ai_caption = 'Tax return Form W-2', favorite = 1, ai_analyzed_at = ? WHERE id = ?",
+            (now_iso, by_name["fav_tax_keep.jpg"]["id"]),
+        )
+        pconn.execute(
+            "UPDATE photos SET ai_scene = 'Landscape', ai_caption = 'Ocean coast sunset', ai_analyzed_at = ? WHERE id = ?",
+            (now_iso, by_name["scenic_beach.jpg"]["id"]),
+        )
+        pconn.commit()
+    finally:
+        pconn.close()
+
+    # Scan returns bank statement, receipt, and unanalyzed paper scan — never scenic or favorite
+    scan_res = client.post(
+        "/api/photos/cull/documents/scan",
+        json={"include_visual_heuristic": True},
+    )
+    assert scan_res.status_code == 200
+    data = scan_res.json()
+    found_map = {c["item"]["filename"]: c for c in data["candidates"]}
+    assert found_map["chase_oct.jpg"]["category"] == "financial_statement"
+    assert found_map["grocery_trip.jpg"]["category"] == "receipt"
+    assert found_map["paper_scan_01.jpg"]["category"] == "paper_doc_screenshot"
+    assert found_map["paper_scan_01.jpg"]["needs_local_verify"] is True
+    assert "scenic_beach.jpg" not in found_map
+    assert "fav_tax_keep.jpg" not in found_map
+
+    # Keep & Exempt removes paper_scan_01 from future scans
+    paper_id = by_name["paper_scan_01.jpg"]["id"]
+    ex_res = client.post(
+        "/api/photos/items/batch",
+        json={"photo_ids": [paper_id], "action": "exempt_cull"},
+    )
+    assert ex_res.status_code == 200
+    scan_after = client.post("/api/photos/cull/documents/scan", json={}).json()
+    assert "paper_scan_01.jpg" not in {c["item"]["filename"] for c in scan_after["candidates"]}
+
+    # Move bank statement to reversible .trash with trash_reason
+    stmt_id = by_name["chase_oct.jpg"]["id"]
+    tr_res = client.post(
+        "/api/photos/items/batch",
+        json={"photo_ids": [stmt_id], "action": "trash", "trash_reason": "financial_statement"},
+    )
+    assert tr_res.status_code == 200
+    flagged_trash = client.get("/api/photos/items", params={"trashed": True, "trash_reason_only": True}).json()["items"]
+    assert any(it["id"] == stmt_id and it["trash_reason"] == "financial_statement" for it in flagged_trash)
+
+    # Local Vision verification uses ONLY local model (never cloud Gemini)
+    monkeypatch.setattr(ai_studio, "get_loaded_local_model", lambda conn: "gemma-local-vision")
+    monkeypatch.setattr(
+        ai_studio,
+        "_call_local_vision_json",
+        lambda conn, imgs, **kw: (
+            {
+                "category": "receipt",
+                "reason": "Coffee shop itemized receipt",
+                "caption": "Coffee shop receipt",
+                "tags": ["receipt", "coffee"],
+                "ocr_summary": "Total $6.50",
+            },
+            "gemma-local-vision",
+        ),
+    )
+    ver_res = client.post(
+        "/api/photos/cull/documents/verify-local",
+        json={"photo_ids": [by_name["grocery_trip.jpg"]["id"]]},
+    )
+    assert ver_res.status_code == 200
+    assert ver_res.json()["verified"] == 1
+    assert ver_res.json()["results"][0]["category"] == "receipt"
+
+
+def test_people_auto_merge_identical_names_and_consolidate(photos_env):
+    import numpy as np
+
+    vault: Path = photos_env["vault_root"]
+    client: TestClient = photos_env["client"]
+
+    for i in range(1, 5):
+        (vault / f"pmerge_{i}.jpg").write_bytes(_make_jpeg_bytes(color=(30 * i, 120, 200)))
+    assert client.post("/api/photos/scan").status_code == 200
+    ids = [it["id"] for it in client.get("/api/photos/items", params={"limit": 20}).json()["items"]]
+
+    v_jack = np.zeros(512, dtype=np.float32)
+    v_jack[7] = 1.0
+    v_other = np.zeros(512, dtype=np.float32)
+    v_other[8] = 1.0
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    pconn = photos_db.get_photos_connection(vault)
+    try:
+        # Simulate two pre-existing "Jack" rows + one "Sam" + two unnamed clusters
+        jack1 = int(pconn.execute("INSERT INTO photo_people (name, hidden, created_at, updated_at) VALUES ('Jack', 0, ?, ?)", (now_iso, now_iso)).lastrowid)
+        jack2 = int(pconn.execute("INSERT INTO photo_people (name, hidden, created_at, updated_at) VALUES ('jack', 0, ?, ?)", (now_iso, now_iso)).lastrowid)
+        un_jack = int(pconn.execute("INSERT INTO photo_people (name, hidden, created_at, updated_at) VALUES ('', 0, ?, ?)", (now_iso, now_iso)).lastrowid)
+        un_auto = int(pconn.execute("INSERT INTO photo_people (name, hidden, created_at, updated_at) VALUES ('', 0, ?, ?)", (now_iso, now_iso)).lastrowid)
+
+        pconn.execute("INSERT INTO photo_faces (photo_id, person_id, bbox_json, embedding_blob, confidence, created_at) VALUES (?, ?, '[1,1,10,10]', ?, 0.99, ?)", (ids[0], jack1, v_jack.tobytes(), now_iso))
+        pconn.execute("INSERT INTO photo_faces (photo_id, person_id, bbox_json, embedding_blob, confidence, created_at) VALUES (?, ?, '[1,1,10,10]', ?, 0.98, ?)", (ids[1], jack2, v_jack.tobytes(), now_iso))
+        pconn.execute("INSERT INTO photo_faces (photo_id, person_id, bbox_json, embedding_blob, confidence, created_at) VALUES (?, ?, '[1,1,10,10]', ?, 0.95, ?)", (ids[2], un_jack, v_other.tobytes(), now_iso))
+        pconn.execute("INSERT INTO photo_faces (photo_id, person_id, bbox_json, embedding_blob, confidence, created_at) VALUES (?, ?, '[1,1,10,10]', ?, 0.94, ?)", (ids[3], un_auto, v_jack.tobytes(), now_iso))
+        pconn.commit()
+    finally:
+        pconn.close()
+
+    # 1. Duplicate same-name clusters don't cancel each other out during Auto-Tag dry-run
+    dry = client.post("/api/photos/people/auto-tag", json={"threshold": 0.62, "dry_run": True})
+    assert dry.status_code == 200
+    assert dry.json()["matched_faces"] == 1
+
+    # 2. Consolidate existing duplicate "Jack" / "jack" rows into 1
+    con = client.post("/api/photos/people/consolidate-names")
+    assert con.status_code == 200
+    assert con.json()["merged_groups"] == 1
+    assert con.json()["merged_clusters"] == 1
+
+    ppl_mid = client.get("/api/photos/people").json()["people"]
+    jacks_mid = [p for p in ppl_mid if p["name"].lower() == "jack"]
+    assert len(jacks_mid) == 1
+    assert jacks_mid[0]["face_count"] == 2
+
+    # 3. Naming an unnamed cluster "Jack" auto-merges into existing Jack instead of creating a duplicate
+    ren = client.patch(f"/api/photos/people/{un_jack}", json={"name": "Jack"})
+    assert ren.status_code == 200
+    assert ren.json()["id"] == jacks_mid[0]["id"]
+    assert ren.json()["face_count"] == 3
+
+
+def test_curated_memories_empty_and_seeded(photos_env):
+    vault: Path = photos_env["vault_root"]
+    client: TestClient = photos_env["client"]
+
+    # 1. Empty vault returns empty memories cleanly
+    empty_res = client.get("/api/photos/memories")
+    assert empty_res.status_code == 200
+    assert empty_res.json() == {"memories": []}
+
+    # 2. Seed 9 photos in 2024 with distinct colors + favorites + location + named person
+    for idx in range(1, 10):
+        (vault / f"mem_{idx}.jpg").write_bytes(
+            _make_jpeg_bytes(
+                color=(20 * idx, 80 + idx * 10, 210 - idx * 12),
+                dt_str=f"2024:07:{10 + idx:02d} 14:30:00",
+            )
+        )
+    assert client.post("/api/photos/scan").status_code == 200
+    items = client.get("/api/photos/items", params={"limit": 20}).json()["items"]
+    assert len(items) == 9
+
+    for it in items[:3]:
+        client.patch(
+            f"/api/photos/items/{it['id']}",
+            json={"favorite": True, "rating": 5, "location_label": "Madison, Wisconsin"},
+        )
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    pconn = photos_db.get_photos_connection(vault)
+    try:
+        import numpy as np
+
+        vec = np.zeros(512, dtype=np.float32)
+        vec[12] = 1.0
+        pid_person = int(
+            pconn.execute(
+                "INSERT INTO photo_people (name, hidden, created_at, updated_at) VALUES ('Ella', 0, ?, ?)",
+                (now_iso, now_iso),
+            ).lastrowid
+        )
+        for it in items[:6]:
+            pconn.execute(
+                "INSERT INTO photo_faces (photo_id, person_id, bbox_json, embedding_blob, confidence, created_at) VALUES (?, ?, '[0.1,0.1,0.4,0.4]', ?, 0.98, ?)",
+                (it["id"], pid_person, vec.tobytes(), now_iso),
+            )
+        pconn.commit()
+    finally:
+        pconn.close()
+
+    res = client.get("/api/photos/memories", params={"limit": 6})
+    assert res.status_code == 200
+    memories = res.json()["memories"]
+    assert len(memories) >= 2
+    kinds = {m["kind"] for m in memories}
+    assert "year_best" in kinds
+    assert "person" in kinds
+    for mem in memories:
+        assert mem["id"]
+        assert mem["title"]
+        assert mem["cover_photo_id"] is not None
+        assert len(mem["items"]) >= 1
+        assert "filename" in mem["items"][0]
+
+
+def test_incremental_scan_newly_added_ids_and_scoped_face_scan(photos_env):
+    import numpy as np
+    from PIL import Image
+    from app.apps.photos import faces, indexer
+
+    vault: Path = photos_env["vault_root"]
+    client: TestClient = photos_env["client"]
+
+    # First batch of 2 new photos
+    (vault / "inc_a.jpg").write_bytes(_make_jpeg_bytes(color=(30, 140, 220), dt_str="2025:05:01 09:00:00"))
+    (vault / "inc_b.jpg").write_bytes(_make_jpeg_bytes(color=(210, 70, 50), dt_str="2025:05:02 09:00:00"))
+    res1 = indexer.scan_photos_library(vault)
+    assert res1["added"] == 2
+    assert len(res1["newly_added_photo_ids"]) == 2
+
+    # Second scan with 1 additional photo reports ONLY that new photo ID
+    (vault / "inc_c.jpg").write_bytes(_make_jpeg_bytes(color=(80, 190, 90), dt_str="2025:05:03 09:00:00"))
+    res2 = indexer.scan_photos_library(vault)
+    assert res2["added"] == 1
+    assert len(res2["newly_added_photo_ids"]) == 1
+    id_c = res2["newly_added_photo_ids"][0]
+
+    # Scoped scan_faces_batch runs detector ONLY on id_c
+    seen_stems: list[str] = []
+    v_unit = np.zeros(512, dtype=np.float32)
+    v_unit[3] = 1.0
+
+    def _scoped_detector(img_path: Path):
+        seen_stems.append(img_path.stem)
+        return [
+            {
+                "bbox": [0.2, 0.2, 0.5, 0.5],
+                "confidence": 0.99,
+                "embedding": v_unit,
+                "avatar": Image.new("RGB", (64, 64), (120, 140, 160)),
+            }
+        ]
+
+    f_res = faces.scan_faces_batch(
+        vault,
+        photo_ids=[id_c],
+        limit=10,
+        detector=_scoped_detector,
+    )
+    assert f_res["scanned"] == 1
+    assert f_res["faces_found"] == 1
+    assert seen_stems == [str(id_c)]
+
+    # Verify face is attached only to id_c via API
+    r_faces = client.get(f"/api/photos/items/{id_c}/faces")
+    assert r_faces.status_code == 200
+    assert len(r_faces.json()["faces"]) == 1
+
+
+

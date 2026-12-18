@@ -602,6 +602,19 @@ def init_chef_db(db_path: Optional[Path] = None) -> None:
                 );
 
                 CREATE INDEX IF NOT EXISTS idx_chef_pantry_loc ON chef_pantry_items(location, expires_on, item_name);
+
+                CREATE TABLE IF NOT EXISTS chef_barcode_cache (
+                    barcode TEXT PRIMARY KEY,
+                    item_name TEXT NOT NULL,
+                    brand TEXT NOT NULL DEFAULT '',
+                    amount REAL,
+                    unit TEXT NOT NULL DEFAULT '',
+                    aisle TEXT NOT NULL DEFAULT 'Other',
+                    location TEXT NOT NULL DEFAULT 'Pantry',
+                    image_url TEXT NOT NULL DEFAULT '',
+                    source TEXT NOT NULL DEFAULT 'manual',
+                    updated_at TEXT NOT NULL
+                );
                 """
             )
 
@@ -611,12 +624,23 @@ def init_chef_db(db_path: Optional[Path] = None) -> None:
             if "video_url" not in cols:
                 conn.execute("ALTER TABLE chef_recipes ADD COLUMN video_url TEXT NOT NULL DEFAULT ''")
 
+            plan_cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(chef_meal_plan)").fetchall()}
+            if "status" not in plan_cols:
+                conn.execute("ALTER TABLE chef_meal_plan ADD COLUMN status TEXT NOT NULL DEFAULT 'active'")
+            if "use_first" not in plan_cols:
+                conn.execute("ALTER TABLE chef_meal_plan ADD COLUMN use_first INTEGER NOT NULL DEFAULT 0")
+            if "groceries_synced_at" not in plan_cols:
+                conn.execute("ALTER TABLE chef_meal_plan ADD COLUMN groceries_synced_at TEXT")
+            if "cooked_at" not in plan_cols:
+                conn.execute("ALTER TABLE chef_meal_plan ADD COLUMN cooked_at TEXT")
+
             conn.executescript(
                 """
                 CREATE INDEX IF NOT EXISTS idx_chef_recipes_cal ON chef_recipes(calories, protein_g);
                 CREATE INDEX IF NOT EXISTS idx_chef_recipes_source ON chef_recipes(source_domain);
                 CREATE INDEX IF NOT EXISTS idx_chef_recipes_cuisine ON chef_recipes(cuisine);
                 CREATE INDEX IF NOT EXISTS idx_chef_recipes_type ON chef_recipes(source_type);
+                CREATE INDEX IF NOT EXISTS idx_chef_plan_status ON chef_meal_plan(status, use_first DESC, plan_date);
                 """
             )
 
@@ -1803,6 +1827,7 @@ def add_cook_log(
     notes: str = "",
     tweaks: str = "",
     photo_url: str = "",
+    auto_complete_hopper: bool = True,
 ) -> Optional[Dict[str, Any]]:
     rec = conn.execute("SELECT id, cook_count FROM chef_recipes WHERE id = ?", (recipe_id,)).fetchone()
     if rec is None:
@@ -1838,6 +1863,15 @@ def add_cook_log(
             """,
             (now_iso, now_iso, recipe_id),
         )
+    if auto_complete_hopper:
+        conn.execute(
+            """
+            UPDATE chef_meal_plan
+            SET status = 'cooked', cooked_at = ?, updated_at = ?
+            WHERE recipe_id = ? AND status = 'active'
+            """,
+            (now_iso, now_iso, recipe_id),
+        )
     conn.commit()
     row = conn.execute("SELECT * FROM chef_cook_logs WHERE id = ?", (cur.lastrowid,)).fetchone()
     return _row_to_cook_log(row)
@@ -1852,26 +1886,7 @@ def delete_cook_log(conn: sqlite3.Connection, recipe_id: int, log_id: int) -> bo
     return cur.rowcount > 0
 
 
-def list_meal_plan(
-    conn: sqlite3.Connection,
-    *,
-    start_date: Optional[str] = None,
-    end_date: Optional[str] = None,
-) -> List[Dict[str, Any]]:
-    params: List[Any] = []
-    clauses: List[str] = []
-    if start_date:
-        clauses.append("plan_date >= ?")
-        params.append(start_date)
-    if end_date:
-        clauses.append("plan_date <= ?")
-        params.append(end_date)
-    where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
-    rows = conn.execute(
-        f"SELECT * FROM chef_meal_plan {where} ORDER BY plan_date ASC, id ASC",
-        params,
-    ).fetchall()
-
+def _hydrate_meal_plan_rows(conn: sqlite3.Connection, rows: List[sqlite3.Row]) -> List[Dict[str, Any]]:
     recipe_ids = {int(r["recipe_id"]) for r in rows if r["recipe_id"] is not None}
     recipe_map: Dict[int, Dict[str, Any]] = {}
     if recipe_ids:
@@ -1882,13 +1897,14 @@ def list_meal_plan(
         ).fetchall():
             recipe_map[int(rr["id"])] = _row_to_recipe(rr)
 
+    row_keys = set(rows[0].keys()) if rows else set()
     out: List[Dict[str, Any]] = []
     for r in rows:
         rid = int(r["recipe_id"]) if r["recipe_id"] is not None else None
         out.append(
             {
                 "id": int(r["id"]),
-                "plan_date": str(r["plan_date"]),
+                "plan_date": str(r["plan_date"] or ""),
                 "meal_slot": str(r["meal_slot"] or "dinner"),
                 "recipe_id": rid,
                 "custom_title": str(r["custom_title"] or ""),
@@ -1896,6 +1912,10 @@ def list_meal_plan(
                 "prep_reminder_time": str(r["prep_reminder_time"] or ""),
                 "prep_reminder_text": str(r["prep_reminder_text"] or ""),
                 "notes": str(r["notes"] or ""),
+                "status": str(r["status"] or "active") if "status" in row_keys else "active",
+                "use_first": bool(r["use_first"]) if "use_first" in row_keys else False,
+                "groceries_synced_at": r["groceries_synced_at"] if "groceries_synced_at" in row_keys else None,
+                "cooked_at": r["cooked_at"] if "cooked_at" in row_keys else None,
                 "created_at": str(r["created_at"]),
                 "updated_at": str(r["updated_at"]),
                 "recipe": recipe_map.get(rid) if rid is not None else None,
@@ -1904,40 +1924,80 @@ def list_meal_plan(
     return out
 
 
+def list_meal_plan(
+    conn: sqlite3.Connection,
+    *,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    status: Optional[str] = None,
+) -> List[Dict[str, Any]]:
+    params: List[Any] = []
+    clauses: List[str] = []
+    if start_date:
+        clauses.append("plan_date >= ?")
+        params.append(start_date)
+    if end_date:
+        clauses.append("plan_date <= ?")
+        params.append(end_date)
+    if status:
+        clauses.append("status = ?")
+        params.append(status)
+    where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    rows = conn.execute(
+        f"SELECT * FROM chef_meal_plan {where} ORDER BY plan_date ASC, id ASC",
+        params,
+    ).fetchall()
+    return _hydrate_meal_plan_rows(conn, rows)
+
+
 def create_meal_plan_entry(conn: sqlite3.Connection, payload: Dict[str, Any]) -> Dict[str, Any]:
     now_iso = datetime.now(timezone.utc).isoformat()
     plan_date = str(payload.get("plan_date") or "").strip()
-    if not plan_date:
-        raise ValueError("plan_date is required (YYYY-MM-DD).")
     rid = payload.get("recipe_id")
+    custom_title = str(payload.get("custom_title") or "").strip()
+    if rid is None and not custom_title:
+        raise ValueError("Either recipe_id or custom_title is required.")
     if rid is not None:
         if conn.execute("SELECT 1 FROM chef_recipes WHERE id = ?", (int(rid),)).fetchone() is None:
             raise ValueError(f"Recipe #{rid} not found.")
+    status = str(payload.get("status") or "active").strip().lower()
+    if status not in ("active", "cooked"):
+        status = "active"
+    use_first = 1 if payload.get("use_first") else 0
+    cooked_at = payload.get("cooked_at") or (now_iso if status == "cooked" else None)
     cur = conn.execute(
         """
         INSERT INTO chef_meal_plan (
             plan_date, meal_slot, recipe_id, custom_title, servings,
-            prep_reminder_time, prep_reminder_text, notes, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            prep_reminder_time, prep_reminder_text, notes,
+            status, use_first, groceries_synced_at, cooked_at,
+            created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             plan_date,
             str(payload.get("meal_slot") or "dinner").strip().lower() or "dinner",
             int(rid) if rid is not None else None,
-            str(payload.get("custom_title") or "").strip(),
+            custom_title,
             max(1, int(payload.get("servings") or 4)),
             str(payload.get("prep_reminder_time") or "").strip(),
             str(payload.get("prep_reminder_text") or "").strip(),
             str(payload.get("notes") or "").strip(),
+            status,
+            use_first,
+            payload.get("groceries_synced_at"),
+            cooked_at,
             now_iso,
             now_iso,
         ),
     )
     conn.commit()
-    rows = list_meal_plan(conn)
-    for item in rows:
-        if item["id"] == int(cur.lastrowid):
-            return item
+    rows = _hydrate_meal_plan_rows(
+        conn,
+        conn.execute("SELECT * FROM chef_meal_plan WHERE id = ?", (int(cur.lastrowid),)).fetchall(),
+    )
+    if rows:
+        return rows[0]
     raise RuntimeError("Inserted meal plan entry not found")
 
 
@@ -1946,20 +2006,30 @@ def update_meal_plan_entry(conn: sqlite3.Connection, entry_id: int, updates: Dic
     if row is None:
         return None
     merged = dict(row)
+    nullable_fields = {"groceries_synced_at", "cooked_at", "recipe_id"}
     for k, v in updates.items():
-        if v is not None:
+        if k in nullable_fields or v is not None:
             merged[k] = v
     now_iso = datetime.now(timezone.utc).isoformat()
+    status = str(merged.get("status") or "active").strip().lower()
+    if status not in ("active", "cooked"):
+        status = "active"
+    cooked_at = merged.get("cooked_at")
+    if "status" in updates and status == "cooked" and not cooked_at:
+        cooked_at = now_iso
+    elif "status" in updates and status == "active" and "cooked_at" not in updates:
+        cooked_at = None
     conn.execute(
         """
         UPDATE chef_meal_plan SET
             plan_date = ?, meal_slot = ?, recipe_id = ?, custom_title = ?,
             servings = ?, prep_reminder_time = ?, prep_reminder_text = ?,
-            notes = ?, updated_at = ?
+            notes = ?, status = ?, use_first = ?, groceries_synced_at = ?,
+            cooked_at = ?, updated_at = ?
         WHERE id = ?
         """,
         (
-            str(merged["plan_date"]),
+            str(merged.get("plan_date") or "").strip(),
             str(merged.get("meal_slot") or "dinner").strip().lower(),
             int(merged["recipe_id"]) if merged.get("recipe_id") is not None else None,
             str(merged.get("custom_title") or "").strip(),
@@ -1967,21 +2037,210 @@ def update_meal_plan_entry(conn: sqlite3.Connection, entry_id: int, updates: Dic
             str(merged.get("prep_reminder_time") or "").strip(),
             str(merged.get("prep_reminder_text") or "").strip(),
             str(merged.get("notes") or "").strip(),
+            status,
+            1 if merged.get("use_first") else 0,
+            merged.get("groceries_synced_at"),
+            cooked_at,
             now_iso,
             entry_id,
         ),
     )
     conn.commit()
-    for item in list_meal_plan(conn):
-        if item["id"] == entry_id:
-            return item
-    return None
+    rows = _hydrate_meal_plan_rows(
+        conn,
+        conn.execute("SELECT * FROM chef_meal_plan WHERE id = ?", (entry_id,)).fetchall(),
+    )
+    return rows[0] if rows else None
 
 
 def delete_meal_plan_entry(conn: sqlite3.Connection, entry_id: int) -> bool:
     cur = conn.execute("DELETE FROM chef_meal_plan WHERE id = ?", (entry_id,))
     conn.commit()
     return cur.rowcount > 0
+
+
+def get_dinner_hopper(conn: sqlite3.Connection) -> Dict[str, Any]:
+    active_rows = conn.execute(
+        """
+        SELECT * FROM chef_meal_plan
+        WHERE status = 'active'
+        ORDER BY use_first DESC,
+                 CASE WHEN plan_date != '' THEN 0 ELSE 1 END ASC,
+                 plan_date ASC,
+                 id DESC
+        """
+    ).fetchall()
+    active = _hydrate_meal_plan_rows(conn, active_rows)
+
+    cooked_rows = conn.execute(
+        """
+        SELECT * FROM chef_meal_plan
+        WHERE status = 'cooked'
+        ORDER BY COALESCE(cooked_at, updated_at) DESC, id DESC
+        LIMIT 12
+        """
+    ).fetchall()
+    cooked_recent = _hydrate_meal_plan_rows(conn, cooked_rows)
+
+    active_recipe_ids = {int(it["recipe_id"]) for it in active if it.get("recipe_id") is not None}
+    rotation_rows = conn.execute(
+        """
+        SELECT * FROM chef_recipes
+        WHERE favorite = 1 OR COALESCE(cook_count, 0) > 0
+        ORDER BY favorite DESC, COALESCE(cook_count, 0) DESC, COALESCE(rating, 0) DESC, updated_at DESC
+        LIMIT 30
+        """
+    ).fetchall()
+    rotation = [_row_to_recipe(r) for r in rotation_rows if int(r["id"]) not in active_recipe_ids]
+    if len(rotation) < 6:
+        seen_ids = active_recipe_ids | {int(r["id"]) for r in rotation}
+        fallback_rows = conn.execute(
+            """
+            SELECT * FROM chef_recipes
+            WHERE source_type != 'dataset'
+            ORDER BY favorite DESC, COALESCE(rating, 0) DESC, updated_at DESC
+            LIMIT 24
+            """
+        ).fetchall()
+        for r in fallback_rows:
+            if int(r["id"]) not in seen_ids:
+                rotation.append(_row_to_recipe(r))
+                seen_ids.add(int(r["id"]))
+            if len(rotation) >= 12:
+                break
+    rotation = rotation[:12]
+
+    unsynced_count = sum(
+        1 for it in active if it.get("recipe_id") is not None and not it.get("groceries_synced_at")
+    )
+    pinned_count = sum(1 for it in active if bool(str(it.get("plan_date") or "").strip()))
+    return {
+        "active": active,
+        "cooked_recent": cooked_recent,
+        "rotation": rotation,
+        "unsynced_count": unsynced_count,
+        "pinned_count": pinned_count,
+    }
+
+
+def mark_hopper_entry_cooked(
+    conn: sqlite3.Connection,
+    entry_id: int,
+    *,
+    log_cook: bool = True,
+) -> Optional[Dict[str, Any]]:
+    row = conn.execute("SELECT * FROM chef_meal_plan WHERE id = ?", (entry_id,)).fetchone()
+    if row is None:
+        return None
+    now_iso = datetime.now(timezone.utc).isoformat()
+    conn.execute(
+        """
+        UPDATE chef_meal_plan
+        SET status = 'cooked', cooked_at = ?, updated_at = ?
+        WHERE id = ?
+        """,
+        (now_iso, now_iso, entry_id),
+    )
+    conn.commit()
+    if log_cook and row["recipe_id"] is not None:
+        add_cook_log(
+            conn,
+            int(row["recipe_id"]),
+            notes="Cooked from Dinner Hopper",
+            auto_complete_hopper=False,
+        )
+    rows = _hydrate_meal_plan_rows(
+        conn,
+        conn.execute("SELECT * FROM chef_meal_plan WHERE id = ?", (entry_id,)).fetchall(),
+    )
+    return rows[0] if rows else None
+
+
+def readd_hopper_entry(conn: sqlite3.Connection, entry_id: int) -> Optional[Dict[str, Any]]:
+    row = conn.execute("SELECT * FROM chef_meal_plan WHERE id = ?", (entry_id,)).fetchone()
+    if row is None:
+        return None
+    rid = int(row["recipe_id"]) if row["recipe_id"] is not None else None
+    if rid is not None:
+        if conn.execute("SELECT 1 FROM chef_recipes WHERE id = ?", (rid,)).fetchone() is None:
+            rid = None
+    return create_meal_plan_entry(
+        conn,
+        {
+            "plan_date": "",
+            "meal_slot": str(row["meal_slot"] or "dinner"),
+            "recipe_id": rid,
+            "custom_title": str(row["custom_title"] or ""),
+            "servings": int(row["servings"] or 4),
+            "notes": str(row["notes"] or ""),
+            "status": "active",
+            "use_first": False,
+        },
+    )
+
+
+def sync_hopper_to_grocery_list(
+    conn: sqlite3.Connection,
+    *,
+    entry_ids: Optional[List[int]] = None,
+    force_all: bool = False,
+    clear_checked_first: bool = False,
+) -> Dict[str, Any]:
+    if clear_checked_first:
+        clear_checked_groceries(conn)
+    active_rows = conn.execute(
+        "SELECT * FROM chef_meal_plan WHERE status = 'active' ORDER BY use_first DESC, id ASC"
+    ).fetchall()
+    active_entries = _hydrate_meal_plan_rows(conn, active_rows)
+
+    skipped_already_synced = 0
+    if entry_ids:
+        wanted = {int(eid) for eid in entry_ids}
+        candidates = [it for it in active_entries if int(it["id"]) in wanted]
+    elif force_all:
+        candidates = active_entries
+    else:
+        candidates = []
+        for it in active_entries:
+            if it.get("groceries_synced_at"):
+                if it.get("recipe_id") is not None:
+                    skipped_already_synced += 1
+            else:
+                candidates.append(it)
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    recipes_processed = 0
+    entries_synced = 0
+    skipped_custom = 0
+    ingredients_added = 0
+
+    for entry in candidates:
+        rid = entry.get("recipe_id")
+        if rid is None or entry.get("recipe") is None:
+            skipped_custom += 1
+            continue
+        res = add_recipe_to_grocery_list(
+            conn,
+            int(rid),
+            target_servings=int(entry.get("servings") or 4),
+        )
+        conn.execute(
+            "UPDATE chef_meal_plan SET groceries_synced_at = ?, updated_at = ? WHERE id = ?",
+            (now_iso, now_iso, int(entry["id"])),
+        )
+        recipes_processed += 1
+        entries_synced += 1
+        ingredients_added += int(res["added_count"])
+
+    conn.commit()
+    return {
+        "recipes_processed": recipes_processed,
+        "entries_synced": entries_synced,
+        "skipped_already_synced": skipped_already_synced,
+        "skipped_custom": skipped_custom,
+        "ingredients_added": ingredients_added,
+        "items": list_grocery_items(conn),
+    }
 
 
 def list_grocery_items(conn: sqlite3.Connection) -> List[Dict[str, Any]]:
@@ -2199,6 +2458,175 @@ def format_grocery_list_for_telegram(conn: sqlite3.Connection) -> str:
             lines.append(f"  [ ] {prefix}{it['item_name']}")
         lines.append("")
     return "\n".join(lines).strip()
+
+
+def format_hopper_for_telegram(conn: sqlite3.Connection) -> str:
+    hopper = get_dinner_hopper(conn)
+    active = hopper.get("active") or []
+    if not active:
+        return "🍽️ Dinner Hopper is empty — add some dinners in Chef first!"
+
+    lines = [f"🍽️ Tonight's Dinner Hopper ({len(active)} stocked)", ""]
+    for item in active:
+        rec = item.get("recipe")
+        title = (rec or {}).get("title") or item.get("custom_title") or "Dinner"
+        prefix = "🔥 [USE FIRST] " if item.get("use_first") else "• "
+        meta_parts = []
+        if rec and rec.get("total_minutes"):
+            meta_parts.append(f"{rec['total_minutes']}m")
+        meta_parts.append(f"{int(item.get('servings') or 4)} srv")
+        if item.get("plan_date"):
+            meta_parts.append(f"📌 {item['plan_date']}")
+        if item.get("groceries_synced_at"):
+            meta_parts.append("✓ groceries")
+        meta = f" ({' · '.join(meta_parts)})" if meta_parts else ""
+        lines.append(f"{prefix}{title}{meta}")
+    return "\n".join(lines).strip()
+
+
+def normalize_barcode(raw: str) -> str:
+    digits = re.sub(r"\D+", "", str(raw or "").strip())
+    if not (6 <= len(digits) <= 14):
+        raise ValueError("Barcode must contain 6 to 14 digits.")
+    return digits
+
+
+_UNIT_ALIAS_MAP = {
+    "ounce": "oz",
+    "ounces": "oz",
+    "fl oz": "fl oz",
+    "fl. oz": "fl oz",
+    "fl oz.": "fl oz",
+    "fluid ounce": "fl oz",
+    "fluid ounces": "fl oz",
+    "gram": "g",
+    "grams": "g",
+    "kilogram": "kg",
+    "kilograms": "kg",
+    "pound": "lb",
+    "pounds": "lb",
+    "lbs": "lb",
+    "liter": "L",
+    "liters": "L",
+    "litre": "L",
+    "litres": "L",
+    "ml": "ml",
+    "milliliter": "ml",
+    "milliliters": "ml",
+    "count": "ct",
+    "ct": "ct",
+    "pack": "pack",
+    "packs": "pack",
+    "cans": "can",
+    "bottles": "bottle",
+    "jars": "jar",
+    "bags": "bag",
+    "boxes": "box",
+}
+
+
+def parse_product_quantity(raw_qty: str) -> Tuple[Optional[float], str]:
+    text = re.sub(r"\s+", " ", (raw_qty or "").strip())
+    if not text:
+        return 1.0, ""
+    # Handle leading multipack like "4 x 150 g" -> extract first unit pair cleanly
+    m = re.search(
+        r"(\d+(?:\.\d+)?)\s*(fl\.?\s*oz\.?|fluid\s+ounces?|ounces?|oz\.?|pounds?|lbs?|grams?|g|kilograms?|kg|milliliters?|ml|liters?|litres?|l|count|ct|packs?|cans?|bottles?|jars?|bags?|boxes?)\b",
+        text,
+        flags=re.IGNORECASE,
+    )
+    if m:
+        amt = float(m.group(1))
+        raw_u = re.sub(r"\s+", " ", m.group(2).strip().lower()).rstrip(".")
+        unit = _UNIT_ALIAS_MAP.get(raw_u, raw_u)
+        return round(amt, 3), unit
+    m_num = re.match(r"^\s*(\d+(?:\.\d+)?)\s*$", text)
+    if m_num:
+        return round(float(m_num.group(1)), 3), ""
+    return 1.0, ""
+
+
+def _row_to_barcode_cache(row: sqlite3.Row) -> Dict[str, Any]:
+    return {
+        "barcode": str(row["barcode"]),
+        "item_name": str(row["item_name"]),
+        "brand": str(row["brand"] or ""),
+        "amount": float(row["amount"]) if row["amount"] is not None else 1.0,
+        "unit": str(row["unit"] or ""),
+        "aisle": str(row["aisle"] or "Other"),
+        "location": str(row["location"] or "Pantry"),
+        "image_url": str(row["image_url"] or ""),
+        "source": str(row["source"] or "manual"),
+        "updated_at": str(row["updated_at"]),
+    }
+
+
+def get_cached_barcode(conn: sqlite3.Connection, raw_barcode: str) -> Optional[Dict[str, Any]]:
+    code = normalize_barcode(raw_barcode)
+    row = conn.execute(
+        "SELECT * FROM chef_barcode_cache WHERE barcode = ?",
+        (code,),
+    ).fetchone()
+    return _row_to_barcode_cache(row) if row is not None else None
+
+
+def upsert_cached_barcode(
+    conn: sqlite3.Connection,
+    *,
+    barcode: str,
+    item_name: str,
+    brand: str = "",
+    amount: Optional[float] = None,
+    unit: str = "",
+    aisle: Optional[str] = None,
+    location: Optional[str] = None,
+    image_url: str = "",
+    source: str = "manual",
+) -> Dict[str, Any]:
+    code = normalize_barcode(barcode)
+    clean_name = re.sub(r"\s+", " ", (item_name or "").strip())
+    if not clean_name:
+        raise ValueError("Item name is required to cache a barcode.")
+    target_aisle = classify_aisle(clean_name, aisle)
+    target_loc = (
+        location.strip()
+        if location and location.strip() in VALID_PANTRY_LOCATIONS
+        else infer_pantry_location(clean_name, target_aisle)
+    )
+    now_iso = datetime.now(timezone.utc).isoformat()
+    amt_val = round(float(amount), 3) if amount is not None else 1.0
+    conn.execute(
+        """
+        INSERT INTO chef_barcode_cache (
+            barcode, item_name, brand, amount, unit, aisle, location, image_url, source, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(barcode) DO UPDATE SET
+            item_name = excluded.item_name,
+            brand = excluded.brand,
+            amount = excluded.amount,
+            unit = excluded.unit,
+            aisle = excluded.aisle,
+            location = excluded.location,
+            image_url = CASE WHEN excluded.image_url != '' THEN excluded.image_url ELSE chef_barcode_cache.image_url END,
+            source = excluded.source,
+            updated_at = excluded.updated_at
+        """,
+        (
+            code,
+            clean_name,
+            (brand or "").strip(),
+            amt_val,
+            (unit or "").strip(),
+            target_aisle,
+            target_loc,
+            (image_url or "").strip(),
+            (source or "manual").strip(),
+            now_iso,
+        ),
+    )
+    conn.commit()
+    row = conn.execute("SELECT * FROM chef_barcode_cache WHERE barcode = ?", (code,)).fetchone()
+    return _row_to_barcode_cache(row)  # type: ignore[arg-type]
 
 
 VALID_PANTRY_LOCATIONS: List[str] = ["Fridge", "Freezer", "Pantry", "Spice Rack"]

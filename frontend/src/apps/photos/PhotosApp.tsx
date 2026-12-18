@@ -6,12 +6,13 @@ import {
   CalendarClock,
   Camera,
   CheckSquare,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
-  Film,
   FolderPlus,
   Heart,
   LayoutGrid,
+  Layers,
   Maximize2,
   Minimize2,
   PanelLeftClose,
@@ -19,34 +20,38 @@ import {
   Pause,
   Play,
   RefreshCw,
-  RotateCcw,
+  ScanSearch,
   Search,
+  Settings,
   Shuffle,
+  Sliders,
   SlidersHorizontal,
   Sparkles,
   Square,
   Table2,
   Trash2,
   Tv,
+  Upload,
+  Wrench,
   X,
 } from "lucide-react";
+import { coreApi } from "../../core/api";
 import { StandardAgentWorkspace } from "../../core/components/StandardAgentWorkspace";
-import type { AppShellProps } from "../../core/types";
+import type { AppShellProps, BackgroundJobRuntimeStatus } from "../../core/types";
 import { photosApi } from "./api";
-import { DarkroomStudioView } from "./components/DarkroomStudioView";
-import { PhotoAiLabView } from "./components/PhotoAiLabView";
 import { PhotoAlbumsFoldersView } from "./components/PhotoAlbumsFoldersView";
 import { PhotoCastModal } from "./components/PhotoCastModal";
-import { PhotoCullDuplicatesView } from "./components/PhotoCullDuplicatesView";
+import { PhotoCullDuplicatesView, type CleanupSubTab } from "./components/PhotoCullDuplicatesView";
 import { PhotoDateRepairModal } from "./components/PhotoDateRepairModal";
+import { PhotoEditModal, type EditModalMode } from "./components/PhotoEditModal";
 import { PhotoExploreView } from "./components/PhotoExploreView";
-import { PhotoFilmstripLoupeView } from "./components/PhotoFilmstripLoupeView";
 import { PhotoFolderSidebar } from "./components/PhotoFolderSidebar";
-import { PhotoImportDropView } from "./components/PhotoImportDropView";
+import { PhotoImportModal } from "./components/PhotoImportModal";
 import { PhotoLightboxModal } from "./components/PhotoLightboxModal";
+import { PhotoMemoriesStrip } from "./components/PhotoMemoriesStrip";
+import { PhotoMemorySlideshowModal } from "./components/PhotoMemorySlideshowModal";
 import { PhotoMetadataTableView } from "./components/PhotoMetadataTableView";
-import { PhotoSpotlightBanner, type TimelineSpotlight } from "./components/PhotoSpotlightBanner";
-import { PhotoWorldMapView } from "./components/PhotoWorldMapView";
+import { PhotoSimilarDrawer } from "./components/PhotoSimilarDrawer";
 import { VirtualizedPhotoGrid } from "./components/VirtualizedPhotoGrid";
 import type {
   CastFilterPreset,
@@ -58,7 +63,7 @@ import type {
   PhotoGroupBy,
   PhotoItem,
   PhotoLibraryStats,
-  PhotoPerson,
+  PhotoMemoryCard,
   PhotoSortBy,
   PhotoSortDir,
   PhotosTab,
@@ -85,21 +90,52 @@ function writePref(key: string, val: string): void {
   }
 }
 
+const SHORT_MONTHS: Record<string, string> = {
+  "01": "Jan",
+  "02": "Feb",
+  "03": "Mar",
+  "04": "Apr",
+  "05": "May",
+  "06": "Jun",
+  "07": "Jul",
+  "08": "Aug",
+  "09": "Sep",
+  "10": "Oct",
+  "11": "Nov",
+  "12": "Dec",
+};
+
+function formatYearMonthLabel(ym: string): string {
+  const parts = (ym || "").split("-");
+  if (parts.length !== 2) return ym;
+  const mon = SHORT_MONTHS[parts[1]] || parts[1];
+  return `${mon} ${parts[0]}`;
+}
+
 export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigateHash }) => {
   const [stats, setStats] = useState<PhotoLibraryStats | null>(null);
   const [albums, setAlbums] = useState<PhotoAlbum[]>([]);
   const [folders, setFolders] = useState<PhotoFolderNode[]>([]);
   const [buckets, setBuckets] = useState<TimelineBucket[]>([]);
+  const [bucketsLoaded, setBucketsLoaded] = useState(false);
   const [facets, setFacets] = useState<PhotoFacetsResponse | null>(null);
-  const [namedPeople, setNamedPeople] = useState<PhotoPerson[]>([]);
-
-  const [spotlight, setSpotlight] = useState<TimelineSpotlight | null>(null);
-  const [spotlightShuffling, setSpotlightShuffling] = useState(false);
-  const [spotlightDismissed, setSpotlightDismissed] = useState(false);
-  const [spotlightLightboxItem, setSpotlightLightboxItem] = useState<PhotoItem | null>(null);
   const prevTabRef = useRef<string>(activeTab || "photos_timeline");
-  const initialSpotlightFiredRef = useRef(false);
-  const skipNextSpotlightRef = useRef(false);
+  const initialRandomJumpDoneRef = useRef(false);
+  const skipNextRandomJumpRef = useRef(false);
+  const lastRandomYmRef = useRef("");
+  const [memories, setMemories] = useState<PhotoMemoryCard[]>([]);
+  const [memoriesHidden, setMemoriesHidden] = useState<boolean>(
+    () => readPref<string>("darkroom_memories_hidden", "0") === "1"
+  );
+  const [activeMemory, setActiveMemory] = useState<PhotoMemoryCard | null>(null);
+  const [adHocLightboxItem, setAdHocLightboxItem] = useState<PhotoItem | null>(null);
+  const [syncJob, setSyncJob] = useState<BackgroundJobRuntimeStatus | null>(null);
+
+  const [exploreNav, setExploreNav] = useState<{
+    subTab: "people" | "places" | "subjects";
+    placesMode: "map" | "cards";
+  }>({ subTab: "people", placesMode: "map" });
+  const [cleanupSubTab, setCleanupSubTab] = useState<CleanupSubTab>("bursts");
 
   const [items, setItems] = useState<PhotoItem[]>([]);
   const [total, setTotal] = useState(0);
@@ -142,8 +178,6 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
   const [dateTo, setDateTo] = useState("");
   const [noGpsOnly, setNoGpsOnly] = useState(false);
   const [noCameraExif, setNoCameraExif] = useState(false);
-  const [viewingTrash, setViewingTrash] = useState(false);
-  const [confirmEmptyTrash, setConfirmEmptyTrash] = useState(false);
 
   // Sorting & Viewing Controls (persisted)
   const [sortBy, setSortBy] = useState<PhotoSortBy>(() =>
@@ -154,15 +188,16 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
   );
   const [randomSeed, setRandomSeed] = useState<number>(() => Math.floor(Math.random() * 99991) + 1);
   const [viewLayout, setViewLayout] = useState<PhotoViewLayout>(() =>
-    readPref<PhotoViewLayout>("darkroom_view_layout", "grid")
+    readPref<string>("darkroom_view_layout", "grid") === "table" ? "table" : "grid"
   );
   const [densityCols, setDensityCols] = useState<number>(() => {
     const n = Number(readPref("darkroom_density_cols", "5"));
     return Number.isFinite(n) && n >= 2 && n <= 10 ? n : 5;
   });
-  const [aspectMode, setAspectMode] = useState<PhotoAspectMode>(() =>
-    readPref<PhotoAspectMode>("darkroom_aspect_mode", "cover")
-  );
+  const [aspectMode, setAspectMode] = useState<PhotoAspectMode>(() => {
+    const v = readPref<string>("darkroom_aspect_mode_v2", "justified");
+    return v === "cover" || v === "contain" || v === "justified" ? v : "justified";
+  });
   const [groupBy, setGroupBy] = useState<PhotoGroupBy>(() =>
     readPref<PhotoGroupBy>("darkroom_group_by", "none")
   );
@@ -174,20 +209,30 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
   );
   const [viewPopoverOpen, setViewPopoverOpen] = useState(false);
   const viewPopoverRef = useRef<HTMLDivElement | null>(null);
+  const [toolsOpen, setToolsOpen] = useState(false);
+  const toolsRef = useRef<HTMLDivElement | null>(null);
+  const [searchFocused, setSearchFocused] = useState(false);
+  const searchRef = useRef<HTMLDivElement | null>(null);
 
-  // Interactive Selection, Lightbox, Date Repair, Studio & AI Lab focus
+  // Interactive Selection, Lightbox, Date Repair, Unified Edit & Import Modals
   const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
   const lastSelectedIdxRef = useRef<number | null>(null);
   const [lightboxId, setLightboxId] = useState<number | null>(null);
   const [cullRefreshToken, setCullRefreshToken] = useState(0);
   const [repairModalOpen, setRepairModalOpen] = useState(false);
-  const [studioItem, setStudioItem] = useState<PhotoItem | null>(null);
-  const [aiLabItem, setAiLabItem] = useState<PhotoItem | null>(null);
+  const [editModal, setEditModal] = useState<{
+    open: boolean;
+    mode: EditModalMode;
+    item: PhotoItem | null;
+  }>({ open: false, mode: "adjust", item: null });
+  const [importModalOpen, setImportModalOpen] = useState(false);
+  const [similarAnchorItem, setSimilarAnchorItem] = useState<PhotoItem | null>(null);
   const [batchAlbumId, setBatchAlbumId] = useState<string>("");
   const [castModal, setCastModal] = useState<{
     open: boolean;
     photoIds: number[];
     label?: string;
+    initialSource?: string;
     initialFilter?: CastFilterPreset | null;
   }>({
     open: false,
@@ -218,20 +263,32 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
   useEffect(() => writePref("darkroom_sort_dir", sortDir), [sortDir]);
   useEffect(() => writePref("darkroom_view_layout", viewLayout), [viewLayout]);
   useEffect(() => writePref("darkroom_density_cols", String(densityCols)), [densityCols]);
-  useEffect(() => writePref("darkroom_aspect_mode", aspectMode), [aspectMode]);
+  useEffect(() => writePref("darkroom_aspect_mode_v2", aspectMode), [aspectMode]);
   useEffect(() => writePref("darkroom_group_by", groupBy), [groupBy]);
   useEffect(() => writePref("darkroom_caption_mode", captionMode), [captionMode]);
   useEffect(() => writePref("darkroom_sidebar_open", sidebarOpen ? "1" : "0"), [sidebarOpen]);
+  useEffect(() => writePref("darkroom_memories_hidden", memoriesHidden ? "1" : "0"), [memoriesHidden]);
 
   useEffect(() => {
-    if (!viewPopoverOpen) return;
+    if (!viewPopoverOpen && !toolsOpen && !searchFocused) return;
     const onDocDown = (e: MouseEvent) => {
-      if (viewPopoverRef.current && !viewPopoverRef.current.contains(e.target as Node)) {
+      const target = e.target as Node;
+      if (viewPopoverOpen && viewPopoverRef.current && !viewPopoverRef.current.contains(target)) {
         setViewPopoverOpen(false);
+      }
+      if (toolsOpen && toolsRef.current && !toolsRef.current.contains(target)) {
+        setToolsOpen(false);
+      }
+      if (searchFocused && searchRef.current && !searchRef.current.contains(target)) {
+        setSearchFocused(false);
       }
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setViewPopoverOpen(false);
+      if (e.key === "Escape") {
+        setViewPopoverOpen(false);
+        setToolsOpen(false);
+        setSearchFocused(false);
+      }
     };
     document.addEventListener("mousedown", onDocDown);
     document.addEventListener("keydown", onKey);
@@ -239,21 +296,46 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
       document.removeEventListener("mousedown", onDocDown);
       document.removeEventListener("keydown", onKey);
     };
-  }, [viewPopoverOpen]);
+  }, [viewPopoverOpen, toolsOpen, searchFocused]);
 
-  // Sync URL query params like ?on_this_day=1&id=12
+  // Sync URL query params and legacy hash shortcuts (#/photos/map, #/photos/import, #/photos/studio, #/photos/ai-lab)
   useEffect(() => {
-    const qIdx = hash.indexOf("?");
+    const clean = (hash || "").split("?")[0].trim().toLowerCase().replace(/\/+$/, "");
+    if (clean === "#/photos/map") {
+      setExploreNav({ subTab: "places", placesMode: "map" });
+    } else if (clean === "#/photos/import") {
+      setImportModalOpen(true);
+    } else if (clean === "#/photos/studio") {
+      setEditModal((prev) => ({ open: true, mode: "adjust", item: prev.item }));
+    } else if (clean === "#/photos/ai-lab") {
+      setEditModal((prev) => ({ open: true, mode: "ai-lab", item: prev.item }));
+    }
+
+    const qIdx = (hash || "").indexOf("?");
     if (qIdx < 0) return;
     const sp = new URLSearchParams(hash.slice(qIdx + 1));
     if (sp.get("on_this_day") === "1") setOnThisDay(true);
     const openId = Number(sp.get("id") || 0);
     if (openId > 0) setLightboxId(openId);
+    const sub = sp.get("sub");
+    if (clean === "#/photos/cull" && (sub === "bursts" || sub === "blurry" || sub === "docs" || sub === "trash")) {
+      setCleanupSubTab(sub);
+    }
   }, [hash]);
+
+  const loadSyncStatus = useCallback(() => {
+    coreApi
+      .getSystemJobs()
+      .then((res) => {
+        const job = (res.jobs || []).find((j) => j.id === "photos_library_scan") ?? null;
+        setSyncJob(job);
+      })
+      .catch(() => {});
+  }, []);
 
   const loadMetadata = useCallback(async () => {
     try {
-      const [st, albs, flds, bkts, fct, ppl] = await Promise.all([
+      const [st, albs, flds, bkts, fct, memRes] = await Promise.all([
         photosApi.getStatus(),
         photosApi.listAlbums(),
         photosApi.getFolders(),
@@ -262,20 +344,21 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
           favorites_only: favoritesOnly,
         }),
         photosApi.getFacets(),
-        photosApi.listPeople(false).catch(() => null),
+        photosApi.getMemories(6).catch(() => ({ memories: [] })),
       ]);
       setStats(st);
       setAlbums(albs);
       setFolders(flds);
       setBuckets(bkts);
       setFacets(fct);
-      if (ppl) {
-        setNamedPeople((ppl.people || []).filter((p) => Boolean(p.name.trim()) && p.photo_count > 0));
-      }
+      setMemories(memRes.memories || []);
+      loadSyncStatus();
     } catch {
       // non-fatal
+    } finally {
+      setBucketsLoaded(true);
     }
-  }, [mediaFilter, favoritesOnly]);
+  }, [mediaFilter, favoritesOnly, loadSyncStatus]);
 
   const buildQueryBase = useCallback(
     () => ({
@@ -299,7 +382,7 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
       date_to: dateTo || undefined,
       has_gps: noGpsOnly ? false : undefined,
       no_camera_exif: noCameraExif || undefined,
-      trashed: viewingTrash,
+      trashed: false,
       sort_by: sortBy,
       sort_dir: sortDir,
       random_seed: sortBy === "random" ? randomSeed : undefined,
@@ -325,7 +408,6 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
       dateTo,
       noGpsOnly,
       noCameraExif,
-      viewingTrash,
       sortBy,
       sortDir,
       randomSeed,
@@ -388,13 +470,114 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
     }
   }, [buildQueryBase, loadingPrev, windowOffset]);
 
+  const isCustomMediaFilter = mediaFilter !== "" && mediaFilter !== "photo";
+
+  const hasAnyFilter = Boolean(
+    searchQ ||
+      albumId != null ||
+      folderFilter ||
+      isCustomMediaFilter ||
+      favoritesOnly ||
+      onThisDay ||
+      hasEditsOnly ||
+      creationsOnly ||
+      minRating > 0 ||
+      flagFilter ||
+      hideRejects ||
+      cameraFilter ||
+      locationFilter ||
+      personId != null ||
+      sceneFilter ||
+      tagFilter ||
+      dateFrom ||
+      dateTo ||
+      noGpsOnly ||
+      noCameraExif
+  );
+
+  const tab = (activeTab || "photos_timeline") as PhotosTab;
+
+  const hasUrlTarget = useMemo(() => {
+    const qIdx = (hash || "").indexOf("?");
+    if (qIdx < 0) return false;
+    const sp = new URLSearchParams(hash.slice(qIdx + 1));
+    return Boolean(sp.get("id") || sp.get("on_this_day") === "1");
+  }, [hash]);
+
+  const pickRandomTimelineMonth = useCallback(
+    (excludeYm?: string) => {
+      const nonEmpty = buckets.filter((b) => b.count > 0);
+      if (nonEmpty.length === 0) return;
+      const rich = nonEmpty.filter((b) => b.count >= 8);
+      const basePool = rich.length >= 2 ? rich : nonEmpty;
+      const filtered = excludeYm ? basePool.filter((b) => b.year_month !== excludeYm) : basePool;
+      const pool = filtered.length > 0 ? filtered : basePool;
+      const chosen = pool[Math.floor(Math.random() * pool.length)];
+      if (!chosen) return;
+      lastRandomYmRef.current = chosen.year_month;
+      if (sortBy !== "captured_at") setSortBy("captured_at");
+      setJumpYearMonth(chosen.year_month);
+      setVisibleYearMonth(chosen.year_month);
+      setScrollResetToken((t) => t + 1);
+    },
+    [buckets, sortBy]
+  );
+
+  useEffect(() => {
+    const prevTab = prevTabRef.current;
+    prevTabRef.current = tab;
+    if (!bucketsLoaded) return;
+
+    if (!initialRandomJumpDoneRef.current) {
+      initialRandomJumpDoneRef.current = true;
+      if (
+        tab === "photos_timeline" &&
+        !hasAnyFilter &&
+        !hasUrlTarget &&
+        sortBy === "captured_at" &&
+        buckets.length > 1
+      ) {
+        pickRandomTimelineMonth();
+      }
+      return;
+    }
+
+    if (tab === "photos_timeline" && prevTab !== "photos_timeline") {
+      if (skipNextRandomJumpRef.current) {
+        skipNextRandomJumpRef.current = false;
+        return;
+      }
+      if (!hasAnyFilter && sortBy === "captured_at" && buckets.length > 1) {
+        pickRandomTimelineMonth(lastRandomYmRef.current);
+      }
+    }
+  }, [
+    bucketsLoaded,
+    tab,
+    buckets,
+    hasAnyFilter,
+    hasUrlTarget,
+    sortBy,
+    pickRandomTimelineMonth,
+  ]);
+
   useEffect(() => {
     void loadMetadata();
   }, [loadMetadata]);
 
+  const waitingForInitialRandomJump =
+    !bucketsLoaded ||
+    (!initialRandomJumpDoneRef.current &&
+      tab === "photos_timeline" &&
+      !hasAnyFilter &&
+      !hasUrlTarget &&
+      sortBy === "captured_at" &&
+      buckets.length > 1);
+
   useEffect(() => {
+    if (waitingForInitialRandomJump) return;
     void fetchItems(0, false);
-  }, [fetchItems]);
+  }, [fetchItems, waitingForInitialRandomJump]);
 
   const finishScanUi = useCallback(
     async (res: ScanProgressStatus) => {
@@ -423,14 +606,13 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
       if (lightboxId != null) {
         photosApi.getItem(lightboxId).catch(() => setLightboxId(null));
       }
-      if (studioItem) {
-        photosApi.getItem(studioItem.id).catch(() => setStudioItem(null));
-      }
-      if (aiLabItem) {
-        photosApi.getItem(aiLabItem.id).catch(() => setAiLabItem(null));
+      if (editModal.item) {
+        photosApi
+          .getItem(editModal.item.id)
+          .catch(() => setEditModal((prev) => ({ ...prev, item: null })));
       }
     },
-    [loadMetadata, fetchItems, lightboxId, studioItem, aiLabItem]
+    [loadMetadata, fetchItems, lightboxId, editModal.item]
   );
 
   // Check if a background scan or import is already running on mount
@@ -543,8 +725,6 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
     setDateTo("");
     setNoGpsOnly(false);
     setNoCameraExif(false);
-    setViewingTrash(false);
-    setConfirmEmptyTrash(false);
   };
 
   const handleSelectItem = useCallback(
@@ -582,17 +762,16 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
 
   const handleItemUpdated = (updated: PhotoItem) => {
     setItems((prev) => prev.map((it) => (it.id === updated.id ? updated : it)));
-    setSpotlight((prev) =>
-      prev
-        ? {
-            ...prev,
-            previews: prev.previews.map((it) => (it.id === updated.id ? updated : it)),
-          }
-        : null
+    setMemories((prev) =>
+      prev.map((mem) => ({
+        ...mem,
+        items: mem.items.map((it) => (it.id === updated.id ? updated : it)),
+      }))
     );
-    if (spotlightLightboxItem?.id === updated.id) setSpotlightLightboxItem(updated);
-    if (studioItem?.id === updated.id) setStudioItem(updated);
-    if (aiLabItem?.id === updated.id) setAiLabItem(updated);
+    if (adHocLightboxItem?.id === updated.id) setAdHocLightboxItem(updated);
+    if (editModal.item?.id === updated.id) {
+      setEditModal((prev) => ({ ...prev, item: updated }));
+    }
     void loadMetadata();
   };
 
@@ -611,20 +790,20 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
     [lightboxId, items]
   );
   const lightboxItem =
-    lightboxIndex >= 0 ? items[lightboxIndex] : spotlightLightboxItem;
+    lightboxIndex >= 0 ? items[lightboxIndex] : adHocLightboxItem;
 
   const openPhotoInLightbox = useCallback(
     async (id: number) => {
       const found = items.find((i) => i.id === id);
       if (found) {
-        setSpotlightLightboxItem(null);
+        setAdHocLightboxItem(null);
         setLightboxId(found.id);
         return;
       }
       try {
         const fetched = await photosApi.getItem(id);
         setLightboxId(null);
-        setSpotlightLightboxItem(fetched);
+        setAdHocLightboxItem(fetched);
       } catch {
         setLightboxId(id);
       }
@@ -632,31 +811,10 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
     [items]
   );
 
-  const isCustomMediaFilter = mediaFilter !== "" && mediaFilter !== "photo";
-
-  const hasAnyFilter = Boolean(
-    searchQ ||
-      albumId != null ||
-      folderFilter ||
-      isCustomMediaFilter ||
-      favoritesOnly ||
-      onThisDay ||
-      hasEditsOnly ||
-      creationsOnly ||
-      minRating > 0 ||
-      flagFilter ||
-      hideRejects ||
-      cameraFilter ||
-      locationFilter ||
-      personId != null ||
-      sceneFilter ||
-      tagFilter ||
-      dateFrom ||
-      dateTo ||
-      noGpsOnly ||
-      noCameraExif ||
-      viewingTrash
-  );
+  const openEditModalFor = (item: PhotoItem | null, mode: EditModalMode) => {
+    const fallbackItem = item || items.find((i) => i.media_type !== "video") || null;
+    setEditModal({ open: true, mode, item: fallbackItem });
+  };
 
   const secondaryFilterCount =
     (isCustomMediaFilter ? 1 : 0) +
@@ -671,7 +829,6 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
     (dateFrom || dateTo ? 1 : 0) +
     (noGpsOnly ? 1 : 0) +
     (noCameraExif ? 1 : 0) +
-    (viewingTrash ? 1 : 0) +
     (folderFilter ? 1 : 0) +
     (albumId != null ? 1 : 0) +
     (hasEditsOnly ? 1 : 0) +
@@ -776,9 +933,6 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
     if (noCameraExif) {
       chips.push({ key: "noexif", label: "No EXIF", onClear: () => setNoCameraExif(false) });
     }
-    if (viewingTrash) {
-      chips.push({ key: "trash", label: "Trash", onClear: () => setViewingTrash(false) });
-    }
     return chips;
   }, [
     mediaFilter,
@@ -799,175 +953,213 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
     albums,
     noGpsOnly,
     noCameraExif,
-    viewingTrash,
   ]);
 
-  const tab = (activeTab || "photos_timeline") as PhotosTab;
+  type SmartSuggestion = {
+    key: string;
+    kind: string;
+    label: string;
+    meta?: string;
+    apply: () => void;
+  };
 
-  const pickRandomSpotlight = useCallback(
-    async (excludeKey?: string) => {
-      type Candidate = {
-        kind: "person" | "place";
-        key: string;
-        title: string;
-        subtitle: string;
-        count: number;
-        personId?: number;
-        faceId?: number | null;
-        locationLabel?: string;
-      };
-      const richPeople = namedPeople.filter((p) => p.photo_count >= 2);
-      const pplPool = (richPeople.length > 0 ? richPeople : namedPeople).map<Candidate>((p) => ({
-        kind: "person",
-        key: `person:${p.id}`,
-        title: p.name,
-        subtitle: "People Spotlight",
-        count: p.photo_count,
-        personId: p.id,
-        faceId: p.cover_face_id,
-      }));
-      const rawPlaces = (facets?.locations || []).filter((l) => l.value !== "__unknown__" && l.count > 0);
-      const richPlaces = rawPlaces.filter((l) => l.count >= 2);
-      const placePool = (richPlaces.length > 0 ? richPlaces : rawPlaces).map<Candidate>((l) => ({
-        kind: "place",
-        key: `place:${l.value}`,
-        title: l.label.split(",")[0].trim() || l.label,
-        subtitle: l.label.includes(",") ? l.label.split(",").slice(1).join(",").trim() : "Place Spotlight",
-        count: l.count,
-        locationLabel: l.value,
-      }));
+  const smartSuggestions = useMemo<SmartSuggestion[]>(() => {
+    const q = searchQ.trim().toLowerCase();
+    const all: SmartSuggestion[] = [];
 
-      let pool: Candidate[] = [];
-      if (pplPool.length > 0 && placePool.length > 0) {
-        const filteredPpl = pplPool.filter((c) => c.key !== excludeKey);
-        const filteredPlaces = placePool.filter((c) => c.key !== excludeKey);
-        if (Math.random() < 0.5 && filteredPpl.length > 0) pool = filteredPpl;
-        else if (filteredPlaces.length > 0) pool = filteredPlaces;
-        else pool = [...filteredPpl, ...filteredPlaces];
-      } else {
-        pool = [...pplPool, ...placePool].filter((c) => c.key !== excludeKey);
-      }
-      if (pool.length === 0) {
-        pool = [...pplPool, ...placePool];
-      }
-      if (pool.length === 0) return;
-
-      const pick = pool[Math.floor(Math.random() * pool.length)];
-      setSpotlightShuffling(true);
-      try {
-        const res = await photosApi.listItems({
-          media_type: "photo",
-          person_id: pick.personId,
-          location_label: pick.locationLabel,
-          sort_by: "rating",
-          sort_dir: "desc",
-          limit: 5,
-        });
-        if (res.items.length > 0) {
-          setSpotlight({
-            ...pick,
-            previews: res.items,
-          });
-          setSpotlightDismissed(false);
-        }
-      } catch {
-        // non-fatal
-      } finally {
-        setSpotlightShuffling(false);
-      }
-    },
-    [namedPeople, facets]
-  );
-
-  // Auto-pop a random Person or Place spotlight on initial Timeline load and when returning to Timeline
-  useEffect(() => {
-    const prevTab = prevTabRef.current;
-    prevTabRef.current = tab;
-    if (tab !== "photos_timeline") return;
-    const hasExplicitTarget = Boolean(personId != null || locationFilter || albumId != null || sceneFilter || tagFilter || onThisDay);
-    if (hasExplicitTarget) return;
-
-    const returnedFromOtherTab = prevTab !== "photos_timeline";
-    if (returnedFromOtherTab) {
-      if (skipNextSpotlightRef.current) {
-        skipNextSpotlightRef.current = false;
-        return;
-      }
-      if (facets !== null || namedPeople.length > 0) {
-        setSpotlightDismissed(false);
-        void pickRandomSpotlight(spotlight?.key);
-      }
-      return;
+    for (const p of facets?.people || []) {
+      all.push({
+        key: `ppl-${p.value}`,
+        kind: "Person",
+        label: p.label,
+        meta: `${p.count}`,
+        apply: () => {
+          setPersonId(Number(p.value));
+          setPersonName(p.label);
+        },
+      });
     }
-
-    if (!initialSpotlightFiredRef.current && (facets !== null || namedPeople.length > 0)) {
-      const hasCandidates =
-        namedPeople.length > 0 ||
-        (facets?.locations || []).some((l) => l.value !== "__unknown__" && l.count > 0);
-      if (hasCandidates) {
-        initialSpotlightFiredRef.current = true;
-        void pickRandomSpotlight();
-      }
+    for (const loc of facets?.locations || []) {
+      if (loc.value === "__unknown__") continue;
+      all.push({
+        key: `loc-${loc.value}`,
+        kind: "Place",
+        label: loc.label,
+        meta: `${loc.count}`,
+        apply: () => setLocationFilter(loc.value),
+      });
     }
-  }, [tab, facets, namedPeople, personId, locationFilter, albumId, sceneFilter, tagFilter, onThisDay, pickRandomSpotlight, spotlight?.key]);
+    for (const sc of facets?.scenes || []) {
+      all.push({
+        key: `scn-${sc.value}`,
+        kind: "Scene",
+        label: sc.label,
+        meta: `${sc.count}`,
+        apply: () => setSceneFilter(sc.value),
+      });
+    }
+    for (const cam of facets?.cameras || []) {
+      all.push({
+        key: `cam-${cam.value}`,
+        kind: "Camera",
+        label: cam.label,
+        meta: `${cam.count}`,
+        apply: () => setCameraFilter(cam.value),
+      });
+    }
+    const years = Array.from(new Set(buckets.map((b) => b.year).filter(Boolean))).sort().reverse();
+    for (const yr of years.slice(0, 8)) {
+      all.push({
+        key: `yr-${yr}`,
+        kind: "Year",
+        label: yr,
+        apply: () => {
+          setDateFrom(`${yr}-01-01`);
+          setDateTo(`${yr}-12-31`);
+        },
+      });
+    }
+    all.push(
+      { key: "bi-fav", kind: "Quick", label: "Favorites", apply: () => setFavoritesOnly(true) },
+      { key: "bi-otd", kind: "Quick", label: "On This Day", apply: () => setOnThisDay(true) },
+      { key: "bi-vid", kind: "Quick", label: "Videos", apply: () => setMediaFilter("video") },
+      { key: "bi-raw", kind: "Quick", label: "Camera RAW", apply: () => setMediaFilter("raw") }
+    );
+
+    if (!q) {
+      return all.slice(0, 8);
+    }
+    return all
+      .filter((s) => s.label.toLowerCase().includes(q) || s.kind.toLowerCase().includes(q))
+      .slice(0, 8);
+  }, [searchQ, facets, buckets]);
 
   const pctDone =
     scanProgress && scanProgress.total_candidates > 0
       ? Math.min(100, Math.round((scanProgress.processed / scanProgress.total_candidates) * 100))
       : 0;
 
+  const syncIntervalMin = syncJob ? Math.max(1, Math.round(syncJob.effective_interval_sec / 60)) : 10;
+  const syncTitle = syncJob
+    ? `${syncJob.name} (${syncJob.state_label})${
+        syncJob.last_summary ? `\nLast: ${syncJob.last_summary}` : ""
+      }${syncJob.last_run_at ? `\nAt: ${syncJob.last_run_at}` : ""}\nClick to scan now`
+    : "Update Vault Now";
+
   return (
-    <div className="flex flex-col h-[calc(100vh-2rem)] min-h-[600px] px-4 py-3 gap-2.5 max-w-[1720px] mx-auto w-full">
-      {/* Header Strip */}
-      <header className="rounded-xl border border-slate-800 bg-[#0d1424] px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 shrink-0">
-        <div className="flex items-center gap-3 min-w-0">
-          <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-rose-400 to-amber-400 text-slate-950 flex items-center justify-center shrink-0">
-            <Camera className="w-4 h-4" />
-          </div>
-          <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <h1 className="text-sm font-black tracking-wide uppercase text-slate-100">Darkroom</h1>
-              <span
-                title={stats?.active_root || "Vault root"}
-                className="text-[11px] font-mono text-slate-400 truncate max-w-[240px]"
-              >
-                {stats?.active_root || "Vault"}
-              </span>
+    <div className="flex flex-col h-[calc(100vh-2rem)] min-h-[600px] px-4 py-2.5 gap-2.5 max-w-[1720px] mx-auto w-full">
+      {/* Slim Sticky Utility Header */}
+      <header className="sticky top-0 z-20 rounded-xl border border-slate-800 bg-[#0d1424]/95 backdrop-blur-md px-3 py-2 flex flex-wrap items-center justify-between gap-2.5 shrink-0">
+        {/* Left: Smart Search Bar with Autocomplete Chips */}
+        <div ref={searchRef} className="relative flex-1 min-w-[220px] max-w-md text-xs">
+          <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <input
+            type="text"
+            value={searchQ}
+            onFocus={() => setSearchFocused(true)}
+            onChange={(e) => {
+              setSearchQ(e.target.value);
+              setSearchFocused(true);
+              if (tab !== "photos_timeline") onNavigateHash("#/photos/timeline");
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") setSearchFocused(false);
+            }}
+            placeholder="Search people, places, cameras, scenes, OCR..."
+            className="w-full pl-8 pr-7 py-1.5 rounded-lg bg-slate-950/90 border border-slate-700/90 text-slate-100 focus:outline-none focus:border-amber-400"
+          />
+          {searchQ && (
+            <button
+              type="button"
+              onClick={() => setSearchQ("")}
+              title="Clear search"
+              className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-100"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
+
+          {searchFocused && smartSuggestions.length > 0 && (
+            <div className="absolute left-0 right-0 mt-1.5 rounded-xl border border-slate-700 bg-[#0d1424] shadow-2xl p-1.5 z-40 max-h-72 overflow-y-auto space-y-0.5">
+              <div className="px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                {searchQ.trim() ? "Filter Suggestions" : "Quick Filters & Top People / Places"}
+              </div>
+              {smartSuggestions.map((sg) => (
+                <button
+                  key={sg.key}
+                  type="button"
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    sg.apply();
+                    setSearchQ("");
+                    setSearchFocused(false);
+                    if (tab !== "photos_timeline") {
+                      skipNextRandomJumpRef.current = true;
+                      onNavigateHash("#/photos/timeline");
+                    }
+                  }}
+                  className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-left hover:bg-slate-800/80 transition"
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-[9.5px] font-bold uppercase text-amber-300 shrink-0">
+                      {sg.kind}
+                    </span>
+                    <span className="text-slate-100 font-medium truncate">{sg.label}</span>
+                  </div>
+                  {sg.meta && (
+                    <span className="text-[10px] text-slate-400 tabular-nums shrink-0">{sg.meta}</span>
+                  )}
+                </button>
+              ))}
             </div>
-            <div className="text-[11px] text-slate-400 tabular-nums">
-              {hasAnyFilter && stats?.total_items != null && total !== stats.total_items
-                ? `${total.toLocaleString()} of ${stats.total_items.toLocaleString()} items`
-                : `${(stats?.total_items ?? total).toLocaleString()} items`}{" "}
-              · {stats?.favorite_count ?? 0} favorites · {stats?.raw_count ?? 0} RAW ·{" "}
-              {stats?.video_count ?? 0} videos
-            </div>
-          </div>
+          )}
         </div>
 
+        {/* Right: Compact Library Stats + Live Auto-Sync Pill + Cast TV + Tools Menu */}
         <div className="flex flex-wrap items-center gap-2 text-xs">
-          <div className="relative">
-            <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              value={searchQ}
-              onChange={(e) => {
-                setSearchQ(e.target.value);
-                if (tab !== "photos_timeline") onNavigateHash("#/photos/timeline");
-              }}
-              placeholder="Search city, camera, OCR, AI tags..."
-              className="w-56 pl-8 pr-7 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-slate-100 focus:outline-none focus:border-amber-400"
+          <span
+            title={`${stats?.active_root || "Vault"}\n${stats?.raw_count ?? 0} RAW · ${stats?.video_count ?? 0} videos`}
+            className="hidden xl:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-950/70 border border-slate-800 text-[11px] text-slate-300 tabular-nums"
+          >
+            <strong className="text-slate-100">
+              {hasAnyFilter && stats?.total_items != null && total !== stats.total_items
+                ? `${total.toLocaleString()} / ${stats.total_items.toLocaleString()}`
+                : `${(stats?.total_items ?? total).toLocaleString()}`}
+            </strong>
+            <span className="text-slate-500">·</span>
+            <span>{stats?.favorite_count ?? 0} favs</span>
+          </span>
+
+          <button
+            type="button"
+            onClick={() => void handleScan()}
+            disabled={scanning}
+            title={syncTitle}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border font-semibold transition disabled:opacity-70 ${
+              scanning || syncJob?.running
+                ? "bg-amber-500/15 border-amber-500/45 text-amber-200"
+                : syncJob?.enabled
+                ? "bg-emerald-500/10 border-emerald-500/35 text-emerald-200 hover:border-emerald-400/60"
+                : "bg-slate-900 border-slate-700 text-slate-300 hover:border-amber-500/45"
+            }`}
+          >
+            <span
+              className={`w-2 h-2 rounded-full ${
+                scanning || syncJob?.running
+                  ? "bg-amber-400 animate-ping"
+                  : syncJob?.enabled
+                  ? "bg-emerald-400"
+                  : "bg-slate-500"
+              }`}
             />
-            {searchQ && (
-              <button
-                type="button"
-                onClick={() => setSearchQ("")}
-                title="Clear search"
-                className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-100"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            )}
-          </div>
+            <span className="tabular-nums">
+              {scanning || syncJob?.running
+                ? "Syncing..."
+                : syncJob?.enabled
+                ? `Auto-Sync · ${syncIntervalMin}m`
+                : "Sync Paused"}
+            </span>
+          </button>
 
           <button
             type="button"
@@ -1012,7 +1204,7 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
               }
             }}
             title="Cast to Apple TV, Google TV Streamer, or Fire TV"
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border font-semibold transition ${
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border font-semibold transition ${
               castSession?.active
                 ? "bg-cyan-500/15 border-cyan-500/45 text-cyan-200"
                 : "border-slate-700 bg-slate-900 hover:border-cyan-500/45 text-slate-200"
@@ -1022,25 +1214,77 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
             <span>{castSession?.active ? "Casting" : "Cast TV"}</span>
           </button>
 
-          <button
-            type="button"
-            onClick={() => void handleScan()}
-            disabled={scanning}
-            title="Multi-core rescan of source folders, move tracking, and missing-file / thumbnail purge"
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-700 bg-slate-900 hover:border-amber-500/45 text-slate-200 font-semibold disabled:opacity-60"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${scanning ? "animate-spin" : ""}`} />
-            {scanning ? "Updating Vault..." : "Update Vault"}
-          </button>
+          <div ref={toolsRef} className="relative">
+            <button
+              type="button"
+              onClick={() => setToolsOpen((v) => !v)}
+              aria-expanded={toolsOpen}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border font-semibold transition ${
+                toolsOpen
+                  ? "bg-amber-500/20 border-amber-500/50 text-amber-200"
+                  : "border-slate-700 bg-slate-900 hover:border-amber-500/45 text-slate-200"
+              }`}
+            >
+              <Wrench className="w-3.5 h-3.5 text-amber-400" />
+              <span>Tools</span>
+              <ChevronDown className="w-3 h-3 opacity-75" />
+            </button>
 
-          <button
-            type="button"
-            onClick={() => onNavigateHash("#/photos/import")}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-gradient-to-r from-rose-400 to-amber-400 text-slate-950 font-bold hover:brightness-110"
-          >
-            <Sparkles className="w-3.5 h-3.5" />
-            Import / QR Drop
-          </button>
+            {toolsOpen && (
+              <div className="absolute right-0 mt-1.5 w-60 rounded-xl border border-slate-700 bg-[#0d1424] shadow-2xl p-1.5 z-40 space-y-0.5 text-xs">
+                <button
+                  type="button"
+                  disabled={scanning}
+                  onClick={() => {
+                    setToolsOpen(false);
+                    void handleScan();
+                  }}
+                  className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-left text-slate-200 hover:bg-slate-800/80 disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 text-amber-400 ${scanning ? "animate-spin" : ""}`} />
+                  <span>{scanning ? "Updating Vault..." : "Update Vault Now"}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setToolsOpen(false);
+                    setImportModalOpen(true);
+                  }}
+                  className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-left text-slate-200 hover:bg-slate-800/80"
+                >
+                  <Upload className="w-3.5 h-3.5 text-rose-400" />
+                  <span>Import &amp; Phone QR Drop</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setToolsOpen(false);
+                    const onlySelected =
+                      selectedIds.size === 1
+                        ? items.find((i) => i.id === Array.from(selectedIds)[0]) || null
+                        : null;
+                    openEditModalFor(onlySelected, "ai-lab");
+                  }}
+                  className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-left text-slate-200 hover:bg-slate-800/80"
+                >
+                  <Sparkles className="w-3.5 h-3.5 text-fuchsia-400" />
+                  <span>Vision &amp; OCR Tagger / AI Lab</span>
+                </button>
+                <div className="my-1 border-t border-slate-800" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setToolsOpen(false);
+                    onNavigateHash("#/system");
+                  }}
+                  className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-left text-slate-300 hover:bg-slate-800/80"
+                >
+                  <Settings className="w-3.5 h-3.5 text-slate-400" />
+                  <span>Sync &amp; Scheduler Settings</span>
+                </button>
+              </div>
+            )}
+          </div>
         </div>
       </header>
 
@@ -1153,7 +1397,7 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
         </div>
       )}
 
-      {tab !== "photos_import" && importProgress?.running && (
+      {!importModalOpen && importProgress?.running && (
         <div className="rounded-lg border border-emerald-500/45 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-200 space-y-1.5 shrink-0">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="font-semibold flex items-center gap-2">
@@ -1205,90 +1449,6 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
       {/* Route Views */}
       {tab === "photos_timeline" && (
         <>
-          {/* Dedicated Trash Banner */}
-          {viewingTrash && (
-            <div className="rounded-lg border border-rose-500/45 bg-rose-500/10 px-3 py-2 text-xs text-rose-100 flex flex-wrap items-center justify-between gap-2 shrink-0">
-              <div className="flex items-center gap-2">
-                <Trash2 className="w-4 h-4 text-rose-400" />
-                <span className="font-bold">Viewing Trash Bin ({total} items in .credenza\.trash)</span>
-              </div>
-              <div className="flex items-center gap-2">
-                {selectedIds.size > 0 && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void photosApi
-                          .batchUpdate({ photo_ids: Array.from(selectedIds), action: "restore" })
-                          .then(() => {
-                            setSelectedIds(new Set());
-                            void Promise.all([loadMetadata(), fetchItems(0, false)]);
-                          })
-                      }
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-500 text-slate-950 font-bold"
-                    >
-                      <RotateCcw className="w-3 h-3" /> Restore ({selectedIds.size})
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void photosApi
-                          .batchUpdate({ photo_ids: Array.from(selectedIds), action: "permanent_delete" })
-                          .then(() => {
-                            setSelectedIds(new Set());
-                            void Promise.all([loadMetadata(), fetchItems(0, false)]);
-                          })
-                      }
-                      className="px-2.5 py-1 rounded bg-rose-600 text-white font-bold"
-                    >
-                      Delete Forever ({selectedIds.size})
-                    </button>
-                  </>
-                )}
-                {total > 0 && !confirmEmptyTrash && (
-                  <button
-                    type="button"
-                    onClick={() => setConfirmEmptyTrash(true)}
-                    className="px-2.5 py-1 rounded border border-rose-400/50 bg-slate-950 text-rose-200 font-semibold"
-                  >
-                    Empty All Trash
-                  </button>
-                )}
-                {confirmEmptyTrash && (
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void photosApi.emptyTrash().then(() => {
-                          setConfirmEmptyTrash(false);
-                          setSelectedIds(new Set());
-                          void Promise.all([loadMetadata(), fetchItems(0, false)]);
-                        })
-                      }
-                      className="px-2.5 py-1 rounded bg-rose-600 text-white font-bold"
-                    >
-                      Confirm Empty ({total})
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setConfirmEmptyTrash(false)}
-                      className="px-2 py-1 rounded bg-slate-800 text-slate-300"
-                    >
-                      Cancel
-                    </button>
-                  </div>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setViewingTrash(false)}
-                  className="px-2.5 py-1 rounded bg-slate-900 border border-slate-700 text-slate-200"
-                >
-                  Exit Trash
-                </button>
-              </div>
-            </div>
-          )}
-
           {/* Streamlined Toolbar: Filters + Active Chips | Sort + View Options + Layout */}
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
             <div className="flex flex-wrap items-center gap-1.5 min-w-0">
@@ -1357,6 +1517,46 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
                   {(stats?.on_this_day_count ?? 0) > 0 ? ` (${stats?.on_this_day_count})` : ""}
                 </span>
               </button>
+
+              {buckets.length > 1 && (
+                <button
+                  type="button"
+                  onClick={() => pickRandomTimelineMonth(jumpYearMonth || visibleYearMonth)}
+                  title="Jump to a random month in your photo history"
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-800 bg-[#0d1424] text-slate-300 hover:text-amber-200 hover:border-amber-500/45 font-semibold transition"
+                >
+                  <Shuffle className="w-3.5 h-3.5 text-amber-400" />
+                  <span>Surprise Date</span>
+                </button>
+              )}
+
+              {jumpYearMonth && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setJumpYearMonth("");
+                    setVisibleYearMonth("");
+                    setScrollResetToken((t) => t + 1);
+                  }}
+                  title="Return to latest photos"
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-500/15 border border-amber-500/35 text-amber-200 text-[11px] font-medium"
+                >
+                  <span>{formatYearMonthLabel(jumpYearMonth)} · Latest</span>
+                  <X className="w-3 h-3 shrink-0" />
+                </button>
+              )}
+
+              {memoriesHidden && memories.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setMemoriesHidden(false)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-amber-500/35 bg-amber-500/10 text-amber-200 font-semibold hover:bg-amber-500/20"
+                  title="Show Curated Memories Strip"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>Memories</span>
+                </button>
+              )}
 
               {activeChips.map((chip) => (
                 <button
@@ -1474,8 +1674,19 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
                       </div>
 
                       <div className="space-y-1">
-                        <span className="block text-[11px] font-medium text-slate-300">Thumbnail Aspect</span>
-                        <div className="grid grid-cols-2 gap-1 bg-slate-950 p-0.5 rounded-lg border border-slate-800">
+                        <span className="block text-[11px] font-medium text-slate-300">Grid Layout</span>
+                        <div className="grid grid-cols-3 gap-1 bg-slate-950 p-0.5 rounded-lg border border-slate-800">
+                          <button
+                            type="button"
+                            onClick={() => setAspectMode("justified")}
+                            className={`inline-flex items-center justify-center gap-1 py-1 rounded-md text-[11px] font-semibold transition ${
+                              aspectMode === "justified"
+                                ? "bg-amber-500/20 text-amber-200"
+                                : "text-slate-400 hover:text-slate-200"
+                            }`}
+                          >
+                            <Layers className="w-3 h-3" /> Masonry
+                          </button>
                           <button
                             type="button"
                             onClick={() => setAspectMode("cover")}
@@ -1533,11 +1744,10 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
                 </div>
               )}
 
-              {/* View Mode Switcher: Grid / Filmstrip Loupe / Metadata Table */}
+              {/* View Mode Switcher: Grid / Metadata Table */}
               <div className="inline-flex items-center rounded-lg border border-slate-800 bg-[#0d1424] p-0.5">
                 {[
                   { id: "grid" as PhotoViewLayout, label: "Grid", icon: <LayoutGrid className="w-3.5 h-3.5" /> },
-                  { id: "loupe" as PhotoViewLayout, label: "Loupe", icon: <Film className="w-3.5 h-3.5" /> },
                   { id: "table" as PhotoViewLayout, label: "Table", icon: <Table2 className="w-3.5 h-3.5" /> },
                 ].map((m) => (
                   <button
@@ -1558,54 +1768,17 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
             </div>
           </div>
 
-          {/* Random Person / Place Spotlight */}
-          {spotlight &&
-            !spotlightDismissed &&
-            !viewingTrash &&
-            personId == null &&
-            !locationFilter &&
-            albumId == null && (
-              <PhotoSpotlightBanner
-                spotlight={spotlight}
-                shuffling={spotlightShuffling}
-                onOpenPhoto={(photo) => {
-                  const found = items.find((i) => i.id === photo.id);
-                  if (found) {
-                    setSpotlightLightboxItem(null);
-                    setLightboxId(found.id);
-                  } else {
-                    setLightboxId(null);
-                    setSpotlightLightboxItem(photo);
-                  }
-                }}
-                onApplyFilter={(sp) => {
-                  resetFilters();
-                  if (sp.kind === "person" && sp.personId != null) {
-                    setPersonId(sp.personId);
-                    setPersonName(sp.title);
-                  } else if (sp.kind === "place" && sp.locationLabel) {
-                    setLocationFilter(sp.locationLabel);
-                  }
-                }}
-                onCast={(sp) => {
-                  setCastModal({
-                    open: true,
-                    photoIds: [],
-                    label: sp.title,
-                    initialFilter: {
-                      person_id: sp.personId ?? null,
-                      person_name: sp.kind === "person" ? sp.title : undefined,
-                      location_label: sp.locationLabel || undefined,
-                    },
-                  });
-                }}
-                onShuffle={() => void pickRandomSpotlight(spotlight.key)}
-                onDismiss={() => setSpotlightDismissed(true)}
-              />
-            )}
+          {/* Curated Memories Strip */}
+          {!memoriesHidden && !hasAnyFilter && memories.length > 0 && (
+            <PhotoMemoriesStrip
+              memories={memories}
+              onPlayMemory={(mem) => setActiveMemory(mem)}
+              onHideStrip={() => setMemoriesHidden(true)}
+            />
+          )}
 
           {/* Multi-Select Batch Action Bar */}
-          {selectedIds.size > 0 && !viewingTrash && (
+          {selectedIds.size > 0 && (
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-1.5 text-xs shrink-0">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="inline-flex items-center gap-1 font-bold text-rose-200">
@@ -1649,6 +1822,37 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
                   >
                     <FolderPlus className="w-3 h-3" /> Add
                   </button>
+                )}
+
+                {selectedIds.size === 1 && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const onlyId = Array.from(selectedIds)[0];
+                        const found = items.find((it) => it.id === onlyId) || null;
+                        if (found && found.media_type !== "video") {
+                          openEditModalFor(found, "adjust");
+                        }
+                      }}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-500/25 border border-amber-400/50 text-amber-100 font-semibold"
+                      title="Edit selected photo (Adjust & AI Lab)"
+                    >
+                      <Sliders className="w-3 h-3" /> Edit
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const onlyId = Array.from(selectedIds)[0];
+                        const found = items.find((it) => it.id === onlyId);
+                        if (found) setSimilarAnchorItem(found);
+                      }}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-sky-500/25 border border-sky-400/50 text-sky-100 font-semibold"
+                      title="Find visually & semantically similar photos"
+                    >
+                      <ScanSearch className="w-3 h-3" /> Find Similar
+                    </button>
+                  </>
                 )}
 
                 <button
@@ -1728,7 +1932,6 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
                 sceneFilter={sceneFilter}
                 noGpsOnly={noGpsOnly}
                 noCameraExif={noCameraExif}
-                viewingTrash={viewingTrash}
                 hasAnyFilter={hasAnyFilter}
                 onSelectMedia={setMediaFilter}
                 onSelectMinRating={setMinRating}
@@ -1743,9 +1946,9 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
                 onSelectScene={setSceneFilter}
                 onToggleNoGps={() => setNoGpsOnly((v) => !v)}
                 onToggleNoCameraExif={() => setNoCameraExif((v) => !v)}
-                onToggleTrash={(open) => {
-                  setViewingTrash(open);
-                  setSelectedIds(new Set());
+                onOpenCleanupTrash={() => {
+                  setCleanupSubTab("trash");
+                  onNavigateHash("#/photos/cull");
                 }}
                 onResetFilters={resetFilters}
               />
@@ -1755,30 +1958,6 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
               <div className="flex-1 flex items-center justify-center text-sm text-slate-400 rounded-xl border border-slate-800/80 bg-[#080d18]">
                 Loading Darkroom vault...
               </div>
-            ) : viewLayout === "loupe" ? (
-              <PhotoFilmstripLoupeView
-                items={items}
-                total={total}
-                hasMore={hasMore}
-                loadingMore={loadingMore}
-                selectedIds={selectedIds}
-                onSelectItem={handleSelectItem}
-                onUpdated={handleItemUpdated}
-                onTrashed={(id) => {
-                  setItems((prev) => prev.filter((x) => x.id !== id));
-                  void loadMetadata();
-                }}
-                onOpenLightbox={(id) => setLightboxId(id)}
-                onOpenStudio={(it) => {
-                  setStudioItem(it);
-                  onNavigateHash("#/photos/studio");
-                }}
-                onOpenAiLab={(it) => {
-                  setAiLabItem(it);
-                  onNavigateHash("#/photos/ai-lab");
-                }}
-                onLoadMore={() => void fetchItems(windowOffset + items.length, true)}
-              />
             ) : viewLayout === "table" ? (
               <PhotoMetadataTableView
                 items={items}
@@ -1846,8 +2025,10 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
       {tab === "photos_explore" && (
         <PhotoExploreView
           facets={facets}
+          initialSubTab={exploreNav.subTab}
+          initialPlacesMode={exploreNav.placesMode}
           onOpenInTimeline={(f) => {
-            skipNextSpotlightRef.current = true;
+            skipNextRandomJumpRef.current = true;
             resetFilters();
             if (f.person_id != null) {
               setPersonId(f.person_id);
@@ -1862,6 +2043,7 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
             if (f.favorites_only) setFavoritesOnly(true);
             onNavigateHash("#/photos/timeline");
           }}
+          onOpenLightbox={(id) => void openPhotoInLightbox(id)}
           onCastPreset={(preset, label) =>
             setCastModal({
               open: true,
@@ -1881,7 +2063,7 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
           folders={folders}
           onRefreshMeta={() => void loadMetadata()}
           onOpenFilterInTimeline={(f) => {
-            skipNextSpotlightRef.current = true;
+            skipNextRandomJumpRef.current = true;
             resetFilters();
             if (f.album_id !== undefined) setAlbumId(f.album_id ?? null);
             if (f.folder !== undefined) setFolderFilter(f.folder ?? null);
@@ -1890,54 +2072,30 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
             if (f.has_edits) setHasEditsOnly(true);
             if (f.creations_only) setCreationsOnly(true);
             if (f.media_type) setMediaFilter(f.media_type);
-            if (f.trashed) setViewingTrash(true);
             onNavigateHash("#/photos/timeline");
           }}
-          onNavigateHash={onNavigateHash}
-        />
-      )}
-
-      {tab === "photos_studio" && (
-        <DarkroomStudioView
-          item={studioItem || items.find((i) => i.media_type !== "video") || null}
-          onUpdated={handleItemUpdated}
-          onCreatedDerivative={handleItemCreated}
-          onOpenAiLab={(it) => {
-            setAiLabItem(it);
-            onNavigateHash("#/photos/ai-lab");
+          onOpenCleanupTrash={() => {
+            setCleanupSubTab("trash");
+            onNavigateHash("#/photos/cull");
           }}
-        />
-      )}
-
-      {tab === "photos_ai_lab" && (
-        <PhotoAiLabView
-          item={aiLabItem || studioItem || items.find((i) => i.media_type !== "video") || null}
-          selectedIds={selectedIds}
-          onUpdated={handleItemUpdated}
-          onCreated={handleItemCreated}
-          onOpenLightbox={(id) => setLightboxId(id)}
+          onCastAlbum={(alb) =>
+            setCastModal({
+              open: true,
+              photoIds: [],
+              label: `Album: ${alb.name}`,
+              initialSource: `album:${alb.id}`,
+            })
+          }
+          onNavigateHash={onNavigateHash}
         />
       )}
 
       {tab === "photos_cull" && (
         <PhotoCullDuplicatesView
+          initialSubTab={cleanupSubTab}
           onOpenLightbox={(id) => void openPhotoInLightbox(id)}
           refreshToken={cullRefreshToken}
           onChanged={() => {
-            void Promise.all([loadMetadata(), fetchItems(0, false)]);
-          }}
-        />
-      )}
-
-      {tab === "photos_map" && (
-        <PhotoWorldMapView onOpenLightbox={(id) => setLightboxId(id)} />
-      )}
-
-      {tab === "photos_import" && (
-        <PhotoImportDropView
-          stats={stats}
-          albums={albums}
-          onImported={() => {
             void Promise.all([loadMetadata(), fetchItems(0, false)]);
           }}
         />
@@ -1978,27 +2136,34 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
           hasNext={lightboxIndex >= 0 && lightboxIndex < items.length - 1}
           onClose={() => {
             setLightboxId(null);
-            setSpotlightLightboxItem(null);
+            setAdHocLightboxItem(null);
           }}
           onPrev={() => setLightboxId(items[lightboxIndex - 1].id)}
           onNext={() => setLightboxId(items[lightboxIndex + 1].id)}
           onUpdated={handleItemUpdated}
           onTrashed={(id) => {
+            const idx = items.findIndex((x) => x.id === id);
+            const nextItem =
+              idx >= 0 && idx + 1 < items.length
+                ? items[idx + 1]
+                : idx > 0
+                ? items[idx - 1]
+                : null;
             setItems((prev) => prev.filter((x) => x.id !== id));
-            setLightboxId(null);
-            setSpotlightLightboxItem(null);
+            setLightboxId(nextItem ? nextItem.id : null);
+            setAdHocLightboxItem(null);
             setCullRefreshToken((prev) => prev + 1);
             void loadMetadata();
           }}
           onOpenStudio={(it) => {
             setLightboxId(null);
-            setStudioItem(it);
-            onNavigateHash("#/photos/studio");
+            setAdHocLightboxItem(null);
+            openEditModalFor(it, "adjust");
           }}
           onOpenAiLab={(it) => {
             setLightboxId(null);
-            setAiLabItem(it);
-            onNavigateHash("#/photos/ai-lab");
+            setAdHocLightboxItem(null);
+            openEditModalFor(it, "ai-lab");
           }}
           onCastPhoto={(it) => {
             setCastModal({
@@ -2008,13 +2173,97 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
             });
           }}
           onFilterByPerson={(pid, pname) => {
+            skipNextRandomJumpRef.current = true;
             resetFilters();
             setPersonId(pid);
             setPersonName(pname);
             onNavigateHash("#/photos/timeline");
           }}
+          onFindSimilar={(it) => {
+            setLightboxId(null);
+            setAdHocLightboxItem(null);
+            setSimilarAnchorItem(it);
+          }}
+          onFacesChanged={() => void loadMetadata()}
         />
       )}
+
+      {/* Unified Contextual Adjust + AI Lab Modal */}
+      <PhotoEditModal
+        open={editModal.open}
+        initialMode={editModal.mode}
+        item={editModal.item || items.find((i) => i.media_type !== "video") || null}
+        selectedIds={selectedIds}
+        onClose={() => setEditModal((prev) => ({ ...prev, open: false }))}
+        onUpdated={handleItemUpdated}
+        onCreatedDerivative={handleItemCreated}
+        onOpenLightbox={(id) => {
+          setEditModal((prev) => ({ ...prev, open: false }));
+          void openPhotoInLightbox(id);
+        }}
+      />
+
+      {/* Import & Phone QR Drop Modal */}
+      <PhotoImportModal
+        open={importModalOpen}
+        stats={stats}
+        albums={albums}
+        onClose={() => setImportModalOpen(false)}
+        onImported={() => {
+          void Promise.all([loadMetadata(), fetchItems(0, false)]);
+        }}
+      />
+
+      {/* Full-Screen Ken Burns Memory Slideshow */}
+      <PhotoMemorySlideshowModal
+        memory={activeMemory}
+        onClose={() => setActiveMemory(null)}
+        onViewInGrid={(mem) => {
+          setActiveMemory(null);
+          skipNextRandomJumpRef.current = true;
+          resetFilters();
+          const f = mem.filter || {};
+          if (f.person_id != null) {
+            setPersonId(f.person_id);
+            setPersonName(f.person_name || "");
+          }
+          if (f.location_label) setLocationFilter(f.location_label);
+          if (f.scene) setSceneFilter(f.scene);
+          if (f.tag) setTagFilter(f.tag);
+          if (f.date_from) setDateFrom(f.date_from);
+          if (f.date_to) setDateTo(f.date_to);
+          if (f.favorites_only) setFavoritesOnly(true);
+          if (f.on_this_day) setOnThisDay(true);
+          onNavigateHash("#/photos/timeline");
+        }}
+        onCastMemory={(mem) => {
+          setActiveMemory(null);
+          setCastModal({
+            open: true,
+            photoIds: mem.items.map((it) => it.id),
+            label: mem.title,
+          });
+        }}
+        onInspectPhoto={(it) => {
+          setActiveMemory(null);
+          void openPhotoInLightbox(it.id);
+        }}
+      />
+
+      {/* Find Similar Photos Slide-Over Drawer */}
+      <PhotoSimilarDrawer
+        anchor={similarAnchorItem}
+        albums={albums}
+        onClose={() => setSimilarAnchorItem(null)}
+        onOpenLightbox={(it) => {
+          setAdHocLightboxItem(it);
+          setLightboxId(null);
+        }}
+        onPivotAnchor={(it) => setSimilarAnchorItem(it)}
+        onMutated={() => {
+          void Promise.all([loadMetadata(), fetchItems(0, false)]);
+        }}
+      />
 
       {/* TV Cast Modal */}
       {castModal.open && (
@@ -2022,6 +2271,7 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
           albums={albums}
           initialPhotoIds={castModal.photoIds}
           initialSourceLabel={castModal.label}
+          initialSource={castModal.initialSource}
           initialFilter={castModal.initialFilter}
           onCastStarted={(sess) => setCastSession(sess.active ? sess : null)}
           onClose={() => setCastModal({ open: false, photoIds: [] })}

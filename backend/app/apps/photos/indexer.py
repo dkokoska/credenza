@@ -463,7 +463,7 @@ def scan_photos_library(
     force_rehash: bool = False,
     *,
     _from_bg_launcher: bool = False,
-) -> Dict[str, int]:
+) -> Dict[str, Any]:
     """Incrementally walk the active photos vault with multi-core thumbnailing, SHA-256 move-tracking, and pruning."""
     active_root = root if root is not None else init_photos_db()
     with _SCAN_EXEC_LOCK:
@@ -826,6 +826,7 @@ def scan_photos_library(
                 "auto_trashed": auto_trashed,
                 "orphan_thumbs_removed": orphan_thumbs_removed,
                 "total": total,
+                "newly_added_photo_ids": list(newly_added_photo_ids),
             }
             _update_scan_progress(
                 running=False,

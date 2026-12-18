@@ -29,7 +29,6 @@ import {
   LayoutGrid,
   ListChecks,
   Map as MapIcon,
-  MapPin,
   Newspaper,
   Plane,
   PlusCircle,
@@ -41,7 +40,6 @@ import {
   ShieldAlert,
   ShieldCheck,
   ShoppingCart,
-  Sliders,
   Sparkles,
   Target,
   Ticket,
@@ -49,7 +47,6 @@ import {
   Trophy,
   Tv,
   Type,
-  Upload,
   Users,
   UtensilsCrossed,
   Video,
@@ -124,7 +121,7 @@ const BASEBALL_NAV_ITEMS = [
 
 const CHEF_NAV_ITEMS = [
   { id: "chef_tonight", label: "What's For Dinner?", hash: "#/chef/tonight", icon: <Sparkles className="w-4 h-4" /> },
-  { id: "chef_plan", label: "Meal Plan", hash: "#/chef/plan", icon: <Calendar className="w-4 h-4" /> },
+  { id: "chef_plan", label: "Dinner Hopper", hash: "#/chef/plan", icon: <Calendar className="w-4 h-4" /> },
   { id: "chef_groceries", label: "Groceries & Pantry", hash: "#/chef/groceries", icon: <ShoppingCart className="w-4 h-4" /> },
   { id: "chef_vault", label: "Recipe Vault", hash: "#/chef/vault", icon: <BookOpen className="w-4 h-4" /> },
   { id: "chef_school", label: "Kitchen School", hash: "#/chef/school", icon: <GraduationCap className="w-4 h-4" /> },
@@ -152,10 +149,11 @@ const WATCHROOM_NAV_ITEMS = [
 ];
 
 const TRIPS_NAV_ITEMS = [
+  { id: "trips_discover", label: "Discover", hash: "#/trips/discover", icon: <Compass className="w-4 h-4" /> },
   { id: "trips_itinerary", label: "Itinerary & Map", hash: "#/trips/itinerary", icon: <MapIcon className="w-4 h-4" /> },
   { id: "trips_sports", label: "Sports & Events", hash: "#/trips/sports", icon: <Ticket className="w-4 h-4" /> },
-  { id: "trips_explore", label: "Museums & Places", hash: "#/trips/explore", icon: <MapPin className="w-4 h-4" /> },
   { id: "trips_logistics", label: "Bookings & Budget", hash: "#/trips/logistics", icon: <Receipt className="w-4 h-4" /> },
+  { id: "trips_scrapbook", label: "Scrapbook", hash: "#/trips/scrapbook", icon: <BookOpen className="w-4 h-4" /> },
   { id: "trips_agent", label: "Travel Agent", hash: "#/trips/agent", icon: <Bot className="w-4 h-4" /> },
 ];
 
@@ -185,12 +183,8 @@ const SIDEQUEST_NAV_ITEMS = [
 const PHOTOS_NAV_ITEMS = [
   { id: "photos_timeline", label: "Timeline", hash: "#/photos/timeline", icon: <Calendar className="w-4 h-4" /> },
   { id: "photos_explore", label: "Explore", hash: "#/photos/explore", icon: <Compass className="w-4 h-4" /> },
-  { id: "photos_albums", label: "Albums & Folders", hash: "#/photos/albums", icon: <ImageIcon className="w-4 h-4" /> },
-  { id: "photos_studio", label: "Darkroom Studio", hash: "#/photos/studio", icon: <Sliders className="w-4 h-4" /> },
-  { id: "photos_ai_lab", label: "AI Lab", hash: "#/photos/ai-lab", icon: <Sparkles className="w-4 h-4" /> },
-  { id: "photos_cull", label: "Cull & Duplicates", hash: "#/photos/cull", icon: <Eye className="w-4 h-4" /> },
-  { id: "photos_map", label: "Photo Map", hash: "#/photos/map", icon: <MapPin className="w-4 h-4" /> },
-  { id: "photos_import", label: "Import & Phone Drop", hash: "#/photos/import", icon: <Upload className="w-4 h-4" /> },
+  { id: "photos_albums", label: "Albums", hash: "#/photos/albums", icon: <ImageIcon className="w-4 h-4" /> },
+  { id: "photos_cull", label: "Cleanup", hash: "#/photos/cull", icon: <Eye className="w-4 h-4" /> },
   { id: "photos_agent", label: "Curator Agent", hash: "#/photos/agent", icon: <Bot className="w-4 h-4" /> },
 ];
 
@@ -276,7 +270,7 @@ export const APP_REGISTRY: AppManifest[] = [
     category: "home",
     name: "Chef",
     subtitle: "AI Kitchen, Plan & Cook Mode",
-    pageTitle: "Chef — AI Kitchen, Meal Planner & Cook Mode",
+    pageTitle: "Chef — AI Kitchen, Dinner Hopper & Cook Mode",
     badgeCls: "from-orange-400 to-amber-500 text-slate-950",
     activeNavCls: "bg-orange-500/15 text-orange-300 border border-orange-500/30",
     icon: <ChefHat className="w-4 h-4" />,
@@ -305,6 +299,15 @@ export const APP_REGISTRY: AppManifest[] = [
     navItems: PHOTOS_NAV_ITEMS,
     matchHash: (cleanHash: string) => {
       if (cleanHash === "#/photos") return "photos_timeline";
+      if (cleanHash === "#/photos/map") return "photos_explore";
+      if (
+        cleanHash === "#/photos/studio" ||
+        cleanHash === "#/photos/ai-lab" ||
+        cleanHash === "#/photos/import"
+      ) {
+        return "photos_timeline";
+      }
+      if (cleanHash === "#/photos/cleanup") return "photos_cull";
       const found = PHOTOS_NAV_ITEMS.find((n) => n.hash === cleanHash);
       return found ? found.id : null;
     },
@@ -382,16 +385,17 @@ export const APP_REGISTRY: AppManifest[] = [
     id: "trips",
     category: "play",
     name: "Wayfinder",
-    subtitle: "U.S. Cities, Sports & Trips",
-    pageTitle: "Wayfinder — U.S. Vacation, Sports & Attractions Planner",
+    subtitle: "U.S. & Canada Trips, Dining & Events",
+    pageTitle: "Wayfinder — U.S. & Canada Trip Discovery, Reviews & Planner",
     badgeCls: "from-sky-400 to-indigo-500 text-slate-950",
     activeNavCls: "bg-sky-500/15 text-sky-300 border border-sky-500/30",
     icon: <Plane className="w-4 h-4" />,
-    defaultTab: "trips_itinerary",
-    defaultHash: "#/trips/itinerary",
+    defaultTab: "trips_discover",
+    defaultHash: "#/trips/discover",
     navItems: TRIPS_NAV_ITEMS,
     matchHash: (cleanHash: string) => {
-      if (cleanHash === "#/trips") return "trips_itinerary";
+      if (cleanHash === "#/trips") return "trips_discover";
+      if (cleanHash === "#/trips/explore") return "trips_discover";
       const found = TRIPS_NAV_ITEMS.find((n) => n.hash === cleanHash);
       return found ? found.id : null;
     },

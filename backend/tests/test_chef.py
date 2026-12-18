@@ -14,7 +14,7 @@ BACKEND_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(BACKEND_DIR))
 
 from app import main
-from app.apps.chef import ai_chef, dataset_import, db as chef_db, ingest
+from app.apps.chef import ai_chef, barcode as chef_barcode, dataset_import, db as chef_db, ingest
 from app.apps.chef import router as chef_router
 from app.core import database, metis_agent, metis_db
 
@@ -1924,6 +1924,288 @@ def test_chef_cook_deduct_pantry_closed_loop(chef_client):
     assert p3["id"] in by_id
     rec_after = client.get(f"/api/chef/recipes/{rec['id']}").json()
     assert rec_after["cook_count"] == 1
+
+
+def test_chef_dinner_hopper_workflow(chef_client, monkeypatch):
+    _, _, client = chef_client
+
+    # Seed recipes exist (IDs 1..4); mark recipe #3 favorite so rotation stays non-empty
+    client.post("/api/chef/recipes/3/favorite")
+
+    # 1. Create unpinned recipe-backed dinner, unpinned custom free-text dinner, and a pinned dinner
+    h1 = client.post(
+        "/api/chef/meal-plan",
+        json={"plan_date": "", "recipe_id": 1, "servings": 2, "use_first": False},
+    )
+    assert h1.status_code == 200, h1.text
+    e1 = h1.json()
+    assert e1["plan_date"] == ""
+    assert e1["status"] == "active"
+    assert e1["use_first"] is False
+    assert e1["groceries_synced_at"] is None
+
+    h_custom = client.post(
+        "/api/chef/meal-plan",
+        json={"plan_date": "", "custom_title": "Leftover Pizza Night", "servings": 4},
+    )
+    assert h_custom.status_code == 200, h_custom.text
+    e_custom = h_custom.json()
+    assert e_custom["recipe_id"] is None
+    assert e_custom["custom_title"] == "Leftover Pizza Night"
+
+    h2 = client.post(
+        "/api/chef/meal-plan",
+        json={"plan_date": "2026-12-22", "recipe_id": 2, "servings": 4, "use_first": False},
+    )
+    assert h2.status_code == 200
+    e2 = h2.json()
+
+    # Neither recipe 1 nor recipe 2 nor custom should fail; check /hopper state & priority sorting
+    hop1 = client.get("/api/chef/hopper").json()
+    assert len(hop1["active"]) == 3
+    assert hop1["unsynced_count"] == 2  # e1 and e2 (custom has no recipe)
+    assert hop1["pinned_count"] == 1
+    rotation_ids = {r["id"] for r in hop1["rotation"]}
+    assert 1 not in rotation_ids
+    assert 2 not in rotation_ids
+    assert 3 in rotation_ids
+
+    # Toggle use_first on e1 -> floats e1 to the very top
+    client.put(f"/api/chef/meal-plan/{e1['id']}", json={"use_first": True})
+    hop2 = client.get("/api/chef/hopper").json()
+    assert hop2["active"][0]["id"] == e1["id"]
+    assert hop2["active"][0]["use_first"] is True
+
+    # 2. Smart incremental grocery sync
+    sync1 = client.post("/api/chef/hopper/to-groceries", json={}).json()
+    assert sync1["entries_synced"] == 2
+    assert sync1["skipped_custom"] == 1
+    assert sync1["skipped_already_synced"] == 0
+    assert sync1["ingredients_added"] > 0
+
+    hop_after_sync = client.get("/api/chef/hopper").json()
+    assert hop_after_sync["unsynced_count"] == 0
+    assert all(
+        item["groceries_synced_at"] is not None
+        for item in hop_after_sync["active"]
+        if item["recipe_id"] is not None
+    )
+
+    # Repeat call skips already-synced dinners
+    sync2 = client.post("/api/chef/hopper/to-groceries", json={}).json()
+    assert sync2["entries_synced"] == 0
+    assert sync2["skipped_already_synced"] == 2
+
+    # Adding 1 new recipe dinner mid-week only pushes that 1 new dinner
+    e3 = client.post(
+        "/api/chef/meal-plan",
+        json={"plan_date": "", "recipe_id": 3, "servings": 4},
+    ).json()
+    sync3 = client.post("/api/chef/hopper/to-groceries", json={}).json()
+    assert sync3["entries_synced"] == 1
+    assert sync3["skipped_already_synced"] == 2
+
+    # Explicit per-card re-sync works even when already synced
+    sync_one = client.post("/api/chef/hopper/to-groceries", json={"entry_ids": [e1["id"]]}).json()
+    assert sync_one["entries_synced"] == 1
+
+    # Pin & unpin date
+    pinned = client.put(f"/api/chef/meal-plan/{e1['id']}", json={"plan_date": "2026-12-23"}).json()
+    assert pinned["plan_date"] == "2026-12-23"
+    unpinned = client.put(f"/api/chef/meal-plan/{e1['id']}", json={"plan_date": ""}).json()
+    assert unpinned["plan_date"] == ""
+
+    # 3. Mark cooked directly from Hopper
+    r_cooked = client.post(f"/api/chef/hopper/{e1['id']}/cooked", json={"log_cook": True})
+    assert r_cooked.status_code == 200
+    assert r_cooked.json()["status"] == "cooked"
+    assert r_cooked.json()["cooked_at"] is not None
+
+    hop_after_cook = client.get("/api/chef/hopper").json()
+    assert all(it["id"] != e1["id"] for it in hop_after_cook["active"])
+    assert any(it["id"] == e1["id"] for it in hop_after_cook["cooked_recent"])
+
+    # 4. Auto-complete active Hopper entries when logging cook / finishing Cook Mode
+    client.post(f"/api/chef/recipes/{e2['recipe_id']}/logs", json={"rating": 5, "notes": "Great", "tweaks": ""})
+    hop_after_log = client.get("/api/chef/hopper").json()
+    assert all(it["id"] != e2["id"] for it in hop_after_log["active"])
+    assert any(it["id"] == e2["id"] for it in hop_after_log["cooked_recent"])
+
+    client.post(f"/api/chef/recipes/{e3['recipe_id']}/cook-deduct", json={"servings": 4, "log_cook": True})
+    hop_after_deduct = client.get("/api/chef/hopper").json()
+    assert all(it["id"] != e3["id"] for it in hop_after_deduct["active"])
+
+    # 5. Re-add cooked entry back to Hopper cleanly (unpinned & unsynced)
+    r_readd = client.post(f"/api/chef/hopper/{e1['id']}/readd")
+    assert r_readd.status_code == 200, r_readd.text
+    readded = r_readd.json()
+    assert readded["id"] != e1["id"]
+    assert readded["recipe_id"] == e1["recipe_id"]
+    assert readded["status"] == "active"
+    assert readded["plan_date"] == ""
+    assert readded["groceries_synced_at"] is None
+    assert readded["cooked_at"] is None
+
+    # 6. Send Hopper lineup to Telegram via Metis
+    sent_msgs = []
+    monkeypatch.setattr(
+        chef_router,
+        "send_telegram_push",
+        lambda core_conn, msg: (sent_msgs.append(msg) or {"ok": True}),
+    )
+    r_tg = client.post("/api/chef/hopper/send-telegram")
+    assert r_tg.status_code == 200, r_tg.text
+    tg_body = r_tg.json()
+    assert tg_body["ok"] is True
+    assert "Dinner Hopper" in tg_body["message"]
+    assert "Leftover Pizza Night" in tg_body["message"]
+    assert len(sent_msgs) == 1
+
+
+def test_chef_pantry_barcode_lookup_cache_and_stock(chef_client, monkeypatch):
+    _, _, client = chef_client
+
+    http_calls = []
+
+    class FakeResp:
+        def __init__(self, status_code, payload):
+            self.status_code = status_code
+            self._payload = payload
+            self.encoding = "utf-8"
+
+        def json(self):
+            return self._payload
+
+    def fake_get(url, params=None, headers=None, timeout=8):
+        http_calls.append((url, params))
+        if "0041196010121.json" in url:
+            return FakeResp(
+                200,
+                {
+                    "status": 1,
+                    "product": {
+                        "product_name": "MINESTRONE",
+                        "brands": "Progresso",
+                        "quantity": "19oz",
+                        "categories_tags": ["en:canned-foods", "en:soups"],
+                        "image_front_small_url": "https://example.com/minestrone.jpg",
+                    },
+                },
+            )
+        if "upcitemdb" in url and (params or {}).get("upc") == "0038000138416":
+            return FakeResp(
+                200,
+                {
+                    "items": [
+                        {
+                            "title": "Pringles Original Potato Crisps 5.5 oz",
+                            "brand": "Pringles",
+                            "size": "5.5 oz",
+                            "category": "Snacks",
+                            "images": ["https://example.com/pringles.jpg"],
+                        }
+                    ]
+                },
+            )
+        return FakeResp(200, {"status": 0, "items": []})
+
+    monkeypatch.setattr(chef_barcode.requests, "get", fake_get)
+
+    # 1. First lookup hits Open Food Facts -> cleans title, parses "19oz", infers Pantry, and caches
+    r1 = client.get("/api/chef/pantry/barcode/0041196010121")
+    assert r1.status_code == 200, r1.text
+    b1 = r1.json()
+    assert b1["found"] is True
+    assert b1["cached"] is False
+    assert b1["item_name"] == "Progresso Minestrone"
+    assert b1["amount"] == pytest.approx(19.0)
+    assert b1["unit"] == "oz"
+    assert b1["location"] == "Pantry"
+    assert b1["source"] == "openfoodfacts"
+    assert len(http_calls) == 1
+
+    # 2. Second lookup hits permanent SQLite cache with zero external HTTP calls
+    r1_cached = client.get("/api/chef/pantry/barcode/0041196010121")
+    assert r1_cached.status_code == 200
+    assert r1_cached.json()["cached"] is True
+    assert len(http_calls) == 1
+
+    # 3. Open Food Facts miss -> UPCitemdb fallback
+    r2 = client.get("/api/chef/pantry/barcode/0038000138416")
+    assert r2.status_code == 200, r2.text
+    b2 = r2.json()
+    assert b2["found"] is True
+    assert b2["source"] == "upcitemdb"
+    assert "Pringles" in b2["item_name"]
+    assert b2["amount"] == pytest.approx(5.5)
+    assert b2["unit"] == "oz"
+
+    # 4. Unknown barcode -> teaches cache on stock & merges repeated pantry stocks cleanly
+    r_miss = client.get("/api/chef/pantry/barcode/999000111222")
+    assert r_miss.status_code == 200
+    assert r_miss.json()["found"] is False
+
+    r_stock1 = client.post(
+        "/api/chef/pantry/barcode/stock",
+        json={
+            "barcode": "999000111222",
+            "item_name": "Rao's Marinara Sauce",
+            "amount": 24,
+            "unit": "oz",
+            "location": "Pantry",
+            "remember_barcode": True,
+        },
+    )
+    assert r_stock1.status_code == 200, r_stock1.text
+    assert r_stock1.json()["cached"] is True
+    assert r_stock1.json()["pantry_item"]["amount"] == pytest.approx(24.0)
+
+    # Stock again -> merges quantity in chef_pantry_items
+    r_stock2 = client.post(
+        "/api/chef/pantry/barcode/stock",
+        json={
+            "barcode": "999000111222",
+            "item_name": "Rao's Marinara Sauce",
+            "amount": 24,
+            "unit": "oz",
+            "location": "Pantry",
+            "remember_barcode": True,
+        },
+    )
+    assert r_stock2.status_code == 200
+    assert r_stock2.json()["pantry_item"]["amount"] == pytest.approx(48.0)
+
+    # Previously unknown barcode is now remembered in cache!
+    r_remembered = client.get("/api/chef/pantry/barcode/999000111222")
+    assert r_remembered.status_code == 200
+    assert r_remembered.json()["found"] is True
+    assert r_remembered.json()["cached"] is True
+    assert r_remembered.json()["item_name"] == "Rao's Marinara Sauce"
+
+    # 5. Server-side Vision LLM scan-photo fallback extracts barcode and resolves from cache/API
+    monkeypatch.setattr(
+        chef_barcode,
+        "_call_chef_vision_json",
+        lambda core_conn, prompt, jpeg_bytes: (
+            {
+                "barcode": "0041196010121",
+                "item_name": "Progresso Minestrone",
+                "brand": "Progresso",
+                "quantity": "19 oz",
+            },
+            "local:gemma4:e4b",
+        ),
+    )
+    r_photo = client.post(
+        "/api/chef/pantry/barcode/scan-photo",
+        files={"file": ("upc.jpg", _tiny_jpeg_bytes(), "image/jpeg")},
+    )
+    assert r_photo.status_code == 200, r_photo.text
+    p_body = r_photo.json()
+    assert p_body["found"] is True
+    assert p_body["barcode"] == "0041196010121"
+    assert p_body["item_name"] == "Progresso Minestrone"
+    assert p_body["model_used"] == "local:gemma4:e4b"
 
 
 

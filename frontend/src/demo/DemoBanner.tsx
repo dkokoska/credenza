@@ -13,11 +13,21 @@ export const DemoBanner: React.FC<Props> = ({ compact = false, onNavigateHash })
       <div className="flex items-center gap-2 min-w-0">
         <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-cyan-500/15 border border-cyan-500/35 text-cyan-300 font-bold tracking-wide text-[10px] shrink-0">
           <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 animate-pulse" />
-          INTERACTIVE DEMO
+          LIVE BROWSER DEMO
         </span>
         {!compact && (
-          <span className="text-slate-400 truncate">
-            Synthetic sample data · Edits persist locally in your browser
+          <span className="text-slate-300 truncate">
+            All 9 apps run locally in your browser (progress saved to <code className="text-cyan-300 font-mono text-[11px]">localStorage</code>). Self-host{" "}
+            <a
+              href="https://github.com/dkokoska/credenza"
+              target="_blank"
+              rel="noreferrer"
+              className="text-cyan-300 hover:text-cyan-200 underline underline-offset-2 font-semibold inline-flex items-center gap-0.5"
+            >
+              dkokoska/credenza
+              <ExternalLink className="w-3 h-3" />
+            </a>{" "}
+            for SQLite persistence, Ollama/Gemini AI, live market/OSINT feeds &amp; local media/hardware control.
           </span>
         )}
       </div>
@@ -50,15 +60,6 @@ export const DemoBanner: React.FC<Props> = ({ compact = false, onNavigateHash })
           <RotateCcw className="w-3 h-3" />
           Reset Demo
         </button>
-        <a
-          href="https://github.com/dkokoska/credenza"
-          target="_blank"
-          rel="noreferrer"
-          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-800/80 hover:bg-slate-700 border border-slate-700 text-cyan-200 transition"
-        >
-          GitHub
-          <ExternalLink className="w-3 h-3" />
-        </a>
       </div>
     </div>
   );

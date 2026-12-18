@@ -82,6 +82,8 @@ export const SystemSettingsPage = React.forwardRef<SystemSettingsPageHandle, Pro
     const [clearGplacesKey, setClearGplacesKey] = useState(false);
     const [newTmKey, setNewTmKey] = useState("");
     const [clearTmKey, setClearTmKey] = useState(false);
+    const [newNpsKey, setNewNpsKey] = useState("");
+    const [clearNpsKey, setClearNpsKey] = useState(false);
     const [homeCity, setHomeCity] = useState("");
     const [homeAirport, setHomeAirport] = useState("");
 
@@ -174,6 +176,8 @@ export const SystemSettingsPage = React.forwardRef<SystemSettingsPageHandle, Pro
       setClearGplacesKey(false);
       setNewTmKey("");
       setClearTmKey(false);
+      setNewNpsKey("");
+      setClearNpsKey(false);
       setHomeCity(res.home_city || "");
       setHomeAirport(res.home_airport || "");
       setGeminiModel(res.gemini_model || "gemini-3.5-flash-lite");
@@ -274,10 +278,12 @@ export const SystemSettingsPage = React.forwardRef<SystemSettingsPageHandle, Pro
         clearTmdbKey ||
         clearGplacesKey ||
         clearTmKey ||
+        clearNpsKey ||
         newGeminiKey.trim() !== "" ||
         newTmdbKey.trim() !== "" ||
         newGplacesKey.trim() !== "" ||
-        newTmKey.trim() !== ""
+        newTmKey.trim() !== "" ||
+        newNpsKey.trim() !== ""
       ) {
         return true;
       }
@@ -323,10 +329,12 @@ export const SystemSettingsPage = React.forwardRef<SystemSettingsPageHandle, Pro
       clearTmdbKey,
       clearGplacesKey,
       clearTmKey,
+      clearNpsKey,
       newGeminiKey,
       newTmdbKey,
       newGplacesKey,
       newTmKey,
+      newNpsKey,
       homeCity,
       homeAirport,
       geminiModel,
@@ -357,6 +365,7 @@ export const SystemSettingsPage = React.forwardRef<SystemSettingsPageHandle, Pro
         const trimmedTmdb = newTmdbKey.trim();
         const trimmedGplaces = newGplacesKey.trim();
         const trimmedTm = newTmKey.trim();
+        const trimmedNps = newNpsKey.trim();
         const updated = await coreApi.saveSystemSettings({
           ...(clearGeminiKey
             ? { clear_gemini_api_key: true }
@@ -377,6 +386,11 @@ export const SystemSettingsPage = React.forwardRef<SystemSettingsPageHandle, Pro
             ? { clear_ticketmaster_api_key: true }
             : trimmedTm
             ? { ticketmaster_api_key: trimmedTm }
+            : {}),
+          ...(clearNpsKey
+            ? { clear_nps_api_key: true }
+            : trimmedNps
+            ? { nps_api_key: trimmedNps }
             : {}),
           home_city: homeCity.trim(),
           home_airport: homeAirport.trim().toUpperCase(),
@@ -806,6 +820,12 @@ export const SystemSettingsPage = React.forwardRef<SystemSettingsPageHandle, Pro
             onChangeTmKey={setNewTmKey}
             clearTmKey={clearTmKey}
             onSetClearTmKey={setClearTmKey}
+            npsConfigured={settings.nps_api_key_configured}
+            npsMasked={settings.nps_api_key_masked}
+            newNpsKey={newNpsKey}
+            onChangeNpsKey={setNewNpsKey}
+            clearNpsKey={clearNpsKey}
+            onSetClearNpsKey={setClearNpsKey}
             homeCity={homeCity}
             onChangeHomeCity={setHomeCity}
             homeAirport={homeAirport}

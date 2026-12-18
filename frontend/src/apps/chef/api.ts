@@ -1,5 +1,6 @@
 import { request } from "../../core/http";
 import type {
+  BarcodeLookupResult,
   ChefEnrichResult,
   ChefGuideItem,
   ChefGuideMistake,
@@ -17,8 +18,10 @@ import type {
   CookLogItem,
   DatasetImportResponse,
   DatasetPreviewResponse,
+  DinnerHopperResponse,
   DiscoveryResponse,
   GroceryItem,
+  HopperToGroceriesResponse,
   MealPlanEntryItem,
   PantryItem,
   PolishRecipeDraft,
@@ -344,7 +347,7 @@ export const chefApi = {
   },
 
   createMealPlanEntry: (payload: {
-    plan_date: string;
+    plan_date?: string;
     meal_slot?: string;
     recipe_id?: number | null;
     custom_title?: string;
@@ -352,10 +355,11 @@ export const chefApi = {
     prep_reminder_time?: string;
     prep_reminder_text?: string;
     notes?: string;
+    use_first?: boolean;
   }) =>
     request<MealPlanEntryItem>("/api/chef/meal-plan", {
       method: "POST",
-      body: JSON.stringify(payload),
+      body: JSON.stringify({ plan_date: "", ...payload }),
     }),
 
   updateMealPlanEntry: (
@@ -369,6 +373,10 @@ export const chefApi = {
       prep_reminder_time: string;
       prep_reminder_text: string;
       notes: string;
+      status: string;
+      use_first: boolean;
+      groceries_synced_at: string | null;
+      cooked_at: string | null;
     }>
   ) =>
     request<MealPlanEntryItem>(`/api/chef/meal-plan/${entryId}`, {
@@ -378,6 +386,34 @@ export const chefApi = {
 
   deleteMealPlanEntry: (entryId: number) =>
     request<{ deleted: number }>(`/api/chef/meal-plan/${entryId}`, { method: "DELETE" }),
+
+  getHopper: () => request<DinnerHopperResponse>("/api/chef/hopper"),
+
+  markHopperCooked: (entryId: number, log_cook = true) =>
+    request<MealPlanEntryItem>(`/api/chef/hopper/${entryId}/cooked`, {
+      method: "POST",
+      body: JSON.stringify({ log_cook }),
+    }),
+
+  readdHopperEntry: (entryId: number) =>
+    request<MealPlanEntryItem>(`/api/chef/hopper/${entryId}/readd`, {
+      method: "POST",
+    }),
+
+  hopperToGroceries: (payload?: {
+    entry_ids?: number[];
+    force_all?: boolean;
+    clear_checked_first?: boolean;
+  }) =>
+    request<HopperToGroceriesResponse>("/api/chef/hopper/to-groceries", {
+      method: "POST",
+      body: JSON.stringify(payload ?? {}),
+    }),
+
+  sendHopperTelegram: () =>
+    request<{ ok: boolean; message: string }>("/api/chef/hopper/send-telegram", {
+      method: "POST",
+    }),
 
   buildZeroWastePlan: (payload: {
     start_date: string;
@@ -657,4 +693,33 @@ export const chefApi = {
       method: "POST",
       body: JSON.stringify(payload || { log_cook: true }),
     }),
+
+  lookupPantryBarcode: (barcode: string) =>
+    request<BarcodeLookupResult>(`/api/chef/pantry/barcode/${encodeURIComponent(barcode)}`),
+
+  stockPantryBarcode: (payload: {
+    barcode?: string;
+    item_name: string;
+    brand?: string;
+    amount?: number | null;
+    unit?: string;
+    location?: string;
+    aisle?: string;
+    expires_on?: string | null;
+    notes?: string;
+    remember_barcode?: boolean;
+  }) =>
+    request<{ pantry_item: PantryItem; cached: boolean }>("/api/chef/pantry/barcode/stock", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  scanBarcodePhoto: (file: File) => {
+    const fd = new FormData();
+    fd.append("file", file);
+    return request<BarcodeLookupResult>("/api/chef/pantry/barcode/scan-photo", {
+      method: "POST",
+      body: fd,
+    });
+  },
 };

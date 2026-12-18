@@ -1,8 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   BookOpen,
-  Calendar,
   Camera,
+  Check,
   Clock,
   Database,
   Flame,
@@ -51,7 +51,6 @@ import {
   formatVideoTimestamp,
   matchGuidesInText,
   scaleIngredientAmount,
-  todayLocalYmd,
 } from "../utils";
 
 interface Props {
@@ -115,6 +114,7 @@ export const RecipeVaultPage: React.FC<Props> = ({
   const [busyDetail, setBusyDetail] = useState<string | null>(null);
   const [detailNotice, setDetailNotice] = useState<string | null>(null);
   const [detailError, setDetailError] = useState<string | null>(null);
+  const [hopperRecipeIds, setHopperRecipeIds] = useState<Set<number>>(new Set());
 
   // Kitchen School integration (video attach/playback + technique chips)
   const [schoolGuides, setSchoolGuides] = useState<ChefGuideItem[]>([]);
@@ -136,15 +136,21 @@ export const RecipeVaultPage: React.FC<Props> = ({
 
   const loadMeta = useCallback(async () => {
     try {
-      const [stats, colls, pStat, guidesList] = await Promise.all([
+      const [stats, colls, pStat, guidesList, hopperRes] = await Promise.all([
         chefApi.getLibraryStats(),
         chefApi.listCollections(),
         chefApi.getPhotoBatchStatus().catch(() => null),
         chefApi.listSchoolGuides().catch(() => []),
+        chefApi.getHopper().catch(() => null),
       ]);
       setLibraryStats(stats);
       setCollections(colls);
       setSchoolGuides(guidesList);
+      if (hopperRes) {
+        setHopperRecipeIds(
+          new Set(hopperRes.active.map((e) => e.recipe_id).filter((id): id is number => id != null))
+        );
+      }
       if (pStat) {
         setPhotoStatus(pStat);
         if (!photoDefaultsHydratedRef.current) {
@@ -487,15 +493,24 @@ export const RecipeVaultPage: React.FC<Props> = ({
     }
   };
 
-  const handlePlanTonight = async () => {
-    if (!activeRecipe) return;
+  const handleAddToHopper = async (recipeId?: number, recipeServings?: number) => {
+    const rid = recipeId ?? activeRecipe?.id;
+    if (!rid) return;
+    const srv = recipeServings ?? detailServings;
     await chefApi.createMealPlanEntry({
-      plan_date: todayLocalYmd(),
+      plan_date: "",
       meal_slot: "dinner",
-      recipe_id: activeRecipe.id,
-      servings: detailServings,
+      recipe_id: rid,
+      servings: srv,
     });
-    setDetailNotice("Scheduled for tonight's dinner plan!");
+    setHopperRecipeIds((prev) => {
+      const next = new Set(prev);
+      next.add(rid);
+      return next;
+    });
+    if (activeRecipe?.id === rid) {
+      setDetailNotice("Added to Dinner Hopper!");
+    }
   };
 
   const handleRemix = async () => {
@@ -1033,18 +1048,37 @@ export const RecipeVaultPage: React.FC<Props> = ({
 
               <div className="px-4 pb-4 flex items-center justify-between gap-2">
                 <span className="text-[11px] text-slate-500">
-                  {r.servings} servings · Cooked {r.cook_count}×
+                  {r.servings} srv · Cooked {r.cook_count}×
                 </span>
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onOpenCook(r.id);
-                  }}
-                  className="px-3 py-1.5 rounded-lg bg-orange-500 hover:bg-orange-400 text-slate-950 font-bold text-xs flex items-center gap-1"
-                >
-                  <Play className="w-3.5 h-3.5" /> Cook Mode
-                </button>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleAddToHopper(r.id, r.servings);
+                    }}
+                    disabled={hopperRecipeIds.has(r.id)}
+                    className={`px-2.5 py-1.5 rounded-lg border text-xs font-semibold flex items-center gap-1 transition ${
+                      hopperRecipeIds.has(r.id)
+                        ? "bg-emerald-500/15 border-emerald-500/35 text-emerald-200"
+                        : "bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200"
+                    }`}
+                    title={hopperRecipeIds.has(r.id) ? "Already in Dinner Hopper" : "Add to Dinner Hopper"}
+                  >
+                    {hopperRecipeIds.has(r.id) ? <Check className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
+                    {hopperRecipeIds.has(r.id) ? "Hopper" : "Hopper"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onOpenCook(r.id);
+                    }}
+                    className="px-3 py-1.5 rounded-lg bg-orange-500 hover:bg-orange-400 text-slate-950 font-bold text-xs flex items-center gap-1"
+                  >
+                    <Play className="w-3.5 h-3.5" /> Cook
+                  </button>
+                </div>
               </div>
             </div>
           ))}
@@ -1206,10 +1240,23 @@ export const RecipeVaultPage: React.FC<Props> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={handlePlanTonight}
-                  className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 flex items-center gap-1"
+                  onClick={() => handleAddToHopper()}
+                  disabled={hopperRecipeIds.has(activeRecipe.id)}
+                  className={`px-3 py-1.5 rounded-lg text-xs flex items-center gap-1 transition ${
+                    hopperRecipeIds.has(activeRecipe.id)
+                      ? "bg-emerald-500/15 border border-emerald-500/35 text-emerald-200 font-semibold"
+                      : "bg-slate-800 hover:bg-slate-700 text-slate-200"
+                  }`}
                 >
-                  <Calendar className="w-3.5 h-3.5 text-amber-400" /> Plan Tonight
+                  {hopperRecipeIds.has(activeRecipe.id) ? (
+                    <>
+                      <Check className="w-3.5 h-3.5 text-emerald-400" /> In Dinner Hopper
+                    </>
+                  ) : (
+                    <>
+                      <Plus className="w-3.5 h-3.5 text-amber-400" /> Add to Hopper
+                    </>
+                  )}
                 </button>
                 <label className="cursor-pointer px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 flex items-center gap-1">
                   <Camera className="w-3.5 h-3.5 text-cyan-400" />

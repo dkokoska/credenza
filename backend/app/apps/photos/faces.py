@@ -376,24 +376,140 @@ def _normalize_vec(raw: Any) -> Optional[np.ndarray]:
     return (vec / norm).astype(np.float32)
 
 
+def _refresh_person_covers_and_cleanup(pconn: sqlite3.Connection, now_iso: Optional[str] = None) -> List[Dict[str, Any]]:
+    """Remove empty unnamed clusters and repair missing/stale person cover_face_id pointers."""
+    ts = now_iso or datetime.now(timezone.utc).isoformat()
+    dead_rows = pconn.execute(
+        """
+        SELECT id, cover_face_id, created_at
+        FROM photo_people
+        WHERE TRIM(name) = ''
+          AND id NOT IN (SELECT DISTINCT person_id FROM photo_faces WHERE person_id IS NOT NULL)
+        """
+    ).fetchall()
+    removed = [
+        {
+            "id": int(r["id"]),
+            "cover_face_id": int(r["cover_face_id"]) if r["cover_face_id"] is not None else None,
+            "created_at": str(r["created_at"] or ts),
+        }
+        for r in dead_rows
+    ]
+    if removed:
+        ph = ",".join("?" for _ in removed)
+        pconn.execute(f"DELETE FROM photo_people WHERE id IN ({ph})", [r["id"] for r in removed])
+
+    missing_covers = pconn.execute(
+        """
+        SELECT pp.id,
+               (SELECT pf.id FROM photo_faces pf WHERE pf.person_id = pp.id ORDER BY pf.confidence DESC, pf.id ASC LIMIT 1) AS best_face_id
+        FROM photo_people pp
+        WHERE pp.cover_face_id IS NULL
+           OR pp.cover_face_id NOT IN (SELECT id FROM photo_faces WHERE person_id = pp.id)
+        """
+    ).fetchall()
+    for mc in missing_covers:
+        best_fid = mc["best_face_id"]
+        pconn.execute(
+            "UPDATE photo_people SET cover_face_id = ?, updated_at = ? WHERE id = ?",
+            (int(best_fid) if best_fid is not None else None, ts, int(mc["id"])),
+        )
+    return removed
+
+
+def _build_named_person_templates(pconn: sqlite3.Connection) -> List[Dict[str, Any]]:
+    """Build unit-normalized centroid + spaced exemplar embeddings for every visible named person."""
+    named_rows = pconn.execute(
+        "SELECT id, name FROM photo_people WHERE hidden = 0 AND TRIM(name) != '' ORDER BY id ASC"
+    ).fetchall()
+    if not named_rows:
+        return []
+
+    by_pid: Dict[int, List[Tuple[float, np.ndarray]]] = {int(r["id"]): [] for r in named_rows}
+    name_lookup = {int(r["id"]): str(r["name"]).strip() for r in named_rows}
+    pids_sql = ",".join("?" for _ in by_pid)
+    face_rows = pconn.execute(
+        f"SELECT person_id, embedding_blob, confidence FROM photo_faces WHERE person_id IN ({pids_sql}) ORDER BY confidence DESC, id ASC",
+        list(by_pid.keys()),
+    ).fetchall()
+    for fr in face_rows:
+        pid = int(fr["person_id"])
+        vec = _normalize_vec(fr["embedding_blob"])
+        if vec is not None and vec.shape == (512,):
+            by_pid[pid].append((float(fr["confidence"] or 0.0), vec))
+
+    templates: List[Dict[str, Any]] = []
+    for pid, items in by_pid.items():
+        if not items:
+            continue
+        vecs = [v for _, v in items]
+        sum_v = np.sum(vecs, axis=0)
+        nrm = float(np.linalg.norm(sum_v))
+        if nrm <= 1e-8:
+            continue
+        centroid = (sum_v / nrm).astype(np.float32)
+        # Keep up to 16 evenly spaced high-confidence exemplars for multi-angle matching
+        if len(vecs) <= 16:
+            exemplars = np.stack(vecs, axis=0)
+        else:
+            step_idx = np.linspace(0, len(vecs) - 1, 16, dtype=int)
+            exemplars = np.stack([vecs[int(i)] for i in step_idx], axis=0)
+        templates.append(
+            {
+                "person_id": pid,
+                "name": name_lookup[pid],
+                "centroid": centroid,
+                "exemplars": exemplars,
+            }
+        )
+    return templates
+
+
+def _score_vectors_against_named_templates(
+    u_mat: np.ndarray,
+    templates: List[Dict[str, Any]],
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Return (best_template_idx, best_score, second_best_score) for each row in u_mat."""
+    # Compute N x K score matrix where score = max(dot(v, centroid), 0.96 * max(dot(v, exemplars)))
+    n = u_mat.shape[0]
+    k = len(templates)
+    score_mat = np.zeros((n, k), dtype=np.float32)
+    for col_idx, tmpl in enumerate(templates):
+        c_sim = u_mat @ tmpl["centroid"]
+        ex_sims = u_mat @ tmpl["exemplars"].T
+        ex_max = np.max(ex_sims, axis=1) * np.float32(0.96)
+        score_mat[:, col_idx] = np.maximum(c_sim, ex_max)
+    best_cols = np.argmax(score_mat, axis=1)
+    best_vals = score_mat[np.arange(n), best_cols]
+    second_vals = np.full((n,), -1.0, dtype=np.float32)
+    if k >= 2:
+        names_low = [str(t["name"] or "").strip().lower() for t in templates]
+        for row_i in range(n):
+            win_name = names_low[int(best_cols[row_i])]
+            other_scores = [
+                float(score_mat[row_i, col_j])
+                for col_j in range(k)
+                if names_low[col_j] != win_name
+            ]
+            if other_scores:
+                second_vals[row_i] = np.float32(max(other_scores))
+    return best_cols, best_vals, second_vals
+
+
 def cluster_unassigned_faces(
     pconn: sqlite3.Connection,
     *,
     threshold: float = 0.62,
 ) -> Dict[str, int]:
-    """Assign unassigned face embeddings to existing people or new clusters via vectorized cosine similarity."""
+    """Assign unassigned face embeddings to named people, existing clusters, or new clusters."""
     now_iso = datetime.now(timezone.utc).isoformat()
-    named_pids = {
-        int(r["id"])
-        for r in pconn.execute(
-            "SELECT id FROM photo_people WHERE hidden = 0 AND TRIM(name) != ''"
-        ).fetchall()
-    }
+    named_templates = _build_named_person_templates(pconn)
+    named_pids = {int(t["person_id"]) for t in named_templates}
     rows = pconn.execute(
         "SELECT id, photo_id, person_id, embedding_blob, confidence FROM photo_faces ORDER BY id ASC"
     ).fetchall()
 
-    # Build running unit centroids per existing person_id
+    # Build running unit centroids per existing unnamed cluster (named people use richer templates)
     person_sums: Dict[int, np.ndarray] = {}
     unassigned: List[Tuple[int, int, np.ndarray, float]] = []
 
@@ -405,10 +521,11 @@ def cluster_unassigned_faces(
             continue
         conf = float(r["confidence"] or 0.0)
         if pid is not None:
-            if pid not in person_sums:
-                person_sums[pid] = vec.copy()
-            else:
-                person_sums[pid] = person_sums[pid] + vec
+            if pid not in named_pids:
+                if pid not in person_sums:
+                    person_sums[pid] = vec.copy()
+                else:
+                    person_sums[pid] = person_sums[pid] + vec
         else:
             unassigned.append((fid, int(r["photo_id"]), vec, conf))
 
@@ -424,35 +541,54 @@ def cluster_unassigned_faces(
     new_people = 0
     touched_named_photos: set[int] = set()
 
-    # Vectorized Pass 1: match all unassigned faces against existing centroids via single matrix multiply
-    still_unassigned: List[Tuple[int, int, np.ndarray, float]] = []
-    if unassigned and centroid_vecs:
-        centroid_mat = np.stack(centroid_vecs, axis=0)
-        valid_u = [u for u in unassigned if u[2].shape == (512,)]
-        other_u = [u for u in unassigned if u[2].shape != (512,)]
-        if valid_u:
-            u_mat = np.stack([u[2] for u in valid_u], axis=0)
-            sims = u_mat @ centroid_mat.T
-            best_cols = np.argmax(sims, axis=1)
-            best_vals = sims[np.arange(len(valid_u)), best_cols]
-            updates_p1: List[Tuple[int, int]] = []
-            for idx_u, (fid, photo_id, vec, conf) in enumerate(valid_u):
-                sim_val = float(best_vals[idx_u])
-                if sim_val >= threshold:
-                    best_pid = existing_pids[int(best_cols[idx_u])]
-                    updates_p1.append((best_pid, int(fid)))
-                    assigned += 1
-                    if best_pid in named_pids:
-                        touched_named_photos.add(int(photo_id))
-                else:
-                    still_unassigned.append((fid, photo_id, vec, conf))
-            if updates_p1:
-                pconn.executemany("UPDATE photo_faces SET person_id = ? WHERE id = ?", updates_p1)
-        still_unassigned.extend(other_u)
+    # Pass 0: match unassigned faces directly against named people templates first
+    still_after_named: List[Tuple[int, int, np.ndarray, float]] = []
+    valid_un = [u for u in unassigned if u[2].shape == (512,)]
+    other_un = [u for u in unassigned if u[2].shape != (512,)]
+    if valid_un and named_templates:
+        u_mat = np.stack([u[2] for u in valid_un], axis=0)
+        best_cols, best_vals, second_vals = _score_vectors_against_named_templates(u_mat, named_templates)
+        updates_p0: List[Tuple[int, int]] = []
+        min_margin = 0.04 if len(named_templates) >= 2 else 0.0
+        for idx_u, (fid, photo_id, vec, conf) in enumerate(valid_un):
+            sim_val = float(best_vals[idx_u])
+            margin = sim_val - float(second_vals[idx_u])
+            if sim_val >= threshold and margin >= min_margin:
+                best_pid = int(named_templates[int(best_cols[idx_u])]["person_id"])
+                updates_p0.append((best_pid, int(fid)))
+                assigned += 1
+                touched_named_photos.add(int(photo_id))
+            else:
+                still_after_named.append((fid, photo_id, vec, conf))
+        if updates_p0:
+            pconn.executemany("UPDATE photo_faces SET person_id = ? WHERE id = ?", updates_p0)
     else:
-        still_unassigned = unassigned
+        still_after_named = list(valid_un)
 
-    # Vectorized Pass 2: greedily form new clusters with vector dot products
+    # Pass 1: match remaining unassigned faces against existing unnamed centroids
+    still_unassigned: List[Tuple[int, int, np.ndarray, float]] = []
+    if still_after_named and centroid_vecs:
+        centroid_mat = np.stack(centroid_vecs, axis=0)
+        u_mat = np.stack([u[2] for u in still_after_named], axis=0)
+        sims = u_mat @ centroid_mat.T
+        best_cols = np.argmax(sims, axis=1)
+        best_vals = sims[np.arange(len(still_after_named)), best_cols]
+        updates_p1: List[Tuple[int, int]] = []
+        for idx_u, (fid, photo_id, vec, conf) in enumerate(still_after_named):
+            sim_val = float(best_vals[idx_u])
+            if sim_val >= threshold:
+                best_pid = existing_pids[int(best_cols[idx_u])]
+                updates_p1.append((best_pid, int(fid)))
+                assigned += 1
+            else:
+                still_unassigned.append((fid, photo_id, vec, conf))
+        if updates_p1:
+            pconn.executemany("UPDATE photo_faces SET person_id = ? WHERE id = ?", updates_p1)
+    else:
+        still_unassigned = still_after_named
+    still_unassigned.extend(other_un)
+
+    # Pass 2: greedily form new unnamed clusters for leftovers
     clusters: List[Dict[str, Any]] = []
     cluster_centroids: List[np.ndarray] = []
     for fid, photo_id, vec, conf in still_unassigned:
@@ -494,29 +630,7 @@ def cluster_unassigned_faces(
     if updates_p2:
         pconn.executemany("UPDATE photo_faces SET person_id = ? WHERE id = ?", updates_p2)
 
-    # Cleanup orphaned empty unnamed people & backfill missing cover_face_id
-    pconn.execute(
-        """
-        DELETE FROM photo_people
-        WHERE TRIM(name) = ''
-          AND id NOT IN (SELECT DISTINCT person_id FROM photo_faces WHERE person_id IS NOT NULL)
-        """
-    )
-    missing_covers = pconn.execute(
-        """
-        SELECT pp.id,
-               (SELECT pf.id FROM photo_faces pf WHERE pf.person_id = pp.id ORDER BY pf.confidence DESC, pf.id ASC LIMIT 1) AS best_face_id
-        FROM photo_people pp
-        WHERE pp.cover_face_id IS NULL
-           OR pp.cover_face_id NOT IN (SELECT id FROM photo_faces WHERE person_id = pp.id)
-        """
-    ).fetchall()
-    for mc in missing_covers:
-        best_fid = mc["best_face_id"]
-        pconn.execute(
-            "UPDATE photo_people SET cover_face_id = ?, updated_at = ? WHERE id = ?",
-            (int(best_fid) if best_fid is not None else None, now_iso, int(mc["id"])),
-        )
+    _refresh_person_covers_and_cleanup(pconn, now_iso)
 
     for photo_id in touched_named_photos:
         sync_photo_fts(pconn, int(photo_id))
@@ -578,6 +692,7 @@ def scan_faces_batch(
     limit: int = 150,
     rescan: bool = False,
     threshold: float = 0.62,
+    photo_ids: Optional[List[int]] = None,
     detector: Optional[Callable[[Path], List[Dict[str, Any]]]] = None,
     _from_bg_launcher: bool = False,
 ) -> Dict[str, Any]:
@@ -621,13 +736,26 @@ def scan_faces_batch(
             if not rescan:
                 where_clause += " AND (faces_scanned_at IS NULL OR faces_scanned_at = '')"
 
+            params: List[Any] = []
+            if photo_ids:
+                clean_ids = sorted({int(pid) for pid in photo_ids if int(pid) > 0})[:200]
+                if not clean_ids:
+                    _update_face_scan_progress(
+                        running=False,
+                        phase="done",
+                        finished_at=datetime.now(timezone.utc).isoformat(),
+                    )
+                    return {"scanned": 0, "faces_found": 0, "new_people": 0, "remaining": 0}
+                id_ph = ",".join("?" for _ in clean_ids)
+                where_clause += f" AND id IN ({id_ph})"
+                params.extend(clean_ids)
+
             sql = f"""
                 SELECT id, rel_path
                 FROM photos
                 WHERE {where_clause}
                 ORDER BY captured_at DESC, id DESC
             """
-            params: List[Any] = []
             if int(limit) > 0:
                 sql += " LIMIT ?"
                 params.append(int(limit))
@@ -906,8 +1034,23 @@ def update_person(
     params: List[Any] = []
     fts_dirty = False
     if name is not None:
+        clean_name = name.strip()
+        if clean_name and hidden is not True:
+            existing_same = pconn.execute(
+                """
+                SELECT pp.id
+                FROM photo_people pp
+                WHERE pp.id != ? AND pp.hidden = 0 AND LOWER(TRIM(pp.name)) = LOWER(?)
+                ORDER BY (SELECT COUNT(*) FROM photo_faces pf WHERE pf.person_id = pp.id) DESC, pp.id ASC
+                LIMIT 1
+                """,
+                (int(person_id), clean_name),
+            ).fetchone()
+            if existing_same is not None:
+                merged = merge_people(pconn, [int(person_id)], int(existing_same["id"]))
+                return merged
         updates.append("name = ?")
-        params.append(name.strip())
+        params.append(clean_name)
         fts_dirty = True
     if hidden is not None:
         updates.append("hidden = ?")
@@ -975,6 +1118,48 @@ def merge_people(
     return _fetch_single_person(pconn, int(target_id))
 
 
+def consolidate_duplicate_named_people(pconn: sqlite3.Connection) -> Dict[str, Any]:
+    """Merge visible people clusters that share the exact same name (case-insensitive) into their largest cluster."""
+    rows = pconn.execute(
+        """
+        SELECT pp.id, TRIM(pp.name) AS clean_name, COUNT(pf.id) AS face_count
+        FROM photo_people pp
+        LEFT JOIN photo_faces pf ON pf.person_id = pp.id
+        WHERE pp.hidden = 0 AND TRIM(pp.name) != ''
+        GROUP BY pp.id
+        ORDER BY face_count DESC, pp.id ASC
+        """
+    ).fetchall()
+
+    by_name: Dict[str, List[Tuple[int, str, int]]] = {}
+    for r in rows:
+        cname = str(r["clean_name"] or "").strip()
+        if not cname:
+            continue
+        by_name.setdefault(cname.lower(), []).append((int(r["id"]), cname, int(r["face_count"] or 0)))
+
+    merged_groups = 0
+    merged_clusters = 0
+    names_merged: List[str] = []
+    for _key, group in by_name.items():
+        if len(group) < 2:
+            continue
+        target_id = group[0][0]
+        canonical_name = group[0][1]
+        source_ids = [g[0] for g in group[1:]]
+        merge_people(pconn, source_ids, target_id)
+        merged_groups += 1
+        merged_clusters += len(source_ids)
+        names_merged.append(canonical_name)
+
+    return {
+        "ok": True,
+        "merged_groups": merged_groups,
+        "merged_clusters": merged_clusters,
+        "names_merged": names_merged,
+    }
+
+
 def get_photo_faces(pconn: sqlite3.Connection, photo_id: int) -> List[Dict[str, Any]]:
     rows = pconn.execute(
         """
@@ -1008,3 +1193,257 @@ def get_photo_faces(pconn: sqlite3.Connection, photo_id: int) -> List[Dict[str, 
             }
         )
     return out
+
+
+def auto_tag_faces_to_named_people(
+    pconn: sqlite3.Connection,
+    *,
+    threshold: float = 0.62,
+    dry_run: bool = False,
+) -> Dict[str, Any]:
+    """Match unassigned & unnamed face clusters against visible named people via cosine similarity."""
+    clean_thresh = max(0.45, min(0.90, float(threshold)))
+    templates = _build_named_person_templates(pconn)
+    if not templates:
+        return {
+            "dry_run": dry_run,
+            "threshold": clean_thresh,
+            "matched_faces": 0,
+            "affected_clusters": 0,
+            "matches_by_person": [],
+            "batch_id": None,
+        }
+
+    cand_rows = pconn.execute(
+        """
+        SELECT pf.id AS face_id, pf.photo_id, pf.person_id, pf.embedding_blob
+        FROM photo_faces pf
+        LEFT JOIN photo_people pp ON pp.id = pf.person_id
+        WHERE pf.person_id IS NULL
+           OR (pp.hidden = 0 AND TRIM(COALESCE(pp.name, '')) = '')
+        ORDER BY pf.id ASC
+        """
+    ).fetchall()
+
+    candidates: List[Tuple[int, int, Optional[int], np.ndarray]] = []
+    for r in cand_rows:
+        vec = _normalize_vec(r["embedding_blob"])
+        if vec is not None and vec.shape == (512,):
+            candidates.append(
+                (
+                    int(r["face_id"]),
+                    int(r["photo_id"]),
+                    int(r["person_id"]) if r["person_id"] is not None else None,
+                    vec,
+                )
+            )
+
+    if not candidates:
+        return {
+            "dry_run": dry_run,
+            "threshold": clean_thresh,
+            "matched_faces": 0,
+            "affected_clusters": 0,
+            "matches_by_person": [],
+            "batch_id": None,
+        }
+
+    u_mat = np.stack([c[3] for c in candidates], axis=0)
+    best_cols, best_vals, second_vals = _score_vectors_against_named_templates(u_mat, templates)
+    min_margin = 0.04 if len(templates) >= 2 else 0.0
+
+    changes: List[Dict[str, Any]] = []
+    per_person: Dict[int, Dict[str, Any]] = {}
+    affected_clusters: set[int] = set()
+    touched_photos: set[int] = set()
+
+    for idx_u, (fid, photo_id, old_pid, _vec) in enumerate(candidates):
+        sim_val = float(best_vals[idx_u])
+        margin = sim_val - float(second_vals[idx_u])
+        if sim_val < clean_thresh or margin < min_margin:
+            continue
+        tmpl = templates[int(best_cols[idx_u])]
+        new_pid = int(tmpl["person_id"])
+        changes.append(
+            {
+                "face_id": fid,
+                "photo_id": photo_id,
+                "old_person_id": old_pid,
+                "new_person_id": new_pid,
+                "score": round(sim_val, 4),
+            }
+        )
+        if old_pid is not None:
+            affected_clusters.add(old_pid)
+        touched_photos.add(photo_id)
+        bucket = per_person.setdefault(
+            new_pid,
+            {
+                "person_id": new_pid,
+                "name": str(tmpl["name"]),
+                "count": 0,
+                "sample_face_ids": [],
+            },
+        )
+        bucket["count"] += 1
+        if len(bucket["sample_face_ids"]) < 4:
+            bucket["sample_face_ids"].append(fid)
+
+    matches_by_person = sorted(per_person.values(), key=lambda x: (-int(x["count"]), str(x["name"]).lower()))
+    if dry_run or not changes:
+        return {
+            "dry_run": dry_run,
+            "threshold": clean_thresh,
+            "matched_faces": len(changes),
+            "affected_clusters": len(affected_clusters),
+            "matches_by_person": matches_by_person,
+            "batch_id": None,
+        }
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    pconn.executemany(
+        "UPDATE photo_faces SET person_id = ? WHERE id = ?",
+        [(int(ch["new_person_id"]), int(ch["face_id"])) for ch in changes],
+    )
+    removed_people = _refresh_person_covers_and_cleanup(pconn, now_iso)
+    cur = pconn.execute(
+        """
+        INSERT INTO photo_face_autotag_batches (threshold, changes_json, removed_people_json, created_at)
+        VALUES (?, ?, ?, ?)
+        """,
+        (clean_thresh, json.dumps(changes), json.dumps(removed_people), now_iso),
+    )
+    batch_id = int(cur.lastrowid)
+    for pid in touched_photos:
+        sync_photo_fts(pconn, pid)
+    pconn.commit()
+    return {
+        "dry_run": False,
+        "threshold": clean_thresh,
+        "matched_faces": len(changes),
+        "affected_clusters": len(affected_clusters),
+        "matches_by_person": matches_by_person,
+        "batch_id": batch_id,
+    }
+
+
+def get_last_face_autotag_batch(pconn: sqlite3.Connection) -> Optional[Dict[str, Any]]:
+    row = pconn.execute(
+        "SELECT id, threshold, changes_json, created_at FROM photo_face_autotag_batches ORDER BY id DESC LIMIT 1"
+    ).fetchone()
+    if row is None:
+        return None
+    try:
+        changes = json.loads(str(row["changes_json"] or "[]"))
+    except Exception:
+        changes = []
+    return {
+        "batch_id": int(row["id"]),
+        "threshold": float(row["threshold"]),
+        "matched_faces": len(changes) if isinstance(changes, list) else 0,
+        "created_at": str(row["created_at"]),
+    }
+
+
+def undo_face_autotag(pconn: sqlite3.Connection, batch_id: Optional[int] = None) -> Dict[str, Any]:
+    if batch_id is not None:
+        row = pconn.execute(
+            "SELECT * FROM photo_face_autotag_batches WHERE id = ?",
+            (int(batch_id),),
+        ).fetchone()
+    else:
+        row = pconn.execute(
+            "SELECT * FROM photo_face_autotag_batches ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+    if row is None:
+        raise LookupError("No face auto-tag batch available to undo.")
+
+    bid = int(row["id"])
+    changes = json.loads(str(row["changes_json"] or "[]"))
+    removed_people = json.loads(str(row["removed_people_json"] or "[]"))
+    now_iso = datetime.now(timezone.utc).isoformat()
+
+    id_remap: Dict[int, int] = {}
+    for rp in removed_people:
+        old_id = int(rp["id"])
+        exists = pconn.execute("SELECT id FROM photo_people WHERE id = ?", (old_id,)).fetchone()
+        if exists is None:
+            pconn.execute(
+                """
+                INSERT INTO photo_people (id, name, cover_face_id, hidden, created_at, updated_at)
+                VALUES (?, '', ?, 0, ?, ?)
+                """,
+                (old_id, rp.get("cover_face_id"), str(rp.get("created_at") or now_iso), now_iso),
+            )
+            id_remap[old_id] = old_id
+        else:
+            c2 = pconn.execute(
+                """
+                INSERT INTO photo_people (name, cover_face_id, hidden, created_at, updated_at)
+                VALUES ('', ?, 0, ?, ?)
+                """,
+                (rp.get("cover_face_id"), str(rp.get("created_at") or now_iso), now_iso),
+            )
+            id_remap[old_id] = int(c2.lastrowid)
+
+    touched_photos: set[int] = set()
+    updates: List[Tuple[Optional[int], int]] = []
+    for ch in changes:
+        fid = int(ch["face_id"])
+        old_pid_raw = ch.get("old_person_id")
+        restored_pid = id_remap.get(int(old_pid_raw), int(old_pid_raw)) if old_pid_raw is not None else None
+        updates.append((restored_pid, fid))
+        if ch.get("photo_id") is not None:
+            touched_photos.add(int(ch["photo_id"]))
+
+    if updates:
+        pconn.executemany("UPDATE photo_faces SET person_id = ? WHERE id = ?", updates)
+    pconn.execute("DELETE FROM photo_face_autotag_batches WHERE id = ?", (bid,))
+    _refresh_person_covers_and_cleanup(pconn, now_iso)
+    for pid in touched_photos:
+        sync_photo_fts(pconn, pid)
+    pconn.commit()
+    return {"ok": True, "batch_id": bid, "restored_faces": len(updates)}
+
+
+def reassign_face(
+    pconn: sqlite3.Connection,
+    face_id: int,
+    *,
+    person_id: Optional[int] = None,
+    unassign: bool = False,
+) -> Dict[str, Any]:
+    face = pconn.execute("SELECT id, photo_id, person_id FROM photo_faces WHERE id = ?", (int(face_id),)).fetchone()
+    if face is None:
+        raise LookupError("Detected face not found.")
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    photo_id = int(face["photo_id"])
+
+    if unassign:
+        cur = pconn.execute(
+            """
+            INSERT INTO photo_people (name, cover_face_id, hidden, created_at, updated_at)
+            VALUES ('', ?, 0, ?, ?)
+            """,
+            (int(face_id), now_iso, now_iso),
+        )
+        new_pid = int(cur.lastrowid)
+    elif person_id is not None:
+        target = pconn.execute("SELECT id FROM photo_people WHERE id = ?", (int(person_id),)).fetchone()
+        if target is None:
+            raise LookupError("Target person not found.")
+        new_pid = int(person_id)
+    else:
+        raise ValueError("Provide person_id or set unassign=True.")
+
+    pconn.execute("UPDATE photo_faces SET person_id = ? WHERE id = ?", (new_pid, int(face_id)))
+    _refresh_person_covers_and_cleanup(pconn, now_iso)
+    sync_photo_fts(pconn, photo_id)
+    pconn.commit()
+    return {
+        "face_id": int(face_id),
+        "photo_id": photo_id,
+        "person_id": new_pid,
+        "faces": get_photo_faces(pconn, photo_id),
+    }
