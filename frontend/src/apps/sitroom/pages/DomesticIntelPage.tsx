@@ -37,7 +37,6 @@ import {
   severityBadgeStyle,
   sitroomApi,
 } from "../api";
-import { AcledConfigDrawer } from "../components/AcledConfigDrawer";
 import { TacticalMap } from "../components/TacticalMap";
 import type {
   AcledConfigResponse,
@@ -53,6 +52,7 @@ import type { SitRoomRefreshHandle } from "../useSitRoomRefresh";
 
 interface Props {
   onLocateOnMap: (theaterId: string) => void;
+  onNavigateHash?: (hash: string) => void;
   refresh: SitRoomRefreshHandle;
 }
 
@@ -94,7 +94,7 @@ function categoryBadgeText(cat: string): string {
   }
 }
 
-export const DomesticIntelPage: React.FC<Props> = ({ onLocateOnMap, refresh }) => {
+export const DomesticIntelPage: React.FC<Props> = ({ onLocateOnMap, onNavigateHash, refresh }) => {
   const [section, setSection] = useState<SectionTab>("ground_truth");
   const [windowSpan, setWindowSpan] = useState<"7d" | "30d" | "90d">("90d");
   const [eventFilter, setEventFilter] = useState<EventFilter>("all");
@@ -106,9 +106,6 @@ export const DomesticIntelPage: React.FC<Props> = ({ onLocateOnMap, refresh }) =
   const [errMsg, setErrMsg] = useState<string | null>(null);
 
   const [selectedEvent, setSelectedEvent] = useState<ConflictEvent | null>(null);
-
-  // ACLED settings panel
-  const [showAcledForm, setShowAcledForm] = useState(false);
 
   // Directives claim check + 5-box dossier
   const [claimQuery, setClaimQuery] = useState("");
@@ -322,9 +319,9 @@ export const DomesticIntelPage: React.FC<Props> = ({ onLocateOnMap, refresh }) =
     <div className="space-y-4">
       <FolderTabShell
         sticky
-        stickyTopClass="top-0"
+        stickyTopClass="top-16"
         accent="rose"
-        ariaLabel="Homeland Security views"
+        ariaLabel="Homeland views"
         activeTab={section}
         onTabChange={(id) => setSection(id as SectionTab)}
         topContent={
@@ -345,10 +342,11 @@ export const DomesticIntelPage: React.FC<Props> = ({ onLocateOnMap, refresh }) =
               <div className="flex flex-wrap items-center gap-2 shrink-0">
                 <button
                   type="button"
-                  onClick={() => setShowAcledForm((v) => !v)}
+                  onClick={() => onNavigateHash?.("#/sitroom/desk?tab=settings")}
+                  title="Manage ACLED Sync & CSV/XLSX Import in Situation Desk → Settings"
                   className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-medium transition ${
                     (acledCfg?.row_count ?? 0) > 0 || acledCfg?.configured
-                      ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-200"
+                      ? "bg-emerald-500/15 hover:bg-emerald-500/25 border-emerald-500/40 text-emerald-200"
                       : "bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-300"
                   }`}
                 >
@@ -506,16 +504,6 @@ export const DomesticIntelPage: React.FC<Props> = ({ onLocateOnMap, refresh }) =
             </span>
           )}
         </div>
-
-        {/* Collapsible myACLED Web Sync & CSV/XLSX Drawer */}
-        {showAcledForm && (
-          <AcledConfigDrawer
-            config={acledCfg}
-            onConfigChange={(next) => setAcledCfg(next)}
-            onUpdated={() => void loadData(true)}
-            onClose={() => setShowAcledForm(false)}
-          />
-        )}
 
       {errMsg && (
         <div className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-rose-500/10 border border-rose-500/35 text-xs text-rose-200">

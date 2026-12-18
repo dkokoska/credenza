@@ -1,4 +1,4 @@
-# Credenza
+<h1><img src="docs/logo.svg" alt="Credenza logo" width="38" height="38" align="left" /> Credenza</h1>
 
 [![Live Interactive Demo](https://img.shields.io/badge/Live_Demo-GitHub_Pages-06b6d4?logo=githubpages&logoColor=white)](https://dkokoska.github.io/credenza/)
 [![CI](https://github.com/dkokoska/credenza/actions/workflows/ci.yml/badge.svg)](https://github.com/dkokoska/credenza/actions/workflows/ci.yml)
@@ -8,7 +8,7 @@
 
 **Local-first personal command center:** 9 focused dark-mode apps built on **FastAPI**, **SQLite**, and **React + TypeScript + Tailwind CSS** — unified by **Metis** (suite-wide AI chief-of-staff with Live Voice & Reminders), local **Ollama / Gemma 4** routing, **The Credenza Chronicle** suite front page, and a dual-monitor **Companion Deck** (`#/companion`). Zero cloud accounts, zero telemetry, and all data kept locally on your machine.
 
-> **Try it in your browser:** Launch the **[Live Interactive Demo](https://dkokoska.github.io/credenza/)** (runs the full 9-app suite, Front Page, Companion Deck, PT Builder, Parlor puzzles, and Metis 100% client-side on synthetic sample data with zero install).
+> **Try it in your browser:** Launch the **[Live Interactive Demo](https://dkokoska.github.io/credenza/)** (runs the full 9-app suite, Front Page, Companion Deck, Target Lock, Parlor puzzles, and Metis 100% client-side on synthetic sample data with zero install).
 
 ![The Credenza Chronicle front page synthesizing markets, world theaters, tonight's kitchen plan, streaming queue, and active travel](docs/screenshots/00-chronicle-hero.png)
 
@@ -18,7 +18,7 @@
 
 | App | Domain | Works Out of the Box (Keyless) | Optional AI / API Enhancements |
 |---|---|---|---|
-| **Alpha** | Quantitative Equity Terminal | S&P 500 screening & Quant Heatmap, multi-factor composite scoring, multi-anchor Price Target engine, 23×5 Opening Tape, Endgame scenarios, 2–5D Tactical Outlook & Bargain Radar, 1W–1Y OHLCV charts, technical S/R levels, SEC EDGAR Form 4 & 10-Q/10-K filings, multi-tranche Pre-Buy Pad, Portfolio P&L w/ next dividend dates, Closed Trades scorecard & Alpha Lock w/ trusted LAN devices | Local LLM / Gemini Living Day Brief (morning + intraday check-ins), background GPU 10-Q/10-K analyzer, memos, copilot, YouTube video & AI News Pulse triage |
+| **Alpha** | Quantitative Equity Terminal | S&P 500 screening & Quant Heatmap, multi-factor composite scoring, multi-anchor Price Target engine, 23×5 Opening Tape, Endgame scenarios, 2–5D Tactical Outlook & Bargain Radar, 1W–1Y OHLCV charts, technical S/R levels, SEC EDGAR Form 4 & 10-Q/10-K filings, multi-tranche Antechamber, Portfolio P&L w/ next dividend dates, Closed Trades scorecard & Alpha Lock w/ trusted LAN devices | Local LLM / Gemini Living Day Brief (morning + intraday check-ins), background GPU 10-Q/10-K analyzer, memos, copilot, YouTube video & AI News Pulse triage |
 | **Briefcase** | Global Conflict & OSINT Tracker | Interactive Leaflet tactical map, 5-hub situation flow (Global, Theaters, Flashpoints, Domestic + Local & Campus tab, OSINT Wires), live Stage 2 telemetry (ADS-B military flights, USGS seismic, NASA EONET, NOAA SWPC, IODA blackouts, Federal Register EO/OFAC/BIS, Kalshi/Polymarket odds), Lemmy/Mastodon/HN Domestic Chatter, Cross-Check triangulation & market proxy impact | Local LLM / Gemini Living 2-Minute PDB (`+ Check-In` / `Reset Baseline`) & theater SitRep regeneration |
 | **Bullpen** | Roto Draft & Statcast Lab | Blended preseason projections, 5×5 Roto auction dollars, live Snake / NFBC Draft Champions board, Statcast Breakout Radar & Scratch Pad | Gemini draft-room advisor & YouTube transcript breakdowns |
 | **Chef** | Recipe Vault & Kitchen Companion | Full-text FTS5 search across bulk GitHub / Kaggle / JSON / URL recipe imports, pantry staples & grocery lists, What's for Dinner smart filters, editorial **Curated Lists** matching, editable Quick Add & tablet-friendly Cook Mode | Local Ollama + FLUX Schnell batch dish photography & Gemini meal-pitch / recipe builder |

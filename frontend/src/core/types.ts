@@ -607,6 +607,24 @@ export interface DailyBriefingResponse {
         change_pct: number | null;
       }>;
     };
+    playbook?: {
+      holdings_count: number;
+      max_holdings: number;
+      holdings_cap_status: string;
+      permanent_cash_buffer_usd: number;
+      deployable_cash_usd: number;
+      beta_band_status: string;
+      breach_count: number;
+      breaches: string[];
+    } | null;
+    macro?: {
+      quadrant?: string | null;
+      regime_label?: string | null;
+      drift_label?: string | null;
+      exposure_status?: string | null;
+      tailwind_weight_pct?: number | null;
+      headwind_weight_pct?: number | null;
+    } | null;
     prebuy?: {
       in_buy_zone_count: number;
       in_buy_zone: Array<{
@@ -614,6 +632,7 @@ export interface DailyBriefingResponse {
         current_price: number | null;
         target_price: number | null;
         distance_pct: number | null;
+        planned_amount?: number | null;
       }>;
     };
   };
@@ -855,6 +874,9 @@ export interface GreatReadArticle {
   published_at: string;
   image_url: string;
   read_minutes: number;
+  saved?: boolean;
+  read?: boolean;
+  saved_at?: string;
 }
 
 export interface GreatReadReaderBlock {
@@ -894,6 +916,9 @@ export interface DailyBriefingGreatReads {
   featured: GreatReadArticle | null;
   more_reads: GreatReadArticle[];
   articles?: GreatReadArticle[];
+  saved_articles?: GreatReadArticle[];
+  saved_count?: number;
+  read_count?: number;
   pool_count: number;
   cursor: number;
   fetched_at: string | null;

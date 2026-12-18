@@ -1,10 +1,13 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
+import os
 import re
 import sqlite3
+import time
 from typing import Any, Dict, List, Optional
 
 from ...core.alpha_lock import is_alpha_unlocked_in_context
+from ...core.database import get_core_settings
 from ...core.llm import (
     DEFAULT_GEMINI_MODEL,
     _LAST_LLM_MODEL_USED,
@@ -19,7 +22,7 @@ from ...core.llm import (
 from ..stocks.youtube import _fetch_transcript_text, _fetch_video_oembed, extract_video_id
 from .intel import fetch_osint_news, get_flashpoints_radar, get_market_impact, get_theater_detail
 from .polymarket import get_polymarket_payload
-from .theaters import THEATER_BY_ID, get_all_theaters, get_regional_theater_ids, get_theater_map
+from .theaters import THEATER_BY_ID, classify_theater, get_all_theaters, get_regional_theater_ids, get_theater_map
 from .watches import list_watch_rules
 
 
@@ -93,6 +96,13 @@ def generate_theater_sitrep(
     acled_ctx = get_acled_sitrep_context(conn, theater_id)
     acled_section = f"\n\nACLED Ground-Truth Weekly Baseline:\n{acled_ctx}" if acled_ctx else ""
 
+    video_briefs = get_recent_video_summaries(conn, theater=theater_id, hours=72, limit=4)
+    video_section = (
+        f"\n\nAnalyst Video Briefings (72h):\n{format_video_summaries_context(video_briefs, max_items=4)}"
+        if video_briefs
+        else ""
+    )
+
     prompt = (
         "You are a senior geopolitical & defense intelligence analyst preparing a concise Situation Report (SitRep).\n"
         f"Theater: {th['name']} ({th['description']})\n"
@@ -108,6 +118,7 @@ def generate_theater_sitrep(
         + "\n\nLive Polymarket Prediction Odds:\n"
         + ("\n".join(pm_lines) if pm_lines else "- None matched.")
         + acled_section
+        + video_section
         + "\n\nReturn a valid JSON object with these exact keys:\n"
         '- "headline": short 6-10 word Situation Report headline summarizing current kinetic/strategic posture\n'
         '- "threat_level": one of "CRITICAL", "HIGH", "ELEVATED", or "WATCH"\n'
@@ -188,12 +199,94 @@ def _parse_video_cache_row(row: sqlite3.Row, cached: bool = True) -> Dict[str, A
     }
 
 
+_VIDEO_NO_TRANSCRIPT_KEY = "meta:yt_no_transcript_ids"
+_VIDEO_NO_TRANSCRIPT_TTL_SEC = 86400
+
+
+def _parse_iso_utc(raw: Optional[str]) -> Optional[datetime]:
+    val = str(raw or "").strip()
+    if not val:
+        return None
+    try:
+        dt = datetime.fromisoformat(val.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc)
+    except Exception:
+        return None
+
+
+def get_recent_video_summaries(
+    conn: sqlite3.Connection,
+    *,
+    theater: Optional[str] = None,
+    hours: int = 72,
+    limit: int = 6,
+) -> List[Dict[str, Any]]:
+    """Return recently cached Briefcase analyst video summaries sorted newest first."""
+    cutoff = datetime.now(timezone.utc) - timedelta(hours=max(1, int(hours)))
+    rows = conn.execute(
+        "SELECT * FROM sitroom_video_cache ORDER BY analyzed_at DESC LIMIT 60"
+    ).fetchall()
+
+    clean_theater = str(theater or "").strip().lower()
+    filter_theater = bool(clean_theater and clean_theater not in {"all", "global"})
+    th_obj = THEATER_BY_ID.get(clean_theater) if filter_theater else None
+    th_name_low = str(th_obj.get("name") or "").lower() if th_obj else ""
+
+    out: List[Dict[str, Any]] = []
+    for row in rows:
+        dt = _parse_iso_utc(row["analyzed_at"])
+        if dt is not None and dt < cutoff:
+            continue
+        try:
+            item = _parse_video_cache_row(row, cached=True)
+        except Exception:
+            continue
+        if filter_theater:
+            blob = " ".join(
+                [
+                    str(item.get("title") or ""),
+                    str(item.get("executive_summary") or ""),
+                    " ".join(item.get("theaters_covered") or []),
+                ]
+            ).lower()
+            classified = classify_theater(blob, default_theater="global")
+            name_match = bool(th_name_low and any(tok in blob for tok in th_name_low.replace("&", " ").split() if len(tok) > 3))
+            slug_match = clean_theater.replace("_", " ") in blob
+            if classified != clean_theater and not name_match and not slug_match:
+                continue
+        out.append(item)
+        if len(out) >= limit:
+            break
+    return out
+
+
+def format_video_summaries_context(summaries: List[Dict[str, Any]], max_items: int = 5) -> str:
+    """Render cached video briefings into a compact prompt block for PDB/SitReps."""
+    lines: List[str] = []
+    for item in summaries[:max_items]:
+        ch = str(item.get("channel_name") or "Analyst").strip()
+        title = str(item.get("title") or "").strip()
+        summary = str(item.get("executive_summary") or "").strip()
+        bits = [f"- [{ch}] {title}: {summary}"]
+        sigs = [str(x).strip() for x in (item.get("escalation_signals") or []) if str(x).strip()]
+        if sigs:
+            bits.append(f"Signals: {'; '.join(sigs[:2])}")
+        mkts = [str(x).strip() for x in (item.get("market_angles") or []) if str(x).strip()]
+        if mkts:
+            bits.append(f"Markets: {'; '.join(mkts[:2])}")
+        lines.append(" | ".join(bits))
+    return "\n".join(lines)
+
+
 def analyze_sitroom_video(
     conn: sqlite3.Connection,
     url_or_id: str,
     title: Optional[str] = None,
     channel_name: Optional[str] = None,
     force: bool = False,
+    local_only: bool = False,
 ) -> Dict[str, Any]:
     video_id = extract_video_id(url_or_id)
     if not video_id:
@@ -207,14 +300,41 @@ def analyze_sitroom_video(
         if row:
             return _parse_video_cache_row(row, cached=True)
 
-    api_key = require_gemini_key(conn)
+    cfg = get_core_settings(conn)
+    route = str((cfg.get("app_llm_routes") or {}).get("sitroom") or "auto").strip().lower()
+    local_enabled = bool(cfg.get("local_llm_enabled", False))
+    try_local = bool(local_only or (local_enabled and route != "cloud"))
+    if not try_local:
+        require_gemini_key(conn)
+
     meta = _fetch_video_oembed(video_id)
     resolved_title = (title or "").strip() or meta["title"]
     resolved_channel = (channel_name or "").strip() or meta["channel_name"]
     video_url = f"https://www.youtube.com/watch?v={video_id}"
 
-    transcript = _fetch_transcript_text(video_id)
-    clipped = transcript[:28000]
+    try:
+        transcript = _fetch_transcript_text(video_id)
+    except ValueError:
+        raise
+    except Exception as exc:
+        exc_name = type(exc).__name__.lower()
+        msg_low = str(exc).lower()
+        transient_tokens = (
+            "ipblocked",
+            "requestblocked",
+            "toomanyrequests",
+            "429",
+            "timeout",
+            "timed out",
+            "connection",
+            "502",
+            "503",
+            "504",
+        )
+        if any(tok in exc_name or tok in msg_low for tok in transient_tokens):
+            raise RuntimeError(f"Transient YouTube transcript error for {video_id}: {exc}") from exc
+        raise ValueError(f"Could not fetch captions/transcript for {video_id}: {exc}") from exc
+    clipped = transcript[: (16000 if try_local else 28000)]
 
     prompt = (
         "You are an OSINT and defense intelligence analyst summarizing a geopolitical briefing video.\n"
@@ -229,7 +349,29 @@ def analyze_sitroom_video(
         f"Transcript:\n{clipped}"
     )
 
-    parsed = call_gemini_json(api_key, prompt, temperature=0.2, timeout=45)
+    model_used = DEFAULT_GEMINI_MODEL
+    if local_only:
+        parsed, model_used = call_local_loaded_json(conn, prompt, temperature=0.2, timeout=90)
+    elif try_local:
+        try:
+            parsed, model_used = call_local_loaded_json(conn, prompt, temperature=0.2, timeout=90)
+        except Exception:
+            api_key = require_gemini_key(conn)
+            tok = _LAST_LLM_MODEL_USED.set("")
+            try:
+                parsed = call_gemini_json(api_key, prompt, temperature=0.2, timeout=45)
+                model_used = get_last_llm_model_used() or DEFAULT_GEMINI_MODEL
+            finally:
+                _LAST_LLM_MODEL_USED.reset(tok)
+    else:
+        api_key = require_gemini_key(conn)
+        tok = _LAST_LLM_MODEL_USED.set("")
+        try:
+            parsed = call_gemini_json(api_key, prompt, temperature=0.2, timeout=45)
+            model_used = get_last_llm_model_used() or DEFAULT_GEMINI_MODEL
+        finally:
+            _LAST_LLM_MODEL_USED.reset(tok)
+
     payload = {
         "executive_summary": str(parsed.get("executive_summary") or "").strip(),
         "theaters_covered": _str_list(parsed.get("theaters_covered"), 5),
@@ -251,7 +393,7 @@ def analyze_sitroom_video(
             model = excluded.model,
             analyzed_at = excluded.analyzed_at
         """,
-        (video_id, resolved_title, resolved_channel, video_url, json.dumps(payload), DEFAULT_GEMINI_MODEL, now),
+        (video_id, resolved_title, resolved_channel, video_url, json.dumps(payload), str(model_used), now),
     )
     conn.commit()
     return {
@@ -260,9 +402,118 @@ def analyze_sitroom_video(
         "channel_name": resolved_channel,
         "video_url": video_url,
         **payload,
-        "model": DEFAULT_GEMINI_MODEL,
+        "model": str(model_used),
         "analyzed_at": now,
         "cached": False,
+    }
+
+
+def _load_no_transcript_map(conn: sqlite3.Connection) -> Dict[str, str]:
+    try:
+        row = conn.execute(
+            "SELECT payload_json FROM sitroom_snapshot_cache WHERE cache_key = ?",
+            (_VIDEO_NO_TRANSCRIPT_KEY,),
+        ).fetchone()
+        if not row or not row["payload_json"]:
+            return {}
+        parsed = json.loads(row["payload_json"])
+        if not isinstance(parsed, dict):
+            return {}
+        cutoff = datetime.now(timezone.utc) - timedelta(seconds=_VIDEO_NO_TRANSCRIPT_TTL_SEC)
+        active: Dict[str, str] = {}
+        for k, v in parsed.items():
+            dt = _parse_iso_utc(str(v))
+            if dt is not None and dt >= cutoff:
+                active[str(k)] = str(v)
+        return active
+    except Exception:
+        return {}
+
+
+def _save_no_transcript_map(conn: sqlite3.Connection, mapping: Dict[str, str], now_iso: str) -> None:
+    ordered = sorted(mapping.items(), key=lambda kv: kv[1], reverse=True)[:200]
+    conn.execute(
+        "INSERT OR REPLACE INTO sitroom_snapshot_cache (cache_key, payload_json, updated_at) VALUES (?, ?, ?)",
+        (_VIDEO_NO_TRANSCRIPT_KEY, json.dumps(dict(ordered)), now_iso),
+    )
+    conn.commit()
+
+
+def run_local_video_summaries(
+    conn: sqlite3.Connection,
+    *,
+    max_videos: int = 2,
+    lookback_days: int = 7,
+) -> Dict[str, Any]:
+    """Summarize newest unanalyzed Briefcase YouTube videos locally via Ollama (batch_gpu safe)."""
+    from .youtube_feed import get_sitroom_youtube_feed
+
+    feed = get_sitroom_youtube_feed(conn, theater="all", force=True)
+    videos = list(feed.get("videos") or [])
+    no_tx = _load_no_transcript_map(conn)
+    cutoff = datetime.now(timezone.utc) - timedelta(days=max(1, int(lookback_days)))
+
+    candidates: List[Dict[str, Any]] = []
+    for v in videos:
+        vid = str(v.get("video_id") or "").strip()
+        if not vid or v.get("analyzed") or vid in no_tx:
+            continue
+        pub_dt = _parse_iso_utc(v.get("published_at"))
+        if pub_dt is not None and pub_dt < cutoff:
+            continue
+        candidates.append(v)
+
+    analyzed: List[str] = []
+    skipped_no_tx: List[str] = []
+    errors: List[str] = []
+    yielded = False
+    processed_slots = 0
+    max_attempts = max(max_videos * 5, 10)
+
+    for idx, v in enumerate(candidates[:max_attempts]):
+        if processed_slots >= max_videos:
+            break
+        if is_interactive_local_llm_busy():
+            yielded = True
+            break
+        if processed_slots > 0 and os.environ.get("CREDENZA_TESTING") != "1":
+            time.sleep(1.0)
+
+        vid = str(v["video_id"])
+        try:
+            analyze_sitroom_video(
+                conn,
+                str(v.get("video_url") or vid),
+                title=v.get("title"),
+                channel_name=v.get("channel_name"),
+                force=False,
+                local_only=True,
+            )
+            analyzed.append(vid)
+            processed_slots += 1
+        except ValueError as exc:
+            msg_low = str(exc).lower()
+            if any(tok in msg_low for tok in ("transcript", "caption", "disabled", "unavailable")):
+                no_tx[vid] = datetime.now(timezone.utc).isoformat()
+                _save_no_transcript_map(conn, no_tx, no_tx[vid])
+                skipped_no_tx.append(vid)
+            else:
+                errors.append(f"{vid}: {exc}")
+                processed_slots += 1
+        except Exception as exc:
+            errors.append(f"{vid}: {exc}")
+            processed_slots += 1
+            err_low = str(exc).lower()
+            if any(tok in err_low for tok in ("ipblocked", "requestblocked", "toomanyrequests", "429", "transient youtube")):
+                break
+
+    remaining = max(0, len(candidates) - len(analyzed) - len(skipped_no_tx))
+    return {
+        "analyzed": analyzed,
+        "skipped_no_transcript": skipped_no_tx,
+        "errors": errors,
+        "remaining": remaining,
+        "yielded_interactive": yielded,
     }
 
 
@@ -516,6 +767,10 @@ def _collect_global_brief_inputs(conn: sqlite3.Connection) -> Dict[str, Any]:
         )
     )
     snapshot = _build_pdb_snapshot(radar, market, pm_combined)
+    video_briefings_block = format_video_summaries_context(
+        get_recent_video_summaries(conn, hours=72, limit=5),
+        max_items=5,
+    )
     return {
         "theater_lines": theater_lines,
         "top_dispatches": top_dispatches,
@@ -523,6 +778,7 @@ def _collect_global_brief_inputs(conn: sqlite3.Connection) -> Dict[str, Any]:
         "pm_lines": pm_lines,
         "acled_global_ctx": acled_global_ctx,
         "telemetry_block": telemetry_block,
+        "video_briefings_block": video_briefings_block,
         "holdings_block": holdings_block,
         "snapshot": snapshot,
     }
@@ -599,6 +855,7 @@ def generate_global_brief(
         + "\n\nMarket Proxies:\n"
         + ("\n".join(ctx["proxy_lines"]) if ctx["proxy_lines"] else "- Unavailable")
         + (f"\n\nPhysical Telemetry & Federal Filings:\n{ctx['telemetry_block']}" if ctx.get("telemetry_block") else "")
+        + (f"\n\nAnalyst Video Briefings (72h):\n{ctx['video_briefings_block']}" if ctx.get("video_briefings_block") else "")
         + acled_global_section
         + "\n\nUser Portfolio Exposed Holdings:\n"
         + ctx["holdings_block"]
@@ -707,6 +964,7 @@ def augment_global_brief(
         + "\n\nMarket Proxies:\n"
         + ("\n".join(ctx["proxy_lines"]) if ctx["proxy_lines"] else "- Unavailable")
         + (f"\n\nPhysical Telemetry & Federal Filings:\n{ctx['telemetry_block']}" if ctx.get("telemetry_block") else "")
+        + (f"\n\nAnalyst Video Briefings (72h):\n{ctx['video_briefings_block']}" if ctx.get("video_briefings_block") else "")
         + "\n\nUser Portfolio Exposed Holdings:\n"
         + ctx["holdings_block"]
         + "\n\nReturn a valid JSON object with these exact keys:\n"

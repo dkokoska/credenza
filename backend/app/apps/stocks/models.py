@@ -1,4 +1,4 @@
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, List, Literal, Optional, Union
 from pydantic import BaseModel, Field
 
 
@@ -261,6 +261,17 @@ class SignalThresholds(BaseModel):
     hold: float = 45
 
 
+class ScoringRulesSettings(BaseModel):
+    sector_relative_valuation: bool = True
+    sector_relative_blend: float = Field(default=0.50, ge=0.0, le=1.0)
+    pt_alignment_enabled: bool = True
+    pt_alignment_max_pts: float = Field(default=5.0, ge=0.0, le=12.0)
+    macro_tilt_enabled: bool = True
+    macro_tilt_max_pts: float = Field(default=3.0, ge=0.0, le=8.0)
+    falling_knife_guard_enabled: bool = True
+    falling_knife_penalty_pts: float = Field(default=4.0, ge=0.0, le=10.0)
+
+
 class GuardrailSettings(BaseModel):
     max_position_pct: float = Field(default=15.0, ge=1.0, le=100.0)
     min_cash_buffer_usd: float = Field(default=0.0, ge=0.0)
@@ -291,6 +302,7 @@ class InvestorProfileSettings(BaseModel):
 class SettingsModel(BaseModel):
     weights: PillarWeights = Field(default_factory=PillarWeights)
     thresholds: SignalThresholds = Field(default_factory=SignalThresholds)
+    scoring_rules: ScoringRulesSettings = Field(default_factory=ScoringRulesSettings)
     refresh_interval_minutes: int = 15
     gemini_api_key: Optional[str] = None
     guardrails: GuardrailSettings = Field(default_factory=GuardrailSettings)
@@ -309,6 +321,7 @@ class CurrentScoringSnapshot(BaseModel):
     preset_label: str = "Custom"
     weights: PillarWeights
     thresholds: SignalThresholds
+    scoring_rules: ScoringRulesSettings = Field(default_factory=ScoringRulesSettings)
     refresh_interval_minutes: int = 15
     total_tracked: int = 0
     scored_count: int = 0
@@ -325,6 +338,7 @@ class ScoringChangeHistoryItem(BaseModel):
     preset_label: str
     weights: PillarWeights
     thresholds: SignalThresholds
+    scoring_rules: ScoringRulesSettings = Field(default_factory=ScoringRulesSettings)
     refresh_interval_minutes: int = 15
     summary: str = ""
     rescored_count: int = 0
@@ -335,6 +349,43 @@ class ScoringChangeHistoryItem(BaseModel):
 class ScoringOverviewResponse(BaseModel):
     current: CurrentScoringSnapshot
     history: List[ScoringChangeHistoryItem] = Field(default_factory=list)
+
+
+class ScoringPreviewRequest(BaseModel):
+    weights: PillarWeights = Field(default_factory=PillarWeights)
+    thresholds: SignalThresholds = Field(default_factory=SignalThresholds)
+    scoring_rules: ScoringRulesSettings = Field(default_factory=ScoringRulesSettings)
+
+
+class ScoringMoverItem(BaseModel):
+    symbol: str
+    name: Optional[str] = None
+    sector: Optional[str] = None
+    in_portfolio: bool = False
+    in_prebuy: bool = False
+    old_score: float
+    new_score: float
+    delta: float
+    old_tier: str
+    new_tier: str
+    tier_changed: bool = False
+    calibration_delta: float = 0.0
+
+
+class ScoringCalibrationPreviewResponse(BaseModel):
+    total_scored: int = 0
+    avg_score_before: Optional[float] = None
+    avg_score_after: Optional[float] = None
+    tier_counts_before: Dict[str, int] = Field(default_factory=dict)
+    tier_counts_after: Dict[str, int] = Field(default_factory=dict)
+    strong_buy_pct_after: float = 0.0
+    calibration_health_status: str = "healthy"
+    calibration_health_note: str = ""
+    portfolio_movers: List[ScoringMoverItem] = Field(default_factory=list)
+    prebuy_movers: List[ScoringMoverItem] = Field(default_factory=list)
+    top_upgrades: List[ScoringMoverItem] = Field(default_factory=list)
+    top_downgrades: List[ScoringMoverItem] = Field(default_factory=list)
+    top_after: List[ScoredStockBrief] = Field(default_factory=list)
 
 
 class ScreenerFilters(BaseModel):
@@ -1078,6 +1129,7 @@ class PortfolioHoldingItem(BaseModel):
     stop_distance_pct: Optional[float] = None
     target_distance_pct: Optional[float] = None
     risk_flags: List[str] = Field(default_factory=list)
+    no_fly_matches: List[str] = Field(default_factory=list)
     notes: str = ""
     price: Optional[float] = None
     change: Optional[float] = None
@@ -1209,6 +1261,7 @@ class PortfolioSummaryResponse(BaseModel):
     cash_buffer_flexible: bool = True
     position_cap_breaches: List[str] = Field(default_factory=list)
     sub_floor_positions: List[str] = Field(default_factory=list)
+    no_fly_breaches: List[str] = Field(default_factory=list)
     macro_alignment: Optional[PortfolioMacroAlignment] = None
 
 
@@ -1446,6 +1499,7 @@ class PreBuyItemView(BaseModel):
     model_pt_summary: Optional[str] = None
     meets_buy_hurdle: Optional[bool] = None
     hurdle_note: Optional[str] = None
+    no_fly_matches: List[str] = Field(default_factory=list)
     market_state: Optional[str] = None
     ext_session: Optional[str] = None
     ext_price: Optional[float] = None
@@ -1503,7 +1557,146 @@ class PreBuySummaryResponse(BaseModel):
     macro_quadrant: Optional[str] = None
     macro_score: Optional[int] = None
     macro_entry_posture: Optional[str] = None
+    no_fly_count: int = 0
+    holdings_count: int = 0
+    max_holdings: int = 19
+    holdings_cap_status: str = "ok"
+    max_core_weight_pct: float = 15.0
+    max_swing_weight_pct: float = 6.0
+    min_position_weight_pct: float = 2.0
+    max_sector_weight_pct: float = 35.0
+    cash_buffer_flexible: bool = True
     discovery_candidates: List[PreBuyDiscoveryCandidate] = Field(default_factory=list)
+
+
+class SwapFundingLegInput(BaseModel):
+    symbol: str
+    mode: Literal["full_exit", "trim"] = "full_exit"
+    shares: Optional[float] = Field(default=None, ge=0.0)
+    trim_usd: Optional[float] = Field(default=None, ge=0.0)
+    price: Optional[float] = Field(default=None, gt=0.0)
+
+
+class PortfolioSwapSimulateRequest(BaseModel):
+    buy_symbol: str
+    buy_amount_usd: Optional[float] = Field(default=None, ge=0.0)
+    buy_shares: Optional[float] = Field(default=None, ge=0.0)
+    buy_price: Optional[float] = Field(default=None, gt=0.0)
+    buy_sleeve: str = "core"
+    funding_legs: List[SwapFundingLegInput] = Field(default_factory=list)
+
+
+class SwapWarningItem(BaseModel):
+    code: str
+    severity: Literal["critical", "warning", "info"] = "warning"
+    title: str
+    detail: str
+
+
+class SwapSuggestedCandidate(BaseModel):
+    symbol: str
+    name: Optional[str] = None
+    sector: Optional[str] = None
+    sleeve: str = "core"
+    shares: float
+    price: float
+    market_value: float
+    weight_pct: float
+    cap_pct: float
+    composite_score: Optional[float] = None
+    model_upside_pct: Optional[float] = None
+    macro_sector_stance: Optional[str] = None
+    no_fly_matches: List[str] = Field(default_factory=list)
+    recommended_mode: Literal["full_exit", "trim"] = "full_exit"
+    recommended_trim_shares: Optional[float] = None
+    recommended_trim_usd: Optional[float] = None
+    reason: str
+
+
+class SwapFundingLegPreview(BaseModel):
+    symbol: str
+    mode: str
+    held_shares: float
+    sell_shares: float
+    remaining_shares: float
+    price: float
+    proceeds_usd: float
+    realized_pnl_usd: float
+    weight_before_pct: float
+    weight_after_pct: float
+    sector: str = "Other"
+
+
+class PortfolioSwapSimulateResponse(BaseModel):
+    buy_symbol: str
+    buy_name: Optional[str] = None
+    buy_sector: Optional[str] = None
+    buy_sleeve: str = "core"
+    buy_price: float = 0.0
+    buy_shares: float = 0.0
+    buy_cost_usd: float = 0.0
+    buy_already_held: bool = False
+    buy_composite_score: Optional[float] = None
+    buy_model_upside_pct: Optional[float] = None
+    buy_macro_sector_stance: Optional[str] = None
+    buy_no_fly_matches: List[str] = Field(default_factory=list)
+    funding_legs: List[SwapFundingLegPreview] = Field(default_factory=list)
+    total_proceeds_usd: float = 0.0
+    net_cash_delta_usd: float = 0.0
+    estimated_realized_pnl_usd: float = 0.0
+    holdings_count_before: int = 0
+    holdings_count_after: int = 0
+    max_holdings: int = 19
+    cash_before: float = 0.0
+    cash_after: float = 0.0
+    cash_buffer_usd: float = 250000.0
+    cash_buffer_flexible: bool = True
+    deployable_cash_before: float = 0.0
+    deployable_cash_after: float = 0.0
+    buy_weight_before_pct: float = 0.0
+    buy_weight_after_pct: float = 0.0
+    buy_cap_pct: float = 15.0
+    min_position_weight_pct: float = 2.0
+    buy_sector_weight_before_pct: float = 0.0
+    buy_sector_weight_after_pct: float = 0.0
+    max_sector_weight_pct: float = 35.0
+    weighted_beta_before: Optional[float] = None
+    weighted_beta_after: Optional[float] = None
+    target_beta_min: float = 0.85
+    target_beta_max: float = 1.15
+    weighted_score_before: Optional[float] = None
+    weighted_score_after: Optional[float] = None
+    tailwind_weight_before_pct: float = 0.0
+    tailwind_weight_after_pct: float = 0.0
+    headwind_weight_before_pct: float = 0.0
+    headwind_weight_after_pct: float = 0.0
+    warnings: List[SwapWarningItem] = Field(default_factory=list)
+    suggested_full_exits: List[SwapSuggestedCandidate] = Field(default_factory=list)
+    suggested_trims: List[SwapSuggestedCandidate] = Field(default_factory=list)
+
+
+class PortfolioSwapExecuteRequest(BaseModel):
+    buy_symbol: str
+    buy_shares: float = Field(gt=0.0)
+    buy_price: float = Field(ge=0.0)
+    buy_sleeve: str = "core"
+    stop_loss: Optional[float] = None
+    price_target: Optional[float] = None
+    notes: str = ""
+    adjust_cash: bool = True
+    remove_from_prebuy: bool = True
+    funding_legs: List[SwapFundingLegInput] = Field(default_factory=list)
+
+
+class PortfolioSwapExecuteResponse(BaseModel):
+    portfolio: PortfolioSummaryResponse
+    prebuy: PreBuySummaryResponse
+    summary: str
+    sold_symbols: List[str] = Field(default_factory=list)
+    trimmed_symbols: List[str] = Field(default_factory=list)
+    buy_symbol: str
+    net_cash_delta_usd: float = 0.0
+    realized_pnl_usd: float = 0.0
 
 
 class PreBuyPromoteResponse(BaseModel):
@@ -2078,6 +2271,15 @@ class PtSensitivityMatrix(BaseModel):
     cells: List[List[PtSensitivityCell]] = Field(default_factory=list)
 
 
+class PtArchetypePreset(BaseModel):
+    key: str
+    label: str
+    description: str
+    methods: List[PtMethodInput] = Field(default_factory=list)
+    recommended_bear_spread_pct: float = 20.0
+    recommended_bull_spread_pct: float = 22.0
+
+
 class PtBuilderOutput(BaseModel):
     current_price: float
     raw_blended_pt: Optional[float] = None
@@ -2091,6 +2293,12 @@ class PtBuilderOutput(BaseModel):
     asymmetry_rr: Optional[float] = None
     suggested_entry_low: Optional[float] = None
     suggested_entry_high: Optional[float] = None
+    hurdle_max_buy_price: Optional[float] = None
+    hurdle_min_upside_pct: float = 18.0
+    hurdle_min_rr: float = 1.75
+    hurdle_limiting_factor: Optional[str] = None
+    hurdle_gap_pct: Optional[float] = None
+    hurdle_clears_now: bool = False
     vs_algo_pct: Optional[float] = None
     vs_street_pct: Optional[float] = None
     methods: List[PtMethodResult] = Field(default_factory=list)
@@ -2119,6 +2327,14 @@ class PtBuilderContextResponse(BaseModel):
     live_refresh_warning: Optional[str] = None
     algo_pt: Optional[Dict[str, Any]] = None
     algo_haircut_pct: float = 0.0
+    detected_archetype_key: str = "compounder_garp"
+    detected_archetype_label: str = "Compounder / GARP"
+    detected_archetype_reason: str = ""
+    archetype_presets: List[PtArchetypePreset] = Field(default_factory=list)
+    macro_quadrant: Optional[str] = None
+    macro_sector_stance: Optional[str] = None
+    macro_mos_suggested_pct: float = 0.0
+    macro_mos_reason: str = ""
     raw_peer_group: PtPeerGroupOption
     peer_groups: List[PtPeerGroupOption] = Field(default_factory=list)
     metrics: Dict[str, PtMetricField] = Field(default_factory=dict)
@@ -2126,6 +2342,23 @@ class PtBuilderContextResponse(BaseModel):
     net_debt_source: str = "Neutral (0)"
     inputs: PtBuilderInputs
     preview: PtBuilderOutput
+
+
+class PtCalibrationAuditItem(BaseModel):
+    symbol: str
+    name: Optional[str] = None
+    sector: Optional[str] = None
+    price: Optional[float] = None
+    in_portfolio: bool = False
+    in_prebuy: bool = False
+    is_custom: bool = False
+    model_base_target: Optional[float] = None
+    street_target: Optional[float] = None
+    vs_street_pct: Optional[float] = None
+    days_since_update: Optional[int] = None
+    flags: List[str] = Field(default_factory=list)
+    severity: str = "warning"
+    summary: str = ""
 
 
 class PtCustomSummaryItem(BaseModel):

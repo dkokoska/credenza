@@ -4,6 +4,7 @@ import {
   Check,
   Clock,
   ListTodo,
+  Pencil,
   Plus,
   Repeat,
   Star,
@@ -81,6 +82,18 @@ export const MetisTasksTab: React.FC<Props> = ({ controller, isStage = false, cl
   const [taskError, setTaskError] = useState<string | null>(null);
   const [filterKey, setFilterKey] = useState<TaskFilterKey>("today");
   const [tagFilter, setTagFilter] = useState<string>("");
+  const [bulkBusy, setBulkBusy] = useState<"defer" | "clear" | null>(null);
+
+  // Inline task editing
+  const [editingId, setEditingId] = useState<number | null>(null);
+  const [editTitle, setEditTitle] = useState("");
+  const [editNotes, setEditNotes] = useState("");
+  const [editDue, setEditDue] = useState("");
+  const [editClearDue, setEditClearDue] = useState(false);
+  const [editPrio, setEditPrio] = useState<number>(2);
+  const [editTag, setEditTag] = useState("");
+  const [editRec, setEditRec] = useState("");
+  const [editBusy, setEditBusy] = useState(false);
 
   const openTasks = useMemo(
     () => controller.tasks.filter((t) => t.status === "open"),
@@ -102,6 +115,7 @@ export const MetisTasksTab: React.FC<Props> = ({ controller, isStage = false, cl
 
   const counts = useMemo(() => {
     let todayCnt = 0;
+    let overdueCnt = 0;
     let upcomingCnt = 0;
     let backlogCnt = 0;
     let doneCnt = 0;
@@ -110,12 +124,14 @@ export const MetisTasksTab: React.FC<Props> = ({ controller, isStage = false, cl
         doneCnt++;
         continue;
       }
+      if (t.is_overdue) overdueCnt++;
       if (isDueTodayOrOverdue(t)) todayCnt++;
       if (t.due_at && !isDueTodayOrOverdue(t)) upcomingCnt++;
       if (!t.due_at) backlogCnt++;
     }
     return {
       today: todayCnt,
+      overdue: overdueCnt,
       open: openTasks.length,
       upcoming: upcomingCnt,
       backlog: backlogCnt,
@@ -171,6 +187,68 @@ export const MetisTasksTab: React.FC<Props> = ({ controller, isStage = false, cl
     const cur = t.priority ?? 2;
     const next = cur === 1 ? 2 : cur === 2 ? 3 : 1;
     void controller.updateTask(t.id, { priority: next });
+  };
+
+  const startEditTask = (t: MetisTask) => {
+    setEditingId(t.id);
+    setEditTitle(t.title);
+    setEditNotes(t.notes || "");
+    setEditDue(t.due_at ? fmtTaskDue(t.due_at) : "");
+    setEditClearDue(false);
+    setEditPrio(t.priority ?? 2);
+    setEditTag(t.app_tag || "");
+    setEditRec(t.recurrence || "");
+  };
+
+  const handleSaveEdit = async (e: React.FormEvent, t: MetisTask) => {
+    e.preventDefault();
+    if (!editTitle.trim() || editBusy) return;
+    setEditBusy(true);
+    setTaskError(null);
+    try {
+      const payload: {
+        title: string;
+        notes: string;
+        priority: number;
+        app_tag: string;
+        recurrence: string;
+        due_at?: string | null;
+        clear_due_at?: boolean;
+      } = {
+        title: editTitle.trim(),
+        notes: editNotes.trim(),
+        priority: editPrio,
+        app_tag: editTag,
+        recurrence: editRec,
+      };
+      if (editClearDue) {
+        payload.clear_due_at = true;
+      } else {
+        const origDisp = t.due_at ? fmtTaskDue(t.due_at) : "";
+        if (editDue.trim() && editDue.trim() !== origDisp) {
+          payload.due_at = editDue.trim();
+        }
+      }
+      await controller.updateTask(t.id, payload);
+      setEditingId(null);
+    } catch (exc) {
+      setTaskError(exc instanceof Error ? exc.message : "Could not update task");
+    } finally {
+      setEditBusy(false);
+    }
+  };
+
+  const handleBulkTriage = async (action: "defer_overdue" | "clear_done") => {
+    if (bulkBusy) return;
+    setBulkBusy(action === "defer_overdue" ? "defer" : "clear");
+    setTaskError(null);
+    try {
+      await controller.bulkTriageTasks(action);
+    } catch (exc) {
+      setTaskError(exc instanceof Error ? exc.message : "Bulk triage failed");
+    } finally {
+      setBulkBusy(null);
+    }
   };
 
   return (
@@ -381,21 +459,45 @@ export const MetisTasksTab: React.FC<Props> = ({ controller, isStage = false, cl
             ))}
           </div>
 
-          {availableTags.length > 0 && (
-            <select
-              value={tagFilter}
-              onChange={(e) => setTagFilter(e.target.value)}
-              className={`px-2 py-0.5 rounded-md border text-[10.5px] ${cls.input}`}
-              title="Filter by app tag"
-            >
-              <option value="">All Tags</option>
-              {availableTags.map((tag) => (
-                <option key={tag} value={tag}>
-                  #{tag}
-                </option>
-              ))}
-            </select>
-          )}
+          <div className="flex flex-wrap items-center gap-1.5">
+            {counts.overdue > 0 && (
+              <button
+                type="button"
+                disabled={bulkBusy !== null}
+                onClick={() => void handleBulkTriage("defer_overdue")}
+                title="Move all overdue open tasks to tomorrow 9am"
+                className="px-2 py-0.5 rounded-md border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 text-[10.5px] font-semibold text-amber-200 disabled:opacity-50"
+              >
+                {bulkBusy === "defer" ? "Deferring..." : `Defer ${counts.overdue} Overdue → Tmrw`}
+              </button>
+            )}
+            {counts.done > 0 && (
+              <button
+                type="button"
+                disabled={bulkBusy !== null}
+                onClick={() => void handleBulkTriage("clear_done")}
+                title="Delete all completed tasks"
+                className="px-2 py-0.5 rounded-md border border-slate-700 bg-slate-900 hover:border-rose-500/40 hover:text-rose-200 text-[10.5px] font-semibold text-slate-300 disabled:opacity-50"
+              >
+                {bulkBusy === "clear" ? "Clearing..." : `Clear Done (${counts.done})`}
+              </button>
+            )}
+            {availableTags.length > 0 && (
+              <select
+                value={tagFilter}
+                onChange={(e) => setTagFilter(e.target.value)}
+                className={`px-2 py-0.5 rounded-md border text-[10.5px] ${cls.input}`}
+                title="Filter by app tag"
+              >
+                <option value="">All Tags</option>
+                {availableTags.map((tag) => (
+                  <option key={tag} value={tag}>
+                    #{tag}
+                  </option>
+                ))}
+              </select>
+            )}
+          </div>
         </div>
 
         {filteredTasks.length === 0 ? (
@@ -432,57 +534,146 @@ export const MetisTasksTab: React.FC<Props> = ({ controller, isStage = false, cl
                       <Check className="w-3 h-3" />
                     </button>
                     <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        {t.status === "open" && (
-                          <button
-                            type="button"
-                            onClick={() => cyclePriority(t)}
-                            title="Click to cycle priority (P1 → P2 → P3)"
-                            className={`px-1.5 py-0.5 rounded border text-[9.5px] font-bold shrink-0 hover:brightness-125 ${priorityBadgeCls(t.priority)}`}
-                          >
-                            P{t.priority ?? 2}
-                          </button>
-                        )}
-                        <span className={`font-medium break-words ${t.status === "done" ? "line-through text-slate-500" : "text-slate-100"}`}>
-                          {t.title}
-                        </span>
-                      </div>
-                      <div className="flex flex-wrap items-center gap-1.5 mt-1">
-                        {t.due_at ? (
-                          <span
-                            className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border ${
-                              isStage ? "text-[11px]" : "text-[10px]"
-                            } ${
-                              t.is_overdue
-                                ? "border-rose-500/45 bg-rose-500/15 text-rose-200 font-semibold"
-                                : "border-cyan-500/35 bg-cyan-500/10 text-cyan-200"
-                            }`}
-                          >
-                            {t.is_overdue ? <BellRing className="w-3 h-3" /> : <Clock className="w-3 h-3" />}
-                            {t.is_overdue ? `Overdue · ${fmtTaskDue(t.due_at)}` : fmtTaskDue(t.due_at)}
-                          </span>
-                        ) : (
-                          <span className={`px-1.5 py-0.5 rounded border border-slate-700/80 bg-slate-900 text-slate-400 ${isStage ? "text-[11px]" : "text-[10px]"}`}>
-                            To-Do
-                          </span>
-                        )}
-                        {t.app_tag && (
-                          <span className="px-1.5 py-0.5 rounded border border-slate-700/80 bg-slate-900/90 text-slate-300 text-[10px]">
-                            #{t.app_tag}
-                          </span>
-                        )}
-                        {recLbl && (
-                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-violet-500/35 bg-violet-500/10 text-violet-200 text-[10px]">
-                            <Repeat className="w-2.5 h-2.5" />
-                            {recLbl}
-                          </span>
-                        )}
-                        {t.notes && (
-                          <span className={`${isStage ? "text-xs" : "text-[10.5px]"} text-slate-400 truncate max-w-[240px]`}>
-                            {t.notes}
-                          </span>
-                        )}
-                      </div>
+                      {editingId === t.id ? (
+                        <form onSubmit={(e) => void handleSaveEdit(e, t)} className="space-y-1.5">
+                          <input
+                            type="text"
+                            required
+                            value={editTitle}
+                            onChange={(e) => setEditTitle(e.target.value)}
+                            className={`w-full px-2 py-1 rounded border text-xs select-text ${cls.input}`}
+                          />
+                          <input
+                            type="text"
+                            value={editNotes}
+                            onChange={(e) => setEditNotes(e.target.value)}
+                            placeholder="Optional notes..."
+                            className={`w-full px-2 py-1 rounded border text-[11px] select-text ${cls.input}`}
+                          />
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <input
+                              type="text"
+                              value={editClearDue ? "" : editDue}
+                              onChange={(e) => {
+                                setEditClearDue(false);
+                                setEditDue(e.target.value);
+                              }}
+                              placeholder="Due (e.g. tomorrow 9am, 2h)"
+                              className={`flex-1 min-w-[130px] px-2 py-1 rounded border text-[11px] select-text ${cls.input}`}
+                            />
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditClearDue(true);
+                                setEditDue("");
+                              }}
+                              className="px-1.5 py-1 rounded border border-slate-700 text-[10px] text-slate-300 hover:text-rose-200"
+                            >
+                              Clear Due
+                            </button>
+                            <select
+                              value={editPrio}
+                              onChange={(e) => setEditPrio(Number(e.target.value))}
+                              className={`px-1.5 py-1 rounded border text-[10.5px] ${cls.input}`}
+                            >
+                              <option value={1}>P1</option>
+                              <option value={2}>P2</option>
+                              <option value={3}>P3</option>
+                            </select>
+                            <select
+                              value={editTag}
+                              onChange={(e) => setEditTag(e.target.value)}
+                              className={`px-1.5 py-1 rounded border text-[10.5px] ${cls.input}`}
+                            >
+                              {TASK_APP_TAGS.map((tag) => (
+                                <option key={tag.id || "general"} value={tag.id}>
+                                  {tag.id ? `#${tag.label}` : "General"}
+                                </option>
+                              ))}
+                            </select>
+                            <select
+                              value={editRec}
+                              onChange={(e) => setEditRec(e.target.value)}
+                              className={`px-1.5 py-1 rounded border text-[10.5px] ${cls.input}`}
+                            >
+                              <option value="">Once</option>
+                              <option value="daily">Daily</option>
+                              <option value="weekdays">Weekdays</option>
+                              <option value="weekly">Weekly</option>
+                            </select>
+                          </div>
+                          <div className="flex items-center gap-1.5 pt-0.5">
+                            <button
+                              type="submit"
+                              disabled={editBusy || !editTitle.trim()}
+                              className={`px-2.5 py-0.5 rounded font-bold text-[11px] disabled:opacity-45 ${cls.accentBtn}`}
+                            >
+                              {editBusy ? "Saving..." : "Save"}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setEditingId(null)}
+                              className="px-2 py-0.5 rounded border border-slate-700 text-[11px] text-slate-300 hover:text-slate-100"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        </form>
+                      ) : (
+                        <>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {t.status === "open" && (
+                              <button
+                                type="button"
+                                onClick={() => cyclePriority(t)}
+                                title="Click to cycle priority (P1 → P2 → P3)"
+                                className={`px-1.5 py-0.5 rounded border text-[9.5px] font-bold shrink-0 hover:brightness-125 ${priorityBadgeCls(t.priority)}`}
+                              >
+                                P{t.priority ?? 2}
+                              </button>
+                            )}
+                            <span className={`font-medium break-words ${t.status === "done" ? "line-through text-slate-500" : "text-slate-100"}`}>
+                              {t.title}
+                            </span>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                            {t.due_at ? (
+                              <span
+                                className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border ${
+                                  isStage ? "text-[11px]" : "text-[10px]"
+                                } ${
+                                  t.is_overdue
+                                    ? "border-rose-500/45 bg-rose-500/15 text-rose-200 font-semibold"
+                                    : "border-cyan-500/35 bg-cyan-500/10 text-cyan-200"
+                                }`}
+                              >
+                                {t.is_overdue ? <BellRing className="w-3 h-3" /> : <Clock className="w-3 h-3" />}
+                                {t.is_overdue ? `Overdue · ${fmtTaskDue(t.due_at)}` : fmtTaskDue(t.due_at)}
+                              </span>
+                            ) : (
+                              <span className={`px-1.5 py-0.5 rounded border border-slate-700/80 bg-slate-900 text-slate-400 ${isStage ? "text-[11px]" : "text-[10px]"}`}>
+                                To-Do
+                              </span>
+                            )}
+                            {t.app_tag && (
+                              <span className="px-1.5 py-0.5 rounded border border-slate-700/80 bg-slate-900/90 text-slate-300 text-[10px]">
+                                #{t.app_tag}
+                              </span>
+                            )}
+                            {recLbl && (
+                              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-violet-500/35 bg-violet-500/10 text-violet-200 text-[10px]">
+                                <Repeat className="w-2.5 h-2.5" />
+                                {recLbl}
+                              </span>
+                            )}
+                            {t.notes && (
+                              <span className={`${isStage ? "text-xs" : "text-[10.5px]"} text-slate-400 truncate max-w-[240px]`}>
+                                {t.notes}
+                              </span>
+                            )}
+                          </div>
+                        </>
+                      )}
                     </div>
                   </div>
                   <div className="flex items-center gap-1 shrink-0">
@@ -516,6 +707,14 @@ export const MetisTasksTab: React.FC<Props> = ({ controller, isStage = false, cl
                         </button>
                       </>
                     )}
+                    <button
+                      type="button"
+                      onClick={() => (editingId === t.id ? setEditingId(null) : startEditTask(t))}
+                      title="Edit task"
+                      className={`p-1 transition ${editingId === t.id ? "text-cyan-300" : "text-slate-500 hover:text-cyan-300"}`}
+                    >
+                      <Pencil className="w-3.5 h-3.5" />
+                    </button>
                     <button
                       type="button"
                       onClick={() => void controller.deleteTask(t.id)}

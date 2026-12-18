@@ -569,13 +569,13 @@ def test_daily_briefing_great_reads_cache_and_cycling(briefing_clients, monkeypa
     assert d1["featured"]["author"] == "Jordana Cepelewicz"
     assert d1["featured"]["image_url"] == "https://www.quantamagazine.org/img/primes.webp"
     assert len(d1["more_reads"]) == 2
-    assert len(calls) == 7
+    assert len(calls) == 10
 
     # 3. Second call without force uses SQLite cache (0 outbound HTTP calls)
     r_gr_cached = owner.get("/api/system/daily-briefing/great-reads")
     assert r_gr_cached.status_code == 200
     assert r_gr_cached.json()["featured"]["title"] == d1["featured"]["title"]
-    assert len(calls) == 7
+    assert len(calls) == 10
 
     # 4. Cycling advances to Atlas Obscura (0 outbound HTTP calls) and persists on /daily-briefing
     r_cyc = owner.post("/api/system/daily-briefing/great-reads/cycle")
@@ -584,10 +584,37 @@ def test_daily_briefing_great_reads_cache_and_cycling(briefing_clients, monkeypa
     assert d2["cursor"] == 1
     assert d2["featured"]["source"] == "Atlas Obscura"
     assert d2["featured"]["image_url"] == "https://img.atlasobscura.com/clockwork.jpg"
-    assert len(calls) == 7
+    assert len(calls) == 10
 
     b1 = owner.get("/api/system/daily-briefing")
     assert b1.status_code == 200
     assert b1.json()["great_reads"]["featured"]["source"] == "Atlas Obscura"
     assert b1.json()["great_reads"]["stale"] is False
-    assert len(calls) == 7
+    assert len(calls) == 10
+
+
+def test_daily_briefing_alpha_playbook_macro_and_lock_redaction(briefing_clients):
+    _, owner, family = briefing_clients
+
+    # Unlocked owner gets Playbook summary & strict shape inside alpha
+    r_owner = owner.get("/api/system/daily-briefing", params={"force": "true"})
+    assert r_owner.status_code == 200, r_owner.text
+    alpha_open = r_owner.json()["alpha"]
+    assert alpha_open["locked"] is False
+    assert isinstance(alpha_open["playbook"], dict)
+    assert "holdings_count" in alpha_open["playbook"]
+    assert "max_holdings" in alpha_open["playbook"]
+    assert "deployable_cash_usd" in alpha_open["playbook"]
+    assert "breach_count" in alpha_open["playbook"]
+
+    # Configure Alpha Lock PIN so non-localhost family client is locked
+    r_pin = owner.post("/api/alpha-lock/setup", json={"pin": "2468"})
+    assert r_pin.status_code == 200
+
+    r_fam = family.get("/api/system/daily-briefing", params={"force": "true"})
+    assert r_fam.status_code == 200, r_fam.text
+    alpha_locked = r_fam.json()["alpha"]
+    assert alpha_locked["locked"] is True
+    assert "playbook" not in alpha_locked
+    assert "macro" not in alpha_locked
+    assert "portfolio" not in alpha_locked

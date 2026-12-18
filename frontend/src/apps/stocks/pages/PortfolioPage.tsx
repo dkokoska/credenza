@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowDown,
+  ArrowLeftRight,
   ArrowUp,
   ArrowUpDown,
   BarChart3,
@@ -30,10 +31,12 @@ import { folderTabClass } from "../../../core/components/FolderTabBar";
 import { AiRatingBadge } from "../components/AiRatingBadge";
 import { daysUntil } from "../components/CatalystsPanel";
 import { ClosedTradesPanel } from "../components/ClosedTradesPanel";
+import { PlaybookGuardrailsStrip, type PlaybookFilterMode } from "../components/PlaybookGuardrailsStrip";
 import { PortfolioAnalyticsPanels } from "../components/PortfolioAnalyticsPanels";
 import { PortfolioChartsPanel } from "../components/PortfolioChartsPanel";
 import { PortfolioPerformanceCard } from "../components/PortfolioPerformanceCard";
 import { PortfolioTradeModal } from "../components/PortfolioTradeModal";
+import type { SwapSimulatorSeed } from "../components/SwapSimulatorModal";
 import type {
   MacroHorizonResponse,
   PortfolioAiReviewResponse,
@@ -56,6 +59,7 @@ interface Props {
   onSelectStock: (symbol: string) => void;
   onCompareSymbols?: (symbols: string[]) => void;
   onOpenPlaybook?: () => void;
+  onOpenSwapSimulator?: (seed?: Partial<SwapSimulatorSeed>) => void;
   onOpenMacroHorizon?: () => void;
   onPortfolioChanged?: () => void;
 }
@@ -217,6 +221,7 @@ export const PortfolioPage: React.FC<Props> = ({
   onSelectStock,
   onCompareSymbols,
   onOpenPlaybook,
+  onOpenSwapSimulator,
   onOpenMacroHorizon,
   onPortfolioChanged,
 }) => {
@@ -274,6 +279,7 @@ export const PortfolioPage: React.FC<Props> = ({
   const [sortAsc, setSortAsc] = useState(false);
   const [stanceFilter, setStanceFilter] = useState<"all" | StanceBucket>("all");
   const [macroFilter, setMacroFilter] = useState<"all" | "tailwind" | "headwind">("all");
+  const [playbookFilter, setPlaybookFilter] = useState<PlaybookFilterMode>("all");
   const [expandedSym, setExpandedSym] = useState<string | null>(null);
 
   // AI Portfolio Health Review
@@ -691,12 +697,29 @@ export const PortfolioPage: React.FC<Props> = ({
   }, [data?.holdings]);
 
   const sortedHoldings = useMemo(() => {
+    const capSet = new Set(data?.position_cap_breaches ?? []);
+    const dustSet = new Set(data?.sub_floor_positions ?? []);
+    const sectorBreaches = (data?.sector_cap_breaches ?? []).map((b) => b.toLowerCase());
+
     const base = (data?.holdings ?? []).filter((h) => {
       if (stanceFilter !== "all" && stanceData.map.get(h.symbol)?.bucket !== stanceFilter) {
         return false;
       }
       if (macroFilter !== "all" && h.macro_sector_stance !== macroFilter) {
         return false;
+      }
+      if (playbookFilter === "overweight") {
+        const hasFlag = (h.risk_flags ?? []).some(
+          (f) => f.toLowerCase().includes("cap") && !f.toLowerCase().includes("sector")
+        );
+        if (!capSet.has(h.symbol) && !hasFlag) return false;
+      } else if (playbookFilter === "dust") {
+        if (!dustSet.has(h.symbol)) return false;
+      } else if (playbookFilter === "sector_cap") {
+        const sec = (h.sector || "").toLowerCase();
+        if (!sec || !sectorBreaches.some((b) => b.startsWith(sec))) return false;
+      } else if (playbookFilter === "no_fly") {
+        if (!h.no_fly_matches || h.no_fly_matches.length === 0) return false;
       }
       return true;
     });
@@ -716,7 +739,18 @@ export const PortfolioPage: React.FC<Props> = ({
       return sortAsc ? va - vb : vb - va;
     });
     return list;
-  }, [data?.holdings, sortKey, sortAsc, stanceFilter, macroFilter, stanceData]);
+  }, [
+    data?.holdings,
+    data?.position_cap_breaches,
+    data?.sub_floor_positions,
+    data?.sector_cap_breaches,
+    sortKey,
+    sortAsc,
+    stanceFilter,
+    macroFilter,
+    playbookFilter,
+    stanceData,
+  ]);
 
   const handleSort = (key: SortKey) => {
     if (sortKey === key) setSortAsc((a) => !a);
@@ -1552,6 +1586,25 @@ export const PortfolioPage: React.FC<Props> = ({
       </form>
                 )}
 
+      {/* Live Playbook Guardrails Compliance Strip */}
+      <PlaybookGuardrailsStrip
+        mode="portfolio"
+        holdingsCount={data.holdings.length}
+        maxHoldings={data.max_holdings ?? 19}
+        holdingsCapStatus={data.holdings_cap_status}
+        positionCapBreaches={data.position_cap_breaches ?? []}
+        subFloorPositions={data.sub_floor_positions ?? []}
+        sectorCapBreaches={data.sector_cap_breaches ?? []}
+        noFlyBreaches={data.no_fly_breaches ?? []}
+        cash={data.cash}
+        permanentCashBufferUsd={data.permanent_cash_buffer_usd ?? 0}
+        cashBufferFlexible={data.cash_buffer_flexible ?? true}
+        activeFilter={playbookFilter}
+        onChangeFilter={setPlaybookFilter}
+        onOpenSwapSimulator={onOpenSwapSimulator ? () => onOpenSwapSimulator() : undefined}
+        onOpenPlaybook={onOpenPlaybook}
+      />
+
       {/* Compact Stance Filter & Action Priority Bar */}
       {data.holdings.length > 0 && (
         <div className="flex flex-wrap items-center justify-between gap-2 bg-[#0d1424]/70 border border-slate-800 rounded-xl px-3 py-2 text-[11px]">
@@ -2272,6 +2325,21 @@ export const PortfolioPage: React.FC<Props> = ({
                                 >
                                   <Minus className="w-3 h-3" /> Trim / Sell
                                 </button>
+                                {onOpenSwapSimulator && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      onOpenSwapSimulator({
+                                        sellSymbol: h.symbol,
+                                        plannedAmount: Math.max(500, Math.round(h.market_value)),
+                                      })
+                                    }
+                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/40 text-indigo-200 font-semibold"
+                                    title={`Simulate selling or trimming ${h.symbol} into an Antechamber candidate`}
+                                  >
+                                    <ArrowLeftRight className="w-3 h-3" /> Swap
+                                  </button>
+                                )}
                                 <button
                                   type="button"
                                   onClick={() => startEditing(h)}
@@ -2409,7 +2477,7 @@ export const PortfolioPage: React.FC<Props> = ({
               {sortedHoldings.length === 0 && (
                 <tr>
                   <td colSpan={9} className="py-10 text-center text-xs text-slate-500">
-                    {data.holdings.length > 0 && (stanceFilter !== "all" || macroFilter !== "all") ? (
+                    {data.holdings.length > 0 && (stanceFilter !== "all" || macroFilter !== "all" || playbookFilter !== "all") ? (
                       <span>
                         No holdings match the active filters.{" "}
                         <button
@@ -2417,6 +2485,7 @@ export const PortfolioPage: React.FC<Props> = ({
                           onClick={() => {
                             setStanceFilter("all");
                             setMacroFilter("all");
+                            setPlaybookFilter("all");
                           }}
                           className="text-cyan-300 font-semibold hover:underline"
                         >

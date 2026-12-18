@@ -19,6 +19,7 @@ from .playbook import (
     format_investor_profile_for_ai,
     format_investor_profile_prompt_block,
     get_investor_profile,
+    match_no_fly_exclusions,
     normalize_sleeve,
 )
 from .portfolio import (
@@ -142,6 +143,20 @@ def get_prebuy_summary(
     deployable_cash = round(max(0.0, cash - perm_buf), 2)
     min_upside_pct = float(profile.get("min_upside_to_base_pct") or 18.0)
     min_rr_val = float(profile.get("min_asymmetry_rr") or 1.75)
+    no_fly_rules = list(profile.get("no_fly_exclusions") or [])
+    max_holdings = int(profile.get("max_holdings") or 19)
+    max_core_w = float(profile.get("max_core_weight_pct") or 15.0)
+    max_swing_w = float(profile.get("max_swing_weight_pct") or 6.0)
+    min_pos_floor_w = float(profile.get("min_position_weight_pct") or 2.0)
+    max_sector_w = float(profile.get("max_sector_weight_pct") or 35.0)
+    cash_buf_flex = bool(profile.get("cash_buffer_flexible", True))
+    holdings_count = len(owned_syms)
+    if holdings_count >= max_holdings:
+        holdings_cap_status = "at_or_over_cap"
+    elif holdings_count >= max(1, max_holdings - 2):
+        holdings_cap_status = "near_cap"
+    else:
+        holdings_cap_status = "ok"
 
     rows = conn.execute(
         """
@@ -149,7 +164,7 @@ def get_prebuy_summary(
                p.target_entry, p.stop_loss, p.price_target,
                p.planned_amount, p.notes, p.tranches_filled, p.initial_planned_amount,
                p.added_at, p.updated_at,
-               s.name, s.sector, s.price, s.change, s.change_pct, s.day_low, s.day_high,
+               s.name, s.sector, s.industry, s.price, s.change, s.change_pct, s.day_low, s.day_high,
                s.sma_20, s.sma_50, s.sma_200, s.macd_hist,
                s.composite_score, s.valuation_score, s.health_score, s.signal_tier,
                s.rsi_14, s.pe_fwd, s.peg_fwd, s.yield_fwd, s.beta_24m,
@@ -190,6 +205,7 @@ def get_prebuy_summary(
     near_buy_zone_count = 0
     stale_count = 0
     earnings_warning_count = 0
+    no_fly_count = 0
     total_planned_amount = 0.0
 
     for r in rows:
@@ -321,6 +337,17 @@ def get_prebuy_summary(
             elif eff_rr is not None:
                 hurdle_note = f"{eff_rr:.2f}R (<{min_rr_val:.2f}R min)"
 
+        no_fly_hits = match_no_fly_exclusions(
+            no_fly_rules,
+            symbol=sym,
+            name=str(r["name"] or ""),
+            sector=str(r["sector"] or ""),
+            industry=str(r["industry"] or ""),
+            notes=str(r["notes"] or ""),
+        )
+        if no_fly_hits:
+            no_fly_count += 1
+
         items.append(
             {
                 "symbol": sym,
@@ -381,6 +408,7 @@ def get_prebuy_summary(
                 "model_pt_is_custom": bool(r["model_pt_is_custom"]),
                 "meets_buy_hurdle": meets_hurdle,
                 "hurdle_note": hurdle_note,
+                "no_fly_matches": no_fly_hits,
                 "model_pt_summary": format_model_pt_summary(
                     r["cycle_risk_level"],
                     r["model_bear_target"],
@@ -564,6 +592,15 @@ def get_prebuy_summary(
         "macro_quadrant": (macro_snap or {}).get("quadrant"),
         "macro_score": (macro_snap or {}).get("composite_score"),
         "macro_entry_posture": macro_posture.get("entry_rule"),
+        "no_fly_count": no_fly_count,
+        "holdings_count": holdings_count,
+        "max_holdings": max_holdings,
+        "holdings_cap_status": holdings_cap_status,
+        "max_core_weight_pct": round(max_core_w, 2),
+        "max_swing_weight_pct": round(max_swing_w, 2),
+        "min_position_weight_pct": round(min_pos_floor_w, 2),
+        "max_sector_weight_pct": round(max_sector_w, 1),
+        "cash_buffer_flexible": cash_buf_flex,
         "discovery_candidates": discovery_candidates,
     }
 

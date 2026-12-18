@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ChevronDown, ChevronUp, Cpu, ExternalLink, Layers, Loader2, Newspaper, Plus, Rss, Search, Trash2, Youtube } from "lucide-react";
+import { ChevronDown, ChevronUp, Cpu, ExternalLink, Layers, Loader2, Newspaper, Plus, Rss, Search, Youtube } from "lucide-react";
 
 const VideoBriefingsPage = React.lazy(() =>
   import("./VideoBriefingsPage").then((m) => ({ default: m.VideoBriefingsPage }))
@@ -12,13 +12,13 @@ import {
   sitroomApi,
 } from "../api";
 import { FolderTabShell } from "../../../core/components/FolderTabBar";
-import { RefreshControls } from "../components/RefreshControls";
-import type { LocalOsintTriageResponse, NewsResponse, RssFeedItem, SitRoomArticle } from "../types";
+import type { LocalOsintTriageResponse, NewsResponse, SitRoomArticle } from "../types";
 import type { SitRoomRefreshHandle } from "../useSitRoomRefresh";
 
 interface Props {
   activeTheater?: string;
   onChangeTheater?: (theaterId: string) => void;
+  onNavigateHash?: (hash: string) => void;
   refresh: SitRoomRefreshHandle;
   initialSubTab?: "wire" | "video";
 }
@@ -48,7 +48,7 @@ interface ArticleCluster {
   similar: SitRoomArticle[];
 }
 
-export const OsintNewsPage: React.FC<Props> = ({ activeTheater, onChangeTheater, refresh, initialSubTab }) => {
+export const OsintNewsPage: React.FC<Props> = ({ activeTheater, onChangeTheater, onNavigateHash, refresh, initialSubTab }) => {
   const initialTheater = activeTheater && activeTheater !== "global" ? activeTheater : "all";
   const [theater, setTheater] = useState(initialTheater);
   const [subTab, setSubTab] = useState<"wire" | "video">(initialSubTab ?? "wire");
@@ -62,16 +62,8 @@ export const OsintNewsPage: React.FC<Props> = ({ activeTheater, onChangeTheater,
   const [query, setQuery] = useState("");
   const [groupDuplicates, setGroupDuplicates] = useState(true);
   const [expandedClusters, setExpandedClusters] = useState<Record<string, boolean>>({});
-  const [disablingFailing, setDisablingFailing] = useState(false);
   const [data, setData] = useState<NewsResponse | null>(null);
   const [loading, setLoading] = useState(true);
-  const [showManage, setShowManage] = useState(false);
-
-  const [newName, setNewName] = useState("");
-  const [newUrl, setNewUrl] = useState("");
-  const [newTheater, setNewTheater] = useState("global");
-  const [newCategory, setNewCategory] = useState("osint");
-  const [feedErr, setFeedErr] = useState<string | null>(null);
   const [triage, setTriage] = useState<LocalOsintTriageResponse | null>(null);
   const [triageLoading, setTriageLoading] = useState(false);
   const [triageErr, setTriageErr] = useState<string | null>(null);
@@ -136,15 +128,6 @@ export const OsintNewsPage: React.FC<Props> = ({ activeTheater, onChangeTheater,
     }
   }, [refresh.revision, loadNews]);
 
-  const reloadFeedList = async () => {
-    try {
-      const feeds = await sitroomApi.getRssFeeds();
-      setData((prev) => (prev ? { ...prev, feeds } : prev));
-    } catch {
-      // non-fatal
-    }
-  };
-
   const filteredArticles = useMemo(() => {
     const raw = data?.articles ?? [];
     const q = query.trim().toLowerCase();
@@ -178,57 +161,6 @@ export const OsintNewsPage: React.FC<Props> = ({ activeTheater, onChangeTheater,
     }
     return clusters.map(({ lead, similar }) => ({ lead, similar }));
   }, [filteredArticles, groupDuplicates]);
-
-  const feedHealthStats = useMemo(() => {
-    const feeds = data?.feeds ?? [];
-    const okCount = feeds.filter((f) => f.last_status === "ok").length;
-    const errFeeds = feeds.filter((f) => f.last_status === "error");
-    const enabledErrCount = errFeeds.filter((f) => f.enabled).length;
-    return { okCount, errCount: errFeeds.length, enabledErrCount, errFeeds };
-  }, [data?.feeds]);
-
-  const handleDisableFailingFeeds = async () => {
-    const targets = feedHealthStats.errFeeds.filter((f) => f.enabled);
-    if (targets.length === 0) return;
-    setDisablingFailing(true);
-    try {
-      await Promise.all(targets.map((f) => sitroomApi.toggleRssFeed(f.id, false)));
-      await loadNews(true);
-    } finally {
-      setDisablingFailing(false);
-    }
-  };
-
-  const handleAddFeed = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setFeedErr(null);
-    try {
-      await sitroomApi.addRssFeed({
-        name: newName,
-        url: newUrl,
-        theater: newTheater,
-        category: newCategory,
-      });
-      setNewName("");
-      setNewUrl("");
-      await reloadFeedList();
-      void refresh.triggerRefresh({ includeGdelt: false, includeMarket: false });
-    } catch (err) {
-      setFeedErr(err instanceof Error ? err.message : "Could not add feed");
-    }
-  };
-
-  const handleToggleFeed = async (feed: RssFeedItem) => {
-    await sitroomApi.toggleRssFeed(feed.id, !feed.enabled);
-    await reloadFeedList();
-    void refresh.triggerRefresh({ includeGdelt: false, includeMarket: false });
-  };
-
-  const handleDeleteFeed = async (feedId: number) => {
-    await sitroomApi.deleteRssFeed(feedId);
-    await reloadFeedList();
-    void refresh.triggerRefresh({ includeGdelt: false, includeMarket: false });
-  };
 
   return (
     <div className="space-y-4">
@@ -269,6 +201,7 @@ export const OsintNewsPage: React.FC<Props> = ({ activeTheater, onChangeTheater,
           <VideoBriefingsPage
             activeTheater={theater === "all" ? "global" : theater}
             onChangeTheater={onChangeTheater}
+            onNavigateHash={onNavigateHash}
             refresh={refresh}
           />
         </React.Suspense>
@@ -340,17 +273,13 @@ export const OsintNewsPage: React.FC<Props> = ({ activeTheater, onChangeTheater,
           </button>
           <button
             type="button"
-            onClick={() => setShowManage((v) => !v)}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-medium transition ${
-              showManage
-                ? "bg-cyan-500/15 border-cyan-500/40 text-cyan-200"
-                : "bg-slate-900 border-slate-700 text-slate-300 hover:bg-slate-800"
-            }`}
+            onClick={() => onNavigateHash?.("#/sitroom/desk?tab=settings")}
+            title="Manage RSS feeds in Situation Desk → Settings"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-700 bg-slate-900 hover:bg-slate-800 text-slate-300 text-xs font-medium transition"
           >
             <Rss className="w-3.5 h-3.5" />
             Manage Feeds ({data?.feeds.length ?? 0})
           </button>
-          <RefreshControls refresh={refresh} fallbackUpdatedAt={data?.updated_at} />
         </div>
       </div>
 
@@ -511,124 +440,6 @@ export const OsintNewsPage: React.FC<Props> = ({ activeTheater, onChangeTheater,
           </div>
         )}
       </div>
-
-      {/* Manage RSS Feeds Drawer */}
-      {showManage && (
-        <div className="bg-[#0d1424] border border-slate-800 rounded-xl p-4 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="text-xs font-semibold text-slate-200">Configured OSINT &amp; Wire RSS Feeds</div>
-            <div className="flex items-center gap-2.5 text-[11px]">
-              <span className="text-slate-400 tabular-nums">
-                <span className="text-emerald-300 font-semibold">{feedHealthStats.okCount} healthy</span>
-                {" · "}
-                <span className={feedHealthStats.errCount > 0 ? "text-rose-300 font-semibold" : "text-slate-400"}>
-                  {feedHealthStats.errCount} error{feedHealthStats.errCount === 1 ? "" : "s"}
-                </span>
-              </span>
-              {feedHealthStats.enabledErrCount > 0 && (
-                <button
-                  type="button"
-                  disabled={disablingFailing}
-                  onClick={() => void handleDisableFailingFeeds()}
-                  className="px-2.5 py-1 rounded-md bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/35 text-rose-200 font-medium disabled:opacity-50"
-                >
-                  {disablingFailing ? "Disabling..." : `Disable failing (${feedHealthStats.enabledErrCount})`}
-                </button>
-              )}
-            </div>
-          </div>
-          <form onSubmit={handleAddFeed} className="grid grid-cols-1 sm:grid-cols-5 gap-2 text-xs">
-            <input
-              type="text"
-              required
-              placeholder="Publisher name"
-              value={newName}
-              onChange={(e) => setNewName(e.target.value)}
-              className="px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-slate-100"
-            />
-            <input
-              type="url"
-              required
-              placeholder="https://example.com/feed.xml"
-              value={newUrl}
-              onChange={(e) => setNewUrl(e.target.value)}
-              className="sm:col-span-2 px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-slate-100"
-            />
-            <select
-              value={newTheater}
-              onChange={(e) => setNewTheater(e.target.value)}
-              className="px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-slate-200"
-            >
-              {Object.entries(THEATER_LABELS).map(([k, v]) => (
-                <option key={k} value={k}>
-                  {v}
-                </option>
-              ))}
-            </select>
-            <button
-              type="submit"
-              className="inline-flex items-center justify-center gap-1 px-3 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-semibold"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              Add Feed
-            </button>
-          </form>
-
-          {feedErr && <div className="text-xs text-rose-400">{feedErr}</div>}
-
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2">
-            {(data?.feeds ?? []).map((f) => (
-              <div
-                key={f.id}
-                className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-slate-900/70 border border-slate-800 text-xs"
-              >
-                <label className="flex items-center gap-2 min-w-0 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={f.enabled}
-                    onChange={() => void handleToggleFeed(f)}
-                    className="rounded border-slate-700 bg-slate-950"
-                  />
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-1.5">
-                      <span className="font-medium text-slate-200 truncate">{f.name}</span>
-                      {f.last_status === "ok" && (
-                        <span
-                          title={`Healthy (${f.last_item_count ?? 0} conflict-matched items)`}
-                          className="inline-flex items-center gap-1 text-[10px] text-emerald-400 shrink-0"
-                        >
-                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
-                          {f.last_item_count ?? 0}
-                        </span>
-                      )}
-                      {f.last_status === "error" && (
-                        <span
-                          title={f.last_error || "Feed fetch failed"}
-                          className="inline-flex items-center gap-1 text-[10px] text-rose-400 shrink-0"
-                        >
-                          <span className="w-1.5 h-1.5 rounded-full bg-rose-400" />
-                          Error
-                        </span>
-                      )}
-                    </div>
-                    <div className="text-[10px] text-slate-500 truncate">
-                      {THEATER_LABELS[f.theater] || f.theater}
-                    </div>
-                  </div>
-                </label>
-                <button
-                  type="button"
-                  title="Delete feed"
-                  onClick={() => void handleDeleteFeed(f.id)}
-                  className="p-1 text-slate-500 hover:text-rose-400 transition"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
 
       {/* Articles Feed */}
       <div className="bg-[#0d1424] border border-slate-800 rounded-xl divide-y divide-slate-800/70">

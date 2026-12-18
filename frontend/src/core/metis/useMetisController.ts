@@ -1422,6 +1422,17 @@ export function useMetisController({
     [broadcastTasksChanged, refreshTasks]
   );
 
+  const bulkTriageTasks = useCallback(
+    async (action: "clear_done" | "defer_overdue") => {
+      const res = await metisApi.bulkTriageTasks(action);
+      setTasks(res.tasks || []);
+      await refreshTasks();
+      broadcastTasksChanged();
+      return res;
+    },
+    [broadcastTasksChanged, refreshTasks]
+  );
+
   const snoozeNudge = useCallback(
     async (nudgeId: number, presetOrDue = "1h") => {
       setNudges((prev) => {
@@ -1550,6 +1561,7 @@ export function useMetisController({
     completeTask,
     snoozeTask,
     deleteTask,
+    bulkTriageTasks,
     refreshPhrases,
     createPhrase,
     updatePhrase,

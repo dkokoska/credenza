@@ -6,11 +6,13 @@ from ....core.database import get_connection
 from ..models import (
     PtBuilderContextResponse,
     PtBuilderOutput,
+    PtCalibrationAuditItem,
     PtCustomSummaryItem,
     PtPreviewRequest,
     PtPublishRequest,
 )
 from ..pt_builder import (
+    get_pt_calibration_audit,
     list_custom_pts,
     load_pt_builder_context,
     preview_pt_for_symbol,
@@ -26,6 +28,15 @@ def read_custom_pts():
     conn = get_connection()
     try:
         return list_custom_pts(conn)
+    finally:
+        conn.close()
+
+
+@router.get("/audit", response_model=List[PtCalibrationAuditItem])
+def read_pt_calibration_audit(limit: int = Query(default=15, ge=1, le=50)):
+    conn = get_connection()
+    try:
+        return get_pt_calibration_audit(conn, limit=limit)
     finally:
         conn.close()
 

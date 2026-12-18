@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { ExternalLink, Plus, RefreshCw, Sparkles, Trash2, Users, Youtube } from "lucide-react";
+import { ExternalLink, RefreshCw, Sparkles, Users, Youtube } from "lucide-react";
 import { THEATER_LABELS, formatRelativeTime, sitroomApi } from "../api";
 import type { SitRoomVideo, VideoAnalysisResponse, YouTubeFeedResponse } from "../types";
 import type { SitRoomRefreshHandle } from "../useSitRoomRefresh";
@@ -7,19 +7,15 @@ import type { SitRoomRefreshHandle } from "../useSitRoomRefresh";
 interface Props {
   activeTheater?: string;
   onChangeTheater?: (theaterId: string) => void;
+  onNavigateHash?: (hash: string) => void;
   refresh?: SitRoomRefreshHandle;
 }
 
-export const VideoBriefingsPage: React.FC<Props> = ({ activeTheater, onChangeTheater, refresh }) => {
+export const VideoBriefingsPage: React.FC<Props> = ({ activeTheater, onChangeTheater, onNavigateHash, refresh }) => {
   const initialTheater = activeTheater && activeTheater !== "global" ? activeTheater : "all";
   const [theater, setTheater] = useState(initialTheater);
   const [data, setData] = useState<YouTubeFeedResponse | null>(null);
   const [loading, setLoading] = useState(true);
-  const [showChannels, setShowChannels] = useState(false);
-
-  const [newChannelQuery, setNewChannelQuery] = useState("");
-  const [newFocus, setNewFocus] = useState("global");
-  const [channelErr, setChannelErr] = useState<string | null>(null);
 
   const [customUrl, setCustomUrl] = useState("");
   const [analyzingId, setAnalyzingId] = useState<string | null>(null);
@@ -57,23 +53,6 @@ export const VideoBriefingsPage: React.FC<Props> = ({ activeTheater, onChangeThe
       void loadFeed(false);
     }
   }, [refresh?.revision, loadFeed]);
-
-  const handleAddChannel = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setChannelErr(null);
-    try {
-      await sitroomApi.addYouTubeChannel(newChannelQuery, newFocus);
-      setNewChannelQuery("");
-      await loadFeed(true);
-    } catch (err) {
-      setChannelErr(err instanceof Error ? err.message : "Could not resolve channel");
-    }
-  };
-
-  const handleDeleteChannel = async (cid: string) => {
-    await sitroomApi.deleteYouTubeChannel(cid);
-    await loadFeed(true);
-  };
 
   const handleAnalyzeVideo = async (v: SitRoomVideo, force = false) => {
     if (v.analysis && !force) {
@@ -158,12 +137,9 @@ export const VideoBriefingsPage: React.FC<Props> = ({ activeTheater, onChangeThe
         <div className="flex items-center gap-2">
           <button
             type="button"
-            onClick={() => setShowChannels((v) => !v)}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-medium ${
-              showChannels
-                ? "bg-cyan-500/15 border-cyan-500/40 text-cyan-200"
-                : "bg-slate-900 border-slate-700 text-slate-300 hover:bg-slate-800"
-            }`}
+            onClick={() => onNavigateHash?.("#/sitroom/desk?tab=settings")}
+            title="Manage YouTube channels in Situation Desk → Settings"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-700 bg-slate-900 hover:bg-slate-800 text-slate-300 text-xs font-medium transition"
           >
             <Users className="w-3.5 h-3.5" />
             Channels ({data?.channels.length ?? 0})
@@ -183,66 +159,6 @@ export const VideoBriefingsPage: React.FC<Props> = ({ activeTheater, onChangeThe
       {analyzeErr && (
         <div className="px-3.5 py-2.5 rounded-lg bg-rose-500/10 border border-rose-500/30 text-xs text-rose-300">
           {analyzeErr}
-        </div>
-      )}
-
-      {/* Manage Channels */}
-      {showChannels && (
-        <div className="bg-[#0d1424] border border-slate-800 rounded-xl p-4 space-y-3">
-          <div className="text-xs font-semibold text-slate-200">OSINT &amp; Defense Channels</div>
-          <form onSubmit={handleAddChannel} className="flex flex-wrap gap-2 text-xs">
-            <input
-              type="text"
-              required
-              placeholder="@handle, channel URL, or UC... ID"
-              value={newChannelQuery}
-              onChange={(e) => setNewChannelQuery(e.target.value)}
-              className="flex-1 min-w-[220px] px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-slate-100"
-            />
-            <select
-              value={newFocus}
-              onChange={(e) => setNewFocus(e.target.value)}
-              className="px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-slate-200"
-            >
-              {Object.entries(THEATER_LABELS).map(([k, v]) => (
-                <option key={k} value={k}>
-                  {v}
-                </option>
-              ))}
-            </select>
-            <button
-              type="submit"
-              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-semibold"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              Add Channel
-            </button>
-          </form>
-          {channelErr && <div className="text-xs text-rose-400">{channelErr}</div>}
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
-            {(data?.channels ?? []).map((ch) => (
-              <div
-                key={ch.channel_id}
-                className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-slate-900/70 border border-slate-800 text-xs"
-              >
-                <div className="min-w-0">
-                  <div className="font-medium text-slate-200 truncate">{ch.name}</div>
-                  <div className="text-[10px] text-slate-500 truncate">
-                    {ch.handle || ch.channel_id} · {THEATER_LABELS[ch.focus] || ch.focus}
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  title="Remove channel"
-                  onClick={() => void handleDeleteChannel(ch.channel_id)}
-                  className="p-1 text-slate-500 hover:text-rose-400"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            ))}
-          </div>
         </div>
       )}
 

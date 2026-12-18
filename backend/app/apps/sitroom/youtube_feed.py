@@ -7,6 +7,7 @@ from typing import Any, Dict, List
 
 import requests
 
+from ...core.database import get_core_settings
 from ...core.llm import require_gemini_key
 from ..stocks.youtube import parse_youtube_atom, resolve_youtube_channel
 from .theaters import THEATER_BY_ID, classify_theater
@@ -131,6 +132,11 @@ def get_sitroom_youtube_feed(
         has_gemini_key = bool(require_gemini_key(conn))
     except Exception:
         has_gemini_key = False
+    if not has_gemini_key:
+        try:
+            has_gemini_key = bool(get_core_settings(conn).get("local_llm_enabled", False))
+        except Exception:
+            pass
 
     cached_rows = conn.execute("SELECT * FROM sitroom_video_cache").fetchall()
     analyses_map: Dict[str, Dict[str, Any]] = {}
@@ -168,7 +174,7 @@ def get_sitroom_youtube_feed(
     if videos_base is None:
         raw_videos: List[Dict[str, Any]] = []
         if enabled:
-            with ThreadPoolExecutor(max_workers=min(6, len(enabled))) as pool:
+            with ThreadPoolExecutor(max_workers=min(8, len(enabled))) as pool:
                 futs = [pool.submit(_fetch_channel_atom, ch) for ch in enabled]
                 for fut in as_completed(futs):
                     raw_videos.extend(fut.result())
@@ -182,7 +188,7 @@ def get_sitroom_youtube_feed(
             seen_ids.add(v["video_id"])
             deduped.append(v)
 
-        videos_base = deduped[:48]
+        videos_base = deduped[:64]
         with _YT_LOCK:
             _YT_CACHE.update({"sig": sig, "ts": now, "data": videos_base})
 

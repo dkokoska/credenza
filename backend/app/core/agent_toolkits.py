@@ -10,6 +10,7 @@ from ..apps.baseball.valuation import (
     compute_roto_valuations,
     compute_scratchpad,
 )
+from ..apps.sitroom.ai_brief import get_recent_video_summaries
 from ..apps.sitroom.intel import (
     fetch_osint_news,
     get_flashpoints_radar,
@@ -670,6 +671,19 @@ SITROOM_TOOLS: List[Dict[str, Any]] = [
         "description": "Read custom Briefcase escalation watch rules and 7-day incident metrics.",
         "parameters": {"type": "OBJECT", "properties": {}},
     },
+    {
+        "name": "get_video_briefing_summaries",
+        "description": "Read cached AI executive summaries, escalation signals, and market angles from Briefcase YouTube defense/OSINT channels (Perun, Shipping, Ward Carroll, Sub Brief, etc.).",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "theater": {"type": "STRING", "description": "Optional theater slug or 'global'."},
+                "query": {"type": "STRING", "description": "Optional keyword or channel filter."},
+                "hours": {"type": "INTEGER", "description": "Lookback window in hours (default 168)."},
+                "limit": {"type": "INTEGER", "description": "Max summaries to return (default 8)."},
+            },
+        },
+    },
 ]
 
 SITROOM_PROMPTS: List[SamplePromptSpec] = [
@@ -787,6 +801,39 @@ def _exec_sitroom_tool(
         rules = list_watch_rules(conn)
         metrics = get_local_daily_timeline(conn, theater_id="global", days=7)
         return {"watch_rules": rules, "daily_metrics": metrics}, f"Loaded {len(rules)} watch rule(s) & 7d metrics"
+
+    if fn == "get_video_briefing_summaries":
+        th_arg = str(args.get("theater") or "").strip() or None
+        ql = str(args.get("query") or "").strip().lower()
+        hrs = max(1, min(720, int(args.get("hours") or 168)))
+        lim = max(1, min(20, int(args.get("limit") or 8)))
+        items = get_recent_video_summaries(conn, theater=th_arg, hours=hrs, limit=30 if ql else lim)
+        if ql:
+            items = [
+                it
+                for it in items
+                if ql
+                in " ".join(
+                    [
+                        str(it.get("title") or ""),
+                        str(it.get("channel_name") or ""),
+                        str(it.get("executive_summary") or ""),
+                        " ".join(it.get("key_takeaways") or []),
+                        " ".join(it.get("theaters_covered") or []),
+                    ]
+                ).lower()
+            ][:lim]
+        add_action_card(
+            cards,
+            {
+                "id": "sitroom-videos",
+                "title": "Briefcase Video Briefings",
+                "subtitle": f"{len(items)} AI briefing summary(s) available",
+                "badge": "Videos",
+                "action_hash": "#/sitroom/videos",
+            },
+        )
+        return {"count": len(items), "summaries": items}, f"Loaded {len(items)} video briefing summary(s)"
 
     raise ValueError(f"Unknown Briefcase tool '{fn}'.")
 

@@ -28,6 +28,7 @@ _STARTUP_DELAYS_SEC: Dict[str, float] = {
     "metis_proactive_pulse": 30.0,
     "stocks_watchlist_refresh": 35.0,
     "sitroom_local_triage": 45.0,
+    "sitroom_video_summaries": 60.0,
     "stocks_local_digest": 75.0,
     "stocks_local_filings": 85.0,
     "baseball_local_scout": 90.0,
@@ -615,6 +616,24 @@ def _execute_job_handler(
         cnt = len(res.get("sitreps_refreshed") or [])
         pb = " + Global Brief" if res.get("global_brief_refreshed") else ""
         return f"OSINT triage + {cnt} SitRep(s){pb} refreshed locally"
+
+    if job_id == "sitroom_video_summaries":
+        from ..apps.sitroom.ai_brief import run_local_video_summaries
+
+        with background_local_llm_scope():
+            res = run_local_video_summaries(conn, max_videos=2)
+        cnt = len(res.get("analyzed") or [])
+        parts = [f"Summarized {cnt} video briefing(s) locally"]
+        if res.get("skipped_no_transcript"):
+            parts.append(f"{len(res['skipped_no_transcript'])} no transcript")
+        if res.get("errors"):
+            first_err = str(res["errors"][0]).strip().replace("\n", " ")[:100]
+            parts.append(f"{len(res['errors'])} error(s): {first_err}")
+        if res.get("yielded_interactive"):
+            parts.append("yielded to interactive chat")
+        if int(res.get("remaining") or 0) > 0:
+            parts.append(f"{int(res['remaining'])} queued")
+        return " · ".join(parts)
 
     if job_id == "baseball_local_scout":
         from ..apps.baseball.media import run_local_player_badge_tagger

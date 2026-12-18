@@ -235,6 +235,17 @@ export interface SignalThresholds {
   hold: number;
 }
 
+export interface ScoringRulesSettings {
+  sector_relative_valuation: boolean;
+  sector_relative_blend: number;
+  pt_alignment_enabled: boolean;
+  pt_alignment_max_pts: number;
+  macro_tilt_enabled: boolean;
+  macro_tilt_max_pts: number;
+  falling_knife_guard_enabled: boolean;
+  falling_knife_penalty_pts: number;
+}
+
 export interface GuardrailSettings {
   max_position_pct: number;
   min_cash_buffer_usd: number;
@@ -265,6 +276,7 @@ export interface InvestorProfileSettings {
 export interface SettingsModel {
   weights: PillarWeights;
   thresholds: SignalThresholds;
+  scoring_rules?: ScoringRulesSettings;
   refresh_interval_minutes: number;
   gemini_api_key?: string;
   guardrails?: GuardrailSettings;
@@ -283,6 +295,7 @@ export interface CurrentScoringSnapshot {
   preset_label: string;
   weights: PillarWeights;
   thresholds: SignalThresholds;
+  scoring_rules?: ScoringRulesSettings;
   refresh_interval_minutes: number;
   total_tracked: number;
   scored_count: number;
@@ -299,6 +312,7 @@ export interface ScoringChangeHistoryItem {
   preset_label: string;
   weights: PillarWeights;
   thresholds: SignalThresholds;
+  scoring_rules?: ScoringRulesSettings;
   refresh_interval_minutes: number;
   summary: string;
   rescored_count: number;
@@ -309,6 +323,43 @@ export interface ScoringChangeHistoryItem {
 export interface ScoringOverviewResponse {
   current: CurrentScoringSnapshot;
   history: ScoringChangeHistoryItem[];
+}
+
+export interface ScoringPreviewRequest {
+  weights: PillarWeights;
+  thresholds: SignalThresholds;
+  scoring_rules: ScoringRulesSettings;
+}
+
+export interface ScoringMoverItem {
+  symbol: string;
+  name?: string | null;
+  sector?: string | null;
+  in_portfolio: boolean;
+  in_prebuy: boolean;
+  old_score: number;
+  new_score: number;
+  delta: number;
+  old_tier: string;
+  new_tier: string;
+  tier_changed: boolean;
+  calibration_delta: number;
+}
+
+export interface ScoringCalibrationPreviewResponse {
+  total_scored: number;
+  avg_score_before?: number | null;
+  avg_score_after?: number | null;
+  tier_counts_before: Record<string, number>;
+  tier_counts_after: Record<string, number>;
+  strong_buy_pct_after: number;
+  calibration_health_status: "healthy" | "loose" | "tight" | "moderate" | string;
+  calibration_health_note: string;
+  portfolio_movers: ScoringMoverItem[];
+  prebuy_movers: ScoringMoverItem[];
+  top_upgrades: ScoringMoverItem[];
+  top_downgrades: ScoringMoverItem[];
+  top_after: ScoredStockBrief[];
 }
 
 export interface EarningsQuarter {
@@ -1048,6 +1099,7 @@ export interface PortfolioHoldingItem {
   stop_distance_pct?: number | null;
   target_distance_pct?: number | null;
   risk_flags?: string[];
+  no_fly_matches?: string[];
   notes: string;
   price?: number | null;
   change?: number | null;
@@ -1178,6 +1230,7 @@ export interface PortfolioSummaryResponse {
   cash_buffer_flexible?: boolean;
   position_cap_breaches?: string[];
   sub_floor_positions?: string[];
+  no_fly_breaches?: string[];
   macro_alignment?: PortfolioMacroAlignment | null;
 }
 
@@ -1331,6 +1384,7 @@ export interface PreBuyItem {
   model_pt_summary?: string | null;
   meets_buy_hurdle?: boolean | null;
   hurdle_note?: string | null;
+  no_fly_matches?: string[];
   market_state?: string | null;
   ext_session?: "pre" | "post" | string | null;
   ext_price?: number | null;
@@ -1388,7 +1442,146 @@ export interface PreBuySummaryResponse {
   macro_quadrant?: string | null;
   macro_score?: number | null;
   macro_entry_posture?: string | null;
+  no_fly_count?: number;
+  holdings_count?: number;
+  max_holdings?: number;
+  holdings_cap_status?: "ok" | "near_cap" | "at_or_over_cap" | string;
+  max_core_weight_pct?: number;
+  max_swing_weight_pct?: number;
+  min_position_weight_pct?: number;
+  max_sector_weight_pct?: number;
+  cash_buffer_flexible?: boolean;
   discovery_candidates?: PreBuyDiscoveryCandidate[];
+}
+
+export interface SwapFundingLegInput {
+  symbol: string;
+  mode: "full_exit" | "trim";
+  shares?: number | null;
+  trim_usd?: number | null;
+  price?: number | null;
+}
+
+export interface PortfolioSwapSimulateRequest {
+  buy_symbol: string;
+  buy_amount_usd?: number | null;
+  buy_shares?: number | null;
+  buy_price?: number | null;
+  buy_sleeve?: PositionSleeve | string;
+  funding_legs: SwapFundingLegInput[];
+}
+
+export interface SwapWarningItem {
+  code: string;
+  severity: "critical" | "warning" | "info" | string;
+  title: string;
+  detail: string;
+}
+
+export interface SwapSuggestedCandidate {
+  symbol: string;
+  name?: string | null;
+  sector?: string | null;
+  sleeve: PositionSleeve | string;
+  shares: number;
+  price: number;
+  market_value: number;
+  weight_pct: number;
+  cap_pct: number;
+  composite_score?: number | null;
+  model_upside_pct?: number | null;
+  macro_sector_stance?: string | null;
+  no_fly_matches: string[];
+  recommended_mode: "full_exit" | "trim";
+  recommended_trim_shares?: number | null;
+  recommended_trim_usd?: number | null;
+  reason: string;
+}
+
+export interface SwapFundingLegPreview {
+  symbol: string;
+  mode: string;
+  held_shares: number;
+  sell_shares: number;
+  remaining_shares: number;
+  price: number;
+  proceeds_usd: number;
+  realized_pnl_usd: number;
+  weight_before_pct: number;
+  weight_after_pct: number;
+  sector: string;
+}
+
+export interface PortfolioSwapSimulateResponse {
+  buy_symbol: string;
+  buy_name?: string | null;
+  buy_sector?: string | null;
+  buy_sleeve: string;
+  buy_price: number;
+  buy_shares: number;
+  buy_cost_usd: number;
+  buy_already_held: boolean;
+  buy_composite_score?: number | null;
+  buy_model_upside_pct?: number | null;
+  buy_macro_sector_stance?: string | null;
+  buy_no_fly_matches: string[];
+  funding_legs: SwapFundingLegPreview[];
+  total_proceeds_usd: number;
+  net_cash_delta_usd: number;
+  estimated_realized_pnl_usd: number;
+  holdings_count_before: number;
+  holdings_count_after: number;
+  max_holdings: number;
+  cash_before: number;
+  cash_after: number;
+  cash_buffer_usd: number;
+  cash_buffer_flexible: boolean;
+  deployable_cash_before: number;
+  deployable_cash_after: number;
+  buy_weight_before_pct: number;
+  buy_weight_after_pct: number;
+  buy_cap_pct: number;
+  min_position_weight_pct: number;
+  buy_sector_weight_before_pct: number;
+  buy_sector_weight_after_pct: number;
+  max_sector_weight_pct: number;
+  weighted_beta_before?: number | null;
+  weighted_beta_after?: number | null;
+  target_beta_min: number;
+  target_beta_max: number;
+  weighted_score_before?: number | null;
+  weighted_score_after?: number | null;
+  tailwind_weight_before_pct: number;
+  tailwind_weight_after_pct: number;
+  headwind_weight_before_pct: number;
+  headwind_weight_after_pct: number;
+  warnings: SwapWarningItem[];
+  suggested_full_exits: SwapSuggestedCandidate[];
+  suggested_trims: SwapSuggestedCandidate[];
+}
+
+export interface PortfolioSwapExecuteRequest {
+  buy_symbol: string;
+  buy_shares: number;
+  buy_price: number;
+  buy_sleeve?: PositionSleeve | string;
+  stop_loss?: number | null;
+  price_target?: number | null;
+  notes?: string;
+  adjust_cash?: boolean;
+  remove_from_prebuy?: boolean;
+  funding_legs: SwapFundingLegInput[];
+}
+
+export interface PortfolioSwapExecuteResponse {
+  portfolio: PortfolioSummaryResponse;
+  prebuy: PreBuySummaryResponse;
+  summary: string;
+  sold_symbols: string[];
+  trimmed_symbols: string[];
+  buy_symbol: string;
+  net_cash_delta_usd: number;
+  realized_pnl_usd: number;
 }
 
 export interface PreBuyPromoteOutcome {
@@ -2315,6 +2508,15 @@ export interface PtSensitivityMatrix {
   cells: PtSensitivityCell[][];
 }
 
+export interface PtArchetypePreset {
+  key: string;
+  label: string;
+  description: string;
+  methods: PtMethodInput[];
+  recommended_bear_spread_pct: number;
+  recommended_bull_spread_pct: number;
+}
+
 export interface PtBuilderOutput {
   current_price: number;
   raw_blended_pt?: number | null;
@@ -2328,6 +2530,12 @@ export interface PtBuilderOutput {
   asymmetry_rr?: number | null;
   suggested_entry_low?: number | null;
   suggested_entry_high?: number | null;
+  hurdle_max_buy_price?: number | null;
+  hurdle_min_upside_pct?: number;
+  hurdle_min_rr?: number;
+  hurdle_limiting_factor?: "upside" | "rr" | "both" | string | null;
+  hurdle_gap_pct?: number | null;
+  hurdle_clears_now?: boolean;
   vs_algo_pct?: number | null;
   vs_street_pct?: number | null;
   methods: PtMethodResult[];
@@ -2356,6 +2564,14 @@ export interface PtBuilderContextResponse {
   live_refresh_warning?: string | null;
   algo_pt?: PriceTargetModel | null;
   algo_haircut_pct: number;
+  detected_archetype_key?: string;
+  detected_archetype_label?: string;
+  detected_archetype_reason?: string;
+  archetype_presets?: PtArchetypePreset[];
+  macro_quadrant?: string | null;
+  macro_sector_stance?: string | null;
+  macro_mos_suggested_pct?: number;
+  macro_mos_reason?: string;
   raw_peer_group: PtPeerGroupOption;
   peer_groups: PtPeerGroupOption[];
   metrics: Record<string, PtMetricField>;
@@ -2363,6 +2579,23 @@ export interface PtBuilderContextResponse {
   net_debt_source: string;
   inputs: PtBuilderInputs;
   preview: PtBuilderOutput;
+}
+
+export interface PtCalibrationAuditItem {
+  symbol: string;
+  name?: string | null;
+  sector?: string | null;
+  price?: number | null;
+  in_portfolio: boolean;
+  in_prebuy: boolean;
+  is_custom: boolean;
+  model_base_target?: number | null;
+  street_target?: number | null;
+  vs_street_pct?: number | null;
+  days_since_update?: number | null;
+  flags: string[];
+  severity: "critical" | "warning" | string;
+  summary: string;
 }
 
 export interface PtCustomSummaryItem {

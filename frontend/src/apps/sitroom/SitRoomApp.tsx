@@ -1,12 +1,32 @@
 import React, { useEffect, useState } from "react";
 import type { AppShellProps } from "../../core/types";
 import { StandardAgentWorkspace } from "../../core/components/StandardAgentWorkspace";
+import { WatchAlertsBar } from "./components/WatchAlertsBar";
 import { CommandMapPage } from "./pages/CommandMapPage";
 import { DomesticIntelPage } from "./pages/DomesticIntelPage";
-import { FlashpointsPage } from "./pages/FlashpointsPage";
+import { FlashpointsPage, type DeskSectionTab } from "./pages/FlashpointsPage";
 import { OsintNewsPage } from "./pages/OsintNewsPage";
 import { TheatersPage } from "./pages/TheatersPage";
 import { useSitRoomRefresh } from "./useSitRoomRefresh";
+
+const SETTINGS_TAB_PARAMS = new Set(["settings", "config"]);
+const TELEMETRY_TAB_PARAMS = new Set(["telemetry", "physical"]);
+const THREATS_TAB_PARAMS = new Set(["threats", "signals", "radar", "crosscheck", "odds"]);
+
+function parseDeskTabFromHash(rawHash: string): DeskSectionTab {
+  const [pathPart, qPart] = rawHash.split("?");
+  const clean = pathPart.toLowerCase();
+  if (qPart) {
+    const tab = (new URLSearchParams(qPart).get("tab") || "").toLowerCase();
+    if (SETTINGS_TAB_PARAMS.has(tab)) return "settings";
+    if (TELEMETRY_TAB_PARAMS.has(tab)) return "telemetry";
+    if (THREATS_TAB_PARAMS.has(tab)) return "threats";
+  }
+  if (clean === "#/sitroom/radar" || clean === "#/sitroom/flashpoints") {
+    return "threats";
+  }
+  return "brief";
+}
 
 function parseTheaterFromHash(rawHash: string): string {
   const qIdx = rawHash.indexOf("?");
@@ -39,15 +59,24 @@ export const SitRoomApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigat
   const detailTheater = activeTheater === "global" ? "iran_me" : activeTheater;
 
   return (
-    <main
-      className={
-        activeTab === "sitroom_map"
-          ? "flex-1 p-4 lg:p-5 w-full space-y-4"
-          : "flex-1 p-4 lg:p-6 max-w-[1600px] w-full mx-auto space-y-4"
-      }
-    >
-      {(activeTab === "sitroom_desk" || activeTab === "sitroom_flashpoints") && (
+    <>
+      <WatchAlertsBar
+        variant="topbar"
+        refreshRevision={refresh.revision}
+        onLocateOnMap={handleLocateOnMap}
+        onOpenSitRep={handleOpenSitRep}
+        onManageRules={() => onNavigateHash("#/sitroom/desk?tab=settings")}
+      />
+      <main
+        className={
+          activeTab === "sitroom_map"
+            ? "flex-1 p-4 lg:p-5 w-full space-y-4"
+            : "flex-1 p-4 lg:p-6 max-w-[1600px] w-full mx-auto space-y-4"
+        }
+      >
+      {(activeTab === "sitroom_desk" || activeTab === "sitroom_radar" || activeTab === "sitroom_flashpoints") && (
         <FlashpointsPage
+          initialTab={parseDeskTabFromHash(hash)}
           onLocateOnMap={handleLocateOnMap}
           onOpenSitRep={handleOpenSitRep}
           onNavigateHash={onNavigateHash}
@@ -75,6 +104,7 @@ export const SitRoomApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigat
       {activeTab === "sitroom_domestic" && (
         <DomesticIntelPage
           onLocateOnMap={handleLocateOnMap}
+          onNavigateHash={onNavigateHash}
           refresh={refresh}
         />
       )}
@@ -83,6 +113,7 @@ export const SitRoomApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigat
           activeTheater={activeTheater}
           onChangeTheater={setActiveTheater}
           initialSubTab={hash.startsWith("#/sitroom/video") ? "video" : "wire"}
+          onNavigateHash={onNavigateHash}
           refresh={refresh}
         />
       )}
@@ -92,6 +123,7 @@ export const SitRoomApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigat
           onNavigateHash={onNavigateHash}
         />
       )}
-    </main>
+      </main>
+    </>
   );
 };

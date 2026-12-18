@@ -17,9 +17,12 @@ import requests
 
 _GREAT_READS_CACHE_KEY = "front_page_great_reads_cache"
 _GREAT_READS_READER_CACHE_KEY = "front_page_great_reads_reader_cache"
+_GREAT_READS_STATE_KEY = "front_page_great_reads_state"
 _GREAT_READS_TTL_SEC = 4 * 3600  # 4 hours
 _READER_TTL_SEC = 7 * 24 * 3600  # 7 days
 _MAX_READER_CACHE_ENTRIES = 20
+_MAX_BOOKMARKS = 80
+_MAX_TRACKED_IDS = 200
 _ET_TZ = ZoneInfo("America/New_York")
 
 _READER_ALLOWED_DOMAINS: Tuple[str, ...] = (
@@ -30,12 +33,20 @@ _READER_ALLOWED_DOMAINS: Tuple[str, ...] = (
     "publicdomainreview.org",
     "arstechnica.com",
     "en.wikipedia.org",
+    "worksinprogress.news",
+    "worksinprogress.co",
+    "worksinprogress.substack.com",
+    "nautil.us",
+    "noemamag.com",
 )
 
 _SOURCE_TOPICS: Dict[str, str] = {
     "Quanta Magazine": "Science",
+    "Nautilus": "Science",
     "Ars Technica": "Tech",
     "Aeon": "Ideas",
+    "Works in Progress": "Ideas",
+    "Noema Magazine": "Ideas",
     "Smithsonian": "History & Art",
     "Public Domain Review": "History & Art",
     "Wikipedia": "History & Art",
@@ -107,6 +118,27 @@ _FREE_RSS_SOURCES: Tuple[Dict[str, Any], ...] = (
         "kicker": "Deep Tech",
         "topic": "Tech",
         "default_minutes": 7,
+    },
+    {
+        "source": "Works in Progress",
+        "url": "https://worksinprogress.substack.com/feed",
+        "kicker": "Progress & Design",
+        "topic": "Ideas",
+        "default_minutes": 10,
+    },
+    {
+        "source": "Nautilus",
+        "url": "https://nautil.us/feed/",
+        "kicker": "Science & Culture",
+        "topic": "Science",
+        "default_minutes": 8,
+    },
+    {
+        "source": "Noema Magazine",
+        "url": "https://www.noemamag.com/feed/",
+        "kicker": "Global Ideas",
+        "topic": "Ideas",
+        "default_minutes": 10,
     },
 )
 
@@ -313,7 +345,7 @@ def _fetch_wikipedia_featured(now_et: datetime) -> List[Dict[str, Any]]:
 
 def _fetch_great_reads_pool(now_et: datetime) -> List[Dict[str, Any]]:
     source_buckets: Dict[str, List[Dict[str, Any]]] = {}
-    with ThreadPoolExecutor(max_workers=7) as pool:
+    with ThreadPoolExecutor(max_workers=10) as pool:
         futures = {
             pool.submit(_fetch_rss_source, cfg): cfg["source"]
             for cfg in _FREE_RSS_SOURCES
@@ -340,7 +372,7 @@ def _fetch_great_reads_pool(now_et: datetime) -> List[Dict[str, Any]]:
                 if art["url"] not in seen_urls:
                     seen_urls.add(art["url"])
                     interleaved.append(art)
-    return interleaved[:14]
+    return interleaved[:18]
 
 
 def _load_cache_record(core_conn: sqlite3.Connection) -> Optional[Dict[str, Any]]:
@@ -385,22 +417,114 @@ def _is_cache_stale(record: Optional[Dict[str, Any]], today_et: str, now_dt: dat
         return True
 
 
-def _format_payload(record: Optional[Dict[str, Any]], stale: bool) -> Dict[str, Any]:
+def _load_reading_state(core_conn: sqlite3.Connection) -> Dict[str, Any]:
+    default_state: Dict[str, Any] = {"bookmarks": {}, "read_ids": [], "hidden_ids": []}
+    try:
+        row = core_conn.execute(
+            "SELECT value FROM core_settings WHERE key = ? LIMIT 1",
+            (_GREAT_READS_STATE_KEY,),
+        ).fetchone()
+        if not row or not row["value"]:
+            return default_state
+        parsed = json.loads(row["value"])
+        if not isinstance(parsed, dict):
+            return default_state
+        bms = parsed.get("bookmarks")
+        reads = parsed.get("read_ids")
+        hids = parsed.get("hidden_ids")
+        return {
+            "bookmarks": bms if isinstance(bms, dict) else {},
+            "read_ids": [str(x) for x in reads if x] if isinstance(reads, list) else [],
+            "hidden_ids": [str(x) for x in hids if x] if isinstance(hids, list) else [],
+        }
+    except Exception:
+        return default_state
+
+
+def _save_reading_state(core_conn: sqlite3.Connection, state: Dict[str, Any]) -> None:
+    bms_raw = state.get("bookmarks") if isinstance(state.get("bookmarks"), dict) else {}
+    ordered_bms = sorted(
+        ((str(k), v) for k, v in bms_raw.items() if isinstance(v, dict)),
+        key=lambda item: str(item[1].get("saved_at") or ""),
+        reverse=True,
+    )[:_MAX_BOOKMARKS]
+    read_ids = [str(x) for x in (state.get("read_ids") or []) if x][-_MAX_TRACKED_IDS:]
+    hidden_ids = [str(x) for x in (state.get("hidden_ids") or []) if x][-_MAX_TRACKED_IDS:]
+    payload = {
+        "bookmarks": dict(ordered_bms),
+        "read_ids": read_ids,
+        "hidden_ids": hidden_ids,
+    }
+    core_conn.execute(
+        "INSERT OR REPLACE INTO core_settings (key, value) VALUES (?, ?)",
+        (_GREAT_READS_STATE_KEY, json.dumps(payload)),
+    )
+    core_conn.commit()
+
+
+def _format_payload(
+    record: Optional[Dict[str, Any]],
+    stale: bool,
+    state: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    st = state if isinstance(state, dict) else {"bookmarks": {}, "read_ids": [], "hidden_ids": []}
+    bookmarks = st.get("bookmarks") if isinstance(st.get("bookmarks"), dict) else {}
+    read_set = {str(x) for x in (st.get("read_ids") or []) if x}
+    hidden_set = {str(x) for x in (st.get("hidden_ids") or []) if x}
+
     articles: List[Dict[str, Any]] = []
     for raw in (record.get("articles") if isinstance(record, dict) else None) or []:
         if not isinstance(raw, dict) or not raw.get("title") or not raw.get("url"):
+            continue
+        aid = str(raw.get("id") or _article_id(str(raw["url"])))
+        if aid in hidden_set:
             continue
         topic = str(raw.get("topic") or "").strip() or _topic_for_source(
             str(raw.get("source") or ""),
             str(raw.get("kicker") or ""),
         )
-        articles.append({**raw, "topic": topic})
+        articles.append(
+            {
+                **raw,
+                "id": aid,
+                "topic": topic,
+                "saved": aid in bookmarks,
+                "read": aid in read_set,
+            }
+        )
+
+    saved_articles: List[Dict[str, Any]] = []
+    ordered_saved = sorted(
+        (v for v in bookmarks.values() if isinstance(v, dict) and v.get("title") and v.get("url")),
+        key=lambda item: str(item.get("saved_at") or ""),
+        reverse=True,
+    )
+    for raw_bm in ordered_saved:
+        aid = str(raw_bm.get("id") or _article_id(str(raw_bm["url"])))
+        topic = str(raw_bm.get("topic") or "").strip() or _topic_for_source(
+            str(raw_bm.get("source") or ""),
+            str(raw_bm.get("kicker") or ""),
+        )
+        saved_articles.append(
+            {
+                **raw_bm,
+                "id": aid,
+                "topic": topic,
+                "saved": True,
+                "read": aid in read_set,
+            }
+        )
+
     pool_count = len(articles)
+    read_count = sum(1 for a in articles if a.get("read"))
     if pool_count == 0:
         return {
             "featured": None,
             "more_reads": [],
             "articles": [],
+            "saved_articles": saved_articles,
+            "saved_count": len(saved_articles),
+            "read_count": 0,
             "pool_count": 0,
             "cursor": 0,
             "fetched_at": record.get("fetched_at") if isinstance(record, dict) else None,
@@ -435,6 +559,9 @@ def _format_payload(record: Optional[Dict[str, Any]], stale: bool) -> Dict[str, 
         "featured": featured,
         "more_reads": more_reads,
         "articles": articles,
+        "saved_articles": saved_articles,
+        "saved_count": len(saved_articles),
+        "read_count": read_count,
         "pool_count": pool_count,
         "cursor": cursor,
         "fetched_at": record.get("fetched_at") if isinstance(record, dict) else None,
@@ -453,8 +580,9 @@ def get_cached_great_reads(
     if now_dt.tzinfo is None:
         now_dt = now_dt.replace(tzinfo=timezone.utc)
     record = _load_cache_record(core_conn)
+    state = _load_reading_state(core_conn)
     stale = _is_cache_stale(record, today_et, now_dt)
-    return _format_payload(record, stale=stale)
+    return _format_payload(record, stale=stale, state=state)
 
 
 def refresh_great_reads(
@@ -471,8 +599,9 @@ def refresh_great_reads(
     now_et = now_dt.astimezone(_ET_TZ)
 
     existing = _load_cache_record(core_conn)
+    state = _load_reading_state(core_conn)
     if not force and not _is_cache_stale(existing, today_et, now_dt):
-        return _format_payload(existing, stale=False)
+        return _format_payload(existing, stale=False, state=state)
 
     fresh_articles = _fetch_great_reads_pool(now_et)
     if fresh_articles:
@@ -483,10 +612,10 @@ def refresh_great_reads(
             "articles": fresh_articles,
         }
         _save_cache_record(core_conn, record)
-        return _format_payload(record, stale=False)
+        return _format_payload(record, stale=False, state=state)
 
     # Preserve existing cached pool on transient offline/upstream failures
-    return _format_payload(existing, stale=True)
+    return _format_payload(existing, stale=True, state=state)
 
 
 def cycle_great_read(
@@ -496,21 +625,151 @@ def cycle_great_read(
     step: int = 1,
     now_utc: Optional[datetime] = None,
 ) -> Dict[str, Any]:
-    """Advance to the next curated article in the cached pool (0 network calls)."""
+    """Advance to the next curated article in the cached pool (0 network calls, prefers unread)."""
     now_dt = now_utc or datetime.now(timezone.utc)
     if now_dt.tzinfo is None:
         now_dt = now_dt.replace(tzinfo=timezone.utc)
 
     record = _load_cache_record(core_conn)
+    state = _load_reading_state(core_conn)
     if not record or not isinstance(record.get("articles"), list) or not record["articles"]:
-        return _format_payload(record, stale=True)
+        return _format_payload(record, stale=True, state=state)
 
-    pool_count = len(record["articles"])
-    next_cursor = (int(record.get("cursor") or 0) + step) % pool_count
+    hidden_set = {str(x) for x in (state.get("hidden_ids") or []) if x}
+    read_set = {str(x) for x in (state.get("read_ids") or []) if x}
+    visible = [
+        raw
+        for raw in record["articles"]
+        if isinstance(raw, dict)
+        and raw.get("title")
+        and raw.get("url")
+        and str(raw.get("id") or _article_id(str(raw["url"]))) not in hidden_set
+    ]
+    if not visible:
+        return _format_payload(record, stale=_is_cache_stale(record, today_et, now_dt), state=state)
+
+    pool_count = len(visible)
+    cur_idx = int(record.get("cursor") or 0) % pool_count
+    next_cursor = (cur_idx + step) % pool_count
+    # Prefer next unread item if any unread article remains in visible pool
+    for offset in range(1, pool_count + 1):
+        cand_idx = (cur_idx + offset) % pool_count
+        cand_id = str(visible[cand_idx].get("id") or _article_id(str(visible[cand_idx]["url"])))
+        if cand_id not in read_set:
+            next_cursor = cand_idx
+            break
+
     updated = {**record, "cursor": next_cursor}
     _save_cache_record(core_conn, updated)
     stale = _is_cache_stale(updated, today_et, now_dt)
-    return _format_payload(updated, stale=stale)
+    return _format_payload(updated, stale=stale, state=state)
+
+
+def _record_article_read(core_conn: sqlite3.Connection, *article_ids: str) -> None:
+    ids = [str(aid).strip() for aid in article_ids if str(aid or "").strip()]
+    if not ids:
+        return
+    state = _load_reading_state(core_conn)
+    reads = [x for x in state.get("read_ids") or [] if x not in ids]
+    reads.extend(ids)
+    state["read_ids"] = reads
+    _save_reading_state(core_conn, state)
+
+
+def toggle_great_read_bookmark(
+    core_conn: sqlite3.Connection,
+    *,
+    article: Dict[str, Any],
+    saved: Optional[bool] = None,
+    today_et: str,
+    now_utc: Optional[datetime] = None,
+) -> Dict[str, Any]:
+    """Save or remove a Great Read bookmark in SQLite and return the updated payload."""
+    now_dt = now_utc or datetime.now(timezone.utc)
+    if now_dt.tzinfo is None:
+        now_dt = now_dt.replace(tzinfo=timezone.utc)
+
+    raw_url = str(article.get("url") or "").strip()
+    raw_id = str(article.get("id") or "").strip()
+    if not raw_url and not raw_id:
+        raise ValueError("Article id or URL is required.")
+
+    aid = raw_id or _article_id(raw_url)
+    state = _load_reading_state(core_conn)
+    bookmarks = dict(state.get("bookmarks") or {})
+    currently_saved = aid in bookmarks
+    target_saved = (not currently_saved) if saved is None else bool(saved)
+
+    if target_saved:
+        clean_url = _is_allowed_reader_url(raw_url)
+        pooled = _find_pooled_article_meta(core_conn, clean_url)
+        aid = raw_id or str(pooled.get("id") or _article_id(clean_url))
+        source = str(article.get("source") or pooled.get("source") or _infer_source_from_url(clean_url)).strip()
+        kicker = str(article.get("kicker") or pooled.get("kicker") or "The Great Read").strip()
+        topic = (
+            str(article.get("topic") or pooled.get("topic") or "").strip()
+            or _topic_for_source(source, kicker)
+        )
+        bookmarks[aid] = {
+            "id": aid,
+            "title": str(article.get("title") or pooled.get("title") or clean_url).strip(),
+            "deck": str(article.get("deck") or pooled.get("deck") or "").strip(),
+            "url": clean_url,
+            "source": source,
+            "kicker": kicker,
+            "topic": topic,
+            "author": str(article.get("author") or pooled.get("author") or "").strip(),
+            "published_at": str(article.get("published_at") or pooled.get("published_at") or "").strip(),
+            "image_url": _safe_http_url(str(article.get("image_url") or pooled.get("image_url") or "")),
+            "read_minutes": int(article.get("read_minutes") or pooled.get("read_minutes") or 6),
+            "saved_at": now_dt.isoformat(),
+        }
+    else:
+        bookmarks.pop(aid, None)
+        if raw_url:
+            alt_id = _article_id(raw_url)
+            bookmarks.pop(alt_id, None)
+
+    state["bookmarks"] = bookmarks
+    _save_reading_state(core_conn, state)
+    record = _load_cache_record(core_conn)
+    return _format_payload(record, stale=_is_cache_stale(record, today_et, now_dt), state=state)
+
+
+def mark_great_read_state(
+    core_conn: sqlite3.Connection,
+    *,
+    article_id: str,
+    action: str,
+    today_et: str,
+    now_utc: Optional[datetime] = None,
+) -> Dict[str, Any]:
+    """Update read/unread or hide/unhide state for a Great Read article and return updated payload."""
+    clean_id = str(article_id or "").strip()
+    clean_action = str(action or "").strip().lower()
+    if not clean_id:
+        raise ValueError("article_id is required.")
+    if clean_action not in {"read", "unread", "hide", "unhide"}:
+        raise ValueError("action must be 'read', 'unread', 'hide', or 'unhide'.")
+
+    now_dt = now_utc or datetime.now(timezone.utc)
+    if now_dt.tzinfo is None:
+        now_dt = now_dt.replace(tzinfo=timezone.utc)
+
+    state = _load_reading_state(core_conn)
+    reads = [x for x in (state.get("read_ids") or []) if x != clean_id]
+    hids = [x for x in (state.get("hidden_ids") or []) if x != clean_id]
+    if clean_action == "read":
+        reads.append(clean_id)
+    elif clean_action == "hide":
+        hids.append(clean_id)
+
+    state["read_ids"] = reads
+    state["hidden_ids"] = hids
+    _save_reading_state(core_conn, state)
+
+    record = _load_cache_record(core_conn)
+    return _format_payload(record, stale=_is_cache_stale(record, today_et, now_dt), state=state)
 
 
 def _is_allowed_reader_url(raw_url: Optional[str]) -> str:
@@ -610,6 +869,11 @@ def _infer_source_from_url(url: str) -> str:
         ("publicdomainreview.org", "Public Domain Review"),
         ("arstechnica.com", "Ars Technica"),
         ("en.wikipedia.org", "Wikipedia"),
+        ("worksinprogress.news", "Works in Progress"),
+        ("worksinprogress.co", "Works in Progress"),
+        ("worksinprogress.substack.com", "Works in Progress"),
+        ("nautil.us", "Nautilus"),
+        ("noemamag.com", "Noema Magazine"),
     )
     for dom, label in mapping:
         if host == dom or host.endswith(f".{dom}"):
@@ -758,6 +1022,15 @@ def fetch_great_read_reader_view(
 
     if not force and _reader_entry_fresh(existing, now_dt):
         article = dict(existing["article"])
+        pooled_meta = _find_pooled_article_meta(core_conn, clean_url) or _find_pooled_article_meta(
+            core_conn, str(article.get("url") or "")
+        )
+        _record_article_read(
+            core_conn,
+            cache_id,
+            str(article.get("id") or ""),
+            str(pooled_meta.get("id") or ""),
+        )
         return {
             **article,
             "tldr": existing.get("tldr"),
@@ -781,6 +1054,12 @@ def fetch_great_read_reader_view(
     }
     entries[cache_id] = new_entry
     _save_reader_cache(core_conn, entries)
+    _record_article_read(
+        core_conn,
+        cache_id,
+        str(article.get("id") or ""),
+        str(pooled_meta.get("id") or ""),
+    )
 
     return {
         **article,

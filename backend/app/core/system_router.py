@@ -20,8 +20,10 @@ from .daily_briefing import (
 from .great_reads import (
     cycle_great_read,
     fetch_great_read_reader_view,
+    mark_great_read_state,
     refresh_great_reads,
     summarize_great_read_tldr,
+    toggle_great_read_bookmark,
 )
 from .database import (
     DEFAULT_CHEF_FLUX_BATCH_SIZE,
@@ -720,6 +722,54 @@ class GreatReadTldrRequest(BaseModel):
     url: str
     title: str = ""
     force: bool = False
+
+
+class GreatReadBookmarkRequest(BaseModel):
+    article: Dict[str, Any]
+    saved: Optional[bool] = None
+
+
+class GreatReadStateRequest(BaseModel):
+    article_id: str
+    action: str  # "read" | "unread" | "hide" | "unhide"
+
+
+@router.post("/daily-briefing/great-reads/bookmark")
+def toggle_daily_briefing_great_read_bookmark_endpoint(body: GreatReadBookmarkRequest):
+    conn = get_connection()
+    try:
+        today_et = _eastern_now().strftime("%Y-%m-%d")
+        res = toggle_great_read_bookmark(
+            conn,
+            article=body.article,
+            saved=body.saved,
+            today_et=today_et,
+        )
+        invalidate_daily_briefing_cache()
+        return res
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.post("/daily-briefing/great-reads/state")
+def update_daily_briefing_great_read_state_endpoint(body: GreatReadStateRequest):
+    conn = get_connection()
+    try:
+        today_et = _eastern_now().strftime("%Y-%m-%d")
+        res = mark_great_read_state(
+            conn,
+            article_id=body.article_id,
+            action=body.action,
+            today_et=today_et,
+        )
+        invalidate_daily_briefing_cache()
+        return res
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
 
 
 @router.get("/daily-briefing/great-reads/reader")

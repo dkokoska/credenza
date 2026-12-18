@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
+  ArrowLeftRight,
   ArrowRightCircle,
   BarChart3,
   BookOpen,
@@ -28,7 +29,9 @@ import {
 import { FolderTabShell } from "../../../core/components/FolderTabBar";
 import { api } from "../api";
 import { AiRatingBadge } from "../components/AiRatingBadge";
+import { PlaybookGuardrailsStrip, type PlaybookFilterMode } from "../components/PlaybookGuardrailsStrip";
 import { PromoteToPortfolioModal } from "../components/PromoteToPortfolioModal";
+import type { SwapSimulatorSeed } from "../components/SwapSimulatorModal";
 import {
   INCLUDE_PORTFOLIO_STORAGE_KEY,
   PREBUY_RANKER_EVENT,
@@ -59,6 +62,7 @@ interface Props {
   onSelectStock: (symbol: string) => void;
   onCompareSymbols: (symbols: string[]) => void;
   onOpenPlaybook?: () => void;
+  onOpenSwapSimulator?: (seed?: Partial<SwapSimulatorSeed>) => void;
   onOpenMacroHorizon?: () => void;
   onStagePreBuy?: (symbol: string, stage: PreBuyStage) => Promise<void> | void;
   onStageAndAutoPlan?: (symbol: string, stage: PreBuyStage) => Promise<void> | void;
@@ -113,6 +117,7 @@ export const PreBuyPage: React.FC<Props> = ({
   onSelectStock,
   onCompareSymbols,
   onOpenPlaybook,
+  onOpenSwapSimulator,
   onOpenMacroHorizon,
   onStagePreBuy,
   onStageAndAutoPlan,
@@ -121,6 +126,7 @@ export const PreBuyPage: React.FC<Props> = ({
 }) => {
   const [activeTab, setActiveTab] = useState<PreBuyTab>(initialTabSeed?.tab ?? "queue");
   const [stageFilter, setStageFilter] = useState<StageFilter>("all");
+  const [playbookFilter, setPlaybookFilter] = useState<PlaybookFilterMode>("all");
   const [search, setSearch] = useState("");
   const [sortBy, setSortBy] = useState<SortKey>("priority");
   const [selectedCompare, setSelectedCompare] = useState<string[]>([]);
@@ -496,6 +502,9 @@ export const PreBuyPage: React.FC<Props> = ({
       ) {
         return false;
       }
+      if (playbookFilter === "no_fly" && !(it.no_fly_matches && it.no_fly_matches.length > 0)) {
+        return false;
+      }
       if (q) {
         return (
           it.symbol.toLowerCase().includes(q) ||
@@ -528,7 +537,7 @@ export const PreBuyPage: React.FC<Props> = ({
       }
       return 0;
     });
-  }, [prebuy, stageFilter, search, sortBy]);
+  }, [prebuy, stageFilter, playbookFilter, search, sortBy]);
 
   const compareTargets =
     selectedCompare.length >= 2
@@ -741,6 +750,22 @@ export const PreBuyPage: React.FC<Props> = ({
       {/* TAB 1: Staged Queue */}
       {activeTab === "queue" && (
         <div className="space-y-3">
+          <PlaybookGuardrailsStrip
+            mode="prebuy"
+            holdingsCount={prebuy?.holdings_count ?? holdingsCount}
+            maxHoldings={prebuy?.max_holdings ?? 19}
+            holdingsCapStatus={prebuy?.holdings_cap_status}
+            noFlyBreaches={(prebuy?.items ?? [])
+              .filter((i) => (i.no_fly_matches?.length ?? 0) > 0)
+              .map((i) => i.symbol)}
+            cash={prebuy?.portfolio_cash ?? 0}
+            permanentCashBufferUsd={prebuy?.permanent_cash_buffer_usd ?? 0}
+            cashBufferFlexible={prebuy?.cash_buffer_flexible ?? true}
+            activeFilter={playbookFilter}
+            onChangeFilter={setPlaybookFilter}
+            onOpenSwapSimulator={onOpenSwapSimulator ? () => onOpenSwapSimulator() : undefined}
+            onOpenPlaybook={onOpenPlaybook}
+          />
           {/* Collapsible Stage Stock Form */}
           {stageFormOpen && (
             <form
@@ -1139,6 +1164,14 @@ export const PreBuyPage: React.FC<Props> = ({
                                     HW
                                   </span>
                                 )}
+                                {(it.no_fly_matches?.length ?? 0) > 0 && (
+                                  <span
+                                    title={`Playbook No-Fly Exclusion: ${(it.no_fly_matches ?? []).join(", ")}`}
+                                    className="px-1 py-0.5 rounded bg-rose-500/20 border border-rose-500/45 text-[8.5px] font-bold text-rose-200"
+                                  >
+                                    NO-FLY
+                                  </span>
+                                )}
                                 {hasEarn && (
                                   <span
                                     title={`Earnings in ${it.earnings_days} days`}
@@ -1419,6 +1452,24 @@ export const PreBuyPage: React.FC<Props> = ({
                                         <ArrowRightCircle className="w-3.5 h-3.5" />
                                         Promote to Portfolio
                                       </button>
+
+                                      {onOpenSwapSimulator && (
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            onOpenSwapSimulator({
+                                              buySymbol: it.symbol,
+                                              plannedAmount: it.planned_amount ?? undefined,
+                                              sleeve: it.sleeve,
+                                            })
+                                          }
+                                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/40 text-indigo-200 font-semibold"
+                                          title={`Simulate one-in/one-out swap or trim to fund ${it.symbol}`}
+                                        >
+                                          <ArrowLeftRight className="w-3.5 h-3.5" />
+                                          Swap Sim
+                                        </button>
+                                      )}
 
                                       <div className="inline-flex items-center rounded-lg bg-slate-900 border border-slate-800 p-0.5">
                                         {(
@@ -2126,6 +2177,9 @@ export const PreBuyPage: React.FC<Props> = ({
         item={promoteItem}
         portfolioCash={prebuy?.portfolio_cash ?? 0}
         existingHolding={promoteItem ? ownedMap[promoteItem.symbol] : undefined}
+        holdingsCount={prebuy?.holdings_count ?? holdingsCount}
+        maxHoldings={prebuy?.max_holdings ?? 19}
+        onOpenSwapSimulator={onOpenSwapSimulator}
         onClose={() => setPromoteItem(null)}
         onPromoted={(res) => {
           setPromoteItem(null);

@@ -241,6 +241,33 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
     return null;
   }, [controller.messages]);
 
+  const latestQuickReplies = useMemo(() => {
+    if (!lastAssistantMsgId) return [];
+    const msg = controller.messages.find((m) => m.id === lastAssistantMsgId);
+    return msg?.quick_replies || [];
+  }, [controller.messages, lastAssistantMsgId]);
+
+  useEffect(() => {
+    if (activeTab !== "chat" || latestQuickReplies.length === 0) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+      const idx = ["1", "2", "3", "4"].indexOf(e.key);
+      if (idx === -1 || idx >= latestQuickReplies.length || controller.chatLoading) return;
+      e.preventDefault();
+      const raw = latestQuickReplies[idx];
+      if (/\s$/.test(raw)) {
+        setChatInput(raw);
+        chatTextareaRef.current?.focus();
+      } else {
+        setPhrasesOpen(false);
+        shouldAutoScrollRef.current = true;
+        void controller.sendChat(raw.trim());
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [activeTab, latestQuickReplies, controller]);
+
   const handleTaskNudgeAction = async (
     nudgeId: number,
     actionHash: string,
@@ -898,26 +925,28 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
 
       {/* Sub-Tabs */}
       <div className="flex flex-wrap items-center justify-between gap-2 shrink-0">
-        <div className={`inline-flex flex-wrap rounded-lg border p-0.5 ${cls.sub} ${cls.border} ${isStage ? "text-sm" : "text-xs"} font-semibold`}>
+        <div className={`inline-flex flex-nowrap items-center max-w-full overflow-x-auto rounded-lg border p-0.5 ${cls.sub} ${cls.border} ${isStage ? "text-sm" : "text-xs"} font-semibold`}>
           {(
             [
-              { id: "chat", label: "Live & Chat", icon: MessageSquare, badge: 0, overdue: false },
+              { id: "chat", label: "Chat", title: "Live & Chat", icon: MessageSquare, badge: 0, overdue: false },
               {
                 id: "tasks",
                 label: "Tasks",
+                title: "Tasks",
                 icon: ListTodo,
                 badge: controller.openTaskCount,
                 overdue: overdueTaskCount > 0,
               },
-              { id: "arcade", label: "Arcade", icon: Gamepad2, badge: 0, overdue: false },
+              { id: "arcade", label: "Arcade", title: "Arcade", icon: Gamepad2, badge: 0, overdue: false },
               {
                 id: "memory",
-                label: "Memory & Nudges",
+                label: "Memory",
+                title: "Memory & Nudges",
                 icon: Bell,
                 badge: controller.unreadNudgeCount,
                 overdue: false,
               },
-              { id: "comms", label: "Comms & Rules", icon: Mail, badge: 0, overdue: false },
+              { id: "comms", label: "Comms", title: "Comms & Rules", icon: Mail, badge: 0, overdue: false },
             ] as const
           ).map((t) => {
             const Icon = t.icon;
@@ -926,8 +955,9 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
               <button
                 key={t.id}
                 type="button"
+                title={t.title}
                 onClick={() => setActiveTab(t.id)}
-                className={`inline-flex items-center gap-1.5 ${isStage ? "px-3 py-1.5" : "px-2.5 py-1"} rounded-md transition ${
+                className={`inline-flex items-center whitespace-nowrap shrink-0 ${isStage ? "gap-1.5 px-3 py-1.5" : "gap-1 px-2 py-1"} rounded-md transition ${
                   active ? `border ${cls.accentSoft}` : `${cls.textMuted} hover:opacity-100`
                 }`}
               >
@@ -1380,16 +1410,20 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
                       )}
                       {isAssistant && m.id === lastAssistantMsgId && m.quick_replies && m.quick_replies.length > 0 && !controller.chatLoading && (
                         <div className="flex flex-wrap gap-1.5 pt-1">
-                          {m.quick_replies.map((qr) => (
+                          {m.quick_replies.map((qr, qIdx) => (
                             <button
                               key={qr}
                               type="button"
                               onClick={() => void handleSendChat(qr)}
-                              className={`inline-flex items-center gap-1 rounded-full border border-violet-500/40 bg-violet-500/15 text-violet-100 font-medium hover:bg-violet-500/25 hover:border-violet-400 transition ${
+                              title={`Shortcut: Alt+${qIdx + 1}`}
+                              className={`inline-flex items-center gap-1.5 rounded-full border border-violet-500/40 bg-violet-500/15 text-violet-100 font-medium hover:bg-violet-500/25 hover:border-violet-400 transition ${
                                 isStage ? "px-3 py-1 text-xs" : "px-2.5 py-0.5 text-[11px]"
                               }`}
                             >
-                              {qr}
+                              <kbd className="px-1 rounded bg-slate-950/70 border border-violet-500/30 text-[9px] text-violet-300 font-mono">
+                                Alt+{qIdx + 1}
+                              </kbd>
+                              <span>{qr}</span>
                               <ArrowRight className="w-3 h-3 opacity-75" />
                             </button>
                           ))}
@@ -1596,7 +1630,7 @@ export const MetisWorkspacePanel: React.FC<Props> = ({
                     title={
                       liveWebAllowed
                         ? "Fast Web: skips tool routing, runs live web search directly, and streams a cited answer"
-                        : "Live web search is turned off — enable it in Comms & Rules"
+                        : "Live web search is turned off — enable it in Comms"
                     }
                     className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-semibold transition disabled:opacity-45 disabled:cursor-not-allowed ${
                       isStage ? "text-xs" : "text-[10.5px]"

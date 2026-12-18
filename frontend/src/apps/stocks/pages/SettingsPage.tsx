@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from "react";
-import { Activity, BookOpen, CheckCircle2, History, Plus, RefreshCw, RotateCcw, Save, ShieldCheck, Sliders, X } from "lucide-react";
+import React, { useCallback, useEffect, useState } from "react";
+import { Activity, BookOpen, CheckCircle2, FlaskConical, History, Plus, RefreshCw, RotateCcw, Save, ShieldCheck, Sliders, X } from "lucide-react";
 import { FolderTabShell } from "../../../core/components/FolderTabBar";
 import { api } from "../api";
 import {
@@ -10,8 +10,10 @@ import type {
   GuardrailSettings,
   InvestorProfileSettings,
   PillarWeights,
+  ScoringCalibrationPreviewResponse,
   ScoringChangeHistoryItem,
   ScoringOverviewResponse,
+  ScoringRulesSettings,
   SettingsModel,
 } from "../types";
 
@@ -49,6 +51,51 @@ function weightsMatch(a: PillarWeights, b: PillarWeights): boolean {
   );
 }
 
+const DEFAULT_SCORING_RULES: ScoringRulesSettings = {
+  sector_relative_valuation: true,
+  sector_relative_blend: 0.5,
+  pt_alignment_enabled: true,
+  pt_alignment_max_pts: 5,
+  macro_tilt_enabled: true,
+  macro_tilt_max_pts: 3,
+  falling_knife_guard_enabled: true,
+  falling_knife_penalty_pts: 4,
+};
+
+function mergeScoringRules(raw?: Partial<ScoringRulesSettings> | null): ScoringRulesSettings {
+  return {
+    sector_relative_valuation:
+      raw?.sector_relative_valuation ?? DEFAULT_SCORING_RULES.sector_relative_valuation,
+    sector_relative_blend: raw?.sector_relative_blend ?? DEFAULT_SCORING_RULES.sector_relative_blend,
+    pt_alignment_enabled: raw?.pt_alignment_enabled ?? DEFAULT_SCORING_RULES.pt_alignment_enabled,
+    pt_alignment_max_pts: raw?.pt_alignment_max_pts ?? DEFAULT_SCORING_RULES.pt_alignment_max_pts,
+    macro_tilt_enabled: raw?.macro_tilt_enabled ?? DEFAULT_SCORING_RULES.macro_tilt_enabled,
+    macro_tilt_max_pts: raw?.macro_tilt_max_pts ?? DEFAULT_SCORING_RULES.macro_tilt_max_pts,
+    falling_knife_guard_enabled:
+      raw?.falling_knife_guard_enabled ?? DEFAULT_SCORING_RULES.falling_knife_guard_enabled,
+    falling_knife_penalty_pts:
+      raw?.falling_knife_penalty_pts ?? DEFAULT_SCORING_RULES.falling_knife_penalty_pts,
+  };
+}
+
+function scoringRulesMatch(
+  a?: Partial<ScoringRulesSettings> | null,
+  b?: Partial<ScoringRulesSettings> | null
+): boolean {
+  const ma = mergeScoringRules(a);
+  const mb = mergeScoringRules(b);
+  return (
+    Boolean(ma.sector_relative_valuation) === Boolean(mb.sector_relative_valuation) &&
+    Math.round(ma.sector_relative_blend * 100) === Math.round(mb.sector_relative_blend * 100) &&
+    Boolean(ma.pt_alignment_enabled) === Boolean(mb.pt_alignment_enabled) &&
+    Math.round(ma.pt_alignment_max_pts * 10) === Math.round(mb.pt_alignment_max_pts * 10) &&
+    Boolean(ma.macro_tilt_enabled) === Boolean(mb.macro_tilt_enabled) &&
+    Math.round(ma.macro_tilt_max_pts * 10) === Math.round(mb.macro_tilt_max_pts * 10) &&
+    Boolean(ma.falling_knife_guard_enabled) === Boolean(mb.falling_knife_guard_enabled) &&
+    Math.round(ma.falling_knife_penalty_pts * 10) === Math.round(mb.falling_knife_penalty_pts * 10)
+  );
+}
+
 type SettingsTab = "scoring" | "guardrails" | "playbook";
 
 export const SettingsPage: React.FC<Props> = ({
@@ -71,6 +118,64 @@ export const SettingsPage: React.FC<Props> = ({
   const [newRuleText, setNewRuleText] = useState("");
   const [newExclusionText, setNewExclusionText] = useState("");
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [calibPreview, setCalibPreview] = useState<ScoringCalibrationPreviewResponse | null>(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewError, setPreviewError] = useState<string | null>(null);
+  const [previewTab, setPreviewTab] = useState<"holdings" | "movers" | "top">("holdings");
+
+  const runCalibrationPreview = useCallback(async (draft: SettingsModel) => {
+    const sum =
+      draft.weights.valuation +
+      draft.weights.growth +
+      draft.weights.health +
+      draft.weights.technical;
+    const div = sum > 0 ? sum : 100;
+    setPreviewLoading(true);
+    setPreviewError(null);
+    try {
+      const res = await api.previewScoringCalibration({
+        weights: {
+          valuation: Math.round((draft.weights.valuation / div) * 100),
+          growth: Math.round((draft.weights.growth / div) * 100),
+          health: Math.round((draft.weights.health / div) * 100),
+          technical: Math.round((draft.weights.technical / div) * 100),
+        },
+        thresholds: draft.thresholds,
+        scoring_rules: mergeScoringRules(draft.scoring_rules),
+      });
+      setCalibPreview(res);
+    } catch (err) {
+      setPreviewError(err instanceof Error ? err.message : "Failed to run What-If preview");
+    } finally {
+      setPreviewLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (activeTab !== "scoring" || !settings) return;
+    const timer = window.setTimeout(() => {
+      void runCalibrationPreview(settings);
+    }, 320);
+    return () => window.clearTimeout(timer);
+  }, [
+    activeTab,
+    settings?.weights.valuation,
+    settings?.weights.growth,
+    settings?.weights.health,
+    settings?.weights.technical,
+    settings?.thresholds.strong_buy,
+    settings?.thresholds.buy,
+    settings?.thresholds.hold,
+    settings?.scoring_rules?.sector_relative_valuation,
+    settings?.scoring_rules?.sector_relative_blend,
+    settings?.scoring_rules?.pt_alignment_enabled,
+    settings?.scoring_rules?.pt_alignment_max_pts,
+    settings?.scoring_rules?.macro_tilt_enabled,
+    settings?.scoring_rules?.macro_tilt_max_pts,
+    settings?.scoring_rules?.falling_knife_guard_enabled,
+    settings?.scoring_rules?.falling_knife_penalty_pts,
+    runCalibrationPreview,
+  ]);
 
   const loadSettings = () => {
     setErrorMsg(null);
@@ -288,6 +393,18 @@ export const SettingsPage: React.FC<Props> = ({
     }
   };
 
+  const sr = mergeScoringRules(settings.scoring_rules);
+
+  const updateScoringRule = <K extends keyof ScoringRulesSettings>(
+    key: K,
+    val: ScoringRulesSettings[K]
+  ) => {
+    setSettings({
+      ...settings,
+      scoring_rules: { ...sr, [key]: val },
+    });
+  };
+
   const handleSave = async () => {
     setSaving(true);
     setSavedMsg(false);
@@ -297,6 +414,7 @@ export const SettingsPage: React.FC<Props> = ({
       const sum = totalWeight > 0 ? totalWeight : 100;
       const normalized: SettingsModel = {
         thresholds: settings.thresholds,
+        scoring_rules: sr,
         refresh_interval_minutes: settings.refresh_interval_minutes,
         guardrails: gr,
         weights: {
@@ -318,6 +436,7 @@ export const SettingsPage: React.FC<Props> = ({
         .catch(() => {
           // non-fatal overview refresh
         });
+      void runCalibrationPreview(updated);
       setSavedMsg(true);
       onSaved();
       setTimeout(() => setSavedMsg(false), 3000);
@@ -333,6 +452,7 @@ export const SettingsPage: React.FC<Props> = ({
       ...settings,
       weights: { ...item.weights },
       thresholds: { ...item.thresholds },
+      scoring_rules: mergeScoringRules(item.scoring_rules),
       refresh_interval_minutes: item.refresh_interval_minutes,
     });
     setLoadedBanner(
@@ -350,6 +470,7 @@ export const SettingsPage: React.FC<Props> = ({
         Math.round(settings.thresholds.strong_buy) !== Math.round(liveThresholds.strong_buy) ||
         Math.round(settings.thresholds.buy) !== Math.round(liveThresholds.buy) ||
         Math.round(settings.thresholds.hold) !== Math.round(liveThresholds.hold) ||
+        !scoringRulesMatch(sr, liveSnapshot?.scoring_rules) ||
         settings.refresh_interval_minutes !== (liveSnapshot?.refresh_interval_minutes ?? settings.refresh_interval_minutes))
   );
 
@@ -601,8 +722,381 @@ export const SettingsPage: React.FC<Props> = ({
       </div>
 
       <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-base font-semibold text-slate-100">Calibration Rules &amp; Modifiers</h2>
+            <p className="text-[11px] text-slate-400">
+              Transparent overlays itemized inside each stock&apos;s Score Breakdown and applied on Rescore.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() =>
+              setSettings({
+                ...settings,
+                scoring_rules: { ...DEFAULT_SCORING_RULES },
+              })
+            }
+            className="px-2.5 py-1 rounded-md border border-slate-700 bg-slate-800 hover:bg-slate-700 text-[11px] text-slate-200 transition"
+          >
+            Reset Rules
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+          {/* 1. Sector-Relative Valuation */}
+          <div className="p-3 rounded-lg bg-slate-950/70 border border-slate-800 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <label className="inline-flex items-center gap-2 font-semibold text-slate-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={sr.sector_relative_valuation}
+                  onChange={(e) => updateScoringRule("sector_relative_valuation", e.target.checked)}
+                  className="accent-cyan-400 rounded"
+                />
+                Sector-Relative Valuation Blend
+              </label>
+              <span className="font-mono text-[11px] text-cyan-300 tabular-nums">
+                {sr.sector_relative_valuation ? `${Math.round(sr.sector_relative_blend * 100)}% peer` : "Off"}
+              </span>
+            </div>
+            <p className="text-[11px] text-slate-400">
+              Blends absolute P/E &amp; P/CF multiples with industry/sector peer medians.
+            </p>
+            <input
+              type="range"
+              min={0}
+              max={100}
+              step={5}
+              disabled={!sr.sector_relative_valuation}
+              value={Math.round(sr.sector_relative_blend * 100)}
+              onChange={(e) => updateScoringRule("sector_relative_blend", Number(e.target.value) / 100)}
+              className="w-full accent-cyan-400 disabled:opacity-40"
+            />
+          </div>
+
+          {/* 2. Target Lock / PT Alignment */}
+          <div className="p-3 rounded-lg bg-slate-950/70 border border-slate-800 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <label className="inline-flex items-center gap-2 font-semibold text-slate-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={sr.pt_alignment_enabled}
+                  onChange={(e) => updateScoringRule("pt_alignment_enabled", e.target.checked)}
+                  className="accent-cyan-400 rounded"
+                />
+                Target Lock / Model PT Alignment
+              </label>
+              <span className="font-mono text-[11px] text-emerald-300 tabular-nums">
+                {sr.pt_alignment_enabled ? `±${sr.pt_alignment_max_pts.toFixed(0)} pts` : "Off"}
+              </span>
+            </div>
+            <p className="text-[11px] text-slate-400">
+              Rewards stocks clearing your Playbook upside &amp; R/R hurdle; penalizes below-target spot prices.
+            </p>
+            <input
+              type="range"
+              min={1}
+              max={10}
+              step={1}
+              disabled={!sr.pt_alignment_enabled}
+              value={sr.pt_alignment_max_pts}
+              onChange={(e) => updateScoringRule("pt_alignment_max_pts", Number(e.target.value))}
+              className="w-full accent-emerald-400 disabled:opacity-40"
+            />
+          </div>
+
+          {/* 3. Macro Horizon Sector Tilt */}
+          <div className="p-3 rounded-lg bg-slate-950/70 border border-slate-800 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <label className="inline-flex items-center gap-2 font-semibold text-slate-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={sr.macro_tilt_enabled}
+                  onChange={(e) => updateScoringRule("macro_tilt_enabled", e.target.checked)}
+                  className="accent-cyan-400 rounded"
+                />
+                Macro Horizon Sector Tilt
+              </label>
+              <span className="font-mono text-[11px] text-cyan-300 tabular-nums">
+                {sr.macro_tilt_enabled ? `±${sr.macro_tilt_max_pts.toFixed(0)} pts` : "Off"}
+              </span>
+            </div>
+            <p className="text-[11px] text-slate-400">
+              Applies bounded sector tailwind/headwind tilt from the active Macro Horizon quadrant.
+            </p>
+            <input
+              type="range"
+              min={1}
+              max={6}
+              step={1}
+              disabled={!sr.macro_tilt_enabled}
+              value={sr.macro_tilt_max_pts}
+              onChange={(e) => updateScoringRule("macro_tilt_max_pts", Number(e.target.value))}
+              className="w-full accent-cyan-400 disabled:opacity-40"
+            />
+          </div>
+
+          {/* 4. Falling-Knife / Value-Trap Guard */}
+          <div className="p-3 rounded-lg bg-slate-950/70 border border-slate-800 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <label className="inline-flex items-center gap-2 font-semibold text-slate-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={sr.falling_knife_guard_enabled}
+                  onChange={(e) => updateScoringRule("falling_knife_guard_enabled", e.target.checked)}
+                  className="accent-cyan-400 rounded"
+                />
+                Falling-Knife / Durability Guard
+              </label>
+              <span className="font-mono text-[11px] text-amber-300 tabular-nums">
+                {sr.falling_knife_guard_enabled ? `-${sr.falling_knife_penalty_pts.toFixed(0)} pts` : "Off"}
+              </span>
+            </div>
+            <p className="text-[11px] text-slate-400">
+              Dampens oversold RSI attraction during 50/200-DMA breakdowns or weak durability scores.
+            </p>
+            <input
+              type="range"
+              min={1}
+              max={8}
+              step={1}
+              disabled={!sr.falling_knife_guard_enabled}
+              value={sr.falling_knife_penalty_pts}
+              onChange={(e) => updateScoringRule("falling_knife_penalty_pts", Number(e.target.value))}
+              className="w-full accent-amber-400 disabled:opacity-40"
+            />
+          </div>
+        </div>
+      </div>
+
+      {/* Live What-If Calibration Lab */}
+      <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
+            <FlaskConical className="w-4 h-4 text-cyan-400" />
+            <h2 className="text-base font-semibold text-slate-100">What-If Calibration Lab</h2>
+            {calibPreview && (
+              <span
+                className={`px-2 py-0.5 rounded-full border text-[10.5px] font-semibold ${
+                  calibPreview.calibration_health_status === "healthy"
+                    ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-300"
+                    : calibPreview.calibration_health_status === "loose"
+                    ? "bg-amber-500/15 border-amber-500/40 text-amber-300"
+                    : calibPreview.calibration_health_status === "tight"
+                    ? "bg-sky-500/15 border-sky-500/40 text-sky-300"
+                    : "bg-slate-800 border-slate-700 text-slate-300"
+                }`}
+              >
+                {calibPreview.calibration_health_note}
+              </span>
+            )}
+          </div>
+          <button
+            type="button"
+            disabled={previewLoading}
+            onClick={() => void runCalibrationPreview(settings)}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs text-slate-200 disabled:opacity-50"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${previewLoading ? "animate-spin text-cyan-400" : ""}`} />
+            {previewLoading ? "Simulating..." : "Preview Impact"}
+          </button>
+        </div>
+
+        {previewError && (
+          <div className="text-xs text-rose-300 bg-rose-500/10 border border-rose-500/35 rounded-lg px-3 py-2">
+            {previewError}
+          </div>
+        )}
+
+        {calibPreview && (
+          <>
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-xs tabular-nums">
+              <div className="px-3 py-2 rounded-lg bg-slate-950/75 border border-slate-800">
+                <div className="text-[10px] uppercase text-slate-400">Avg Score</div>
+                <div className="font-bold text-slate-100 mt-0.5">
+                  {calibPreview.avg_score_before?.toFixed(1) ?? "--"} →{" "}
+                  <span className="text-cyan-300">{calibPreview.avg_score_after?.toFixed(1) ?? "--"}</span>
+                </div>
+              </div>
+              {(["Strong Buy", "Buy", "Hold / Watch", "Caution"] as const).map((tier) => {
+                const bef = calibPreview.tier_counts_before[tier] ?? 0;
+                const aft = calibPreview.tier_counts_after[tier] ?? 0;
+                const diff = aft - bef;
+                return (
+                  <div key={tier} className="px-3 py-2 rounded-lg bg-slate-950/75 border border-slate-800">
+                    <div className="text-[10px] uppercase text-slate-400 truncate">{tier}</div>
+                    <div className="font-bold text-slate-100 mt-0.5 flex items-center gap-1.5">
+                      <span>
+                        {bef} → {aft}
+                      </span>
+                      {diff !== 0 && (
+                        <span className={`text-[10.5px] ${diff > 0 ? "text-emerald-400" : "text-rose-400"}`}>
+                          ({diff > 0 ? "+" : ""}
+                          {diff})
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5 text-xs">
+              {(
+                [
+                  {
+                    id: "holdings",
+                    label: `Portfolio & Antechamber (${calibPreview.portfolio_movers.length + calibPreview.prebuy_movers.length})`,
+                  },
+                  { id: "movers", label: "Top Score Movers" },
+                  { id: "top", label: "Top 8 Preview" },
+                ] as const
+              ).map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => setPreviewTab(t.id)}
+                  className={`px-2.5 py-1 rounded-md border text-[11px] font-medium transition ${
+                    previewTab === t.id
+                      ? "bg-cyan-500/20 border-cyan-500/50 text-cyan-200"
+                      : "bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200"
+                  }`}
+                >
+                  {t.label}
+                </button>
+              ))}
+            </div>
+
+            {previewTab === "holdings" && (
+              <div className="max-h-56 overflow-y-auto divide-y divide-slate-800/80 bg-slate-950/60 border border-slate-800 rounded-lg px-3">
+                {[
+                  ...calibPreview.portfolio_movers.map((m) => ({ ...m, tag: "PORT" })),
+                  ...calibPreview.prebuy_movers
+                    .filter((m) => !m.in_portfolio)
+                    .map((m) => ({ ...m, tag: "PRE" })),
+                ].length === 0 ? (
+                  <div className="py-4 text-center text-xs text-slate-500">
+                    No Portfolio or Antechamber positions in database yet.
+                  </div>
+                ) : (
+                  [
+                    ...calibPreview.portfolio_movers.map((m) => ({ ...m, tag: "PORT" })),
+                    ...calibPreview.prebuy_movers
+                      .filter((m) => !m.in_portfolio)
+                      .map((m) => ({ ...m, tag: "PRE" })),
+                  ].map((m) => (
+                    <div key={m.symbol} className="py-1.5 flex items-center justify-between gap-2 text-xs tabular-nums">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="px-1.5 py-0.5 rounded bg-slate-800 text-[9.5px] font-bold text-slate-300">
+                          {m.tag}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => onSelectStock?.(m.symbol)}
+                          className="font-bold text-cyan-300 hover:underline"
+                        >
+                          {m.symbol}
+                        </button>
+                        <span className="text-slate-400 truncate text-[11px]">{m.name}</span>
+                      </div>
+                      <div className="flex items-center gap-2.5 shrink-0">
+                        <span className="text-slate-400">
+                          {m.old_score.toFixed(1)} →{" "}
+                          <strong className="text-slate-100">{m.new_score.toFixed(1)}</strong>
+                        </span>
+                        <span
+                          className={`w-12 text-right font-semibold ${
+                            m.delta > 0 ? "text-emerald-400" : m.delta < 0 ? "text-rose-400" : "text-slate-500"
+                          }`}
+                        >
+                          {m.delta > 0 ? "+" : ""}
+                          {m.delta.toFixed(1)}
+                        </span>
+                        {m.tier_changed && (
+                          <span className="px-1.5 py-0.5 rounded bg-cyan-500/15 border border-cyan-500/35 text-[10px] text-cyan-200">
+                            {m.old_tier} → {m.new_tier}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+            )}
+
+            {previewTab === "movers" && (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs tabular-nums">
+                <div className="bg-slate-950/60 border border-slate-800 rounded-lg p-2.5 space-y-1.5">
+                  <div className="text-[11px] font-semibold text-emerald-300">Largest Upgrades</div>
+                  {calibPreview.top_upgrades.length === 0 ? (
+                    <div className="text-[11px] text-slate-500">No positive score shifts.</div>
+                  ) : (
+                    calibPreview.top_upgrades.map((m) => (
+                      <div key={m.symbol} className="flex items-center justify-between gap-2">
+                        <button
+                          type="button"
+                          onClick={() => onSelectStock?.(m.symbol)}
+                          className="font-bold text-cyan-300 hover:underline"
+                        >
+                          {m.symbol}
+                        </button>
+                        <span className="text-slate-400">
+                          {m.old_score.toFixed(1)} → {m.new_score.toFixed(1)}{" "}
+                          <strong className="text-emerald-400">(+{m.delta.toFixed(1)})</strong>
+                        </span>
+                      </div>
+                    ))
+                  )}
+                </div>
+                <div className="bg-slate-950/60 border border-slate-800 rounded-lg p-2.5 space-y-1.5">
+                  <div className="text-[11px] font-semibold text-rose-300">Largest Downgrades</div>
+                  {calibPreview.top_downgrades.length === 0 ? (
+                    <div className="text-[11px] text-slate-500">No negative score shifts.</div>
+                  ) : (
+                    calibPreview.top_downgrades.map((m) => (
+                      <div key={m.symbol} className="flex items-center justify-between gap-2">
+                        <button
+                          type="button"
+                          onClick={() => onSelectStock?.(m.symbol)}
+                          className="font-bold text-cyan-300 hover:underline"
+                        >
+                          {m.symbol}
+                        </button>
+                        <span className="text-slate-400">
+                          {m.old_score.toFixed(1)} → {m.new_score.toFixed(1)}{" "}
+                          <strong className="text-rose-400">({m.delta.toFixed(1)})</strong>
+                        </span>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            )}
+
+            {previewTab === "top" && (
+              <div className="flex flex-wrap gap-2 text-xs tabular-nums">
+                {calibPreview.top_after.map((st) => (
+                  <button
+                    key={st.symbol}
+                    type="button"
+                    onClick={() => onSelectStock?.(st.symbol)}
+                    className="px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-800 hover:border-cyan-500/45 flex items-center gap-2"
+                  >
+                    <span className="font-bold text-cyan-300">{st.symbol}</span>
+                    <span className="font-semibold text-slate-100">{st.composite_score.toFixed(1)}</span>
+                    <span className="text-[10.5px] text-slate-400">{st.signal_tier}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </>
+        )}
+      </div>
+
+      <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-5 space-y-4">
         <h2 className="text-base font-semibold text-slate-100">
-          Signal Thresholds & Auto-Refresh
+          Signal Thresholds &amp; Auto-Refresh
         </h2>
 
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">

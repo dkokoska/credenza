@@ -16,7 +16,7 @@ import {
 import { api } from "../api";
 import { MorningBriefCard } from "../components/MorningBriefCard";
 import { sentimentTextColor } from "../components/SentimentGauge";
-import { TacticalHorizonStrip } from "../components/TacticalSignalsPanel";
+import { TacticalHorizonStrip, TacticalSignalsDrawer } from "../components/TacticalSignalsPanel";
 import type { StockTab } from "../StocksApp";
 import type {
   LocalWatchlistDigestResponse,
@@ -118,6 +118,7 @@ export const HomePage: React.FC<Props> = ({
   const [localDigestCollapsed, setLocalDigestCollapsed] = useState(false);
   const [localDigestLoading, setLocalDigestLoading] = useState(false);
   const [localDigestErr, setLocalDigestErr] = useState<string | null>(null);
+  const [tacticalSignalsOpen, setTacticalSignalsOpen] = useState(false);
   const [loaded, setLoaded] = useState(false);
 
   useEffect(() => {
@@ -447,7 +448,13 @@ export const HomePage: React.FC<Props> = ({
       {/* Row 2: Compact Single-Line 2-5D Tactical + 1-3M Macro Horizon Bar */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-start">
         <div className="lg:col-span-7">
-          <TacticalHorizonStrip outlook={tacticalSignals?.tactical_outlook ?? null} compact />
+          <TacticalHorizonStrip
+            outlook={tacticalSignals?.tactical_outlook ?? null}
+            compact
+            expanded={tacticalSignalsOpen}
+            onToggleExpanded={() => setTacticalSignalsOpen((v) => !v)}
+            hideInlineDrawer
+          />
         </div>
         <button
           type="button"
@@ -506,6 +513,12 @@ export const HomePage: React.FC<Props> = ({
             <ArrowRight className="w-3.5 h-3.5 text-slate-400" />
           </div>
         </button>
+
+        {tacticalSignalsOpen && tacticalSignals?.tactical_outlook && (
+          <div className="lg:col-span-12">
+            <TacticalSignalsDrawer outlook={tacticalSignals.tactical_outlook} />
+          </div>
+        )}
       </div>
 
       {/* Row 3: Full-Width Stacked AI Desk Brief & Local Watchlist Sweep */}

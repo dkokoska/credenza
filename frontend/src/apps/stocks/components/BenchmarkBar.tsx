@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { Bell, ChevronDown, Lock, RefreshCw, Search, Shield, Trash2, TrendingDown, TrendingUp, X, Zap } from "lucide-react";
+import { Bell, ChevronDown, RefreshCw, Search, Trash2, TrendingDown, TrendingUp, X, Zap } from "lucide-react";
 import type { StockTab } from "../StocksApp";
 import type { OpeningTapeSignal, StockAlertsResponse, StockSummary } from "../types";
 import { fmtIndex, fmtPct, fmtPrice } from "../utils/format";
@@ -19,9 +19,6 @@ interface Props {
   onDismissAllAlerts?: () => void;
   onNavigateTab?: (tab: StockTab) => void;
   onOpenMarkets?: () => void;
-  alphaPinEnabled?: boolean;
-  onLockAlpha?: () => void;
-  onOpenPinSettings?: () => void;
 }
 
 const SYMBOL_ORDER: Record<string, number> = {
@@ -62,9 +59,6 @@ export const BenchmarkBar: React.FC<Props> = ({
   onDismissAllAlerts,
   onNavigateTab,
   onOpenMarkets,
-  alphaPinEnabled = false,
-  onLockAlpha,
-  onOpenPinSettings,
 }) => {
   const [query, setQuery] = useState("");
   const [acOpen, setAcOpen] = useState(false);
@@ -211,7 +205,7 @@ export const BenchmarkBar: React.FC<Props> = ({
   );
 
   return (
-    <header className="h-14 border-b border-slate-800 bg-[#0d1424]/95 backdrop-blur px-4 lg:px-6 flex items-center justify-between gap-4 sticky top-0 z-20">
+    <header className="h-12 mx-3 sm:mx-4 lg:mx-6 mt-2.5 rounded-xl border border-slate-800/90 bg-[#0d1424]/95 backdrop-blur-md shadow-md px-3.5 lg:px-4 flex items-center justify-between gap-3 sticky top-2.5 z-20">
       <div className="flex-1 min-w-0 flex items-center gap-3 overflow-hidden">
         <button
           type="button"
@@ -292,8 +286,8 @@ export const BenchmarkBar: React.FC<Props> = ({
                   setAcIdx((i) => Math.max(-1, i - 1));
                 }
               }}
-              placeholder="Analyze ticker or name..."
-              className="w-44 sm:w-56 pl-8 pr-3 py-1.5 text-xs rounded-lg bg-slate-900 border border-slate-700 text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-cyan-500 transition"
+              placeholder="Ticker..."
+              className="w-28 sm:w-36 focus:w-44 pl-8 pr-3 py-1.5 text-xs rounded-lg bg-slate-900 border border-slate-700 text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-cyan-500 transition-all"
             />
           </form>
 
@@ -528,53 +522,6 @@ export const BenchmarkBar: React.FC<Props> = ({
             </div>
           )}
         </div>
-
-        {(onLockAlpha || onOpenPinSettings) && (
-          <div className="flex items-center shrink-0">
-            {alphaPinEnabled && onLockAlpha && onOpenPinSettings ? (
-              <div className="inline-flex items-stretch rounded-lg border border-amber-500/35 bg-amber-500/15 overflow-hidden shrink-0">
-                <button
-                  type="button"
-                  onClick={onLockAlpha}
-                  title="Lock Alpha now (requires PIN to re-open)"
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 hover:bg-amber-500/25 text-amber-200 text-xs font-semibold transition"
-                >
-                  <Lock className="w-3.5 h-3.5" />
-                  <span className="hidden sm:inline">Lock</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={onOpenPinSettings}
-                  title="Manage Alpha PIN Lock"
-                  aria-label="Manage Alpha PIN Lock"
-                  className="inline-flex items-center justify-center px-2 border-l border-amber-500/35 hover:bg-amber-500/25 text-amber-200/80 hover:text-amber-100 transition"
-                >
-                  <Shield className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            ) : alphaPinEnabled && onLockAlpha ? (
-              <button
-                type="button"
-                onClick={onLockAlpha}
-                title="Lock Alpha now (requires PIN to re-open)"
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-amber-500/35 bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 text-xs font-semibold transition"
-              >
-                <Lock className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">Lock</span>
-              </button>
-            ) : onOpenPinSettings ? (
-              <button
-                type="button"
-                onClick={onOpenPinSettings}
-                title={alphaPinEnabled ? "Manage Alpha PIN Lock" : "Set Alpha PIN Lock"}
-                className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border border-slate-700/80 bg-slate-900/70 hover:bg-slate-800 text-slate-400 hover:text-cyan-300 text-xs font-medium transition"
-              >
-                <Shield className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">PIN</span>
-              </button>
-            ) : null}
-          </div>
-        )}
       </div>
     </header>
   );

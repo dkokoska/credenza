@@ -8,8 +8,14 @@ from ..playbook import (
     save_investor_profile,
 )
 from ..schema import get_scoring_overview, get_settings, record_scoring_settings_change, save_settings
-from ..models import InvestorProfileSettings, ScoringOverviewResponse, SettingsModel
-from ..scoring import rescore_all_stocks
+from ..models import (
+    InvestorProfileSettings,
+    ScoringCalibrationPreviewResponse,
+    ScoringOverviewResponse,
+    ScoringPreviewRequest,
+    SettingsModel,
+)
+from ..scoring import preview_scoring_calibration, rescore_all_stocks
 
 router = APIRouter(prefix="/api/settings", tags=["settings"])
 
@@ -64,6 +70,20 @@ def read_scoring_overview(limit: int = Query(default=20, ge=1, le=50)):
         conn.close()
 
 
+@router.post("/scoring-preview", response_model=ScoringCalibrationPreviewResponse)
+def preview_scoring(payload: ScoringPreviewRequest):
+    conn = get_connection()
+    try:
+        draft_cfg = {
+            "weights": payload.weights.model_dump(),
+            "thresholds": payload.thresholds.model_dump(),
+            "scoring_rules": payload.scoring_rules.model_dump(),
+        }
+        return preview_scoring_calibration(conn, draft_cfg)
+    finally:
+        conn.close()
+
+
 @router.put("", response_model=SettingsModel)
 def update_settings(payload: SettingsModel):
     conn = get_connection()
@@ -74,6 +94,8 @@ def update_settings(payload: SettingsModel):
             raw_updates.pop("guardrails", None)
         if "investor_profile" not in payload.model_fields_set:
             raw_updates.pop("investor_profile", None)
+        if "scoring_rules" not in payload.model_fields_set:
+            raw_updates.pop("scoring_rules", None)
         if not str(raw_updates.get("gemini_api_key") or "").strip():
             raw_updates.pop("gemini_api_key", None)
         saved = save_settings(conn, raw_updates)

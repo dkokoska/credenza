@@ -444,3 +444,37 @@ html[data-surface-zoomed="1"] .min-h-screen {
 html[data-surface-zoomed="1"] .w-screen {
   width: calc(100vw / var(--credenza-zoom, 1));
 }
+
+/* Metis theme-aware frosted glass overlay shell & inner surfaces */
+html[data-credenza-theme] .metis-glass-surface,
+.metis-glass-surface {
+  background-color: color-mix(in srgb, var(--cz-canvas, #0b1120) var(--metis-glass-alpha, 78%), transparent) !important;
+  backdrop-filter: blur(var(--metis-glass-blur, 22px)) saturate(145%);
+  -webkit-backdrop-filter: blur(var(--metis-glass-blur, 22px)) saturate(145%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 24px 64px rgba(0, 0, 0, 0.6);
+}
+
+html[data-credenza-theme] .metis-glass-surface[data-metis-glass="on"] .bg-slate-900,
+html[data-credenza-theme] .metis-glass-surface[data-metis-glass="on"] [class^="bg-slate-900/"],
+html[data-credenza-theme] .metis-glass-surface[data-metis-glass="on"] [class*=" bg-slate-900/"],
+html[data-credenza-theme] .metis-glass-surface[data-metis-glass="on"] .bg-\[\#0d1424\],
+html[data-credenza-theme] .metis-glass-surface[data-metis-glass="on"] [class^="bg-[#0d1424]/"],
+html[data-credenza-theme] .metis-glass-surface[data-metis-glass="on"] [class*=" bg-[#0d1424]/"],
+html[data-credenza-theme] .metis-glass-surface[data-metis-glass="on"] .bg-slate-950,
+html[data-credenza-theme] .metis-glass-surface[data-metis-glass="on"] [class^="bg-slate-950/"],
+html[data-credenza-theme] .metis-glass-surface[data-metis-glass="on"] [class*=" bg-slate-950/"],
+html[data-credenza-theme] .metis-glass-surface[data-metis-glass="on"] .bg-\[\#0c1220\],
+html[data-credenza-theme] .metis-glass-surface[data-metis-glass="on"] .bg-\[\#0c1322\],
+.metis-glass-surface[data-metis-glass="on"] .bg-slate-900,
+.metis-glass-surface[data-metis-glass="on"] [class^="bg-slate-900/"],
+.metis-glass-surface[data-metis-glass="on"] [class*=" bg-slate-900/"],
+.metis-glass-surface[data-metis-glass="on"] .bg-\[\#0d1424\],
+.metis-glass-surface[data-metis-glass="on"] [class^="bg-[#0d1424]/"],
+.metis-glass-surface[data-metis-glass="on"] [class*=" bg-[#0d1424]/"],
+.metis-glass-surface[data-metis-glass="on"] .bg-slate-950,
+.metis-glass-surface[data-metis-glass="on"] [class^="bg-slate-950/"],
+.metis-glass-surface[data-metis-glass="on"] [class*=" bg-slate-950/"],
+.metis-glass-surface[data-metis-glass="on"] .bg-\[\#0c1220\],
+.metis-glass-surface[data-metis-glass="on"] .bg-\[\#0c1322\] {
+  background-color: color-mix(in srgb, var(--cz-surface, #0d1424) var(--metis-glass-card-alpha, 86%), transparent) !important;
+}

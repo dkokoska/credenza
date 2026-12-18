@@ -22,6 +22,41 @@ export const SLASH_COMMANDS: SlashCommandDef[] = [
     insertPrefix: "/remind ",
   },
   {
+    cmd: "/done",
+    syntax: "/done <task id or title>",
+    description: "Complete an open task immediately (handles recurring rollovers).",
+    example: "/done review NVDA",
+    insertPrefix: "/done ",
+  },
+  {
+    cmd: "/check",
+    syntax: "/check <TICKER>",
+    description: "Zero-LLM Target Lock PT, Playbook Max Buy, and No-Fly check.",
+    example: "/check NVDA",
+    insertPrefix: "/check ",
+  },
+  {
+    cmd: "/playbook",
+    syntax: "/playbook",
+    description: "Instant 19-holding cap, weight limits, dust & cash buffer audit.",
+    example: "/playbook",
+    insertPrefix: "/playbook",
+  },
+  {
+    cmd: "/strikes",
+    syntax: "/strikes",
+    description: "List Antechamber setups currently in or near Buy Zone.",
+    example: "/strikes",
+    insertPrefix: "/strikes",
+  },
+  {
+    cmd: "/swap",
+    syntax: "/swap <BUY> [from <SELL>] [$amount]",
+    description: "Instant one-in/one-out Playbook swap simulation + modal deep-link.",
+    example: "/swap COST from XOM $12000",
+    insertPrefix: "/swap ",
+  },
+  {
     cmd: "/tasks",
     syntax: "/tasks",
     description: "Show an interactive checklist of your open & Top 3 tasks right inside chat.",
@@ -100,18 +135,18 @@ export function getContextChips(activeContext?: Record<string, unknown>): Contex
 
   if (sym) {
     return [
+      { label: `Check ${sym}`, prompt: `/check ${sym}` },
+      { label: `Swap -> ${sym}`, prompt: `/swap ${sym}` },
       { label: `Stress-test ${sym}`, prompt: `Stress-test buying ${sym} against my investing rules.` },
-      { label: `${sym} Bull vs Bear`, prompt: `Give me a crisp bull vs bear breakdown for ${sym}.` },
       { label: `Remind ${sym}`, prompt: `/remind Review ${sym} setup @ tomorrow 9am #alpha` },
-      { label: "My Top 3", prompt: "/tasks" },
     ];
   }
 
   if (app === "stocks" || app === "alpha") {
     return [
+      { label: "Playbook Audit", prompt: "/playbook" },
+      { label: "Strike Watch", prompt: "/strikes" },
       { label: "Morning Brief", prompt: "Good morning, Metis" },
-      { label: "Antechamber strikes", prompt: "Which Antechamber setups are closest to strike price?" },
-      { label: "Portfolio check", prompt: "Summarize my portfolio risk and biggest winners/laggards." },
       { label: "Open tasks", prompt: "/tasks" },
     ];
   }

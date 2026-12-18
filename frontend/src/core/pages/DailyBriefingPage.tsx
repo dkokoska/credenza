@@ -1,13 +1,14 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
-  Archive,
   ArrowUpRight,
   Bell,
+  Bookmark,
   BookOpen,
   Camera,
   Check,
   ChefHat,
+  ChevronDown,
   Clock,
   Cloud,
   Command,
@@ -23,6 +24,7 @@ import {
   Pause,
   Plane,
   Play,
+  Plus,
   RefreshCw,
   Send,
   ShieldAlert,
@@ -32,16 +34,18 @@ import {
   Tv,
   Utensils,
   Volume2,
+  Wrench,
   X,
 } from "lucide-react";
 import { coreApi } from "../api";
+import { CredenzaLogo } from "../components/CredenzaLogo";
 import { GreatReadReaderModal } from "../components/GreatReadReaderModal";
 import { metisApi } from "../metis/api";
 import { OPTIONAL_APP_PLUGINS } from "../plugins";
-import { APP_REGISTRY } from "../registry";
 import type {
   AppManifest,
   DailyBriefingEditorialNote,
+  DailyBriefingGreatReads,
   DailyBriefingResponse,
   DeskWeatherResponse,
   GreatReadArticle,
@@ -159,7 +163,7 @@ function buildDeterministicLead(data: DailyBriefingResponse | null): {
   if (bc?.global_brief?.summary) {
     paragraphs.push(bc.global_brief.summary);
   } else if (bc?.domestic_headline) {
-    paragraphs.push(`Domestic & Directives Monitor: ${bc.domestic_headline}`);
+    paragraphs.push(`Homeland Monitor: ${bc.domestic_headline}`);
   }
 
   const p2Bits: string[] = [];
@@ -191,7 +195,7 @@ function buildDeterministicLead(data: DailyBriefingResponse | null): {
 
   if (!alpha?.locked && (alpha?.prebuy?.in_buy_zone_count ?? 0) > 0) {
     bullets.push(
-      `Alpha Buy Zone: ${alpha.prebuy!.in_buy_zone.map((p) => p.symbol).join(", ")} in target entry range.`
+      `Antechamber Strike Zone: ${alpha.prebuy!.in_buy_zone.map((p) => p.symbol).join(", ")} in target entry range.`
     );
   }
   if (bc?.theater_deltas && bc.theater_deltas.length > 0) {
@@ -225,7 +229,7 @@ function buildDeterministicLead(data: DailyBriefingResponse | null): {
 
 const FRONT_PAGE_CACHE_KEY = "credenza_front_page_cache_v2";
 const FRONT_PAGE_WEATHER_CACHE_KEY = "credenza_front_page_weather_v1";
-const GREAT_READ_TOPICS = ["All", "Science", "Tech", "Ideas", "History & Art", "Curiosities"] as const;
+const GREAT_READ_TOPICS = ["All", "Saved", "Science", "Tech", "Ideas", "History & Art", "Curiosities"] as const;
 type GreatReadTopic = (typeof GREAT_READ_TOPICS)[number];
 
 function getEditionLabel(): string {
@@ -257,7 +261,7 @@ function loadCachedWeather(): DeskWeatherResponse | null {
   }
 }
 
-export const DailyBriefingPage: React.FC<Props> = ({ enabledApps, onNavigateHash }) => {
+export const DailyBriefingPage: React.FC<Props> = ({ onNavigateHash }) => {
   const [data, setData] = useState<DailyBriefingResponse | null>(() => loadCachedFrontPage());
   const [weather, setWeather] = useState<DeskWeatherResponse | null>(() => loadCachedWeather());
   const [loading, setLoading] = useState(() => loadCachedFrontPage() === null);
@@ -266,6 +270,7 @@ export const DailyBriefingPage: React.FC<Props> = ({ enabledApps, onNavigateHash
   const [generatingNote, setGeneratingNote] = useState(false);
   const [photoActionBusy, setPhotoActionBusy] = useState<"" | "skip" | "reject">("");
   const [greatReadBusy, setGreatReadBusy] = useState<"" | "cycle" | "refresh">("");
+  const [bookmarkBusyId, setBookmarkBusyId] = useState("");
   const [greatReadImgFailed, setGreatReadImgFailed] = useState(false);
   const [greatReadTopic, setGreatReadTopic] = useState<GreatReadTopic>("All");
   const [activeReadArticle, setActiveReadArticle] = useState<GreatReadArticle | null>(null);
@@ -273,6 +278,10 @@ export const DailyBriefingPage: React.FC<Props> = ({ enabledApps, onNavigateHash
   const [statusMsg, setStatusMsg] = useState("");
   const [errMsg, setErrMsg] = useState("");
   const [noteErr, setNoteErr] = useState("");
+  const [toolsOpen, setToolsOpen] = useState(false);
+  const toolsPopoverRef = useRef<HTMLDivElement | null>(null);
+  const [quickTaskTitle, setQuickTaskTitle] = useState("");
+  const [creatingTask, setCreatingTask] = useState(false);
 
   // Spoken briefing player state
   const [audioOpen, setAudioOpen] = useState(false);
@@ -289,6 +298,49 @@ export const DailyBriefingPage: React.FC<Props> = ({ enabledApps, onNavigateHash
   const audioElemRef = useRef<HTMLAudioElement | null>(null);
   const audioUrlRef = useRef<string | null>(null);
   const [photoImgFailed, setPhotoImgFailed] = useState(false);
+
+  useEffect(() => {
+    if (!toolsOpen) return;
+    const onPointerDown = (ev: MouseEvent) => {
+      if (toolsPopoverRef.current && !toolsPopoverRef.current.contains(ev.target as Node)) {
+        setToolsOpen(false);
+      }
+    };
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") setToolsOpen(false);
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [toolsOpen]);
+
+  const mergeGreatReadsState = useCallback((nextGr: DailyBriefingGreatReads) => {
+    setData((prev) => {
+      if (!prev) return prev;
+      const merged = { ...prev, great_reads: nextGr };
+      try {
+        localStorage.setItem(FRONT_PAGE_CACHE_KEY, JSON.stringify(merged));
+      } catch {
+        // ignore storage errors
+      }
+      return merged;
+    });
+  }, []);
+
+  const broadcastTasksChanged = () => {
+    if (typeof BroadcastChannel !== "undefined") {
+      try {
+        const ch = new BroadcastChannel("credenza-companion");
+        ch.postMessage({ type: "tasks_changed" });
+        ch.close();
+      } catch {
+        // ignore
+      }
+    }
+  };
 
   const handleCompleteFrontPageTask = async (taskId: number) => {
     try {
@@ -312,24 +364,77 @@ export const DailyBriefingPage: React.FC<Props> = ({ enabledApps, onNavigateHash
           },
         };
       });
-      if (typeof BroadcastChannel !== "undefined") {
-        try {
-          const ch = new BroadcastChannel("credenza-companion");
-          ch.postMessage({ type: "tasks_changed" });
-          ch.close();
-        } catch {
-          // ignore
-        }
-      }
+      broadcastTasksChanged();
     } catch {
       // non-fatal
     }
   };
 
-  const sectionApps = useMemo(
-    () => (enabledApps && enabledApps.length > 0 ? enabledApps : APP_REGISTRY),
-    [enabledApps]
-  );
+  const handleCreateQuickTask = async (ev: React.FormEvent) => {
+    ev.preventDefault();
+    const title = quickTaskTitle.trim();
+    if (!title || creatingTask) return;
+    setCreatingTask(true);
+    try {
+      const res = await metisApi.createTask({ title, priority: 2 });
+      const created = res.task;
+      setQuickTaskTitle("");
+      setData((prev) => {
+        if (!prev?.suite) return prev;
+        const curTasks = prev.suite.tasks || {
+          open_count: 0,
+          overdue_count: 0,
+          due_today_count: 0,
+          upcoming_count: 0,
+          todo_count: 0,
+          pinned_today_items: [],
+          top_three_items: [],
+          overdue_items: [],
+          due_today_items: [],
+          upcoming_items: [],
+          todos: [],
+        };
+        const newItem = {
+          id: created.id,
+          title: created.title,
+          due_at: created.due_at || null,
+          is_overdue: false,
+          priority: created.priority,
+          app_tag: created.app_tag || undefined,
+          pinned_today: created.pinned_today,
+        };
+        const nextTodos = [newItem, ...(curTasks.todos || []).filter((x) => x.id !== created.id)];
+        const nextTop =
+          curTasks.top_three_items && curTasks.top_three_items.length > 0
+            ? [newItem, ...curTasks.top_three_items.filter((x) => x.id !== created.id)]
+            : curTasks.top_three_items;
+        const merged = {
+          ...prev,
+          suite: {
+            ...prev.suite,
+            tasks: {
+              ...curTasks,
+              open_count: (curTasks.open_count || 0) + 1,
+              todo_count: (curTasks.todo_count || 0) + 1,
+              top_three_items: nextTop,
+              todos: nextTodos,
+            },
+          },
+        };
+        try {
+          localStorage.setItem(FRONT_PAGE_CACHE_KEY, JSON.stringify(merged));
+        } catch {
+          // ignore
+        }
+        return merged;
+      });
+      broadcastTasksChanged();
+    } catch {
+      setErrMsg("Could not add quick task.");
+    } finally {
+      setCreatingTask(false);
+    }
+  };
 
   const loadBriefing = useCallback(
     async (withLiveSports = liveSports, force = false) => {
@@ -453,6 +558,62 @@ export const DailyBriefingPage: React.FC<Props> = ({ enabledApps, onNavigateHash
     setLiveSports(true);
     void loadBriefing(true, false);
   };
+
+  const handleToggleGreatReadBookmark = useCallback(
+    async (art: GreatReadArticle) => {
+      if (!art?.id || bookmarkBusyId) return;
+      setBookmarkBusyId(art.id);
+      try {
+        const nextGr = await coreApi.toggleGreatReadBookmark(art);
+        mergeGreatReadsState(nextGr);
+      } catch {
+        // ignore transient errors
+      } finally {
+        setBookmarkBusyId("");
+      }
+    },
+    [bookmarkBusyId, mergeGreatReadsState]
+  );
+
+  const handleHideGreatRead = useCallback(
+    async (articleId: string) => {
+      if (!articleId || bookmarkBusyId) return;
+      setBookmarkBusyId(articleId);
+      try {
+        const nextGr = await coreApi.updateGreatReadState(articleId, "hide");
+        setGreatReadImgFailed(false);
+        mergeGreatReadsState(nextGr);
+      } catch {
+        // ignore transient errors
+      } finally {
+        setBookmarkBusyId("");
+      }
+    },
+    [bookmarkBusyId, mergeGreatReadsState]
+  );
+
+  const handleMarkedReadLocally = useCallback((articleId: string) => {
+    if (!articleId) return;
+    setData((prev) => {
+      if (!prev?.great_reads) return prev;
+      const markItem = (it: GreatReadArticle | null) =>
+        it && it.id === articleId ? { ...it, read: true } : it;
+      const nextGr: DailyBriefingGreatReads = {
+        ...prev.great_reads,
+        featured: markItem(prev.great_reads.featured),
+        more_reads: (prev.great_reads.more_reads || []).map((it) => markItem(it)!),
+        articles: (prev.great_reads.articles || []).map((it) => markItem(it)!),
+        saved_articles: (prev.great_reads.saved_articles || []).map((it) => markItem(it)!),
+      };
+      const merged = { ...prev, great_reads: nextGr };
+      try {
+        localStorage.setItem(FRONT_PAGE_CACHE_KEY, JSON.stringify(merged));
+      } catch {
+        // ignore
+      }
+      return merged;
+    });
+  }, []);
 
   const handleCycleGreatRead = async () => {
     if (greatReadBusy) return;
@@ -729,9 +890,13 @@ export const DailyBriefingPage: React.FC<Props> = ({ enabledApps, onNavigateHash
     }
     return items;
   })();
+  const savedGreatReads: GreatReadArticle[] = greatReads?.saved_articles || [];
+  const savedIdSet = new Set(savedGreatReads.map((a) => a.id));
   const filteredGreatPool =
     greatReadTopic === "All"
       ? greatPool
+      : greatReadTopic === "Saved"
+      ? savedGreatReads
       : greatPool.filter((art) => (art.topic || "") === greatReadTopic);
   const greatFeatured =
     greatReadTopic === "All" ? greatReads?.featured || filteredGreatPool[0] || null : filteredGreatPool[0] || null;
@@ -756,9 +921,9 @@ export const DailyBriefingPage: React.FC<Props> = ({ enabledApps, onNavigateHash
 
   return (
     <main className="flex-1 px-4 py-3 lg:px-8 lg:py-3.5 max-w-[1600px] w-full mx-auto space-y-3 text-slate-100">
-      {/* 1. Three-Zone Broadsheet Masthead */}
-      <header className="space-y-2">
-        <div className="grid grid-cols-1 lg:grid-cols-12 items-end gap-2.5 pb-2 border-b border-slate-800/90">
+      {/* 1. Broadsheet Masthead (2-Strip Chrome) */}
+      <header className="space-y-1.5">
+        <div className="broadsheet-double-rule grid grid-cols-1 lg:grid-cols-12 items-end gap-2.5 pb-2.5">
           <div className="lg:col-span-3 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] uppercase tracking-[0.14em] text-slate-400">
             <span className="font-semibold text-amber-300/90">{editionLabel}</span>
             <span className="text-slate-600">·</span>
@@ -785,9 +950,12 @@ export const DailyBriefingPage: React.FC<Props> = ({ enabledApps, onNavigateHash
           </div>
 
           <div className="lg:col-span-6 text-center space-y-0.5">
-            <h1 className="font-broadsheet-display text-3xl sm:text-4xl lg:text-[2.55rem] font-bold tracking-tight text-slate-50 leading-none">
-              THE CREDENZA CHRONICLE
-            </h1>
+            <div className="inline-flex items-center justify-center gap-2.5">
+              <CredenzaLogo size={28} badge className="shrink-0" />
+              <h1 className="font-broadsheet-display text-3xl sm:text-4xl lg:text-[2.55rem] font-bold tracking-tight text-slate-50 leading-none">
+                THE CREDENZA CHRONICLE
+              </h1>
+            </div>
             <p className="font-broadsheet-body text-[11px] italic text-slate-400">
               “All the Signal Fit to Command” · Personal Broadsheet
             </p>
@@ -832,54 +1000,87 @@ export const DailyBriefingPage: React.FC<Props> = ({ enabledApps, onNavigateHash
             >
               <Sparkles className="h-3 w-3" /> Ask Metis
             </button>
-            <button
-              type="button"
-              onClick={handlePushTelegram}
-              disabled={pushingTg || !meta?.telegram_ready}
-              title={
-                meta?.telegram_ready
-                  ? "Dispatch Front Page digest to Telegram"
-                  : "Enable Telegram in Metis settings to push digests"
-              }
-              className="inline-flex items-center gap-1 border border-slate-700/80 bg-[#0d1424] px-2 py-1 text-[11px] font-medium text-emerald-300 hover:border-emerald-500/50 disabled:opacity-45 transition"
-            >
-              <Send className="h-3 w-3" />
-              <span>{pushingTg ? "Sending..." : "Telegram"}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => void loadBriefing(liveSports, true)}
-              disabled={loading}
-              title="Force fresh Front Page snapshot"
-              className="inline-flex items-center gap-1 border border-slate-700/80 bg-[#0d1424] px-2 py-1 text-[11px] font-medium text-slate-300 hover:border-slate-500 hover:text-white disabled:opacity-50 transition"
-            >
-              <RefreshCw className={`h-3 w-3 ${loading ? "animate-spin" : ""}`} />
-              <span>Refresh</span>
-            </button>
+            <div className="relative" ref={toolsPopoverRef}>
+              <button
+                type="button"
+                onClick={() => setToolsOpen((v) => !v)}
+                aria-expanded={toolsOpen}
+                className="inline-flex items-center gap-1 border border-slate-700/80 bg-[#0d1424] px-2 py-1 text-[11px] font-medium text-slate-300 hover:border-slate-500 hover:text-white transition"
+              >
+                <Wrench className="h-3 w-3 text-slate-400" />
+                <span>Tools</span>
+                <ChevronDown className="h-3 w-3 text-slate-400" />
+              </button>
+              {toolsOpen && (
+                <div className="absolute right-0 mt-1.5 w-52 z-30 border border-slate-700 bg-[#0b1220] shadow-xl p-1 space-y-0.5 text-[11px]">
+                  <button
+                    type="button"
+                    disabled={loading}
+                    onClick={() => {
+                      setToolsOpen(false);
+                      void loadBriefing(liveSports, true);
+                    }}
+                    className="w-full flex items-center justify-between px-2.5 py-1.5 text-left text-slate-200 hover:bg-slate-800/80 disabled:opacity-50"
+                  >
+                    <span className="inline-flex items-center gap-2">
+                      <RefreshCw className={`h-3 w-3 text-cyan-400 ${loading ? "animate-spin" : ""}`} />
+                      Refresh Snapshot
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={pushingTg || !meta?.telegram_ready}
+                    onClick={() => {
+                      setToolsOpen(false);
+                      void handlePushTelegram();
+                    }}
+                    className="w-full flex items-center justify-between px-2.5 py-1.5 text-left text-emerald-300 hover:bg-slate-800/80 disabled:opacity-45"
+                  >
+                    <span className="inline-flex items-center gap-2">
+                      <Send className="h-3 w-3" />
+                      {pushingTg ? "Sending..." : "Dispatch to Telegram"}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setToolsOpen(false);
+                      window.dispatchEvent(new CustomEvent("metis:open-quickbar"));
+                    }}
+                    className="w-full flex items-center justify-between px-2.5 py-1.5 text-left text-slate-200 hover:bg-slate-800/80"
+                  >
+                    <span className="inline-flex items-center gap-2">
+                      <Command className="h-3 w-3 text-amber-300" />
+                      Metis Quick-Bar
+                    </span>
+                    <kbd className="font-mono text-[9.5px] px-1 bg-slate-900 border border-slate-700 text-slate-400">
+                      Ctrl+K
+                    </kbd>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setToolsOpen(false);
+                      onNavigateHash("#/system");
+                    }}
+                    className="w-full flex items-center justify-between px-2.5 py-1.5 text-left text-slate-300 hover:bg-slate-800/80 border-t border-slate-800/80 mt-0.5 pt-1.5"
+                  >
+                    <span className="inline-flex items-center gap-2">
+                      <Cpu className="h-3 w-3 text-slate-400" />
+                      System Settings
+                    </span>
+                    <ArrowUpRight className="h-3 w-3 text-slate-500" />
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
         </div>
-
-        {/* 2. Double-Rule Section Navigation Strip */}
-        <nav
-          aria-label="Credenza sections"
-          className="broadsheet-double-rule py-1.5 flex items-center lg:justify-center gap-1 overflow-x-auto text-[11px] font-semibold uppercase tracking-[0.15em]"
-        >
-          {sectionApps.map((app) => (
-            <button
-              key={app.id}
-              type="button"
-              onClick={() => onNavigateHash(app.defaultHash)}
-              className="shrink-0 px-2.5 py-1 rounded text-slate-400 hover:text-amber-200 hover:bg-slate-800/60 transition"
-            >
-              {app.name}
-            </button>
-          ))}
-        </nav>
       </header>
 
-      {/* 3. Pure Market Tape Strip */}
-      <div className="flex flex-wrap items-center justify-between gap-x-5 gap-y-1.5 border-b border-slate-800/90 pb-2 text-xs">
-        <div className="flex flex-wrap items-center gap-x-5 gap-y-1">
+      {/* 2. Unified Market Tape & Desk Status Rule */}
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 border-b border-slate-800/90 pb-2 text-[11px]">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
           {alpha?.locked ? (
             <button
               type="button"
@@ -890,47 +1091,42 @@ export const DailyBriefingPage: React.FC<Props> = ({ enabledApps, onNavigateHash
               <span>Markets &amp; Alpha Tape Redacted · Unlock →</span>
             </button>
           ) : tapeQuotes.length > 0 ? (
-            tapeQuotes.map((q) => {
-              const pct = q.change_pct;
-              const isPos = pct != null && pct >= 0;
-              return (
-                <div key={q.symbol} className="inline-flex items-baseline gap-1.5 font-mono tabular-nums">
-                  <span className="text-[11px] font-bold text-slate-300">{q.symbol}</span>
-                  <span className="text-slate-100">{fmtPrice(q.price)}</span>
-                  {pct != null && (
-                    <span className={`text-[10.5px] font-semibold ${isPos ? "text-emerald-400" : "text-rose-400"}`}>
-                      {fmtPct(pct)}
-                    </span>
-                  )}
-                </div>
-              );
-            })
+            <>
+              {tapeQuotes.map((q) => {
+                const pct = q.change_pct;
+                const isPos = pct != null && pct >= 0;
+                return (
+                  <div key={q.symbol} className="inline-flex items-baseline gap-1 font-mono tabular-nums">
+                    <span className="font-bold text-slate-300">{q.symbol}</span>
+                    <span className="text-slate-100">{fmtPrice(q.price)}</span>
+                    {pct != null && (
+                      <span className={`text-[10px] font-semibold ${isPos ? "text-emerald-400" : "text-rose-400"}`}>
+                        {fmtPct(pct)}
+                      </span>
+                    )}
+                  </div>
+                );
+              })}
+              {alpha?.regime && (
+                <span className="text-[10px] uppercase tracking-[0.14em] text-slate-400 font-semibold border-l border-slate-800 pl-3">
+                  <span className="text-cyan-300">{alpha.regime}</span>
+                </span>
+              )}
+            </>
           ) : (
             <span className="text-[11px] text-slate-400 font-mono">
               Regime: {alpha?.regime || "Standby"} · Open Alpha to refresh market tape
             </span>
           )}
         </div>
-        {!alpha?.locked && alpha?.regime && (
-          <span className="text-[10.5px] uppercase tracking-[0.16em] text-slate-400 font-semibold">
-            Tape: <span className="text-cyan-300">{alpha.regime}</span>
-          </span>
-        )}
-      </div>
 
-      {/* 4. Today's Command Strip (Above the Fold Actionable Chips) */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 pb-2 text-[11px] no-print">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <span className="text-[10px] font-bold uppercase tracking-[0.16em] text-slate-500 mr-1">
-            Desk Command
-          </span>
-
+        <div className="flex flex-wrap items-center gap-1.5 no-print">
           <button
             type="button"
             onClick={() =>
               window.dispatchEvent(new CustomEvent("metis:open-drawer", { detail: { tab: "tasks" } }))
             }
-            className="inline-flex items-center gap-1.5 border border-cyan-500/35 bg-cyan-950/25 hover:bg-cyan-900/35 px-2.5 py-1 text-slate-200 transition"
+            className="inline-flex items-center gap-1 border border-cyan-500/35 bg-cyan-950/25 hover:bg-cyan-900/35 px-2 py-0.5 text-slate-200 transition"
           >
             <ListTodo className="h-3 w-3 text-cyan-300" />
             <span className="font-semibold">Focus</span>
@@ -945,11 +1141,11 @@ export const DailyBriefingPage: React.FC<Props> = ({ enabledApps, onNavigateHash
           {!alpha?.locked && (
             <button
               type="button"
-              onClick={() => onNavigateHash("#/home")}
-              className="inline-flex items-center gap-1.5 border border-emerald-500/35 bg-emerald-950/25 hover:bg-emerald-900/35 px-2.5 py-1 text-slate-200 transition"
+              onClick={() => onNavigateHash("#/prebuy")}
+              className="inline-flex items-center gap-1 border border-emerald-500/35 bg-emerald-950/25 hover:bg-emerald-900/35 px-2 py-0.5 text-slate-200 transition"
             >
               <Activity className="h-3 w-3 text-emerald-300" />
-              <span className="font-semibold">Alpha Setups</span>
+              <span className="font-semibold">Antechamber</span>
               <span className="font-mono text-emerald-200">
                 {(alpha?.prebuy?.in_buy_zone_count ?? 0) > 0
                   ? `${alpha?.prebuy?.in_buy_zone_count} in zone`
@@ -961,7 +1157,7 @@ export const DailyBriefingPage: React.FC<Props> = ({ enabledApps, onNavigateHash
           <button
             type="button"
             onClick={() => onNavigateHash("#/sitroom/news")}
-            className="inline-flex items-center gap-1.5 border border-rose-500/35 bg-rose-950/20 hover:bg-rose-900/30 px-2.5 py-1 text-slate-200 transition"
+            className="inline-flex items-center gap-1 border border-rose-500/35 bg-rose-950/20 hover:bg-rose-900/30 px-2 py-0.5 text-slate-200 transition"
           >
             <Crosshair className="h-3 w-3 text-rose-300" />
             <span className="font-semibold">Hotspot</span>
@@ -979,11 +1175,11 @@ export const DailyBriefingPage: React.FC<Props> = ({ enabledApps, onNavigateHash
                 (chef?.expiring_soon_count ?? 0) > 0 ? "#/chef/tonight?use_expiring=1" : "#/chef/tonight"
               )
             }
-            className="inline-flex items-center gap-1.5 border border-amber-500/35 bg-amber-950/20 hover:bg-amber-900/30 px-2.5 py-1 text-slate-200 transition"
+            className="inline-flex items-center gap-1 border border-amber-500/35 bg-amber-950/20 hover:bg-amber-900/30 px-2 py-0.5 text-slate-200 transition"
           >
             <Utensils className="h-3 w-3 text-amber-300" />
             <span className="font-semibold">Chef</span>
-            <span className="font-mono text-amber-200 truncate max-w-[160px]">
+            <span className="font-mono text-amber-200 truncate max-w-[140px]">
               {chef?.today_meals?.[0]?.title
                 ? chef.today_meals[0].title
                 : (chef?.expiring_soon_count ?? 0) > 0
@@ -995,26 +1191,13 @@ export const DailyBriefingPage: React.FC<Props> = ({ enabledApps, onNavigateHash
           <button
             type="button"
             onClick={() => window.dispatchEvent(new CustomEvent("metis:toggle-drawer"))}
-            className="inline-flex items-center gap-1.5 border border-indigo-500/35 bg-indigo-950/20 hover:bg-indigo-900/30 px-2.5 py-1 text-slate-200 transition"
+            className="inline-flex items-center gap-1 border border-indigo-500/35 bg-indigo-950/20 hover:bg-indigo-900/30 px-2 py-0.5 text-slate-200 transition"
           >
             <Bell className="h-3 w-3 text-indigo-300" />
             <span className="font-semibold">Dispatches</span>
             <span className="font-mono text-indigo-200">{suite?.nudges?.length ?? 0}</span>
           </button>
         </div>
-
-        <button
-          type="button"
-          onClick={() => window.dispatchEvent(new CustomEvent("metis:open-quickbar"))}
-          title="Open Metis Command Quick-Bar (Ctrl+K)"
-          className="inline-flex items-center gap-1.5 border border-slate-700/80 bg-[#0d1424] hover:border-amber-500/50 hover:text-amber-200 px-2.5 py-1 text-slate-300 transition shrink-0"
-        >
-          <Command className="h-3 w-3 text-amber-300" />
-          <span>Quick-Bar</span>
-          <kbd className="font-mono text-[9.5px] px-1 py-0.5 rounded bg-slate-900 border border-slate-700 text-slate-400">
-            Ctrl+K
-          </kbd>
-        </button>
       </div>
 
       {statusMsg && (
@@ -1374,7 +1557,7 @@ export const DailyBriefingPage: React.FC<Props> = ({ enabledApps, onNavigateHash
                   type="button"
                   disabled={Boolean(greatReadBusy)}
                   onClick={() => void handleRefreshGreatReads()}
-                  title="Pull latest free articles from Quanta, Atlas Obscura, Aeon, Smithsonian, Ars Technica & Public Domain Review"
+                  title="Pull latest free articles from Quanta, Nautilus, Works in Progress, Noema, Atlas Obscura, Aeon, Smithsonian, Ars Technica & Public Domain Review"
                   className="inline-flex items-center gap-1 border border-slate-700/80 bg-slate-900 px-2 py-0.5 text-[10.5px] text-slate-300 hover:border-amber-500/40 hover:text-amber-200 disabled:opacity-45"
                 >
                   <RefreshCw className={`h-2.5 w-2.5 ${greatReadBusy === "refresh" ? "animate-spin" : ""}`} />
@@ -1383,28 +1566,33 @@ export const DailyBriefingPage: React.FC<Props> = ({ enabledApps, onNavigateHash
               </div>
             </div>
 
-            {greatPool.length > 0 && (
+            {(greatPool.length > 0 || savedGreatReads.length > 0) && (
               <div className="flex flex-wrap items-center gap-1.5 no-print">
                 {GREAT_READ_TOPICS.map((topic) => {
                   const count =
                     topic === "All"
                       ? greatPool.length
+                      : topic === "Saved"
+                      ? savedGreatReads.length
                       : greatPool.filter((a) => (a.topic || "") === topic).length;
                   const active = greatReadTopic === topic;
                   return (
                     <button
                       key={topic}
                       type="button"
-                      disabled={topic !== "All" && count === 0}
+                      disabled={topic !== "All" && topic !== "Saved" && count === 0}
                       onClick={() => setGreatReadTopic(topic)}
-                      className={`px-2 py-0.5 text-[10.5px] font-semibold uppercase tracking-[0.1em] border transition disabled:opacity-35 ${
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 text-[10.5px] font-semibold uppercase tracking-[0.1em] border transition disabled:opacity-35 ${
                         active
                           ? "border-amber-500/60 bg-amber-500/15 text-amber-200"
                           : "border-slate-800 bg-[#0d1424] text-slate-400 hover:text-slate-200 hover:border-slate-700"
                       }`}
                     >
+                      {topic === "Saved" && (
+                        <Bookmark className={`h-2.5 w-2.5 ${count > 0 ? "text-amber-300 fill-amber-300/70" : ""}`} />
+                      )}
                       {topic}
-                      {count > 0 && <span className="ml-1 font-mono text-[9.5px] opacity-75">{count}</span>}
+                      {count > 0 && <span className="ml-0.5 font-mono text-[9.5px] opacity-75">{count}</span>}
                     </button>
                   );
                 })}
@@ -1433,6 +1621,11 @@ export const DailyBriefingPage: React.FC<Props> = ({ enabledApps, onNavigateHash
                       )}
                       <span className="text-slate-600">·</span>
                       <span className="font-mono text-amber-200/90">{greatFeatured.read_minutes} min read</span>
+                      {greatFeatured.read && (
+                        <span className="px-1.5 py-0.5 text-[9px] border border-slate-700 bg-slate-900 text-slate-400">
+                          Read
+                        </span>
+                      )}
                     </div>
                     <button
                       type="button"
@@ -1448,7 +1641,7 @@ export const DailyBriefingPage: React.FC<Props> = ({ enabledApps, onNavigateHash
                         </p>
                       )}
                     </button>
-                    <div className="flex flex-wrap items-center gap-3 pt-1">
+                    <div className="flex flex-wrap items-center gap-2.5 pt-1 no-print">
                       <button
                         type="button"
                         onClick={() => setActiveReadArticle(greatFeatured)}
@@ -1457,11 +1650,41 @@ export const DailyBriefingPage: React.FC<Props> = ({ enabledApps, onNavigateHash
                         <BookOpen className="h-3 w-3" />
                         <span>Read Here</span>
                       </button>
+                      <button
+                        type="button"
+                        disabled={bookmarkBusyId === greatFeatured.id}
+                        onClick={() => void handleToggleGreatReadBookmark(greatFeatured)}
+                        className={`inline-flex items-center gap-1 border px-2 py-1 text-[11px] font-semibold transition disabled:opacity-50 ${
+                          (greatFeatured.saved || savedIdSet.has(greatFeatured.id))
+                            ? "border-amber-400/50 bg-amber-500/15 text-amber-200"
+                            : "border-slate-700/80 bg-[#0d1424] text-slate-300 hover:border-amber-500/40 hover:text-amber-200"
+                        }`}
+                        title={(greatFeatured.saved || savedIdSet.has(greatFeatured.id)) ? "Remove from Saved Reads" : "Bookmark to Saved Reads"}
+                      >
+                        <Bookmark
+                          className={`h-3 w-3 ${
+                            (greatFeatured.saved || savedIdSet.has(greatFeatured.id)) ? "fill-amber-300 text-amber-300" : ""
+                          }`}
+                        />
+                        <span>{(greatFeatured.saved || savedIdSet.has(greatFeatured.id)) ? "Saved" : "Save"}</span>
+                      </button>
+                      {greatReadTopic !== "Saved" && (
+                        <button
+                          type="button"
+                          disabled={bookmarkBusyId === greatFeatured.id}
+                          onClick={() => void handleHideGreatRead(greatFeatured.id)}
+                          className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-500 hover:text-rose-300 disabled:opacity-50 transition"
+                          title="Hide this article from today's desk"
+                        >
+                          <EyeOff className="h-3 w-3" />
+                          <span>Hide</span>
+                        </button>
+                      )}
                       <a
                         href={greatFeatured.url}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-400 hover:text-amber-200 transition"
+                        className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-400 hover:text-amber-200 transition ml-auto"
                       >
                         <span>{greatFeatured.source}</span>
                         <ArrowUpRight className="h-3 w-3" />
@@ -1503,24 +1726,48 @@ export const DailyBriefingPage: React.FC<Props> = ({ enabledApps, onNavigateHash
 
                 {greatMore.length > 0 && (
                   <div className="border-t border-slate-800/80 pt-3 grid grid-cols-1 sm:grid-cols-3 gap-4 sm:divide-x sm:divide-slate-800/80">
-                    {greatMore.slice(0, 3).map((art, idx) => (
-                      <button
-                        key={art.id}
-                        type="button"
-                        onClick={() => setActiveReadArticle(art)}
-                        className={`block w-full text-left group space-y-1 ${idx > 0 ? "sm:pl-4" : ""}`}
-                      >
-                        <div className="flex items-center justify-between gap-2 text-[10px] uppercase tracking-wider text-slate-400">
-                          <span className="font-bold text-slate-300 truncate">{art.source}</span>
-                          <span className="font-mono text-slate-500 shrink-0">{art.read_minutes}m</span>
+                    {greatMore.slice(0, 3).map((art, idx) => {
+                      const artSaved = Boolean(art.saved || savedIdSet.has(art.id));
+                      return (
+                        <div key={art.id} className={`space-y-1 ${idx > 0 ? "sm:pl-4" : ""}`}>
+                          <div className="flex items-center justify-between gap-2 text-[10px] uppercase tracking-wider text-slate-400">
+                            <span className="font-bold text-slate-300 truncate">{art.source}</span>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              {art.read && (
+                                <span className="text-[9px] text-slate-500">Read</span>
+                              )}
+                              <span className="font-mono text-slate-500">{art.read_minutes}m</span>
+                              <button
+                                type="button"
+                                disabled={bookmarkBusyId === art.id}
+                                onClick={() => void handleToggleGreatReadBookmark(art)}
+                                title={artSaved ? "Remove bookmark" : "Bookmark essay"}
+                                className="text-slate-500 hover:text-amber-300 transition no-print"
+                              >
+                                <Bookmark
+                                  className={`h-3 w-3 ${artSaved ? "fill-amber-300 text-amber-300" : ""}`}
+                                />
+                              </button>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setActiveReadArticle(art)}
+                            className={`block w-full text-left font-broadsheet-body text-[12.5px] font-semibold leading-snug line-clamp-2 transition ${
+                              art.read ? "text-slate-400 hover:text-amber-200" : "text-slate-200 hover:text-amber-200"
+                            }`}
+                          >
+                            {art.title}
+                          </button>
                         </div>
-                        <div className="font-broadsheet-body text-[12.5px] font-semibold text-slate-200 group-hover:text-amber-200 leading-snug line-clamp-2 transition">
-                          {art.title}
-                        </div>
-                      </button>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
+              </div>
+            ) : greatReadTopic === "Saved" ? (
+              <div className="py-3 text-xs text-slate-400 italic">
+                No bookmarked essays yet — click Save on any Great Read card or inside the Reader Edition.
               </div>
             ) : (
               <div className="py-3 flex items-center justify-between gap-3 text-xs text-slate-400 italic">
@@ -1626,7 +1873,7 @@ export const DailyBriefingPage: React.FC<Props> = ({ enabledApps, onNavigateHash
                       onClick={() => onNavigateHash("#/sitroom/domestic")}
                       className="text-amber-300 hover:underline"
                     >
-                      Domestic
+                      Homeland
                     </button>
                     <button
                       type="button"
@@ -1710,48 +1957,48 @@ export const DailyBriefingPage: React.FC<Props> = ({ enabledApps, onNavigateHash
                 )}
               </div>
 
-              {suite?.tasks && suite.tasks.open_count > 0 && (
-                <div className="border-t border-slate-800/80 pt-3 space-y-1.5">
-                  <div className="flex items-center justify-between text-[10.5px] font-bold uppercase tracking-[0.14em] text-cyan-300">
-                    <span className="inline-flex items-center gap-1.5">
-                      <ListTodo className="h-3.5 w-3.5" />
-                      <span>Today&apos;s Focus &amp; Tasks</span>
+              <div className="border-t border-slate-800/80 pt-3 space-y-2">
+                <div className="flex items-center justify-between text-[10.5px] font-bold uppercase tracking-[0.14em] text-cyan-300">
+                  <span className="inline-flex items-center gap-1.5">
+                    <ListTodo className="h-3.5 w-3.5" />
+                    <span>Today&apos;s Focus &amp; Tasks</span>
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono text-[10px] normal-case tracking-normal text-slate-300">
+                      {(suite?.tasks?.overdue_count ?? 0) > 0 && (
+                        <span className="text-rose-300 font-semibold mr-2">
+                          {suite?.tasks?.overdue_count} overdue
+                        </span>
+                      )}
+                      {(suite?.tasks?.due_today_count ?? 0) > 0 && (
+                        <span className="text-amber-300 font-semibold mr-2">
+                          {suite?.tasks?.due_today_count} today
+                        </span>
+                      )}
+                      <span>{suite?.tasks?.open_count ?? 0} open</span>
                     </span>
-                    <div className="flex items-center gap-2">
-                      <span className="font-mono text-[10px] normal-case tracking-normal text-slate-300">
-                        {suite.tasks.overdue_count > 0 && (
-                          <span className="text-rose-300 font-semibold mr-2">
-                            {suite.tasks.overdue_count} overdue
-                          </span>
-                        )}
-                        {suite.tasks.due_today_count > 0 && (
-                          <span className="text-amber-300 font-semibold mr-2">
-                            {suite.tasks.due_today_count} today
-                          </span>
-                        )}
-                        <span>{suite.tasks.open_count} open</span>
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          window.dispatchEvent(
-                            new CustomEvent("metis:open-drawer", { detail: { tab: "tasks" } })
-                          )
-                        }
-                        className="text-[10px] font-semibold normal-case tracking-normal text-cyan-300 hover:underline"
-                      >
-                        Tasks →
-                      </button>
-                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        window.dispatchEvent(
+                          new CustomEvent("metis:open-drawer", { detail: { tab: "tasks" } })
+                        )
+                      }
+                      className="text-[10px] font-semibold normal-case tracking-normal text-cyan-300 hover:underline"
+                    >
+                      Tasks →
+                    </button>
                   </div>
+                </div>
+                {(suite?.tasks?.open_count ?? 0) > 0 ? (
                   <ul className="space-y-1.5 text-xs">
                     {(
-                      (suite.tasks.top_three_items && suite.tasks.top_three_items.length > 0
+                      (suite?.tasks?.top_three_items && suite.tasks.top_three_items.length > 0
                         ? suite.tasks.top_three_items
                         : [
-                            ...(suite.tasks.overdue_items || []),
-                            ...(suite.tasks.due_today_items || []),
-                            ...(suite.tasks.todos || []),
+                            ...(suite?.tasks?.overdue_items || []),
+                            ...(suite?.tasks?.due_today_items || []),
+                            ...(suite?.tasks?.todos || []),
                           ]
                       ).slice(0, 4)
                     ).map((t) => (
@@ -1798,8 +2045,28 @@ export const DailyBriefingPage: React.FC<Props> = ({ enabledApps, onNavigateHash
                       </li>
                     ))}
                   </ul>
-                </div>
-              )}
+                ) : (
+                  <p className="text-[11px] text-slate-500 italic">No open tasks — add one below.</p>
+                )}
+                <form onSubmit={(e) => void handleCreateQuickTask(e)} className="flex items-center gap-1.5 pt-0.5 no-print">
+                  <input
+                    type="text"
+                    value={quickTaskTitle}
+                    onChange={(e) => setQuickTaskTitle(e.target.value)}
+                    placeholder="+ Quick task..."
+                    disabled={creatingTask}
+                    className="flex-1 min-w-0 bg-[#0d1424] border border-slate-800 focus:border-cyan-500/50 px-2 py-1 text-[11px] text-slate-200 placeholder:text-slate-500 outline-none"
+                  />
+                  <button
+                    type="submit"
+                    disabled={creatingTask || !quickTaskTitle.trim()}
+                    className="inline-flex items-center gap-1 border border-cyan-500/40 bg-cyan-950/30 hover:bg-cyan-900/40 px-2 py-1 text-[10.5px] font-semibold text-cyan-200 disabled:opacity-40 transition shrink-0"
+                  >
+                    <Plus className="h-3 w-3" />
+                    <span>Add</span>
+                  </button>
+                </form>
+              </div>
             </section>
           </div>
         </div>
@@ -1870,6 +2137,72 @@ export const DailyBriefingPage: React.FC<Props> = ({ enabledApps, onNavigateHash
                   </div>
                 </div>
 
+                {(alpha?.playbook || alpha?.macro) && (
+                  <div className="border border-slate-800/90 bg-[#0d1424]/70 px-2.5 py-2 space-y-1.5 text-[10.5px]">
+                    {alpha?.playbook && (
+                      <div className="flex flex-wrap items-center justify-between gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => onNavigateHash("#/portfolio")}
+                          className={`font-mono font-semibold px-1.5 py-0.5 border transition ${
+                            alpha.playbook.holdings_cap_status === "over"
+                              ? "border-rose-500/45 bg-rose-950/35 text-rose-200"
+                              : alpha.playbook.holdings_cap_status === "at"
+                              ? "border-amber-500/45 bg-amber-950/30 text-amber-200"
+                              : "border-emerald-500/35 bg-emerald-950/25 text-emerald-200"
+                          }`}
+                          title="Holdings vs Playbook Max Cap"
+                        >
+                          {alpha.playbook.holdings_count}/{alpha.playbook.max_holdings} cap
+                        </button>
+                        <span className="font-mono text-slate-300">
+                          Deployable{" "}
+                          <strong className="text-slate-100">
+                            {fmtMoney(alpha.playbook.deployable_cash_usd)}
+                          </strong>
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => onNavigateHash("#/portfolio")}
+                          title={
+                            alpha.playbook.breaches.length > 0
+                              ? alpha.playbook.breaches.join(" · ")
+                              : "All Investor Playbook guardrails clean"
+                          }
+                          className={`px-1.5 py-0.5 border font-semibold transition ${
+                            alpha.playbook.breach_count > 0
+                              ? "border-rose-500/45 bg-rose-950/35 text-rose-200 hover:bg-rose-900/40"
+                              : "border-emerald-500/35 bg-emerald-950/20 text-emerald-300"
+                          }`}
+                        >
+                          {alpha.playbook.breach_count > 0
+                            ? `${alpha.playbook.breach_count} Breach${alpha.playbook.breach_count > 1 ? "es" : ""}`
+                            : "Playbook OK"}
+                        </button>
+                      </div>
+                    )}
+                    {alpha?.macro?.regime_label && (
+                      <button
+                        type="button"
+                        onClick={() => onNavigateHash("#/macro")}
+                        className="w-full flex items-center justify-between gap-2 pt-1 border-t border-slate-800/70 text-left hover:text-cyan-200 transition"
+                      >
+                        <span className="text-slate-400 truncate">
+                          Macro:{" "}
+                          <strong className="text-cyan-300 font-semibold">{alpha.macro.regime_label}</strong>
+                        </span>
+                        {alpha.macro.tailwind_weight_pct != null && alpha.macro.headwind_weight_pct != null && (
+                          <span className="font-mono text-[10px] shrink-0">
+                            <span className="text-emerald-400">+{Math.round(alpha.macro.tailwind_weight_pct)}% tw</span>
+                            <span className="text-slate-600 mx-1">/</span>
+                            <span className="text-rose-400">{Math.round(alpha.macro.headwind_weight_pct)}% hw</span>
+                          </span>
+                        )}
+                      </button>
+                    )}
+                  </div>
+                )}
+
                 {alpha?.portfolio?.top_movers && alpha.portfolio.top_movers.length > 0 && (
                   <div>
                     <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">
@@ -1899,20 +2232,46 @@ export const DailyBriefingPage: React.FC<Props> = ({ enabledApps, onNavigateHash
 
                 {alpha?.prebuy?.in_buy_zone && alpha.prebuy.in_buy_zone.length > 0 && (
                   <div className="space-y-1.5">
-                    <div className="text-[10px] font-bold uppercase tracking-wider text-emerald-400">
-                      Pre-Buy Trigger Zone ({alpha.prebuy.in_buy_zone_count})
+                    <div className="flex items-center justify-between">
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-400">
+                        Antechamber Strike Zone ({alpha.prebuy.in_buy_zone_count})
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => onNavigateHash("#/prebuy")}
+                        className="text-[10px] text-slate-400 hover:text-emerald-300"
+                      >
+                        Queue →
+                      </button>
                     </div>
                     <div className="flex flex-wrap gap-1.5">
-                      {alpha.prebuy.in_buy_zone.map((pb) => (
-                        <button
-                          key={pb.symbol}
-                          type="button"
-                          onClick={() => onNavigateHash(`#/stock/${pb.symbol}`)}
-                          className="border border-emerald-500/40 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-mono font-semibold text-emerald-200 hover:bg-emerald-500/20"
-                        >
-                          {pb.symbol} @ {fmtPrice(pb.current_price)}
-                        </button>
-                      ))}
+                      {alpha.prebuy.in_buy_zone.map((pb) => {
+                        const swapHash = pb.planned_amount
+                          ? `#/portfolio?swap_buy=${pb.symbol}&swap_amt=${Math.round(pb.planned_amount)}`
+                          : `#/portfolio?swap_buy=${pb.symbol}`;
+                        return (
+                          <div
+                            key={pb.symbol}
+                            className="inline-flex items-center border border-emerald-500/40 bg-emerald-500/10 text-[11px] font-mono"
+                          >
+                            <button
+                              type="button"
+                              onClick={() => onNavigateHash(`#/stock/${pb.symbol}`)}
+                              className="px-2 py-0.5 font-semibold text-emerald-200 hover:bg-emerald-500/20 transition"
+                            >
+                              {pb.symbol} @ {fmtPrice(pb.current_price)}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onNavigateHash(swapHash)}
+                              title={`Launch Swap Simulator for ${pb.symbol}`}
+                              className="border-l border-emerald-500/35 px-1.5 py-0.5 text-[10px] font-sans font-semibold text-cyan-200 hover:bg-cyan-500/20 transition"
+                            >
+                              Swap
+                            </button>
+                          </div>
+                        );
+                      })}
                     </div>
                   </div>
                 )}
@@ -2265,6 +2624,13 @@ export const DailyBriefingPage: React.FC<Props> = ({ enabledApps, onNavigateHash
       <GreatReadReaderModal
         article={activeReadArticle}
         onClose={() => setActiveReadArticle(null)}
+        isSaved={
+          activeReadArticle
+            ? Boolean(activeReadArticle.saved || savedIdSet.has(activeReadArticle.id))
+            : false
+        }
+        onToggleBookmark={(art) => void handleToggleGreatReadBookmark(art)}
+        onMarkedRead={handleMarkedReadLocally}
       />
     </main>
   );

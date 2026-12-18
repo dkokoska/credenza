@@ -24,6 +24,9 @@ interface Props {
   selectedId: string | null;
   selectedClusterKey?: string | null;
   heightClass?: string;
+  topControls?: React.ReactNode;
+  inspectorOverlay?: React.ReactNode;
+  bottomRightBadge?: React.ReactNode;
   onSelectEvent: (ev: ConflictEvent) => void;
   onSelectCluster?: (events: ConflictEvent[], locationName: string, clusterKey: string) => void;
   onSelectSite: (site: StrategicSite) => void;
@@ -85,6 +88,9 @@ export const TacticalMap: React.FC<Props> = ({
   selectedId,
   selectedClusterKey = null,
   heightClass = "h-[65vh] min-h-[540px]",
+  topControls,
+  inspectorOverlay,
+  bottomRightBadge,
   onSelectEvent,
   onSelectCluster,
   onSelectSite,
@@ -527,24 +533,41 @@ export const TacticalMap: React.FC<Props> = ({
 
   return (
     <div
-      className={`relative rounded-xl overflow-hidden border border-slate-800 bg-[#070c17] ${
+      className={`relative isolate z-0 rounded-xl overflow-hidden border border-slate-800 bg-[#070c17] ${
         basemap === "tactical" ? "sitroom-map-dark-tiles" : ""
       }`}
     >
       <div ref={containerRef} className={`w-full ${heightClass} z-0`} />
 
+      {/* Top-Left Floating Layer Controls */}
+      {topControls && (
+        <div
+          onMouseDown={(e) => e.stopPropagation()}
+          onDoubleClick={(e) => e.stopPropagation()}
+          onWheel={(e) => e.stopPropagation()}
+          className="absolute top-3 left-14 right-40 z-[420] pointer-events-none"
+        >
+          <div className="pointer-events-auto inline-flex max-w-full">{topControls}</div>
+        </div>
+      )}
+
       {/* Top-Right Basemap Switcher */}
-      <div className="absolute top-3 right-3 z-[400] inline-flex rounded-lg border border-slate-700/80 bg-slate-950/90 backdrop-blur-sm p-0.5 text-[11px] shadow-lg">
+      <div
+        onMouseDown={(e) => e.stopPropagation()}
+        onDoubleClick={(e) => e.stopPropagation()}
+        className="absolute top-3 right-3 z-[420] inline-flex rounded-lg border border-slate-700/80 bg-slate-950/90 backdrop-blur-sm p-0.5 text-[11px] shadow-lg"
+      >
         {(
           [
-            { id: "tactical", label: "Tactical Dark" },
-            { id: "canvas", label: "Dark Canvas" },
-            { id: "satellite", label: "Satellite" },
+            { id: "tactical", label: "Dark", title: "Tactical Dark basemap" },
+            { id: "canvas", label: "Canvas", title: "Dark Canvas basemap" },
+            { id: "satellite", label: "Sat", title: "Satellite imagery basemap" },
           ] as const
         ).map((m) => (
           <button
             key={m.id}
             type="button"
+            title={m.title}
             onClick={() => setBasemap(m.id)}
             className={`px-2.5 py-1 rounded-md font-medium transition ${
               basemap === m.id
@@ -556,6 +579,18 @@ export const TacticalMap: React.FC<Props> = ({
           </button>
         ))}
       </div>
+
+      {/* Right Floating Target Inspector */}
+      {inspectorOverlay && (
+        <div
+          onMouseDown={(e) => e.stopPropagation()}
+          onDoubleClick={(e) => e.stopPropagation()}
+          onWheel={(e) => e.stopPropagation()}
+          className="absolute top-14 right-3 z-[430] max-w-[calc(100%-1.5rem)]"
+        >
+          {inspectorOverlay}
+        </div>
+      )}
 
       {/* Bottom-Left Tactical Legend */}
       <div className="pointer-events-none absolute bottom-3 left-3 z-[400] bg-slate-950/85 backdrop-blur-sm border border-slate-800 rounded-lg px-3 py-2 text-[10px] text-slate-300 flex flex-wrap items-center gap-3">
@@ -596,6 +631,17 @@ export const TacticalMap: React.FC<Props> = ({
           Clustered Pin
         </span>
       </div>
+
+      {/* Bottom-Right Compact Telemetry Corner Badge */}
+      {bottomRightBadge && (
+        <div
+          onMouseDown={(e) => e.stopPropagation()}
+          onDoubleClick={(e) => e.stopPropagation()}
+          className="absolute bottom-3 right-3 z-[400]"
+        >
+          {bottomRightBadge}
+        </div>
+      )}
     </div>
   );
 };

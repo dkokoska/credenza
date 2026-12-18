@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
-import { ArrowRightCircle, Check, Loader2, ShieldAlert, X } from "lucide-react";
+import { ArrowLeftRight, ArrowRightCircle, Check, Loader2, ShieldAlert, X } from "lucide-react";
 import { api } from "../api";
+import type { SwapSimulatorSeed } from "./SwapSimulatorModal";
 import {
   LeanGuardrailsStrip,
   loadGuardrailPrefs,
@@ -21,6 +22,9 @@ interface Props {
   item: PreBuyItem | null;
   portfolioCash: number;
   existingHolding?: PortfolioHoldingItem;
+  holdingsCount?: number;
+  maxHoldings?: number;
+  onOpenSwapSimulator?: (seed?: Partial<SwapSimulatorSeed>) => void;
   onClose: () => void;
   onPromoted: (res: PreBuyPromoteResponse) => void;
 }
@@ -29,6 +33,9 @@ export const PromoteToPortfolioModal: React.FC<Props> = ({
   item,
   portfolioCash,
   existingHolding,
+  holdingsCount,
+  maxHoldings,
+  onOpenSwapSimulator,
   onClose,
   onPromoted,
 }) => {
@@ -647,6 +654,53 @@ export const PromoteToPortfolioModal: React.FC<Props> = ({
                 </div>
               }
             />
+          )}
+
+          {((!existingHolding &&
+            maxHoldings != null &&
+            holdingsCount != null &&
+            holdingsCount >= maxHoldings) ||
+            (item.no_fly_matches?.length ?? 0) > 0) && (
+            <div className="rounded-lg border border-amber-500/40 bg-amber-950/35 px-3 py-2 text-[11px] text-amber-100 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-start gap-2">
+                <ShieldAlert className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
+                <div>
+                  {!existingHolding && maxHoldings != null && holdingsCount != null && holdingsCount >= maxHoldings && (
+                    <div>
+                      <span className="font-semibold text-amber-200">
+                        Holdings Cap ({holdingsCount}/{maxHoldings}):
+                      </span>{" "}
+                      Opening a new position exceeds your Playbook cap unless paired with a Full Exit.
+                    </div>
+                  )}
+                  {(item.no_fly_matches?.length ?? 0) > 0 && (
+                    <div>
+                      <span className="font-semibold text-rose-200">No-Fly Match:</span>{" "}
+                      {(item.no_fly_matches ?? []).join(", ")}.
+                    </div>
+                  )}
+                </div>
+              </div>
+              {onOpenSwapSimulator && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const planned =
+                      Number(shares) > 0 && Number(avgCost) > 0
+                        ? Math.round(Number(shares) * Number(avgCost))
+                        : item.planned_amount ?? undefined;
+                    const sym = item.symbol;
+                    const sleeve = item.sleeve;
+                    onClose();
+                    onOpenSwapSimulator({ buySymbol: sym, plannedAmount: planned, sleeve });
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-500/20 hover:bg-indigo-500/35 border border-indigo-400/45 text-indigo-100 font-semibold transition shrink-0"
+                >
+                  <ArrowLeftRight className="w-3 h-3" />
+                  Open Swap Simulator
+                </button>
+              )}
+            </div>
           )}
 
           <div className="flex items-center justify-end gap-2 pt-1">

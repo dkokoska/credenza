@@ -34,7 +34,7 @@ import type {
   MacroPredictionMarketItem,
 } from "../types";
 
-type MacroTab = "regime" | "pillars" | "playbook";
+type MacroTab = "brief" | "cycle_odds" | "pillars" | "playbook";
 
 function pmCategoryCls(cat: string): string {
   const c = cat.toLowerCase();
@@ -66,13 +66,12 @@ function fmtUsdCompact(v?: number | null): string | null {
 
 const PredictionMarketsGrid: React.FC<{
   markets: MacroPredictionMarketItem[];
-  compact?: boolean;
-}> = ({ markets, compact = false }) => {
+}> = ({ markets }) => {
   if (!markets || markets.length === 0) {
     return <div className="text-xs text-slate-500">No active macro prediction contracts returned.</div>;
   }
   return (
-    <div className={compact ? "grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-2" : "space-y-2"}>
+    <div className="space-y-2">
       {markets.map((pm, idx) => {
         const prob = Math.max(0, Math.min(100, pm.probability_pct ?? 0));
         const volStr = fmtUsdCompact(pm.volume_usd);
@@ -309,7 +308,7 @@ const CycleClockSvg: React.FC<{ data: MacroHorizonResponse }> = ({ data }) => {
 export const MacroHorizonPage: React.FC<{ onNavigateHash?: (hash: string) => void }> = ({
   onNavigateHash,
 }) => {
-  const [tab, setTab] = useState<MacroTab>("regime");
+  const [tab, setTab] = useState<MacroTab>("brief");
   const [data, setData] = useState<MacroHorizonResponse | null>(null);
   const [forecast, setForecast] = useState<MacroAiForecastResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -372,9 +371,10 @@ export const MacroHorizonPage: React.FC<{ onNavigateHash?: (hash: string) => voi
           activeTab={tab}
           onTabChange={(id) => setTab(id as MacroTab)}
           tabs={[
-            { id: "regime", label: "Regime & Forecast", icon: <Compass className="w-3.5 h-3.5" /> },
-            { id: "pillars", label: "Pillars & Plumbing", icon: <Layers className="w-3.5 h-3.5" /> },
-            { id: "playbook", label: "Macro Playbook", icon: <BookOpen className="w-3.5 h-3.5" /> },
+            { id: "brief", label: "Brief & Forecast", icon: <Sparkles className="w-3.5 h-3.5" /> },
+            { id: "cycle_odds", label: "Cycle & Odds", icon: <Compass className="w-3.5 h-3.5" /> },
+            { id: "pillars", label: "Pillars", icon: <Layers className="w-3.5 h-3.5" /> },
+            { id: "playbook", label: "Playbook", icon: <BookOpen className="w-3.5 h-3.5" /> },
           ]}
         />
         <div className="bg-[#0d1424] border border-slate-800 rounded-xl p-10 text-center text-sm text-slate-400">
@@ -414,10 +414,31 @@ export const MacroHorizonPage: React.FC<{ onNavigateHash?: (hash: string) => voi
         activeTab={tab}
         onTabChange={(id) => setTab(id as MacroTab)}
         tabs={[
-          { id: "regime", label: "Regime & Forecast", icon: <Compass className="w-3.5 h-3.5" /> },
+          {
+            id: "brief",
+            label: "Brief & Forecast",
+            icon: <Sparkles className="w-3.5 h-3.5" />,
+            badge:
+              data.divergences.length > 0 ? (
+                <span className="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/40 text-[10px] font-bold text-amber-300 tabular-nums">
+                  {data.divergences.length} div
+                </span>
+              ) : undefined,
+          },
+          {
+            id: "cycle_odds",
+            label: "Cycle & Odds",
+            icon: <Compass className="w-3.5 h-3.5" />,
+            badge:
+              data.prediction_markets.length > 0 ? (
+                <span className="px-1.5 py-0.5 rounded bg-slate-950/80 text-[10px] text-slate-300 tabular-nums">
+                  {data.prediction_markets.length}
+                </span>
+              ) : undefined,
+          },
           {
             id: "pillars",
-            label: "Pillars & Plumbing",
+            label: "Pillars",
             icon: <Layers className="w-3.5 h-3.5" />,
             badge: (
               <span className="px-1.5 py-0.5 rounded bg-slate-950/80 text-[10px] text-slate-300 tabular-nums">
@@ -425,7 +446,7 @@ export const MacroHorizonPage: React.FC<{ onNavigateHash?: (hash: string) => voi
               </span>
             ),
           },
-          { id: "playbook", label: "Macro Playbook", icon: <BookOpen className="w-3.5 h-3.5" /> },
+          { id: "playbook", label: "Playbook", icon: <BookOpen className="w-3.5 h-3.5" /> },
         ]}
         rightSlot={
           <div className="flex items-center gap-2 pb-1">
@@ -454,8 +475,8 @@ export const MacroHorizonPage: React.FC<{ onNavigateHash?: (hash: string) => voi
         </div>
       )}
 
-      {/* TAB 1: REGIME & FORECAST */}
-      {tab === "regime" && (
+      {/* TAB 1: BRIEF & FORECAST (AI MACRO STRATEGIST ABOVE THE FOLD) */}
+      {tab === "brief" && (
         <div className="space-y-4">
           {/* Divergences Strip */}
           {data.divergences.length > 0 && (
@@ -503,145 +524,77 @@ export const MacroHorizonPage: React.FC<{ onNavigateHash?: (hash: string) => voi
             </div>
           )}
 
-          {/* Cycle Clock + Composite Score & Action Posture */}
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-            <div className="lg:col-span-5 bg-[#0d1424] border border-slate-800 rounded-xl p-4 space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <div>
-                  <div className="text-xs font-bold uppercase tracking-wider text-slate-100">
-                    4-Quadrant Cycle Clock
-                  </div>
-                  <div className="text-[11px] text-cyan-300 font-medium">{data.drift_label}</div>
-                </div>
+          {/* Compact Regime & Action Strip */}
+          <div className="bg-[#0d1424] border border-slate-800 rounded-xl p-3.5 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2 min-w-0">
                 <span className={`px-2 py-0.5 rounded-full border text-[10.5px] font-bold ${qc.badge}`}>
                   {data.quadrant}
                 </span>
+                <span className={`text-lg font-extrabold tabular-nums leading-none ${toneTextCls(data.tone)}`}>
+                  {clamped >= 0 ? `+${clamped}` : clamped}
+                </span>
+                <span className={`px-2 py-0.5 rounded-full border text-[10.5px] font-bold ${toneBadgeCls(data.tone)}`}>
+                  {data.regime_label}
+                </span>
+                <span className="text-[11px] text-cyan-300 font-medium">{data.drift_label}</span>
               </div>
 
-              <CycleClockSvg data={data} />
+              <div className="flex items-center gap-3 text-[11px] shrink-0">
+                <span className="text-slate-400 tabular-nums">{data.action_posture.equity_exposure_band}</span>
+                <button
+                  type="button"
+                  onClick={() => setTab("cycle_odds")}
+                  className="text-cyan-300 hover:text-cyan-200 font-semibold transition"
+                >
+                  Cycle &amp; Odds →
+                </button>
+              </div>
+            </div>
 
-              <div className="grid grid-cols-2 gap-2 text-[11px] tabular-nums">
-                <div className="bg-slate-950/70 border border-slate-800 rounded-lg px-2.5 py-1.5 flex items-center justify-between">
-                  <span className="text-slate-400">Growth Axis</span>
-                  <span className={data.growth_axis >= 0 ? "text-emerald-300 font-bold" : "text-amber-300 font-bold"}>
-                    {data.growth_axis >= 0 ? `+${data.growth_axis}` : data.growth_axis}
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+              <div className="rounded-lg bg-emerald-500/[0.05] border border-emerald-500/25 px-3 py-2 flex items-start gap-2">
+                <TrendingUp className="w-3.5 h-3.5 text-emerald-300 shrink-0 mt-0.5" />
+                <div className="text-[11px] leading-snug text-slate-200">
+                  <span className="font-bold uppercase tracking-wider text-emerald-300 mr-1.5 text-[10px]">
+                    Entry:
                   </span>
+                  {data.action_posture.entry_rule}
                 </div>
-                <div className="bg-slate-950/70 border border-slate-800 rounded-lg px-2.5 py-1.5 flex items-center justify-between">
-                  <span className="text-slate-400">Inflation Axis</span>
-                  <span
-                    className={data.inflation_axis >= 0 ? "text-rose-300 font-bold" : "text-emerald-300 font-bold"}
-                  >
-                    {data.inflation_axis >= 0 ? `+${data.inflation_axis}` : data.inflation_axis}
+              </div>
+              <div className="rounded-lg bg-amber-500/[0.05] border border-amber-500/25 px-3 py-2 flex items-start gap-2">
+                <TrendingDown className="w-3.5 h-3.5 text-amber-300 shrink-0 mt-0.5" />
+                <div className="text-[11px] leading-snug text-slate-200">
+                  <span className="font-bold uppercase tracking-wider text-amber-300 mr-1.5 text-[10px]">
+                    Exit:
                   </span>
+                  {data.action_posture.exit_rule}
                 </div>
               </div>
             </div>
 
-            <div className="lg:col-span-7 bg-[#0d1424] border border-slate-800 rounded-xl p-4 space-y-3.5">
-              <div className="flex items-start justify-between gap-3">
-                <div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-xs font-bold uppercase tracking-wider text-slate-100">
-                      1–3M Macro Regime Score
-                    </span>
-                    <span className={`px-2 py-0.5 rounded-full border text-[10.5px] font-bold ${toneBadgeCls(data.tone)}`}>
-                      {data.regime_label}
-                    </span>
-                  </div>
-                  <p className="text-xs text-slate-400 mt-1 leading-snug">
-                    {data.action_posture.education_summary}
-                  </p>
-                </div>
-                <div className="text-right shrink-0">
-                  <div className={`text-3xl font-extrabold tabular-nums leading-none ${toneTextCls(data.tone)}`}>
-                    {clamped >= 0 ? `+${clamped}` : clamped}
-                  </div>
-                  <div className="text-[10px] text-slate-400 mt-1 whitespace-nowrap">
-                    {data.action_posture.equity_exposure_band}
-                  </div>
-                </div>
-              </div>
-
-              {/* Bipolar Bar */}
-              <div className="relative h-2 rounded-full bg-slate-950 border border-slate-800 overflow-hidden">
-                <div className="absolute left-1/2 top-0 bottom-0 w-px bg-slate-600 z-10" />
-                {clamped >= 0 ? (
-                  <div className="absolute top-0 bottom-0 left-1/2 bg-emerald-400" style={{ width: `${halfPct}%` }} />
-                ) : (
-                  <div className="absolute top-0 bottom-0 right-1/2 bg-rose-400" style={{ width: `${halfPct}%` }} />
-                )}
-              </div>
-
-              {/* 5 Pillar Mini-Grid */}
-              <div className="grid grid-cols-1 sm:grid-cols-5 gap-2">
-                {data.pillars.map((p) => (
-                  <button
-                    key={p.key}
-                    type="button"
-                    onClick={() => setTab("pillars")}
-                    className="text-left rounded-lg bg-slate-950/75 hover:bg-slate-900 border border-slate-800 p-2 transition space-y-1"
-                  >
-                    <div className="text-[10px] text-slate-400 truncate" title={p.name}>
-                      {p.name}
-                    </div>
-                    <div className="flex items-baseline justify-between gap-1">
-                      <span className={`text-sm font-bold tabular-nums ${toneTextCls(p.tone)}`}>
-                        {p.score >= 0 ? `+${p.score}` : p.score}
-                      </span>
-                      <span className="text-[9.5px] text-slate-500">{Math.round(p.weight * 100)}%</span>
-                    </div>
-                    <div className="text-[10px] text-slate-300 truncate">{p.status}</div>
-                  </button>
-                ))}
-              </div>
-
-              {/* Deterministic Entry & Exit Playbook */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
-                <div className="rounded-lg bg-emerald-500/[0.05] border border-emerald-500/25 p-2.5 space-y-1">
-                  <div className="text-[10px] font-bold uppercase tracking-wider text-emerald-300 flex items-center gap-1">
-                    <TrendingUp className="w-3 h-3" />
-                    Algo Entry Rule
-                  </div>
-                  <p className="text-[11px] text-slate-200 leading-snug">{data.action_posture.entry_rule}</p>
-                </div>
-                <div className="rounded-lg bg-amber-500/[0.05] border border-amber-500/25 p-2.5 space-y-1">
-                  <div className="text-[10px] font-bold uppercase tracking-wider text-amber-300 flex items-center gap-1">
-                    <TrendingDown className="w-3 h-3" />
-                    Algo Exit &amp; Stop Rule
-                  </div>
-                  <p className="text-[11px] text-slate-200 leading-snug">{data.action_posture.exit_rule}</p>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          {/* Sector Tailwinds & Headwinds */}
-          <div className="bg-[#0d1424] border border-slate-800 rounded-xl p-4 grid grid-cols-1 md:grid-cols-2 gap-4">
-            <div className="space-y-2">
-              <div className="text-[11px] font-bold uppercase tracking-wider text-emerald-300">
-                {data.quadrant} Favored Sectors (Tailwind)
-              </div>
-              <div className="flex flex-wrap gap-1.5">
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 pt-1 border-t border-slate-800/80 text-[10.5px]">
+              <div className="flex flex-wrap items-center gap-1">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-300 mr-1">
+                  Favored:
+                </span>
                 {data.action_posture.favored_sectors.map((sec) => (
                   <span
                     key={sec}
-                    className="px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/35 text-xs font-semibold text-emerald-200"
+                    className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/35 text-emerald-200 font-semibold"
                   >
                     {sec}
                   </span>
                 ))}
               </div>
-            </div>
-            <div className="space-y-2">
-              <div className="text-[11px] font-bold uppercase tracking-wider text-rose-300">
-                {data.quadrant} Headwind Sectors (Higher Hurdle)
-              </div>
-              <div className="flex flex-wrap gap-1.5">
+              <div className="flex flex-wrap items-center gap-1">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-rose-300 mr-1">
+                  Headwind:
+                </span>
                 {data.action_posture.headwind_sectors.map((sec) => (
                   <span
                     key={sec}
-                    className="px-2.5 py-1 rounded-lg bg-rose-500/15 border border-rose-500/35 text-xs font-semibold text-rose-200"
+                    className="px-2 py-0.5 rounded bg-rose-500/15 border border-rose-500/35 text-rose-200 font-semibold"
                   >
                     {sec}
                   </span>
@@ -650,26 +603,7 @@ export const MacroHorizonPage: React.FC<{ onNavigateHash?: (hash: string) => voi
             </div>
           </div>
 
-          {/* Live Real-Money Prediction Odds Preview */}
-          {data.prediction_markets.length > 0 && (
-            <div className="bg-[#0d1424] border border-slate-800 rounded-xl p-4 space-y-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-bold uppercase tracking-wider text-cyan-300">
-                  Real-Money Macro Odds (Kalshi &amp; Polymarket)
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setTab("pillars")}
-                  className="text-[11px] font-semibold text-cyan-300 hover:text-cyan-200 transition"
-                >
-                  All {data.prediction_markets.length} Contracts →
-                </button>
-              </div>
-              <PredictionMarketsGrid markets={data.prediction_markets.slice(0, 4)} compact />
-            </div>
-          )}
-
-          {/* On-Demand AI Macro Strategist 30-90D Forecast */}
+          {/* On-Demand AI Macro Strategist 30-90D Forecast (Front & Center) */}
           <div className="bg-[#0d1424] border border-cyan-500/30 rounded-xl p-4 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
@@ -787,6 +721,124 @@ export const MacroHorizonPage: React.FC<{ onNavigateHash?: (hash: string) => voi
               </div>
             )}
           </div>
+        </div>
+      )}
+
+      {/* TAB 2: CYCLE & ODDS */}
+      {tab === "cycle_odds" && (
+        <div className="space-y-4">
+          {/* Cycle Clock + Composite Score & Action Posture */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+            <div className="lg:col-span-5 bg-[#0d1424] border border-slate-800 rounded-xl p-4 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <div className="text-xs font-bold uppercase tracking-wider text-slate-100">
+                    4-Quadrant Cycle Clock
+                  </div>
+                  <div className="text-[11px] text-cyan-300 font-medium">{data.drift_label}</div>
+                </div>
+                <span className={`px-2 py-0.5 rounded-full border text-[10.5px] font-bold ${qc.badge}`}>
+                  {data.quadrant}
+                </span>
+              </div>
+
+              <CycleClockSvg data={data} />
+
+              <div className="grid grid-cols-2 gap-2 text-[11px] tabular-nums">
+                <div className="bg-slate-950/70 border border-slate-800 rounded-lg px-2.5 py-1.5 flex items-center justify-between">
+                  <span className="text-slate-400">Growth Axis</span>
+                  <span className={data.growth_axis >= 0 ? "text-emerald-300 font-bold" : "text-amber-300 font-bold"}>
+                    {data.growth_axis >= 0 ? `+${data.growth_axis}` : data.growth_axis}
+                  </span>
+                </div>
+                <div className="bg-slate-950/70 border border-slate-800 rounded-lg px-2.5 py-1.5 flex items-center justify-between">
+                  <span className="text-slate-400">Inflation Axis</span>
+                  <span
+                    className={data.inflation_axis >= 0 ? "text-rose-300 font-bold" : "text-emerald-300 font-bold"}
+                  >
+                    {data.inflation_axis >= 0 ? `+${data.inflation_axis}` : data.inflation_axis}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <div className="lg:col-span-7 bg-[#0d1424] border border-slate-800 rounded-xl p-4 space-y-3.5">
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-xs font-bold uppercase tracking-wider text-slate-100">
+                      1–3M Macro Regime Score
+                    </span>
+                    <span className={`px-2 py-0.5 rounded-full border text-[10.5px] font-bold ${toneBadgeCls(data.tone)}`}>
+                      {data.regime_label}
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-400 mt-1 leading-snug">
+                    {data.action_posture.education_summary}
+                  </p>
+                </div>
+                <div className="text-right shrink-0">
+                  <div className={`text-3xl font-extrabold tabular-nums leading-none ${toneTextCls(data.tone)}`}>
+                    {clamped >= 0 ? `+${clamped}` : clamped}
+                  </div>
+                  <div className="text-[10px] text-slate-400 mt-1 whitespace-nowrap">
+                    {data.action_posture.equity_exposure_band}
+                  </div>
+                </div>
+              </div>
+
+              {/* Bipolar Bar */}
+              <div className="relative h-2 rounded-full bg-slate-950 border border-slate-800 overflow-hidden">
+                <div className="absolute left-1/2 top-0 bottom-0 w-px bg-slate-600 z-10" />
+                {clamped >= 0 ? (
+                  <div className="absolute top-0 bottom-0 left-1/2 bg-emerald-400" style={{ width: `${halfPct}%` }} />
+                ) : (
+                  <div className="absolute top-0 bottom-0 right-1/2 bg-rose-400" style={{ width: `${halfPct}%` }} />
+                )}
+              </div>
+
+              {/* 5 Pillar Mini-Grid */}
+              <div className="grid grid-cols-1 sm:grid-cols-5 gap-2">
+                {data.pillars.map((p) => (
+                  <button
+                    key={p.key}
+                    type="button"
+                    onClick={() => setTab("pillars")}
+                    className="text-left rounded-lg bg-slate-950/75 hover:bg-slate-900 border border-slate-800 p-2 transition space-y-1"
+                  >
+                    <div className="text-[10px] text-slate-400 truncate" title={p.name}>
+                      {p.name}
+                    </div>
+                    <div className="flex items-baseline justify-between gap-1">
+                      <span className={`text-sm font-bold tabular-nums ${toneTextCls(p.tone)}`}>
+                        {p.score >= 0 ? `+${p.score}` : p.score}
+                      </span>
+                      <span className="text-[9.5px] text-slate-500">{Math.round(p.weight * 100)}%</span>
+                    </div>
+                    <div className="text-[10px] text-slate-300 truncate">{p.status}</div>
+                  </button>
+                ))}
+              </div>
+
+              {/* Deterministic Entry & Exit Playbook */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+                <div className="rounded-lg bg-emerald-500/[0.05] border border-emerald-500/25 p-2.5 space-y-1">
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-emerald-300 flex items-center gap-1">
+                    <TrendingUp className="w-3 h-3" />
+                    Algo Entry Rule
+                  </div>
+                  <p className="text-[11px] text-slate-200 leading-snug">{data.action_posture.entry_rule}</p>
+                </div>
+                <div className="rounded-lg bg-amber-500/[0.05] border border-amber-500/25 p-2.5 space-y-1">
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-amber-300 flex items-center gap-1">
+                    <TrendingDown className="w-3 h-3" />
+                    Algo Exit &amp; Stop Rule
+                  </div>
+                  <p className="text-[11px] text-slate-200 leading-snug">{data.action_posture.exit_rule}</p>
+                </div>
+              </div>
+            </div>
+          </div>
 
           {/* Macro Regime History */}
           <div className="bg-[#0d1424] border border-slate-800 rounded-xl p-4 space-y-2.5">
@@ -832,10 +884,77 @@ export const MacroHorizonPage: React.FC<{ onNavigateHash?: (hash: string) => voi
               </div>
             )}
           </div>
+
+          {/* Kalshi/Polymarket Forward Odds & CFTC Positioning Tables */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <div className="bg-[#0d1424] border border-slate-800 rounded-xl p-4 space-y-2.5">
+              <div className="text-xs font-bold uppercase tracking-wider text-cyan-300">
+                Real-Money Prediction Markets (Kalshi &amp; Polymarket)
+              </div>
+              <PredictionMarketsGrid markets={data.prediction_markets} />
+            </div>
+
+            <div className="bg-[#0d1424] border border-slate-800 rounded-xl p-4 space-y-2.5">
+              <div className="text-xs font-bold uppercase tracking-wider text-indigo-300">
+                CFTC Institutional Futures Positioning (% of Open Interest)
+              </div>
+              {data.cftc_positioning.length > 0 ? (
+                <div className="space-y-2">
+                  {data.cftc_positioning.map((c) => (
+                    <div
+                      key={c.key}
+                      className="rounded-lg bg-slate-950/70 border border-slate-800 px-3 py-2 text-xs space-y-1"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold text-slate-200">{c.label}</span>
+                        <span className="text-[10px] text-slate-500">{c.report_date}</span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-3 text-[11px] tabular-nums">
+                        <span className="text-slate-300">
+                          Hedge Funds:{" "}
+                          <strong className={c.lev_net_pct >= 0 ? "text-emerald-300" : "text-rose-300"}>
+                            {c.lev_net_pct >= 0 ? `+${c.lev_net_pct.toFixed(1)}%` : `${c.lev_net_pct.toFixed(1)}%`}
+                          </strong>{" "}
+                          <span className="text-slate-500">
+                            ({c.lev_chg_4w >= 0 ? `+${c.lev_chg_4w.toFixed(1)}` : c.lev_chg_4w.toFixed(1)} 4W)
+                          </span>
+                        </span>
+                        <span className="text-slate-300">
+                          Asset Mgrs:{" "}
+                          <strong className="text-cyan-300">
+                            {c.am_net_pct >= 0 ? `+${c.am_net_pct.toFixed(1)}%` : `${c.am_net_pct.toFixed(1)}%`}
+                          </strong>
+                        </span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="text-xs text-slate-500">CFTC positioning unavailable in current refresh.</div>
+              )}
+
+              {Object.keys(data.oecd_cli || {}).length > 0 && (
+                <div className="pt-2 border-t border-slate-800 flex flex-wrap gap-2 text-[11px]">
+                  {Object.entries(data.oecd_cli).map(([area, cli]) => (
+                    <span
+                      key={area}
+                      className="px-2 py-1 rounded bg-slate-950 border border-slate-800 text-slate-300 tabular-nums"
+                    >
+                      OECD {area}: <strong>{cli.value.toFixed(2)}</strong>{" "}
+                      <span className={cli.delta_3m >= 0 ? "text-emerald-300" : "text-rose-300"}>
+                        ({cli.delta_3m >= 0 ? "+" : ""}
+                        {cli.delta_3m.toFixed(2)})
+                      </span>
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
         </div>
       )}
 
-      {/* TAB 2: PILLARS & PLUMBING */}
+      {/* TAB 3: PILLARS */}
       {tab === "pillars" && (
         <div className="space-y-4">
           {data.pillars.map((pillar) => (
@@ -928,77 +1047,10 @@ export const MacroHorizonPage: React.FC<{ onNavigateHash?: (hash: string) => voi
               </div>
             </section>
           ))}
-
-          {/* Kalshi/Polymarket Forward Odds & CFTC Positioning Tables */}
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            <div className="bg-[#0d1424] border border-slate-800 rounded-xl p-4 space-y-2.5">
-              <div className="text-xs font-bold uppercase tracking-wider text-cyan-300">
-                Real-Money Prediction Markets (Kalshi &amp; Polymarket)
-              </div>
-              <PredictionMarketsGrid markets={data.prediction_markets} />
-            </div>
-
-            <div className="bg-[#0d1424] border border-slate-800 rounded-xl p-4 space-y-2.5">
-              <div className="text-xs font-bold uppercase tracking-wider text-indigo-300">
-                CFTC Institutional Futures Positioning (% of Open Interest)
-              </div>
-              {data.cftc_positioning.length > 0 ? (
-                <div className="space-y-2">
-                  {data.cftc_positioning.map((c) => (
-                    <div
-                      key={c.key}
-                      className="rounded-lg bg-slate-950/70 border border-slate-800 px-3 py-2 text-xs space-y-1"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-semibold text-slate-200">{c.label}</span>
-                        <span className="text-[10px] text-slate-500">{c.report_date}</span>
-                      </div>
-                      <div className="flex flex-wrap items-center gap-3 text-[11px] tabular-nums">
-                        <span className="text-slate-300">
-                          Hedge Funds:{" "}
-                          <strong className={c.lev_net_pct >= 0 ? "text-emerald-300" : "text-rose-300"}>
-                            {c.lev_net_pct >= 0 ? `+${c.lev_net_pct.toFixed(1)}%` : `${c.lev_net_pct.toFixed(1)}%`}
-                          </strong>{" "}
-                          <span className="text-slate-500">
-                            ({c.lev_chg_4w >= 0 ? `+${c.lev_chg_4w.toFixed(1)}` : c.lev_chg_4w.toFixed(1)} 4W)
-                          </span>
-                        </span>
-                        <span className="text-slate-300">
-                          Asset Mgrs:{" "}
-                          <strong className="text-cyan-300">
-                            {c.am_net_pct >= 0 ? `+${c.am_net_pct.toFixed(1)}%` : `${c.am_net_pct.toFixed(1)}%`}
-                          </strong>
-                        </span>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <div className="text-xs text-slate-500">CFTC positioning unavailable in current refresh.</div>
-              )}
-
-              {Object.keys(data.oecd_cli || {}).length > 0 && (
-                <div className="pt-2 border-t border-slate-800 flex flex-wrap gap-2 text-[11px]">
-                  {Object.entries(data.oecd_cli).map(([area, cli]) => (
-                    <span
-                      key={area}
-                      className="px-2 py-1 rounded bg-slate-950 border border-slate-800 text-slate-300 tabular-nums"
-                    >
-                      OECD {area}: <strong>{cli.value.toFixed(2)}</strong>{" "}
-                      <span className={cli.delta_3m >= 0 ? "text-emerald-300" : "text-rose-300"}>
-                        ({cli.delta_3m >= 0 ? "+" : ""}
-                        {cli.delta_3m.toFixed(2)})
-                      </span>
-                    </span>
-                  ))}
-                </div>
-              )}
-            </div>
-          </div>
         </div>
       )}
 
-      {/* TAB 3: MACRO PLAYBOOK (EDUCATION) */}
+      {/* TAB 4: MACRO PLAYBOOK (EDUCATION) */}
       {tab === "playbook" && (
         <div className="space-y-4">
           <div className="bg-[#0d1424] border border-slate-800 rounded-xl p-4 space-y-2">

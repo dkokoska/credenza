@@ -251,6 +251,22 @@ export const coreApi = {
       "/api/system/daily-briefing/great-reads/cycle",
       { method: "POST" }
     ),
+  toggleGreatReadBookmark: (article: import("./types").GreatReadArticle, saved?: boolean) =>
+    request<import("./types").DailyBriefingGreatReads>(
+      "/api/system/daily-briefing/great-reads/bookmark",
+      {
+        method: "POST",
+        body: JSON.stringify({ article, ...(typeof saved === "boolean" ? { saved } : {}) }),
+      }
+    ),
+  updateGreatReadState: (articleId: string, action: "read" | "unread" | "hide" | "unhide") =>
+    request<import("./types").DailyBriefingGreatReads>(
+      "/api/system/daily-briefing/great-reads/state",
+      {
+        method: "POST",
+        body: JSON.stringify({ article_id: articleId, action }),
+      }
+    ),
   getGreatReadReader: (url: string, force = false) => {
     const qs = new URLSearchParams({
       url,

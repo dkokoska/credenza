@@ -36,6 +36,10 @@ import type {
   PortfolioCorrelationResponse,
   PortfolioHistoryResponse,
   PortfolioSummaryResponse,
+  PortfolioSwapExecuteRequest,
+  PortfolioSwapExecuteResponse,
+  PortfolioSwapSimulateRequest,
+  PortfolioSwapSimulateResponse,
   PortfolioTransactionItem,
   PositionSleeve,
   ClosedTradesScorecardResponse,
@@ -49,8 +53,11 @@ import type {
   PtBuilderContextResponse,
   PtBuilderInputs,
   PtBuilderOutput,
+  PtCalibrationAuditItem,
   PtCustomSummaryItem,
+  ScoringCalibrationPreviewResponse,
   ScoringOverviewResponse,
+  ScoringPreviewRequest,
   SecFilingDiffResponse,
   SecFilingsResponse,
   SecQuarterlyFilingsFeedResponse,
@@ -148,6 +155,11 @@ export const api = {
   getSettings: () => request<SettingsModel>("/api/settings"),
   getScoringOverview: (limit = 20) =>
     request<ScoringOverviewResponse>(`/api/settings/scoring-overview?limit=${limit}`),
+  previewScoringCalibration: (payload: ScoringPreviewRequest) =>
+    request<ScoringCalibrationPreviewResponse>("/api/settings/scoring-preview", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
   saveSettings: (settings: SettingsModel) =>
     request<SettingsModel>("/api/settings", {
       method: "PUT",
@@ -341,6 +353,16 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload),
       timeoutMs: 60_000,
+    }),
+  simulatePortfolioSwap: (payload: PortfolioSwapSimulateRequest) =>
+    request<PortfolioSwapSimulateResponse>("/api/portfolio/swap/simulate", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  executePortfolioSwap: (payload: PortfolioSwapExecuteRequest) =>
+    request<PortfolioSwapExecuteResponse>("/api/portfolio/swap/execute", {
+      method: "POST",
+      body: JSON.stringify(payload),
     }),
   updatePortfolioCash: (cash: number, cash_apy_pct?: number) =>
     request<PortfolioSummaryResponse>("/api/portfolio/cash", {
@@ -657,6 +679,8 @@ export const api = {
     }),
   getPtBuilderCustomList: () =>
     request<PtCustomSummaryItem[]>("/api/stocks/pt-builder/custom"),
+  getPtCalibrationAudit: (limit = 15) =>
+    request<PtCalibrationAuditItem[]>(`/api/stocks/pt-builder/audit?limit=${limit}`),
   getPtBuilderContext: (symbol: string, liveRefresh = false) =>
     request<PtBuilderContextResponse>(
       `/api/stocks/pt-builder/${encodeURIComponent(symbol)}${liveRefresh ? "?live_refresh=true" : ""}`

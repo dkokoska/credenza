@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from typing import Any, Dict, List, Optional
 
@@ -114,6 +115,113 @@ def _sanitize_profile(raw: Dict[str, Any]) -> Dict[str, Any]:
         "no_fly_exclusions": _clean_rules(raw_exclusions),
         "playbook_rules": _clean_rules(raw.get("playbook_rules")),
     }
+
+
+_NO_FLY_PREFIX_RE = re.compile(
+    r"^\s*(?:no|avoid|never(?:\s+buy)?|exclude|ban|skip|do\s+not\s+(?:buy|own|hold))\s+",
+    re.IGNORECASE,
+)
+
+_NO_FLY_SYNONYMS: List[tuple[re.Pattern[str], re.Pattern[str]]] = [
+    (
+        re.compile(r"\b(?:chin(?:a|ese)\s*adrs?|china|chinese)\b", re.IGNORECASE),
+        re.compile(r"\b(?:china|chinese|adr|cayman|beijing|shanghai|hong\s+kong)\b", re.IGNORECASE),
+    ),
+    (
+        re.compile(r"\btobacco\b", re.IGNORECASE),
+        re.compile(r"\b(?:tobacco|cigarette|nicotine|vape|smokeless)\b", re.IGNORECASE),
+    ),
+    (
+        re.compile(r"\bcrypto(?:currency)?\b", re.IGNORECASE),
+        re.compile(r"\b(?:crypto|cryptocurrency|bitcoin|blockchain|digital\s+asset)\b", re.IGNORECASE),
+    ),
+    (
+        re.compile(r"\bfossil\s*fuels?\b", re.IGNORECASE),
+        re.compile(r"\b(?:fossil|oil|gas|coal|petroleum|drilling|refining)\b", re.IGNORECASE),
+    ),
+    (
+        re.compile(r"\bbiotech(?:nology)?\b", re.IGNORECASE),
+        re.compile(r"\b(?:biotech|biotechnology)\b", re.IGNORECASE),
+    ),
+    (
+        re.compile(r"\bcannabis\b", re.IGNORECASE),
+        re.compile(r"\b(?:cannabis|marijuana|hemp)\b", re.IGNORECASE),
+    ),
+]
+
+
+def match_no_fly_exclusions(
+    exclusions: List[str],
+    *,
+    symbol: str,
+    name: str = "",
+    sector: str = "",
+    industry: str = "",
+    notes: str = "",
+) -> List[str]:
+    """Return any Playbook No-Fly exclusion rules triggered by a stock's ticker/metadata."""
+    if not exclusions:
+        return []
+    sym_clean = str(symbol or "").strip().upper()
+    haystack = " ".join(
+        part.strip()
+        for part in (symbol or "", name or "", sector or "", industry or "", notes or "")
+        if part and str(part).strip()
+    )
+    matches: List[str] = []
+    seen: set[str] = set()
+
+    for raw_rule in exclusions:
+        rule_orig = str(raw_rule or "").strip()
+        if not rule_orig or rule_orig in seen:
+            continue
+
+        # Strip optional explanatory clauses after `/` or `-` when scanning primary tokens
+        cleaned = _NO_FLY_PREFIX_RE.sub("", rule_orig).strip()
+        primary_clause = re.split(r"\s*/\s*|\s+-\s+|\(", cleaned, maxsplit=1)[0].strip() or cleaned
+
+        hit = False
+        # 1. Exact ticker token match (uppercase 1-5 char ticker tokens in the original rule)
+        if sym_clean:
+            for tok in re.findall(r"\b[A-Z]{1,5}\b", rule_orig):
+                if tok == sym_clean:
+                    hit = True
+                    break
+
+        # 2. Synonym cluster match on full rule text vs metadata haystack
+        if not hit and haystack:
+            for trigger_re, hay_re in _NO_FLY_SYNONYMS:
+                if trigger_re.search(rule_orig) and hay_re.search(haystack):
+                    hit = True
+                    break
+
+        # 3. General word-boundary phrase / keyword match
+        if not hit and haystack:
+            phrase = primary_clause.strip().rstrip(".,;:")
+            if len(phrase) >= 3:
+                phrase_pat = re.compile(rf"\b{re.escape(phrase)}\b", re.IGNORECASE)
+                if phrase_pat.search(haystack):
+                    hit = True
+            if not hit:
+                stop_words = {
+                    "stocks", "stock", "companies", "company", "foreign", "high", "risk",
+                    "sector", "sectors", "names", "trades", "positions", "with", "from",
+                    "into", "that", "only", "more", "than", "less", "over", "under",
+                }
+                keywords = [
+                    w for w in re.findall(r"[A-Za-z0-9]{4,}", primary_clause)
+                    if w.lower() not in stop_words
+                ]
+                for kw in keywords:
+                    if re.search(rf"\b{re.escape(kw)}\b", haystack, re.IGNORECASE):
+                        hit = True
+                        break
+
+        if hit:
+            seen.add(rule_orig)
+            matches.append(rule_orig)
+
+    return matches
 
 
 def _fetch_metis_investing_rules(conn: sqlite3.Connection, limit: int = 12) -> List[str]:

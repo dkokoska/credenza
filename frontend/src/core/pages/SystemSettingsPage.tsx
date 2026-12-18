@@ -5,20 +5,24 @@ import {
   Cpu,
   KeyRound,
   LayoutGrid,
+  Lock,
   Save,
   Server,
+  Shield,
   Wrench,
   X,
 } from "lucide-react";
-import { coreApi } from "../api";
+import { coreApi, notifyAlphaLockChanged } from "../api";
 import { FolderTabShell } from "../components/FolderTabBar";
 import { normalizeCredenzaTheme, type CredenzaThemeId } from "../themes";
 import type {
+  AlphaLockStatus,
   BackgroundJobsStatusResponse,
   LocalLlmProbeResponse,
   MarketRefreshScheduleConfig,
   SystemSettingsResponse,
 } from "../types";
+import { AlphaPinModal } from "../../apps/stocks/components/AlphaPinModal";
 import { AiModelsTab } from "./system/AiModelsTab";
 import { AppsTab } from "./system/AppsTab";
 import { JobsScheduleTab } from "./system/JobsScheduleTab";
@@ -108,6 +112,44 @@ export const SystemSettingsPage = React.forwardRef<SystemSettingsPageHandle, Pro
     const [jobRunNotes, setJobRunNotes] = useState<Record<string, { ok: boolean; text: string }>>({});
     const [probingLocal, setProbingLocal] = useState(false);
     const [localProbe, setLocalProbe] = useState<LocalLlmProbeResponse | null>(null);
+
+    // Alpha Privacy Lock state
+    const [alphaLock, setAlphaLock] = useState<AlphaLockStatus | null>(null);
+    const [pinModalOpen, setPinModalOpen] = useState(false);
+    const [pinToast, setPinToast] = useState<{ tone: "ok" | "err"; message: string } | null>(null);
+    const pinToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+    const showPinToast = useCallback((tone: "ok" | "err", message: string) => {
+      setPinToast({ tone, message });
+      if (pinToastTimerRef.current) clearTimeout(pinToastTimerRef.current);
+      pinToastTimerRef.current = setTimeout(() => setPinToast(null), 3500);
+    }, []);
+
+    useEffect(() => {
+      const syncLock = () => {
+        coreApi
+          .getAlphaLockStatus()
+          .then(setAlphaLock)
+          .catch(() => setAlphaLock({ enabled: false, unlocked: true }));
+      };
+      syncLock();
+      window.addEventListener("alpha:lock-changed", syncLock);
+      return () => {
+        window.removeEventListener("alpha:lock-changed", syncLock);
+        if (pinToastTimerRef.current) clearTimeout(pinToastTimerRef.current);
+      };
+    }, []);
+
+    const handleLockAlpha = useCallback(async () => {
+      try {
+        const st = await coreApi.lockAlpha();
+        setAlphaLock(st);
+        notifyAlphaLockChanged(st);
+        showPinToast("ok", "Alpha locked — PIN required to re-open");
+      } catch (err) {
+        showPinToast("err", err instanceof Error ? err.message : "Failed to lock Alpha");
+      }
+    }, [showPinToast]);
 
     const saveAndCloseRef = useRef<() => Promise<void>>(async () => {
       onExit?.();
@@ -526,6 +568,55 @@ export const SystemSettingsPage = React.forwardRef<SystemSettingsPageHandle, Pro
               </div>
 
               <div className="flex items-center gap-2 shrink-0">
+                {alphaLock?.enabled && alphaLock.unlocked ? (
+                  <div className="inline-flex items-stretch rounded-lg border border-amber-500/35 bg-amber-500/15 overflow-hidden shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => void handleLockAlpha()}
+                      title="Lock Alpha now (requires PIN to re-open)"
+                      className="inline-flex items-center gap-1 px-2.5 py-1 hover:bg-amber-500/25 text-amber-200 text-xs font-semibold transition"
+                    >
+                      <Lock className="w-3.5 h-3.5" />
+                      <span>Lock Alpha</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPinModalOpen(true)}
+                      title="Manage Alpha PIN Lock"
+                      aria-label="Manage Alpha PIN Lock"
+                      className="inline-flex items-center justify-center px-2 border-l border-amber-500/35 hover:bg-amber-500/25 text-amber-200/80 hover:text-amber-100 transition"
+                    >
+                      <Shield className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ) : alphaLock?.enabled && !alphaLock.unlocked ? (
+                  <div className="inline-flex items-stretch rounded-lg border border-amber-500/40 bg-amber-500/15 overflow-hidden shrink-0">
+                    <span className="inline-flex items-center gap-1 px-2.5 py-1 text-amber-300 text-xs font-semibold">
+                      <Lock className="w-3.5 h-3.5" />
+                      <span>Alpha Locked</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setPinModalOpen(true)}
+                      title="Manage Alpha PIN Lock"
+                      aria-label="Manage Alpha PIN Lock"
+                      className="inline-flex items-center justify-center px-2 border-l border-amber-500/35 hover:bg-amber-500/25 text-amber-200/80 hover:text-amber-100 transition"
+                    >
+                      <Shield className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ) : alphaLock ? (
+                  <button
+                    type="button"
+                    onClick={() => setPinModalOpen(true)}
+                    title="Set Alpha PIN Lock"
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-700/80 bg-slate-900/70 hover:bg-slate-800 text-slate-300 hover:text-cyan-300 text-xs font-medium transition"
+                  >
+                    <Shield className="w-3.5 h-3.5" />
+                    <span>Alpha PIN</span>
+                  </button>
+                ) : null}
+
                 {isDirty ? (
                   <span className="hidden sm:inline-flex items-center px-2 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/35 text-[11px] font-medium text-amber-300">
                     Unsaved changes
@@ -582,6 +673,25 @@ export const SystemSettingsPage = React.forwardRef<SystemSettingsPageHandle, Pro
         {errorMsg && (
           <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/35 text-xs text-rose-300">
             {errorMsg}
+          </div>
+        )}
+
+        {pinToast && (
+          <div
+            className={`p-3 rounded-xl border text-xs flex items-center justify-between gap-2 ${
+              pinToast.tone === "ok"
+                ? "bg-emerald-500/10 border-emerald-500/35 text-emerald-300"
+                : "bg-rose-500/10 border-rose-500/35 text-rose-300"
+            }`}
+          >
+            <span>{pinToast.message}</span>
+            <button
+              type="button"
+              onClick={() => setPinToast(null)}
+              className="opacity-70 hover:opacity-100"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
           </div>
         )}
 
@@ -700,11 +810,21 @@ export const SystemSettingsPage = React.forwardRef<SystemSettingsPageHandle, Pro
             onChangeHomeCity={setHomeCity}
             homeAirport={homeAirport}
             onChangeHomeAirport={setHomeAirport}
+            alphaLock={alphaLock}
+            onLockAlpha={() => void handleLockAlpha()}
+            onOpenPinSettings={() => setPinModalOpen(true)}
           />
         )}
 
         {activeTab === "server" && <ServerTab />}
         </div>
+
+        <AlphaPinModal
+          open={pinModalOpen}
+          pinEnabled={Boolean(alphaLock?.enabled)}
+          onClose={() => setPinModalOpen(false)}
+          onSavedToast={showPinToast}
+        />
       </div>
     );
   }

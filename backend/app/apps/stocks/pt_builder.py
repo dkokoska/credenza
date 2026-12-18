@@ -7,9 +7,11 @@ from typing import Any, Dict, List, Optional, Tuple
 import yfinance as yf
 
 from .models import (
+    PtArchetypePreset,
     PtBuilderContextResponse,
     PtBuilderInputs,
     PtBuilderOutput,
+    PtCalibrationAuditItem,
     PtCustomSummaryItem,
     PtExceptionFlag,
     PtMethodInput,
@@ -21,6 +23,7 @@ from .models import (
     PtSensitivityMatrix,
     PtWaterfallStep,
 )
+from .playbook import get_investor_profile
 from .price_target import (
     _clamp,
     _compute_price_target,
@@ -665,6 +668,8 @@ def calculate_pt_preview(
     inputs: PtBuilderInputs,
     algo_base_pt: Optional[float] = None,
     algo_haircut_pct: float = 0.0,
+    min_upside_pct: float = 18.0,
+    min_asymmetry_rr: float = 1.75,
 ) -> PtBuilderOutput:
     methods, raw_blended_pt, unavailable_enabled = _evaluate_methods_for_scale(inputs, 1.0, 0.0)
 
@@ -681,6 +686,12 @@ def calculate_pt_preview(
     asymmetry_rr: Optional[float] = None
     suggested_entry_low: Optional[float] = None
     suggested_entry_high: Optional[float] = None
+    hurdle_max_buy_price: Optional[float] = None
+    hurdle_limiting_factor: Optional[str] = None
+    hurdle_gap_pct: Optional[float] = None
+    hurdle_clears_now: bool = False
+    eff_min_upside = max(0.0, float(min_upside_pct or 0.0))
+    eff_min_rr = max(0.25, float(min_asymmetry_rr or 1.75))
     vs_algo_pct: Optional[float] = None
     vs_street_pct: Optional[float] = None
 
@@ -710,8 +721,24 @@ def calculate_pt_preview(
             upside_to_bull_pct = round((bull_pt - current_price) / current_price, 4)
             asymmetry_rr = _safe_rr(current_price, bear_pt, final_base_pt)
 
-        suggested_entry_low = round(min(bear_pt, final_base_pt * 0.78), 2)
-        suggested_entry_high = round(final_base_pt * 0.85, 2)
+        # Solve exact Playbook Hurdle Max Buy Price clearing both min upside & min R/R
+        p_up = final_base_pt / (1.0 + eff_min_upside / 100.0)
+        p_rr = (final_base_pt + eff_min_rr * bear_pt) / (1.0 + eff_min_rr)
+        hurdle_max_buy_price = round(min(p_up, p_rr), 2)
+        if abs(p_up - p_rr) <= 0.05:
+            hurdle_limiting_factor = "both"
+        elif p_up < p_rr:
+            hurdle_limiting_factor = "upside"
+        else:
+            hurdle_limiting_factor = "rr"
+        if current_price > 0 and hurdle_max_buy_price > 0:
+            hurdle_gap_pct = round((hurdle_max_buy_price - current_price) / current_price, 4)
+            hurdle_clears_now = current_price <= hurdle_max_buy_price + 1e-6
+
+        suggested_entry_high = hurdle_max_buy_price
+        suggested_entry_low = round(min(bear_pt * 1.02, hurdle_max_buy_price * 0.92), 2)
+        if suggested_entry_low > suggested_entry_high:
+            suggested_entry_low = round(hurdle_max_buy_price * 0.92, 2)
 
         if algo_base_pt is not None and algo_base_pt > 0:
             vs_algo_pct = round((final_base_pt - algo_base_pt) / algo_base_pt, 4)
@@ -892,6 +919,12 @@ def calculate_pt_preview(
         asymmetry_rr=asymmetry_rr,
         suggested_entry_low=suggested_entry_low,
         suggested_entry_high=suggested_entry_high,
+        hurdle_max_buy_price=hurdle_max_buy_price,
+        hurdle_min_upside_pct=round(eff_min_upside, 1),
+        hurdle_min_rr=round(eff_min_rr, 2),
+        hurdle_limiting_factor=hurdle_limiting_factor,
+        hurdle_gap_pct=hurdle_gap_pct,
+        hurdle_clears_now=hurdle_clears_now,
         vs_algo_pct=vs_algo_pct,
         vs_street_pct=vs_street_pct,
         methods=methods,
@@ -985,32 +1018,240 @@ def _compute_algo_snapshot_offline(
     )
 
 
+def _detect_valuation_archetype(
+    row: sqlite3.Row,
+    cycle_risk_level: Optional[str],
+    durability_score: Optional[int],
+) -> Tuple[str, str, str]:
+    sector = str(row["sector"] or "").strip()
+    industry = str(row["industry"] or "").strip()
+    sec_l = sector.lower()
+    ind_l = industry.lower()
+    eps_g = _safe_float(row["eps_growth_fwd"])
+    rev_g = _safe_float(row["revenue_fwd"])
+    yield_fwd = _safe_float(row["yield_fwd"])
+    beta = _safe_float(row["beta_24m"])
+
+    is_bank_fin = (
+        ("financial" in sec_l and not any(k in ind_l for k in ("credit services", "financial data", "stock exchanges")))
+        or any(k in ind_l for k in ("bank", "insurance", "mortgage", "reit", "capital markets", "asset management"))
+    )
+    if is_bank_fin:
+        return (
+            "financials",
+            "Financials / Banks",
+            "Financial institutions exclude EV/EBITDA and raw FCF lenses; weighted 80% Forward P/E + 20% Street.",
+        )
+
+    cyc_words = ("semiconductor", "steel", "oil", "gas", "mining", "metal", "auto", "airline", "chemical", "machinery", "equipment")
+    if (
+        cycle_risk_level in ("Elevated", "High")
+        or sec_l in ("energy", "basic materials", "industrials")
+        or any(w in ind_l for w in cyc_words)
+    ):
+        cyc_label = f"{cycle_risk_level} cycle risk" if cycle_risk_level in ("Elevated", "High") else (sector or industry)
+        return (
+            "cyclical",
+            "Cyclical / Industrial",
+            f"Cyclical profile ({cyc_label}): emphasizes mid-cycle EV/EBITDA (35%) and Forward P/E (30%).",
+        )
+
+    if sec_l in ("utilities", "real estate", "consumer defensive") or (
+        yield_fwd is not None and yield_fwd >= 0.032 and (beta is None or beta <= 0.85)
+    ):
+        return (
+            "defensive_income",
+            "Defensive / Income",
+            "Lower-beta cash return profile: balanced FCF/P/E/EV-EBITDA lenses with tighter bear/bull spreads.",
+        )
+
+    if (eps_g is not None and eps_g >= 0.22) or (rev_g is not None and rev_g >= 0.18):
+        return (
+            "high_growth",
+            "High-Growth Secular",
+            "Rapid earnings/revenue compounding: prioritizes FCF Multiple (40%) and Forward P/E (35%) with wider bull band.",
+        )
+
+    return (
+        "compounder_garp",
+        "Compounder / GARP",
+        "Balanced multi-lens GARP weighting across FCF Multiple (40%), Forward P/E (35%), EV/EBITDA (15%), Street (10%).",
+    )
+
+
+def _compute_volatility_spreads(
+    price: float,
+    beta: Optional[float],
+    week52_low: Optional[float],
+    week52_high: Optional[float],
+    cycle_risk_level: Optional[str],
+    archetype_key: str,
+) -> Tuple[float, float]:
+    b = beta if (beta is not None and 0.3 <= beta <= 3.0) else 1.1
+    beta_scale = _clamp(b / 1.1, 0.65, 1.85)
+    if (
+        price > 0
+        and week52_low is not None
+        and week52_high is not None
+        and week52_high > week52_low
+        and week52_low > 0
+    ):
+        range_scale = _clamp(((week52_high - week52_low) / price) / 0.45, 0.65, 1.75)
+        vol_factor = _clamp(0.55 * beta_scale + 0.45 * range_scale, 0.65, 1.65)
+    else:
+        vol_factor = _clamp(beta_scale, 0.65, 1.55)
+
+    bear_spread = round(_clamp(18.0 * vol_factor, 10.0, 38.0), 0)
+    bull_spread = round(_clamp(20.0 * vol_factor, 12.0, 44.0), 0)
+
+    if cycle_risk_level in ("Elevated", "High") or archetype_key == "cyclical":
+        bear_spread = min(38.0, bear_spread + 4.0)
+    if archetype_key == "high_growth":
+        bull_spread = min(44.0, bull_spread + 4.0)
+    elif archetype_key == "defensive_income":
+        bear_spread = max(10.0, bear_spread - 3.0)
+        bull_spread = max(12.0, bull_spread - 3.0)
+    elif archetype_key == "financials":
+        bear_spread = min(38.0, bear_spread + 2.0)
+
+    return float(bear_spread), float(bull_spread)
+
+
+def _build_archetype_presets(
+    raw_peer: PtPeerGroupOption,
+    base_bear_spread: float,
+    base_bull_spread: float,
+) -> List[PtArchetypePreset]:
+    fcf_mult = round(_clamp(raw_peer.median_pcf * 1.15, 8.0, 42.0), 1)
+    pe_mult = round(raw_peer.median_pe, 1)
+    ev_mult = round(raw_peer.median_ev_ebitda, 1)
+
+    return [
+        PtArchetypePreset(
+            key="compounder_garp",
+            label="Compounder / GARP",
+            description="Balanced 40% FCF / 35% P/E / 15% EV-EBITDA / 10% Street.",
+            methods=[
+                PtMethodInput(id="fcf_multiple", label="FCF Multiple", enabled=True, weight=40.0, target_multiple=fcf_mult),
+                PtMethodInput(id="forward_pe", label="Forward P/E", enabled=True, weight=35.0, target_multiple=pe_mult),
+                PtMethodInput(id="ev_ebitda", label="EV / EBITDA", enabled=True, weight=15.0, target_multiple=ev_mult),
+                PtMethodInput(id="street_anchor", label="Street Consensus", enabled=True, weight=10.0, target_multiple=None),
+            ],
+            recommended_bear_spread_pct=round(_clamp(base_bear_spread, 10.0, 38.0), 0),
+            recommended_bull_spread_pct=round(_clamp(base_bull_spread, 12.0, 44.0), 0),
+        ),
+        PtArchetypePreset(
+            key="high_growth",
+            label="High-Growth",
+            description="40% FCF / 35% P/E / 15% EV-EBITDA / 10% Street with wider upside band.",
+            methods=[
+                PtMethodInput(id="fcf_multiple", label="FCF Multiple", enabled=True, weight=40.0, target_multiple=round(_clamp(fcf_mult * 1.05, 10.0, 45.0), 1)),
+                PtMethodInput(id="forward_pe", label="Forward P/E", enabled=True, weight=35.0, target_multiple=round(_clamp(pe_mult * 1.05, 10.0, 42.0), 1)),
+                PtMethodInput(id="ev_ebitda", label="EV / EBITDA", enabled=True, weight=15.0, target_multiple=ev_mult),
+                PtMethodInput(id="street_anchor", label="Street Consensus", enabled=True, weight=10.0, target_multiple=None),
+            ],
+            recommended_bear_spread_pct=round(_clamp(base_bear_spread + 2.0, 10.0, 40.0), 0),
+            recommended_bull_spread_pct=round(_clamp(base_bull_spread + 4.0, 14.0, 46.0), 0),
+        ),
+        PtArchetypePreset(
+            key="cyclical",
+            label="Cyclical",
+            description="35% EV/EBITDA / 30% P/E / 25% FCF / 10% Street for capital-intensive cycles.",
+            methods=[
+                PtMethodInput(id="fcf_multiple", label="FCF Multiple", enabled=True, weight=25.0, target_multiple=round(_clamp(fcf_mult * 0.90, 7.0, 36.0), 1)),
+                PtMethodInput(id="forward_pe", label="Forward P/E", enabled=True, weight=30.0, target_multiple=round(_clamp(pe_mult * 0.90, 8.0, 34.0), 1)),
+                PtMethodInput(id="ev_ebitda", label="EV / EBITDA", enabled=True, weight=35.0, target_multiple=round(_clamp(ev_mult * 0.95, 6.0, 26.0), 1)),
+                PtMethodInput(id="street_anchor", label="Street Consensus", enabled=True, weight=10.0, target_multiple=None),
+            ],
+            recommended_bear_spread_pct=round(_clamp(base_bear_spread + 4.0, 14.0, 40.0), 0),
+            recommended_bull_spread_pct=round(_clamp(base_bull_spread, 14.0, 44.0), 0),
+        ),
+        PtArchetypePreset(
+            key="financials",
+            label="Financials / Banks",
+            description="Disables EV/EBITDA & raw FCF; focuses 80% Forward P/E + 20% Street Consensus.",
+            methods=[
+                PtMethodInput(id="fcf_multiple", label="FCF Multiple", enabled=False, weight=0.0, target_multiple=fcf_mult),
+                PtMethodInput(id="forward_pe", label="Forward P/E", enabled=True, weight=80.0, target_multiple=pe_mult),
+                PtMethodInput(id="ev_ebitda", label="EV / EBITDA", enabled=False, weight=0.0, target_multiple=ev_mult),
+                PtMethodInput(id="street_anchor", label="Street Consensus", enabled=True, weight=20.0, target_multiple=None),
+            ],
+            recommended_bear_spread_pct=round(_clamp(base_bear_spread + 2.0, 12.0, 36.0), 0),
+            recommended_bull_spread_pct=round(_clamp(base_bull_spread, 12.0, 38.0), 0),
+        ),
+        PtArchetypePreset(
+            key="defensive_income",
+            label="Defensive / Income",
+            description="35% FCF / 35% P/E / 20% EV-EBITDA / 10% Street with tighter defensive bands.",
+            methods=[
+                PtMethodInput(id="fcf_multiple", label="FCF Multiple", enabled=True, weight=35.0, target_multiple=fcf_mult),
+                PtMethodInput(id="forward_pe", label="Forward P/E", enabled=True, weight=35.0, target_multiple=pe_mult),
+                PtMethodInput(id="ev_ebitda", label="EV / EBITDA", enabled=True, weight=20.0, target_multiple=ev_mult),
+                PtMethodInput(id="street_anchor", label="Street Consensus", enabled=True, weight=10.0, target_multiple=None),
+            ],
+            recommended_bear_spread_pct=round(_clamp(base_bear_spread - 3.0, 10.0, 30.0), 0),
+            recommended_bull_spread_pct=round(_clamp(base_bull_spread - 3.0, 12.0, 32.0), 0),
+        ),
+    ]
+
+
+def _compute_macro_mos_suggestion(
+    conn: sqlite3.Connection,
+    sector: Optional[str],
+) -> Tuple[Optional[str], Optional[str], float, str]:
+    macro: Optional[Dict[str, Any]] = None
+    stance: Optional[str] = None
+    quad: Optional[str] = None
+    try:
+        from .macro_engine import get_cached_macro_horizon, get_macro_sector_stance
+
+        macro = get_cached_macro_horizon(conn)
+        if isinstance(macro, dict):
+            quad = str(macro.get("quadrant") or "") or None
+            stance = get_macro_sector_stance(sector, macro)
+    except Exception:
+        pass
+
+    if not quad:
+        return None, None, 0.0, "No cached Macro Horizon regime; default 0% MOS buffer."
+
+    base_map = {
+        "Contraction": 8.0,
+        "Stagflation": 6.0,
+        "Reflation": 2.0,
+        "Expansion": 0.0,
+    }
+    suggested = base_map.get(quad, 0.0)
+    parts: List[str] = [f"{quad} (+{suggested:.0f}%)" if suggested > 0 else f"{quad} (0%)"]
+    if stance == "headwind":
+        suggested += 4.0
+        parts.append("Sector Headwind (+4%)")
+    elif stance == "tailwind":
+        suggested = max(0.0, suggested - 2.0)
+        parts.append("Sector Tailwind (-2%)")
+    suggested = round(_clamp(suggested, 0.0, 15.0), 0)
+    return quad, stance, float(suggested), " · ".join(parts)
+
+
 def _default_inputs_from_context(
     raw_peer: PtPeerGroupOption,
     metrics: Dict[str, PtMetricField],
     net_debt_ps: float,
     algo_haircut_pct: float,
+    preset: Optional[PtArchetypePreset] = None,
+    bear_spread_pct: float = 20.0,
+    bull_spread_pct: float = 22.0,
+    macro_mos_pct: float = 0.0,
 ) -> PtBuilderInputs:
     fcf_f = metrics["fcf_per_share"]
     eps_f = metrics["ntm_eps"]
     eb_f = metrics["ebitda_per_share"]
     ws_f = metrics["street_target"]
 
-    return PtBuilderInputs(
-        override_group=raw_peer.key,
-        cyclical_haircut_pct=round(algo_haircut_pct, 1),
-        mos_discount_pct=0.0,
-        haircut_note="",
-        thesis_note="",
-        fcf_per_share=fcf_f.value,
-        fcf_source=fcf_f.source,
-        ntm_eps=eps_f.value,
-        eps_source=eps_f.source,
-        ebitda_per_share=eb_f.value,
-        ebitda_source=eb_f.source,
-        net_debt_per_share=net_debt_ps,
-        street_target=ws_f.value,
-        methods=[
+    methods = (
+        [PtMethodInput(**m.model_dump()) for m in preset.methods]
+        if preset is not None and preset.methods
+        else [
             PtMethodInput(
                 id="fcf_multiple",
                 label="FCF Multiple",
@@ -1039,9 +1280,26 @@ def _default_inputs_from_context(
                 weight=10.0,
                 target_multiple=None,
             ),
-        ],
-        bear_spread_pct=20.0,
-        bull_spread_pct=22.0,
+        ]
+    )
+
+    return PtBuilderInputs(
+        override_group=raw_peer.key,
+        cyclical_haircut_pct=round(algo_haircut_pct, 1),
+        mos_discount_pct=round(_clamp(macro_mos_pct, 0.0, 20.0), 1),
+        haircut_note="",
+        thesis_note="",
+        fcf_per_share=fcf_f.value,
+        fcf_source=fcf_f.source,
+        ntm_eps=eps_f.value,
+        eps_source=eps_f.source,
+        ebitda_per_share=eb_f.value,
+        ebitda_source=eb_f.source,
+        net_debt_per_share=net_debt_ps,
+        street_target=ws_f.value,
+        methods=methods,
+        bear_spread_pct=round(_clamp(bear_spread_pct, 8.0, 45.0), 1),
+        bull_spread_pct=round(_clamp(bull_spread_pct, 10.0, 60.0), 1),
     )
 
 
@@ -1124,17 +1382,49 @@ def load_pt_builder_context(
     is_custom_published = bool(row["model_pt_is_custom"]) and custom_row is not None
     custom_updated_at = str(custom_row["updated_at"]) if custom_row is not None else None
 
+    arch_key, arch_label, arch_reason = _detect_valuation_archetype(row, eff_cycle, eff_dur)
+    rec_bear, rec_bull = _compute_volatility_spreads(
+        price=current_price,
+        beta=_safe_float(row["beta_24m"]),
+        week52_low=_safe_float(row["week52_low"]),
+        week52_high=_safe_float(row["week52_high"]),
+        cycle_risk_level=eff_cycle,
+        archetype_key=arch_key,
+    )
+    presets = _build_archetype_presets(raw_peer_group, rec_bear, rec_bull)
+    matched_preset = next((p for p in presets if p.key == arch_key), presets[0] if presets else None)
+    macro_quad, macro_stance, macro_mos_pct, macro_mos_reason = _compute_macro_mos_suggestion(
+        conn, row["sector"]
+    )
+    profile = get_investor_profile(conn)
+    min_upside_pct = float(profile.get("min_upside_to_base_pct") or 18.0)
+    min_asymmetry_rr = float(profile.get("min_asymmetry_rr") or 1.75)
+
     if custom_row is not None and custom_row["payload_json"]:
         try:
             saved = json.loads(custom_row["payload_json"])
             inputs = PtBuilderInputs(**saved)
         except Exception:
             inputs = _default_inputs_from_context(
-                raw_peer_group, metrics, net_debt_ps, algo_haircut_pct
+                raw_peer_group,
+                metrics,
+                net_debt_ps,
+                algo_haircut_pct,
+                preset=matched_preset,
+                bear_spread_pct=matched_preset.recommended_bear_spread_pct if matched_preset else rec_bear,
+                bull_spread_pct=matched_preset.recommended_bull_spread_pct if matched_preset else rec_bull,
+                macro_mos_pct=macro_mos_pct,
             )
     else:
         inputs = _default_inputs_from_context(
-            raw_peer_group, metrics, net_debt_ps, algo_haircut_pct
+            raw_peer_group,
+            metrics,
+            net_debt_ps,
+            algo_haircut_pct,
+            preset=matched_preset,
+            bear_spread_pct=matched_preset.recommended_bear_spread_pct if matched_preset else rec_bear,
+            bull_spread_pct=matched_preset.recommended_bull_spread_pct if matched_preset else rec_bull,
+            macro_mos_pct=macro_mos_pct,
         )
 
     algo_base = _safe_float((algo_pt or {}).get("base_target"))
@@ -1143,6 +1433,8 @@ def load_pt_builder_context(
         inputs=inputs,
         algo_base_pt=algo_base,
         algo_haircut_pct=algo_haircut_pct,
+        min_upside_pct=min_upside_pct,
+        min_asymmetry_rr=min_asymmetry_rr,
     )
 
     return PtBuilderContextResponse(
@@ -1165,6 +1457,14 @@ def load_pt_builder_context(
         live_refresh_warning=live_warning,
         algo_pt=algo_pt,
         algo_haircut_pct=algo_haircut_pct,
+        detected_archetype_key=arch_key,
+        detected_archetype_label=arch_label,
+        detected_archetype_reason=arch_reason,
+        archetype_presets=presets,
+        macro_quadrant=macro_quad,
+        macro_sector_stance=macro_stance,
+        macro_mos_suggested_pct=macro_mos_pct,
+        macro_mos_reason=macro_mos_reason,
         raw_peer_group=raw_peer_group,
         peer_groups=peer_groups,
         metrics=metrics,
@@ -1199,11 +1499,14 @@ def preview_pt_for_symbol(
         _safe_float(row["pe_fwd"]),
         float(algo_peers.get("peer_median_pe") or 20.0),
     )
+    profile = get_investor_profile(conn)
     return calculate_pt_preview(
         current_price=current_price,
         inputs=inputs,
         algo_base_pt=_safe_float((algo_pt or {}).get("base_target")),
         algo_haircut_pct=algo_haircut_pct,
+        min_upside_pct=float(profile.get("min_upside_to_base_pct") or 18.0),
+        min_asymmetry_rr=float(profile.get("min_asymmetry_rr") or 1.75),
     )
 
 
@@ -1422,6 +1725,125 @@ def list_custom_pts(conn: sqlite3.Connection) -> List[PtCustomSummaryItem]:
             )
         )
     return items
+
+
+def get_pt_calibration_audit(conn: sqlite3.Connection, limit: int = 15) -> List[PtCalibrationAuditItem]:
+    """Identify Portfolio, Antechamber, and Custom PT tickers needing PT calibration review."""
+    lim = max(1, min(50, int(limit)))
+    port_syms = {
+        str(r["symbol"]).upper()
+        for r in conn.execute("SELECT symbol FROM portfolio_holdings").fetchall()
+    }
+    prebuy_syms = {
+        str(r["symbol"]).upper()
+        for r in conn.execute("SELECT symbol FROM prebuy_items").fetchall()
+    }
+    custom_rows = conn.execute(
+        "SELECT symbol, updated_at, payload_json FROM custom_price_targets"
+    ).fetchall()
+    custom_map = {str(r["symbol"]).upper(): dict(r) for r in custom_rows}
+    target_syms = sorted(port_syms | prebuy_syms | set(custom_map.keys()))
+    if not target_syms:
+        return []
+
+    placeholders = ",".join("?" for _ in target_syms)
+    srows = conn.execute(
+        f"""
+        SELECT symbol, yahoo_symbol, name, sector, price, model_base_target,
+               model_pt_is_custom, model_updated_at
+        FROM stocks
+        WHERE symbol IN ({placeholders})
+        """,
+        tuple(target_syms),
+    ).fetchall()
+    now = datetime.now(timezone.utc)
+    items: List[Tuple[int, PtCalibrationAuditItem]] = []
+
+    for r in srows:
+        sym = str(r["symbol"]).upper()
+        yahoo_sym = str(r["yahoo_symbol"] or sym)
+        px = _safe_float(r["price"])
+        base_pt = _safe_float(r["model_base_target"])
+        in_port = sym in port_syms
+        in_pb = sym in prebuy_syms
+        is_custom = bool(r["model_pt_is_custom"]) and sym in custom_map
+
+        c_row = custom_map.get(sym)
+        street_pt: Optional[float] = None
+        if c_row and c_row.get("payload_json"):
+            try:
+                pjson = json.loads(c_row["payload_json"])
+                street_pt = _safe_float(pjson.get("street_target"))
+            except Exception:
+                pass
+        if street_pt is None:
+            ws = _peek_cached_wall_street_details(sym)
+            if ws.get("target_mean") is None and yahoo_sym != sym:
+                ws = _peek_cached_wall_street_details(yahoo_sym)
+            street_pt = _safe_float(ws.get("target_mean"))
+        if street_pt is None:
+            lf = _load_cached_pt_fundamentals(conn, sym)
+            street_pt = _safe_float(lf.get("target_mean"))
+
+        vs_street_pct: Optional[float] = None
+        if base_pt is not None and street_pt is not None and street_pt > 0:
+            vs_street_pct = round((base_pt - street_pt) / street_pt, 4)
+
+        ref_ts = (c_row.get("updated_at") if is_custom and c_row else None) or r["model_updated_at"]
+        days_old: Optional[int] = None
+        if ref_ts:
+            try:
+                dt = datetime.fromisoformat(str(ref_ts).replace("Z", "+00:00"))
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=timezone.utc)
+                days_old = max(0, (now - dt).days)
+            except Exception:
+                days_old = None
+
+        flags: List[str] = []
+        notes: List[str] = []
+        if base_pt is None or base_pt <= 0:
+            flags.append("missing_pt")
+            notes.append("No Model PT")
+        if is_custom and days_old is not None and days_old > 45:
+            flags.append("stale_custom")
+            notes.append(f"Custom PT {days_old}d old")
+        if vs_street_pct is not None and abs(vs_street_pct) >= 0.25:
+            flags.append("wide_street_divergence")
+            notes.append(f"{vs_street_pct * 100:+.0f}% vs Street")
+        if in_pb and px is not None and px > 0 and base_pt is not None and base_pt > 0 and base_pt < px:
+            flags.append("below_spot")
+            notes.append("PT below spot")
+
+        if not flags:
+            continue
+
+        severity = "critical" if ("missing_pt" in flags or "below_spot" in flags) else "warning"
+        priority = (2 if in_port else (1 if in_pb else 0)) * 10 + len(flags) * 3 + (2 if severity == "critical" else 0)
+        items.append(
+            (
+                priority,
+                PtCalibrationAuditItem(
+                    symbol=sym,
+                    name=r["name"],
+                    sector=r["sector"],
+                    price=round(px, 2) if px is not None else None,
+                    in_portfolio=in_port,
+                    in_prebuy=in_pb,
+                    is_custom=is_custom,
+                    model_base_target=round(base_pt, 2) if base_pt is not None else None,
+                    street_target=round(street_pt, 2) if street_pt is not None else None,
+                    vs_street_pct=vs_street_pct,
+                    days_since_update=days_old,
+                    flags=flags,
+                    severity=severity,
+                    summary=" · ".join(notes),
+                ),
+            )
+        )
+
+    items.sort(key=lambda pair: (-pair[0], pair[1].symbol))
+    return [pair[1] for pair in items[:lim]]
 
 
 def apply_custom_pt_overlay(

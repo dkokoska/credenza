@@ -1,5 +1,44 @@
 import React, { useEffect, useState } from "react";
-import { Pause, RotateCcw, Timer as TimerIcon, X } from "lucide-react";
+import { Droplets, Pause, RotateCcw, Timer as TimerIcon, X } from "lucide-react";
+
+const METIS_GLASS_OPACITY_KEY = "credenza_metis_glass_opacity";
+const METIS_GLASS_LAST_FROSTED_KEY = "credenza_metis_glass_last_frosted";
+const MIN_GLASS_OPACITY = 15;
+const MAX_GLASS_OPACITY = 65;
+const DEFAULT_GLASS_OPACITY = 45;
+
+function clampFrostedOpacity(val: number): number {
+  return Math.min(MAX_GLASS_OPACITY, Math.max(MIN_GLASS_OPACITY, Math.round(val)));
+}
+
+function loadGlassOpacity(): number {
+  try {
+    const raw = localStorage.getItem(METIS_GLASS_OPACITY_KEY);
+    if (raw != null) {
+      const n = Number(raw);
+      if (Number.isFinite(n)) {
+        if (Math.round(n) >= 100) return 100;
+        return clampFrostedOpacity(n);
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return DEFAULT_GLASS_OPACITY;
+}
+
+function loadLastFrostedOpacity(): number {
+  try {
+    const raw = localStorage.getItem(METIS_GLASS_LAST_FROSTED_KEY);
+    if (raw != null) {
+      const n = Number(raw);
+      if (Number.isFinite(n) && n < 100) return clampFrostedOpacity(n);
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return DEFAULT_GLASS_OPACITY;
+}
 import { metisApi } from "../metis/api";
 import { useMetisController } from "../metis/useMetisController";
 import { MetisQuickBar } from "./MetisQuickBar";
@@ -31,6 +70,45 @@ export const MetisGlobalWidget: React.FC<Props> = ({
   const [quickBarOpen, setQuickBarOpen] = useState(false);
   const [requestedTab, setRequestedTab] = useState<{ tab: MetisTab; seq: number } | null>(null);
   const [, setTickNow] = useState(() => Date.now());
+  const [glassOpacity, setGlassOpacity] = useState<number>(() => loadGlassOpacity());
+  const [lastFrosted, setLastFrosted] = useState<number>(() => loadLastFrostedOpacity());
+
+  const updateGlassOpacity = (nextRaw: number) => {
+    if (nextRaw >= 100) {
+      setGlassOpacity(100);
+      try {
+        localStorage.setItem(METIS_GLASS_OPACITY_KEY, "100");
+      } catch {
+        // ignore storage errors
+      }
+      return;
+    }
+    const clamped = clampFrostedOpacity(nextRaw);
+    setGlassOpacity(clamped);
+    setLastFrosted(clamped);
+    try {
+      localStorage.setItem(METIS_GLASS_OPACITY_KEY, String(clamped));
+      localStorage.setItem(METIS_GLASS_LAST_FROSTED_KEY, String(clamped));
+    } catch {
+      // ignore storage errors
+    }
+  };
+
+  const toggleGlassMode = () => {
+    if (glassOpacity < 100) {
+      updateGlassOpacity(100);
+    } else {
+      updateGlassOpacity(lastFrosted);
+    }
+  };
+
+  const isFrosted = glassOpacity < 100;
+  const glassCardAlpha = isFrosted ? Math.min(82, glassOpacity + 15) : 100;
+  const glassStyle = {
+    "--metis-glass-alpha": `${glassOpacity}%`,
+    "--metis-glass-card-alpha": `${glassCardAlpha}%`,
+    "--metis-glass-blur": isFrosted ? "22px" : "0px",
+  } as React.CSSProperties;
 
   const controller = useMetisController({
     surface: "main",
@@ -191,23 +269,60 @@ export const MetisGlobalWidget: React.FC<Props> = ({
         }}
         controller={controller}
         onNavigateMain={onNavigateHash}
+        glassOpacity={glassOpacity}
       />
 
       {/* Slide-out Metis Drawer */}
       {open && (
-        <div className="fixed inset-y-3 right-3 z-50 w-[min(94vw,520px)] rounded-2xl bg-[#0b1120]/98 border border-slate-700/80 shadow-2xl backdrop-blur-xl flex flex-col p-4">
-          <div className="flex items-center justify-between pb-2 mb-1 border-b border-slate-800/80 shrink-0">
-            <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+        <div
+          style={glassStyle}
+          data-metis-glass={isFrosted ? "on" : "off"}
+          className="metis-glass-surface fixed inset-y-3 right-3 z-50 w-[min(94vw,520px)] rounded-2xl border border-white/15 flex flex-col p-4 transition-[background-color,backdrop-filter] duration-200"
+        >
+          <div className="flex items-center justify-between gap-2 pb-2 mb-1 border-b border-slate-800/80 shrink-0">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 truncate">
               Credenza Suite Mentor · Ctrl+K Quick-Bar
             </span>
-            <button
-              type="button"
-              onClick={() => setOpen(false)}
-              title="Minimize Metis drawer"
-              className="p-1 rounded-lg text-slate-400 hover:text-slate-100 hover:bg-slate-800"
-            >
-              <X className="w-4 h-4" />
-            </button>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <div
+                className="inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded-lg border border-slate-700/70 bg-slate-900/60"
+                title={isFrosted ? `Frosted glass (${glassOpacity}%) — click icon for Solid` : "Solid surface — click icon for Frosted Glass"}
+              >
+                <button
+                  type="button"
+                  onClick={toggleGlassMode}
+                  aria-label={isFrosted ? "Switch Metis to solid surface" : "Switch Metis to frosted glass"}
+                  className={`p-0.5 rounded transition ${
+                    isFrosted
+                      ? "text-cyan-300 hover:text-cyan-200"
+                      : "text-slate-400 hover:text-slate-200"
+                  }`}
+                >
+                  <Droplets className="w-3.5 h-3.5" />
+                </button>
+                <input
+                  type="range"
+                  min={MIN_GLASS_OPACITY}
+                  max={MAX_GLASS_OPACITY}
+                  step={1}
+                  value={isFrosted ? glassOpacity : lastFrosted}
+                  onChange={(e) => updateGlassOpacity(Number(e.target.value))}
+                  aria-label="Metis background opacity"
+                  className="w-14 sm:w-16 h-1 accent-violet-400 cursor-pointer"
+                />
+                <span className="font-mono text-[10px] text-slate-300 tabular-nums w-7 text-right">
+                  {isFrosted ? `${glassOpacity}%` : "Solid"}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setOpen(false)}
+                title="Minimize Metis drawer"
+                className="p-1 rounded-lg text-slate-400 hover:text-slate-100 hover:bg-slate-800"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
           </div>
           <div className="flex-1 min-h-0">
             <MetisWorkspacePanel

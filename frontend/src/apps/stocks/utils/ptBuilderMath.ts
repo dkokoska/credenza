@@ -175,7 +175,9 @@ export function calculatePtPreviewLocal(
   currentPrice: number,
   inputs: PtBuilderInputs,
   algoBasePt: number | null = null,
-  algoHaircutPct = 0
+  algoHaircutPct = 0,
+  minUpsidePct = 18,
+  minAsymmetryRr = 1.75
 ): PtBuilderOutput {
   const { methods, rawBlendedPt, unavailableEnabled } = evaluateMethodsForScale(inputs, 1, 0);
   const haircutPct = clamp(Number(inputs.cyclical_haircut_pct || 0), 0, 60);
@@ -191,6 +193,12 @@ export function calculatePtPreviewLocal(
   let asymmetryRr: number | null = null;
   let suggestedEntryLow: number | null = null;
   let suggestedEntryHigh: number | null = null;
+  let hurdleMaxBuyPrice: number | null = null;
+  let hurdleLimitingFactor: string | null = null;
+  let hurdleGapPct: number | null = null;
+  let hurdleClearsNow = false;
+  const effMinUpside = Math.max(0, Number(minUpsidePct || 0));
+  const effMinRr = Math.max(0.25, Number(minAsymmetryRr || 1.75));
   let vsAlgoPct: number | null = null;
   let vsStreetPct: number | null = null;
   let waterfall: PtWaterfallStep[] = [];
@@ -220,8 +228,23 @@ export function calculatePtPreviewLocal(
       asymmetryRr = safeRr(currentPrice, bearPt, finalBasePt);
     }
 
-    suggestedEntryLow = round2(Math.min(bearPt, finalBasePt * 0.78));
-    suggestedEntryHigh = round2(finalBasePt * 0.85);
+    const pUp = finalBasePt / (1 + effMinUpside / 100);
+    const pRr = (finalBasePt + effMinRr * bearPt) / (1 + effMinRr);
+    hurdleMaxBuyPrice = round2(Math.min(pUp, pRr));
+    if (Math.abs(pUp - pRr) <= 0.05) hurdleLimitingFactor = "both";
+    else if (pUp < pRr) hurdleLimitingFactor = "upside";
+    else hurdleLimitingFactor = "rr";
+
+    if (currentPrice > 0 && hurdleMaxBuyPrice > 0) {
+      hurdleGapPct = round4((hurdleMaxBuyPrice - currentPrice) / currentPrice);
+      hurdleClearsNow = currentPrice <= hurdleMaxBuyPrice + 1e-6;
+    }
+
+    suggestedEntryHigh = hurdleMaxBuyPrice;
+    suggestedEntryLow = round2(Math.min(bearPt * 1.02, hurdleMaxBuyPrice * 0.92));
+    if (suggestedEntryLow > suggestedEntryHigh) {
+      suggestedEntryLow = round2(hurdleMaxBuyPrice * 0.92);
+    }
 
     if (algoBasePt != null && algoBasePt > 0) {
       vsAlgoPct = round4((finalBasePt - algoBasePt) / algoBasePt);
@@ -388,6 +411,12 @@ export function calculatePtPreviewLocal(
     asymmetry_rr: asymmetryRr,
     suggested_entry_low: suggestedEntryLow,
     suggested_entry_high: suggestedEntryHigh,
+    hurdle_max_buy_price: hurdleMaxBuyPrice,
+    hurdle_min_upside_pct: round1(effMinUpside),
+    hurdle_min_rr: round2(effMinRr),
+    hurdle_limiting_factor: hurdleLimitingFactor,
+    hurdle_gap_pct: hurdleGapPct,
+    hurdle_clears_now: hurdleClearsNow,
     vs_algo_pct: vsAlgoPct,
     vs_street_pct: vsStreetPct,
     methods,

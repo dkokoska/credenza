@@ -1,14 +1,14 @@
 import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { LayoutDashboard, LayoutGrid, X } from "lucide-react";
-import { coreApi, notifyAlphaLockChanged } from "../../core/api";
+import { coreApi } from "../../core/api";
 import type { AppShellProps } from "../../core/types";
 import { FolderTabShell } from "../../core/components/FolderTabBar";
 import { StandardAgentWorkspace } from "../../core/components/StandardAgentWorkspace";
 import { api } from "./api";
 import { AcademyMetricDrawer, type AcademyMetricContext } from "./components/AcademyMetricDrawer";
-import { AlphaPinModal } from "./components/AlphaPinModal";
 import { BenchmarkBar } from "./components/BenchmarkBar";
 import { PreBuyDrawer } from "./components/PreBuyDrawer";
+import { SwapSimulatorModal, type SwapSimulatorSeed } from "./components/SwapSimulatorModal";
 import type { AcademySubTab } from "./pages/AlphaAcademyPage";
 import { DashboardPage } from "./pages/DashboardPage";
 import { HomePage } from "./pages/HomePage";
@@ -16,6 +16,8 @@ import type { MarketPulseTab } from "./pages/MarketPulsePage";
 import type {
   OpeningTapeSignal,
   PortfolioHoldingItem,
+  PortfolioSwapExecuteResponse,
+  PositionSleeve,
   PreBuyItem,
   PreBuyPromoteResponse,
   PreBuyStage,
@@ -164,8 +166,6 @@ export const StocksApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
   const [priceRefreshVersion, setPriceRefreshVersion] = useState(0);
   const [portfolioVersion, setPortfolioVersion] = useState(0);
   const [pollIntervalMs, setPollIntervalMs] = useState(60_000);
-  const [alphaPinEnabled, setAlphaPinEnabled] = useState(false);
-  const [pinModalOpen, setPinModalOpen] = useState(false);
   const [academyDrawer, setAcademyDrawer] = useState<AcademyMetricContext | null>(null);
   const [academySeed, setAcademySeed] = useState<{
     subTab?: AcademySubTab;
@@ -208,34 +208,24 @@ export const StocksApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
   const btcHydratedRef = useRef(false);
   const mutationSeqRef = useRef(0);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastSwapHashRef = useRef<string>("");
+  const [swapSimSeed, setSwapSimSeed] = useState<SwapSimulatorSeed | null>(null);
+
+  const openSwapSimulator = useCallback((seed?: Partial<SwapSimulatorSeed>) => {
+    setSwapSimSeed({
+      buySymbol: seed?.buySymbol,
+      sellSymbol: seed?.sellSymbol,
+      plannedAmount: seed?.plannedAmount,
+      sleeve: seed?.sleeve,
+      nonce: Date.now(),
+    });
+  }, []);
 
   const showToast = useCallback((tone: "ok" | "err", message: string) => {
     setRefreshToast({ tone, message });
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     toastTimerRef.current = setTimeout(() => setRefreshToast(null), 4500);
   }, []);
-
-  useEffect(() => {
-    const syncLock = () => {
-      coreApi
-        .getAlphaLockStatus()
-        .then((st) => setAlphaPinEnabled(Boolean(st.enabled)))
-        .catch(() => undefined);
-    };
-    syncLock();
-    const onLockEvent = () => syncLock();
-    window.addEventListener("alpha:lock-changed", onLockEvent);
-    return () => window.removeEventListener("alpha:lock-changed", onLockEvent);
-  }, []);
-
-  const handleLockAlpha = useCallback(async () => {
-    try {
-      const st = await coreApi.lockAlpha();
-      notifyAlphaLockChanged(st);
-    } catch (err) {
-      showToast("err", err instanceof Error ? err.message : "Failed to lock Alpha");
-    }
-  }, [showToast]);
 
   const selectedSymbol = useMemo(() => {
     const clean = (hash || "").trim().split("?")[0].replace(/\/+$/, "");
@@ -275,6 +265,21 @@ export const StocksApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
       const targetSym = m ? decodeURIComponent(m[1]).trim().toUpperCase() : qSym;
       if (targetSym) {
         setPtBuilderSeed((prev) => ({ symbol: targetSym, nonce: (prev?.nonce ?? 0) + 1 }));
+      }
+    } else if (/^#\/portfolio$/i.test(pathOnly) && queryStr) {
+      const params = new URLSearchParams(queryStr);
+      const buySym = params.get("swap_buy")?.trim().toUpperCase() || undefined;
+      const sellSym = params.get("swap_sell")?.trim().toUpperCase() || undefined;
+      const rawAmt = params.get("swap_amt");
+      const parsedAmt = rawAmt ? Number(rawAmt) : undefined;
+      if ((buySym || sellSym) && trimmed !== lastSwapHashRef.current) {
+        lastSwapHashRef.current = trimmed;
+        setSwapSimSeed({
+          buySymbol: buySym,
+          sellSymbol: sellSym,
+          plannedAmount: parsedAmt && Number.isFinite(parsedAmt) && parsedAmt > 0 ? parsedAmt : undefined,
+          nonce: Date.now(),
+        });
       }
     } else if (/^#\/prebuy$/i.test(pathOnly)) {
       const qt = new URLSearchParams(queryStr || "").get("tab");
@@ -660,6 +665,26 @@ export const StocksApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
     [loadWatchlistAndBenchmarks]
   );
 
+  const handleSwapExecuted = useCallback(
+    (res: PortfolioSwapExecuteResponse) => {
+      mutationSeqRef.current += 1;
+      const map: Record<string, PortfolioHoldingItem> = {};
+      for (const h of res.portfolio.holdings) {
+        map[h.symbol] = h;
+      }
+      setOwnedMap(map);
+      if (res.prebuy) {
+        setPrebuy(res.prebuy);
+      }
+      setPortfolioVersion((v) => v + 1);
+      setSwapSimSeed(null);
+      showToast("ok", res.summary || "Executed portfolio swap");
+      void loadAlerts();
+      void loadWatchlistAndBenchmarks();
+    },
+    [loadAlerts, loadWatchlistAndBenchmarks, showToast]
+  );
+
   return (
     <>
       <BenchmarkBar
@@ -677,9 +702,6 @@ export const StocksApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
         onDismissAllAlerts={handleDismissAllAlerts}
         onNavigateTab={navigateStockTab}
         onOpenMarkets={() => navigateStockTab("markets")}
-        alphaPinEnabled={alphaPinEnabled}
-        onLockAlpha={() => void handleLockAlpha()}
-        onOpenPinSettings={() => setPinModalOpen(true)}
       />
 
       {refreshToast && (
@@ -781,6 +803,7 @@ export const StocksApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
                 onSelectStock={openStockDetail}
                 onCompareSymbols={openCompareWith}
                 onOpenPlaybook={openPlaybook}
+                onOpenSwapSimulator={openSwapSimulator}
                 onOpenMacroHorizon={() => onNavigateHash("#/macro")}
                 onPortfolioChanged={handlePortfolioChanged}
               />
@@ -806,6 +829,7 @@ export const StocksApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
                 onSelectStock={openStockDetail}
                 onCompareSymbols={openCompareWith}
                 onOpenPlaybook={openPlaybook}
+                onOpenSwapSimulator={openSwapSimulator}
                 onOpenMacroHorizon={() => onNavigateHash("#/macro")}
                 onStagePreBuy={handleStagePreBuy}
                 onStageAndAutoPlan={handleStageAndAutoPlan}
@@ -902,6 +926,7 @@ export const StocksApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
                 initialSymbol={ptBuilderSeed?.symbol}
                 openNonce={ptBuilderSeed?.nonce}
                 onSelectStock={openStockDetail}
+                onOpenSwapSimulator={openSwapSimulator}
                 onOpenMacroHorizon={() => onNavigateHash("#/macro")}
                 onPtPublished={async () => {
                   await Promise.all([loadWatchlistAndBenchmarks(), handlePortfolioChanged()]);
@@ -985,11 +1010,25 @@ export const StocksApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
         }
       />
 
-      <AlphaPinModal
-        open={pinModalOpen}
-        pinEnabled={alphaPinEnabled}
-        onClose={() => setPinModalOpen(false)}
-        onSavedToast={showToast}
+      <SwapSimulatorModal
+        open={swapSimSeed !== null}
+        seed={swapSimSeed}
+        holdings={Object.values(ownedMap)}
+        prebuyItems={prebuy?.items ?? []}
+        watchlist={stocks}
+        onClose={() => setSwapSimSeed(null)}
+        onExecuted={handleSwapExecuted}
+        onStageInPreBuy={async (symbol, sleeve?: PositionSleeve) => {
+          mutationSeqRef.current += 1;
+          const updated = await api.upsertPreBuy({
+            symbol,
+            stage: "ready",
+            sleeve: sleeve ?? "core",
+          });
+          setPrebuy(updated);
+          showToast("ok", `Staged ${symbol} in Antechamber`);
+          void loadAlerts();
+        }}
       />
     </>
   );

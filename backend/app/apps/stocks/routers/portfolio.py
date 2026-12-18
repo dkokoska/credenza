@@ -16,6 +16,10 @@ from ..models import (
     PortfolioHoldingUpdate,
     HoldingSleeveUpdate,
     PortfolioSummaryResponse,
+    PortfolioSwapExecuteRequest,
+    PortfolioSwapExecuteResponse,
+    PortfolioSwapSimulateRequest,
+    PortfolioSwapSimulateResponse,
     PortfolioTradeRequest,
     PortfolioTransactionItem,
     PortfolioTransactionMetaUpdate,
@@ -25,6 +29,7 @@ from ..portfolio import (
     auto_plan_portfolio_levels,
     delete_holding,
     delete_transaction,
+    execute_portfolio_swap,
     execute_trade,
     generate_portfolio_review,
     get_cached_portfolio_review,
@@ -33,6 +38,7 @@ from ..portfolio import (
     get_portfolio_history,
     get_portfolio_summary,
     list_transactions,
+    simulate_portfolio_swap,
     update_holding,
     update_holding_sleeve,
     update_portfolio_cash,
@@ -165,6 +171,28 @@ def auto_plan_holdings_levels(
             atr_multiplier=payload.atr_multiplier,
             overwrite=payload.overwrite,
         )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.post("/swap/simulate", response_model=PortfolioSwapSimulateResponse)
+def preview_portfolio_swap(payload: PortfolioSwapSimulateRequest):
+    conn = get_connection()
+    try:
+        return simulate_portfolio_swap(conn, payload)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.post("/swap/execute", response_model=PortfolioSwapExecuteResponse)
+def run_portfolio_swap(payload: PortfolioSwapExecuteRequest):
+    conn = get_connection()
+    try:
+        return execute_portfolio_swap(conn, payload)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     finally:

@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 import json
 import math
+import re
 import sqlite3
 import threading
 import time
@@ -2368,4 +2369,49 @@ def resolve_and_manage_task(
         return {"status": "deleted", "deleted_id": target["id"], "title": target["title"]}
 
     raise ValueError(f"Unsupported task action '{action}'.")
+
+
+def complete_task_by_ref(conn: sqlite3.Connection, ref: str) -> Optional[Dict[str, Any]]:
+    """Find an open task by numeric ID (or `#id`) or title substring and mark it done."""
+    raw = (ref or "").strip()
+    if not raw:
+        return None
+    m_id = re.match(r"^#?(\d+)$", raw)
+    target: Optional[Dict[str, Any]] = None
+    if m_id:
+        target = get_task(conn, int(m_id.group(1)))
+    if target is None:
+        row = conn.execute(
+            "SELECT * FROM metis_tasks WHERE status = 'open' AND (LOWER(title) = LOWER(?) OR LOWER(title) LIKE LOWER(?)) ORDER BY id DESC LIMIT 1",
+            (raw, f"%{raw}%"),
+        ).fetchone()
+        if row:
+            target = _row_to_task(row)
+    if target is None:
+        target = _find_target_task(conn, match_query=raw)
+    if target is None:
+        return None
+    return update_task(conn, target["id"], status="done")
+
+
+def bulk_triage_tasks(conn: sqlite3.Connection, action: str) -> Dict[str, Any]:
+    """Perform one-click bulk triage actions (`clear_done` or `defer_overdue`)."""
+    act = (action or "").strip().lower()
+    affected = 0
+    if act == "clear_done":
+        cur = conn.execute("DELETE FROM metis_tasks WHERE status = 'done'")
+        affected = int(cur.rowcount or 0)
+        conn.commit()
+    elif act == "defer_overdue":
+        overdue_open = [t for t in list_tasks(conn, status="open", limit=200) if t.get("is_overdue")]
+        for t in overdue_open:
+            snooze_task(conn, int(t["id"]), "tomorrow")
+            affected += 1
+    else:
+        raise ValueError(f"Unsupported bulk task action '{action}'.")
+    return {
+        "action": act,
+        "affected": affected,
+        "tasks": list_tasks(conn, status="all", limit=100),
+    }
 

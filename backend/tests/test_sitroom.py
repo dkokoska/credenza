@@ -101,8 +101,10 @@ def test_sitroom_schema_seeds_defaults(sitroom_client):
     r_ch = client.get("/api/sitroom/youtube/channels")
     assert r_ch.status_code == 200
     channels = r_ch.json()
-    assert len(channels) == 6
+    assert len(channels) == 14
     assert any(c["name"] == "Perun" for c in channels)
+    assert any(c["name"] == "What's Going on With Shipping?" for c in channels)
+    assert any(c["name"] == "Sub Brief" for c in channels)
 
 
 def test_sitroom_map_and_geocoding(sitroom_client, monkeypatch):
@@ -3199,7 +3201,308 @@ def test_sitroom_reliefweb_rss_parsing_and_kyiv_independent_migration(tmp_path, 
         conn.close()
 
 
+def test_sitroom_local_video_summaries_job_and_downstream_wiring(sitroom_client, monkeypatch):
+    from datetime import datetime, timezone
+
+    from app.apps.sitroom import ai_brief, intel, polymarket, schema, youtube_feed
+    from app.core import agent_toolkits, registry
+
+    db_file, client = sitroom_client
+
+    # 1. Verify sitroom_video_summaries scheduler job metadata
+    job_def = next(j for j in registry.list_registered_jobs() if j.id == "sitroom_video_summaries")
+    assert job_def.default_enabled is True
+    assert job_def.requires_local_llm is True
+    assert job_def.lane == "batch_gpu"
+
+    # 2. Deleting a seeded YouTube channel sticks across init_sitroom_schema re-runs
+    r_del = client.delete("/api/sitroom/youtube/channels/UCXW9oUSOwt7mcTT5d_5hQcA")
+    assert r_del.status_code == 200
+    conn = database.get_connection(db_file)
+    try:
+        schema.init_sitroom_schema(conn)
+        ch_rows = conn.execute("SELECT channel_id FROM sitroom_youtube_channels").fetchall()
+        assert len(ch_rows) == 13
+        assert all(r["channel_id"] != "UCXW9oUSOwt7mcTT5d_5hQcA" for r in ch_rows)
+
+        # 3. Mock Atom feeds + transcripts + local LLM for batch runner
+        now_pub = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        def fake_atom_fetch(ch):
+            if ch["channel_id"] == "UCT_yBgKSiwb3WP4ACPnF5nA":
+                return [
+                    {
+                        "video_id": "vidNoTx0001",
+                        "title": "No captions shipping update",
+                        "channel_id": ch["channel_id"],
+                        "channel_name": ch["name"],
+                        "video_url": "https://www.youtube.com/watch?v=vidNoTx0001",
+                        "thumbnail_url": "",
+                        "published_at": now_pub,
+                        "theater": "red_sea",
+                    },
+                    {
+                        "video_id": "vidHormuz02",
+                        "title": "Hormuz Tanker Transit Risk Update",
+                        "channel_id": ch["channel_id"],
+                        "channel_name": ch["name"],
+                        "video_url": "https://www.youtube.com/watch?v=vidHormuz02",
+                        "thumbnail_url": "",
+                        "published_at": now_pub,
+                        "theater": "iran_me",
+                    },
+                ]
+            return []
+
+        monkeypatch.setattr(youtube_feed, "_fetch_channel_atom", fake_atom_fetch)
+        monkeypatch.setattr(
+            ai_brief,
+            "_fetch_video_oembed",
+            lambda vid: {"title": f"Title {vid}", "channel_name": "What's Going on With Shipping?"},
+        )
+
+        def fake_transcript(vid):
+            if vid == "vidNoTx0001":
+                raise ValueError("Transcripts are disabled on this video.")
+            return "Detailed shipping analysis covering Strait of Hormuz tanker diversions and war risk insurance."
+
+        monkeypatch.setattr(ai_brief, "_fetch_transcript_text", fake_transcript)
+        monkeypatch.setattr(ai_brief, "is_interactive_local_llm_busy", lambda: False)
+
+        local_prompts = []
+
+        def fake_local_json(c, prompt, temperature=0.2, timeout=75):
+            local_prompts.append(prompt)
+            if "Situation Report" in prompt:
+                return (
+                    {
+                        "headline": "Hormuz Tanker Risk Elevated",
+                        "threat_level": "HIGH",
+                        "escalation_trajectory": "Escalating",
+                        "executive_summary": "Tanker premiums rising near Hormuz.",
+                        "key_developments": ["AIS dark transits up"],
+                        "watchouts_72h": ["Watch naval advisories"],
+                        "market_implications": ["CL=F firmer"],
+                        "confidence_note": "Synthesized from OSINT & video.",
+                    },
+                    "gemma4:e4b",
+                )
+            if "President's Daily Brief" in prompt:
+                return (
+                    {
+                        "headline": "Shipping & Middle East Chokepoints Watch",
+                        "overall_posture": "ELEVATED",
+                        "executive_summary": "Maritime insurance stress drives energy watch.",
+                        "theater_bullets": [],
+                        "top_escalation_risks": ["Hormuz transit delay"],
+                        "portfolio_action_notes": ["Monitor energy proxies"],
+                        "watch_next_24h": ["UKMTO maritime notices"],
+                        "confidence_note": "Cached telemetry + local video.",
+                    },
+                    "gemma4:e4b",
+                )
+            return (
+                {
+                    "executive_summary": "Sal explains how Hormuz mine threats lift tanker war-risk rates.",
+                    "theaters_covered": ["Iran & Middle East"],
+                    "key_takeaways": ["Reroutes add 10-14 transit days"],
+                    "escalation_signals": ["Lloyd's war-risk premium spike"],
+                    "market_angles": ["Higher Brent & VLCC spot rates"],
+                },
+                "gemma4:e4b",
+            )
+
+        monkeypatch.setattr(ai_brief, "call_local_loaded_json", fake_local_json)
+
+        res = ai_brief.run_local_video_summaries(conn, max_videos=2)
+        assert res["analyzed"] == ["vidHormuz02"]
+        assert res["skipped_no_transcript"] == ["vidNoTx0001"]
+        assert "vidNoTx0001" in ai_brief._load_no_transcript_map(conn)
+
+        # 4. Downstream wiring: SitRep + PDB prompts include cached video summary, and Whisper reads it
+        monkeypatch.setattr(
+            ai_brief,
+            "get_theater_detail",
+            lambda c, tid, force=False: {
+                "summary": {
+                    "theater": tid,
+                    "name": "Iran & Middle East",
+                    "escalation_score": 68,
+                    "alert_level": "HIGH",
+                    "surge_pct_24h": 18.0,
+                    "avg_tone": -2.1,
+                },
+                "articles": [],
+                "events": [],
+            },
+        )
+        from app.apps.sitroom import telemetry
+
+        monkeypatch.setattr(intel, "get_market_impact", lambda c, force=False: {"proxies": [], "portfolio_exposures": []})
+        monkeypatch.setattr(ai_brief, "get_market_impact", lambda c, force=False: {"proxies": [], "portfolio_exposures": []})
+        monkeypatch.setattr(ai_brief, "get_polymarket_payload", lambda *a, **kw: {"markets": []})
+        monkeypatch.setattr(ai_brief, "get_flashpoints_radar", lambda *a, **kw: {"alerts": [], "theaters": [], "articles": []})
+        monkeypatch.setattr(ai_brief, "fetch_osint_news", lambda *a, **kw: ([], None, False))
+        monkeypatch.setattr(telemetry, "get_telemetry_pulse", lambda *a, **kw: {})
+
+        ai_brief.generate_theater_sitrep(conn, "iran_me", force=True, local_only=True)
+        assert any("Analyst Video Briefings (72h)" in p and "Hormuz" in p for p in local_prompts)
+
+        ctx = ai_brief._collect_global_brief_inputs(conn)
+        assert "Hormuz" in ctx["video_briefings_block"]
+
+        cards = {}
+        wh_res, wh_msg = agent_toolkits._exec_sitroom_tool(
+            conn,
+            "get_video_briefing_summaries",
+            {"query": "Hormuz"},
+            cards,
+        )
+        assert wh_res["count"] == 1
+        assert wh_res["summaries"][0]["video_id"] == "vidHormuz02"
+        assert "sitroom-videos" in cards
+    finally:
+        conn.close()
 
 
+def test_sitroom_video_summary_transcript_classification_and_scheduler_errors(sitroom_client, monkeypatch):
+    from datetime import datetime, timedelta, timezone
 
+    from app.apps.sitroom import ai_brief, youtube_feed
+    from app.core import scheduler
+
+    db_file, _client = sitroom_client
+    conn = database.get_connection(db_file)
+    try:
+        now_dt = datetime.now(timezone.utc)
+        now_pub = now_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+        old_iso = (now_dt - timedelta(hours=25)).isoformat()
+        fresh_iso = (now_dt - timedelta(hours=1)).isoformat()
+
+        # Expired (>24h) no-transcript entry should fall off on load
+        ai_brief._save_no_transcript_map(
+            conn,
+            {"vidExpired0": old_iso, "vidFresh000": fresh_iso},
+            now_dt.isoformat(),
+        )
+        loaded = ai_brief._load_no_transcript_map(conn)
+        assert "vidExpired0" not in loaded
+        assert "vidFresh000" in loaded
+
+        class NoTranscriptFound(Exception):
+            pass
+
+        class IpBlocked(Exception):
+            pass
+
+        def fake_atom(ch):
+            if ch["channel_id"] == "UCT_yBgKSiwb3WP4ACPnF5nA":
+                return [
+                    {
+                        "video_id": "vidNoCap001",
+                        "title": "No captions stream",
+                        "channel_id": ch["channel_id"],
+                        "channel_name": ch["name"],
+                        "video_url": "https://www.youtube.com/watch?v=vidNoCap001",
+                        "thumbnail_url": "",
+                        "published_at": now_pub,
+                        "theater": "red_sea",
+                    },
+                    {
+                        "video_id": "vidOk000002",
+                        "title": "Red Sea Escalation Brief",
+                        "channel_id": ch["channel_id"],
+                        "channel_name": ch["name"],
+                        "video_url": "https://www.youtube.com/watch?v=vidOk000002",
+                        "thumbnail_url": "",
+                        "published_at": now_pub,
+                        "theater": "red_sea",
+                    },
+                    {
+                        "video_id": "vidRateLim3",
+                        "title": "Third Video Blocked 429",
+                        "channel_id": ch["channel_id"],
+                        "channel_name": ch["name"],
+                        "video_url": "https://www.youtube.com/watch?v=vidRateLim3",
+                        "thumbnail_url": "",
+                        "published_at": now_pub,
+                        "theater": "red_sea",
+                    },
+                    {
+                        "video_id": "vidAfter004",
+                        "title": "Fourth Video Should Break Early",
+                        "channel_id": ch["channel_id"],
+                        "channel_name": ch["name"],
+                        "video_url": "https://www.youtube.com/watch?v=vidAfter004",
+                        "thumbnail_url": "",
+                        "published_at": now_pub,
+                        "theater": "red_sea",
+                    },
+                ]
+            return []
+
+        monkeypatch.setattr(youtube_feed, "_fetch_channel_atom", fake_atom)
+        monkeypatch.setattr(
+            ai_brief,
+            "_fetch_video_oembed",
+            lambda vid: {"title": f"Title {vid}", "channel_name": "Shipping Desk"},
+        )
+        monkeypatch.setattr(ai_brief, "is_interactive_local_llm_busy", lambda: False)
+
+        seen_vids = []
+
+        def fake_tx(vid):
+            seen_vids.append(vid)
+            if vid == "vidNoCap001":
+                raise NoTranscriptFound("Could not retrieve a transcript for vidNoCap001")
+            if vid == "vidRateLim3":
+                raise IpBlocked("YouTube is blocking requests (HTTP 429 Too Many Requests)")
+            return "Shipping lanes in the Red Sea remain contested."
+
+        monkeypatch.setattr(ai_brief, "_fetch_transcript_text", fake_tx)
+        monkeypatch.setattr(
+            ai_brief,
+            "call_local_loaded_json",
+            lambda c, prompt, temperature=0.2, timeout=90: (
+                {
+                    "executive_summary": "Red Sea diversions persist.",
+                    "theaters_covered": ["Sudan / Red Sea"],
+                    "key_takeaways": ["Rerouting around Cape"],
+                    "escalation_signals": ["Anti-ship launch"],
+                    "market_angles": ["Freight rates elevated"],
+                },
+                "gemma4:e4b",
+            ),
+        )
+
+        # Case 1 + 2: max_videos=2 -> vidNoCap001 skipped without consuming slot,
+        # vidOk000002 analyzed (slot 1), vidRateLim3 errors + breaks before vidAfter004
+        res = ai_brief.run_local_video_summaries(conn, max_videos=2)
+        assert res["analyzed"] == ["vidOk000002"]
+        assert res["skipped_no_transcript"] == ["vidNoCap001"]
+        assert len(res["errors"]) == 1
+        assert "vidRateLim3" in res["errors"][0]
+        assert "vidAfter004" not in seen_vids
+
+        no_tx_after = ai_brief._load_no_transcript_map(conn)
+        assert "vidNoCap001" in no_tx_after
+        assert "vidRateLim3" not in no_tx_after
+
+        # Case 3: scheduler summary surfaces errors explicitly
+        monkeypatch.setattr(
+            ai_brief,
+            "run_local_video_summaries",
+            lambda c, max_videos=2: {
+                "analyzed": [],
+                "skipped_no_transcript": [],
+                "errors": ["vidRateLim3: Transient YouTube transcript error (429)"],
+                "remaining": 49,
+                "yielded_interactive": False,
+            },
+        )
+        summary = scheduler._execute_job_handler("sitroom_video_summaries", conn, {}, manual=True)
+        assert "1 error(s): vidRateLim3: Transient YouTube transcript error (429)" in summary
+        assert "49 queued" in summary
+    finally:
+        conn.close()
 

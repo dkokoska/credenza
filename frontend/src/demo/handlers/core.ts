@@ -49,6 +49,9 @@ interface CoreDemoState {
   settings: SystemSettingsResponse;
   jobs: BackgroundJobsStatusResponse;
   greatReadsCursor: number;
+  greatReadBookmarks: Record<string, GreatReadArticle>;
+  greatReadReadIds: string[];
+  greatReadHiddenIds: string[];
   editorial: DailyBriefingEditorialNote;
   photoSkipped: number;
   spotifyPlaying: boolean;
@@ -414,12 +417,45 @@ function buildInitialCoreState(): CoreDemoState {
     settings,
     jobs,
     greatReadsCursor: 0,
+    greatReadBookmarks: {},
+    greatReadReadIds: [],
+    greatReadHiddenIds: [],
     editorial,
     photoSkipped: 0,
     spotifyPlaying: true,
     spotifyLiked: { "spotify:track:demo1": true, "spotify:track:demo2": true },
     curated,
     agentThreads: {},
+  };
+}
+
+function buildDemoGreatReads(st: CoreDemoState): DailyBriefingGreatReads {
+  const bookmarks = st.greatReadBookmarks || {};
+  const readSet = new Set(st.greatReadReadIds || []);
+  const hiddenSet = new Set(st.greatReadHiddenIds || []);
+  const visible = GREAT_READS_POOL.filter((a) => !hiddenSet.has(a.id)).map((a) => ({
+    ...a,
+    saved: Boolean(bookmarks[a.id]),
+    read: readSet.has(a.id),
+  }));
+  const saved_articles = Object.values(bookmarks)
+    .sort((a, b) => String(b.saved_at || "").localeCompare(String(a.saved_at || "")))
+    .map((a) => ({ ...a, saved: true, read: readSet.has(a.id) }));
+  const poolCount = visible.length;
+  const cursor = poolCount > 0 ? st.greatReadsCursor % poolCount : 0;
+  const featured = poolCount > 0 ? visible[cursor] : null;
+  const more_reads = visible.filter((_, i) => i !== cursor).slice(0, 3);
+  return {
+    featured,
+    more_reads,
+    articles: visible,
+    saved_articles,
+    saved_count: saved_articles.length,
+    read_count: visible.filter((a) => a.read).length,
+    pool_count: poolCount,
+    cursor,
+    fetched_at: nowIso(),
+    stale: false,
   };
 }
 
@@ -607,21 +643,39 @@ function buildDailyBriefing(st: CoreDemoState): DailyBriefingResponse {
         { symbol: "CL=F", name: "WTI Crude", price: 70.15, change_pct: -0.64 },
       ],
       tactical: { composite_score: 28, regime: "Constructive / Selective" },
-      portfolio: {
-        total_value: Math.round(eqVal + cash),
-        cash: Math.round(cash),
-        day_pnl: Math.round(dayPnl),
-        day_pnl_pct: eqVal > 0 ? Number(((dayPnl / (eqVal + cash)) * 100).toFixed(2)) : 0.4,
-        holding_count: holdings.length,
-        top_movers: holdings.slice(0, 4).map((h) => ({ symbol: h.symbol, price: h.price, change_pct: h.change_pct })),
-      },
-      prebuy: {
-        in_buy_zone_count: 2,
-        in_buy_zone: [
-          { symbol: "MSFT", current_price: 438.2, target_price: 440, distance_pct: -0.41 },
-          { symbol: "COST", current_price: 912.5, target_price: 915, distance_pct: -0.27 },
-        ],
-      },
+    portfolio: {
+      total_value: Math.round(eqVal + cash),
+      cash: Math.round(cash),
+      day_pnl: Math.round(dayPnl),
+      day_pnl_pct: eqVal > 0 ? Number(((dayPnl / (eqVal + cash)) * 100).toFixed(2)) : 0.4,
+      holding_count: holdings.length,
+      top_movers: holdings.slice(0, 4).map((h) => ({ symbol: h.symbol, price: h.price, change_pct: h.change_pct })),
+    },
+    playbook: {
+      holdings_count: holdings.length,
+      max_holdings: 19,
+      holdings_cap_status: holdings.length > 19 ? "over" : holdings.length === 19 ? "at" : "ok",
+      permanent_cash_buffer_usd: 100_000,
+      deployable_cash_usd: Math.max(0, Math.round(cash) - 100_000),
+      beta_band_status: "ok",
+      breach_count: 0,
+      breaches: [],
+    },
+    macro: {
+      quadrant: "Reflation",
+      regime_label: "Constructive Risk-On",
+      drift_label: "Steady Growth Impulse",
+      exposure_status: "in_band",
+      tailwind_weight_pct: 64.5,
+      headwind_weight_pct: 8.2,
+    },
+    prebuy: {
+      in_buy_zone_count: 2,
+      in_buy_zone: [
+        { symbol: "MSFT", current_price: 438.2, target_price: 440, distance_pct: -0.41, planned_amount: 12000 },
+        { symbol: "COST", current_price: 912.5, target_price: 915, distance_pct: -0.27, planned_amount: 10000 },
+      ],
+    },
     },
     briefcase: {
       enabled: st.settings.enabled_apps.sitroom ?? true,
@@ -738,15 +792,7 @@ function buildDailyBriefing(st: CoreDemoState): DailyBriefingResponse {
       ],
     },
     editorial: st.editorial,
-    great_reads: {
-      featured: GREAT_READS_POOL[st.greatReadsCursor % GREAT_READS_POOL.length],
-      more_reads: GREAT_READS_POOL.filter((_, i) => i !== st.greatReadsCursor % GREAT_READS_POOL.length).slice(0, 3),
-      articles: GREAT_READS_POOL,
-      pool_count: GREAT_READS_POOL.length,
-      cursor: st.greatReadsCursor,
-      fetched_at: nowIso(),
-      stale: false,
-    },
+    great_reads: buildDemoGreatReads(st),
     suite: {
       nudges: [
         { id: 1, category: "prebuy", severity: "info", title: "2 Pre-Buy names in strike range", body: "MSFT and COST sit within 1.5% of staged target entry prices.", action_hash: "#/prebuy", created_at: nowIso() },
@@ -1046,37 +1092,58 @@ export function handleCoreDemoRequest(req: DemoParsedRequest): unknown | undefin
   }
 
   if (path === "/api/system/daily-briefing/great-reads") {
-    const idx = st.greatReadsCursor % GREAT_READS_POOL.length;
-    const res: DailyBriefingGreatReads = {
-      featured: GREAT_READS_POOL[idx],
-      more_reads: GREAT_READS_POOL.filter((_, i) => i !== idx).slice(0, 3),
-      articles: GREAT_READS_POOL,
-      pool_count: GREAT_READS_POOL.length,
-      cursor: st.greatReadsCursor,
-      fetched_at: nowIso(),
-      stale: false,
-    };
-    return res;
+    return buildDemoGreatReads(st);
   }
 
   if (path === "/api/system/daily-briefing/great-reads/cycle" && method === "POST") {
-    st.greatReadsCursor = (st.greatReadsCursor + 1) % GREAT_READS_POOL.length;
-    saveCoreState(st);
-    const idx = st.greatReadsCursor % GREAT_READS_POOL.length;
-    return {
-      featured: GREAT_READS_POOL[idx],
-      more_reads: GREAT_READS_POOL.filter((_, i) => i !== idx).slice(0, 3),
-      articles: GREAT_READS_POOL,
-      pool_count: GREAT_READS_POOL.length,
-      cursor: st.greatReadsCursor,
-      fetched_at: nowIso(),
-      stale: false,
-    };
+    const visibleCount = GREAT_READS_POOL.filter((a) => !(st.greatReadHiddenIds || []).includes(a.id)).length;
+    if (visibleCount > 0) {
+      st.greatReadsCursor = (st.greatReadsCursor + 1) % visibleCount;
+      saveCoreState(st);
+    }
+    return buildDemoGreatReads(st);
+  }
+
+  if (path === "/api/system/daily-briefing/great-reads/bookmark" && method === "POST") {
+    const b = (body ?? {}) as { article?: GreatReadArticle; saved?: boolean };
+    const art = b.article;
+    if (art?.id) {
+      const bookmarks = { ...(st.greatReadBookmarks || {}) };
+      const shouldSave = typeof b.saved === "boolean" ? b.saved : !bookmarks[art.id];
+      if (shouldSave) {
+        bookmarks[art.id] = { ...art, saved: true, saved_at: nowIso() };
+      } else {
+        delete bookmarks[art.id];
+      }
+      st.greatReadBookmarks = bookmarks;
+      saveCoreState(st);
+    }
+    return buildDemoGreatReads(st);
+  }
+
+  if (path === "/api/system/daily-briefing/great-reads/state" && method === "POST") {
+    const b = (body ?? {}) as { article_id?: string; action?: string };
+    const aid = String(b.article_id || "");
+    const act = String(b.action || "");
+    if (aid) {
+      let reads = (st.greatReadReadIds || []).filter((x) => x !== aid);
+      let hids = (st.greatReadHiddenIds || []).filter((x) => x !== aid);
+      if (act === "read") reads = [...reads, aid];
+      if (act === "hide") hids = [...hids, aid];
+      st.greatReadReadIds = reads;
+      st.greatReadHiddenIds = hids;
+      saveCoreState(st);
+    }
+    return buildDemoGreatReads(st);
   }
 
   if (path === "/api/system/daily-briefing/great-reads/reader") {
     const targetUrl = query.get("url") || "";
     const art = GREAT_READS_POOL.find((a) => a.url === targetUrl) ?? GREAT_READS_POOL[0];
+    if (art?.id && !(st.greatReadReadIds || []).includes(art.id)) {
+      st.greatReadReadIds = [...(st.greatReadReadIds || []), art.id];
+      saveCoreState(st);
+    }
     return buildDemoReaderDoc(art);
   }
 

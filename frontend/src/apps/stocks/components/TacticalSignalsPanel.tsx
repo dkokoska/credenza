@@ -176,11 +176,84 @@ export const TacticalHorizonCard: React.FC<{
   );
 };
 
+const TacticalSubSignalsGrid: React.FC<{
+  subSignals: TacticalHorizonSignal["sub_signals"];
+  gridClassName: string;
+}> = ({ subSignals, gridClassName }) => (
+  <div className={gridClassName}>
+    {subSignals.map((sub) => {
+      const scoreCls =
+        sub.tone === "bullish"
+          ? "text-emerald-300"
+          : sub.tone === "bearish"
+          ? "text-rose-300"
+          : "text-slate-300";
+      const dotCls =
+        sub.tone === "bullish"
+          ? "bg-emerald-400"
+          : sub.tone === "bearish"
+          ? "bg-rose-400"
+          : "bg-slate-500";
+      return (
+        <div
+          key={sub.key}
+          className="rounded-lg border border-slate-800/80 bg-slate-950/55 px-2.5 py-2 space-y-0.5"
+          title={sub.detail}
+        >
+          <div className="flex items-center justify-between gap-2 text-[11px]">
+            <span className="inline-flex items-center gap-1.5 font-medium text-slate-200 truncate">
+              <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${dotCls}`} />
+              <span className="truncate">{sub.name}</span>
+            </span>
+            <span className={`font-mono font-bold tabular-nums shrink-0 ${scoreCls}`}>
+              {sub.score >= 0 ? `+${sub.score}` : sub.score}
+            </span>
+          </div>
+          <div className="flex items-center justify-between gap-2 text-[10px] pl-3">
+            <span className="text-slate-400 truncate">{sub.status}</span>
+            <span className="font-medium tabular-nums text-slate-300 shrink-0">
+              {sub.display_value}
+            </span>
+          </div>
+        </div>
+      );
+    })}
+  </div>
+);
+
+export const TacticalSignalsDrawer: React.FC<{
+  outlook: TacticalHorizonSignal;
+}> = ({ outlook }) => {
+  const st = horizonToneStyles(outlook.tone);
+  return (
+    <div className={`border rounded-xl p-3 space-y-2.5 ${st.shell}`}>
+      <TacticalSubSignalsGrid
+        subSignals={outlook.sub_signals}
+        gridClassName="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-2.5"
+      />
+      <div className="rounded-lg bg-slate-950/70 border border-slate-800/80 px-3 py-1.5 text-[11px] text-slate-300 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0">
+          <Activity className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+          <span>{outlook.action_posture}</span>
+        </div>
+        {outlook.headline && outlook.headline !== outlook.action_posture && (
+          <span className="text-slate-400 truncate">{outlook.headline}</span>
+        )}
+      </div>
+    </div>
+  );
+};
+
 export const TacticalHorizonStrip: React.FC<{
   outlook?: TacticalHorizonSignal | null;
   compact?: boolean;
-}> = ({ outlook, compact = false }) => {
-  const [expanded, setExpanded] = useState(false);
+  expanded?: boolean;
+  onToggleExpanded?: () => void;
+  hideInlineDrawer?: boolean;
+}> = ({ outlook, compact = false, expanded, onToggleExpanded, hideInlineDrawer = false }) => {
+  const [internalExpanded, setInternalExpanded] = useState(false);
+  const isExpanded = expanded ?? internalExpanded;
+  const handleToggle = onToggleExpanded ?? (() => setInternalExpanded((v) => !v));
 
   if (!outlook) {
     return (
@@ -258,58 +331,23 @@ export const TacticalHorizonStrip: React.FC<{
 
         <button
           type="button"
-          onClick={() => setExpanded((v) => !v)}
+          onClick={handleToggle}
           className={`inline-flex items-center gap-1 rounded-lg bg-slate-900/90 hover:bg-slate-800 border border-slate-700/80 font-semibold text-slate-300 shrink-0 transition ${
             compact ? "px-2 py-0.5 text-[10.5px]" : "px-2.5 py-1 text-[11px]"
           }`}
-          title={expanded ? "Hide 6 tactical sub-signals" : "Show 6 tactical sub-signals"}
+          title={isExpanded ? "Hide 6 tactical sub-signals" : "Show 6 tactical sub-signals"}
         >
           <span>Signals</span>
-          {expanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+          {isExpanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
         </button>
       </div>
 
-      {expanded && (
+      {isExpanded && !hideInlineDrawer && (
         <div className="space-y-2 pt-2.5 mt-2.5 border-t border-slate-800/70">
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-2">
-            {outlook.sub_signals.map((sub) => {
-              const scoreCls =
-                sub.tone === "bullish"
-                  ? "text-emerald-300"
-                  : sub.tone === "bearish"
-                  ? "text-rose-300"
-                  : "text-slate-300";
-              const dotCls =
-                sub.tone === "bullish"
-                  ? "bg-emerald-400"
-                  : sub.tone === "bearish"
-                  ? "bg-rose-400"
-                  : "bg-slate-500";
-              return (
-                <div
-                  key={sub.key}
-                  className="rounded-lg border border-slate-800/80 bg-slate-950/55 px-2.5 py-2 space-y-0.5"
-                  title={sub.detail}
-                >
-                  <div className="flex items-center justify-between gap-2 text-[11px]">
-                    <span className="inline-flex items-center gap-1.5 font-medium text-slate-200 truncate">
-                      <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${dotCls}`} />
-                      <span className="truncate">{sub.name}</span>
-                    </span>
-                    <span className={`font-mono font-bold tabular-nums shrink-0 ${scoreCls}`}>
-                      {sub.score >= 0 ? `+${sub.score}` : sub.score}
-                    </span>
-                  </div>
-                  <div className="flex items-center justify-between gap-2 text-[10px] pl-3">
-                    <span className="text-slate-400 truncate">{sub.status}</span>
-                    <span className="font-medium tabular-nums text-slate-300 shrink-0">
-                      {sub.display_value}
-                    </span>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
+          <TacticalSubSignalsGrid
+            subSignals={outlook.sub_signals}
+            gridClassName="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-2"
+          />
           <div className="xl:hidden rounded-lg bg-slate-950/70 border border-slate-800/80 px-3 py-1.5 text-[11px] text-slate-300 flex items-center gap-2">
             <Activity className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
             <span>{outlook.action_posture}</span>

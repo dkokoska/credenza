@@ -22,6 +22,7 @@ interface Props {
   onOpenDrawer: (tab?: "chat" | "tasks" | "memory") => void;
   controller: MetisController;
   onNavigateMain?: (hash: string) => void;
+  glassOpacity?: number;
 }
 
 export const MetisQuickBar: React.FC<Props> = ({
@@ -30,6 +31,7 @@ export const MetisQuickBar: React.FC<Props> = ({
   onOpenDrawer,
   controller,
   onNavigateMain,
+  glassOpacity = 45,
 }) => {
   const [input, setInput] = useState("");
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -44,14 +46,14 @@ export const MetisQuickBar: React.FC<Props> = ({
 
   useEffect(() => {
     if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
+    const onEsc = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
         onClose();
       }
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    window.addEventListener("keydown", onEsc);
+    return () => window.removeEventListener("keydown", onEsc);
   }, [open, onClose]);
 
   const contextChips = useMemo(
@@ -85,6 +87,34 @@ export const MetisQuickBar: React.FC<Props> = ({
     }
     return null;
   }, [controller.messages]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        onClose();
+        return;
+      }
+      if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+        const idx = ["1", "2", "3", "4"].indexOf(e.key);
+        const qrs = latestAssistant?.quick_replies || [];
+        if (idx >= 0 && idx < qrs.length && !controller.chatLoading) {
+          e.preventDefault();
+          const raw = qrs[idx];
+          if (/\s$/.test(raw)) {
+            setInput(raw);
+            inputRef.current?.focus();
+          } else {
+            setInput("");
+            void controller.sendChat(raw.trim());
+          }
+        }
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, onClose, latestAssistant, controller]);
 
   if (!open) return null;
 
@@ -176,14 +206,25 @@ export const MetisQuickBar: React.FC<Props> = ({
     );
   };
 
+  const isFrosted = glassOpacity < 100;
+  const glassStyle = {
+    "--metis-glass-alpha": `${glassOpacity}%`,
+    "--metis-glass-card-alpha": `${isFrosted ? Math.min(82, glassOpacity + 15) : 100}%`,
+    "--metis-glass-blur": isFrosted ? "22px" : "0px",
+  } as React.CSSProperties;
+
   return (
     <div
-      className="fixed inset-0 z-[60] bg-slate-950/70 backdrop-blur-sm flex items-start justify-center pt-[10vh] px-4"
+      className="fixed inset-0 z-[60] bg-black/45 backdrop-blur-[2px] flex items-start justify-center pt-[10vh] px-4"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-xl rounded-2xl border border-slate-700/90 bg-[#0b1120] shadow-2xl overflow-hidden flex flex-col max-h-[78vh]">
+      <div
+        style={glassStyle}
+        data-metis-glass={isFrosted ? "on" : "off"}
+        className="metis-glass-surface w-full max-w-xl rounded-2xl border border-white/15 overflow-hidden flex flex-col max-h-[78vh] transition-[background-color,backdrop-filter] duration-200"
+      >
         {/* Header Input */}
         <form
           onSubmit={(e) => {
@@ -328,14 +369,18 @@ export const MetisQuickBar: React.FC<Props> = ({
               )}
               {latestAssistant.quick_replies && latestAssistant.quick_replies.length > 0 && (
                 <div className="flex flex-wrap gap-1.5 pt-1">
-                  {latestAssistant.quick_replies.map((qr) => (
+                  {latestAssistant.quick_replies.map((qr, qIdx) => (
                     <button
                       key={qr}
                       type="button"
                       onClick={() => void runPrompt(qr)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full border border-violet-500/40 bg-violet-500/15 text-violet-100 text-[11px] font-medium hover:bg-violet-500/25 transition"
+                      title={`Shortcut: Alt+${qIdx + 1}`}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-violet-500/40 bg-violet-500/15 text-violet-100 text-[11px] font-medium hover:bg-violet-500/25 transition"
                     >
-                      {qr}
+                      <kbd className="px-1 rounded bg-slate-950/70 border border-violet-500/30 text-[9px] text-violet-300 font-mono">
+                        Alt+{qIdx + 1}
+                      </kbd>
+                      <span>{qr}</span>
                       <ArrowRight className="w-3 h-3 opacity-75" />
                     </button>
                   ))}

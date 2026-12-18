@@ -136,7 +136,7 @@ const SITROOM_NAV_ITEMS = [
   { id: "sitroom_desk", label: "Situation Desk", hash: "#/sitroom/desk", icon: <Flame className="w-4 h-4" /> },
   { id: "sitroom_map", label: "Command Map", hash: "#/sitroom/map", icon: <MapIcon className="w-4 h-4" /> },
   { id: "sitroom_theaters", label: "Active Theaters", hash: "#/sitroom/theaters", icon: <ShieldAlert className="w-4 h-4" /> },
-  { id: "sitroom_domestic", label: "Homeland Security", hash: "#/sitroom/domestic", icon: <ShieldCheck className="w-4 h-4" /> },
+  { id: "sitroom_domestic", label: "Homeland", hash: "#/sitroom/domestic", icon: <ShieldCheck className="w-4 h-4" /> },
   { id: "sitroom_news", label: "Intel Wire", hash: "#/sitroom/news", icon: <Newspaper className="w-4 h-4" /> },
   { id: "sitroom_agent", label: "Whisper", hash: "#/sitroom/agent", icon: <Bot className="w-4 h-4" /> },
 ];
@@ -237,6 +237,7 @@ export const APP_REGISTRY: AppManifest[] = [
       if (
         cleanHash === "#/sitroom" ||
         cleanHash === "#/sitroom/desk" ||
+        cleanHash === "#/sitroom/radar" ||
         cleanHash === "#/sitroom/flashpoints"
       ) {
         return "sitroom_desk";

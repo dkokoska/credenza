@@ -19,7 +19,6 @@ import {
   severityBadgeStyle,
   sitroomApi,
 } from "../api";
-import { RefreshControls } from "../components/RefreshControls";
 import { PredictionMarketsPanel } from "../components/PredictionMarketsPanel";
 import { SitRepCard } from "../components/SitRepCard";
 import { ThreatCrossCheckPanel } from "../components/ThreatCrossCheckPanel";
@@ -160,7 +159,7 @@ export const TheatersPage: React.FC<Props> = ({
     <div className="space-y-4">
       <FolderTabShell
         sticky
-        stickyTopClass="top-0"
+        stickyTopClass="top-16"
         accent="rose"
         ariaLabel="Active theater views"
         activeTab={activeTab}
@@ -217,7 +216,6 @@ export const TheatersPage: React.FC<Props> = ({
                   <MapPin className="w-3.5 h-3.5" />
                   Command Map
                 </button>
-                <RefreshControls refresh={refresh} fallbackUpdatedAt={detail?.updated_at} />
               </div>
             </div>
 

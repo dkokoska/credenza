@@ -29,6 +29,10 @@ import type {
   PortfolioHoldingItem,
   PortfolioHistoryResponse,
   PortfolioSummaryResponse,
+  PortfolioSwapExecuteRequest,
+  PortfolioSwapExecuteResponse,
+  PortfolioSwapSimulateRequest,
+  PortfolioSwapSimulateResponse,
   PortfolioTransactionItem,
   PreBuyAiRankResponse,
   PreBuyItem,
@@ -37,9 +41,13 @@ import type {
   PreBuyTradeImpactResponse,
   PtBuilderContextResponse,
   PtBuilderInputs,
+  PtCalibrationAuditItem,
   PtCustomSummaryItem,
   PtPeerGroupOption,
+  ScoringCalibrationPreviewResponse,
+  ScoringMoverItem,
   ScoringOverviewResponse,
+  ScoringPreviewRequest,
   SecFilingsResponse,
   SecQuarterlyFilingsFeedResponse,
   SettingsModel,
@@ -48,6 +56,9 @@ import type {
   StockDurabilityResponse,
   StockMemoResponse,
   StockSummary,
+  SwapFundingLegPreview,
+  SwapSuggestedCandidate,
+  SwapWarningItem,
   TacticalSignalsResponse,
   UniversePackInfo,
   YouTubeFeedResponse,
@@ -367,6 +378,16 @@ function buildInitialAlphaState(): AlphaDemoState {
   const settings: SettingsModel = {
     weights: { valuation: 0.25, growth: 0.35, health: 0.2, technical: 0.2 },
     thresholds: { strong_buy: 80, buy: 65, hold: 45 },
+    scoring_rules: {
+      sector_relative_valuation: true,
+      sector_relative_blend: 0.5,
+      pt_alignment_enabled: true,
+      pt_alignment_max_pts: 5,
+      macro_tilt_enabled: true,
+      macro_tilt_max_pts: 3,
+      falling_knife_guard_enabled: true,
+      falling_knife_penalty_pts: 4,
+    },
     refresh_interval_minutes: 15,
     guardrails: {
       max_position_pct: 20,
@@ -377,14 +398,20 @@ function buildInitialAlphaState(): AlphaDemoState {
     },
     investor_profile: {
       permanent_cash_buffer_usd: 150_000,
+      cash_buffer_flexible: true,
+      max_holdings: 19,
+      max_core_weight_pct: 10,
+      max_swing_weight_pct: 5,
+      min_position_weight_pct: 2,
       max_sector_weight_pct: 35,
       target_beta_min: 0.85,
       target_beta_max: 1.15,
       min_upside_to_base_pct: 18,
       min_asymmetry_rr: 1.75,
+      no_fly_exclusions: ["Chinese ADR", "Tobacco", "Cannabis"],
       playbook_rules: [
         "Preserve $150K permanent barbell safety cash reserve outside staged equity tranches.",
-        "Cap any single GICS sector below 35% of invested equities.",
+        "Cap portfolio at 19 holdings with core positions <= 10% and swing trades <= 5%.",
         "Require >= 18% upside to Model Base PT and >= 1.75x Bear/Base R/R on new Pre-Buy entries.",
       ],
     },
@@ -617,6 +644,7 @@ function buildPortfolioSummary(st: AlphaDemoState): PortfolioSummaryResponse {
       stop_distance_pct: stop_dist,
       target_distance_pct: h.price_target && price > 0 ? Math.round(((h.price_target - price) / price) * 10000) / 100 : null,
       risk_flags: [],
+      no_fly_matches: [],
       notes: h.notes,
       price,
       change: stock.change,
@@ -691,6 +719,20 @@ function buildPortfolioSummary(st: AlphaDemoState): PortfolioSummaryResponse {
     }))
     .sort((a, b) => b.value - a.value);
 
+  const maxHoldings = profile.max_holdings ?? 19;
+  const maxCoreWeight = profile.max_core_weight_pct ?? 10;
+  const maxSwingWeight = profile.max_swing_weight_pct ?? 5;
+  const minPosWeight = profile.min_position_weight_pct ?? 2;
+  const cashBufferFlexible = profile.cash_buffer_flexible ?? true;
+  const holdingsCapStatus =
+    items.length >= maxHoldings ? "at_or_over_cap" : items.length >= Math.max(1, maxHoldings - 2) ? "near_cap" : "ok";
+  const position_cap_breaches = items
+    .filter((it) => it.weight_pct > (it.sleeve === "swing" ? maxSwingWeight : maxCoreWeight))
+    .map((it) => it.symbol);
+  const sub_floor_positions = items
+    .filter((it) => it.weight_pct > 0 && it.weight_pct < minPosWeight)
+    .map((it) => it.symbol);
+
   const sector_cap_breaches = sector_weights
     .filter((sw) => sw.weight_pct > profile.max_sector_weight_pct)
     .map((sw) => `${sw.sector} (${sw.weight_pct.toFixed(1)}% > ${profile.max_sector_weight_pct}%)`);
@@ -755,7 +797,16 @@ function buildPortfolioSummary(st: AlphaDemoState): PortfolioSummaryResponse {
     recent_transactions: st.transactions,
     day_pnl_label: "Day P&L",
     permanent_cash_buffer_usd: profile.permanent_cash_buffer_usd,
+    cash_buffer_flexible: cashBufferFlexible,
     deployable_cash_usd,
+    max_holdings: maxHoldings,
+    holdings_cap_status: holdingsCapStatus,
+    max_core_weight_pct: maxCoreWeight,
+    max_swing_weight_pct: maxSwingWeight,
+    min_position_weight_pct: minPosWeight,
+    position_cap_breaches,
+    sub_floor_positions,
+    no_fly_breaches: [],
     max_sector_weight_pct: profile.max_sector_weight_pct,
     sector_cap_breaches,
     target_beta_min: profile.target_beta_min,
@@ -834,6 +885,7 @@ function buildPreBuySummary(st: AlphaDemoState): PreBuySummaryResponse {
       model_pt_is_custom: stock.model_pt_is_custom,
       meets_buy_hurdle: meetsHurdle,
       hurdle_note: meetsHurdle ? `Meets >=${profile.min_upside_to_base_pct}% upside & ${profile.min_asymmetry_rr}x R/R` : `Needs ${profile.min_upside_to_base_pct}%+ upside / ${profile.min_asymmetry_rr}x+ R/R`,
+      no_fly_matches: [],
       added_at: pb.added_at,
       updated_at: pb.updated_at,
     };
@@ -841,6 +893,10 @@ function buildPreBuySummary(st: AlphaDemoState): PreBuySummaryResponse {
 
   const deployable = Math.max(0, st.cash - profile.permanent_cash_buffer_usd);
   const total_planned_amount = items.reduce((s, it) => s + (it.planned_amount || 0), 0);
+  const maxHoldings = profile.max_holdings ?? 19;
+  const holdingsCount = st.holdings.length;
+  const holdingsCapStatus =
+    holdingsCount >= maxHoldings ? "at_or_over_cap" : holdingsCount >= Math.max(1, maxHoldings - 2) ? "near_cap" : "ok";
 
   return {
     items,
@@ -859,6 +915,15 @@ function buildPreBuySummary(st: AlphaDemoState): PreBuySummaryResponse {
     min_asymmetry_rr: profile.min_asymmetry_rr,
     total_planned_amount,
     cash_remaining_after_plan: deployable - total_planned_amount,
+    no_fly_count: 0,
+    holdings_count: holdingsCount,
+    max_holdings: maxHoldings,
+    holdings_cap_status: holdingsCapStatus,
+    max_core_weight_pct: profile.max_core_weight_pct ?? 10,
+    max_swing_weight_pct: profile.max_swing_weight_pct ?? 5,
+    min_position_weight_pct: profile.min_position_weight_pct ?? 2,
+    max_sector_weight_pct: profile.max_sector_weight_pct ?? 35,
+    cash_buffer_flexible: profile.cash_buffer_flexible ?? true,
     tactical_regime: "Constructive / Selective",
     tactical_score: 28,
     discovery_candidates: [
@@ -882,12 +947,308 @@ function buildPreBuySummary(st: AlphaDemoState): PreBuySummaryResponse {
   };
 }
 
+function simulateDemoSwap(st: AlphaDemoState, req: PortfolioSwapSimulateRequest): PortfolioSwapSimulateResponse {
+  const summary = buildPortfolioSummary(st);
+  const profile = st.settings.investor_profile!;
+  const maxHoldings = profile.max_holdings ?? 19;
+  const maxCore = profile.max_core_weight_pct ?? 10;
+  const maxSwing = profile.max_swing_weight_pct ?? 5;
+  const minPos = profile.min_position_weight_pct ?? 2;
+  const maxSector = profile.max_sector_weight_pct ?? 35;
+  const cashBuffer = profile.permanent_cash_buffer_usd ?? 0;
+  const cashFlexible = profile.cash_buffer_flexible ?? true;
+
+  const buySym = (req.buy_symbol || "NVDA").trim().toUpperCase();
+  const baseStock = st.stocks.find((s) => s.symbol === buySym) ?? seedToStock(seedFor(buySym));
+  const buyStock = applyCustomOverlays(st, baseStock);
+  const buyPrice = Math.max(0.01, req.buy_price && req.buy_price > 0 ? req.buy_price : buyStock.price ?? 100);
+  const prebuyItem = st.prebuy.find((p) => p.symbol === buySym);
+  const buySleeve = String(req.buy_sleeve || prebuyItem?.sleeve || "core").toLowerCase();
+
+  let buyShares = req.buy_shares && req.buy_shares > 0 ? Math.round(req.buy_shares * 10000) / 10000 : 0;
+  if (buyShares <= 0) {
+    const targetAmt = req.buy_amount_usd && req.buy_amount_usd > 0 ? req.buy_amount_usd : prebuyItem?.planned_amount ?? 10_000;
+    buyShares = Math.round((targetAmt / buyPrice) * 10000) / 10000;
+  }
+  const buyCostUsd = Math.round(buyShares * buyPrice * 100) / 100;
+
+  const holdingMap = new Map(summary.holdings.map((h) => [h.symbol, h]));
+  const totalBefore = Math.max(1, summary.total_value);
+  const legBySym = new Map(req.funding_legs.map((l) => [l.symbol.toUpperCase(), l]));
+  const funding_legs: SwapFundingLegPreview[] = [];
+
+  for (const leg of req.funding_legs) {
+    const h = holdingMap.get(leg.symbol.toUpperCase());
+    if (!h) continue;
+    const sellPrice = leg.price && leg.price > 0 ? leg.price : h.price ?? h.avg_cost;
+    let sellShares = 0;
+    if (leg.mode === "full_exit") {
+      sellShares = h.shares;
+    } else if (leg.shares && leg.shares > 0) {
+      sellShares = Math.min(h.shares, leg.shares);
+    } else if (leg.trim_usd && leg.trim_usd > 0 && sellPrice > 0) {
+      sellShares = Math.min(h.shares, Math.round((leg.trim_usd / sellPrice) * 10000) / 10000);
+    } else {
+      sellShares = Math.round(h.shares * 0.5 * 10000) / 10000;
+    }
+    const proceeds = Math.round(sellShares * sellPrice * 100) / 100;
+    const realized = Math.round((sellPrice - h.avg_cost) * sellShares * 100) / 100;
+    const remShares = Math.max(0, Math.round((h.shares - sellShares) * 10000) / 10000);
+    funding_legs.push({
+      symbol: h.symbol,
+      mode: remShares <= 0.0001 ? "full_exit" : leg.mode,
+      held_shares: h.shares,
+      sell_shares: sellShares,
+      remaining_shares: remShares,
+      price: sellPrice,
+      proceeds_usd: proceeds,
+      realized_pnl_usd: realized,
+      weight_before_pct: h.weight_pct,
+      weight_after_pct: Math.round(((remShares * sellPrice) / totalBefore) * 10000) / 100,
+      sector: h.sector || "Other",
+    });
+  }
+
+  const totalProceeds = Math.round(funding_legs.reduce((s, l) => s + l.proceeds_usd, 0) * 100) / 100;
+  const estRealized = Math.round(funding_legs.reduce((s, l) => s + l.realized_pnl_usd, 0) * 100) / 100;
+  const netCashDelta = Math.round((totalProceeds - buyCostUsd) * 100) / 100;
+  const cashAfter = Math.round((summary.cash + netCashDelta) * 100) / 100;
+  const totalAfter = Math.max(1, summary.total_value + totalProceeds - totalProceeds); // MV neutral except cash delta offsets equity change
+
+  const existingBuy = holdingMap.get(buySym);
+  const fullExitSet = new Set(funding_legs.filter((l) => l.remaining_shares <= 0.0001).map((l) => l.symbol));
+  const holdingsCountBefore = summary.holdings.length;
+  const holdingsCountAfter = holdingsCountBefore - fullExitSet.size + (existingBuy ? 0 : 1);
+
+  const buyValBefore = existingBuy?.market_value ?? 0;
+  const buyValAfter = buyValBefore + buyCostUsd;
+  const buyWeightBefore = Math.round((buyValBefore / totalBefore) * 10000) / 100;
+  const buyWeightAfter = Math.round((buyValAfter / totalAfter) * 10000) / 100;
+  const buyCapPct = buySleeve === "swing" ? maxSwing : maxCore;
+
+  const buySec = buyStock.sector || "Other";
+  const secValBefore = summary.holdings.filter((h) => (h.sector || "Other") === buySec).reduce((s, h) => s + h.market_value, 0);
+  const secSellUsd = funding_legs.filter((l) => l.sector === buySec).reduce((s, l) => s + l.proceeds_usd, 0);
+  const buySecWeightBefore = Math.round((secValBefore / totalBefore) * 10000) / 100;
+  const buySecWeightAfter = Math.round(((secValBefore - secSellUsd + buyCostUsd) / totalAfter) * 10000) / 100;
+
+  const warnings: SwapWarningItem[] = [];
+  if (holdingsCountAfter > maxHoldings) {
+    warnings.push({
+      code: "holdings_cap",
+      severity: "warning",
+      title: `Exceeds ${maxHoldings}-stock cap (${holdingsCountAfter}/${maxHoldings})`,
+      detail: "Pair this entry with a Full Exit to stay one-in / one-out under your Playbook cap.",
+    });
+  }
+  if (buyWeightAfter > buyCapPct) {
+    warnings.push({
+      code: "position_cap",
+      severity: "warning",
+      title: `${buySym} ${buyWeightAfter.toFixed(1)}% exceeds ${buyCapPct}% ${buySleeve} cap`,
+      detail: `Trim buy size slightly or classify sleeve accordingly.`,
+    });
+  }
+  if (buySecWeightAfter > maxSector) {
+    warnings.push({
+      code: "sector_cap",
+      severity: "warning",
+      title: `${buySec} sector reaches ${buySecWeightAfter.toFixed(1)}% (> ${maxSector}%)`,
+      detail: `Consider funding from an overweight ${buySec} holding.`,
+    });
+  }
+  if (cashAfter < cashBuffer) {
+    warnings.push({
+      code: "cash_buffer",
+      severity: cashAfter < 0 ? "critical" : "warning",
+      title: `Cash reserve dips below $${Math.round(cashBuffer).toLocaleString("en-US")}`,
+      detail: cashFlexible ? "Soft buffer dip allowed under flexible reserve mode." : "Fund more from existing holdings to keep reserve intact.",
+    });
+  }
+
+  const candidates: SwapSuggestedCandidate[] = summary.holdings
+    .filter((h) => h.symbol !== buySym && !legBySym.has(h.symbol))
+    .map((h) => {
+      const cap = h.sleeve === "swing" ? maxSwing : maxCore;
+      const trimTargetVal = (cap / 100) * summary.total_value;
+      const excessUsd = Math.max(0, h.market_value - trimTargetVal);
+      const trimShares = h.price && h.price > 0 && excessUsd > 0 ? Math.min(h.shares, Math.round((excessUsd / h.price) * 100) / 100) : null;
+      return {
+        symbol: h.symbol,
+        name: h.name,
+        sector: h.sector,
+        sleeve: h.sleeve || "core",
+        shares: h.shares,
+        price: h.price ?? h.avg_cost,
+        market_value: h.market_value,
+        weight_pct: h.weight_pct,
+        cap_pct: cap,
+        composite_score: h.composite_score,
+        model_upside_pct: h.model_upside_pct,
+        macro_sector_stance: h.macro_sector_stance,
+        no_fly_matches: h.no_fly_matches ?? [],
+        recommended_mode: h.weight_pct > cap ? "trim" : "full_exit",
+        recommended_trim_shares: trimShares,
+        recommended_trim_usd: excessUsd > 0 ? Math.round(excessUsd) : null,
+        reason: h.weight_pct > cap ? `Overweight (${h.weight_pct.toFixed(1)}% vs ${cap}% cap)` : h.weight_pct < minPos ? `Small weight (${h.weight_pct.toFixed(1)}% < ${minPos}%)` : `Score ${h.composite_score ?? "--"} · Upside ${h.model_upside_pct ?? "--"}%`,
+      };
+    });
+
+  const suggested_trims = candidates
+    .filter((c) => c.weight_pct > c.cap_pct)
+    .sort((a, b) => (b.weight_pct - b.cap_pct) - (a.weight_pct - a.cap_pct));
+  const suggested_full_exits = candidates
+    .map((c) => ({ ...c, recommended_mode: "full_exit" as const }))
+    .sort((a, b) => (a.composite_score ?? 999) - (b.composite_score ?? 999));
+
+  return {
+    buy_symbol: buySym,
+    buy_name: buyStock.name,
+    buy_sector: buyStock.sector,
+    buy_sleeve: buySleeve,
+    buy_price: buyPrice,
+    buy_shares: buyShares,
+    buy_cost_usd: buyCostUsd,
+    buy_already_held: Boolean(existingBuy),
+    buy_composite_score: buyStock.composite_score,
+    buy_model_upside_pct: buyStock.model_upside_pct,
+    buy_macro_sector_stance: "neutral",
+    buy_no_fly_matches: [],
+    funding_legs,
+    total_proceeds_usd: totalProceeds,
+    net_cash_delta_usd: netCashDelta,
+    estimated_realized_pnl_usd: estRealized,
+    holdings_count_before: holdingsCountBefore,
+    holdings_count_after: holdingsCountAfter,
+    max_holdings: maxHoldings,
+    cash_before: summary.cash,
+    cash_after: cashAfter,
+    cash_buffer_usd: cashBuffer,
+    cash_buffer_flexible: cashFlexible,
+    deployable_cash_before: Math.round((summary.cash - cashBuffer) * 100) / 100,
+    deployable_cash_after: Math.round((cashAfter - cashBuffer) * 100) / 100,
+    buy_weight_before_pct: buyWeightBefore,
+    buy_weight_after_pct: buyWeightAfter,
+    buy_cap_pct: buyCapPct,
+    min_position_weight_pct: minPos,
+    buy_sector_weight_before_pct: buySecWeightBefore,
+    buy_sector_weight_after_pct: buySecWeightAfter,
+    max_sector_weight_pct: maxSector,
+    weighted_beta_before: summary.weighted_beta,
+    weighted_beta_after: summary.weighted_beta,
+    target_beta_min: profile.target_beta_min ?? 0.85,
+    target_beta_max: profile.target_beta_max ?? 1.15,
+    weighted_score_before: summary.weighted_score,
+    weighted_score_after: summary.weighted_score,
+    tailwind_weight_before_pct: 0,
+    tailwind_weight_after_pct: 0,
+    headwind_weight_before_pct: 0,
+    headwind_weight_after_pct: 0,
+    warnings,
+    suggested_full_exits,
+    suggested_trims,
+  };
+}
+
+function demoArchetypeForSeed(seed: StockSeedSpec): {
+  key: string;
+  label: string;
+  reason: string;
+} {
+  const sec = seed.sector.toLowerCase();
+  if (sec.includes("financial") && !seed.industry.toLowerCase().includes("credit services")) {
+    return {
+      key: "financials",
+      label: "Financials / Banks",
+      reason: "Financial institution: weighted 80% Forward P/E + 20% Street Consensus.",
+    };
+  }
+  if (seed.cycle_risk === "Elevated" || sec === "energy" || seed.industry.toLowerCase().includes("semiconductor")) {
+    return {
+      key: "cyclical",
+      label: "Cyclical / Industrial",
+      reason: "Cyclical profile: emphasizes mid-cycle EV/EBITDA (35%) and Forward P/E (30%).",
+    };
+  }
+  if (sec === "utilities" || sec === "consumer defensive") {
+    return {
+      key: "defensive_income",
+      label: "Defensive / Income",
+      reason: "Defensive income profile: tighter bear/bull spreads around cash flows.",
+    };
+  }
+  return {
+    key: "compounder_garp",
+    label: "Compounder / GARP",
+    reason: "Balanced GARP blend across FCF Multiple, Forward P/E, EV/EBITDA, and Street.",
+  };
+}
+
 function buildPtBuilderContext(st: AlphaDemoState, symbol: string): PtBuilderContextResponse {
   const sym = symbol.toUpperCase();
   const seed = seedFor(sym);
   const stock = applyCustomOverlays(st, st.stocks.find((s) => s.symbol === sym) ?? seedToStock(seed));
   const price = stock.price ?? seed.price;
   const rawGroup = seed.sector === "Technology" ? PEER_GROUPS[0] : seed.sector === "Healthcare" ? PEER_GROUPS[2] : PEER_GROUPS[3];
+  const arch = demoArchetypeForSeed(seed);
+  const fcfMult = Math.round((price / Math.max(0.5, seed.fcf_ps)) * 1.18 * 10) / 10;
+  const peMult = Math.round(seed.pe_fwd * 1.15 * 10) / 10;
+  const evMult = Math.round(((price + seed.net_debt_ps) / Math.max(0.5, seed.ebitda_ps)) * 1.16 * 10) / 10;
+  const archPresets = [
+    {
+      key: "compounder_garp",
+      label: "Compounder / GARP",
+      description: "Balanced 40% FCF / 35% P/E / 15% EV-EBITDA / 10% Street.",
+      methods: [
+        { id: "fcf_multiple", label: "FCF Multiple", enabled: true, weight: 40, target_multiple: fcfMult },
+        { id: "forward_pe", label: "Forward P/E", enabled: true, weight: 35, target_multiple: peMult },
+        { id: "ev_ebitda", label: "EV / EBITDA", enabled: true, weight: 15, target_multiple: evMult },
+        { id: "street_anchor", label: "Street Consensus", enabled: true, weight: 10, target_multiple: null },
+      ],
+      recommended_bear_spread_pct: 20,
+      recommended_bull_spread_pct: 22,
+    },
+    {
+      key: "cyclical",
+      label: "Cyclical",
+      description: "35% EV/EBITDA / 30% P/E / 25% FCF / 10% Street for cyclical cash flows.",
+      methods: [
+        { id: "fcf_multiple", label: "FCF Multiple", enabled: true, weight: 25, target_multiple: Math.round(fcfMult * 0.9 * 10) / 10 },
+        { id: "forward_pe", label: "Forward P/E", enabled: true, weight: 30, target_multiple: Math.round(peMult * 0.9 * 10) / 10 },
+        { id: "ev_ebitda", label: "EV / EBITDA", enabled: true, weight: 35, target_multiple: evMult },
+        { id: "street_anchor", label: "Street Consensus", enabled: true, weight: 10, target_multiple: null },
+      ],
+      recommended_bear_spread_pct: 24,
+      recommended_bull_spread_pct: 22,
+    },
+    {
+      key: "financials",
+      label: "Financials / Banks",
+      description: "Disables EV/EBITDA & FCF; weights 80% Forward P/E + 20% Street.",
+      methods: [
+        { id: "fcf_multiple", label: "FCF Multiple", enabled: false, weight: 0, target_multiple: fcfMult },
+        { id: "forward_pe", label: "Forward P/E", enabled: true, weight: 80, target_multiple: peMult },
+        { id: "ev_ebitda", label: "EV / EBITDA", enabled: false, weight: 0, target_multiple: evMult },
+        { id: "street_anchor", label: "Street Consensus", enabled: true, weight: 20, target_multiple: null },
+      ],
+      recommended_bear_spread_pct: 18,
+      recommended_bull_spread_pct: 20,
+    },
+    {
+      key: "defensive_income",
+      label: "Defensive / Income",
+      description: "Balanced defensive blend with tighter 16% / 18% volatility bands.",
+      methods: [
+        { id: "fcf_multiple", label: "FCF Multiple", enabled: true, weight: 35, target_multiple: fcfMult },
+        { id: "forward_pe", label: "Forward P/E", enabled: true, weight: 35, target_multiple: peMult },
+        { id: "ev_ebitda", label: "EV / EBITDA", enabled: true, weight: 20, target_multiple: evMult },
+        { id: "street_anchor", label: "Street Consensus", enabled: true, weight: 10, target_multiple: null },
+      ],
+      recommended_bear_spread_pct: 16,
+      recommended_bull_spread_pct: 18,
+    },
+  ];
+  const matchedPreset = archPresets.find((p) => p.key === arch.key) ?? archPresets[0];
 
   const defaultInputs: PtBuilderInputs = {
     override_group: null,
@@ -903,14 +1264,9 @@ function buildPtBuilderContext(st: AlphaDemoState, symbol: string): PtBuilderCon
     ebitda_source: "Forward NTM EBITDA",
     net_debt_per_share: seed.net_debt_ps,
     street_target: seed.street_pt,
-    methods: [
-      { id: "fcf_multiple", label: "FCF / Share Multiple", enabled: true, weight: 35, target_multiple: Math.round((price / Math.max(0.5, seed.fcf_ps)) * 1.18 * 10) / 10 },
-      { id: "forward_pe", label: "Forward P/E", enabled: true, weight: 35, target_multiple: Math.round(seed.pe_fwd * 1.15 * 10) / 10 },
-      { id: "ev_ebitda", label: "EV / EBITDA", enabled: true, weight: 20, target_multiple: Math.round(((price + seed.net_debt_ps) / Math.max(0.5, seed.ebitda_ps)) * 1.16 * 10) / 10 },
-      { id: "street_anchor", label: "Wall Street Mean Anchor", enabled: true, weight: 10, target_multiple: null },
-    ],
-    bear_spread_pct: 26,
-    bull_spread_pct: 22,
+    methods: matchedPreset.methods,
+    bear_spread_pct: matchedPreset.recommended_bear_spread_pct,
+    bull_spread_pct: matchedPreset.recommended_bull_spread_pct,
     manual_bear_pt: null,
     manual_bull_pt: null,
   };
@@ -918,7 +1274,15 @@ function buildPtBuilderContext(st: AlphaDemoState, symbol: string): PtBuilderCon
   const saved = st.customPts[sym];
   const inputs = saved ? saved.inputs : defaultInputs;
   const algoPt = seed.price * seed.base_mult;
-  const preview = calculatePtPreviewLocal(price, inputs, algoPt, defaultInputs.cyclical_haircut_pct);
+  const prof = st.settings.investor_profile!;
+  const preview = calculatePtPreviewLocal(
+    price,
+    inputs,
+    algoPt,
+    defaultInputs.cyclical_haircut_pct,
+    prof.min_upside_to_base_pct ?? 18,
+    prof.min_asymmetry_rr ?? 1.75
+  );
 
   return {
     symbol: sym,
@@ -956,6 +1320,14 @@ function buildPtBuilderContext(st: AlphaDemoState, symbol: string): PtBuilderCon
       anchors: [],
     },
     algo_haircut_pct: defaultInputs.cyclical_haircut_pct,
+    detected_archetype_key: arch.key,
+    detected_archetype_label: arch.label,
+    detected_archetype_reason: arch.reason,
+    archetype_presets: archPresets,
+    macro_quadrant: "Reflation",
+    macro_sector_stance: seed.sector === "Technology" || seed.sector === "Healthcare" ? "tailwind" : "neutral",
+    macro_mos_suggested_pct: 2,
+    macro_mos_reason: "Reflation (+2%)",
     raw_peer_group: rawGroup,
     peer_groups: PEER_GROUPS,
     metrics: {
@@ -1368,17 +1740,64 @@ export function handleStocksDemoRequest(req: DemoParsedRequest): unknown | undef
     });
     return list;
   }
+  if (path === "/api/stocks/pt-builder/audit") {
+    const heldSet = new Set(st.holdings.map((h) => h.symbol));
+    const pbSet = new Set(st.prebuy.map((p) => p.symbol));
+    const audit: PtCalibrationAuditItem[] = [];
+    for (const s of st.stocks) {
+      if (!heldSet.has(s.symbol) && !pbSet.has(s.symbol) && !st.customPts[s.symbol]) continue;
+      const seed = seedFor(s.symbol);
+      const basePt = st.customPts[s.symbol]?.final_base_pt ?? s.model_base_target ?? null;
+      const streetPt = seed.street_pt;
+      const vsStreet = basePt && streetPt ? Math.round(((basePt - streetPt) / streetPt) * 1000) / 1000 : null;
+      if (vsStreet != null && Math.abs(vsStreet) >= 0.12) {
+        audit.push({
+          symbol: s.symbol,
+          name: s.name,
+          sector: s.sector,
+          price: s.price,
+          in_portfolio: heldSet.has(s.symbol),
+          in_prebuy: pbSet.has(s.symbol),
+          is_custom: Boolean(st.customPts[s.symbol]),
+          model_base_target: basePt,
+          street_target: streetPt,
+          vs_street_pct: vsStreet,
+          days_since_update: 5,
+          flags: ["wide_street_divergence"],
+          severity: "warning",
+          summary: `${vsStreet >= 0 ? "+" : ""}${Math.round(vsStreet * 100)}% vs Street`,
+        });
+      }
+    }
+    return audit;
+  }
   if (path === "/api/stocks/pt-builder/preview" && method === "POST") {
     const p = body as { symbol: string; inputs: PtBuilderInputs };
     const ctx = buildPtBuilderContext(st, p.symbol || "NVDA");
-    return calculatePtPreviewLocal(ctx.current_price, p.inputs, ctx.algo_pt?.base_target ?? null, ctx.algo_haircut_pct);
+    const prof = st.settings.investor_profile!;
+    return calculatePtPreviewLocal(
+      ctx.current_price,
+      p.inputs,
+      ctx.algo_pt?.base_target ?? null,
+      ctx.algo_haircut_pct,
+      prof.min_upside_to_base_pct ?? 18,
+      prof.min_asymmetry_rr ?? 1.75
+    );
   }
   const ptPublishMatch = path.match(/^\/api\/stocks\/pt-builder\/([^/]+)\/publish$/);
   if (ptPublishMatch && method === "POST") {
     const sym = decodeURIComponent(ptPublishMatch[1]).toUpperCase();
     const p = body as { inputs: PtBuilderInputs };
     const ctx = buildPtBuilderContext(st, sym);
-    const out = calculatePtPreviewLocal(ctx.current_price, p.inputs, ctx.algo_pt?.base_target ?? null, ctx.algo_haircut_pct);
+    const prof = st.settings.investor_profile!;
+    const out = calculatePtPreviewLocal(
+      ctx.current_price,
+      p.inputs,
+      ctx.algo_pt?.base_target ?? null,
+      ctx.algo_haircut_pct,
+      prof.min_upside_to_base_pct ?? 18,
+      prof.min_asymmetry_rr ?? 1.75
+    );
     st.customPts[sym] = {
       symbol: sym,
       inputs: p.inputs,
@@ -1476,7 +1895,7 @@ export function handleStocksDemoRequest(req: DemoParsedRequest): unknown | undef
         valuation_take: `Forward P/E ${s.pe_fwd}x against ${Math.round((s.eps_growth_fwd || 0.15) * 100)}% EPS growth (PEG ${s.peg_fwd}x).`,
         balance_sheet_take: `Durability ${s.durability_score}/100 with low leverage.`,
         technical_take: `RSI-14 at ${s.rsi_14}, sitting constructively above 200-DMA.`,
-        key_questions: ["Does custom PT Builder margin-of-safety still leave 18%+ upside?"],
+        key_questions: ["Does custom Target Lock margin-of-safety still leave 18%+ upside?"],
         model: "credenza-demo",
         generated_at: nowIso(),
         cached: true,
@@ -1542,12 +1961,84 @@ export function handleStocksDemoRequest(req: DemoParsedRequest): unknown | undef
     }
     return st.settings.investor_profile!;
   }
+  if (path === "/api/settings/scoring-preview" && method === "POST") {
+    const req = body as ScoringPreviewRequest;
+    const heldSet = new Set(st.holdings.map((h) => h.symbol));
+    const pbSet = new Set(st.prebuy.map((p) => p.symbol));
+    const w = req.weights || st.settings.weights;
+    const t = req.thresholds || st.settings.thresholds;
+    const rules = req.scoring_rules;
+    const wSum = Math.max(1, w.valuation + w.growth + w.health + w.technical);
+    const tierCountsBefore: Record<string, number> = { "Strong Buy": 0, Buy: 0, "Hold / Watch": 0, Caution: 0 };
+    const tierCountsAfter: Record<string, number> = { "Strong Buy": 0, Buy: 0, "Hold / Watch": 0, Caution: 0 };
+    const tierFor = (sc: number) =>
+      sc >= t.strong_buy ? "Strong Buy" : sc >= t.buy ? "Buy" : sc >= t.hold ? "Hold / Watch" : "Caution";
+
+    const movers: ScoringMoverItem[] = st.stocks.map((base) => {
+      const s = applyCustomOverlays(st, base);
+      const oldScore = s.composite_score ?? 75;
+      const oldTier = s.signal_tier ?? tierFor(oldScore);
+      tierCountsBefore[oldTier] = (tierCountsBefore[oldTier] || 0) + 1;
+
+      const baseBlend =
+        ((s.valuation_score ?? 72) * w.valuation +
+          (s.growth_score ?? 76) * w.growth +
+          (s.health_score ?? 78) * w.health +
+          (s.technical_score ?? 70) * w.technical) /
+        wSum;
+      let calDelta = 0;
+      if (rules?.pt_alignment_enabled && (s.model_upside_pct ?? 0) >= 18) calDelta += Math.min(rules.pt_alignment_max_pts, 2.5);
+      if (rules?.macro_tilt_enabled && (s.sector === "Technology" || s.sector === "Healthcare")) calDelta += rules.macro_tilt_max_pts * 0.5;
+      if (rules?.falling_knife_guard_enabled && s.knife_status === "falling_knife") calDelta -= rules.falling_knife_penalty_pts;
+
+      const newScore = Math.max(0, Math.min(100, Math.round((baseBlend + calDelta) * 10) / 10));
+      const newTier = tierFor(newScore);
+      tierCountsAfter[newTier] = (tierCountsAfter[newTier] || 0) + 1;
+      return {
+        symbol: s.symbol,
+        name: s.name,
+        sector: s.sector,
+        in_portfolio: heldSet.has(s.symbol),
+        in_prebuy: pbSet.has(s.symbol),
+        old_score: oldScore,
+        new_score: newScore,
+        delta: Math.round((newScore - oldScore) * 10) / 10,
+        old_tier: oldTier,
+        new_tier: newTier,
+        tier_changed: oldTier !== newTier,
+        calibration_delta: Math.round(calDelta * 10) / 10,
+      };
+    });
+
+    const total = movers.length;
+    const sbPct = total > 0 ? Math.round(((tierCountsAfter["Strong Buy"] || 0) / total) * 1000) / 10 : 0;
+    const res: ScoringCalibrationPreviewResponse = {
+      total_scored: total,
+      avg_score_before: total > 0 ? Math.round((movers.reduce((a, m) => a + m.old_score, 0) / total) * 10) / 10 : null,
+      avg_score_after: total > 0 ? Math.round((movers.reduce((a, m) => a + m.new_score, 0) / total) * 10) / 10 : null,
+      tier_counts_before: tierCountsBefore,
+      tier_counts_after: tierCountsAfter,
+      strong_buy_pct_after: sbPct,
+      calibration_health_status: sbPct > 20 ? "loose" : sbPct < 3 ? "tight" : "healthy",
+      calibration_health_note: `${sbPct.toFixed(1)}% Strong Buy across demo universe.`,
+      portfolio_movers: movers.filter((m) => m.in_portfolio),
+      prebuy_movers: movers.filter((m) => m.in_prebuy),
+      top_upgrades: [...movers].filter((m) => m.delta > 0).sort((a, b) => b.delta - a.delta).slice(0, 6),
+      top_downgrades: [...movers].filter((m) => m.delta < 0).sort((a, b) => a.delta - b.delta).slice(0, 6),
+      top_after: [...movers]
+        .sort((a, b) => b.new_score - a.new_score)
+        .slice(0, 8)
+        .map((m) => ({ symbol: m.symbol, name: m.name, composite_score: m.new_score, signal_tier: m.new_tier })),
+    };
+    return res;
+  }
   if (path === "/api/settings/scoring-overview") {
     return {
       current: {
         preset_label: "Growth & GARP (Demo)",
         weights: st.settings.weights,
         thresholds: st.settings.thresholds,
+        scoring_rules: st.settings.scoring_rules,
         refresh_interval_minutes: st.settings.refresh_interval_minutes,
         total_tracked: st.stocks.length,
         scored_count: st.stocks.length,
@@ -1570,8 +2061,9 @@ export function handleStocksDemoRequest(req: DemoParsedRequest): unknown | undef
         preset_label: "Custom Demo Weights",
         weights: st.settings.weights,
         thresholds: st.settings.thresholds,
+        scoring_rules: st.settings.scoring_rules,
         refresh_interval_minutes: st.settings.refresh_interval_minutes,
-        summary: "Updated pillar weights / thresholds in Demo Mode.",
+        summary: "Updated pillar weights / thresholds / rules in Demo Mode.",
         rescored_count: st.stocks.length,
         tier_counts: { "Strong Buy": 7, Buy: 5, Hold: 0 },
         avg_score: 79.4,
@@ -1801,6 +2293,106 @@ export function handleStocksDemoRequest(req: DemoParsedRequest): unknown | undef
       saveAlphaState(st);
       return tx;
     }
+  }
+
+  if (path === "/api/portfolio/swap/simulate" && method === "POST") {
+    return simulateDemoSwap(st, body as PortfolioSwapSimulateRequest);
+  }
+  if (path === "/api/portfolio/swap/execute" && method === "POST") {
+    const req = body as PortfolioSwapExecuteRequest;
+    const sim = simulateDemoSwap(st, {
+      buy_symbol: req.buy_symbol,
+      buy_shares: req.buy_shares,
+      buy_price: req.buy_price,
+      buy_sleeve: req.buy_sleeve,
+      funding_legs: req.funding_legs,
+    });
+    const sold_symbols: string[] = [];
+    const trimmed_symbols: string[] = [];
+    const adjustCash = req.adjust_cash !== false;
+
+    for (const leg of sim.funding_legs) {
+      const idx = st.holdings.findIndex((h) => h.symbol === leg.symbol);
+      if (idx < 0) continue;
+      if (leg.remaining_shares <= 0.0001) {
+        st.holdings.splice(idx, 1);
+        sold_symbols.push(leg.symbol);
+      } else {
+        st.holdings[idx].shares = leg.remaining_shares;
+        st.holdings[idx].updated_at = nowIso();
+        trimmed_symbols.push(leg.symbol);
+      }
+      st.transactions.unshift({
+        id: nextNumericId(st.transactions, 1),
+        symbol: leg.symbol,
+        action: leg.remaining_shares <= 0.0001 ? "SELL" : "TRIM",
+        shares_delta: -leg.sell_shares,
+        price: leg.price,
+        cash_delta: leg.proceeds_usd,
+        realized_pnl: leg.realized_pnl_usd,
+        exit_tag: leg.remaining_shares <= 0.0001 ? "Swap Exit" : "Swap Trim",
+        notes: `Funded swap into ${sim.buy_symbol}`,
+        created_at: nowIso(),
+      });
+    }
+
+    const buyIdx = st.holdings.findIndex((h) => h.symbol === sim.buy_symbol);
+    if (buyIdx >= 0) {
+      const existing = st.holdings[buyIdx];
+      const nextShares = existing.shares + sim.buy_shares;
+      existing.avg_cost =
+        nextShares > 0
+          ? Math.round(((existing.shares * existing.avg_cost + sim.buy_shares * sim.buy_price) / nextShares) * 100) / 100
+          : sim.buy_price;
+      existing.shares = nextShares;
+      if (req.stop_loss != null) existing.stop_loss = req.stop_loss;
+      if (req.price_target != null) existing.price_target = req.price_target;
+      existing.updated_at = nowIso();
+    } else {
+      st.holdings.push({
+        symbol: sim.buy_symbol,
+        shares: sim.buy_shares,
+        avg_cost: sim.buy_price,
+        stop_loss: req.stop_loss ?? Math.round(sim.buy_price * 0.88 * 100) / 100,
+        price_target: req.price_target ?? Math.round(sim.buy_price * 1.2 * 100) / 100,
+        target_weight_pct: null,
+        sleeve: sim.buy_sleeve,
+        notes: req.notes || "Opened via Playbook Swap Simulator",
+        updated_at: nowIso(),
+      });
+    }
+    st.transactions.unshift({
+      id: nextNumericId(st.transactions, 1),
+      symbol: sim.buy_symbol,
+      action: buyIdx >= 0 ? "ADD" : "BUY",
+      shares_delta: sim.buy_shares,
+      price: sim.buy_price,
+      cash_delta: -sim.buy_cost_usd,
+      realized_pnl: null,
+      notes: req.notes || "Playbook Swap Simulator execution",
+      created_at: nowIso(),
+    });
+
+    if (adjustCash) {
+      st.cash = Math.max(0, Math.round((st.cash + sim.net_cash_delta_usd) * 100) / 100);
+    }
+    if (req.remove_from_prebuy !== false) {
+      st.prebuy = st.prebuy.filter((p) => p.symbol !== sim.buy_symbol);
+    }
+    saveAlphaState(st);
+
+    const legsLabel = [...sold_symbols.map((s) => `Sold ${s}`), ...trimmed_symbols.map((s) => `Trimmed ${s}`)].join(", ");
+    const res: PortfolioSwapExecuteResponse = {
+      portfolio: buildPortfolioSummary(st),
+      prebuy: buildPreBuySummary(st),
+      summary: legsLabel ? `${legsLabel} -> Bought ${sim.buy_shares} ${sim.buy_symbol}` : `Bought ${sim.buy_shares} ${sim.buy_symbol}`,
+      sold_symbols,
+      trimmed_symbols,
+      buy_symbol: sim.buy_symbol,
+      net_cash_delta_usd: sim.net_cash_delta_usd,
+      realized_pnl_usd: sim.estimated_realized_pnl_usd,
+    };
+    return res;
   }
 
   // Pre-Buy
@@ -2215,7 +2807,7 @@ export function handleStocksDemoRequest(req: DemoParsedRequest): unknown | undef
     return {
       headline: "7 Core Holdings Green on Durability; COST & ASML Top Watchlist Setups",
       ticker_signals: st.stocks.slice(0, 5).map((s) => ({ symbol: s.symbol, stance: s.signal_tier || "Buy", catalyst: `RSI ${s.rsi_14} · Score ${s.composite_score}`, risk_flag: s.cycle_risk_level === "Elevated" ? "Cycle Watch" : "Low", summary: s.top_reasons[0] || "" })),
-      top_action_items: ["Review COST Pre-Buy strike in Pre-Buy Pad", "Stress-test NVDA multiple in PT Builder"],
+      top_action_items: ["Review COST strike in Antechamber", "Stress-test NVDA multiple in Target Lock"],
       tickers_scanned: st.stocks.length,
       model_used: "credenza-demo-local",
       generated_at: nowIso(),

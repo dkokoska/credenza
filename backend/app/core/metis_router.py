@@ -29,6 +29,7 @@ from .metis_agent import (
     run_metis_turn_stream,
 )
 from .metis_db import (
+    bulk_triage_tasks,
     control_desk_timer,
     create_memory,
     delete_memory,
@@ -195,6 +196,10 @@ class MetisTaskUpdateRequest(BaseModel):
 
 class MetisTaskSnoozeRequest(BaseModel):
     preset_or_due: str = Field(default="1h", max_length=120)
+
+
+class MetisTaskBulkRequest(BaseModel):
+    action: str = Field(..., min_length=1, max_length=32)
 
 
 class MetisNudgeSnoozeRequest(BaseModel):
@@ -821,6 +826,19 @@ def metis_snooze_task(task_id: int, payload: Optional[MetisTaskSnoozeRequest] = 
     except ValueError as exc:
         msg = str(exc)
         raise HTTPException(status_code=404 if "not found" in msg.lower() else 400, detail=msg)
+    finally:
+        conn.close()
+
+
+@router.post("/tasks/bulk")
+def metis_bulk_triage_tasks(payload: MetisTaskBulkRequest):
+    conn = get_connection()
+    try:
+        res = bulk_triage_tasks(conn, payload.action)
+        push_ui_command({"type": "tasks_changed", "action": payload.action})
+        return res
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
     finally:
         conn.close()
 

@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { Check, ChevronDown, ChevronRight, ChevronsUpDown, Lock, Menu, Monitor, Newspaper, PanelLeftClose, PanelLeftOpen, Plus, Power, Sparkles, Tv, Wrench, X } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, ChevronsUpDown, Lock, Menu, Monitor, PanelLeftClose, PanelLeftOpen, Plus, Power, Sparkles, Tv, Wrench, X } from "lucide-react";
+import { CredenzaLogo } from "./CredenzaLogo";
 
 interface MetisSidebarStatus {
   open: boolean;
@@ -544,14 +545,14 @@ export const Sidebar: React.FC<Props> = ({
           <div
             className={`w-7 h-7 rounded-md bg-gradient-to-br ${
               isBriefingActive
-                ? "from-amber-400 to-orange-500 text-slate-950"
+                ? "bg-[#080d18] border border-[#e5c17b]/40"
                 : isSystemActive
                 ? "from-slate-600 to-slate-700 text-slate-100"
                 : activeApp.badgeCls
             } flex items-center justify-center font-bold shrink-0`}
           >
             {isBriefingActive ? (
-              <Newspaper className="w-4 h-4" />
+              <CredenzaLogo size={18} />
             ) : isSystemActive ? (
               <Wrench className="w-4 h-4" />
             ) : (
@@ -590,14 +591,29 @@ export const Sidebar: React.FC<Props> = ({
           />
           <div className="relative w-72 max-w-[85vw] h-full bg-[#0d1424] border-r border-slate-800 flex flex-col justify-between overflow-y-auto z-10">
             <div>
-              <div className="h-12 px-3 border-b border-slate-800 flex items-center justify-between">
-                <span className="text-xs font-bold uppercase tracking-wider text-slate-400">
-                  Navigation
-                </span>
+              <div className="h-12 px-2.5 border-b border-slate-800 flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileOpen(false);
+                    onNavigateHash("#/");
+                  }}
+                  title="Open The Credenza Chronicle Front Page (#/)"
+                  className={`flex-1 min-w-0 flex items-center gap-2 px-2 py-1.5 rounded-lg transition text-left ${
+                    isBriefingActive
+                      ? "bg-[#e5c17b]/15 text-[#e5c17b] border border-[#e5c17b]/35"
+                      : "text-slate-100 hover:bg-slate-800/70 border border-transparent"
+                  }`}
+                >
+                  <CredenzaLogo size={20} badge className="shrink-0" />
+                  <span className="text-[12.5px] font-bold tracking-[0.16em] uppercase truncate">
+                    CREDENZA
+                  </span>
+                </button>
                 <button
                   type="button"
                   onClick={() => setMobileOpen(false)}
-                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-100 hover:bg-slate-800"
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-100 hover:bg-slate-800 shrink-0"
                 >
                   <X className="w-4 h-4" />
                 </button>
@@ -710,22 +726,6 @@ export const Sidebar: React.FC<Props> = ({
             </div>
 
             <div className="p-3 border-t border-slate-800 space-y-1">
-              <button
-                type="button"
-                onClick={() => {
-                  setMobileOpen(false);
-                  onNavigateHash("#/");
-                }}
-                title="Open The Credenza Chronicle Front Page (#/)"
-                className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-[13px] font-medium text-left transition ${
-                  isBriefingActive
-                    ? "bg-amber-500/15 text-amber-200 border border-amber-500/35"
-                    : "text-slate-300 hover:text-amber-200 hover:bg-amber-500/10 border border-transparent hover:border-amber-500/25"
-                }`}
-              >
-                <Newspaper className="w-4 h-4 shrink-0 text-amber-400" />
-                <span>Front Page</span>
-              </button>
               <SidebarMetisButton onClick={() => setMobileOpen(false)} />
               <button
                 type="button"
@@ -744,15 +744,12 @@ export const Sidebar: React.FC<Props> = ({
                 <span>System Settings</span>
               </button>
               <div className="pt-2 px-1 text-[11px] text-slate-500 flex items-center justify-between gap-2 border-t border-slate-800/80">
-                <div className="flex items-center gap-1.5 min-w-0">
-                  <span>Credenza</span>
-                  <span
-                    title={__APP_COMMIT__ ? `Credenza ${__APP_VERSION__} (${__APP_COMMIT__})` : `Credenza ${__APP_VERSION__}`}
-                    className="rounded border border-slate-700/80 bg-slate-900/80 px-1.5 py-0.5 font-mono text-[9.5px] font-semibold text-slate-400"
-                  >
-                    {__APP_VERSION__}
-                  </span>
-                </div>
+                <span
+                  title={__APP_COMMIT__ ? `Credenza ${__APP_VERSION__} (${__APP_COMMIT__})` : `Credenza ${__APP_VERSION__}`}
+                  className="rounded border border-slate-700/80 bg-slate-900/80 px-1.5 py-0.5 font-mono text-[9.5px] font-semibold text-slate-400"
+                >
+                  {__APP_VERSION__}
+                </span>
                 <button
                   type="button"
                   onClick={() => openSystemTab("server")}
@@ -793,8 +790,36 @@ export const Sidebar: React.FC<Props> = ({
         }`}
       >
       <div>
-        {/* App Switcher Dropdown + Collapse Toggle */}
-        <div ref={switcherRef} className="relative border-b border-slate-800 flex items-center h-14">
+        {/* Suite Brand Home (Front Page) + Collapse Toggle */}
+        <div className="border-b border-slate-800 flex items-center h-12 px-2 gap-1">
+          <button
+            type="button"
+            onClick={() => onNavigateHash("#/")}
+            title="Open The Credenza Chronicle Front Page (#/)"
+            className={`flex-1 min-w-0 h-9 px-2 rounded-lg flex items-center gap-2.5 transition text-left ${
+              isBriefingActive
+                ? "bg-[#e5c17b]/15 text-[#e5c17b] border border-[#e5c17b]/35"
+                : "text-slate-100 hover:bg-slate-800/60 border border-transparent"
+            }`}
+          >
+            <CredenzaLogo size={22} badge className="shrink-0" />
+            <span className="text-[13px] font-bold tracking-[0.16em] uppercase truncate">
+              CREDENZA
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={toggleCollapsed}
+            title="Hide sidebar (Ctrl+B)"
+            aria-label="Hide sidebar"
+            className="p-2 rounded-lg text-slate-400 hover:text-slate-100 hover:bg-slate-800/70 transition shrink-0"
+          >
+            <PanelLeftClose className="w-4 h-4" />
+          </button>
+        </div>
+
+        {/* App Switcher Dropdown */}
+        <div ref={switcherRef} className="relative border-b border-slate-800 flex items-center h-12">
           <button
             type="button"
             onClick={() => setSwitcherOpen((o) => !o)}
@@ -803,12 +828,12 @@ export const Sidebar: React.FC<Props> = ({
           >
             <div className="flex items-center gap-2.5 min-w-0">
               <div
-                className={`w-8 h-8 rounded-lg bg-gradient-to-br ${activeApp.badgeCls} flex items-center justify-center font-bold shrink-0`}
+                className={`w-7 h-7 rounded-lg bg-gradient-to-br ${activeApp.badgeCls} flex items-center justify-center font-bold shrink-0`}
               >
                 {activeApp.icon}
               </div>
               <div className="min-w-0">
-                <div className="text-sm font-bold tracking-tight text-slate-100 truncate flex items-center gap-1.5">
+                <div className="text-[13px] font-bold tracking-tight text-slate-100 truncate flex items-center gap-1.5 leading-tight">
                   <span className="truncate">{activeApp.name}</span>
                   {activeApp.id === "stocks" && alphaLocked && (
                     <span title="Alpha is PIN-locked">
@@ -816,29 +841,20 @@ export const Sidebar: React.FC<Props> = ({
                     </span>
                   )}
                 </div>
-                <div className="text-[10px] text-slate-400 truncate">
+                <div className="text-[10px] text-slate-400 truncate leading-tight">
                   {activeApp.subtitle}
                 </div>
               </div>
             </div>
             <ChevronsUpDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
           </button>
-          <button
-            type="button"
-            onClick={toggleCollapsed}
-            title="Hide sidebar (Ctrl+B)"
-            aria-label="Hide sidebar"
-            className="p-2 mr-1.5 rounded-lg text-slate-400 hover:text-slate-100 hover:bg-slate-800/70 transition shrink-0"
-          >
-            <PanelLeftClose className="w-4 h-4" />
-          </button>
 
           {switcherOpen && (
-            <div className="absolute left-2 right-2 top-14 mt-1 z-50 bg-[#0b1120] border border-slate-700 rounded-xl shadow-2xl p-1.5 space-y-1">
+            <div className="absolute left-2 right-2 top-12 mt-1 z-50 bg-[#0b1120] border border-slate-700 rounded-xl shadow-2xl p-1.5 space-y-1">
               <div className="px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-500">
                 Switch App
               </div>
-              <div className="max-h-[calc(100vh-5rem)] overflow-y-auto space-y-2">
+              <div className="max-h-[calc(100vh-8rem)] overflow-y-auto space-y-2">
                 {groupedApps.map((group) => {
                   const isCollapsed = Boolean(collapsedGroups[group.id]);
                   const hasActiveApp = !isSystemActive && !isBriefingActive && group.apps.some((a) => a.id === activeApp.id);
@@ -975,23 +991,6 @@ export const Sidebar: React.FC<Props> = ({
 
       <div className="mt-auto">
         <div className="px-3 pt-3 pb-3 border-t border-slate-800/80 space-y-1">
-          <button
-            type="button"
-            onClick={() => onNavigateHash("#/")}
-            title="Open The Credenza Chronicle Front Page (#/)"
-            className={`w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-[13px] font-medium text-left transition ${
-              isBriefingActive
-                ? "bg-amber-500/15 text-amber-200 border border-amber-500/35"
-                : "text-slate-300 hover:text-amber-200 hover:bg-amber-500/10 border border-transparent hover:border-amber-500/25"
-            }`}
-          >
-            <span className="flex items-center gap-2.5 min-w-0">
-              <span className="shrink-0 text-amber-400">
-                <Newspaper className="w-4 h-4" />
-              </span>
-              <span className="leading-snug text-left">Front Page</span>
-            </span>
-          </button>
           <SidebarMetisButton />
           <button
             type="button"
@@ -1061,15 +1060,12 @@ export const Sidebar: React.FC<Props> = ({
             onOpenSettings={() => openSystemTab("ai")}
           />
           <div className="px-1 text-[11px] text-slate-500 flex items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5 min-w-0">
-              <span>Credenza</span>
-              <span
-                title={__APP_COMMIT__ ? `Credenza ${__APP_VERSION__} (${__APP_COMMIT__})` : `Credenza ${__APP_VERSION__}`}
-                className="rounded border border-slate-700/80 bg-slate-900/80 px-1.5 py-0.5 font-mono text-[9.5px] font-semibold text-slate-400"
-              >
-                {__APP_VERSION__}
-              </span>
-            </div>
+            <span
+              title={__APP_COMMIT__ ? `Credenza ${__APP_VERSION__} (${__APP_COMMIT__})` : `Credenza ${__APP_VERSION__}`}
+              className="rounded border border-slate-700/80 bg-slate-900/80 px-1.5 py-0.5 font-mono text-[9.5px] font-semibold text-slate-400"
+            >
+              {__APP_VERSION__}
+            </span>
             <div className="flex items-center gap-1.5 shrink-0">
               <button
                 type="button"

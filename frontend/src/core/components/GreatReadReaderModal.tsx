@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from "react";
-import { BookOpen, Check, ExternalLink, Loader2, NotebookPen, RefreshCw, Sparkles, X } from "lucide-react";
+import React, { useEffect, useRef, useState } from "react";
+import { Bookmark, BookOpen, Check, ExternalLink, Loader2, NotebookPen, RefreshCw, Sparkles, X } from "lucide-react";
 import { coreApi } from "../api";
 import { metisApi } from "../metis/api";
 import type { GreatReadArticle, GreatReadReaderResponse, GreatReadTldr } from "../types";
@@ -7,6 +7,9 @@ import type { GreatReadArticle, GreatReadReaderResponse, GreatReadTldr } from ".
 type Props = {
   article: GreatReadArticle | null;
   onClose: () => void;
+  isSaved?: boolean;
+  onToggleBookmark?: (article: GreatReadArticle) => void;
+  onMarkedRead?: (articleId: string) => void;
 };
 
 type FontScale = "sm" | "md" | "lg";
@@ -29,7 +32,13 @@ const BODY_SCALE_CLASS: Record<FontScale, string> = {
   lg: "text-[19px] leading-[1.82]",
 };
 
-export const GreatReadReaderModal: React.FC<Props> = ({ article, onClose }) => {
+export const GreatReadReaderModal: React.FC<Props> = ({
+  article,
+  onClose,
+  isSaved,
+  onToggleBookmark,
+  onMarkedRead,
+}) => {
   const [readerDoc, setReaderDoc] = useState<GreatReadReaderResponse | null>(null);
   const [tldr, setTldr] = useState<GreatReadTldr | null>(null);
   const [loading, setLoading] = useState(false);
@@ -40,8 +49,11 @@ export const GreatReadReaderModal: React.FC<Props> = ({ article, onClose }) => {
   const [errMsg, setErrMsg] = useState("");
   const [tldrErr, setTldrErr] = useState("");
   const [fontScale, setFontScale] = useState<FontScale>(() => loadFontScale());
+  const onMarkedReadRef = useRef(onMarkedRead);
+  onMarkedReadRef.current = onMarkedRead;
 
   const articleUrl = article?.url || "";
+  const articleId = article?.id || "";
 
   useEffect(() => {
     if (!articleUrl) {
@@ -69,6 +81,7 @@ export const GreatReadReaderModal: React.FC<Props> = ({ article, onClose }) => {
         if (cancelled) return;
         setReaderDoc(res);
         setTldr(res.tldr ?? null);
+        if (articleId) onMarkedReadRef.current?.(articleId);
       })
       .catch((err) => {
         if (cancelled) return;
@@ -81,7 +94,7 @@ export const GreatReadReaderModal: React.FC<Props> = ({ article, onClose }) => {
     return () => {
       cancelled = true;
     };
-  }, [articleUrl]);
+  }, [articleUrl, articleId]);
 
   useEffect(() => {
     if (!articleUrl) return;
@@ -259,6 +272,24 @@ export const GreatReadReaderModal: React.FC<Props> = ({ article, onClose }) => {
               {savedPad ? <Check className="w-3.5 h-3.5 text-emerald-300" /> : <NotebookPen className="w-3.5 h-3.5" />}
               {savedPad ? "Saved ✓" : "→ Desk Pad"}
             </button>
+
+            {onToggleBookmark && (
+              <button
+                type="button"
+                onClick={() => onToggleBookmark(article)}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded border text-[11px] font-semibold transition-colors ${
+                  (isSaved ?? Boolean(article.saved))
+                    ? "border-amber-400/60 bg-amber-500/20 text-amber-200"
+                    : "border-slate-700 bg-slate-900/80 hover:border-amber-500/45 text-slate-200 hover:text-amber-200"
+                }`}
+                title={(isSaved ?? Boolean(article.saved)) ? "Remove from Saved Reads" : "Bookmark article to Saved Reads"}
+              >
+                <Bookmark
+                  className={`w-3.5 h-3.5 ${(isSaved ?? Boolean(article.saved)) ? "fill-amber-300 text-amber-300" : ""}`}
+                />
+                {(isSaved ?? Boolean(article.saved)) ? "Saved" : "Save"}
+              </button>
+            )}
 
             <a
               href={displayUrl}

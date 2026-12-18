@@ -78,6 +78,17 @@ DEFAULT_RSS_FEEDS: List[Tuple[str, str, str, str]] = [
     ("ReliefWeb Crises", "https://reliefweb.int/updates/rss.xml", "africa_other", "humanitarian"),
 ] + V2_EXTRA_RSS_FEEDS + V3_EXTRA_RSS_FEEDS + V4_EXTRA_RSS_FEEDS + V5_EXTRA_RSS_FEEDS
 
+V2_EXTRA_YOUTUBE_CHANNELS: List[Tuple[str, str, str, str]] = [
+    ("UCT_yBgKSiwb3WP4ACPnF5nA", "What's Going on With Shipping?", "@wgowshipping", "red_sea"),
+    ("UCiUteckG37fXz0g5h8iZ_0g", "Ward Carroll", "@WardCarroll", "global"),
+    ("UCPPfK7Nq_yQR84rn1wcTXBg", "Anders Puck Nielsen", "@anderspuck", "ukraine"),
+    ("UC8URMa1fI4rlaLc-Lhev2fQ", "Ryan McBeth", "@RyanMcBethProgramming", "global"),
+    ("UCzMV_BNHRP71kMA7ZZ95MaA", "Covert Cabal", "@CovertCabal", "global"),
+    ("UC9bMgCQyFNaMPsK9GtzM5dQ", "Sub Brief", "@SubBrief", "indo_pacific"),
+    ("UCL_A4jkwvKuMyToAPy3FQKQ", "Council on Foreign Relations", "@cfr", "global"),
+    ("UCXW9oUSOwt7mcTT5d_5hQcA", "Good Times Bad Times", "@GoodTimesBadTimes", "global"),
+]
+
 DEFAULT_YOUTUBE_CHANNELS: List[Tuple[str, str, str, str]] = [
     ("UCC3ehuUksTyQ7bbjGntmx3Q", "Perun", "@PerunAU", "global"),
     ("UCwnKziETDbHJtx78nIkfYug", "CaspianReport", "@CaspianReport", "global"),
@@ -85,7 +96,7 @@ DEFAULT_YOUTUBE_CHANNELS: List[Tuple[str, str, str, str]] = [
     ("UCr5jq6MC_VCe1c5ciIZtk_w", "CSIS", "@CSIS", "global"),
     ("UCSq3p5NKEtyp5Rjd4ctiEbg", "Task & Purpose", "@TaskandPurpose", "global"),
     ("UC9h8BDcXwkhZtnqoQJ7PggA", "WarFronts", "@WarFronts", "global"),
-]
+] + V2_EXTRA_YOUTUBE_CHANNELS
 
 
 @register_schema_initializer
@@ -350,14 +361,42 @@ def init_sitroom_schema(conn: sqlite3.Connection) -> None:
                 ("meta:feeds_kyiv_ind_v1_migrated", "true", now),
             )
 
-    yt_cnt = conn.execute("SELECT COUNT(*) AS cnt FROM sitroom_youtube_channels").fetchone()["cnt"]
-    if yt_cnt == 0:
+    yt_v1_seeded = conn.execute(
+        "SELECT 1 FROM sitroom_snapshot_cache WHERE cache_key = 'meta:yt_channels_v1_seeded'"
+    ).fetchone()
+    if not yt_v1_seeded:
+        yt_cnt = conn.execute("SELECT COUNT(*) AS cnt FROM sitroom_youtube_channels").fetchone()["cnt"]
+        if yt_cnt == 0:
+            conn.executemany(
+                """
+                INSERT OR IGNORE INTO sitroom_youtube_channels (channel_id, name, handle, focus, enabled, created_at)
+                VALUES (?, ?, ?, ?, 1, ?)
+                """,
+                [(cid, name, handle, focus, now) for cid, name, handle, focus in DEFAULT_YOUTUBE_CHANNELS],
+            )
+            conn.execute(
+                "INSERT OR REPLACE INTO sitroom_snapshot_cache (cache_key, payload_json, updated_at) VALUES (?, ?, ?)",
+                ("meta:yt_channels_v2_seeded", "true", now),
+            )
+        conn.execute(
+            "INSERT OR REPLACE INTO sitroom_snapshot_cache (cache_key, payload_json, updated_at) VALUES (?, ?, ?)",
+            ("meta:yt_channels_v1_seeded", "true", now),
+        )
+
+    yt_v2_seeded = conn.execute(
+        "SELECT 1 FROM sitroom_snapshot_cache WHERE cache_key = 'meta:yt_channels_v2_seeded'"
+    ).fetchone()
+    if not yt_v2_seeded:
         conn.executemany(
             """
             INSERT OR IGNORE INTO sitroom_youtube_channels (channel_id, name, handle, focus, enabled, created_at)
             VALUES (?, ?, ?, ?, 1, ?)
             """,
-            [(cid, name, handle, focus, now) for cid, name, handle, focus in DEFAULT_YOUTUBE_CHANNELS],
+            [(cid, name, handle, focus, now) for cid, name, handle, focus in V2_EXTRA_YOUTUBE_CHANNELS],
+        )
+        conn.execute(
+            "INSERT OR REPLACE INTO sitroom_snapshot_cache (cache_key, payload_json, updated_at) VALUES (?, ?, ?)",
+            ("meta:yt_channels_v2_seeded", "true", now),
         )
 
     watch_cnt = conn.execute("SELECT COUNT(*) AS cnt FROM sitroom_watch_rules").fetchone()["cnt"]

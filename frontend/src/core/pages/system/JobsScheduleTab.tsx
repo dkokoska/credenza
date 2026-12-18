@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   ChevronDown,
@@ -8,8 +8,15 @@ import {
   Loader2,
   Play,
   RefreshCw,
+  Rss,
   Zap,
 } from "lucide-react";
+import { formatRelativeTime, sitroomApi } from "../../../apps/sitroom/api";
+import type { SitRoomRefreshStatus } from "../../../apps/sitroom/types";
+import {
+  getSitRoomAutoRefreshPref,
+  setSitRoomAutoRefreshPref,
+} from "../../../apps/sitroom/useSitRoomRefresh";
 import type {
   BackgroundJobRuntimeStatus,
   BackgroundJobsStatusResponse,
@@ -94,6 +101,72 @@ export const JobsScheduleTab: React.FC<Props> = ({
   onRefreshTelemetry,
 }) => {
   const [scheduleOpen, setScheduleOpen] = useState(false);
+
+  // Briefcase OSINT feeds & live sync state
+  const [sitroomStatus, setSitroomStatus] = useState<SitRoomRefreshStatus | null>(null);
+  const [sitroomRefreshing, setSitroomRefreshing] = useState(false);
+  const [sitroomAutoRefresh, setSitroomAutoRefresh] = useState<boolean>(() =>
+    getSitRoomAutoRefreshPref()
+  );
+  const [sitroomErr, setSitroomErr] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const fetchSitroomStatus = useCallback(async () => {
+    try {
+      const res = await sitroomApi.getRefreshStatus();
+      if (mountedRef.current) {
+        setSitroomStatus(res);
+      }
+    } catch {
+      // non-fatal
+    }
+  }, []);
+
+  useEffect(() => {
+    void fetchSitroomStatus();
+  }, [fetchSitroomStatus]);
+
+  useEffect(() => {
+    if (!sitroomStatus?.running) return;
+    const timer = window.setInterval(() => {
+      void fetchSitroomStatus();
+    }, 1200);
+    return () => window.clearInterval(timer);
+  }, [sitroomStatus?.running, fetchSitroomStatus]);
+
+  const handleToggleSitroomAuto = () => {
+    setSitroomAutoRefresh((v) => {
+      const next = !v;
+      setSitRoomAutoRefreshPref(next);
+      return next;
+    });
+  };
+
+  const handleTriggerSitroomRefresh = async () => {
+    setSitroomRefreshing(true);
+    setSitroomErr(null);
+    try {
+      const res = await sitroomApi.startRefresh({ includeGdelt: false, includeMarket: true });
+      if (mountedRef.current) {
+        setSitroomStatus(res);
+      }
+    } catch (err) {
+      if (mountedRef.current) {
+        setSitroomErr(err instanceof Error ? err.message : "Failed to start intel refresh");
+      }
+    } finally {
+      if (mountedRef.current) {
+        setSitroomRefreshing(false);
+      }
+    }
+  };
 
   const { fastJobs, batchJobs, fastStats, batchStats } = useMemo(() => {
     const fastList: RegisteredJobMeta[] = [];
@@ -666,6 +739,103 @@ export const JobsScheduleTab: React.FC<Props> = ({
           </div>
         )}
       </div>
+
+      {/* Briefcase OSINT Feeds & Live Sync */}
+      {(enabledApps.sitroom ?? true) && (() => {
+        const isRunningNow = sitroomRefreshing || Boolean(sitroomStatus?.running);
+        const feedsTotal = sitroomStatus?.feeds_total ?? 0;
+        const feedsOk = sitroomStatus?.feeds_ok ?? 0;
+        const feedsFailed = sitroomStatus?.feeds_failed ?? 0;
+        const hasPartialFailures = !isRunningNow && feedsTotal > 0 && feedsFailed > 0;
+        const stageText =
+          sitroomStatus?.stage === "rss"
+            ? "Refreshing feeds…"
+            : sitroomStatus?.stage === "market"
+            ? "Updating markets…"
+            : sitroomStatus?.stage === "polymarket"
+            ? "Updating Polymarket…"
+            : sitroomStatus?.stage === "gdelt"
+            ? "Warming GDELT…"
+            : "Refreshing intel…";
+
+        return (
+          <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-5 flex flex-wrap items-center justify-between gap-4">
+            <div className="flex items-start gap-2.5 min-w-0">
+              <Rss className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+              <div className="min-w-0 space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="text-sm font-semibold text-slate-100">
+                    Briefcase OSINT Feeds &amp; Live Sync
+                  </h2>
+                  {feedsTotal > 0 && (
+                    <span
+                      title={
+                        hasPartialFailures
+                          ? `${feedsFailed} feed${feedsFailed === 1 ? "" : "s"} failed on last refresh — inspect health in Briefcase → Situation Desk → Settings`
+                          : "All configured OSINT feeds succeeded on last refresh"
+                      }
+                      className={`px-2 py-0.5 rounded text-[10.5px] font-medium border tabular-nums ${
+                        hasPartialFailures
+                          ? "bg-amber-500/15 border-amber-500/35 text-amber-300"
+                          : "bg-emerald-500/15 border-emerald-500/35 text-emerald-300"
+                      }`}
+                    >
+                      {feedsOk}/{feedsTotal} feeds
+                    </span>
+                  )}
+                  {isRunningNow ? (
+                    <span className="inline-flex items-center gap-1.5 text-[11px] text-cyan-300 font-medium">
+                      <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 animate-pulse" />
+                      {stageText}
+                    </span>
+                  ) : sitroomStatus?.last_rss_at ? (
+                    <span className="text-[11px] text-slate-400">
+                      Intel {formatRelativeTime(sitroomStatus.last_rss_at)}
+                    </span>
+                  ) : null}
+                </div>
+                <p className="text-xs text-slate-400">
+                  Visibility-aware 5-minute OSINT feed refresh &amp; market proxy sync for Briefcase.
+                </p>
+                {!isRunningNow && sitroomErr && (
+                  <p className="text-[11px] text-rose-400">{sitroomErr}</p>
+                )}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0 text-xs">
+              <button
+                type="button"
+                onClick={handleToggleSitroomAuto}
+                title="Toggle visibility-aware 5-minute background intel refresh"
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition ${
+                  sitroomAutoRefresh
+                    ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-300"
+                    : "bg-slate-900 border-slate-800 text-slate-400"
+                }`}
+              >
+                <span
+                  className={`w-1.5 h-1.5 rounded-full ${
+                    sitroomAutoRefresh ? "bg-emerald-400 animate-pulse" : "bg-slate-500"
+                  }`}
+                />
+                {sitroomAutoRefresh ? "Live: 5m" : "Paused"}
+              </button>
+
+              <button
+                type="button"
+                disabled={isRunningNow}
+                onClick={() => void handleTriggerSitroomRefresh()}
+                title="Fetch fresh OSINT RSS dispatches and market proxies in the background"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-medium disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isRunningNow ? "animate-spin" : ""}`} />
+                {isRunningNow ? "Refreshing..." : "Refresh Intel"}
+              </button>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 };

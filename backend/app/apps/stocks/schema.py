@@ -74,6 +74,16 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
         "buy": 65,
         "hold": 45,
     },
+    "scoring_rules": {
+        "sector_relative_valuation": True,
+        "sector_relative_blend": 0.5,
+        "pt_alignment_enabled": True,
+        "pt_alignment_max_pts": 5.0,
+        "macro_tilt_enabled": True,
+        "macro_tilt_max_pts": 3.0,
+        "falling_knife_guard_enabled": True,
+        "falling_knife_penalty_pts": 4.0,
+    },
     "refresh_interval_minutes": 15,
     "gemini_api_key": "",
     "portfolio_cash": 0.0,
@@ -405,7 +415,8 @@ def init_schema(conn: sqlite3.Connection) -> None:
             summary TEXT NOT NULL DEFAULT '',
             rescored_count INTEGER NOT NULL DEFAULT 0,
             tier_counts_json TEXT NOT NULL DEFAULT '{}',
-            avg_score REAL
+            avg_score REAL,
+            scoring_rules_json TEXT
         );
         CREATE INDEX IF NOT EXISTS idx_scoring_settings_history_at
             ON scoring_settings_history(changed_at DESC, id DESC);
@@ -446,6 +457,10 @@ def init_schema(conn: sqlite3.Connection) -> None:
     sh_cols = {r["name"] for r in conn.execute("PRAGMA table_info(score_history)").fetchall()}
     if "model_base_target" not in sh_cols:
         conn.execute("ALTER TABLE score_history ADD COLUMN model_base_target REAL")
+
+    ssh_cols = {r["name"] for r in conn.execute("PRAGMA table_info(scoring_settings_history)").fetchall()}
+    if "scoring_rules_json" not in ssh_cols:
+        conn.execute("ALTER TABLE scoring_settings_history ADD COLUMN scoring_rules_json TEXT")
 
     cols = {r["name"] for r in conn.execute("PRAGMA table_info(stocks)").fetchall()}
     if "next_earnings_date" not in cols:
@@ -560,6 +575,14 @@ def get_settings(conn: sqlite3.Connection) -> Dict[str, Any]:
                 else:
                     merged_prof[k] = v
     result["investor_profile"] = merged_prof
+
+    raw_sr = result.get("scoring_rules")
+    merged_sr = dict(DEFAULT_SETTINGS["scoring_rules"])
+    if isinstance(raw_sr, dict):
+        for k, v in raw_sr.items():
+            if k in merged_sr and v is not None:
+                merged_sr[k] = v
+    result["scoring_rules"] = merged_sr
 
     core_cfg = get_core_settings(conn)
     core_key = str(core_cfg.get("gemini_api_key") or "").strip()
@@ -709,7 +732,8 @@ def list_scoring_settings_history(conn: sqlite3.Connection, limit: int = 20) -> 
     rows = conn.execute(
         """
         SELECT id, changed_at, preset_label, weights_json, thresholds_json,
-               refresh_interval_minutes, summary, rescored_count, tier_counts_json, avg_score
+               refresh_interval_minutes, summary, rescored_count, tier_counts_json, avg_score,
+               scoring_rules_json
         FROM scoring_settings_history
         ORDER BY id DESC
         LIMIT ?
@@ -726,6 +750,16 @@ def list_scoring_settings_history(conn: sqlite3.Connection, limit: int = 20) -> 
             thresholds = json.loads(r["thresholds_json"] or "{}")
         except Exception:
             thresholds = dict(DEFAULT_SETTINGS["thresholds"])
+        scoring_rules = dict(DEFAULT_SETTINGS["scoring_rules"])
+        try:
+            if r["scoring_rules_json"]:
+                raw_sr = json.loads(r["scoring_rules_json"])
+                if isinstance(raw_sr, dict):
+                    for k, v in raw_sr.items():
+                        if k in scoring_rules and v is not None:
+                            scoring_rules[k] = v
+        except Exception:
+            pass
         try:
             raw_tc = json.loads(r["tier_counts_json"] or "{}")
         except Exception:
@@ -738,6 +772,7 @@ def list_scoring_settings_history(conn: sqlite3.Connection, limit: int = 20) -> 
                 "preset_label": str(r["preset_label"] or "Custom"),
                 "weights": weights,
                 "thresholds": thresholds,
+                "scoring_rules": scoring_rules,
                 "refresh_interval_minutes": int(r["refresh_interval_minutes"] or 15),
                 "summary": str(r["summary"] or ""),
                 "rescored_count": int(r["rescored_count"] or 0),
@@ -758,6 +793,8 @@ def record_scoring_settings_change(
     new_w = new_cfg.get("weights") or dict(DEFAULT_SETTINGS["weights"])
     prev_t = prev_cfg.get("thresholds") or dict(DEFAULT_SETTINGS["thresholds"])
     new_t = new_cfg.get("thresholds") or dict(DEFAULT_SETTINGS["thresholds"])
+    prev_sr = {**DEFAULT_SETTINGS["scoring_rules"], **(prev_cfg.get("scoring_rules") or {})}
+    new_sr = {**DEFAULT_SETTINGS["scoring_rules"], **(new_cfg.get("scoring_rules") or {})}
 
     diffs: List[str] = []
     for key, label in (
@@ -781,6 +818,19 @@ def record_scoring_settings_change(
         if a != b:
             diffs.append(f"{label} {a} → {b}")
 
+    if bool(prev_sr.get("sector_relative_valuation")) != bool(new_sr.get("sector_relative_valuation")) or float(prev_sr.get("sector_relative_blend") or 0) != float(new_sr.get("sector_relative_blend") or 0):
+        state = f"ON ({int(round(float(new_sr.get('sector_relative_blend') or 0) * 100))}%)" if new_sr.get("sector_relative_valuation") else "OFF"
+        diffs.append(f"Sector-Rel Val {state}")
+    if bool(prev_sr.get("pt_alignment_enabled")) != bool(new_sr.get("pt_alignment_enabled")) or float(prev_sr.get("pt_alignment_max_pts") or 0) != float(new_sr.get("pt_alignment_max_pts") or 0):
+        state = f"±{_fmt_clean_num(new_sr.get('pt_alignment_max_pts', 5))}" if new_sr.get("pt_alignment_enabled") else "OFF"
+        diffs.append(f"PT Align {state}")
+    if bool(prev_sr.get("macro_tilt_enabled")) != bool(new_sr.get("macro_tilt_enabled")) or float(prev_sr.get("macro_tilt_max_pts") or 0) != float(new_sr.get("macro_tilt_max_pts") or 0):
+        state = f"±{_fmt_clean_num(new_sr.get('macro_tilt_max_pts', 3))}" if new_sr.get("macro_tilt_enabled") else "OFF"
+        diffs.append(f"Macro Tilt {state}")
+    if bool(prev_sr.get("falling_knife_guard_enabled")) != bool(new_sr.get("falling_knife_guard_enabled")) or float(prev_sr.get("falling_knife_penalty_pts") or 0) != float(new_sr.get("falling_knife_penalty_pts") or 0):
+        state = f"-{_fmt_clean_num(new_sr.get('falling_knife_penalty_pts', 4))}" if new_sr.get("falling_knife_guard_enabled") else "OFF"
+        diffs.append(f"Knife Guard {state}")
+
     prev_int = int(prev_cfg.get("refresh_interval_minutes") or 15)
     new_int = int(new_cfg.get("refresh_interval_minutes") or 15)
     if prev_int != new_int:
@@ -795,9 +845,10 @@ def record_scoring_settings_change(
         """
         INSERT INTO scoring_settings_history (
             changed_at, preset_label, weights_json, thresholds_json,
-            refresh_interval_minutes, summary, rescored_count, tier_counts_json, avg_score
+            refresh_interval_minutes, summary, rescored_count, tier_counts_json, avg_score,
+            scoring_rules_json
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             changed_at,
@@ -809,6 +860,7 @@ def record_scoring_settings_change(
             int(rescored_count),
             json.dumps(stats["tier_counts"]),
             stats["avg_score"],
+            json.dumps(new_sr),
         ),
     )
     row_id = int(cur.lastrowid or 0)
@@ -827,6 +879,7 @@ def record_scoring_settings_change(
         "preset_label": preset_label,
         "weights": new_w,
         "thresholds": new_t,
+        "scoring_rules": new_sr,
         "refresh_interval_minutes": new_int,
         "summary": summary,
         "rescored_count": int(rescored_count),
@@ -841,11 +894,13 @@ def get_scoring_overview(conn: sqlite3.Connection, limit: int = 20) -> Dict[str,
     history = list_scoring_settings_history(conn, limit=limit)
     weights = cfg.get("weights") or dict(DEFAULT_SETTINGS["weights"])
     thresholds = cfg.get("thresholds") or dict(DEFAULT_SETTINGS["thresholds"])
+    scoring_rules = {**DEFAULT_SETTINGS["scoring_rules"], **(cfg.get("scoring_rules") or {})}
     return {
         "current": {
             "preset_label": detect_scoring_preset(weights),
             "weights": weights,
             "thresholds": thresholds,
+            "scoring_rules": scoring_rules,
             "refresh_interval_minutes": int(cfg.get("refresh_interval_minutes") or 15),
             "total_tracked": stats["total_tracked"],
             "scored_count": stats["scored_count"],

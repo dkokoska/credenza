@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   AlertTriangle,
   ArrowDownRight,
+  ArrowLeftRight,
   ArrowRight,
   ArrowUpRight,
   Check,
@@ -17,11 +18,14 @@ import {
   Target,
 } from "lucide-react";
 import { api } from "../api";
+import type { SwapSimulatorSeed } from "../components/SwapSimulatorModal";
 import type {
   InvestorProfileSettings,
   MacroHorizonResponse,
+  PtArchetypePreset,
   PtBuilderContextResponse,
   PtBuilderInputs,
+  PtCalibrationAuditItem,
   PtCustomSummaryItem,
   PtMetricField,
   StockSummary,
@@ -59,6 +63,7 @@ interface Props {
   initialSymbol?: string;
   openNonce?: number;
   onSelectStock: (symbol: string) => void;
+  onOpenSwapSimulator?: (seed?: Partial<SwapSimulatorSeed>) => void;
   onOpenMacroHorizon?: () => void;
   onPtPublished: () => Promise<void> | void;
 }
@@ -101,10 +106,13 @@ export const PtBuilderPage: React.FC<Props> = ({
   initialSymbol,
   openNonce,
   onSelectStock,
+  onOpenSwapSimulator,
   onOpenMacroHorizon,
   onPtPublished,
 }) => {
   const [customList, setCustomList] = useState<PtCustomSummaryItem[]>([]);
+  const [auditQueue, setAuditQueue] = useState<PtCalibrationAuditItem[]>([]);
+  const [auditOpen, setAuditOpen] = useState(false);
   const [macroHorizon, setMacroHorizon] = useState<MacroHorizonResponse | null>(null);
   const [investorProfile, setInvestorProfile] = useState<InvestorProfileSettings | null>(null);
   const [selectedSymbol, setSelectedSymbol] = useState<string>(() =>
@@ -129,8 +137,12 @@ export const PtBuilderPage: React.FC<Props> = ({
 
   const refreshCustomList = useCallback(async () => {
     try {
-      const list = await api.getPtBuilderCustomList();
+      const [list, audit] = await Promise.all([
+        api.getPtBuilderCustomList(),
+        api.getPtCalibrationAudit(15).catch(() => []),
+      ]);
       setCustomList(list);
+      setAuditQueue(audit);
     } catch {
       // non-fatal
     }
@@ -218,9 +230,11 @@ export const PtBuilderPage: React.FC<Props> = ({
       ctx.current_price,
       inputs,
       ctx.algo_pt?.base_target ?? null,
-      ctx.algo_haircut_pct
+      ctx.algo_haircut_pct,
+      investorProfile?.min_upside_to_base_pct ?? 18,
+      investorProfile?.min_asymmetry_rr ?? 1.75
     );
-  }, [ctx, inputs]);
+  }, [ctx, inputs, investorProfile]);
 
   const macroContext = useMemo(() => {
     if (!ctx || !macroHorizon) return null;
@@ -258,6 +272,24 @@ export const PtBuilderPage: React.FC<Props> = ({
       ctx.raw_peer_group
     );
   }, [ctx, inputs]);
+
+  const handleApplyArchetype = (preset: PtArchetypePreset) => {
+    setInputs((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        methods: preset.methods.map((m) => ({ ...m })),
+        bear_spread_pct: preset.recommended_bear_spread_pct,
+        bull_spread_pct: preset.recommended_bull_spread_pct,
+        manual_bear_pt: null,
+        manual_bull_pt: null,
+      };
+    });
+    setStatusBanner({
+      tone: "info",
+      text: `Applied ${preset.label} valuation weights & spreads — review and Publish to lock.`,
+    });
+  };
 
   const handleSelectPeerGroup = (groupKey: string, applyMultiples = true) => {
     if (!ctx || !inputs) return;
@@ -503,6 +535,18 @@ export const PtBuilderPage: React.FC<Props> = ({
                   {liveRefreshing ? "Fetching..." : "Fetch Live Fundamentals"}
                 </button>
 
+                {onOpenSwapSimulator && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenSwapSimulator({ buySymbol: ctx.symbol })}
+                    className="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/40 text-indigo-200 flex items-center gap-1 transition"
+                    title={`Simulate swapping or trimming an existing holding into ${ctx.symbol}`}
+                  >
+                    <ArrowLeftRight className="w-3.5 h-3.5" />
+                    Simulate Swap
+                  </button>
+                )}
+
                 <button
                   type="button"
                   onClick={() => onSelectStock(ctx.symbol)}
@@ -516,36 +560,97 @@ export const PtBuilderPage: React.FC<Props> = ({
           </div>
         </div>
 
-        {/* Published Custom PTs Quick Switcher Strip */}
-        {customList.length > 0 && (
-          <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-800/80">
-            <span className="text-[11px] text-slate-400 font-medium mr-1">
-              Published Custom PTs ({customList.length}):
-            </span>
-            {customList.map((item) => {
-              const active = ctx?.symbol === item.symbol;
-              const up = item.upside_pct != null ? `${item.upside_pct >= 0 ? "+" : ""}${(item.upside_pct * 100).toFixed(0)}%` : "";
-              return (
+        {/* Published Custom PTs & Calibration Queue Switcher Strips */}
+        {(customList.length > 0 || auditQueue.length > 0) && (
+          <div className="space-y-1.5 pt-2 border-t border-slate-800/80">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {customList.length > 0 && (
+                <>
+                  <span className="text-[11px] text-slate-400 font-medium mr-1">
+                    Published Custom PTs ({customList.length}):
+                  </span>
+                  {customList.map((item) => {
+                    const active = ctx?.symbol === item.symbol;
+                    const up =
+                      item.upside_pct != null
+                        ? `${item.upside_pct >= 0 ? "+" : ""}${(item.upside_pct * 100).toFixed(0)}%`
+                        : "";
+                    return (
+                      <button
+                        key={item.symbol}
+                        type="button"
+                        onClick={() => void loadSymbol(item.symbol, false)}
+                        className={`px-2 py-0.5 rounded-md text-[11px] border transition flex items-center gap-1.5 tabular-nums ${
+                          active
+                            ? "bg-indigo-500/25 border-indigo-400/60 text-indigo-200 font-semibold"
+                            : "bg-slate-950/70 border-slate-800 text-slate-300 hover:border-slate-700"
+                        }`}
+                      >
+                        <span>{item.symbol}</span>
+                        <span className="text-slate-400">{fmtPrice(item.final_base_pt)}</span>
+                        {up && (
+                          <span
+                            className={
+                              item.upside_pct != null && item.upside_pct >= 0
+                                ? "text-emerald-400"
+                                : "text-rose-400"
+                            }
+                          >
+                            {up}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </>
+              )}
+
+              {auditQueue.length > 0 && (
                 <button
-                  key={item.symbol}
                   type="button"
-                  onClick={() => void loadSymbol(item.symbol, false)}
-                  className={`px-2 py-0.5 rounded-md text-[11px] border transition flex items-center gap-1.5 tabular-nums ${
-                    active
-                      ? "bg-indigo-500/25 border-indigo-400/60 text-indigo-200 font-semibold"
-                      : "bg-slate-950/70 border-slate-800 text-slate-300 hover:border-slate-700"
+                  onClick={() => setAuditOpen((v) => !v)}
+                  className={`ml-auto px-2 py-0.5 rounded-md text-[11px] border transition flex items-center gap-1 tabular-nums ${
+                    auditOpen
+                      ? "bg-amber-500/20 border-amber-400/50 text-amber-200 font-semibold"
+                      : "bg-amber-500/10 border-amber-500/30 text-amber-300 hover:border-amber-400/50"
                   }`}
+                  title="Portfolio & Antechamber tickers with wide Street divergence, stale Custom PTs, or missing PTs"
                 >
-                  <span>{item.symbol}</span>
-                  <span className="text-slate-400">{fmtPrice(item.final_base_pt)}</span>
-                  {up && (
-                    <span className={item.upside_pct != null && item.upside_pct >= 0 ? "text-emerald-400" : "text-rose-400"}>
-                      {up}
-                    </span>
-                  )}
+                  <AlertTriangle className="w-3 h-3" />
+                  Calibration Queue ({auditQueue.length})
                 </button>
-              );
-            })}
+              )}
+            </div>
+
+            {auditOpen && auditQueue.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                {auditQueue.map((item) => {
+                  const active = ctx?.symbol === item.symbol;
+                  return (
+                    <button
+                      key={item.symbol}
+                      type="button"
+                      onClick={() => void loadSymbol(item.symbol, false)}
+                      title={item.summary}
+                      className={`px-2 py-0.5 rounded-md text-[11px] border transition flex items-center gap-1.5 tabular-nums ${
+                        active
+                          ? "bg-amber-500/25 border-amber-400 text-amber-100 font-semibold"
+                          : "bg-slate-950/80 border-amber-500/25 text-slate-200 hover:border-amber-400/50"
+                      }`}
+                    >
+                      <span className="font-bold">{item.symbol}</span>
+                      {item.in_portfolio && (
+                        <span className="text-[9.5px] px-1 rounded bg-slate-800 text-cyan-300">PORT</span>
+                      )}
+                      {item.in_prebuy && (
+                        <span className="text-[9.5px] px-1 rounded bg-slate-800 text-emerald-300">PRE</span>
+                      )}
+                      <span className="text-[10px] text-amber-300">{item.summary}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -651,7 +756,7 @@ export const PtBuilderPage: React.FC<Props> = ({
                 <div className="flex items-center gap-2">
                   <SlidersHorizontal className="w-4 h-4 text-cyan-400" />
                   <h2 className="text-sm font-bold text-slate-100">
-                    1. Peer Group Challenge & Haircuts
+                    1. Archetype, Peer Challenge &amp; Haircuts
                   </h2>
                 </div>
                 <div className="text-[11px] text-slate-400">
@@ -666,6 +771,38 @@ export const PtBuilderPage: React.FC<Props> = ({
                   )}
                 </div>
               </div>
+
+              {(ctx.archetype_presets?.length ?? 0) > 0 && (
+                <div
+                  className="flex flex-wrap items-center gap-1.5 text-[11px]"
+                  title={ctx.detected_archetype_reason || ""}
+                >
+                  <span className="text-slate-400 mr-0.5">Archetype:</span>
+                  {ctx.archetype_presets?.map((preset) => {
+                    const isDetected = preset.key === ctx.detected_archetype_key;
+                    return (
+                      <button
+                        key={preset.key}
+                        type="button"
+                        onClick={() => handleApplyArchetype(preset)}
+                        title={preset.description}
+                        className={`px-2 py-0.5 rounded-md border transition inline-flex items-center gap-1 ${
+                          isDetected
+                            ? "bg-cyan-500/15 border-cyan-500/45 text-cyan-200 font-semibold"
+                            : "bg-slate-950/70 border-slate-800 text-slate-300 hover:border-slate-700"
+                        }`}
+                      >
+                        <span>{preset.label}</span>
+                        {isDetected && (
+                          <span className="px-1 rounded bg-cyan-500/20 text-[9px] uppercase text-cyan-300">
+                            Auto
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
 
               <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
                 <div className="md:col-span-7">
@@ -769,11 +906,27 @@ export const PtBuilderPage: React.FC<Props> = ({
                 </div>
 
                 <div className="bg-slate-950/60 border border-slate-800/90 rounded-lg p-2.5 space-y-1.5">
-                  <div className="flex items-center justify-between text-xs">
+                  <div className="flex items-center justify-between text-xs gap-1.5">
                     <span className="text-slate-300 font-medium">Margin-of-Safety Buffer</span>
-                    <span className="font-bold text-cyan-300 tabular-nums">
-                      -{inputs.mos_discount_pct.toFixed(1)}%
-                    </span>
+                    <div className="flex items-center gap-1.5">
+                      {(ctx.macro_mos_suggested_pct ?? 0) > 0 && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setInputs((p) =>
+                              p ? { ...p, mos_discount_pct: ctx.macro_mos_suggested_pct ?? 0 } : p
+                            )
+                          }
+                          title={ctx.macro_mos_reason || "Apply Macro Horizon MOS suggestion"}
+                          className="px-1.5 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/35 text-[10px] text-cyan-300 font-semibold"
+                        >
+                          Macro +{(ctx.macro_mos_suggested_pct ?? 0).toFixed(0)}%
+                        </button>
+                      )}
+                      <span className="font-bold text-cyan-300 tabular-nums">
+                        -{inputs.mos_discount_pct.toFixed(1)}%
+                      </span>
+                    </div>
                   </div>
                   <input
                     type="range"
@@ -1263,11 +1416,44 @@ export const PtBuilderPage: React.FC<Props> = ({
               </div>
 
               {preview.suggested_entry_low != null && preview.suggested_entry_high != null && (
-                <div className="bg-slate-950/70 border border-slate-800 rounded-lg px-3 py-1.5 flex items-center justify-between text-xs tabular-nums">
-                  <span className="text-slate-400">Suggested Pre-Buy Entry Zone</span>
-                  <span className="font-semibold text-emerald-300">
-                    {fmtPrice(preview.suggested_entry_low)} – {fmtPrice(preview.suggested_entry_high)}
-                  </span>
+                <div className="bg-slate-950/70 border border-slate-800 rounded-lg px-3 py-2 space-y-1 text-xs tabular-nums">
+                  {preview.hurdle_max_buy_price != null && (
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-slate-400">
+                        Playbook Max Buy (
+                        {preview.hurdle_limiting_factor === "rr"
+                          ? `${preview.hurdle_min_rr ?? 1.75}x R/R cap`
+                          : preview.hurdle_limiting_factor === "both"
+                          ? "Upside & R/R"
+                          : `+${(preview.hurdle_min_upside_pct ?? 18).toFixed(0)}% upside cap`}
+                        )
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <span className="font-bold text-cyan-300">
+                          ≤ {fmtPrice(preview.hurdle_max_buy_price)}
+                        </span>
+                        <span
+                          className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
+                            preview.hurdle_clears_now
+                              ? "bg-emerald-500/20 border border-emerald-500/40 text-emerald-300"
+                              : "bg-amber-500/15 border border-amber-500/35 text-amber-300"
+                          }`}
+                        >
+                          {preview.hurdle_clears_now
+                            ? "✓ Spot Clears"
+                            : preview.hurdle_gap_pct != null
+                            ? `Wait ${(preview.hurdle_gap_pct * 100).toFixed(1)}%`
+                            : "Wait"}
+                        </span>
+                      </div>
+                    </div>
+                  )}
+                  <div className="flex items-center justify-between">
+                    <span className="text-slate-400">Pullback Pre-Buy Band</span>
+                    <span className="font-semibold text-emerald-300">
+                      {fmtPrice(preview.suggested_entry_low)} – {fmtPrice(preview.suggested_entry_high)}
+                    </span>
+                  </div>
                 </div>
               )}
             </div>

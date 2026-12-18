@@ -14,11 +14,33 @@ export interface SitRoomRefreshHandle {
 
 const POLL_RUNNING_MS = 1200;
 const AUTO_INTERVAL_MS = 5 * 60 * 1000;
+const AUTO_REFRESH_KEY = "credenza_sitroom_auto_refresh";
+
+export function getSitRoomAutoRefreshPref(): boolean {
+  try {
+    const raw = localStorage.getItem(AUTO_REFRESH_KEY);
+    if (raw === "false") return false;
+  } catch {
+    // ignore storage errors
+  }
+  return true;
+}
+
+export function setSitRoomAutoRefreshPref(enabled: boolean): void {
+  try {
+    localStorage.setItem(AUTO_REFRESH_KEY, enabled ? "true" : "false");
+  } catch {
+    // ignore storage errors
+  }
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent("sitroom:auto-refresh-changed", { detail: enabled }));
+  }
+}
 
 export function useSitRoomRefresh(): SitRoomRefreshHandle {
   const [status, setStatus] = useState<SitRoomRefreshStatus | null>(null);
   const [triggering, setTriggering] = useState(false);
-  const [autoRefresh, setAutoRefresh] = useState(true);
+  const [autoRefresh, setAutoRefresh] = useState<boolean>(() => getSitRoomAutoRefreshPref());
   const [error, setError] = useState<string | null>(null);
   const mountedRef = useRef(true);
 
@@ -105,7 +127,33 @@ export function useSitRoomRefresh(): SitRoomRefreshHandle {
   }, [autoRefresh, checkStaleAndRefresh]);
 
   const toggleAutoRefresh = useCallback(() => {
-    setAutoRefresh((v) => !v);
+    setAutoRefresh((v) => {
+      const next = !v;
+      setSitRoomAutoRefreshPref(next);
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    const onChanged = (ev: Event) => {
+      const detail = (ev as CustomEvent<boolean | undefined>).detail;
+      if (typeof detail === "boolean") {
+        setAutoRefresh(detail);
+      } else {
+        setAutoRefresh(getSitRoomAutoRefreshPref());
+      }
+    };
+    const onStorage = (ev: StorageEvent) => {
+      if (ev.key === AUTO_REFRESH_KEY) {
+        setAutoRefresh(getSitRoomAutoRefreshPref());
+      }
+    };
+    window.addEventListener("sitroom:auto-refresh-changed", onChanged);
+    window.addEventListener("storage", onStorage);
+    return () => {
+      window.removeEventListener("sitroom:auto-refresh-changed", onChanged);
+      window.removeEventListener("storage", onStorage);
+    };
   }, []);
 
   return {

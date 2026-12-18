@@ -88,6 +88,8 @@ def _build_alpha_section(
             "holding_count": 0,
             "top_movers": [],
         },
+        "playbook": None,
+        "macro": None,
         "prebuy": {
             "in_buy_zone_count": 0,
             "in_buy_zone": [],
@@ -169,8 +171,68 @@ def _build_alpha_section(
                 for h in sorted_movers
             ],
         }
+        max_h = int(port.get("max_holdings") or 19)
+        cap_status = str(port.get("holdings_cap_status") or ("over" if len(holdings) > max_h else "at" if len(holdings) == max_h else "ok"))
+        breaches: List[str] = []
+        if cap_status == "over":
+            breaches.append(f"Holdings {len(holdings)}/{max_h} over cap")
+        for nf in port.get("no_fly_breaches") or []:
+            sym = str(nf.get("symbol") or "").strip() if isinstance(nf, dict) else str(nf).strip()
+            if sym:
+                breaches.append(f"No-Fly {sym}")
+        for sb in port.get("sector_cap_breaches") or []:
+            sec_name = str(sb.get("sector") or "").strip() if isinstance(sb, dict) else str(sb).strip()
+            if sec_name:
+                breaches.append(f"Sector cap {sec_name}")
+        for pb_b in port.get("position_cap_breaches") or []:
+            sym = str(pb_b.get("symbol") or "").strip() if isinstance(pb_b, dict) else str(pb_b).strip()
+            if sym:
+                breaches.append(f"Pos cap {sym}")
+        for sf in port.get("sub_floor_positions") or []:
+            sym = str(sf.get("symbol") or "").strip() if isinstance(sf, dict) else str(sf).strip()
+            if sym:
+                breaches.append(f"Dust {sym}")
+
+        section["playbook"] = {
+            "holdings_count": len(holdings),
+            "max_holdings": max_h,
+            "holdings_cap_status": cap_status,
+            "permanent_cash_buffer_usd": float(port.get("permanent_cash_buffer_usd") or 0.0),
+            "deployable_cash_usd": float(port.get("deployable_cash_usd") or 0.0),
+            "beta_band_status": str(port.get("beta_band_status") or "ok"),
+            "breach_count": len(breaches),
+            "breaches": breaches[:4],
+        }
+
+        macro_align = port.get("macro_alignment")
+        if isinstance(macro_align, dict):
+            section["macro"] = {
+                "quadrant": macro_align.get("quadrant"),
+                "regime_label": macro_align.get("regime_label"),
+                "drift_label": macro_align.get("drift_label"),
+                "exposure_status": macro_align.get("exposure_status"),
+                "tailwind_weight_pct": macro_align.get("tailwind_weight_pct"),
+                "headwind_weight_pct": macro_align.get("headwind_weight_pct"),
+            }
     except Exception:
         pass
+
+    if section.get("macro") is None:
+        try:
+            from ..apps.stocks.macro_engine import get_cached_macro_horizon
+
+            cached_macro = get_cached_macro_horizon(core_conn)
+            if isinstance(cached_macro, dict) and (cached_macro.get("regime_label") or cached_macro.get("quadrant")):
+                section["macro"] = {
+                    "quadrant": cached_macro.get("quadrant"),
+                    "regime_label": cached_macro.get("regime_label"),
+                    "drift_label": cached_macro.get("drift_label"),
+                    "exposure_status": None,
+                    "tailwind_weight_pct": None,
+                    "headwind_weight_pct": None,
+                }
+        except Exception:
+            pass
 
     try:
         from ..apps.stocks.prebuy import get_prebuy_summary
@@ -185,6 +247,7 @@ def _build_alpha_section(
                     "current_price": it.get("current_price"),
                     "target_price": it.get("target_price"),
                     "distance_pct": it.get("distance_pct"),
+                    "planned_amount": it.get("planned_amount"),
                 }
                 for it in in_zone[:4]
             ],
@@ -1094,7 +1157,7 @@ def build_briefing_spoken_script(payload: Dict[str, Any]) -> str:
         if int(pb.get("in_buy_zone_count") or 0) > 0:
             syms = ", ".join(str(it.get("symbol") or "") for it in (pb.get("in_buy_zone") or [])[:3] if it.get("symbol"))
             if syms:
-                parts.append(f"Pre-buy triggers are active for {syms}.")
+                parts.append(f"Antechamber strike triggers are active for {syms}.")
 
     bc = payload.get("briefcase") or {}
     if bc.get("enabled"):
@@ -1282,6 +1345,8 @@ def generate_editors_note(
                 "regime": snapshot["alpha"].get("regime"),
                 "tactical": snapshot["alpha"].get("tactical"),
                 "portfolio": snapshot["alpha"].get("portfolio"),
+                "playbook": snapshot["alpha"].get("playbook"),
+                "macro": snapshot["alpha"].get("macro"),
                 "prebuy_in_zone": (snapshot["alpha"].get("prebuy") or {}).get("in_buy_zone"),
             }
         ),
@@ -1317,7 +1382,7 @@ def generate_editors_note(
     prompt = (
         "You are the Managing Editor of The Credenza Chronicle, a sharp WSJ / NYTimes-style daily personal briefing desk.\n"
         "Using ONLY facts directly grounded in the JSON snapshot below (never invent tickers, events, scores, or numbers), "
-        "write a crisp executive front-page synthesis connecting markets (if unlocked), world/domestic intel, kitchen/pantry urgency, and tonight's slate.\n"
+        "write a crisp executive front-page synthesis connecting markets, Playbook compliance, and Macro stance (if unlocked), world/Homeland dispatches, kitchen/pantry urgency, and tonight's slate.\n"
         f"{lock_rule}"
         'Respond strictly with JSON in this schema:\n'
         '{"headline": "<punchy 6-12 word broadsheet headline>", '

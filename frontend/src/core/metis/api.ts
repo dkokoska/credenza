@@ -413,6 +413,12 @@ export const metisApi = {
       body: JSON.stringify({ preset_or_due: presetOrDue }),
     }),
 
+  bulkTriageTasks: (action: "clear_done" | "defer_overdue") =>
+    request<{ action: string; affected: number; tasks: MetisTask[] }>("/api/metis/tasks/bulk", {
+      method: "POST",
+      body: JSON.stringify({ action }),
+    }),
+
   deleteTask: (taskId: number) =>
     request<{ ok: boolean }>(`/api/metis/tasks/${taskId}`, {
       method: "DELETE",

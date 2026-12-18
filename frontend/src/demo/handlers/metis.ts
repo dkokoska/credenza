@@ -62,7 +62,7 @@ function buildInitialMetisState(): MetisDemoState {
   const tasks: MetisTask[] = [
     {
       id: 1,
-      title: "Review NVDA vs MSFT custom price target assumptions in PT Builder",
+      title: "Review NVDA vs MSFT custom price target assumptions in Target Lock",
       notes: "Compare Street consensus against conservative FCF multiples",
       status: "open",
       kind: "reminder",
@@ -258,7 +258,7 @@ function buildInitialMetisState(): MetisDemoState {
       updated_at: now,
     },
     desk_pad: {
-      content: "Demo Desk Scratchpad:\n- Check MSFT PT Builder DCF/FCF weights\n- Pick up fresh ginger for tonight's salmon",
+      content: "Demo Desk Scratchpad:\n- Check MSFT Target Lock DCF/FCF weights\n- Pick up fresh ginger for tonight's salmon",
       version: 1,
       updated_at: now,
       updated_by: "user",
@@ -419,10 +419,96 @@ function buildMetisReply(
     }
     if (cmd === "help") {
       return {
-        reply: "**Metis Slash Commands:** `/todo <title>`, `/remind <title> @ <when>`, `/tasks`, `/timer 25m [label]`, `/pad <note>`, `/go <screen>`.",
+        reply: "**Metis Slash Commands:** `/todo <title>`, `/remind <title> @ <when>`, `/done <id|title>`, `/tasks`, `/check <TICKER>`, `/playbook`, `/strikes`, `/swap <BUY> [from <SELL>] [$amt]`, `/timer 25m [label]`, `/pad <note>`, `/go <screen>`.",
         tool_steps: [],
         cards: [],
-        quick_replies: ["/tasks", "/timer 25m Focus", "Good morning, Metis"],
+        quick_replies: ["/tasks", "/playbook", "/strikes", "/timer 25m Focus"],
+      };
+    }
+    if (cmd === "done") {
+      const q = arg.replace(/^#/, "").trim().toLowerCase();
+      const target = st.tasks.find(
+        (t) =>
+          t.status === "open" &&
+          (String(t.id) === q || (q && t.title.toLowerCase().includes(q)))
+      );
+      if (!target) {
+        return {
+          reply: q ? `No open task matched "${arg}". Run \`/tasks\` to view open IDs.` : "Usage: `/done <task id or title>`",
+          tool_steps: [],
+          cards: [],
+          quick_replies: ["/tasks", "/todo "],
+        };
+      }
+      target.status = "done";
+      target.completed_at = nowIso();
+      target.updated_at = nowIso();
+      return {
+        reply: `Marked **#${target.id}** done: "${target.title}".`,
+        tool_steps: [{ tool: "manage_tasks", status: "ok", summary: `Completed task #${target.id}`, duration_ms: 4 }],
+        cards: [{ id: `metis-task-${target.id}`, kind: "task", task_id: target.id, task: target, title: "Completed ✓", subtitle: target.title, badge: "Done", action_hash: "#/companion" }],
+        quick_replies: ["/tasks", "/todo "],
+      };
+    }
+    if (cmd === "check") {
+      const sym = (arg.split(/\s+/)[0] || "NVDA").replace(/^\$/, "").toUpperCase();
+      return {
+        reply:
+          `**${sym} (Demo Instant Check):** Spot near Target Lock range with **+19%+ Model Upside** and **>=1.8x Asymmetry R/R**.\n` +
+          `- **Playbook Hurdle:** Clears default **18% upside / 1.75x R/R** threshold\n` +
+          `- **No-Fly Screen:** Clear in Demo Mode`,
+        tool_steps: [{ tool: "query_alpha_and_endgame", status: "ok", summary: `Checked ${sym}`, duration_ms: 5 }],
+        cards: [
+          { id: `check-${sym}`, title: `${sym} Detail`, subtitle: "View quant breakdown & charts", badge: "Stock", action_hash: `#/stock/${sym}` },
+          { id: `swap-${sym}`, title: `Open Swap Simulator (${sym})`, subtitle: "Simulate funding from existing holding", badge: "Swap Sim", action_hash: `#/portfolio?swap_buy=${sym}` },
+        ],
+        quick_replies: [`/swap ${sym}`, `Stress-test buying ${sym}`, "/playbook"],
+      };
+    }
+    if (cmd === "playbook") {
+      return {
+        reply:
+          "**Playbook Live Guardrails Audit (Demo):**\n" +
+          "- **Holdings Cap:** `7 / 19` positions (Well below cap)\n" +
+          "- **Barbell Cash:** `$162,450` total (`$12,450` deployable above `$150,000` safety buffer)\n" +
+          "- **Overweights / Dust / No-Fly:** Clear across active demo holdings.",
+        tool_steps: [{ tool: "query_alpha_and_endgame", status: "ok", summary: "Audited Demo Playbook compliance", duration_ms: 5 }],
+        cards: [
+          { id: "pb-port", title: "Portfolio", subtitle: "7 / 19 holdings · Guardrails Clear", badge: "Portfolio", action_hash: "#/portfolio" },
+          { id: "pb-rules", title: "Edit Playbook Rules", subtitle: "Caps, hurdles & No-Fly list", badge: "Playbook", action_hash: "#/settings?section=playbook" },
+        ],
+        quick_replies: ["/strikes", "/check COST", "/swap COST from XOM $12000"],
+      };
+    }
+    if (cmd === "strikes") {
+      return {
+        reply:
+          "**Antechamber Strike Watch (Demo):**\n" +
+          "- **COST** [IN ZONE] `$912.50` vs strike `$915.00` (-0.3%)\n" +
+          "- **ASML** [NEAR] `$748.00` vs strike `$735.00` (+1.8%)\n" +
+          "- **NEE** [IN ZONE] `$78.40` vs strike `$79.00` (-0.8%)",
+        tool_steps: [{ tool: "query_alpha_and_endgame", status: "ok", summary: "Checked Demo Antechamber strikes", duration_ms: 5 }],
+        cards: [
+          { id: "st-cost", title: "Swap Sim -> COST", subtitle: "In Buy Zone · $12,000 planned", badge: "Swap Sim", action_hash: "#/portfolio?swap_buy=COST&swap_amt=12000" },
+        ],
+        quick_replies: ["/check COST", "/swap COST", "/playbook"],
+      };
+    }
+    if (cmd === "swap") {
+      const mFrom = arg.match(/\b(?:from|for|vs|out)\s+\$?([A-Za-z]{1,6})/i);
+      const sellSym = mFrom ? mFrom[1].toUpperCase() : "XOM";
+      const buyTok = arg.replace(/\b(?:from|for|vs|out)\s+\$?[A-Za-z]{1,6}/i, "").replace(/\$?\d[\d,]*k?/gi, "").trim().split(/\s+/)[0];
+      const buySym = (buyTok || "COST").replace(/^\$/, "").toUpperCase();
+      return {
+        reply:
+          `**Swap Preview — Buy ${buySym} · Exit ${sellSym} (Demo):**\n` +
+          `- **Holdings:** One-In / One-Out keeps count neutral under **19-stock cap**\n` +
+          `- Click below to fine-tune shares or partial trim inside the interactive Swap Simulator.`,
+        tool_steps: [{ tool: "query_alpha_and_endgame", status: "ok", summary: `Simulated ${buySym} swap`, duration_ms: 5 }],
+        cards: [
+          { id: `demo-swap-${buySym}`, title: `Open Swap Simulator (${buySym})`, subtitle: `Paired with ${sellSym} exit`, badge: "Swap Sim", action_hash: `#/portfolio?swap_buy=${buySym}&swap_sell=${sellSym}&swap_amt=12000` },
+        ],
+        quick_replies: [`/check ${buySym}`, "/playbook", "/strikes"],
       };
     }
   }
@@ -841,6 +927,28 @@ export function handleMetisDemoRequest(req: DemoParsedRequest): unknown | undefi
       saveMetisState(st);
       return { task };
     }
+  }
+
+  if (path === "/api/metis/tasks/bulk" && method === "POST") {
+    const act = String((body as { action?: string })?.action || "").toLowerCase();
+    let affected = 0;
+    if (act === "clear_done") {
+      const before = st.tasks.length;
+      st.tasks = st.tasks.filter((t) => t.status !== "done");
+      affected = before - st.tasks.length;
+    } else if (act === "defer_overdue") {
+      const tmrw = new Date(Date.now() + 24 * 3600_000).toISOString();
+      for (const t of st.tasks) {
+        if (t.status === "open" && t.is_overdue) {
+          t.due_at = tmrw;
+          t.is_overdue = false;
+          t.updated_at = nowIso();
+          affected++;
+        }
+      }
+    }
+    saveMetisState(st);
+    return { action: act, affected, tasks: st.tasks };
   }
 
   const taskSnoozeMatch = path.match(/^\/api\/metis\/tasks\/(\d+)\/snooze$/);

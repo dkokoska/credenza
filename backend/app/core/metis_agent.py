@@ -108,6 +108,10 @@ _SCREEN_HASH_MAP: Dict[str, str] = {
     "quant_agent": "#/stocks/agent",
     "sitroom": "#/sitroom/map",
     "briefcase": "#/sitroom/map",
+    "sitroom_desk": "#/sitroom/desk",
+    "situation_desk": "#/sitroom/desk",
+    "sitroom_radar": "#/sitroom/desk?tab=threats",
+    "radar": "#/sitroom/desk?tab=threats",
     "sitroom_map": "#/sitroom/map",
     "sitroom_theaters": "#/sitroom/theaters",
     "active_theaters": "#/sitroom/theaters",
@@ -116,8 +120,8 @@ _SCREEN_HASH_MAP: Dict[str, str] = {
     "homeland": "#/sitroom/domestic",
     "homeland_security": "#/sitroom/domestic",
     "domestic": "#/sitroom/domestic",
-    "sitroom_flashpoints": "#/sitroom/flashpoints",
-    "flashpoints": "#/sitroom/flashpoints",
+    "sitroom_flashpoints": "#/sitroom/desk?tab=threats",
+    "flashpoints": "#/sitroom/desk?tab=threats",
     "sitroom_news": "#/sitroom/news",
     "osint": "#/sitroom/news",
     "sitroom_video": "#/sitroom/video",
@@ -506,15 +510,17 @@ METIS_TOOLS: List[Dict[str, Any]] = [
     },
     {
         "name": "query_alpha_and_endgame",
-        "description": "Query Alpha stocks/markets/portfolio/pre-buy or Endgame retirement projection metrics (monte carlo, pensions, cash buffer, net worth).",
+        "description": "Query Alpha stocks/markets/portfolio/pre-buy/calibration audit/swap simulator or Endgame retirement projection metrics (monte carlo, pensions, cash buffer, net worth).",
         "parameters": {
             "type": "OBJECT",
             "properties": {
                 "focus": {
                     "type": "STRING",
-                    "description": "One of: 'market_pulse', 'tactical_outlook', 'bargains', 'portfolio', 'prebuy', 'stock_detail', 'screen', 'endgame'.",
+                    "description": "One of: 'market_pulse', 'tactical_outlook', 'bargains', 'portfolio', 'prebuy', 'stock_detail', 'screen', 'calibration_audit', 'swap_simulate', 'endgame'.",
                 },
-                "symbol": {"type": "STRING", "description": "Optional ticker symbol e.g. 'NVDA'."},
+                "symbol": {"type": "STRING", "description": "Optional ticker symbol e.g. 'NVDA' (buy symbol for swap_simulate)."},
+                "sell_symbol": {"type": "STRING", "description": "Optional holding ticker to sell/exit when focus='swap_simulate'."},
+                "amount_usd": {"type": "NUMBER", "description": "Optional USD trade size when focus='swap_simulate'."},
                 "sector": {"type": "STRING", "description": "Optional sector filter for screening."},
                 "min_score": {"type": "NUMBER", "description": "Optional minimum composite score for screening."},
             },
@@ -962,6 +968,7 @@ def build_metis_system_instruction(
 
 from .metis_db import (
     add_nudge_if_new,
+    complete_task_by_ref,
     create_task,
     format_due_label_et,
     get_task_rollup_summary,
@@ -1055,6 +1062,31 @@ def _exec_socratic_stress_test(
                 "rsi_14": rsi,
                 "model_base_target": st.get("model_base_target"),
             }
+            base_pt_f = st.get("model_base_target")
+            bear_pt_f = st.get("model_bear_target")
+            if base_pt_f and float(base_pt_f) > 0 and bear_pt_f and float(bear_pt_f) > 0 and playbook:
+                m_up = float(playbook.get("min_upside_to_base_pct") or 18.0)
+                m_rr = float(playbook.get("min_asymmetry_rr") or 1.75)
+                p_up = float(base_pt_f) / (1.0 + m_up / 100.0)
+                p_rr = (float(base_pt_f) + m_rr * float(bear_pt_f)) / (1.0 + m_rr)
+                facts["stock"]["hurdle_max_buy_price"] = round(min(p_up, p_rr), 2)
+            try:
+                from ..apps.stocks.playbook import match_no_fly_exclusions
+
+                nf_hits = match_no_fly_exclusions(
+                    playbook.get("no_fly_exclusions") or [],
+                    symbol=sym,
+                    name=st.get("name"),
+                    sector=st.get("sector"),
+                    industry=st.get("industry"),
+                )
+                if nf_hits:
+                    facts["no_fly_matches"] = nf_hits
+                    red_flags.append(
+                        f"Playbook No-Fly Exclusion: {sym} matches your restricted list ({', '.join(nf_hits)})."
+                    )
+            except Exception:
+                pass
             if rsi is not None and float(rsi) >= 68:
                 red_flags.append(f"{sym} RSI-14 is elevated at {float(rsi):.1f} — risk of chasing a stretched entry.")
             if peg is not None and float(peg) > 2.5:
@@ -1154,6 +1186,29 @@ def _exec_socratic_stress_test(
             ):
                 red_flags.append(
                     f"Core Compounder Sleeve: {sym} is tagged 'core' — confirm a broken thesis or weight-cap breach rather than reacting to routine volatility."
+                )
+            max_h = int(playbook.get("max_holdings") or 19)
+            if topic_type == "stock_buy" and not existing_h and len(port.get("holdings") or []) >= max_h:
+                swap_hints: List[str] = []
+                try:
+                    from ..apps.stocks.models import PortfolioSwapSimulateRequest
+                    from ..apps.stocks.portfolio import simulate_portfolio_swap
+
+                    est_amt = est_buy_usd if est_buy_usd > 0 else 10000.0
+                    sim = simulate_portfolio_swap(
+                        conn,
+                        PortfolioSwapSimulateRequest(buy_symbol=sym, buy_amount_usd=est_amt, funding_legs=[]),
+                    )
+                    swap_hints = [
+                        f"{c.get('symbol')} ({c.get('reason')})"
+                        for c in (sim.get("suggested_full_exits") or [])[:2]
+                    ]
+                    facts["swap_suggestions"] = swap_hints
+                except Exception:
+                    pass
+                hint_txt = f" Suggested swap exits: {', '.join(swap_hints)}." if swap_hints else ""
+                red_flags.append(
+                    f"Holdings Cap ({len(port.get('holdings') or [])}/{max_h}): Opening a new position requires a One-In / One-Out swap to stay within your Playbook cap.{hint_txt}"
                 )
 
         try:
@@ -1794,6 +1849,56 @@ def execute_metis_tool(
 
     if fn == "query_alpha_and_endgame":
         focus = str(args.get("focus") or "market_pulse").strip().lower()
+        if focus == "calibration_audit":
+            from ..apps.stocks.pt_builder import get_pt_calibration_audit
+
+            audit = get_pt_calibration_audit(conn, limit=12)
+            add_action_card(
+                cards,
+                {
+                    "id": "metis-pt-audit",
+                    "title": f"Target Lock Audit ({len(audit)} flagged)",
+                    "subtitle": ", ".join(a.symbol for a in audit[:4]) or "All PTs calibrated",
+                    "badge": "Target Lock",
+                    "action_hash": "#/pt-builder",
+                },
+            )
+            return {
+                "flagged_count": len(audit),
+                "items": [a.model_dump() for a in audit],
+            }, f"Checked Target Lock Calibration Queue ({len(audit)} flagged)"
+
+        if focus == "swap_simulate":
+            from ..apps.stocks.models import PortfolioSwapSimulateRequest, SwapFundingLegInput
+            from ..apps.stocks.portfolio import simulate_portfolio_swap
+
+            buy_sym = str(args.get("symbol") or "NVDA").strip().upper()
+            sell_sym = str(args.get("sell_symbol") or "").strip().upper()
+            amt_usd = float(args.get("amount_usd") or 10000.0)
+            legs = [SwapFundingLegInput(symbol=sell_sym, mode="full_exit")] if sell_sym else []
+            sim = simulate_portfolio_swap(
+                conn,
+                PortfolioSwapSimulateRequest(buy_symbol=buy_sym, buy_amount_usd=amt_usd, funding_legs=legs),
+            )
+            buy_cost = float(sim.get("buy_cost_usd") or 0.0)
+            h_before = int(sim.get("holdings_count_before") or 0)
+            h_after = int(sim.get("holdings_count_after") or 0)
+            h_max = int(sim.get("max_holdings") or 19)
+            q_parts = [f"swap_buy={buy_sym}", f"swap_amt={int(round(buy_cost))}"]
+            if sell_sym:
+                q_parts.append(f"swap_sell={sell_sym}")
+            add_action_card(
+                cards,
+                {
+                    "id": f"metis-swap-{buy_sym}",
+                    "title": f"Open Swap Simulator ({buy_sym})",
+                    "subtitle": f"Holdings {h_before}->{h_after}/{h_max} · Buy ~${buy_cost:,.0f}",
+                    "badge": "Swap Sim",
+                    "action_hash": f"#/portfolio?{'&'.join(q_parts)}",
+                },
+            )
+            return sim, f"Simulated swap into {buy_sym}"
+
         if focus == "endgame":
             from ..apps.stocks.endgame import get_or_create_plan, run_endgame_projection
 
@@ -2074,6 +2179,28 @@ def execute_metis_tool(
                     conn,
                     "get_osint_wire",
                     {"query": q} if q and ql not in {"wire", "osint"} else {},
+                    cards,
+                )
+            if act == "videos" or any(
+                kw in ql
+                for kw in (
+                    "video",
+                    "youtube",
+                    "perun",
+                    "caspian",
+                    "shipping",
+                    "ward carroll",
+                    "anders",
+                    "ryan mcbeth",
+                    "covert cabal",
+                    "sub brief",
+                    "good times",
+                )
+            ):
+                return _exec_sitroom_tool(
+                    conn,
+                    "get_video_briefing_summaries",
+                    {"query": q} if q and ql not in {"videos", "video", "youtube"} else {},
                     cards,
                 )
             ov, sum_txt = _exec_sitroom_tool(conn, "get_active_theaters_and_flashpoints", {}, cards)
@@ -5047,7 +5174,21 @@ def _try_fast_path_slash_command(
 
     cmd_name = m_cmd.group(1).lower()
     arg_str = (m_cmd.group(2) or "").strip()
-    supported = {"todo", "remind", "tasks", "todos", "timer", "pad", "go", "help"}
+    supported = {
+        "todo",
+        "remind",
+        "tasks",
+        "todos",
+        "done",
+        "check",
+        "playbook",
+        "strikes",
+        "swap",
+        "timer",
+        "pad",
+        "go",
+        "help",
+    }
     if cmd_name not in supported:
         return None
 
@@ -5147,7 +5288,294 @@ def _try_fast_path_slash_command(
                 f"({summary['overdue_count']} overdue · {summary['due_today_count']} due today · "
                 f"{summary['pinned_today_count']} pinned Top 3). Check off or snooze directly below:"
             )
-            quick_replies = ["Prioritize my Top 3 tasks", "/todo ", "Good morning, Metis"]
+            quick_replies = ["Prioritize my Top 3 tasks", "/done ", "/todo "]
+
+    elif cmd_name == "done":
+        if not arg_str:
+            reply_text = "Usage: `/done <task id or title>` — e.g. `/done 14` or `/done review NVDA`."
+            quick_replies = ["/tasks", "/todo "]
+        else:
+            completed = complete_task_by_ref(conn, arg_str)
+            if not completed:
+                reply_text = f"Could not find an open task matching `{arg_str}`. Run `/tasks` to see task IDs."
+                quick_replies = ["/tasks", "/todo "]
+            else:
+                ui_commands.append(push_ui_command({"type": "tasks_changed", "action": "completed", "task": completed}))
+                _add_task_card(completed, "Completed ✓")
+                tool_steps.append({"tool": "manage_tasks", "status": "ok", "summary": f"Completed task #{completed['id']}", "duration_ms": 0.0})
+                reply_text = f"Marked **#{completed['id']}** done: \"{completed['title']}\"."
+                quick_replies = ["/tasks", "What are my Top 3 tasks?", "/todo "]
+
+    elif cmd_name in ("check", "playbook", "strikes", "swap"):
+        if not is_alpha_unlocked_in_context():
+            reply_text = "Alpha is currently **PIN-locked**. Unlock Alpha to run financial slash commands (`/check`, `/playbook`, `/strikes`, `/swap`)."
+            quick_replies = ["/tasks", "/timer 25m Focus", "/help"]
+        elif cmd_name == "check":
+            ctx_sym = str((active_context or {}).get("symbol") or (active_context or {}).get("ticker") or "").strip().upper()
+            if not ctx_sym:
+                m_hash_sym = re.search(r"#/(?:stock|pt-builder|research)/([A-Za-z0-9.-]+)", str((active_context or {}).get("hash") or ""))
+                if m_hash_sym:
+                    ctx_sym = m_hash_sym.group(1).upper()
+            sym = (re.split(r"\s+", arg_str)[0].lstrip("$").upper() if arg_str else ctx_sym)
+            if not sym:
+                reply_text = "Usage: `/check <TICKER>` — e.g. `/check NVDA`."
+                quick_replies = ["/playbook", "/strikes", "/help"]
+            else:
+                srow = conn.execute("SELECT * FROM stocks WHERE symbol = ?", (sym,)).fetchone()
+                if not srow:
+                    reply_text = f"Ticker `{sym}` is not in your tracked Alpha database."
+                    quick_replies = ["/strikes", "/playbook", "/go screening"]
+                else:
+                    from ..apps.stocks.playbook import get_investor_profile, match_no_fly_exclusions
+                    from ..apps.stocks.pt_builder import load_pt_builder_context
+
+                    stock = dict(srow)
+                    prof = get_investor_profile(conn)
+                    nf = match_no_fly_exclusions(
+                        prof.get("no_fly_exclusions") or [],
+                        symbol=sym,
+                        name=stock.get("name"),
+                        sector=stock.get("sector"),
+                        industry=stock.get("industry"),
+                    )
+                    try:
+                        pt_ctx = load_pt_builder_context(conn, sym, live_refresh=False)
+                        prev = pt_ctx.preview
+                    except Exception:
+                        prev = None
+
+                    px = float(stock.get("price") or 0.0)
+                    score = stock.get("composite_score")
+                    tier = stock.get("signal_tier") or "Unrated"
+                    base_pt = prev.final_base_pt if (prev and prev.final_base_pt) else stock.get("model_base_target")
+                    bear_pt = prev.bear_pt if (prev and prev.bear_pt) else stock.get("model_bear_target")
+                    bull_pt = prev.bull_pt if (prev and prev.bull_pt) else stock.get("model_bull_target")
+                    up_pct = ((float(base_pt) - px) / px * 100.0) if (px > 0 and base_pt) else None
+                    rr = prev.asymmetry_rr if prev else stock.get("model_asymmetry_rr")
+                    max_buy = prev.hurdle_max_buy_price if prev else None
+                    clears_hurdle = prev.hurdle_clears_now if prev else False
+
+                    lines = [
+                        f"**{sym}** ({stock.get('name') or sym}) · `${px:,.2f}` · Score **{score:.1f}** ({tier})" if score is not None else f"**{sym}** ({stock.get('name') or sym}) · `${px:,.2f}` · {tier}",
+                    ]
+                    if base_pt:
+                        bear_s = f"${float(bear_pt):,.2f}" if bear_pt else "--"
+                        bull_s = f"${float(bull_pt):,.2f}" if bull_pt else "--"
+                        up_s = f" ({up_pct:+.1f}%)" if up_pct is not None else ""
+                        rr_s = f" · **{rr:.2f}x R/R**" if rr is not None else ""
+                        lines.append(f"- **Target Lock PT:** Bear {bear_s} / **Base ${float(base_pt):,.2f}**{up_s} / Bull {bull_s}{rr_s}")
+                    if max_buy:
+                        h_tag = "✓ Clears Now" if clears_hurdle else f"Wait {((max_buy - px) / px * 100.0):.1f}%"
+                        lines.append(f"- **Playbook Max Buy:** ≤ `${max_buy:,.2f}` ({h_tag})")
+                    if nf:
+                        lines.append(f"- **No-Fly Warning:** Matches `{', '.join(nf)}`")
+                    else:
+                        lines.append("- **Playbook Screen:** No No-Fly exclusions triggered.")
+
+                    add_action_card(
+                        cards,
+                        {
+                            "id": f"check-detail-{sym}",
+                            "title": f"{sym} Detail & Charts",
+                            "subtitle": f"${px:,.2f} · {tier}",
+                            "badge": "Stock",
+                            "action_hash": f"#/stock/{sym}",
+                        },
+                    )
+                    add_action_card(
+                        cards,
+                        {
+                            "id": f"check-swap-{sym}",
+                            "title": f"Simulate Swap -> {sym}",
+                            "subtitle": "Open Playbook Swap Simulator pre-seeded",
+                            "badge": "Swap Sim",
+                            "action_hash": f"#/portfolio?swap_buy={sym}",
+                        },
+                    )
+                    tool_steps.append({"tool": "query_alpha_and_endgame", "status": "ok", "summary": f"Checked {sym}", "duration_ms": 0.0})
+                    reply_text = "\n".join(lines)
+                    quick_replies = [f"/swap {sym}", f"Stress-test buying {sym}", f"/remind Review {sym} @ tomorrow 9am #alpha"]
+
+        elif cmd_name == "playbook":
+            from ..apps.stocks.portfolio import get_portfolio_summary
+
+            port = get_portfolio_summary(conn)
+            h_cnt = len(port.get("holdings") or [])
+            max_h = int(port.get("max_holdings") or 19)
+            pos_caps = port.get("position_cap_breaches") or []
+            dust = port.get("sub_floor_positions") or []
+            sec_caps = port.get("sector_cap_breaches") or []
+            no_fly = port.get("no_fly_breaches") or []
+            lines = [
+                f"**Playbook Live Guardrails Audit ({h_cnt}/{max_h} holdings):**",
+                f"- **Cash:** `${float(port.get('cash') or 0):,.0f}` total · `${float(port.get('deployable_cash_usd') or 0):,.0f}` deployable (buffer `${float(port.get('permanent_cash_buffer_usd') or 0):,.0f}`)",
+                f"- **Portfolio Beta:** `{port.get('weighted_beta') or '--'}` (`{port.get('beta_band_status') or 'in_band'}`)",
+                f"- **Position Cap Overweights:** {', '.join(pos_caps) if pos_caps else 'None'}",
+                f"- **Sub-Floor Dust Positions:** {', '.join(dust) if dust else 'None'}",
+                f"- **Sector Cap Breaches:** {', '.join(sec_caps) if sec_caps else 'None'}",
+                f"- **No-Fly Exclusions:** {', '.join(no_fly) if no_fly else 'None'}",
+            ]
+            add_action_card(
+                cards,
+                {
+                    "id": "playbook-port",
+                    "title": f"Portfolio ({h_cnt}/{max_h} Holdings)",
+                    "subtitle": f"Deployable ${float(port.get('deployable_cash_usd') or 0):,.0f}",
+                    "badge": "Portfolio",
+                    "action_hash": "#/portfolio",
+                },
+            )
+            add_action_card(
+                cards,
+                {
+                    "id": "playbook-rules",
+                    "title": "Edit Playbook Rules",
+                    "subtitle": "Caps, hurdles & No-Fly list",
+                    "badge": "Playbook",
+                    "action_hash": "#/settings?section=playbook",
+                },
+            )
+            tool_steps.append({"tool": "query_alpha_and_endgame", "status": "ok", "summary": "Audited Playbook compliance", "duration_ms": 0.0})
+            reply_text = "\n".join(lines)
+            quick_replies = ["/strikes", "/go portfolio", "Which holding should I trim first?"]
+
+        elif cmd_name == "strikes":
+            from ..apps.stocks.prebuy import get_prebuy_summary
+
+            pb = get_prebuy_summary(conn)
+            pb_items = pb.get("items") or []
+            in_zone = [i for i in pb_items if i.get("in_buy_zone") or i.get("near_buy_zone")]
+            show_list = sorted(
+                in_zone or pb_items,
+                key=lambda x: (abs(float(x.get("pct_to_entry") if x.get("pct_to_entry") is not None else 999.0))),
+            )[:6]
+            if not show_list:
+                reply_text = "Your **Antechamber** is currently empty. Stage candidates in Alpha -> Antechamber."
+                quick_replies = ["/playbook", "/go antechamber"]
+            else:
+                lines = [
+                    f"**Antechamber Strike Watch ({pb.get('in_buy_zone_count', 0)} in zone · {pb.get('near_buy_zone_count', 0)} near):**"
+                ]
+                for it in show_list:
+                    sym_i = str(it.get("symbol") or "").upper()
+                    px_i = float(it.get("price") or 0.0)
+                    te_i = it.get("target_entry")
+                    pct_i = it.get("pct_to_entry")
+                    zone_lbl = "IN ZONE" if it.get("in_buy_zone") else ("NEAR" if it.get("near_buy_zone") else str(it.get("stage") or "staged").upper())
+                    hurdle_lbl = "✓ Hurdle" if it.get("meets_buy_hurdle") else "Below Hurdle"
+                    nf_lbl = " · NO-FLY" if it.get("no_fly_matches") else ""
+                    te_str = f"strike `${float(te_i):,.2f}`" if te_i else "no strike"
+                    pct_str = f" ({pct_i:+.1f}%)" if pct_i is not None else ""
+                    lines.append(f"- **{sym_i}** [{zone_lbl}] `${px_i:,.2f}` vs {te_str}{pct_str} · {hurdle_lbl}{nf_lbl}")
+                for it in show_list[:2]:
+                    sym_i = str(it.get("symbol") or "").upper()
+                    amt_i = int(round(float(it.get("planned_amount") or 10000)))
+                    add_action_card(
+                        cards,
+                        {
+                            "id": f"strike-swap-{sym_i}",
+                            "title": f"Swap Sim -> {sym_i}",
+                            "subtitle": f"Planned ${amt_i:,} · {'In Buy Zone' if it.get('in_buy_zone') else 'Antechamber'}",
+                            "badge": "Swap Sim",
+                            "action_hash": f"#/portfolio?swap_buy={sym_i}&swap_amt={amt_i}",
+                        },
+                    )
+                tool_steps.append({"tool": "query_alpha_and_endgame", "status": "ok", "summary": f"Checked {len(show_list)} Antechamber setups", "duration_ms": 0.0})
+                reply_text = "\n".join(lines)
+                top_sym = str(show_list[0].get("symbol") or "")
+                quick_replies = [f"/check {top_sym}", f"/swap {top_sym}", "/playbook"]
+
+        else:  # /swap <BUY> [from <SELL>] [$amount]
+            body_swap = arg_str.strip()
+            sell_sym: Optional[str] = None
+            buy_amt: Optional[float] = None
+            m_amt = re.search(r"\$?\s*(\d[\d,]*(?:\.\d+)?)\s*(k)?\b", body_swap, flags=re.IGNORECASE)
+            if m_amt:
+                raw_n = float(m_amt.group(1).replace(",", ""))
+                if m_amt.group(2):
+                    raw_n *= 1000.0
+                if raw_n >= 100:
+                    buy_amt = raw_n
+                    body_swap = (body_swap[: m_amt.start()] + " " + body_swap[m_amt.end() :]).strip()
+            m_from = re.search(r"\b(?:from|for|vs|out)\s+\$?([A-Za-z0-9.-]{1,10})\b", body_swap, flags=re.IGNORECASE)
+            if m_from:
+                sell_sym = m_from.group(1).upper()
+                body_swap = (body_swap[: m_from.start()] + " " + body_swap[m_from.end() :]).strip()
+            toks = [t.lstrip("$").upper() for t in re.split(r"\s+", body_swap) if t.strip()]
+            buy_sym = toks[0] if toks else ""
+            if not buy_sym:
+                buy_sym = str((active_context or {}).get("symbol") or (active_context or {}).get("ticker") or "").strip().upper()
+
+            if not buy_sym:
+                reply_text = "Usage: `/swap <BUY> [from <SELL>] [$amount]` — e.g. `/swap COST from XOM $12000`."
+                quick_replies = ["/strikes", "/playbook", "/help"]
+            else:
+                srow = conn.execute("SELECT symbol FROM stocks WHERE symbol = ?", (buy_sym,)).fetchone()
+                if not srow:
+                    reply_text = f"Ticker `{buy_sym}` was not found in your Alpha watchlist."
+                    quick_replies = ["/strikes", "/playbook"]
+                else:
+                    from ..apps.stocks.models import PortfolioSwapSimulateRequest, SwapFundingLegInput
+                    from ..apps.stocks.portfolio import simulate_portfolio_swap
+
+                    pb_row = conn.execute("SELECT planned_amount FROM prebuy_items WHERE symbol = ?", (buy_sym,)).fetchone()
+                    eff_amt = buy_amt or (float(pb_row["planned_amount"]) if (pb_row and pb_row["planned_amount"]) else 10000.0)
+                    legs = [SwapFundingLegInput(symbol=sell_sym, mode="full_exit")] if sell_sym else []
+                    sim = simulate_portfolio_swap(
+                        conn,
+                        PortfolioSwapSimulateRequest(buy_symbol=buy_sym, buy_amount_usd=eff_amt, funding_legs=legs),
+                    )
+                    funding_legs = sim.get("funding_legs") or []
+                    buy_shares = float(sim.get("buy_shares") or 0.0)
+                    buy_cost = float(sim.get("buy_cost_usd") or 0.0)
+                    h_before = int(sim.get("holdings_count_before") or 0)
+                    h_after = int(sim.get("holdings_count_after") or 0)
+                    h_max = int(sim.get("max_holdings") or 19)
+                    cash_before = float(sim.get("cash_before") or 0.0)
+                    cash_after = float(sim.get("cash_after") or 0.0)
+                    net_cash_delta = float(sim.get("net_cash_delta_usd") or 0.0)
+                    buy_wt_after = float(sim.get("buy_weight_after_pct") or 0.0)
+                    buy_cap_pct = float(sim.get("buy_cap_pct") or 0.0)
+                    buy_sec_wt_after = float(sim.get("buy_sector_weight_after_pct") or 0.0)
+                    max_sec_pct = float(sim.get("max_sector_weight_pct") or 0.0)
+                    est_rpnl = float(sim.get("estimated_realized_pnl_usd") or 0.0)
+                    sim_warnings = sim.get("warnings") or []
+                    sugg_exits = sim.get("suggested_full_exits") or []
+
+                    legs_txt = ", ".join(
+                        f"Exit **{leg.get('symbol')}** (+`${float(leg.get('proceeds_usd') or 0.0):,.0f}`)"
+                        for leg in funding_legs
+                    ) or "Cash only (no exit leg)"
+                    lines = [
+                        f"**Swap Preview — Buy ~{buy_shares:g} {buy_sym} (`${buy_cost:,.0f}`) · Funding: {legs_txt}**",
+                        f"- **Holdings:** `{h_before}` → `{h_after}` / `{h_max}` max",
+                        f"- **Cash After:** `${cash_before:,.0f}` → `${cash_after:,.0f}` (net `${net_cash_delta:+,.0f}`)",
+                        f"- **Position & Sector Weight:** {buy_sym} `{buy_wt_after:.1f}%` (cap `{buy_cap_pct:.0f}%`) · {sim.get('buy_sector') or 'Sector'} `{buy_sec_wt_after:.1f}%` (cap `{max_sec_pct:.0f}%`)",
+                    ]
+                    if funding_legs:
+                        lines.append(f"- **Est. Realized P&L:** `${est_rpnl:+,.0f}`")
+                    if sim_warnings:
+                        lines.append("- **Warnings:** " + " · ".join(str(w.get("title") or "") for w in sim_warnings[:3] if w.get("title")))
+                    if not sell_sym and sugg_exits:
+                        top_ex = ", ".join(f"`{c.get('symbol')}` ({c.get('reason')})" for c in sugg_exits[:2])
+                        lines.append(f"- **Top Suggested Exits:** {top_ex}")
+
+                    q_parts = [f"swap_buy={buy_sym}", f"swap_amt={int(round(buy_cost))}"]
+                    if sell_sym:
+                        q_parts.append(f"swap_sell={sell_sym}")
+                    add_action_card(
+                        cards,
+                        {
+                            "id": f"slash-swap-{buy_sym}",
+                            "title": f"Open Swap Simulator ({buy_sym})",
+                            "subtitle": f"{h_before}->{h_after}/{h_max} · Click to tweak & execute",
+                            "badge": "Swap Sim",
+                            "action_hash": f"#/portfolio?{'&'.join(q_parts)}",
+                        },
+                    )
+                    tool_steps.append({"tool": "query_alpha_and_endgame", "status": "ok", "summary": f"Simulated swap into {buy_sym}", "duration_ms": 0.0})
+                    reply_text = "\n".join(lines)
+                    quick_replies = [f"/check {buy_sym}", "/playbook", f"Stress-test swapping into {buy_sym}"]
 
     elif cmd_name == "timer":
         sub = arg_str.lower()
@@ -5221,12 +5649,17 @@ def _try_fast_path_slash_command(
             "**Metis Instant Slash Commands (0ms, zero-LLM):**\n"
             "- `/todo <text>` — add task (`!p1`, `#alpha`, `*` Top 3, `every daily|weekdays|weekly`, `@ tomorrow 9am`)\n"
             "- `/remind <text> @ <when>` — set timed reminder\n"
+            "- `/done <id|title>` — complete an open task immediately\n"
             "- `/tasks` — interactive checklist of open tasks\n"
+            "- `/check <TICKER>` — Target Lock PT, Playbook Max Buy & No-Fly check\n"
+            "- `/playbook` — live 19-holding cap, weight & dust audit\n"
+            "- `/strikes` — Antechamber stocks in or near Buy Zone\n"
+            "- `/swap <BUY> [from <SELL>] [$amt]` — what-if swap simulation & deep-link\n"
             "- `/timer 25m [label]` | `pause` | `resume` | `reset`\n"
             "- `/pad <note>` — append to Desk Scratchpad\n"
             "- `/go <screen>` — jump to `portfolio`, `target lock`, `antechamber`, `briefcase`, `chef`, `chronicle`, `companion`"
         )
-        quick_replies = ["/tasks", "/timer 25m Focus", "/go portfolio"]
+        quick_replies = ["/tasks", "/playbook", "/strikes", "/timer 25m Focus"]
 
     total_ms = round((time.perf_counter() - t_turn0) * 1000.0, 1)
     for st in tool_steps:

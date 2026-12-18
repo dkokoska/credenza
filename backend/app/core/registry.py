@@ -118,6 +118,18 @@ APP_DEFINITIONS: List[AppDefinition] = [
                 min_interval_sec=120,
                 max_interval_sec=14400,
             ),
+            BackgroundJobDefinition(
+                id="sitroom_video_summaries",
+                app_id="sitroom",
+                name="Briefcase Local Video Summaries",
+                description="Periodically fetches Briefcase YouTube feeds and summarizes up to 2 newest unanalyzed analyst videos locally via Ollama, feeding the PDB, SitReps, and Whisper.",
+                default_enabled=True,
+                requires_local_llm=True,
+                lane="batch_gpu",
+                default_interval_sec=3600,
+                min_interval_sec=300,
+                max_interval_sec=21600,
+            ),
         ],
     ),
     AppDefinition(
