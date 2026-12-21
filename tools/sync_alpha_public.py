@@ -169,6 +169,7 @@ ALPHA_README_MD = r"""<div align="center">
   <p>
     <a href="https://github.com/dkokoska/alpha-two/actions/workflows/ci.yml"><img src="https://github.com/dkokoska/alpha-two/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
     <a href="https://dkokoska.github.io/alpha-two/"><img src="https://img.shields.io/badge/Live%20Demo-GitHub%20Pages-1d4ed8?logo=githubpages&logoColor=white" alt="Live Demo" /></a>
+    <a href="https://github.com/dkokoska/alpha-two/pkgs/container/alpha-two"><img src="https://img.shields.io/badge/GHCR-ghcr.io%2Fdkokoska%2Falpha--two-0ea5e9?logo=docker&logoColor=white" alt="GHCR Docker Image" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-0e7490" alt="MIT License" /></a>
   </p>
 
@@ -241,6 +242,10 @@ Open **[https://dkokoska.github.io/alpha-two/](https://dkokoska.github.io/alpha-
 
 ### 2. Docker (One Command)
 ```bash
+# Run the prebuilt image (no local build required)
+docker run -d --name alpha -p 8085:8085 -v alpha_data:/data ghcr.io/dkokoska/alpha-two:latest
+
+# Or build locally with Docker Compose
 cp .env.example .env  # optional
 docker compose up --build
 ```
@@ -369,8 +374,8 @@ jobs:
       run:
         working-directory: backend
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
           cache: pip
@@ -389,10 +394,10 @@ jobs:
       run:
         working-directory: frontend
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
-          node-version: "20"
+          node-version: "22"
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - name: Install dependencies
@@ -425,10 +430,10 @@ jobs:
     if: github.repository == 'dkokoska/alpha-two'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
-          node-version: "20"
+          node-version: "22"
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - name: Install frontend dependencies
@@ -443,7 +448,7 @@ jobs:
           touch .nojekyll
           cp index.html 404.html
       - name: Upload Pages artifact
-        uses: actions/upload-pages-artifact@v3
+        uses: actions/upload-pages-artifact@v5
         with:
           path: frontend/dist-alpha-demo
 
@@ -458,7 +463,55 @@ jobs:
     steps:
       - name: Deploy to GitHub Pages
         id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5
+"""
+
+ALPHA_DOCKER_YML = """name: Publish Docker Image (GHCR)
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  docker:
+    name: Build & Push ghcr.io/dkokoska/alpha-two
+    if: github.repository == 'dkokoska/alpha-two'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Extract Docker metadata
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ghcr.io/dkokoska/alpha-two
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') }}
+      - name: Build and push Docker image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: ./Dockerfile
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
 """
 
 ALPHA_TEST_FILES: tuple[str, ...] = (
@@ -751,6 +804,7 @@ export const AppsTab: React.FC<AppsTabProps> = () => null;
     (out_dir / ".github/workflows").mkdir(parents=True, exist_ok=True)
     (out_dir / ".github/workflows/ci.yml").write_text(ALPHA_CI_YML, encoding="utf-8")
     (out_dir / ".github/workflows/deploy-pages.yml").write_text(ALPHA_PAGES_YML, encoding="utf-8")
+    (out_dir / ".github/workflows/docker.yml").write_text(ALPHA_DOCKER_YML, encoding="utf-8")
     (out_dir / "README.md").write_text(ALPHA_README_MD, encoding="utf-8")
 
     # 4. Run zero-trace hygiene audit

@@ -295,15 +295,24 @@ def test_sync_alpha_public_export_passes_hygiene_and_compiles(tmp_path):
     assert (out_dir / "backend/pytest.ini").exists()
     assert (out_dir / "frontend/package-lock.json").exists()
     assert (out_dir / ".env.example").exists()
-    assert (out_dir / ".github/workflows/ci.yml").exists()
+    ci_yml = out_dir / ".github/workflows/ci.yml"
+    assert ci_yml.exists()
+    assert "actions/checkout@v7" in ci_yml.read_text(encoding="utf-8")
     pages_yml = out_dir / ".github/workflows/deploy-pages.yml"
     assert pages_yml.exists()
     pages_txt = pages_yml.read_text(encoding="utf-8")
     assert "dkokoska/alpha-two" in pages_txt
     assert "frontend/dist-alpha-demo" in pages_txt
+    assert "actions/checkout@v7" in pages_txt
+    docker_yml = out_dir / ".github/workflows/docker.yml"
+    assert docker_yml.exists()
+    docker_txt = docker_yml.read_text(encoding="utf-8")
+    assert "ghcr.io/dkokoska/alpha-two" in docker_txt
+    assert "actions/checkout@v7" in docker_txt
     readme_txt = (out_dir / "README.md").read_text(encoding="utf-8")
     assert "dkokoska/alpha-two" in readme_txt
     assert "https://dkokoska.github.io/alpha-two/" in readme_txt
+    assert "ghcr.io/dkokoska/alpha-two:latest" in readme_txt
     assert "alpha-icon-192.png" in readme_txt
     for shot in (
         "01-alpha-home.png",
