@@ -177,6 +177,7 @@ ALPHA_README_MD = r"""<div align="center">
     <a href="#screenshots">Screenshots</a> ·
     <a href="#quick-start">Quick Start</a> ·
     <a href="#features">Features</a> ·
+    <a href="#data-sources--feeds">Data Sources</a> ·
     <a href="#configuration--data">Configuration &amp; Data</a>
   </p>
 </div>
@@ -270,6 +271,29 @@ npm run build
 # or dev server on :5174 proxying /api -> :8085
 npm run dev
 ```
+
+---
+
+## Data Sources & Feeds
+
+### Built-In (Zero API Keys Required)
+
+| Domain | Sources |
+| --- | --- |
+| **Equities, Charts & Futures** | **Yahoo Finance (`yfinance`)** — quotes, 1W–All OHLCV candles, fundamentals, dividends, earnings dates, global indices & opening futures tape |
+| **Filings & Insiders** | **SEC EDGAR** (`data.sec.gov` / `sec.gov`) — Form 4 insider transactions, 10-Q / 10-K / 8-K filings & diffing |
+| **Short Flow** | **FINRA Reg SHO Daily** (`api.finra.org`) — daily off-exchange short volume flow |
+| **Macro & Liquidity** | **FRED** (St. Louis Fed), **U.S. Treasury Fiscal Data** (DTS/TGA), **NY Fed** (SOFR & EFFR), **OECD** (Composite Leading Indicators), **CFTC** (Commitments of Traders), plus **Kalshi** & **Polymarket** macro odds |
+| **Sentiment & Media** | **ApeWisdom** (retail buzz), public RSS wires (WSJ, CNBC, MarketWatch, FT, Seeking Alpha, Federal Reserve), and **YouTube** Atom feeds & transcripts |
+
+### Optional Enhancements
+
+- **Local AI (Free):** Ollama / `llama-server` (strict local privacy mode)
+- **`GEMINI_API_KEY`:** Cloud Gemini 4 memos, audits, and Metis Live Voice
+- **`FINNHUB_API_KEY`:** Supplementary quotes & market pulse enrichment
+- **`FIRECRAWL_API_KEY`:** JS-rendered web and filing extraction
+
+> *Note: Market quotes via `yfinance` are delayed and intended for personal use. Responses are cached locally in SQLite to stay polite to public endpoints, and external RSS/API availability depends on upstream providers.*
 
 ---
 
