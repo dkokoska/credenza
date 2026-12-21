@@ -305,6 +305,15 @@ def test_sync_alpha_public_export_passes_hygiene_and_compiles(tmp_path):
     assert "dkokoska/alpha-two" in readme_txt
     assert "https://dkokoska.github.io/alpha-two/" in readme_txt
     assert "alpha-icon-192.png" in readme_txt
+    for shot in (
+        "01-alpha-home.png",
+        "02-alpha-detail.png",
+        "03-alpha-target-lock.png",
+        "04-alpha-screening.png",
+        "05-alpha-portfolio.png",
+    ):
+        assert (out_dir / "docs/screenshots" / shot).exists(), f"Missing exported screenshot: {shot}"
+        assert f"docs/screenshots/{shot}" in readme_txt, f"Screenshot not referenced in README: {shot}"
     compose_txt = (out_dir / "docker-compose.yml").read_text(encoding="utf-8")
     assert "dockerfile: Dockerfile" in compose_txt
     assert "Dockerfile.alpha" not in compose_txt

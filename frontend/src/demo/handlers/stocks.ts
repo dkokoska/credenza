@@ -185,11 +185,27 @@ interface AlphaDemoState {
   copilotCount: number;
 }
 
+const DEMO_MARKET_CAPS: Record<string, number> = {
+  NVDA: 3.42e12,
+  MSFT: 3.25e12,
+  GOOG: 2.58e12,
+  AVGO: 1.05e12,
+  LLY: 7.95e11,
+  JPM: 6.95e11,
+  COST: 4.05e11,
+  ASML: 2.95e11,
+  AMZN: 2.38e12,
+  V: 6.45e11,
+  XOM: 5.05e11,
+  NEE: 1.62e11,
+};
+
 function seedToStock(s: StockSeedSpec): StockSummary {
   const bear = Math.round(s.price * s.bear_mult * 100) / 100;
   const base = Math.round(s.price * s.base_mult * 100) / 100;
   const bull = Math.round(s.price * s.bull_mult * 100) / 100;
-  const upside = Math.round(((base - s.price) / s.price) * 1000) / 10;
+  const upsideRatio = Math.round(((base - s.price) / s.price) * 10000) / 10000;
+  const upsidePctDisplay = Math.round(upsideRatio * 1000) / 10;
   const rr = s.price > bear ? Math.round(((base - s.price) / (s.price - bear)) * 100) / 100 : 1.8;
   const tier = s.composite_score >= 80 ? "Strong Buy" : s.composite_score >= 65 ? "Buy" : "Hold";
   return {
@@ -202,7 +218,7 @@ function seedToStock(s: StockSeedSpec): StockSummary {
     in_watchlist: s.in_watchlist,
     price: s.price,
     change: Math.round(s.price * (s.change_pct / 100) * 100) / 100,
-    change_pct: s.change_pct,
+    change_pct: Math.round((s.change_pct / 100) * 10000) / 10000,
     volume: 14_200_000,
     avg_vol: 12_800_000,
     prev_close: Math.round((s.price / (1 + s.change_pct / 100)) * 100) / 100,
@@ -211,7 +227,7 @@ function seedToStock(s: StockSeedSpec): StockSummary {
     day_high: Math.round(s.price * 1.012 * 100) / 100,
     week52_low: Math.round(s.price * 0.72 * 100) / 100,
     week52_high: Math.round(s.price * 1.11 * 100) / 100,
-    market_cap: 850_000_000_000,
+    market_cap: DEMO_MARKET_CAPS[s.symbol] ?? 4.5e11,
     pe_fwd: s.pe_fwd,
     peg_fwd: s.peg_fwd,
     price_to_cf: s.price_to_cf,
@@ -263,13 +279,13 @@ function seedToStock(s: StockSeedSpec): StockSummary {
       { pillar: "Health", metric: "debt_to_fcf", label: "Debt / FCF", raw_value: 0.9, display_value: "0.9x", sub_score: 84, weight_in_pillar: 0.35, contribution: 5.5 },
       { pillar: "Technical", metric: "rsi_14", label: "RSI-14", raw_value: s.rsi_14, display_value: String(s.rsi_14), sub_score: 74, weight_in_pillar: 0.3, contribution: 6.2 },
     ],
-    top_reasons: [s.summary, `Model base upside +${upside}% with ${rr}x bear/base asymmetry.`],
+    top_reasons: [s.summary, `Model base upside +${upsidePctDisplay}% with ${rr}x bear/base asymmetry.`],
     notes: "",
     data_source: "Credenza Demo Fixture",
     universe_pack: "sp500_core",
     next_earnings_date: "2027-01-28",
     score_delta_7d: 1.8,
-    rs_vs_spy_3m: 4.2,
+    rs_vs_spy_3m: Math.round((s.perf_3m - 0.04) * 1000) / 1000,
     bb_squeeze: 0.42,
     rel_volume: 1.12,
     has_recent_form4: s.symbol === "MSFT" || s.symbol === "JPM",
@@ -279,7 +295,7 @@ function seedToStock(s: StockSeedSpec): StockSummary {
     model_bear_target: bear,
     model_base_target: base,
     model_bull_target: bull,
-    model_upside_pct: upside,
+    model_upside_pct: upsideRatio,
     model_asymmetry_rr: rr,
     cycle_risk_level: s.cycle_risk,
     durability_score: s.durability_score,
@@ -553,7 +569,10 @@ function applyCustomOverlays(st: AlphaDemoState, stock: StockSummary): StockSumm
     next.model_bear_target = custom.bear_pt;
     next.model_base_target = custom.final_base_pt;
     next.model_bull_target = custom.bull_pt;
-    next.model_upside_pct = custom.upside_pct ?? next.model_upside_pct;
+    next.model_upside_pct =
+      custom.final_base_pt != null
+        ? Math.round(((custom.final_base_pt - stock.price) / stock.price) * 10000) / 10000
+        : next.model_upside_pct;
     next.model_asymmetry_rr = custom.asymmetry_rr ?? next.model_asymmetry_rr;
     next.model_pt_is_custom = true;
     next.model_updated_at = custom.updated_at;
@@ -625,12 +644,12 @@ function buildPortfolioSummary(st: AlphaDemoState): PortfolioSummaryResponse {
     const market_value = Math.round(h.shares * price * 100) / 100;
     const cost_basis = Math.round(h.shares * h.avg_cost * 100) / 100;
     const total_pnl = Math.round((market_value - cost_basis) * 100) / 100;
-    const total_pnl_pct = cost_basis > 0 ? Math.round((total_pnl / cost_basis) * 10000) / 100 : 0;
-    const day_pnl = Math.round(market_value * ((stock.change_pct ?? 0) / 100) * 100) / 100;
+    const total_pnl_pct = cost_basis > 0 ? Math.round((total_pnl / cost_basis) * 10000) / 10000 : 0;
+    const day_pnl = Math.round(market_value * (stock.change_pct ?? 0) * 100) / 100;
     const annual_dividend = Math.round(h.shares * (stock.div_rate_fwd ?? 0) * 100) / 100;
-    const stop_dist = h.stop_loss && price > 0 ? Math.round(((price - h.stop_loss) / price) * 10000) / 100 : null;
+    const stop_dist = h.stop_loss && price > 0 ? Math.round(((h.stop_loss - price) / price) * 10000) / 10000 : null;
     const meetsHurdle =
-      (stock.model_upside_pct ?? 0) >= profile.min_upside_to_base_pct &&
+      (stock.model_upside_pct ?? 0) * 100 >= profile.min_upside_to_base_pct &&
       (stock.model_asymmetry_rr ?? 0) >= profile.min_asymmetry_rr;
 
     return {
@@ -646,7 +665,7 @@ function buildPortfolioSummary(st: AlphaDemoState): PortfolioSummaryResponse {
       weight_drift_pct: 0,
       rebalance_delta_usd: 0,
       stop_distance_pct: stop_dist,
-      target_distance_pct: h.price_target && price > 0 ? Math.round(((h.price_target - price) / price) * 10000) / 100 : null,
+      target_distance_pct: h.price_target && price > 0 ? Math.round(((h.price_target - price) / price) * 10000) / 10000 : null,
       risk_flags: [],
       no_fly_matches: [],
       notes: h.notes,
@@ -767,14 +786,14 @@ function buildPortfolioSummary(st: AlphaDemoState): PortfolioSummaryResponse {
     total_value: Math.round(total_value * 100) / 100,
     total_cost: Math.round(total_cost * 100) / 100,
     day_pnl: Math.round(day_pnl * 100) / 100,
-    day_pnl_pct: total_value > 0 ? Math.round((day_pnl / total_value) * 10000) / 100 : 0,
-    equities_day_pnl_pct: equities_value > 0 ? Math.round((day_pnl / equities_value) * 10000) / 100 : 0,
+    day_pnl_pct: total_value > 0 ? Math.round((day_pnl / total_value) * 10000) / 10000 : 0,
+    equities_day_pnl_pct: equities_value > 0 ? Math.round((day_pnl / equities_value) * 10000) / 10000 : 0,
     total_pnl: Math.round(total_pnl * 100) / 100,
-    total_pnl_pct: total_cost > 0 ? Math.round((total_pnl / total_cost) * 10000) / 100 : 0,
+    total_pnl_pct: total_cost > 0 ? Math.round((total_pnl / total_cost) * 10000) / 10000 : 0,
     realized_pnl_total: st.transactions.reduce((s, t) => s + (t.realized_pnl ?? 0), 0),
     total_return_with_realized: Math.round((total_pnl + st.transactions.reduce((s, t) => s + (t.realized_pnl ?? 0), 0)) * 100) / 100,
     annual_dividend: Math.round(annual_dividend * 100) / 100,
-    portfolio_yield: total_value > 0 ? Math.round((annual_dividend / total_value) * 10000) / 100 : 0,
+    portfolio_yield: total_value > 0 ? Math.round((annual_dividend / total_value) * 10000) / 10000 : 0,
     weighted_score,
     weighted_beta,
     sector_weights,
@@ -936,14 +955,14 @@ function buildPreBuySummary(st: AlphaDemoState): PreBuySummaryResponse {
         name: "Alphabet Inc.",
         sector: "Communication Services",
         price: 212.6,
-        change_pct: -0.65,
+        change_pct: -0.0065,
         composite_score: 81.9,
         signal_tier: "Strong Buy",
         bargain_score: 79,
         knife_status: "pullback_watch",
         knife_label: "Pullback Watch",
         recommended_tranche_label: "1/2 Tranche",
-        model_upside_pct: 19.0,
+        model_upside_pct: 0.19,
         model_asymmetry_rr: 1.9,
         headline_reason: "High GARP score on minor pullback to 20-DMA.",
       },
@@ -1310,7 +1329,7 @@ function buildPtBuilderContext(st: AlphaDemoState, symbol: string): PtBuilderCon
       bear_target: Math.round(seed.price * seed.bear_mult * 100) / 100,
       base_target: Math.round(algoPt * 100) / 100,
       bull_target: Math.round(seed.price * seed.bull_mult * 100) / 100,
-      upside_to_base_pct: Math.round((seed.base_mult - 1) * 1000) / 10,
+      upside_to_base_pct: Math.round((seed.base_mult - 1) * 10000) / 10000,
       downside_to_bear_pct: Math.round((seed.bear_mult - 1) * 1000) / 10,
       upside_to_bull_pct: Math.round((seed.bull_mult - 1) * 1000) / 10,
       asymmetry_rr: 1.85,
@@ -1527,7 +1546,7 @@ function buildEndgameProjection(plan: EndgamePlan, st: AlphaDemoState): EndgameP
     alpha_live: {
       total_value: pf.total_value,
       annual_dividend: pf.annual_dividend,
-      portfolio_yield_pct: pf.portfolio_yield ?? 1.4,
+      portfolio_yield_pct: pf.portfolio_yield != null ? Math.round(pf.portfolio_yield * 10000) / 100 : 1.4,
       cash: st.cash,
       cash_apy_pct: st.cash_apy_pct,
       annual_cash_interest: pf.annual_cash_interest,
@@ -1580,8 +1599,8 @@ export function handleStocksDemoRequest(req: DemoParsedRequest): unknown | undef
   }
   if (path === "/api/benchmarks") {
     return [
-      { ...seedToStock(seedFor("MSFT")), symbol: "SPY", name: "SPDR S&P 500 ETF Trust", sector: "Index", industry: "Large Blend", is_benchmark: 1, in_watchlist: 0, price: 602.45, change_pct: 0.48, composite_score: 72 },
-      { ...seedToStock(seedFor("NVDA")), symbol: "QQQ", name: "Invesco QQQ Trust", sector: "Index", industry: "Large Growth", is_benchmark: 1, in_watchlist: 0, price: 524.18, change_pct: 0.82, composite_score: 75 },
+      { ...seedToStock(seedFor("MSFT")), symbol: "SPY", name: "SPDR S&P 500 ETF Trust", sector: "Index", industry: "Large Blend", is_benchmark: 1, in_watchlist: 0, price: 602.45, change_pct: 0.0048, composite_score: 72 },
+      { ...seedToStock(seedFor("NVDA")), symbol: "QQQ", name: "Invesco QQQ Trust", sector: "Index", industry: "Large Growth", is_benchmark: 1, in_watchlist: 0, price: 524.18, change_pct: 0.0082, composite_score: 75 },
     ];
   }
 
@@ -1894,7 +1913,7 @@ export function handleStocksDemoRequest(req: DemoParsedRequest): unknown | undef
     const s = applyCustomOverlays(st, st.stocks.find((x) => x.symbol === sym) ?? seedToStock(seedFor(sym)));
     if (tickerLabMatch[2]) {
       return {
-        headline: `${sym}: High-durability GARP profile with ${s.model_upside_pct}% model upside`,
+        headline: `${sym}: High-durability GARP profile with ${Math.round((s.model_upside_pct ?? 0) * 1000) / 10}% model upside`,
         plain_english_thesis: s.top_reasons[0] || "",
         valuation_take: `Forward P/E ${s.pe_fwd}x against ${Math.round((s.eps_growth_fwd || 0.15) * 100)}% EPS growth (PEG ${s.peg_fwd}x).`,
         balance_sheet_take: `Durability ${s.durability_score}/100 with low leverage.`,
@@ -1991,7 +2010,7 @@ export function handleStocksDemoRequest(req: DemoParsedRequest): unknown | undef
           (s.technical_score ?? 70) * w.technical) /
         wSum;
       let calDelta = 0;
-      if (rules?.pt_alignment_enabled && (s.model_upside_pct ?? 0) >= 18) calDelta += Math.min(rules.pt_alignment_max_pts, 2.5);
+      if (rules?.pt_alignment_enabled && (s.model_upside_pct ?? 0) * 100 >= 18) calDelta += Math.min(rules.pt_alignment_max_pts, 2.5);
       if (rules?.macro_tilt_enabled && (s.sector === "Technology" || s.sector === "Healthcare")) calDelta += rules.macro_tilt_max_pts * 0.5;
       if (rules?.falling_knife_guard_enabled && s.knife_status === "falling_knife") calDelta -= rules.falling_knife_penalty_pts;
 
@@ -3089,11 +3108,29 @@ export function handleStocksDemoRequest(req: DemoParsedRequest): unknown | undef
   }
   if (path === "/api/markets/overview") {
     const mk = (symbol: string, display: string, name: string, category: string, price: number, chg: number, trend: string) => ({
-      symbol, display_symbol: display, name, category, price, change: Math.round(price * (chg / 100) * 100) / 100, change_pct: chg, perf_1w: chg * 1.4, perf_1m: chg * 2.8, trend, sparkline: [price * 0.985, price * 0.992, price * 0.99, price * 0.997, price],
+      symbol,
+      display_symbol: display,
+      name,
+      category,
+      price,
+      change: Math.round(price * (chg / 100) * 100) / 100,
+      change_pct: Math.round((chg / 100) * 10000) / 10000,
+      perf_1w: Math.round(((chg * 1.4) / 100) * 10000) / 10000,
+      perf_1m: Math.round(((chg * 2.8) / 100) * 10000) / 10000,
+      trend,
+      sparkline: [price * 0.985, price * 0.992, price * 0.99, price * 0.997, price],
     });
     return {
       futures: [mk("ES=F", "ES", "S&P 500 E-Mini", "futures", 6052.5, 0.44, "up"), mk("NQ=F", "NQ", "Nasdaq 100 E-Mini", "futures", 21410.0, 0.78, "up")],
-      indices: [mk("SPY", "SPY", "S&P 500", "indices", 602.45, 0.48, "up"), mk("QQQ", "QQQ", "Nasdaq 100", "indices", 524.18, 0.82, "up"), mk("IWM", "IWM", "Russell 2000", "indices", 228.9, -0.19, "down")],
+      indices: [
+        mk("^GSPC", "SPX", "S&P 500", "indices", 6024.5, 0.48, "up"),
+        mk("^IXIC", "IXIC", "Nasdaq Composite", "indices", 19412.8, 0.82, "up"),
+        mk("^VIX", "VIX", "CBOE VIX", "indices", 14.82, -3.1, "down"),
+        mk("^TNX", "US10Y", "US 10Y Treasury", "indices", 4.24, -0.42, "down"),
+        mk("SPY", "SPY", "S&P 500", "indices", 602.45, 0.48, "up"),
+        mk("QQQ", "QQQ", "Nasdaq 100", "indices", 524.18, 0.82, "up"),
+        mk("IWM", "IWM", "Russell 2000", "indices", 228.9, -0.19, "down"),
+      ],
       crypto: [mk("BTC-USD", "BTC", "Bitcoin", "crypto", 94250, 1.35, "up")],
       commodities: [mk("GC=F", "GOLD", "Gold", "commodities", 2684.3, 0.31, "up"), mk("CL=F", "WTI", "Crude Oil", "commodities", 70.15, -0.64, "down")],
       sectors: [mk("XLK", "XLK", "Technology", "sectors", 238.4, 1.05, "up"), mk("XLV", "XLV", "Healthcare", "sectors", 146.2, -0.22, "down")],
@@ -3107,7 +3144,7 @@ export function handleStocksDemoRequest(req: DemoParsedRequest): unknown | undef
         ],
         history: [{ date: todayIsoDate(), score: 64, sentiment: "Constructive", breadth: 68, highs_lows: 60, momentum: 66, volatility: 62 }],
       },
-      opening_tape: { session: "regular", session_label: "Demo Session", regime: "Tech & Quality Lead", tone: "bullish", headline: "Semiconductors & Cloud software pull futures higher ahead of afternoon volume.", avg_futures_pct: 0.61, es_change_pct: 0.44, nq_change_pct: 0.78, ym_change_pct: 0.22, rty_change_pct: -0.15, lead_index: "NQ", drivers: ["AI infrastructure spend", "Contained US10Y yields"], updated_at: nowIso() },
+      opening_tape: { session: "regular", session_label: "Demo Session", regime: "Tech & Quality Lead", tone: "bullish", headline: "Semiconductors & Cloud software pull futures higher ahead of afternoon volume.", avg_futures_pct: 0.0061, es_change_pct: 0.0044, nq_change_pct: 0.0078, ym_change_pct: 0.0022, rty_change_pct: -0.0015, lead_index: "NQ", drivers: ["AI infrastructure spend", "Contained US10Y yields"], updated_at: nowIso() },
       updated_at: nowIso(),
     } as MarketsOverviewResponse;
   }
@@ -3538,7 +3575,7 @@ export function handleStocksDemoRequest(req: DemoParsedRequest): unknown | undef
         bb_upper: Number((price * 1.06).toFixed(2)),
         ma_trend: "Uptrend",
         ma_stack: "20 > 50 > 200",
-        ext_from_sma50_pct: 3.8,
+        ext_from_sma50_pct: 0.038,
         moving_averages: [
           { indicator: "SMA 20", value: stock.sma_20, distance_pct: 1.2, slope: "Rising", signal: "Buy" },
           { indicator: "SMA 50", value: stock.sma_50, distance_pct: 3.8, slope: "Rising", signal: "Buy" },
