@@ -2,7 +2,7 @@ from typing import Dict, List
 
 from fastapi import APIRouter, HTTPException
 
-from ....core.database import get_connection
+from ..db import get_alpha_connection as get_connection
 from ..endgame import (
     compare_scenarios,
     delete_scenario,

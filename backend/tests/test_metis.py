@@ -1344,7 +1344,7 @@ def test_metis_tool_pruning_compact_outputs_thinking_timings_and_sse_stream(meti
     assert "play_interactive_game" not in alpha_names
 
     deep_tools = metis_agent.select_metis_tools("How are you doing today?", speed_mode="deep")
-    assert len(deep_tools) == len(metis_agent.METIS_TOOLS) == 21
+    assert len(deep_tools) == len(metis_agent.METIS_TOOLS) == 22
 
     # 2. Compact tool payload pruning stays well under 6,000 char budget
     huge_payload = {
@@ -1410,8 +1410,8 @@ def test_metis_tool_pruning_compact_outputs_thinking_timings_and_sse_stream(meti
 
         res_deep = metis_agent.run_metis_turn(conn, "What is a Sharpe ratio?", speed_mode="deep")
         assert res_deep["timings"]["speed_mode"] == "deep"
-        assert res_deep["timings"]["tools_offered"] == 21
-        assert seen_calls[-1] == {"tool_count": 21, "thinking_level": None}
+        assert res_deep["timings"]["tools_offered"] == 22
+        assert seen_calls[-1] == {"tool_count": 22, "thinking_level": None}
 
         # 4. POST /api/metis/chat/stream emits status, delta, and done SSE events + persists thread
         def fake_stream_turn(api_key, *, contents, **kw):
@@ -1551,7 +1551,7 @@ def test_metis_fast_web_direct_mode_sync_stream_and_kill_switch(metis_client, mo
 
     # 1. select_metis_tools honors speed_mode="web" and web_search_enabled kill switch
     web_on = metis_agent.select_metis_tools("any query", {}, speed_mode="web", web_search_enabled=True)
-    assert [t["name"] for t in web_on] == ["search_web"]
+    assert [t["name"] for t in web_on] == ["search_web", "scrape_web_page"]
     web_off = metis_agent.select_metis_tools("any query", {}, speed_mode="web", web_search_enabled=False)
     assert web_off == []
 

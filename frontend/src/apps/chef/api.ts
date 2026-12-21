@@ -638,9 +638,10 @@ export const chefApi = {
   getSchoolReference: () => request<ChefReferenceData>("/api/chef/school/reference"),
 
   // Fridge & Pantry Inventory
-  listPantry: (params?: { location?: string; expiring_within_days?: number | null }) => {
+  listPantry: (params?: { location?: string; category?: string; expiring_within_days?: number | null }) => {
     const qs = new URLSearchParams();
     if (params?.location && params.location !== "all") qs.set("location", params.location);
+    if (params?.category && params.category !== "all") qs.set("category", params.category);
     if (params?.expiring_within_days != null) {
       qs.set("expiring_within_days", String(params.expiring_within_days));
     }
@@ -654,6 +655,18 @@ export const chefApi = {
     unit?: string;
     location?: string;
     aisle?: string;
+    category?: string;
+    barcode?: string;
+    serving_size?: string;
+    calories?: number | null;
+    protein_g?: number | null;
+    carbs_g?: number | null;
+    fat_g?: number | null;
+    fiber_g?: number | null;
+    sugar_g?: number | null;
+    sodium_mg?: number | null;
+    nutrition_source?: string;
+    auto_nutrition?: boolean;
     expires_on?: string | null;
     notes?: string;
   }) =>
@@ -670,6 +683,17 @@ export const chefApi = {
       unit: string;
       location: string;
       aisle: string;
+      category: string;
+      barcode: string;
+      serving_size: string;
+      calories: number | null;
+      protein_g: number | null;
+      carbs_g: number | null;
+      fat_g: number | null;
+      fiber_g: number | null;
+      sugar_g: number | null;
+      sodium_mg: number | null;
+      nutrition_source: string;
       expires_on: string;
       notes: string;
     }>
@@ -681,6 +705,18 @@ export const chefApi = {
 
   deletePantryItem: (itemId: number) =>
     request<{ deleted: number }>(`/api/chef/pantry/${itemId}`, { method: "DELETE" }),
+
+  refreshPantryNutrition: (itemId: number) =>
+    request<PantryItem>(`/api/chef/pantry/${itemId}/nutrition/refresh`, {
+      method: "POST",
+      timeoutMs: 25_000,
+    }),
+
+  backfillPantryNutrition: (force = false) =>
+    request<{ processed: number; updated: number; skipped: number; items: PantryItem[] }>(
+      `/api/chef/pantry/nutrition/backfill${force ? "?force=true" : ""}`,
+      { method: "POST", timeoutMs: 60_000 }
+    ),
 
   moveCheckedGroceriesToPantry: () =>
     request<{ moved_count: number; pantry_items: PantryItem[]; grocery_items: GroceryItem[] }>(
@@ -705,6 +741,16 @@ export const chefApi = {
     unit?: string;
     location?: string;
     aisle?: string;
+    category?: string;
+    serving_size?: string;
+    calories?: number | null;
+    protein_g?: number | null;
+    carbs_g?: number | null;
+    fat_g?: number | null;
+    fiber_g?: number | null;
+    sugar_g?: number | null;
+    sodium_mg?: number | null;
+    nutrition_source?: string;
     expires_on?: string | null;
     notes?: string;
     remember_barcode?: boolean;

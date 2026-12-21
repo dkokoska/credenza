@@ -12,7 +12,8 @@ from .registry import (
     list_registered_jobs,
 )
 
-DB_PATH = Path(__file__).resolve().parent.parent.parent / "stockpicker.db"
+DEFAULT_DB_PATH = Path(__file__).resolve().parent.parent.parent / "stockpicker.db"
+DB_PATH = DEFAULT_DB_PATH
 
 DEFAULT_MARKET_REFRESH_SCHEDULE: Dict[str, Any] = {
     "mode": "work_hours",                 # "work_hours" | "rth_only" | "always_fast"
@@ -169,14 +170,44 @@ def register_schema_initializer(fn: Callable[[sqlite3.Connection], None]) -> Cal
 
 
 def _ensure_builtin_app_schemas_registered() -> None:
-    for mod_name in (
-        "app.core.metis_db",
-        "app.apps.stocks.schema",
-        "app.apps.baseball.schema",
-        "app.apps.sitroom.schema",
-        "app.apps.watchroom.schema",
-    ):
+    from .runtime_scope import is_alpha_standalone
+
+    mods = ["app.core.metis_db"]
+    if not is_alpha_standalone():
+        mods.extend(
+            [
+                "app.apps.stocks.schema",
+                "app.apps.baseball.schema",
+                "app.apps.sitroom.schema",
+                "app.apps.watchroom.schema",
+            ]
+        )
+    else:
+        mods.append("app.apps.stocks.schema")
+    for mod_name in mods:
         importlib.import_module(mod_name)
+
+
+def _get_conn_db_file(conn: sqlite3.Connection) -> Path | None:
+    try:
+        for row in conn.execute("PRAGMA database_list").fetchall():
+            name = row["name"] if isinstance(row, sqlite3.Row) else row[1]
+            filepath = row["file"] if isinstance(row, sqlite3.Row) else row[2]
+            if name == "main" and str(filepath or "").strip():
+                return Path(str(filepath).strip())
+    except Exception:
+        pass
+    return None
+
+
+def _is_same_db_file(conn: sqlite3.Connection, target_path: Path) -> bool:
+    conn_file = _get_conn_db_file(conn)
+    if conn_file is None:
+        return True
+    try:
+        return conn_file.resolve() == Path(target_path).resolve()
+    except Exception:
+        return False
 
 
 def get_connection(db_path: Path | None = None) -> sqlite3.Connection:
@@ -216,6 +247,8 @@ def _default_core_settings() -> Dict[str, Any]:
         "google_places_api_key": "",
         "ticketmaster_api_key": "",
         "nps_api_key": "",
+        "firecrawl_api_key": "",
+        "finnhub_api_key": "",
         "home_city": "",
         "home_airport": "",
         "ui_theme": DEFAULT_UI_THEME,
@@ -287,8 +320,37 @@ def init_db(db_path: Path | None = None) -> None:
             )
             """
         )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS firecrawl_scrape_cache (
+                url TEXT PRIMARY KEY,
+                title TEXT NOT NULL DEFAULT '',
+                description TEXT NOT NULL DEFAULT '',
+                markdown TEXT NOT NULL DEFAULT '',
+                html TEXT NOT NULL DEFAULT '',
+                source TEXT NOT NULL DEFAULT 'firecrawl',
+                credits_used INTEGER NOT NULL DEFAULT 1,
+                fetched_at TEXT NOT NULL
+            )
+            """
+        )
+
+        target_db = Path(db_path or DB_PATH).resolve()
+        is_active_core_db = target_db == Path(DB_PATH).resolve()
+        try:
+            from ..apps.stocks.db import resolve_alpha_db_path
+
+            alpha_shares_core = resolve_alpha_db_path().resolve() == target_db
+        except Exception:
+            alpha_shares_core = True
 
         for init_fn in _SCHEMA_INITIALIZERS:
+            if (
+                is_active_core_db
+                and not alpha_shares_core
+                and getattr(init_fn, "__module__", "") == "app.apps.stocks.schema"
+            ):
+                continue
             init_fn(conn)
 
         from .curated_lists import init_curated_lists_schema
@@ -336,6 +398,14 @@ def init_db(db_path: Path | None = None) -> None:
 def get_core_settings(conn: sqlite3.Connection) -> Dict[str, Any]:
     defaults = _default_core_settings()
     if not _table_exists(conn, "core_settings"):
+        # If caller passed an Alpha-only connection (alpha.db), read core_settings from core DB
+        if not _is_same_db_file(conn, DB_PATH) and Path(DB_PATH).exists():
+            core_conn = get_connection(DB_PATH)
+            try:
+                if _table_exists(core_conn, "core_settings"):
+                    return get_core_settings(core_conn)
+            finally:
+                core_conn.close()
         return defaults
 
     rows = conn.execute("SELECT key, value FROM core_settings").fetchall()
@@ -352,6 +422,8 @@ def get_core_settings(conn: sqlite3.Connection) -> Dict[str, Any]:
         "google_places_api_key": defaults["google_places_api_key"],
         "ticketmaster_api_key": defaults["ticketmaster_api_key"],
         "nps_api_key": defaults["nps_api_key"],
+        "firecrawl_api_key": defaults["firecrawl_api_key"],
+        "finnhub_api_key": defaults["finnhub_api_key"],
         "home_city": defaults["home_city"],
         "home_airport": defaults["home_airport"],
         "ui_theme": defaults["ui_theme"],
@@ -449,6 +521,8 @@ def save_core_settings(conn: sqlite3.Connection, payload: Dict[str, Any]) -> Dic
         "google_places_api_key",
         "ticketmaster_api_key",
         "nps_api_key",
+        "firecrawl_api_key",
+        "finnhub_api_key",
         "home_city",
         "home_airport",
         "ui_theme",
@@ -470,24 +544,42 @@ def save_core_settings(conn: sqlite3.Connection, payload: Dict[str, Any]) -> Dic
                 (key, json.dumps(to_save[key])),
             )
 
-    if "gemini_api_key" in to_save and to_save["gemini_api_key"] is not None and _table_exists(conn, "settings"):
-        conn.execute(
-            "INSERT INTO settings (key, value) VALUES ('gemini_api_key', ?) "
-            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            (json.dumps(str(to_save["gemini_api_key"])),),
-        )
+    def _sync_alpha_setting(key: str, value: Any) -> None:
+        if _table_exists(conn, "settings"):
+            conn.execute(
+                "INSERT INTO settings (key, value) VALUES (?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (key, json.dumps(value)),
+            )
+            return
+        try:
+            from ..apps.stocks.db import get_alpha_connection, resolve_alpha_db_path
+
+            alpha_path = resolve_alpha_db_path()
+            if not _is_same_db_file(conn, alpha_path):
+                aconn = get_alpha_connection(alpha_path)
+                try:
+                    if _table_exists(aconn, "settings"):
+                        aconn.execute(
+                            "INSERT INTO settings (key, value) VALUES (?, ?) "
+                            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                            (key, json.dumps(value)),
+                        )
+                        aconn.commit()
+                finally:
+                    aconn.close()
+        except Exception:
+            pass
+
+    if "gemini_api_key" in to_save and to_save["gemini_api_key"] is not None:
+        _sync_alpha_setting("gemini_api_key", str(to_save["gemini_api_key"]))
 
     if (
         isinstance(to_save.get("job_intervals_sec"), dict)
         and to_save["job_intervals_sec"].get("stocks_watchlist_refresh") is not None
-        and _table_exists(conn, "settings")
     ):
         mins = max(1, int(round(int(to_save["job_intervals_sec"]["stocks_watchlist_refresh"]) / 60)))
-        conn.execute(
-            "INSERT INTO settings (key, value) VALUES ('refresh_interval_minutes', ?) "
-            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            (json.dumps(mins),),
-        )
+        _sync_alpha_setting("refresh_interval_minutes", mins)
 
     conn.commit()
     return get_core_settings(conn)

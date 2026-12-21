@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Query
 
-from ....core.database import get_connection
+from ..db import get_alpha_connection as get_connection
 from ....core.scheduler import notify_scheduler_wakeup
 from ..playbook import (
     get_investor_profile,

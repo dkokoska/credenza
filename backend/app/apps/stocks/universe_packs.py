@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 import sqlite3
 from typing import Any, Dict, List, Tuple
 
-from ...core.database import get_connection
+from .db import get_alpha_connection as get_connection
 from .durability import backfill_baseline_price_targets
 from .market_data import refresh_single_stock
 

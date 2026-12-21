@@ -19,6 +19,7 @@ import {
   Youtube,
 } from "lucide-react";
 import { FolderTabShell } from "../../../core/components/FolderTabBar";
+import { DeepReadModal } from "../../../core/components/DeepReadModal";
 import { api } from "../api";
 import { InsiderForm4FeedPanel } from "../components/InsiderForm4FeedPanel";
 import { PreBuyPillButton } from "../components/PreBuyPillButton";
@@ -145,6 +146,8 @@ export const NewsPage: React.FC<Props> = ({
 
   const [selectedSource, setSelectedSource] = useState<string>("ALL");
   const [selectedCategory, setSelectedCategory] = useState<string>("ALL");
+  const [selectedTier, setSelectedTier] = useState<"ALL" | "direct" | "sector" | "macro">("ALL");
+  const [sortMode, setSortMode] = useState<"latest" | "relevance">("latest");
   const [selectedTicker, setSelectedTicker] = useState<string | null>(null);
   const [onlyWatchlist, setOnlyWatchlist] = useState<boolean>(false);
   const [onlyPortfolio, setOnlyPortfolio] = useState<boolean>(false);
@@ -156,6 +159,7 @@ export const NewsPage: React.FC<Props> = ({
   const [digestLoading, setDigestLoading] = useState(false);
   const [digestCollapsed, setDigestCollapsed] = useState(false);
   const [digestError, setDigestError] = useState<string | null>(null);
+  const [deepReadTarget, setDeepReadTarget] = useState<{ url: string; title: string } | null>(null);
 
   const loadNews = async (force = false) => {
     if (force) setRefreshing(true);
@@ -275,12 +279,27 @@ export const NewsPage: React.FC<Props> = ({
       }));
   }, [data, stockScoreMap, ownedSymbols]);
 
+  const tierCounts = useMemo(() => {
+    const articles = data?.articles ?? [];
+    const counts = { direct: 0, sector: 0, macro: 0 };
+    for (const a of articles) {
+      if (a.relevance_tier === "direct") counts.direct += 1;
+      else if (a.relevance_tier === "sector") counts.sector += 1;
+      else counts.macro += 1;
+    }
+    return counts;
+  }, [data]);
+
   const filteredArticles = useMemo(() => {
     const articles = data?.articles ?? [];
     const q = search.trim().toLowerCase();
-    return articles.filter((art) => {
+    const list = articles.filter((art) => {
       if (selectedSource !== "ALL" && art.publisher !== selectedSource) return false;
       if (selectedCategory !== "ALL" && art.category !== selectedCategory) return false;
+      if (selectedTier !== "ALL") {
+        const t = art.relevance_tier === "direct" || art.relevance_tier === "sector" ? art.relevance_tier : "macro";
+        if (t !== selectedTier) return false;
+      }
       if (selectedTicker && !art.tickers.includes(selectedTicker)) return false;
       if (onlyWatchlist && art.tickers.length === 0) return false;
       if (onlyPortfolio && (!ownedSymbols || !art.tickers.some((s) => ownedSymbols.has(s)))) {
@@ -292,10 +311,23 @@ export const NewsPage: React.FC<Props> = ({
       }
       return true;
     });
+    if (sortMode === "relevance") {
+      const rank = (t?: string | null) => (t === "direct" ? 0 : t === "sector" ? 1 : 2);
+      return [...list].sort((a, b) => {
+        const rd = rank(a.relevance_tier) - rank(b.relevance_tier);
+        if (rd !== 0) return rd;
+        const sd = (b.relevance_score ?? 0) - (a.relevance_score ?? 0);
+        if (sd !== 0) return sd;
+        return (b.published_at || "").localeCompare(a.published_at || "");
+      });
+    }
+    return list;
   }, [
     data,
     selectedSource,
     selectedCategory,
+    selectedTier,
+    sortMode,
     selectedTicker,
     onlyWatchlist,
     onlyPortfolio,
@@ -758,6 +790,47 @@ export const NewsPage: React.FC<Props> = ({
             <Layers className="w-3 h-3" />
             Group Related {groupStories ? "On" : "Off"}
           </button>
+
+          <div className="inline-flex items-center rounded-md bg-slate-950 border border-slate-800 p-0.5 text-[11px]">
+            {(
+              [
+                { id: "ALL", label: "All" },
+                { id: "direct", label: `Direct (${tierCounts.direct})` },
+                { id: "sector", label: `Sector (${tierCounts.sector})` },
+                { id: "macro", label: `Macro (${tierCounts.macro})` },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => setSelectedTier(opt.id)}
+                className={`px-2 py-0.5 rounded font-medium transition ${
+                  selectedTier === opt.id
+                    ? opt.id === "direct"
+                      ? "bg-emerald-500/20 text-emerald-300"
+                      : opt.id === "sector"
+                      ? "bg-cyan-500/20 text-cyan-300"
+                      : "bg-slate-800 text-slate-100"
+                    : "text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setSortMode((m) => (m === "latest" ? "relevance" : "latest"))}
+            className={`px-2.5 py-1 rounded-md text-xs border transition ${
+              sortMode === "relevance"
+                ? "bg-amber-500/15 border-amber-500/40 text-amber-200 font-medium"
+                : "bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200"
+            }`}
+            title="Sort chronologically or prioritize Direct > Sector > Macro relevance"
+          >
+            Sort: {sortMode === "relevance" ? "Relevance" : "Latest"}
+          </button>
         </div>
       </div>
 
@@ -798,6 +871,28 @@ export const NewsPage: React.FC<Props> = ({
                       <span className="px-2 py-0.5 rounded bg-slate-800 text-slate-300 font-medium text-[10px]">
                         {art.category}
                       </span>
+                      {art.relevance_tier && (
+                        <span
+                          title={art.relevance_reason || undefined}
+                          className={`px-1.5 py-0.5 rounded border font-semibold text-[10px] capitalize ${
+                            art.relevance_tier === "direct"
+                              ? "bg-emerald-500/15 border-emerald-500/35 text-emerald-300"
+                              : art.relevance_tier === "sector"
+                              ? "bg-cyan-500/15 border-cyan-500/35 text-cyan-300"
+                              : "bg-slate-800/80 border-slate-700 text-slate-400"
+                          }`}
+                        >
+                          {art.relevance_tier}
+                        </span>
+                      )}
+                      {art.date_unknown && (
+                        <span
+                          className="px-1.5 py-0.5 rounded bg-amber-500/10 border border-amber-500/30 text-amber-300 text-[9px] font-semibold"
+                          title="Date unknown — do not cite as a near-term catalyst"
+                        >
+                          Undated
+                        </span>
+                      )}
                       {multiCount > 1 && (
                         <span className="px-2 py-0.5 rounded bg-cyan-500/15 border border-cyan-500/35 text-cyan-300 font-semibold text-[10px]">
                           Multi-Source ({multiCount})
@@ -827,17 +922,28 @@ export const NewsPage: React.FC<Props> = ({
                     </div>
                   </div>
 
-                  <a
-                    href={art.link}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="group flex items-start justify-between gap-2"
-                  >
-                    <h2 className="text-sm font-semibold text-slate-100 group-hover:text-cyan-300 leading-snug transition">
-                      {art.title}
-                    </h2>
-                    <ExternalLink className="w-3.5 h-3.5 text-slate-500 group-hover:text-cyan-400 shrink-0 mt-0.5" />
-                  </a>
+                  <div className="flex items-start justify-between gap-2">
+                    <a
+                      href={art.link}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="group flex items-start justify-between gap-2 min-w-0 flex-1"
+                    >
+                      <h2 className="text-sm font-semibold text-slate-100 group-hover:text-cyan-300 leading-snug transition">
+                        {art.title}
+                      </h2>
+                      <ExternalLink className="w-3.5 h-3.5 text-slate-500 group-hover:text-cyan-400 shrink-0 mt-0.5" />
+                    </a>
+                    <button
+                      type="button"
+                      onClick={() => setDeepReadTarget({ url: art.link, title: art.title })}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-orange-500/10 hover:bg-orange-500/20 border border-orange-500/30 text-[10px] font-semibold text-orange-300 shrink-0 transition"
+                      title="Extract clean article / IR press release via Firecrawl"
+                    >
+                      <Flame className="w-3 h-3" />
+                      Deep Read
+                    </button>
+                  </div>
 
                   {art.summary && (
                     <p className="text-xs text-slate-400 leading-relaxed line-clamp-3">
@@ -932,6 +1038,12 @@ export const NewsPage: React.FC<Props> = ({
       )}
         </>
       )}
+      <DeepReadModal
+        open={Boolean(deepReadTarget)}
+        url={deepReadTarget?.url || ""}
+        fallbackTitle={deepReadTarget?.title}
+        onClose={() => setDeepReadTarget(null)}
+      />
     </div>
   );
 };

@@ -6,8 +6,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, HTTPException, Query
 
-from ....core import database
-from ....core.database import get_connection
+from ..db import get_alpha_connection as get_connection, resolve_alpha_db_path
 from ..alerts import dismiss_all_stock_alerts, dismiss_stock_alert, get_stock_alerts
 from ..durability import (
     cancel_valuation_upgrade_job,
@@ -25,6 +24,9 @@ from ..filings import (
     get_sec_filings_for_stock,
     summarize_sec_filing,
 )
+from ..finra import get_finra_short_flow
+from ..finnhub import get_finnhub_pulse
+from ..retail_buzz import get_retail_buzz_for_symbol
 from ..schema import (
     compute_live_model_metrics,
     get_cached_company_profile,
@@ -53,6 +55,8 @@ from ..models import (
     EarningsCallAnalysisResponse,
     EarningsCallAnalyzeRequest,
     FilingBriefResponse,
+    FinnhubPulseResponse,
+    FinraShortFlowResponse,
     GuardrailSettings,
     GuardrailStatusResponse,
     GuardrailVerifyRequest,
@@ -67,6 +71,7 @@ from ..models import (
     StockDetailResponse,
     StockDurabilityResponse,
     StockSummary,
+    SymbolRetailBuzzResponse,
     TacticalSignalsResponse,
     UniversePackInfo,
     ValuationBatchRequest,
@@ -481,7 +486,7 @@ def get_stock_detail(symbol: str, period: str = Query(default="1Y")):
 @router.get("/stocks/{symbol}/catalysts", response_model=CatalystsResponse)
 def get_stock_catalysts(symbol: str, force_refresh: bool = Query(default=False)):
     sym = symbol.strip().upper()
-    cache_key = (str(database.DB_PATH), sym)
+    cache_key = (str(resolve_alpha_db_path()), sym)
     now = datetime.now(timezone.utc)
     if not force_refresh:
         with _CATALYSTS_LOCK:
@@ -935,5 +940,32 @@ def verify_stock_guardrails(payload: GuardrailVerifyRequest):
         return result
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.get("/stocks/{symbol}/finra-short", response_model=FinraShortFlowResponse)
+def get_stock_finra_short_flow(symbol: str, force_refresh: bool = Query(default=False)):
+    conn = get_connection()
+    try:
+        return get_finra_short_flow(conn, symbol, force_refresh=force_refresh)
+    finally:
+        conn.close()
+
+
+@router.get("/stocks/{symbol}/retail-buzz", response_model=SymbolRetailBuzzResponse)
+def get_stock_retail_buzz(symbol: str, force_refresh: bool = Query(default=False)):
+    conn = get_connection()
+    try:
+        return get_retail_buzz_for_symbol(conn, symbol, force_refresh=force_refresh)
+    finally:
+        conn.close()
+
+
+@router.get("/stocks/{symbol}/finnhub-pulse", response_model=FinnhubPulseResponse)
+def get_stock_finnhub_pulse(symbol: str, force_refresh: bool = Query(default=False)):
+    conn = get_connection()
+    try:
+        return get_finnhub_pulse(conn, symbol, force_refresh=force_refresh)
     finally:
         conn.close()

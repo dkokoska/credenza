@@ -10,13 +10,17 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Copy,
+  Download,
   ExternalLink,
   Eye,
   EyeOff,
+  FileText,
   GraduationCap,
   HelpCircle,
   Pencil,
   Plus,
+  Printer,
   Radar,
   RefreshCw,
   Save,
@@ -32,6 +36,9 @@ import { sitroomApi } from "../../sitroom/api";
 import type { SymbolGeoExposureResponse } from "../../sitroom/types";
 import { AiRatingBadge, hasQuantAiDivergence } from "../components/AiRatingBadge";
 import { AiStockMemoCard } from "../components/AiStockMemoCard";
+import { FinnhubPulseCard } from "../components/FinnhubPulseCard";
+import { FinraShortFlowCard } from "../components/FinraShortFlowCard";
+import { InvestmentThesisCard } from "../components/InvestmentThesisCard";
 import { AnalystTargetsCard } from "../components/AnalystTargetsCard";
 import { CandlestickChart } from "../components/CandlestickChart";
 import { CatalystsPanel, daysUntil } from "../components/CatalystsPanel";
@@ -51,6 +58,7 @@ import { TechnicalLevelsGrid } from "../components/TechnicalLevelsGrid";
 import { TechnicalOverviewCard } from "../components/TechnicalOverviewCard";
 import type {
   CatalystsResponse,
+  FinraShortFlowResponse,
   OfficialYouTubeChannelResponse,
   PortfolioHoldingItem,
   PreBuyItem,
@@ -60,6 +68,7 @@ import type {
   StockMemoResponse,
   StockSummary,
   SymbolEntryGuard,
+  SymbolRetailBuzzResponse,
   YouTubeAnalysis,
 } from "../types";
 import {
@@ -72,6 +81,12 @@ import {
   tierStyle,
 } from "../utils/format";
 import { computeStockBubbles } from "../utils/signals";
+import {
+  buildStockDetailMarkdown,
+  copyTextToClipboard,
+  downloadTextFile,
+  openPrintableBrief,
+} from "../utils/researchBriefExport";
 
 interface Props {
   symbol: string;
@@ -168,7 +183,30 @@ export const StockDetailPage: React.FC<Props> = ({
   const [symbolGuard, setSymbolGuard] = useState<SymbolEntryGuard | null>(null);
   const [autoStagingGuard, setAutoStagingGuard] = useState(false);
   const [geoExposure, setGeoExposure] = useState<SymbolGeoExposureResponse | null>(null);
+  const [finraShort, setFinraShort] = useState<FinraShortFlowResponse | null>(null);
+  const [retailBuzz, setRetailBuzz] = useState<SymbolRetailBuzzResponse | null>(null);
+  const [exportOpen, setExportOpen] = useState(false);
+  const [exportCopied, setExportCopied] = useState(false);
+  const exportRef = useRef<HTMLDivElement | null>(null);
   const guardReqIdRef = useRef(0);
+
+  useEffect(() => {
+    if (!exportOpen) return;
+    const onDown = (ev: MouseEvent) => {
+      if (exportRef.current && !exportRef.current.contains(ev.target as Node)) {
+        setExportOpen(false);
+      }
+    };
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") setExportOpen(false);
+    };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [exportOpen]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -203,6 +241,8 @@ export const StockDetailPage: React.FC<Props> = ({
     setEditingPreBuy(false);
     setOfficialYoutube(null);
     setSymbolGuard(null);
+    setFinraShort(null);
+    setRetailBuzz(null);
   }, [symbol]);
 
   useEffect(() => {
@@ -244,6 +284,25 @@ export const StockDetailPage: React.FC<Props> = ({
       active = false;
     };
   }, [symbol, catalystsSettled, catalysts?.company_profile?.website, detail?.company_profile?.website]);
+
+  useEffect(() => {
+    if (detail?.stock?.is_benchmark === 1) {
+      setRetailBuzz(null);
+      return;
+    }
+    let active = true;
+    api
+      .getSymbolRetailBuzz(symbol)
+      .then((res) => {
+        if (active && mountedRef.current) setRetailBuzz(res);
+      })
+      .catch(() => {
+        if (active && mountedRef.current) setRetailBuzz(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [symbol, detail?.stock?.is_benchmark]);
 
   useEffect(() => {
     let active = true;
@@ -746,6 +805,91 @@ export const StockDetailPage: React.FC<Props> = ({
                 <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? "animate-spin" : ""}`} />
                 <span className="hidden sm:inline">{refreshing ? "Refreshing..." : "Refresh"}</span>
               </button>
+
+              <div className="relative" ref={exportRef}>
+                <button
+                  type="button"
+                  onClick={() => setExportOpen((v) => !v)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-slate-900/90 hover:bg-slate-800 border border-slate-700 text-slate-200 text-xs font-semibold transition"
+                  title="Export Research Tearsheet"
+                >
+                  <FileText className="w-3.5 h-3.5 text-cyan-400" />
+                  <span className="hidden sm:inline">{exportCopied ? "Copied!" : "Export"}</span>
+                  <ChevronDown className="w-3 h-3 text-slate-400" />
+                </button>
+                {exportOpen && (
+                  <div className="absolute right-0 mt-1.5 w-48 rounded-xl bg-[#0d1424] border border-slate-700 shadow-2xl p-1.5 z-40 space-y-0.5 text-xs">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setExportOpen(false);
+                        const md = buildStockDetailMarkdown({
+                          detail,
+                          holding,
+                          prebuyItem,
+                          cachedMemo,
+                          notes,
+                          fairValuePrice,
+                          durability,
+                          catalysts,
+                        });
+                        downloadTextFile(`${s.symbol}-research-brief.md`, md);
+                      }}
+                      className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left text-slate-200 hover:bg-slate-800 font-medium"
+                    >
+                      <Download className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                      Download Brief (.md)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setExportOpen(false);
+                        const md = buildStockDetailMarkdown({
+                          detail,
+                          holding,
+                          prebuyItem,
+                          cachedMemo,
+                          notes,
+                          fairValuePrice,
+                          durability,
+                          catalysts,
+                        });
+                        void copyTextToClipboard(md).then((ok) => {
+                          if (ok) {
+                            setExportCopied(true);
+                            window.setTimeout(() => setExportCopied(false), 1800);
+                          }
+                        });
+                      }}
+                      className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left text-slate-200 hover:bg-slate-800 font-medium"
+                    >
+                      <Copy className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                      Copy Markdown
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setExportOpen(false);
+                        const md = buildStockDetailMarkdown({
+                          detail,
+                          holding,
+                          prebuyItem,
+                          cachedMemo,
+                          notes,
+                          fairValuePrice,
+                          durability,
+                          catalysts,
+                        });
+                        openPrintableBrief(`${s.symbol} — Alpha Research Tearsheet`, md);
+                      }}
+                      className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left text-slate-200 hover:bg-slate-800 font-medium"
+                    >
+                      <Printer className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                      Print / Save PDF
+                    </button>
+                  </div>
+                )}
+              </div>
             </div>
           </div>
 
@@ -1241,6 +1385,37 @@ export const StockDetailPage: React.FC<Props> = ({
                   </span>
                 ))}
 
+                {finraShort?.available && (finraShort.tone === "bearish" || finraShort.tone === "warning") && (
+                  <span
+                    title={finraShort.summary || finraShort.regime}
+                    className={`px-2 py-0.5 rounded border text-[10.5px] font-semibold tabular-nums ${
+                      finraShort.tone === "bearish"
+                        ? "bg-rose-500/15 border-rose-500/40 text-rose-300"
+                        : "bg-amber-500/15 border-amber-500/40 text-amber-300"
+                    }`}
+                  >
+                    Short Flow {finraShort.avg_5d_pct != null ? `${finraShort.avg_5d_pct.toFixed(1)}%` : finraShort.regime}
+                  </span>
+                )}
+
+                {retailBuzz?.trending &&
+                  retailBuzz.item &&
+                  (retailBuzz.item.crowding_level === "Surging Buzz" || retailBuzz.item.rank <= 30) && (
+                    <span
+                      title={retailBuzz.summary || `${retailBuzz.item.crowding_level} (contrarian crowding context)`}
+                      className={`px-2 py-0.5 rounded border text-[10.5px] font-semibold tabular-nums ${
+                        retailBuzz.item.crowding_level === "Surging Buzz"
+                          ? "bg-amber-500/15 border-amber-500/40 text-amber-200"
+                          : "bg-violet-500/15 border-violet-500/40 text-violet-200"
+                      }`}
+                    >
+                      Buzz #{retailBuzz.item.rank} · {retailBuzz.item.mentions}
+                      {retailBuzz.item.mention_ratio_24h != null && retailBuzz.item.mention_ratio_24h >= 1.5
+                        ? ` (${retailBuzz.item.mention_ratio_24h.toFixed(1)}x)`
+                        : ""}
+                    </span>
+                  )}
+
                 {geoExposure?.exposed && (
                   <button
                     type="button"
@@ -1407,6 +1582,14 @@ export const StockDetailPage: React.FC<Props> = ({
             />
           </div>
 
+          <InvestmentThesisCard symbol={s.symbol} />
+
+          <FinraShortFlowCard
+            symbol={s.symbol}
+            isBenchmark={s.is_benchmark === 1}
+            onLoaded={setFinraShort}
+          />
+
           <div className="grid grid-cols-1 xl:grid-cols-2 gap-5">
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-4">
@@ -1456,6 +1639,8 @@ export const StockDetailPage: React.FC<Props> = ({
                 currentPrice={s.price}
                 fairValuePrice={fairValuePrice}
               />
+
+              <FinnhubPulseCard symbol={s.symbol} isBenchmark={s.is_benchmark === 1} />
 
               <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-4 space-y-3">
                 <div className="flex items-center justify-between">

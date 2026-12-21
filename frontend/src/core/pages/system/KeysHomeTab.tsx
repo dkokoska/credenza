@@ -1,6 +1,7 @@
-import React, { useState } from "react";
-import { Compass, Eye, EyeOff, KeyRound, Lock, Shield } from "lucide-react";
-import type { AlphaLockStatus } from "../../types";
+import React, { useEffect, useState } from "react";
+import { Compass, Eye, EyeOff, Flame, KeyRound, Loader2, Lock, Shield, TrendingUp } from "lucide-react";
+import { coreApi } from "../../api";
+import type { AlphaLockStatus, FinnhubStatusResponse, FirecrawlStatusResponse } from "../../types";
 
 interface ApiKeyRowProps {
   label: string;
@@ -156,6 +157,18 @@ interface Props {
   onChangeNpsKey: (val: string) => void;
   clearNpsKey: boolean;
   onSetClearNpsKey: (clear: boolean) => void;
+  firecrawlConfigured?: boolean;
+  firecrawlMasked?: string;
+  newFirecrawlKey: string;
+  onChangeFirecrawlKey: (val: string) => void;
+  clearFirecrawlKey: boolean;
+  onSetClearFirecrawlKey: (clear: boolean) => void;
+  finnhubConfigured?: boolean;
+  finnhubMasked?: string;
+  newFinnhubKey: string;
+  onChangeFinnhubKey: (val: string) => void;
+  clearFinnhubKey: boolean;
+  onSetClearFinnhubKey: (clear: boolean) => void;
   homeCity: string;
   onChangeHomeCity: (city: string) => void;
   homeAirport: string;
@@ -163,6 +176,7 @@ interface Props {
   alphaLock?: AlphaLockStatus | null;
   onLockAlpha?: () => void;
   onOpenPinSettings?: () => void;
+  standaloneAlpha?: boolean;
 }
 
 export const KeysHomeTab: React.FC<Props> = ({
@@ -196,6 +210,18 @@ export const KeysHomeTab: React.FC<Props> = ({
   onChangeNpsKey,
   clearNpsKey,
   onSetClearNpsKey,
+  firecrawlConfigured,
+  firecrawlMasked,
+  newFirecrawlKey,
+  onChangeFirecrawlKey,
+  clearFirecrawlKey,
+  onSetClearFirecrawlKey,
+  finnhubConfigured,
+  finnhubMasked,
+  newFinnhubKey,
+  onChangeFinnhubKey,
+  clearFinnhubKey,
+  onSetClearFinnhubKey,
   homeCity,
   onChangeHomeCity,
   homeAirport,
@@ -203,7 +229,72 @@ export const KeysHomeTab: React.FC<Props> = ({
   alphaLock,
   onLockAlpha,
   onOpenPinSettings,
+  standaloneAlpha = false,
 }) => {
+  const [fcStatus, setFcStatus] = useState<FirecrawlStatusResponse | null>(null);
+  const [fcChecking, setFcChecking] = useState(false);
+  const [fhStatus, setFhStatus] = useState<FinnhubStatusResponse | null>(null);
+  const [fhChecking, setFhChecking] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    coreApi
+      .getFirecrawlStatus(false)
+      .then((res) => {
+        if (active) setFcStatus(res);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [firecrawlConfigured]);
+
+  const handleCheckFirecrawlCredits = async () => {
+    setFcChecking(true);
+    try {
+      const override = newFirecrawlKey.trim() || undefined;
+      const res = await coreApi.testFirecrawl(override);
+      setFcStatus(res);
+    } catch (err) {
+      setFcStatus({
+        configured: Boolean(firecrawlConfigured || newFirecrawlKey.trim()),
+        ok: false,
+        remaining_credits: null,
+        plan_credits: null,
+        billing_period_start: null,
+        billing_period_end: null,
+        cached_urls: fcStatus?.cached_urls ?? 0,
+        error: err instanceof Error ? err.message : "Could not check Firecrawl credits.",
+      });
+    } finally {
+      setFcChecking(false);
+    }
+  };
+
+  const handleVerifyFinnhub = async () => {
+    setFhChecking(true);
+    try {
+      const res = await coreApi.getFinnhubStatus(true);
+      setFhStatus(res);
+    } catch (err) {
+      setFhStatus({
+        configured: Boolean(finnhubConfigured),
+        ok: false,
+        error: err instanceof Error ? err.message : "Could not verify Finnhub key.",
+      });
+    } finally {
+      setFhChecking(false);
+    }
+  };
+
+  const fcPct =
+    fcStatus?.ok &&
+    typeof fcStatus.remaining_credits === "number" &&
+    typeof fcStatus.plan_credits === "number" &&
+    fcStatus.plan_credits > 0
+      ? Math.min(100, Math.round((fcStatus.remaining_credits / fcStatus.plan_credits) * 100))
+      : null;
+
   return (
     <div className="space-y-4">
       <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-5 space-y-4">
@@ -219,8 +310,12 @@ export const KeysHomeTab: React.FC<Props> = ({
 
         <div className="divide-y divide-slate-800/80">
           <ApiKeyRow
-            label="Gemini API Key (Suite-Wide Cloud AI)"
-            helper="Powers cloud AI agents, Live Voice, Deep Research, and cloud fallback across all 9 apps"
+            label={standaloneAlpha ? "Gemini API Key (Cloud AI)" : "Gemini API Key (Suite-Wide Cloud AI)"}
+            helper={
+              standaloneAlpha
+                ? "Powers Alpha cloud AI memos, earnings analysis, Live Voice, and Deep Research"
+                : "Powers cloud AI agents, Live Voice, Deep Research, and cloud fallback across all 9 apps"
+            }
             configured={geminiConfigured}
             masked={geminiMasked}
             placeholder="AQ... or AIza..."
@@ -229,58 +324,170 @@ export const KeysHomeTab: React.FC<Props> = ({
             clearFlag={clearGeminiKey}
             onSetClearFlag={onSetClearGeminiKey}
           />
-          <ApiKeyRow
-            label="TMDB API Key (Tube)"
-            helper="Free personal key from themoviedb.org/settings/api unlocks 8-service US streaming filters (v3 key or v4 Bearer token)"
-            configured={tmdbConfigured}
-            masked={tmdbMasked}
-            optionalBadge="Optional (keyless mode active)"
-            placeholder="TMDB v3 API key or v4 Read Access Token..."
-            value={newTmdbKey}
-            onChange={onChangeTmdbKey}
-            clearFlag={clearTmdbKey}
-            onSetClearFlag={onSetClearTmdbKey}
-          />
-          <ApiKeyRow
-            label="Google Places API (New) Key (Wayfinder)"
-            helper="Unlocks live ratings, review counts, hours & price tiers (falls back to OpenStreetMap if blank)"
-            configured={gplacesConfigured}
-            masked={gplacesMasked}
-            optionalBadge="Optional (OSM active)"
-            placeholder="AIza... (Places API New)"
-            value={newGplacesKey}
-            onChange={onChangeGplacesKey}
-            clearFlag={clearGplacesKey}
-            onSetClearFlag={onSetClearGplacesKey}
-          />
-          <ApiKeyRow
-            label="Ticketmaster Discovery API Key (Wayfinder)"
-            helper="Adds concerts, comedy, theater & secondary sports schedules alongside keyless MLB/ESPN feeds"
-            configured={tmConfigured}
-            masked={tmMasked}
-            optionalBadge="Optional (MLB/ESPN active)"
-            placeholder="Ticketmaster Consumer Key..."
-            value={newTmKey}
-            onChange={onChangeTmKey}
-            clearFlag={clearTmKey}
-            onSetClearFlag={onSetClearTmKey}
-          />
-          <ApiKeyRow
-            label="National Park Service (NPS) API Key (Wayfinder)"
-            helper="Optional free key from nps.gov/subjects/developer for live park alerts, campgrounds & trails"
-            configured={npsConfigured}
-            masked={npsMasked}
-            optionalBadge="Optional (park directory active)"
-            placeholder="NPS Developer API Key..."
-            value={newNpsKey}
-            onChange={onChangeNpsKey}
-            clearFlag={clearNpsKey}
-            onSetClearFlag={onSetClearNpsKey}
-          />
+          {!standaloneAlpha && (
+            <>
+              <ApiKeyRow
+                label="TMDB API Key (Tube)"
+                helper="Free personal key from themoviedb.org/settings/api unlocks 8-service US streaming filters (v3 key or v4 Bearer token)"
+                configured={tmdbConfigured}
+                masked={tmdbMasked}
+                optionalBadge="Optional (keyless mode active)"
+                placeholder="TMDB v3 API key or v4 Read Access Token..."
+                value={newTmdbKey}
+                onChange={onChangeTmdbKey}
+                clearFlag={clearTmdbKey}
+                onSetClearFlag={onSetClearTmdbKey}
+              />
+              <ApiKeyRow
+                label="Google Places API (New) Key (Wayfinder)"
+                helper="Unlocks live ratings, review counts, hours & price tiers (falls back to OpenStreetMap if blank)"
+                configured={gplacesConfigured}
+                masked={gplacesMasked}
+                optionalBadge="Optional (OSM active)"
+                placeholder="AIza... (Places API New)"
+                value={newGplacesKey}
+                onChange={onChangeGplacesKey}
+                clearFlag={clearGplacesKey}
+                onSetClearFlag={onSetClearGplacesKey}
+              />
+              <ApiKeyRow
+                label="Ticketmaster Discovery API Key (Wayfinder)"
+                helper="Adds concerts, comedy, theater & secondary sports schedules alongside keyless MLB/ESPN feeds"
+                configured={tmConfigured}
+                masked={tmMasked}
+                optionalBadge="Optional (MLB/ESPN active)"
+                placeholder="Ticketmaster Consumer Key..."
+                value={newTmKey}
+                onChange={onChangeTmKey}
+                clearFlag={clearTmKey}
+                onSetClearFlag={onSetClearTmKey}
+              />
+              <ApiKeyRow
+                label="National Park Service (NPS) API Key (Wayfinder)"
+                helper="Optional free key from nps.gov/subjects/developer for live park alerts, campgrounds & trails"
+                configured={npsConfigured}
+                masked={npsMasked}
+                optionalBadge="Optional (park directory active)"
+                placeholder="NPS Developer API Key..."
+                value={newNpsKey}
+                onChange={onChangeNpsKey}
+                clearFlag={clearNpsKey}
+                onSetClearFlag={onSetClearNpsKey}
+              />
+            </>
+          )}
+          <div>
+            <ApiKeyRow
+              label={standaloneAlpha ? "Firecrawl API Key (Web & Filing Reader)" : "Firecrawl API Key (Suite-Wide Web Reader)"}
+              helper={
+                standaloneAlpha
+                  ? "Powers on-demand Deep Read article extraction and Metis URL reader (cached locally)"
+                  : "Powers JS-rendered Recipe fallback (Chef), Metis URL reader, Sidequest wiki pulls, and on-demand Deep Read in Alpha & Briefcase (cached locally)"
+              }
+              configured={firecrawlConfigured}
+              masked={firecrawlMasked}
+              optionalBadge="Optional (HTTP fallback active)"
+              placeholder="fc-..."
+              value={newFirecrawlKey}
+              onChange={onChangeFirecrawlKey}
+              clearFlag={clearFirecrawlKey}
+              onSetClearFlag={onSetClearFirecrawlKey}
+            />
+            <div className="mt-1 mb-2 rounded-lg bg-slate-950/70 border border-slate-800 px-3 py-2.5 flex flex-wrap items-center justify-between gap-3 text-[11px]">
+              <div className="flex flex-wrap items-center gap-2.5 min-w-0">
+                <Flame className="w-3.5 h-3.5 text-orange-400 shrink-0" />
+                {fcStatus?.ok && typeof fcStatus.remaining_credits === "number" ? (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-semibold text-emerald-300 tabular-nums">
+                      {fcStatus.remaining_credits.toLocaleString()}
+                      {typeof fcStatus.plan_credits === "number"
+                        ? ` / ${fcStatus.plan_credits.toLocaleString()}`
+                        : ""}{" "}
+                      credits
+                    </span>
+                    {fcPct !== null && (
+                      <div className="w-20 h-1.5 rounded-full bg-slate-800 overflow-hidden">
+                        <div
+                          className="h-full rounded-full bg-gradient-to-r from-orange-500 to-emerald-400"
+                          style={{ width: `${fcPct}%` }}
+                        />
+                      </div>
+                    )}
+                    {fcStatus.billing_period_end && (
+                      <span className="text-slate-400">
+                        resets {fcStatus.billing_period_end.slice(0, 10)}
+                      </span>
+                    )}
+                  </div>
+                ) : fcStatus?.ok === false && fcStatus.error ? (
+                  <span className="text-rose-300">{fcStatus.error}</span>
+                ) : (
+                  <span className="text-slate-400">
+                    Click Check Credits to verify your key &amp; balance (0 credits)
+                  </span>
+                )}
+                <span className="px-2 py-0.5 rounded-full bg-slate-900 border border-slate-700 text-slate-300 tabular-nums">
+                  {fcStatus?.cached_urls ?? 0} cached URL{(fcStatus?.cached_urls ?? 0) === 1 ? "" : "s"}
+                </span>
+              </div>
+              <button
+                type="button"
+                disabled={fcChecking || (!firecrawlConfigured && !newFirecrawlKey.trim())}
+                onClick={() => void handleCheckFirecrawlCredits()}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-orange-500/15 hover:bg-orange-500/25 border border-orange-500/35 text-orange-200 font-semibold disabled:opacity-40 transition shrink-0"
+              >
+                {fcChecking ? <Loader2 className="w-3 h-3 animate-spin" /> : <Flame className="w-3 h-3" />}
+                Check Credits (0 cr)
+              </button>
+            </div>
+          </div>
+
+          <div className="pt-2">
+            <ApiKeyRow
+              label="Finnhub API Key (Street Revisions & Insider MSPR)"
+              helper="Free tier (60 req/min) — powers 4M analyst recommendation drift, 3M insider MSPR sentiment, and AI memo context in both Credenza and Standalone Alpha"
+              configured={finnhubConfigured}
+              masked={finnhubMasked}
+              optionalBadge="Optional (free key from finnhub.io)"
+              placeholder="Paste Finnhub API key..."
+              value={newFinnhubKey}
+              onChange={onChangeFinnhubKey}
+              clearFlag={clearFinnhubKey}
+              onSetClearFlag={onSetClearFinnhubKey}
+            />
+            <div className="mt-1 mb-1 rounded-lg bg-slate-950/70 border border-slate-800 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+              <div className="flex flex-wrap items-center gap-2 min-w-0">
+                <TrendingUp className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                {fhStatus?.ok ? (
+                  <span className="font-semibold text-emerald-300 tabular-nums">
+                    Key verified ({fhStatus.sample_symbol || "AAPL"} ${fhStatus.sample_price ?? "—"})
+                  </span>
+                ) : fhStatus?.ok === false && fhStatus.error ? (
+                  <span className="text-rose-300">{fhStatus.error}</span>
+                ) : (
+                  <span className="text-slate-400">
+                    {newFinnhubKey.trim()
+                      ? "Save settings first, then click Verify Key"
+                      : "Save a free Finnhub key and click Verify Key (1 quote check)"}
+                  </span>
+                )}
+              </div>
+              <button
+                type="button"
+                disabled={fhChecking || !finnhubConfigured || Boolean(newFinnhubKey.trim())}
+                onClick={() => void handleVerifyFinnhub()}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/35 text-cyan-200 font-semibold disabled:opacity-40 transition shrink-0"
+              >
+                {fhChecking ? <Loader2 className="w-3 h-3 animate-spin" /> : <TrendingUp className="w-3 h-3" />}
+                Verify Key
+              </button>
+            </div>
+          </div>
         </div>
       </div>
 
       {/* Home Base */}
+      {!standaloneAlpha && (
       <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-5 space-y-4">
         <div className="flex items-center gap-2.5">
           <Compass className="w-4 h-4 text-emerald-400 shrink-0" />
@@ -320,6 +527,7 @@ export const KeysHomeTab: React.FC<Props> = ({
           </div>
         </div>
       </div>
+      )}
 
       {/* Alpha Privacy Lock */}
       {(onLockAlpha || onOpenPinSettings) && (

@@ -66,7 +66,10 @@ export const SLASH_COMMANDS: SlashCommandDef[] = [
   {
     cmd: "/timer",
     syntax: "/timer <minutes>m [label] | pause | resume | reset",
-    description: "Control the synchronized Desk Timer across main suite and Companion Deck.",
+    description:
+      import.meta.env.VITE_ALPHA_STANDALONE === "true"
+        ? "Control the built-in Focus Timer right from Alpha."
+        : "Control the synchronized Desk Timer across main suite and Companion Deck.",
     example: "/timer 25m Deep Work",
     insertPrefix: "/timer 25m ",
   },
@@ -80,7 +83,10 @@ export const SLASH_COMMANDS: SlashCommandDef[] = [
   {
     cmd: "/go",
     syntax: "/go <screen>",
-    description: "Jump main Credenza workspace (`portfolio`, `target lock`, `antechamber`, `briefcase`, `chef`, `chronicle`).",
+    description:
+      import.meta.env.VITE_ALPHA_STANDALONE === "true"
+        ? "Jump Alpha workspace (`home`, `portfolio`, `screening`, `target lock`, `antechamber`, `endgame`, `markets`, `macro`, `news`)."
+        : "Jump main Credenza workspace (`portfolio`, `target lock`, `antechamber`, `briefcase`, `chef`, `chronicle`).",
     example: "/go portfolio",
     insertPrefix: "/go ",
   },
@@ -93,7 +99,7 @@ export const SLASH_COMMANDS: SlashCommandDef[] = [
   },
 ];
 
-export const TASK_APP_TAGS: Array<{ id: string; label: string }> = [
+const ALL_TASK_APP_TAGS: Array<{ id: string; label: string }> = [
   { id: "", label: "General" },
   { id: "alpha", label: "Alpha" },
   { id: "briefcase", label: "Briefcase" },
@@ -106,6 +112,11 @@ export const TASK_APP_TAGS: Array<{ id: string; label: string }> = [
   { id: "parlor", label: "Parlor" },
   { id: "home", label: "Home" },
 ];
+
+export const TASK_APP_TAGS: Array<{ id: string; label: string }> =
+  import.meta.env.VITE_ALPHA_STANDALONE === "true"
+    ? ALL_TASK_APP_TAGS.filter((t) => t.id === "" || t.id === "alpha" || t.id === "home")
+    : ALL_TASK_APP_TAGS;
 
 export const DUE_PRESET_CHIPS: Array<{ label: string; value: string }> = [
   { label: "Today 5pm", value: "today 5pm" },

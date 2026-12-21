@@ -12,7 +12,9 @@ import {
   ChevronUp,
   Compass,
   Cpu,
+  Database,
   DollarSign,
+  Download,
   GitCompare,
   History,
   Minus,
@@ -23,6 +25,7 @@ import {
   Sparkles,
   Table2,
   Trash2,
+  Upload,
   Wrench,
   X,
 } from "lucide-react";
@@ -33,11 +36,17 @@ import { daysUntil } from "../components/CatalystsPanel";
 import { ClosedTradesPanel } from "../components/ClosedTradesPanel";
 import { PlaybookGuardrailsStrip, type PlaybookFilterMode } from "../components/PlaybookGuardrailsStrip";
 import { PortfolioAnalyticsPanels } from "../components/PortfolioAnalyticsPanels";
+import { PortfolioBrinsonPanel } from "../components/PortfolioBrinsonPanel";
 import { PortfolioChartsPanel } from "../components/PortfolioChartsPanel";
+import { PortfolioCsvModal } from "../components/PortfolioCsvModal";
 import { PortfolioPerformanceCard } from "../components/PortfolioPerformanceCard";
+import { PortfolioRebalancerModal } from "../components/PortfolioRebalancerModal";
+import { PortfolioRiskXRayPanel } from "../components/PortfolioRiskXRayPanel";
 import { PortfolioTradeModal } from "../components/PortfolioTradeModal";
+import { ShadowAccountPanel } from "../components/ShadowAccountPanel";
 import type { SwapSimulatorSeed } from "../components/SwapSimulatorModal";
 import type {
+  HoldingThesisStatus,
   MacroHorizonResponse,
   PortfolioAiReviewResponse,
   PortfolioHoldingItem,
@@ -230,6 +239,10 @@ export const PortfolioPage: React.FC<Props> = ({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<PortfolioTab>("holdings");
+  const [chartsSubTab, setChartsSubTab] = useState<"performance" | "risk_xray" | "brinson" | "correlation">("performance");
+  const [soldSubTab, setSoldSubTab] = useState<"closed" | "shadow">("closed");
+  const [rebalancerOpen, setRebalancerOpen] = useState(false);
+  const [thesisStatuses, setThesisStatuses] = useState<Record<string, HoldingThesisStatus>>({});
   const [showAddForm, setShowAddForm] = useState(false);
 
   // Cash form
@@ -272,6 +285,8 @@ export const PortfolioPage: React.FC<Props> = ({
   const [cashFlowAmt, setCashFlowAmt] = useState("");
   const [cashFlowLoading, setCashFlowLoading] = useState(false);
   const [toolsOpen, setToolsOpen] = useState(false);
+  const [csvModalOpen, setCsvModalOpen] = useState(false);
+  const [backupBusy, setBackupBusy] = useState(false);
   const toolsRef = useRef<HTMLDivElement | null>(null);
 
   // Sorting & Decision Filter
@@ -308,6 +323,12 @@ export const PortfolioPage: React.FC<Props> = ({
       const res = await api.getPortfolio(false);
       if (portfolioReqSeqRef.current !== seq) return;
       syncCashFields(res);
+      void api
+        .getHoldingThesisStatuses()
+        .then((ts) => {
+          if (portfolioReqSeqRef.current === seq) setThesisStatuses(ts || {});
+        })
+        .catch(() => {});
       if (res.holdings.length > 0) {
         void api
           .getPortfolio(true)
@@ -348,6 +369,12 @@ export const PortfolioPage: React.FC<Props> = ({
         if (mh) setMacroHorizon(mh);
       })
       .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    const onOpenCsv = () => setCsvModalOpen(true);
+    window.addEventListener("alpha:open-csv-import", onOpenCsv);
+    return () => window.removeEventListener("alpha:open-csv-import", onOpenCsv);
   }, []);
 
   useEffect(() => {
@@ -1169,8 +1196,7 @@ export const PortfolioPage: React.FC<Props> = ({
                     </button>
                   </div>
 
-                  {data.holdings.length > 0 && (
-                    <div className="mb-1.5 flex items-center gap-2">
+                  <div className="mb-1.5 flex items-center gap-2">
                       <div className="relative" ref={toolsRef}>
                         <button
                           type="button"
@@ -1181,7 +1207,7 @@ export const PortfolioPage: React.FC<Props> = ({
                               : "bg-slate-900/80 hover:bg-slate-800 border-slate-700 text-slate-200"
                           }`}
                         >
-                          {valRefreshing || autoPlanningLevels ? (
+                          {valRefreshing || autoPlanningLevels || backupBusy ? (
                             <RefreshCw className="w-3.5 h-3.5 animate-spin text-cyan-400" />
                           ) : (
                             <Wrench className="w-3.5 h-3.5 text-slate-400" />
@@ -1205,44 +1231,48 @@ export const PortfolioPage: React.FC<Props> = ({
                                 <span>Compare Top Holdings</span>
                               </button>
                             )}
-                            <button
-                              type="button"
-                              disabled={valRefreshing}
-                              onClick={() => {
-                                setToolsOpen(false);
-                                void handleRefreshValuations();
-                              }}
-                              className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-left text-indigo-200 hover:bg-indigo-500/15 disabled:opacity-50 font-medium"
-                            >
-                              <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${valRefreshing ? "animate-spin" : ""}`} />
-                              <span>{valRefreshing ? "Computing Model PTs..." : "Refresh Model PTs"}</span>
-                            </button>
-                            {missingRiskCount > 0 && (
-                              <button
-                                type="button"
-                                disabled={autoPlanningLevels || Boolean(recalcSym)}
-                                onClick={() => {
-                                  setToolsOpen(false);
-                                  void handleAutoPlanLevels({ overwrite: false });
-                                }}
-                                className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-left text-emerald-200 hover:bg-emerald-500/15 disabled:opacity-50 font-medium"
-                              >
-                                <Sparkles className="w-3.5 h-3.5 shrink-0" />
-                                <span>Auto-Plan Missing SL/TP ({missingRiskCount})</span>
-                              </button>
+                            {data.holdings.length > 0 && (
+                              <>
+                                <button
+                                  type="button"
+                                  disabled={valRefreshing}
+                                  onClick={() => {
+                                    setToolsOpen(false);
+                                    void handleRefreshValuations();
+                                  }}
+                                  className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-left text-indigo-200 hover:bg-indigo-500/15 disabled:opacity-50 font-medium"
+                                >
+                                  <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${valRefreshing ? "animate-spin" : ""}`} />
+                                  <span>{valRefreshing ? "Computing Model PTs..." : "Refresh Model PTs"}</span>
+                                </button>
+                                {missingRiskCount > 0 && (
+                                  <button
+                                    type="button"
+                                    disabled={autoPlanningLevels || Boolean(recalcSym)}
+                                    onClick={() => {
+                                      setToolsOpen(false);
+                                      void handleAutoPlanLevels({ overwrite: false });
+                                    }}
+                                    className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-left text-emerald-200 hover:bg-emerald-500/15 disabled:opacity-50 font-medium"
+                                  >
+                                    <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                                    <span>Auto-Plan Missing SL/TP ({missingRiskCount})</span>
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  disabled={autoPlanningLevels || Boolean(recalcSym)}
+                                  onClick={() => {
+                                    setToolsOpen(false);
+                                    void handleAutoPlanLevels({ overwrite: true });
+                                  }}
+                                  className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-left text-slate-200 hover:bg-slate-800/80 disabled:opacity-50 font-medium"
+                                >
+                                  <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${autoPlanningLevels ? "animate-spin" : ""}`} />
+                                  <span>{autoPlanningLevels ? "Recalculating..." : "Recalc All SL/TP (2× ATR)"}</span>
+                                </button>
+                              </>
                             )}
-                            <button
-                              type="button"
-                              disabled={autoPlanningLevels || Boolean(recalcSym)}
-                              onClick={() => {
-                                setToolsOpen(false);
-                                void handleAutoPlanLevels({ overwrite: true });
-                              }}
-                              className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-left text-slate-200 hover:bg-slate-800/80 disabled:opacity-50 font-medium"
-                            >
-                              <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${autoPlanningLevels ? "animate-spin" : ""}`} />
-                              <span>{autoPlanningLevels ? "Recalculating..." : "Recalc All SL/TP (2× ATR)"}</span>
-                            </button>
                             {onOpenPlaybook && (
                               <button
                                 type="button"
@@ -1256,6 +1286,75 @@ export const PortfolioPage: React.FC<Props> = ({
                                 <span>Investor Playbook &amp; Rules</span>
                               </button>
                             )}
+                            {data.holdings.length > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setToolsOpen(false);
+                                  setRebalancerOpen(true);
+                                }}
+                                className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-left text-emerald-200 hover:bg-emerald-500/15 font-medium"
+                              >
+                                <span className="flex items-center gap-2">
+                                  <BarChart3 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                                  <span>Target-Weight Rebalancer</span>
+                                </span>
+                                {(() => {
+                                  const drifted = data.holdings.filter(
+                                    (h) => h.target_weight_pct != null && h.target_weight_pct > 0 && Math.abs((h.weight_pct ?? 0) - h.target_weight_pct) >= 3
+                                  ).length;
+                                  return drifted > 0 ? (
+                                    <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-200 text-[9px] font-bold">
+                                      {drifted} drift
+                                    </span>
+                                  ) : null;
+                                })()}
+                              </button>
+                            )}
+                            <div className="my-1 border-t border-slate-800" />
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setToolsOpen(false);
+                                setCsvModalOpen(true);
+                              }}
+                              className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-left text-slate-200 hover:bg-slate-800/80 font-medium"
+                            >
+                              <Upload className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                              <span>Import Portfolio CSV</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={data.holdings.length === 0}
+                              onClick={() => {
+                                setToolsOpen(false);
+                                void api.downloadPortfolioCsv().catch((err) => {
+                                  setError(err instanceof Error ? err.message : "CSV export failed");
+                                });
+                              }}
+                              className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-left text-slate-200 hover:bg-slate-800/80 disabled:opacity-45 font-medium"
+                            >
+                              <Download className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                              <span>Export Portfolio CSV</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={backupBusy}
+                              onClick={() => {
+                                setToolsOpen(false);
+                                setBackupBusy(true);
+                                void api
+                                  .downloadAlphaBackupDb()
+                                  .catch((err) => {
+                                    setError(err instanceof Error ? err.message : "Backup download failed");
+                                  })
+                                  .finally(() => setBackupBusy(false));
+                              }}
+                              className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-left text-slate-200 hover:bg-slate-800/80 disabled:opacity-50 font-medium"
+                            >
+                              <Database className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                              <span>{backupBusy ? "Preparing Backup..." : "Download SQLite Backup (.db)"}</span>
+                            </button>
                           </div>
                         )}
                       </div>
@@ -1280,7 +1379,6 @@ export const PortfolioPage: React.FC<Props> = ({
                         </button>
                       )}
                     </div>
-                  )}
                 </div>
               </div>
             </div>
@@ -1838,6 +1936,19 @@ export const PortfolioPage: React.FC<Props> = ({
                             >
                               Headwind
                             </span>
+                          )}
+                          {thesisStatuses[h.symbol]?.review_due && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onSelectStock(h.symbol);
+                              }}
+                              title={`${h.symbol} ${thesisStatuses[h.symbol]?.next_due_checkpoint} thesis review due — click to open`}
+                              className="px-1 py-0.5 rounded border border-amber-500/40 bg-amber-500/15 text-[8.5px] font-bold text-amber-200 hover:bg-amber-500/25 whitespace-nowrap"
+                            >
+                              {thesisStatuses[h.symbol]?.next_due_checkpoint} Due
+                            </button>
                           )}
                           {earnBadge && (
                             <span
@@ -2506,7 +2617,7 @@ export const PortfolioPage: React.FC<Props> = ({
             )}
 
             {activeTab === "charts" && (
-              <div className="space-y-5">
+              <div className="space-y-4">
                 {data.holdings.length === 0 && data.cash === 0 ? (
                   <div className="bg-[#0d1424] border border-slate-800 rounded-xl p-8 text-center text-xs text-slate-400">
                     No portfolio positions or cash yet. Add a holding on the{" "}
@@ -2521,6 +2632,56 @@ export const PortfolioPage: React.FC<Props> = ({
                   </div>
                 ) : (
                   <>
+                    <div className="flex flex-wrap items-center gap-1.5 pb-1">
+                      <div className="inline-flex flex-wrap rounded-lg bg-slate-950 border border-slate-800 p-0.5 text-[11px]">
+                        {(
+                          [
+                            { id: "performance", label: "Performance & Allocation" },
+                            { id: "risk_xray", label: "Risk X-Ray" },
+                            { id: "brinson", label: "Brinson Attribution" },
+                            { id: "correlation", label: "Correlation" },
+                          ] as const
+                        ).map((st) => (
+                          <button
+                            key={st.id}
+                            type="button"
+                            onClick={() => setChartsSubTab(st.id)}
+                            className={`px-3 py-1 rounded-md font-semibold transition ${
+                              chartsSubTab === st.id
+                                ? "bg-cyan-500/20 text-cyan-200 border border-cyan-500/40"
+                                : "text-slate-400 hover:text-slate-200"
+                            }`}
+                          >
+                            {st.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    {chartsSubTab === "risk_xray" && (
+                      <PortfolioRiskXRayPanel onSelectStock={onSelectStock} />
+                    )}
+
+                    {chartsSubTab === "brinson" && <PortfolioBrinsonPanel />}
+
+                    {chartsSubTab === "correlation" && (
+                      <PortfolioAnalyticsPanels
+                        forcedTab="correlation"
+                        transactions={data.recent_transactions ?? []}
+                        dividends={data.upcoming_dividends ?? []}
+                        realizedPnlTotal={data.realized_pnl_total ?? 0}
+                        holdingCount={data.holdings.length}
+                        onSelectStock={onSelectStock}
+                        onSummaryUpdated={(next) => {
+                          syncCashFields(next);
+                          if (review) setReviewStale(true);
+                          onPortfolioChanged?.();
+                        }}
+                      />
+                    )}
+
+                    {chartsSubTab === "performance" && (
+                      <div className="space-y-5">
                     {data.macro_alignment && (() => {
                       const ma = data.macro_alignment;
                       const scoreVal = ma.composite_score ?? 0;
@@ -2705,30 +2866,52 @@ export const PortfolioPage: React.FC<Props> = ({
                         </div>
                       </>
                     )}
-
-                    <PortfolioAnalyticsPanels
-                      forcedTab="correlation"
-                      transactions={data.recent_transactions ?? []}
-                      dividends={data.upcoming_dividends ?? []}
-                      realizedPnlTotal={data.realized_pnl_total ?? 0}
-                      holdingCount={data.holdings.length}
-                      onSelectStock={onSelectStock}
-                      onSummaryUpdated={(next) => {
-                        syncCashFields(next);
-                        if (review) setReviewStale(true);
-                        onPortfolioChanged?.();
-                      }}
-                    />
+                      </div>
+                    )}
                   </>
                 )}
               </div>
             )}
 
             {activeTab === "sold" && (
-              <ClosedTradesPanel
-                refreshKey={portfolioVersion + refreshVersion + (data.recent_transactions?.length ?? 0)}
-                onSelectStock={onSelectStock}
-              />
+              <div className="space-y-4">
+                <div className="inline-flex rounded-lg bg-slate-950 border border-slate-800 p-0.5 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => setSoldSubTab("closed")}
+                    className={`px-3 py-1 rounded-md font-semibold transition ${
+                      soldSubTab === "closed"
+                        ? "bg-cyan-500/20 text-cyan-200 border border-cyan-500/40"
+                        : "text-slate-400 hover:text-slate-200"
+                    }`}
+                  >
+                    Closed Trades
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSoldSubTab("shadow")}
+                    className={`px-3 py-1 rounded-md font-semibold transition ${
+                      soldSubTab === "shadow"
+                        ? "bg-purple-500/20 text-purple-200 border border-purple-500/40"
+                        : "text-slate-400 hover:text-slate-200"
+                    }`}
+                  >
+                    Shadow Account (vs. Playbook)
+                  </button>
+                </div>
+
+                {soldSubTab === "shadow" ? (
+                  <ShadowAccountPanel
+                    refreshKey={portfolioVersion + refreshVersion + (data.recent_transactions?.length ?? 0)}
+                    onSelectStock={onSelectStock}
+                  />
+                ) : (
+                  <ClosedTradesPanel
+                    refreshKey={portfolioVersion + refreshVersion + (data.recent_transactions?.length ?? 0)}
+                    onSelectStock={onSelectStock}
+                  />
+                )}
+              </div>
             )}
 
             {activeTab === "activity" && (
@@ -2944,6 +3127,29 @@ export const PortfolioPage: React.FC<Props> = ({
         onExecuted={(next) => {
           syncCashFields(next);
           setTradeTarget(null);
+          if (review) setReviewStale(true);
+          onPortfolioChanged?.();
+        }}
+      />
+
+      <PortfolioRebalancerModal
+        open={rebalancerOpen}
+        holdings={data?.holdings ?? []}
+        totalValue={data?.total_value ?? 0}
+        cash={data?.cash ?? 0}
+        onClose={() => setRebalancerOpen(false)}
+        onApplied={() => {
+          void loadPortfolio();
+          onPortfolioChanged?.();
+        }}
+      />
+
+      <PortfolioCsvModal
+        open={csvModalOpen}
+        existingCount={data?.holdings.length ?? 0}
+        onClose={() => setCsvModalOpen(false)}
+        onImported={(res) => {
+          syncCashFields(res.summary);
           if (review) setReviewStale(true);
           onPortfolioChanged?.();
         }}

@@ -7,7 +7,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 import numpy as np
 import pandas as pd
 
-from ...core.database import get_connection
+from .db import get_alpha_connection as get_connection
 from .schema import compute_live_model_metrics
 
 

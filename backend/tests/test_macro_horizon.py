@@ -379,6 +379,11 @@ def test_briefcase_geo_bridge_emits_divergence_and_dynamic_refresh(macro_client,
 
     now_iso = datetime.now(timezone.utc).isoformat()
     with database.get_connection() as conn:
+        has_sitroom = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='sitroom_snapshot_cache'"
+        ).fetchone()
+        if has_sitroom is None:
+            pytest.skip("Briefcase integration test skipped in Standalone Alpha")
         conn.execute(
             "INSERT OR REPLACE INTO sitroom_snapshot_cache (cache_key, payload_json, updated_at) VALUES (?, ?, ?)",
             (

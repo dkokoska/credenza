@@ -1,20 +1,8 @@
 import React, { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
-import {
-  Activity,
-  CheckCircle2,
-  Cpu,
-  KeyRound,
-  LayoutGrid,
-  Lock,
-  Save,
-  Server,
-  Shield,
-  Wrench,
-  X,
-} from "lucide-react";
+import { Activity, Check, CheckCircle2, Cpu, KeyRound, LayoutGrid, Lock, Palette, Save, Server, Shield, Wrench, X } from "lucide-react";
 import { coreApi, notifyAlphaLockChanged } from "../api";
 import { FolderTabShell } from "../components/FolderTabBar";
-import { normalizeCredenzaTheme, type CredenzaThemeId } from "../themes";
+import { CREDENZA_THEMES, normalizeCredenzaTheme, type CredenzaThemeId } from "../themes";
 import type {
   AlphaLockStatus,
   BackgroundJobsStatusResponse,
@@ -24,11 +12,14 @@ import type {
 } from "../types";
 import { AlphaPinModal } from "../../apps/stocks/components/AlphaPinModal";
 import { AiModelsTab } from "./system/AiModelsTab";
-import { AppsTab } from "./system/AppsTab";
 import { JobsScheduleTab } from "./system/JobsScheduleTab";
 import { KeysHomeTab } from "./system/KeysHomeTab";
 import { ServerTab } from "./system/ServerTab";
 import { DEFAULT_MARKET_SCHEDULE, type SystemTabId } from "./system/shared";
+
+const AppsTab = React.lazy(() =>
+  import("./system/AppsTab").then((m) => ({ default: m.AppsTab }))
+);
 
 export interface SystemSettingsPageHandle {
   saveAndClose: () => Promise<void>;
@@ -38,6 +29,7 @@ interface Props {
   onSettingsSaved?: (updated: SystemSettingsResponse) => void;
   onThemePreview?: (theme: CredenzaThemeId | null) => void;
   onExit?: () => void;
+  standaloneAlpha?: boolean;
 }
 
 function stableMapEqual(
@@ -55,7 +47,7 @@ function stableMapEqual(
 }
 
 export const SystemSettingsPage = React.forwardRef<SystemSettingsPageHandle, Props>(
-  ({ onSettingsSaved, onThemePreview, onExit }, ref) => {
+  ({ onSettingsSaved, onThemePreview, onExit, standaloneAlpha = false }, ref) => {
     const [activeTab, setActiveTab] = useState<SystemTabId>(() => {
       try {
         const queued = sessionStorage.getItem("credenza_system_tab") as SystemTabId | null;
@@ -84,6 +76,10 @@ export const SystemSettingsPage = React.forwardRef<SystemSettingsPageHandle, Pro
     const [clearTmKey, setClearTmKey] = useState(false);
     const [newNpsKey, setNewNpsKey] = useState("");
     const [clearNpsKey, setClearNpsKey] = useState(false);
+    const [newFirecrawlKey, setNewFirecrawlKey] = useState("");
+    const [clearFirecrawlKey, setClearFirecrawlKey] = useState(false);
+    const [newFinnhubKey, setNewFinnhubKey] = useState("");
+    const [clearFinnhubKey, setClearFinnhubKey] = useState(false);
     const [homeCity, setHomeCity] = useState("");
     const [homeAirport, setHomeAirport] = useState("");
 
@@ -178,6 +174,10 @@ export const SystemSettingsPage = React.forwardRef<SystemSettingsPageHandle, Pro
       setClearTmKey(false);
       setNewNpsKey("");
       setClearNpsKey(false);
+      setNewFirecrawlKey("");
+      setClearFirecrawlKey(false);
+      setNewFinnhubKey("");
+      setClearFinnhubKey(false);
       setHomeCity(res.home_city || "");
       setHomeAirport(res.home_airport || "");
       setGeminiModel(res.gemini_model || "gemini-3.5-flash-lite");
@@ -279,11 +279,15 @@ export const SystemSettingsPage = React.forwardRef<SystemSettingsPageHandle, Pro
         clearGplacesKey ||
         clearTmKey ||
         clearNpsKey ||
+        clearFirecrawlKey ||
+        clearFinnhubKey ||
         newGeminiKey.trim() !== "" ||
         newTmdbKey.trim() !== "" ||
         newGplacesKey.trim() !== "" ||
         newTmKey.trim() !== "" ||
-        newNpsKey.trim() !== ""
+        newNpsKey.trim() !== "" ||
+        newFirecrawlKey.trim() !== "" ||
+        newFinnhubKey.trim() !== ""
       ) {
         return true;
       }
@@ -330,11 +334,15 @@ export const SystemSettingsPage = React.forwardRef<SystemSettingsPageHandle, Pro
       clearGplacesKey,
       clearTmKey,
       clearNpsKey,
+      clearFirecrawlKey,
+      clearFinnhubKey,
       newGeminiKey,
       newTmdbKey,
       newGplacesKey,
       newTmKey,
       newNpsKey,
+      newFirecrawlKey,
+      newFinnhubKey,
       homeCity,
       homeAirport,
       geminiModel,
@@ -366,6 +374,8 @@ export const SystemSettingsPage = React.forwardRef<SystemSettingsPageHandle, Pro
         const trimmedGplaces = newGplacesKey.trim();
         const trimmedTm = newTmKey.trim();
         const trimmedNps = newNpsKey.trim();
+        const trimmedFirecrawl = newFirecrawlKey.trim();
+        const trimmedFinnhub = newFinnhubKey.trim();
         const updated = await coreApi.saveSystemSettings({
           ...(clearGeminiKey
             ? { clear_gemini_api_key: true }
@@ -391,6 +401,16 @@ export const SystemSettingsPage = React.forwardRef<SystemSettingsPageHandle, Pro
             ? { clear_nps_api_key: true }
             : trimmedNps
             ? { nps_api_key: trimmedNps }
+            : {}),
+          ...(clearFirecrawlKey
+            ? { clear_firecrawl_api_key: true }
+            : trimmedFirecrawl
+            ? { firecrawl_api_key: trimmedFirecrawl }
+            : {}),
+          ...(clearFinnhubKey
+            ? { clear_finnhub_api_key: true }
+            : trimmedFinnhub
+            ? { finnhub_api_key: trimmedFinnhub }
             : {}),
           home_city: homeCity.trim(),
           home_airport: homeAirport.trim().toUpperCase(),
@@ -550,8 +570,8 @@ export const SystemSettingsPage = React.forwardRef<SystemSettingsPageHandle, Pro
       },
       {
         id: "apps",
-        label: "Apps & Theme",
-        icon: <LayoutGrid className="w-3.5 h-3.5" />,
+        label: standaloneAlpha ? "Theme" : "Apps & Theme",
+        icon: standaloneAlpha ? <Palette className="w-3.5 h-3.5" /> : <LayoutGrid className="w-3.5 h-3.5" />,
       },
       {
         id: "keys",
@@ -711,6 +731,7 @@ export const SystemSettingsPage = React.forwardRef<SystemSettingsPageHandle, Pro
 
         {activeTab === "ai" && (
           <AiModelsTab
+            standaloneAlpha={standaloneAlpha}
             localLlmEnabled={localLlmEnabled}
             onToggleLocalLlm={() => setLocalLlmEnabled((v) => !v)}
             localLlmUrl={localLlmUrl}
@@ -748,6 +769,7 @@ export const SystemSettingsPage = React.forwardRef<SystemSettingsPageHandle, Pro
 
         {activeTab === "jobs" && (
           <JobsScheduleTab
+            standaloneAlpha={standaloneAlpha}
             registeredJobs={settings.registered_jobs}
             enabledApps={enabledApps}
             backgroundJobs={backgroundJobs}
@@ -779,23 +801,84 @@ export const SystemSettingsPage = React.forwardRef<SystemSettingsPageHandle, Pro
           />
         )}
 
-        {activeTab === "apps" && (
-          <AppsTab
-            registeredApps={settings.registered_apps}
-            enabledApps={enabledApps}
-            enabledAppCount={enabledAppCount}
-            onToggleApp={toggleApp}
-            uiTheme={uiTheme}
-            savedUiTheme={normalizeCredenzaTheme(settings.ui_theme)}
-            onSelectUiTheme={(t) => {
-              setUiTheme(t);
-              onThemePreview?.(t);
-            }}
-          />
-        )}
+        {activeTab === "apps" &&
+          (standaloneAlpha ? (
+            <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5">
+                  <Palette className="w-4 h-4 text-cyan-400 shrink-0" />
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <h2 className="text-sm font-semibold text-slate-100">Alpha Dark Theme</h2>
+                      {uiTheme !== normalizeCredenzaTheme(settings.ui_theme) && (
+                        <span className="px-2 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/40 text-[10.5px] text-amber-200">
+                          Previewing · Save Changes to keep
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-xs text-slate-400 mt-0.5">
+                      Choose from 15 dark themes for Standalone Alpha.
+                    </p>
+                  </div>
+                </div>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-2.5">
+                {CREDENZA_THEMES.map((t) => {
+                  const selected = uiTheme === t.id;
+                  return (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => {
+                        setUiTheme(t.id);
+                        onThemePreview?.(t.id);
+                      }}
+                      className={`p-2.5 rounded-lg border text-left transition ${
+                        selected
+                          ? "border-cyan-400 bg-cyan-500/10 ring-1 ring-cyan-400/40"
+                          : "border-slate-800 bg-slate-950/70 hover:border-slate-700"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-1.5 mb-2">
+                        <span className="text-xs font-semibold text-slate-100 truncate">{t.name}</span>
+                        {selected && <Check className="w-3.5 h-3.5 text-cyan-300 shrink-0" />}
+                      </div>
+                      <div className="flex items-center gap-1">
+                        {[t.previewBg, t.previewCard, t.previewBorder, t.previewAccent].map((hex, i) => (
+                          <span
+                            key={i}
+                            className="h-3 flex-1 rounded-sm border border-white/10"
+                            style={{ backgroundColor: hex }}
+                          />
+                        ))}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ) : (
+            <React.Suspense
+              fallback={<div className="py-8 text-center text-xs text-slate-400">Loading Apps &amp; Theme...</div>}
+            >
+              <AppsTab
+                registeredApps={settings.registered_apps}
+                enabledApps={enabledApps}
+                enabledAppCount={enabledAppCount}
+                onToggleApp={toggleApp}
+                uiTheme={uiTheme}
+                savedUiTheme={normalizeCredenzaTheme(settings.ui_theme)}
+                onSelectUiTheme={(t) => {
+                  setUiTheme(t);
+                  onThemePreview?.(t);
+                }}
+              />
+            </React.Suspense>
+          ))}
 
         {activeTab === "keys" && (
           <KeysHomeTab
+            standaloneAlpha={standaloneAlpha}
             geminiConfigured={settings.gemini_api_key_configured}
             geminiMasked={settings.gemini_api_key_masked}
             newGeminiKey={newGeminiKey}
@@ -826,6 +909,18 @@ export const SystemSettingsPage = React.forwardRef<SystemSettingsPageHandle, Pro
             onChangeNpsKey={setNewNpsKey}
             clearNpsKey={clearNpsKey}
             onSetClearNpsKey={setClearNpsKey}
+            firecrawlConfigured={settings.firecrawl_api_key_configured}
+            firecrawlMasked={settings.firecrawl_api_key_masked}
+            newFirecrawlKey={newFirecrawlKey}
+            onChangeFirecrawlKey={setNewFirecrawlKey}
+            clearFirecrawlKey={clearFirecrawlKey}
+            onSetClearFirecrawlKey={setClearFirecrawlKey}
+            finnhubConfigured={settings.finnhub_api_key_configured}
+            finnhubMasked={settings.finnhub_api_key_masked}
+            newFinnhubKey={newFinnhubKey}
+            onChangeFinnhubKey={setNewFinnhubKey}
+            clearFinnhubKey={clearFinnhubKey}
+            onSetClearFinnhubKey={setClearFinnhubKey}
             homeCity={homeCity}
             onChangeHomeCity={setHomeCity}
             homeAirport={homeAirport}
@@ -836,7 +931,7 @@ export const SystemSettingsPage = React.forwardRef<SystemSettingsPageHandle, Pro
           />
         )}
 
-        {activeTab === "server" && <ServerTab />}
+        {activeTab === "server" && <ServerTab standaloneAlpha={standaloneAlpha} />}
         </div>
 
         <AlphaPinModal

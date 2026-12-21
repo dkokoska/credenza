@@ -476,24 +476,27 @@ def metis_capture_response(payload: MetisCaptureRequest):
             raise HTTPException(status_code=423, detail="Alpha is locked. Unlock Alpha with your PIN first.")
         if not sym:
             raise HTTPException(status_code=400, detail="symbol is required when saving to stock_notes.")
-        row = conn.execute(
-            "SELECT symbol, COALESCE(notes, '') AS notes FROM stocks WHERE UPPER(symbol) = ?",
-            (sym,),
-        ).fetchone()
-        if row is None:
-            raise HTTPException(status_code=404, detail=f"Stock ticker '{sym}' not found in Alpha database.")
+        from ..apps.stocks.db import alpha_conn_for
 
-        existing_notes = str(row["notes"] or "").strip()
-        stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-        heading = (payload.title or f"Metis Note ({sym})").strip()
-        entry = f"[Metis · {stamp}] {heading}\n{content}"
-        combined = f"{existing_notes}\n\n{entry}".strip() if existing_notes else entry
-        if len(combined) > 16000:
-            combined = combined[-16000:]
+        with alpha_conn_for(conn) as aconn:
+            row = aconn.execute(
+                "SELECT symbol, COALESCE(notes, '') AS notes FROM stocks WHERE UPPER(symbol) = ?",
+                (sym,),
+            ).fetchone()
+            if row is None:
+                raise HTTPException(status_code=404, detail=f"Stock ticker '{sym}' not found in Alpha database.")
 
-        conn.execute("UPDATE stocks SET notes = ? WHERE UPPER(symbol) = ?", (combined, sym))
-        conn.commit()
-        return {"ok": True, "target": "stock_notes", "symbol": str(row["symbol"]), "notes": combined}
+            existing_notes = str(row["notes"] or "").strip()
+            stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+            heading = (payload.title or f"Metis Note ({sym})").strip()
+            entry = f"[Metis · {stamp}] {heading}\n{content}"
+            combined = f"{existing_notes}\n\n{entry}".strip() if existing_notes else entry
+            if len(combined) > 16000:
+                combined = combined[-16000:]
+
+            aconn.execute("UPDATE stocks SET notes = ? WHERE UPPER(symbol) = ?", (combined, sym))
+            aconn.commit()
+            return {"ok": True, "target": "stock_notes", "symbol": str(row["symbol"]), "notes": combined}
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     finally:

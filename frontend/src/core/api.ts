@@ -10,6 +10,8 @@ import type {
   DeskWeatherResponse,
   DeskWindowDockRequest,
   DeskWindowDockResponse,
+  FirecrawlScrapeResponse,
+  FirecrawlStatusResponse,
   LocalLlmProbeResponse,
   SchedulerControlResponse,
   ServerActionResponse,
@@ -360,6 +362,25 @@ export const coreApi = {
       window.clearTimeout(timer);
     }
   },
+  getFirecrawlStatus: (checkLive = false) =>
+    request<FirecrawlStatusResponse>(
+      `/api/system/firecrawl/status?check_live=${checkLive ? "true" : "false"}`
+    ),
+  getFinnhubStatus: (verify = false) =>
+    request<import("./types").FinnhubStatusResponse>(
+      `/api/system/finnhub/status${verify ? "?verify=true" : ""}`
+    ),
+  testFirecrawl: (apiKey?: string) =>
+    request<FirecrawlStatusResponse>("/api/system/firecrawl/test", {
+      method: "POST",
+      body: JSON.stringify(apiKey ? { api_key: apiKey } : {}),
+    }),
+  scrapeUrl: (url: string, force = false) =>
+    request<FirecrawlScrapeResponse>("/api/system/firecrawl/scrape", {
+      method: "POST",
+      body: JSON.stringify({ url, force }),
+      timeoutMs: 45_000,
+    }),
 };
 
 export function notifyAlphaLockChanged(status?: AlphaLockStatus): void {

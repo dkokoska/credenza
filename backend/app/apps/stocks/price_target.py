@@ -224,13 +224,13 @@ def _peek_cached_wall_street_details(symbol: str) -> Dict[str, Any]:
         "analyst_count": None,
     }
     try:
-        from ...core import database
+        from .db import resolve_alpha_db_path
         from .routers import stocks as stocks_router
 
         key = (symbol or "").strip().upper()
         if not key:
             return out
-        cache_key = (str(database.DB_PATH), key)
+        cache_key = (str(resolve_alpha_db_path()), key)
         with stocks_router._CATALYSTS_LOCK:
             entry = stocks_router._CATALYSTS_CACHE.get(cache_key)
             if entry is not None:

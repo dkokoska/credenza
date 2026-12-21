@@ -702,6 +702,24 @@ def generate_morning_brief(
         "last_updated_at": now_iso,
     }
     _save_cached_ai(conn, cache_key, result, actual_model)
+    try:
+        from .signal_backtest import record_signal_call
+
+        for call in result["action_calls"]:
+            if not isinstance(call, dict) or not call.get("symbol"):
+                continue
+            record_signal_call(
+                conn,
+                source="morning_brief",
+                symbol=str(call["symbol"]),
+                action=str(call.get("action") or "Watch"),
+                conviction="Medium",
+                lens="balanced",
+                rationale=str(call.get("rationale") or "")[:240],
+                signal_date=result["market_date_et"],
+            )
+    except Exception:
+        pass
     return result
 
 
@@ -819,8 +837,324 @@ def augment_morning_brief(
     return updated
 
 
-def get_cached_stock_memo(conn: sqlite3.Connection, symbol: str) -> Optional[Dict[str, Any]]:
-    return _get_cached_ai(conn, f"memo:{symbol.strip().upper()}")
+VALID_MEMO_LENSES = ("balanced", "core_compounder", "tactical_swing", "event_catalyst")
+
+_MEMO_LENS_INSTRUCTIONS: Dict[str, str] = {
+    "balanced": (
+        "Analytical Lens: Balanced Institutional — weigh valuation, multi-year fundamentals, "
+        "technical setup, and catalysts equally."
+    ),
+    "core_compounder": (
+        "Analytical Lens: Core Compounder — prioritize ROIC/margins, moat durability, balance sheet safety, "
+        "multi-year FCF compounding, and mid-cycle valuation over short-term price noise."
+    ),
+    "tactical_swing": (
+        "Analytical Lens: Tactical Swing — prioritize technical trend, SMA 50/200 stack, S/R confluence, "
+        "ATR/RSI-2 extension, tight stop/target reward-to-risk, and avoiding falling knives."
+    ),
+    "event_catalyst": (
+        "Analytical Lens: Event & Catalyst — prioritize upcoming earnings dates, EPS surprise/revision velocity, "
+        "Form 4 insider clusters, SEC filing language drift, and Direct company news catalysts."
+    ),
+}
+
+
+def normalize_memo_lens(lens: Optional[str]) -> str:
+    clean = str(lens or "balanced").strip().lower().replace("-", "_").replace(" ", "_")
+    return clean if clean in VALID_MEMO_LENSES else "balanced"
+
+
+def _memo_cache_key(symbol: str, lens: str = "balanced") -> str:
+    sym = symbol.strip().upper()
+    eff_lens = normalize_memo_lens(lens)
+    return f"memo:{sym}" if eff_lens == "balanced" else f"memo:{sym}:{eff_lens}"
+
+
+def compute_signal_conflicts(conn: sqlite3.Connection, symbol: str) -> Dict[str, Any]:
+    """Deterministically grade 5 Alpha signal pillars and flag concrete conflicts (0 LLM calls)."""
+    sym = symbol.strip().upper()
+    row = conn.execute("SELECT * FROM stocks WHERE symbol = ?", (sym,)).fetchone()
+    if not row:
+        raise ValueError(f"Stock {sym} not found in database.")
+    s = dict(row)
+
+    pillars: List[Dict[str, Any]] = []
+    conflicts: List[Dict[str, Any]] = []
+
+    # 1. Quant Signal
+    tier = str(s.get("signal_tier") or "Hold / Watch")
+    comp_score = s.get("composite_score")
+    if tier in ("Strong Buy", "Buy"):
+        q_stance = "bullish"
+    elif tier == "Avoid":
+        q_stance = "bearish"
+    else:
+        q_stance = "neutral"
+    q_detail = f"{tier} ({round(float(comp_score), 1)})" if comp_score is not None else tier
+    pillars.append({"pillar": "Quant Signal", "stance": q_stance, "detail": q_detail})
+
+    # 2. Valuation / Model PT
+    upside = s.get("model_upside_pct")
+    if upside is None and s.get("price") and s.get("model_base_target") and float(s["price"]) > 0:
+        upside = (float(s["model_base_target"]) - float(s["price"])) / float(s["price"]) * 100.0
+    if upside is not None:
+        up_pct = round(float(upside), 1)
+        if up_pct >= 15.0:
+            v_stance = "bullish"
+        elif up_pct <= -5.0:
+            v_stance = "bearish"
+        else:
+            v_stance = "neutral"
+        v_detail = f"{up_pct:+.1f}% vs Base PT"
+    else:
+        v_stance = "neutral"
+        v_detail = "No Base PT"
+    pillars.append({"pillar": "Valuation / PT", "stance": v_stance, "detail": v_detail})
+
+    # 3. Technical / Knife Guard
+    t_stance = "neutral"
+    t_detail = "Mixed trend"
+    rsi = s.get("rsi_14")
+    price = s.get("price")
+    sma50 = s.get("sma_50")
+    sma200 = s.get("sma_200")
+    knife_flag = False
+    try:
+        from .tactical import evaluate_symbol_entry_guard
+
+        guard = evaluate_symbol_entry_guard(conn, sym)
+        knife = str(guard.get("knife_status") or "").lower()
+        if "falling" in knife or "avoid" in knife or "knife" in knife:
+            t_stance = "bearish"
+            t_detail = str(guard.get("knife_label") or "Falling knife risk")
+            knife_flag = True
+        elif "stabiliz" in knife or "clear" in knife:
+            t_stance = "bullish"
+            t_detail = str(guard.get("knife_label") or "Trend stabilized")
+    except Exception:
+        pass
+    if not knife_flag and price and sma50 and sma200:
+        p_f, s50, s200 = float(price), float(sma50), float(sma200)
+        if p_f > s50 and s50 > s200:
+            t_stance = "bullish"
+            t_detail = "Above 50D & 200D SMA"
+        elif p_f < s50 and p_f < s200:
+            t_stance = "bearish"
+            t_detail = "Below 50D & 200D SMA"
+        elif rsi is not None:
+            t_detail = f"RSI-14 {round(float(rsi), 0):.0f}"
+    pillars.append({"pillar": "Technicals", "stance": t_stance, "detail": t_detail})
+
+    # 4. Insiders & Filings
+    i_stance = "neutral"
+    i_detail = "No recent flags"
+    try:
+        ins_row = conn.execute(
+            "SELECT payload_json FROM ai_cache WHERE cache_key = 'insider_form4_feed'"
+        ).fetchone()
+        if ins_row and ins_row["payload_json"]:
+            ins_data = json.loads(ins_row["payload_json"])
+            txs = [t for t in (ins_data.get("transactions") or []) if str(t.get("symbol") or "").upper() == sym]
+            buys = sum(1 for t in txs if "buy" in str(t.get("transaction_type") or t.get("side") or "").lower() or str(t.get("code") or "").upper() == "P")
+            sells = sum(1 for t in txs if "sale" in str(t.get("transaction_type") or t.get("side") or "").lower() or str(t.get("code") or "").upper() == "S")
+            if buys > sells and buys > 0:
+                i_stance = "bullish"
+                i_detail = f"{buys} insider buy{'s' if buys != 1 else ''}"
+            elif sells >= 2 and buys == 0:
+                i_stance = "bearish"
+                i_detail = f"{sells} insider sales"
+    except Exception:
+        pass
+    try:
+        diff_row = conn.execute(
+            "SELECT payload_json FROM ai_cache WHERE cache_key = ?",
+            (f"filing_diff_latest:{sym}",),
+        ).fetchone()
+        if diff_row and diff_row["payload_json"]:
+            diff_data = json.loads(diff_row["payload_json"])
+            if str(diff_data.get("risk_direction") or "").lower() in ("escalating", "higher", "worsening"):
+                i_stance = "bearish"
+                i_detail = "SEC filing risk escalating"
+    except Exception:
+        pass
+    pillars.append({"pillar": "Insiders & Filings", "stance": i_stance, "detail": i_detail})
+
+    # 5. Cached AI Memo Verdict (balanced baseline)
+    ai_cached = get_cached_stock_memo(conn, sym, lens="balanced")
+    ai_stance = "neutral"
+    ai_detail = "No memo yet"
+    if ai_cached:
+        av = str(ai_cached.get("verdict") or "Hold / Watch")
+        ai_detail = av
+        if av in ("Strong Buy", "Buy"):
+            ai_stance = "bullish"
+        elif av == "Avoid":
+            ai_stance = "bearish"
+        pillars.append({"pillar": "AI Memo", "stance": ai_stance, "detail": ai_detail})
+
+    # 6. Orthogonal FINRA Off-Exchange Short / Dark-Pool Flow (only if cached in SQLite)
+    f_stance = "neutral"
+    f_detail = ""
+    finra_cached: Optional[Dict[str, Any]] = None
+    try:
+        from .finra import get_cached_finra_short_flow
+
+        finra_cached = get_cached_finra_short_flow(conn, sym)
+    except Exception:
+        finra_cached = None
+    if finra_cached and finra_cached.get("available") and finra_cached.get("avg_5d_pct") is not None:
+        avg_5d = float(finra_cached["avg_5d_pct"])
+        delta_pp = float(finra_cached.get("trend_delta_pct") or 0.0)
+        f_regime = str(finra_cached.get("regime") or "")
+        if f_regime == "Heavy Short Flow":
+            f_stance = "bearish"
+        elif f_regime == "Light / Covering":
+            f_stance = "bullish"
+        f_detail = f"5D short {avg_5d:.1f}% ({delta_pp:+.1f}pp)"
+        pillars.append({"pillar": "Short / Dark-Pool", "stance": f_stance, "detail": f_detail})
+
+    # 7. Cached Finnhub Street Revisions (only if cached in SQLite, zero network)
+    fh_cached: Optional[Dict[str, Any]] = None
+    fh_trend = "Stable"
+    fh_detail = ""
+    try:
+        from .finnhub import get_cached_finnhub_pulse
+
+        fh_cached = get_cached_finnhub_pulse(conn, sym)
+    except Exception:
+        fh_cached = None
+    if fh_cached and fh_cached.get("available") and fh_cached.get("latest_buy_pct") is not None:
+        buy_pct = float(fh_cached["latest_buy_pct"])
+        drift_pp = float(fh_cached.get("buy_pct_drift") or 0.0)
+        fh_trend = str(fh_cached.get("revision_trend") or "Stable")
+        if fh_trend == "Upgrading" and buy_pct >= 60.0:
+            fh_stance = "bullish"
+        elif fh_trend == "Downgrading" or buy_pct < 35.0:
+            fh_stance = "bearish"
+        else:
+            fh_stance = "neutral"
+        fh_detail = f"{buy_pct:.0f}% Buy ({fh_trend}, {drift_pp:+.1f}pp)"
+        pillars.append({"pillar": "Street Revisions", "stance": fh_stance, "detail": fh_detail})
+
+    # 8. Cached ApeWisdom Retail Crowding (only if cached & surging, zero network)
+    buzz_cached: Optional[Dict[str, Any]] = None
+    try:
+        from .retail_buzz import get_cached_retail_buzz_for_symbol
+
+        buzz_cached = get_cached_retail_buzz_for_symbol(conn, sym)
+    except Exception:
+        buzz_cached = None
+
+    # Detect concrete opposing pairs
+    if v_stance == "bullish" and t_stance == "bearish":
+        conflicts.append({
+            "pair": "Valuation vs. Technicals",
+            "severity": "high",
+            "summary": f"Model sees upside ({v_detail}), but technicals warn ({t_detail}).",
+        })
+    if v_stance == "bearish" and t_stance == "bullish":
+        conflicts.append({
+            "pair": "Valuation vs. Momentum",
+            "severity": "medium",
+            "summary": f"Trend is constructive ({t_detail}), but price looks stretched ({v_detail}).",
+        })
+    if ai_cached and q_stance != "neutral" and ai_stance != "neutral" and q_stance != ai_stance:
+        conflicts.append({
+            "pair": "Quant vs. AI Memo",
+            "severity": "high",
+            "summary": f"Quant reads {q_detail} while AI Memo says {ai_detail}.",
+        })
+    if q_stance == "bullish" and i_stance == "bearish":
+        conflicts.append({
+            "pair": "Quant vs. Insiders/Filings",
+            "severity": "medium",
+            "summary": f"Quant reads {q_detail}, conflicting with {i_detail}.",
+        })
+    if q_stance == "bearish" and i_stance == "bullish":
+        conflicts.append({
+            "pair": "Quant vs. Insider Buying",
+            "severity": "medium",
+            "summary": f"Quant reads {q_detail}, but insiders are active ({i_detail}).",
+        })
+    if t_stance == "bullish" and i_stance == "bearish":
+        conflicts.append({
+            "pair": "Technicals vs. Insiders/Filings",
+            "severity": "medium",
+            "summary": f"Price trend is bullish ({t_detail}), yet {i_detail}.",
+        })
+    if q_stance == "bullish" and f_stance == "bearish":
+        conflicts.append({
+            "pair": "Quant vs. Short Flow",
+            "severity": "medium",
+            "summary": f"Quant reads {q_detail}, but FINRA off-exchange short flow is heavy ({f_detail}).",
+        })
+    if t_stance == "bullish" and f_stance == "bearish":
+        conflicts.append({
+            "pair": "Technicals vs. Short Flow",
+            "severity": "medium",
+            "summary": f"Price trend is constructive ({t_detail}), yet FINRA dark-pool short flow is heavy ({f_detail}).",
+        })
+    if q_stance == "bullish" and fh_cached and fh_cached.get("available") and fh_trend == "Downgrading":
+        conflicts.append({
+            "pair": "Quant vs. Street Drift",
+            "severity": "medium",
+            "summary": f"Quant reads {q_detail}, while Finnhub analyst consensus is downgrading ({fh_detail}).",
+        })
+    if buzz_cached and buzz_cached.get("trending") and isinstance(buzz_cached.get("item"), dict):
+        b_item = buzz_cached["item"]
+        if b_item.get("crowding_level") == "Surging Buzz":
+            overbought_rsi = rsi is not None and float(rsi) >= 70.0
+            heavy_short = bool(finra_cached and finra_cached.get("regime") == "Heavy Short Flow")
+            if overbought_rsi or heavy_short:
+                why_parts = []
+                if overbought_rsi:
+                    why_parts.append(f"RSI-14 {float(rsi):.0f}")
+                if heavy_short:
+                    why_parts.append("heavy FINRA short flow")
+                conflicts.append({
+                    "pair": "Retail Crowding Alert",
+                    "severity": "medium",
+                    "summary": (
+                        f"Reddit buzz is surging (#{b_item.get('rank')}, {b_item.get('mentions')} mentions) "
+                        f"alongside {' and '.join(why_parts)} — elevated crowding / squeeze volatility risk."
+                    ),
+                })
+
+    bull_c = sum(1 for p in pillars if p["stance"] == "bullish")
+    bear_c = sum(1 for p in pillars if p["stance"] == "bearish")
+    neut_c = sum(1 for p in pillars if p["stance"] == "neutral")
+    decided = bull_c + bear_c
+    agreement_score = int(round(max(bull_c, bear_c) / decided * 100)) if decided else 100
+
+    if any(c["severity"] == "high" for c in conflicts) or (bull_c >= 2 and bear_c >= 2):
+        alignment = "Conflicted"
+    elif conflicts or (bull_c >= 1 and bear_c >= 1):
+        alignment = "Mixed"
+    else:
+        alignment = "Aligned"
+
+    return {
+        "symbol": sym,
+        "alignment": alignment,
+        "agreement_score": agreement_score,
+        "bullish_count": bull_c,
+        "bearish_count": bear_c,
+        "neutral_count": neut_c,
+        "pillars": pillars,
+        "conflicts": conflicts,
+    }
+
+
+def get_cached_stock_memo(
+    conn: sqlite3.Connection,
+    symbol: str,
+    lens: str = "balanced",
+) -> Optional[Dict[str, Any]]:
+    eff_lens = normalize_memo_lens(lens)
+    cached = _get_cached_ai(conn, _memo_cache_key(symbol, eff_lens))
+    if cached and "lens" not in cached:
+        cached["lens"] = eff_lens
+    return cached
 
 
 def generate_stock_memo(
@@ -828,12 +1162,15 @@ def generate_stock_memo(
     symbol: str,
     force_refresh: bool = False,
     local_only: bool = False,
+    lens: str = "balanced",
 ) -> Dict[str, Any]:
     sym = symbol.strip().upper()
-    cache_key = f"memo:{sym}"
+    eff_lens = normalize_memo_lens(lens)
+    cache_key = _memo_cache_key(sym, eff_lens)
     if not force_refresh:
         cached = _get_cached_ai(conn, cache_key)
         if cached:
+            cached.setdefault("lens", eff_lens)
             return cached
 
     api_key = "" if local_only else _require_gemini_key(conn)
@@ -848,10 +1185,10 @@ def generate_stock_memo(
     # Peek warm in-memory catalysts cache before spawning network fetches
     cached_cat_dict: Optional[Dict[str, Any]] = None
     try:
-        from ...core import database as _db
+        from .db import resolve_alpha_db_path
         from .routers import stocks as _stocks_router
 
-        _c_key = (str(_db.DB_PATH), sym)
+        _c_key = (str(resolve_alpha_db_path()), sym)
         with _stocks_router._CATALYSTS_LOCK:
             _entry = _stocks_router._CATALYSTS_CACHE.get(_c_key)
             if _entry is not None:
@@ -863,10 +1200,18 @@ def generate_stock_memo(
     except Exception:
         cached_cat_dict = None
 
-    # 1. Fetch WSJ news on main thread (uses conn), and run network-bound catalysts/chart/markets concurrently
+    # 1. Fetch news on main thread with Direct > Sector > Macro ranking
     news_items: List[Dict[str, Any]] = []
     try:
-        news_items.extend(get_wsj_news_for_stock(sym, name=stock.get("name"), conn=conn, limit=5))
+        news_items.extend(
+            get_wsj_news_for_stock(
+                sym,
+                name=stock.get("name"),
+                sector=stock.get("sector"),
+                conn=conn,
+                limit=6,
+            )
+        )
     except Exception:
         pass
 
@@ -1138,9 +1483,67 @@ def generate_stock_memo(
 
     investor_block = format_investor_profile_prompt_block(conn)
     investor_ctx = format_investor_profile_for_ai(conn)
+    signal_conflicts = compute_signal_conflicts(conn, sym)
+    lens_instruction = _MEMO_LENS_INSTRUCTIONS.get(eff_lens, _MEMO_LENS_INSTRUCTIONS["balanced"])
+
+    finra_short_ctx: Optional[Dict[str, Any]] = None
+    try:
+        from .finra import get_cached_finra_short_flow
+
+        fc = get_cached_finra_short_flow(conn, sym)
+        if fc and fc.get("available"):
+            finra_short_ctx = {
+                "latest_date": fc.get("latest_date"),
+                "latest_short_ratio_pct": fc.get("latest_short_ratio_pct"),
+                "avg_5d_pct": fc.get("avg_5d_pct"),
+                "avg_20d_pct": fc.get("avg_20d_pct"),
+                "trend_delta_pct": fc.get("trend_delta_pct"),
+                "regime": fc.get("regime"),
+                "summary": fc.get("summary"),
+            }
+    except Exception:
+        finra_short_ctx = None
+
+    finnhub_ctx: Optional[Dict[str, Any]] = None
+    try:
+        from .finnhub import get_cached_finnhub_pulse
+
+        fhc = get_cached_finnhub_pulse(conn, sym)
+        if fhc and fhc.get("available"):
+            finnhub_ctx = {
+                "latest_buy_pct": fhc.get("latest_buy_pct"),
+                "buy_pct_drift": fhc.get("buy_pct_drift"),
+                "revision_trend": fhc.get("revision_trend"),
+                "avg_3m_mspr": fhc.get("avg_3m_mspr"),
+                "insider_stance": fhc.get("insider_stance"),
+                "summary": fhc.get("summary"),
+            }
+    except Exception:
+        finnhub_ctx = None
+
+    retail_buzz_ctx: Optional[Dict[str, Any]] = None
+    try:
+        from .retail_buzz import get_cached_retail_buzz_for_symbol
+
+        rbc = get_cached_retail_buzz_for_symbol(conn, sym)
+        if rbc and rbc.get("trending") and isinstance(rbc.get("item"), dict):
+            bi = rbc["item"]
+            retail_buzz_ctx = {
+                "rank": bi.get("rank"),
+                "mentions": bi.get("mentions"),
+                "mention_ratio_24h": bi.get("mention_ratio_24h"),
+                "crowding_level": bi.get("crowding_level"),
+                "summary": rbc.get("summary"),
+            }
+    except Exception:
+        retail_buzz_ctx = None
 
     memo_context = {
         "fundamentals_and_scores": stock,
+        "signal_conflicts": signal_conflicts,
+        **({"finra_short_flow": finra_short_ctx} if finra_short_ctx else {}),
+        **({"finnhub_pulse": finnhub_ctx} if finnhub_ctx else {}),
+        **({"retail_buzz": retail_buzz_ctx} if retail_buzz_ctx else {}),
         "company_profile_and_margins": company_profile_ctx,
         "financials_annual": financials_annual,
         "financials_quarterly": financials_quarterly,
@@ -1166,8 +1569,10 @@ def generate_stock_memo(
 
     prompt = (
         f"You are an institutional equity research analyst writing a focused Investment Memo for {sym}.\n"
-        "Base your analysis strictly on the quantitative fundamentals, 4-pillar scores, financial trajectory & margins, EPS surprise history, sector peer medians, insider Form 4 filings, personal notes/trade plan/sleeve, personal investor_playbook hurdles, technical momentum, market sentiment, analyst targets, news, video commentary, durability/cycle-risk signals, and any SEC filing diffs below.\n"
-        "Explicitly evaluate multi-year/quarterly revenue, margin & FCF trajectory, consensus deceleration (0Y vs +1Y), estimate revision velocity, peak-margin vs mid-cycle P/E distortion, inventory/receivables trends, ecosystem customer capex trends, YoY filing language drift if available, our proprietary cycle-adjusted Bear/Base/Bull price_target (and how its dynamic anchor weighting compares vs Wall Street analyst_targets, including whether upside/R:R clears the user's minimum buy hurdles), relative valuation vs sector_peers_context, insider signals, and any user personal_context. Factor score_trend and market_sentiment into entry_timing.\n\n"
+        f"{lens_instruction}\n"
+        "Base your analysis strictly on the quantitative fundamentals, 4-pillar scores, signal_conflicts, financial trajectory & margins, EPS surprise history, sector peer medians, insider Form 4 filings, personal notes/trade plan/sleeve, personal investor_playbook hurdles, technical momentum, market sentiment, analyst targets, news, video commentary, durability/cycle-risk signals, and any SEC filing diffs below.\n"
+        "Explicitly evaluate multi-year/quarterly revenue, margin & FCF trajectory, consensus deceleration (0Y vs +1Y), estimate revision velocity, peak-margin vs mid-cycle P/E distortion, inventory/receivables trends, ecosystem customer capex trends, YoY filing language drift if available, our proprietary cycle-adjusted Bear/Base/Bull price_target (and how its dynamic anchor weighting compares vs Wall Street analyst_targets, including whether upside/R:R clears the user's minimum buy hurdles), relative valuation vs sector_peers_context, insider signals, and any user personal_context. Factor score_trend and market_sentiment into entry_timing.\n"
+        "Important news hygiene: prefer Direct company news over Sector/Macro headlines, and NEVER cite any news item marked date_unknown=true as a near-term catalyst.\n\n"
         f"{investor_block}\n\n"
         f"Stock Data:\n{json.dumps(memo_context, default=str)}\n\n"
         "Return a valid JSON object with these exact keys:\n"
@@ -1178,6 +1583,7 @@ def generate_stock_memo(
         '- "bear_case": array of 2-3 specific bullet strings citing valuation, margin/FCF, balance-sheet, insider sales, or macro risks\n'
         '- "catalyst_watch": array of 2-3 near-term catalysts (earnings dates, EPS beat streak, Form 4s, headlines, price targets, macro drivers)\n'
         '- "entry_timing": 1-2 sentences evaluating current technical entry (RSI-14, distance from 52W high, SMA 50/200 slopes/stack, key S/R levels & confluence, ATR, extension from 50D SMA, score_trend, market_sentiment, opening_tape 23x5 futures backdrop, any extended_hours_quote move as tactical timing context without overriding fundamental valuation/verdict, and Pre-Buy entry/stop levels if provided)\n'
+        '- "conflict_reconciliation": 1-2 concise sentences resolving any opposing signals listed in signal_conflicts (state which pillar carries more weight under the active lens, or note "Signals are broadly aligned." if none)\n'
     )
 
     if local_only:
@@ -1197,15 +1603,35 @@ def generate_stock_memo(
         "symbol": sym,
         "verdict": verdict,
         "conviction": conviction,
+        "lens": eff_lens,
         "executive_summary": str(parsed.get("executive_summary") or "").strip(),
         "bull_case": _str_list(parsed.get("bull_case"), 5),
         "bear_case": _str_list(parsed.get("bear_case"), 4),
         "catalyst_watch": _str_list(parsed.get("catalyst_watch"), 4),
         "entry_timing": str(parsed.get("entry_timing") or "").strip(),
+        "conflict_reconciliation": str(parsed.get("conflict_reconciliation") or "").strip(),
+        "signal_conflicts": signal_conflicts,
         "model_used": actual_model,
         "generated_at": now_iso,
     }
     _save_cached_ai(conn, cache_key, result, actual_model)
+    try:
+        from .signal_backtest import record_signal_call
+
+        record_signal_call(
+            conn,
+            source="stock_memo",
+            symbol=sym,
+            action=verdict,
+            conviction=conviction,
+            lens=eff_lens,
+            entry_price=stock.get("price"),
+            stop_loss=personal_ctx.get("stop_loss"),
+            target_price=stock.get("model_base_target"),
+            rationale=result["executive_summary"][:240],
+        )
+    except Exception:
+        pass
     return result
 
 
@@ -2040,7 +2466,34 @@ def _emit_alpha_signal_nudges(
     pulse_res: Dict[str, Any],
     yt_res: Dict[str, Any],
 ) -> List[Dict[str, Any]]:
-    cfg = get_metis_config(conn)
+    has_metis = (
+        conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'metis_nudges'"
+        ).fetchone()
+        is not None
+    )
+    core_conn = conn
+    close_core = False
+    if not has_metis:
+        from ...core.database import get_connection as _get_core_conn
+
+        core_conn = _get_core_conn()
+        close_core = True
+
+    try:
+        return _emit_alpha_signal_nudges_impl(conn, core_conn, pulse_res, yt_res)
+    finally:
+        if close_core:
+            core_conn.close()
+
+
+def _emit_alpha_signal_nudges_impl(
+    conn: sqlite3.Connection,
+    core_conn: sqlite3.Connection,
+    pulse_res: Dict[str, Any],
+    yt_res: Dict[str, Any],
+) -> List[Dict[str, Any]]:
+    cfg = get_metis_config(core_conn)
     if not cfg.get("enabled", True):
         return []
 
@@ -2059,7 +2512,7 @@ def _emit_alpha_signal_nudges(
         severity = "high" if (new_t == "Bearish" or {prev_t, new_t} == {"Bullish", "Bearish"}) else "info"
         summary = str(digest.get("summary") or "").strip() or f"Headlines shifted from {prev_t} to {new_t}."
         nudge = add_nudge_if_new(
-            conn,
+            core_conn,
             dedup_key=f"news_pulse_flip:{today_et}:{prev_t}->{new_t}",
             category="news_pulse",
             severity=severity,
@@ -2089,7 +2542,7 @@ def _emit_alpha_signal_nudges(
                 v_title = str(video.get("title") or vid)
                 v_sum = str(video.get("summary") or "").strip()
                 nudge = add_nudge_if_new(
-                    conn,
+                    core_conn,
                     dedup_key=f"yt_holding_signal:{vid}",
                     category="holding_video",
                     severity=severity,
@@ -2113,7 +2566,7 @@ def _emit_alpha_signal_nudges(
             n = tg_nudges[0]
             try:
                 send_telegram_push(
-                    conn,
+                    core_conn,
                     f"[{n['category']}] {n['title']}\n{n['body']}",
                     silent=quiet,
                 )
@@ -2124,7 +2577,7 @@ def _emit_alpha_signal_nudges(
             for idx, n in enumerate(tg_nudges, 1):
                 bundle_lines.append(f"{idx}. [{n['category']}] {n['title']}\n{n['body']}")
             try:
-                send_telegram_push(conn, "\n".join(bundle_lines), silent=quiet)
+                send_telegram_push(core_conn, "\n".join(bundle_lines), silent=quiet)
             except Exception:
                 pass
 

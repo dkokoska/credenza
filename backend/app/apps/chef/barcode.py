@@ -10,6 +10,7 @@ import requests
 
 from .db import (
     classify_aisle,
+    classify_pantry_category,
     get_cached_barcode,
     infer_pantry_location,
     normalize_barcode,
@@ -17,6 +18,12 @@ from .db import (
     upsert_cached_barcode,
 )
 from .ingest import _call_chef_vision_json, _image_bytes_to_jpeg
+from .pantry_nutrition import (
+    _fetch_usda_nutrition,
+    _lookup_local_nutrition,
+    empty_nutrition,
+    extract_off_nutrition,
+)
 
 _HEADERS = {
     "User-Agent": "CredenzaChef/1.0 (local-kitchen-inventory)",
@@ -86,13 +93,24 @@ def _infer_location_from_tags(tags: List[str], item_name: str, aisle: str) -> st
     return infer_pantry_location(item_name, aisle)
 
 
-def lookup_barcode_product(conn: sqlite3.Connection, raw_barcode: str) -> Dict[str, Any]:
+def lookup_barcode_product(
+    conn: sqlite3.Connection,
+    raw_barcode: str,
+    *,
+    force_refresh: bool = False,
+) -> Dict[str, Any]:
     code = normalize_barcode(raw_barcode)
     cached = get_cached_barcode(conn, code)
-    if cached is not None:
-        return {"found": True, "cached": True, **cached}
+    if cached is not None and not force_refresh:
+        needs_off_enrich = (
+            cached.get("source") == "openfoodfacts"
+            and cached.get("calories") is None
+            and not str(cached.get("nutrition_source") or "").strip()
+        )
+        if not needs_off_enrich:
+            return {"found": True, "cached": True, **cached}
 
-    # 1. Open Food Facts (keyless, fast, good food quantity & category tags)
+    # 1. Open Food Facts (keyless, fast, good food quantity, nutrition & category tags)
     try:
         resp = requests.get(
             f"https://world.openfoodfacts.org/api/v2/product/{code}.json",
@@ -116,12 +134,13 @@ def lookup_barcode_product(conn: sqlite3.Connection, raw_barcode: str) -> Dict[s
                     amt, unit = parse_product_quantity(str(prod.get("quantity") or ""))
                     aisle = classify_aisle(title)
                     cats = prod.get("categories_tags") or []
-                    location = _infer_location_from_tags(
-                        cats if isinstance(cats, list) else [],
-                        title,
-                        aisle,
-                    )
+                    cat_list = cats if isinstance(cats, list) else []
+                    location = _infer_location_from_tags(cat_list, title, aisle)
+                    pantry_cat = classify_pantry_category(title, tags=cat_list, aisle=aisle)
                     img = str(prod.get("image_front_small_url") or prod.get("image_url") or "").strip()
+                    nut = extract_off_nutrition(prod)
+                    if not nut.get("nutrition_source"):
+                        nut["nutrition_source"] = "none"
                     saved = upsert_cached_barcode(
                         conn,
                         barcode=code,
@@ -130,13 +149,19 @@ def lookup_barcode_product(conn: sqlite3.Connection, raw_barcode: str) -> Dict[s
                         amount=amt,
                         unit=unit,
                         aisle=aisle,
+                        category=pantry_cat,
                         location=location,
                         image_url=img,
                         source="openfoodfacts",
+                        **nut,
                     )
                     return {"found": True, "cached": False, **saved}
     except Exception:
         pass
+
+    # If we were only trying to enrich an existing cached OFF row and network failed, return cached row cleanly
+    if cached is not None and not force_refresh:
+        return {"found": True, "cached": True, **cached}
 
     # 2. UPCitemdb Trial API fallback (keyless, covers US grocery SKUs missed by OFF)
     try:
@@ -161,8 +186,11 @@ def lookup_barcode_product(conn: sqlite3.Connection, raw_barcode: str) -> Dict[s
                     aisle = classify_aisle(title)
                     cats = [str(first.get("category") or "")]
                     location = _infer_location_from_tags(cats, title, aisle)
+                    pantry_cat = classify_pantry_category(title, tags=cats, aisle=aisle)
                     imgs = first.get("images") or []
                     img = str(imgs[0]).strip() if isinstance(imgs, list) and imgs else ""
+                    nut = _fetch_usda_nutrition(title) or _lookup_local_nutrition(title) or empty_nutrition()
+                    nut.pop("category_hint", None)
                     saved = upsert_cached_barcode(
                         conn,
                         barcode=code,
@@ -171,9 +199,11 @@ def lookup_barcode_product(conn: sqlite3.Connection, raw_barcode: str) -> Dict[s
                         amount=amt,
                         unit=unit,
                         aisle=aisle,
+                        category=pantry_cat,
                         location=location,
                         image_url=img,
                         source="upcitemdb",
+                        **nut,
                     )
                     return {"found": True, "cached": False, **saved}
     except Exception:
@@ -188,9 +218,11 @@ def lookup_barcode_product(conn: sqlite3.Connection, raw_barcode: str) -> Dict[s
         "amount": 1.0,
         "unit": "",
         "aisle": "Other",
+        "category": "Other",
         "location": "Pantry",
         "image_url": "",
         "source": "not_found",
+        **empty_nutrition(),
     }
 
 
@@ -242,6 +274,7 @@ def extract_barcode_from_photo(
     amt, unit = parse_product_quantity(vision_qty)
     title = _clean_product_title(vision_name, vision_brand)
     aisle = classify_aisle(title) if title else "Other"
+    pantry_cat = classify_pantry_category(title, aisle=aisle) if title else "Other"
     return {
         "found": False,
         "cached": False,
@@ -251,8 +284,10 @@ def extract_barcode_from_photo(
         "amount": amt,
         "unit": unit,
         "aisle": aisle,
+        "category": pantry_cat,
         "location": infer_pantry_location(title, aisle) if title else "Pantry",
         "image_url": "",
         "source": f"vision:{model_used}",
         "model_used": model_used,
+        **empty_nutrition(),
     }

@@ -118,6 +118,7 @@ class SidequestAiGenerateRequest(BaseModel):
     game_name: str = Field(..., min_length=1, max_length=100)
     genre: str = Field(default="", max_length=100)
     focus_notes: str = Field(default="", max_length=400)
+    guide_url: str = Field(default="", max_length=600)
     local_only: bool = False
 
 
@@ -708,6 +709,7 @@ class SidequestLibraryBulkRequest(BaseModel):
 class SidequestPromoteRequest(BaseModel):
     mode: str = "manual"
     focus_notes: str = ""
+    guide_url: str = ""
     local_only: bool = False
 
 

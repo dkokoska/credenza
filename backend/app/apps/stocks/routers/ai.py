@@ -14,7 +14,7 @@ from ..ai import (
     get_cached_peer_comparison,
     get_cached_stock_memo,
 )
-from ....core.database import get_connection
+from ..db import get_alpha_connection as get_connection
 from ..models import (
     AiBriefRequest,
     CopilotRequest,
@@ -95,10 +95,10 @@ def update_morning_brief_intraday(payload: AiBriefRequest = AiBriefRequest()):
 
 
 @router.get("/memo/{symbol}", response_model=Optional[StockMemoResponse])
-def read_cached_memo(symbol: str):
+def read_cached_memo(symbol: str, lens: str = Query(default="balanced")):
     conn = get_connection()
     try:
-        return get_cached_stock_memo(conn, symbol)
+        return get_cached_stock_memo(conn, symbol, lens=lens)
     finally:
         conn.close()
 
@@ -112,9 +112,23 @@ def create_stock_memo(symbol: str, payload: AiBriefRequest = AiBriefRequest()):
             symbol,
             force_refresh=payload.force_refresh,
             local_only=payload.local_only,
+            lens=payload.lens,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.get("/conflicts/{symbol}")
+def read_stock_signal_conflicts(symbol: str):
+    from ..ai import compute_signal_conflicts
+
+    conn = get_connection()
+    try:
+        return compute_signal_conflicts(conn, symbol)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
     finally:
         conn.close()
 

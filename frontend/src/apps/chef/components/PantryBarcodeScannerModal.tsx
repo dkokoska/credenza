@@ -17,7 +17,7 @@ import {
   X,
 } from "lucide-react";
 import { chefApi } from "../api";
-import type { BarcodeLookupResult, PantryItem } from "../types";
+import { PANTRY_CATEGORIES, type BarcodeLookupResult, type PantryItem } from "../types";
 import { formatKitchenAmount } from "../utils";
 
 interface Props {
@@ -103,6 +103,16 @@ export const PantryBarcodeScannerModal: React.FC<Props> = ({
     unit: string;
     location: string;
     aisle: string;
+    category: string;
+    serving_size: string;
+    calories: number | null;
+    protein_g: number | null;
+    carbs_g: number | null;
+    fat_g: number | null;
+    fiber_g: number | null;
+    sugar_g: number | null;
+    sodium_mg: number | null;
+    nutrition_source: string;
     expires_on: string;
     image_url: string;
     source: string;
@@ -175,6 +185,16 @@ export const PantryBarcodeScannerModal: React.FC<Props> = ({
       unit?: string;
       location?: string;
       aisle?: string;
+      category?: string;
+      serving_size?: string;
+      calories?: number | null;
+      protein_g?: number | null;
+      carbs_g?: number | null;
+      fat_g?: number | null;
+      fiber_g?: number | null;
+      sugar_g?: number | null;
+      sodium_mg?: number | null;
+      nutrition_source?: string;
       expires_on?: string;
       remember_barcode?: boolean;
       cached?: boolean;
@@ -189,6 +209,16 @@ export const PantryBarcodeScannerModal: React.FC<Props> = ({
         unit: payload.unit || "",
         location: effectiveLocation,
         aisle: payload.aisle,
+        category: payload.category,
+        serving_size: payload.serving_size,
+        calories: payload.calories,
+        protein_g: payload.protein_g,
+        carbs_g: payload.carbs_g,
+        fat_g: payload.fat_g,
+        fiber_g: payload.fiber_g,
+        sugar_g: payload.sugar_g,
+        sodium_mg: payload.sodium_mg,
+        nutrition_source: payload.nutrition_source,
         expires_on: payload.expires_on ? payload.expires_on : undefined,
         remember_barcode: payload.remember_barcode ?? true,
       });
@@ -221,6 +251,16 @@ export const PantryBarcodeScannerModal: React.FC<Props> = ({
           unit: res.unit || "",
           location: res.location || "Pantry",
           aisle: res.aisle,
+          category: res.category,
+          serving_size: res.serving_size,
+          calories: res.calories ?? null,
+          protein_g: res.protein_g ?? null,
+          carbs_g: res.carbs_g ?? null,
+          fat_g: res.fat_g ?? null,
+          fiber_g: res.fiber_g ?? null,
+          sugar_g: res.sugar_g ?? null,
+          sodium_mg: res.sodium_mg ?? null,
+          nutrition_source: res.nutrition_source,
           cached: res.cached,
           remember_barcode: false,
         });
@@ -244,6 +284,16 @@ export const PantryBarcodeScannerModal: React.FC<Props> = ({
             ? res.location
             : "Pantry",
         aisle: res.aisle || "Other",
+        category: res.category || "Other",
+        serving_size: res.serving_size || "",
+        calories: res.calories ?? null,
+        protein_g: res.protein_g ?? null,
+        carbs_g: res.carbs_g ?? null,
+        fat_g: res.fat_g ?? null,
+        fiber_g: res.fiber_g ?? null,
+        sugar_g: res.sugar_g ?? null,
+        sodium_mg: res.sodium_mg ?? null,
+        nutrition_source: res.nutrition_source || "",
         expires_on: "",
         image_url: res.image_url || "",
         source: res.source || "manual",
@@ -488,6 +538,16 @@ export const PantryBarcodeScannerModal: React.FC<Props> = ({
         unit: reviewItem.unit.trim(),
         location: reviewItem.location,
         aisle: reviewItem.aisle,
+        category: reviewItem.category,
+        serving_size: reviewItem.serving_size,
+        calories: reviewItem.calories,
+        protein_g: reviewItem.protein_g,
+        carbs_g: reviewItem.carbs_g,
+        fat_g: reviewItem.fat_g,
+        fiber_g: reviewItem.fiber_g,
+        sugar_g: reviewItem.sugar_g,
+        sodium_mg: reviewItem.sodium_mg,
+        nutrition_source: reviewItem.nutrition_source,
         expires_on: reviewItem.expires_on.trim(),
         remember_barcode: Boolean(reviewItem.barcode),
         cached: false,
@@ -841,15 +901,31 @@ export const PantryBarcodeScannerModal: React.FC<Props> = ({
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <input
-                  type="date"
-                  value={reviewItem.expires_on}
-                  onChange={(e) =>
-                    setReviewItem((prev) => (prev ? { ...prev, expires_on: e.target.value } : prev))
-                  }
-                  title="Optional expiration date"
-                  className="px-2.5 py-1.5 rounded-xl bg-slate-950 border border-slate-700 text-xs text-slate-200"
-                />
+                <div className="flex flex-wrap items-center gap-2">
+                  <select
+                    value={reviewItem.category}
+                    onChange={(e) =>
+                      setReviewItem((prev) => (prev ? { ...prev, category: e.target.value } : prev))
+                    }
+                    className="px-2.5 py-1.5 rounded-xl bg-slate-950 border border-slate-700 text-xs text-slate-200"
+                    title="Pantry category"
+                  >
+                    {PANTRY_CATEGORIES.map((cat) => (
+                      <option key={cat} value={cat}>
+                        {cat}
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    type="date"
+                    value={reviewItem.expires_on}
+                    onChange={(e) =>
+                      setReviewItem((prev) => (prev ? { ...prev, expires_on: e.target.value } : prev))
+                    }
+                    title="Optional expiration date"
+                    className="px-2.5 py-1.5 rounded-xl bg-slate-950 border border-slate-700 text-xs text-slate-200"
+                  />
+                </div>
                 <button
                   type="submit"
                   className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs flex items-center gap-1.5"
@@ -858,6 +934,20 @@ export const PantryBarcodeScannerModal: React.FC<Props> = ({
                   {reviewItem.barcode ? "Stock & Remember Barcode" : "Stock Item"}
                 </button>
               </div>
+              {reviewItem.calories != null && (
+                <div className="flex flex-wrap items-center gap-2 px-2.5 py-1.5 rounded-xl bg-slate-950/70 border border-slate-800 text-[11px] text-slate-300 tabular-nums">
+                  <span className="font-semibold text-amber-300">{reviewItem.calories} kcal</span>
+                  <span>·</span>
+                  <span>{reviewItem.protein_g ?? "—"}g P</span>
+                  <span>·</span>
+                  <span>{reviewItem.carbs_g ?? "—"}g C</span>
+                  <span>·</span>
+                  <span>{reviewItem.fat_g ?? "—"}g F</span>
+                  {reviewItem.serving_size && (
+                    <span className="text-slate-500">per {reviewItem.serving_size}</span>
+                  )}
+                </div>
+              )}
             </form>
           )}
 

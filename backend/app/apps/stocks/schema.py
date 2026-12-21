@@ -451,6 +451,49 @@ def init_schema(conn: sqlite3.Connection) -> None:
             cross_asset_score INTEGER,
             payload_json TEXT NOT NULL DEFAULT '{}'
         );
+
+        CREATE TABLE IF NOT EXISTS signal_ledger (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            source TEXT NOT NULL,
+            symbol TEXT NOT NULL,
+            signal_date TEXT NOT NULL,
+            action TEXT NOT NULL,
+            direction TEXT NOT NULL DEFAULT 'long',
+            conviction TEXT NOT NULL DEFAULT 'Medium',
+            lens TEXT NOT NULL DEFAULT 'balanced',
+            entry_price REAL,
+            stop_loss REAL,
+            target_price REAL,
+            rationale TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            UNIQUE(source, symbol, signal_date, lens)
+        );
+        CREATE INDEX IF NOT EXISTS idx_signal_ledger_symbol_date ON signal_ledger(symbol, signal_date DESC);
+
+        CREATE TABLE IF NOT EXISTS investment_theses (
+            symbol TEXT PRIMARY KEY,
+            entry_price REAL,
+            opened_at TEXT NOT NULL,
+            thesis_summary TEXT NOT NULL DEFAULT '',
+            assumptions_json TEXT NOT NULL DEFAULT '[]',
+            invalidation_rule TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'active',
+            last_reviewed_at TEXT,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS thesis_checkpoints (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            symbol TEXT NOT NULL,
+            horizon TEXT NOT NULL,
+            review_date TEXT NOT NULL,
+            price_at_review REAL,
+            return_since_entry_pct REAL,
+            verdict TEXT NOT NULL DEFAULT 'Intact',
+            notes TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_thesis_checkpoints_sym ON thesis_checkpoints(symbol, review_date DESC);
         """
     )
 
@@ -610,6 +653,22 @@ def save_settings(conn: sqlite3.Connection, payload: Dict[str, Any], commit: boo
                 "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                 (json.dumps(str(payload["gemini_api_key"])),),
             )
+        else:
+            from ...core import database as _core_db
+
+            core_conn = _core_db.get_connection()
+            try:
+                if core_conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'core_settings'"
+                ).fetchone() is not None:
+                    core_conn.execute(
+                        "INSERT INTO core_settings (key, value) VALUES ('gemini_api_key', ?) "
+                        "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                        (json.dumps(str(payload["gemini_api_key"])),),
+                    )
+                    core_conn.commit()
+            finally:
+                core_conn.close()
 
     if "refresh_interval_minutes" in payload and payload["refresh_interval_minutes"] is not None:
         has_core = conn.execute(
@@ -629,6 +688,29 @@ def save_settings(conn: sqlite3.Connection, payload: Dict[str, Any], commit: boo
                 )
             except Exception:
                 pass
+        else:
+            from ...core import database as _core_db
+
+            core_conn = _core_db.get_connection()
+            try:
+                if core_conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'core_settings'"
+                ).fetchone() is not None:
+                    mins = max(1, int(payload["refresh_interval_minutes"]))
+                    sec = max(60, min(14400, mins * 60))
+                    core_cfg = get_core_settings(core_conn)
+                    intervals = dict(core_cfg.get("job_intervals_sec") or {})
+                    intervals["stocks_watchlist_refresh"] = sec
+                    core_conn.execute(
+                        "INSERT INTO core_settings (key, value) VALUES ('job_intervals_sec', ?) "
+                        "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                        (json.dumps(intervals),),
+                    )
+                    core_conn.commit()
+            except Exception:
+                pass
+            finally:
+                core_conn.close()
 
     if commit:
         conn.commit()

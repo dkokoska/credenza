@@ -1,8 +1,12 @@
+from datetime import date
+import os
+import sqlite3
+import tempfile
 from typing import List, Optional
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Response
 
-from ....core.database import get_connection
+from ..db import get_alpha_connection as get_connection
 from ..models import (
     AiBriefRequest,
     ClosedTradesScorecardResponse,
@@ -11,6 +15,8 @@ from ..models import (
     PortfolioCashFlowRequest,
     PortfolioCashUpdate,
     PortfolioCorrelationResponse,
+    PortfolioCsvImportRequest,
+    PortfolioCsvImportResponse,
     PortfolioHistoryResponse,
     PortfolioHoldingCreate,
     PortfolioHoldingUpdate,
@@ -31,12 +37,14 @@ from ..portfolio import (
     delete_transaction,
     execute_portfolio_swap,
     execute_trade,
+    export_portfolio_csv,
     generate_portfolio_review,
     get_cached_portfolio_review,
     get_closed_trades_scorecard,
     get_portfolio_correlation,
     get_portfolio_history,
     get_portfolio_summary,
+    import_portfolio_csv,
     list_transactions,
     simulate_portfolio_swap,
     update_holding,
@@ -63,6 +71,67 @@ def read_portfolio(
         )
     finally:
         conn.close()
+
+
+@router.get("/export.csv")
+def export_portfolio_holdings_csv():
+    conn = get_connection()
+    try:
+        csv_body = export_portfolio_csv(conn)
+        return Response(
+            content=csv_body,
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": 'attachment; filename="alpha-portfolio.csv"'},
+        )
+    finally:
+        conn.close()
+
+
+@router.post("/import-csv", response_model=PortfolioCsvImportResponse)
+def import_portfolio_holdings_csv(payload: PortfolioCsvImportRequest):
+    conn = get_connection()
+    try:
+        return import_portfolio_csv(
+            conn,
+            payload.csv_text,
+            mode=payload.mode,
+            adjust_cash=payload.adjust_cash,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.get("/backup.db")
+def download_alpha_sqlite_backup():
+    tmp_path: Optional[str] = None
+    src_conn = get_connection()
+    dst_conn: Optional[sqlite3.Connection] = None
+    try:
+        fd, tmp_path = tempfile.mkstemp(prefix="alpha-backup-", suffix=".db")
+        os.close(fd)
+        dst_conn = sqlite3.connect(tmp_path)
+        src_conn.backup(dst_conn)
+        dst_conn.close()
+        dst_conn = None
+        with open(tmp_path, "rb") as fh:
+            db_bytes = fh.read()
+        stamp = date.today().isoformat()
+        return Response(
+            content=db_bytes,
+            media_type="application/octet-stream",
+            headers={"Content-Disposition": f'attachment; filename="alpha-backup-{stamp}.db"'},
+        )
+    finally:
+        if dst_conn is not None:
+            dst_conn.close()
+        src_conn.close()
+        if tmp_path and os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
 
 
 @router.post("/holdings", response_model=PortfolioSummaryResponse)
@@ -304,6 +373,169 @@ def create_portfolio_review(payload: AiBriefRequest = AiBriefRequest()):
             conn,
             force_refresh=payload.force_refresh,
             local_only=payload.local_only,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+from pydantic import BaseModel, Field
+from typing import Dict
+
+
+class RebalanceTargetsRequest(BaseModel):
+    target_weights: Dict[str, float] = Field(default_factory=dict)
+    stage_buys_to_prebuy: bool = False
+
+
+class ThesisUpsertRequest(BaseModel):
+    thesis_summary: str = ""
+    assumptions: List[str] = Field(default_factory=list)
+    invalidation_rule: str = ""
+    entry_price: Optional[float] = None
+    status: str = "active"
+
+
+class ThesisCheckpointRequest(BaseModel):
+    horizon: str = "Ad-hoc"
+    verdict: str = "Intact"
+    notes: str = ""
+
+
+@router.get("/risk-xray")
+def read_portfolio_risk_xray(period: str = Query(default="1Y")):
+    from ..quant_lab import compute_portfolio_risk_xray
+
+    conn = get_connection()
+    try:
+        return compute_portfolio_risk_xray(conn, period=period)
+    finally:
+        conn.close()
+
+
+@router.get("/brinson")
+def read_portfolio_brinson(period: str = Query(default="1Y")):
+    from ..quant_lab import compute_brinson_attribution
+
+    conn = get_connection()
+    try:
+        return compute_brinson_attribution(conn, period=period)
+    finally:
+        conn.close()
+
+
+@router.post("/rebalance/preview")
+def preview_rebalance_endpoint(payload: RebalanceTargetsRequest):
+    from ..quant_lab import preview_portfolio_rebalance
+
+    conn = get_connection()
+    try:
+        return preview_portfolio_rebalance(conn, payload.target_weights)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.post("/rebalance/apply")
+def apply_rebalance_endpoint(payload: RebalanceTargetsRequest):
+    from ..quant_lab import apply_rebalance_targets
+
+    conn = get_connection()
+    try:
+        return apply_rebalance_targets(
+            conn,
+            payload.target_weights,
+            stage_buys_to_prebuy=payload.stage_buys_to_prebuy,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.get("/shadow-account")
+def read_shadow_account(timeframe: str = Query(default="all")):
+    from ..quant_lab import compute_shadow_account
+
+    conn = get_connection()
+    try:
+        return compute_shadow_account(conn, timeframe=timeframe)
+    finally:
+        conn.close()
+
+
+@router.get("/theses")
+def read_holding_thesis_statuses():
+    from ..theses import list_holding_thesis_statuses
+
+    conn = get_connection()
+    try:
+        return list_holding_thesis_statuses(conn)
+    finally:
+        conn.close()
+
+
+@router.get("/theses/{symbol}")
+def read_symbol_thesis(symbol: str):
+    from ..theses import get_thesis_for_symbol
+
+    conn = get_connection()
+    try:
+        return get_thesis_for_symbol(conn, symbol)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.put("/theses/{symbol}")
+def save_symbol_thesis(symbol: str, payload: ThesisUpsertRequest):
+    from ..theses import upsert_thesis
+
+    conn = get_connection()
+    try:
+        return upsert_thesis(
+            conn,
+            symbol,
+            thesis_summary=payload.thesis_summary,
+            assumptions=payload.assumptions,
+            invalidation_rule=payload.invalidation_rule,
+            entry_price=payload.entry_price,
+            status=payload.status,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.post("/theses/{symbol}/seed-memo")
+def seed_symbol_thesis_from_memo(symbol: str):
+    from ..theses import seed_thesis_from_cached_memo
+
+    conn = get_connection()
+    try:
+        return seed_thesis_from_cached_memo(conn, symbol)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.post("/theses/{symbol}/checkpoints")
+def create_symbol_thesis_checkpoint(symbol: str, payload: ThesisCheckpointRequest):
+    from ..theses import add_thesis_checkpoint
+
+    conn = get_connection()
+    try:
+        return add_thesis_checkpoint(
+            conn,
+            symbol,
+            horizon=payload.horizon,
+            verdict=payload.verdict,
+            notes=payload.notes,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))

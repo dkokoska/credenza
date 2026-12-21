@@ -6,6 +6,7 @@ import { FolderTabShell } from "../../core/components/FolderTabBar";
 import { StandardAgentWorkspace } from "../../core/components/StandardAgentWorkspace";
 import { api } from "./api";
 import { AcademyMetricDrawer, type AcademyMetricContext } from "./components/AcademyMetricDrawer";
+import { AlphaCommandPalette } from "./components/AlphaCommandPalette";
 import { BenchmarkBar } from "./components/BenchmarkBar";
 import { PreBuyDrawer } from "./components/PreBuyDrawer";
 import { SwapSimulatorModal, type SwapSimulatorSeed } from "./components/SwapSimulatorModal";
@@ -1029,6 +1030,13 @@ export const StocksApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
           showToast("ok", `Staged ${symbol} in Antechamber`);
           void loadAlerts();
         }}
+      />
+
+      <AlphaCommandPalette
+        watchlist={stocks}
+        holdings={Object.values(ownedMap)}
+        onNavigateHash={onNavigateHash}
+        onSelectStock={openStockDetail}
       />
     </>
   );

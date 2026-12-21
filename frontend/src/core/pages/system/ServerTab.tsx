@@ -28,7 +28,12 @@ function formatUptime(sec: number): string {
   return `${rem}s`;
 }
 
-export const ServerTab: React.FC = () => {
+interface ServerTabProps {
+  standaloneAlpha?: boolean;
+}
+
+export const ServerTab: React.FC<ServerTabProps> = ({ standaloneAlpha = false }) => {
+  const isAlphaOnly = standaloneAlpha || import.meta.env.VITE_ALPHA_STANDALONE === "true";
   const [status, setStatus] = useState<ServerStatusResponse | null>(null);
   const [logs, setLogs] = useState<ServerLogsResponse | null>(null);
   const [logTab, setLogTab] = useState<"stderr" | "stdout" | "control">("stderr");
@@ -74,7 +79,11 @@ export const ServerTab: React.FC = () => {
       const res = await coreApi.triggerServerAction({ action, force: forceKill });
       if (action === "stop") {
         setPhase("stopped");
-        setPhaseMsg("Credenza server stopped cleanly. Run .\\start.ps1 on the host PC to start it again.");
+        setPhaseMsg(
+          isAlphaOnly
+            ? "Alpha server stopped cleanly. Run .\\start-alpha.ps1 (or ./start-alpha.sh) on the host PC to start it again."
+            : "Credenza server stopped cleanly. Run .\\start.ps1 on the host PC to start it again."
+        );
         return;
       }
 
@@ -182,9 +191,13 @@ export const ServerTab: React.FC = () => {
           <div className="flex items-center gap-2.5">
             <Server className="w-4 h-4 text-cyan-400 shrink-0" />
             <div>
-              <h2 className="text-sm font-semibold text-slate-100">Credenza Server Runtime</h2>
+              <h2 className="text-sm font-semibold text-slate-100">
+                {isAlphaOnly ? "Alpha Server Runtime" : "Credenza Server Runtime"}
+              </h2>
               <p className="text-[11px] text-slate-400">
-                Manage the unified FastAPI + Vite LAN server and background job engine
+                {isAlphaOnly
+                  ? "Manage the Standalone Alpha FastAPI server and background job engine"
+                  : "Manage the unified FastAPI + Vite LAN server and background job engine"}
               </p>
             </div>
           </div>

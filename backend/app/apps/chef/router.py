@@ -23,6 +23,7 @@ from .ai_chef import (
     remix_recipe,
 )
 from .barcode import extract_barcode_from_photo, lookup_barcode_product
+from .pantry_nutrition import backfill_pantry_nutrition, lookup_pantry_nutrition
 from .dataset_import import (
     import_dataset_source,
     preview_dataset_source,
@@ -1333,6 +1334,7 @@ def read_school_reference():
 @router.get("/pantry", response_model=List[PantryItem])
 def read_pantry_items(
     location: str = Query(default="all"),
+    category: str = Query(default="all"),
     expiring_within_days: Optional[int] = Query(default=None),
 ):
     conn = get_chef_connection()
@@ -1340,6 +1342,7 @@ def read_pantry_items(
         return list_pantry_items(
             conn,
             location=location,
+            category=category,
             expiring_within_days=expiring_within_days,
         )
     finally:
@@ -1350,6 +1353,42 @@ def read_pantry_items(
 def create_pantry_item_endpoint(payload: PantryItemCreate):
     conn = get_chef_connection()
     try:
+        nut: Dict[str, Any] = {
+            "serving_size": payload.serving_size,
+            "calories": payload.calories,
+            "protein_g": payload.protein_g,
+            "carbs_g": payload.carbs_g,
+            "fat_g": payload.fat_g,
+            "fiber_g": payload.fiber_g,
+            "sugar_g": payload.sugar_g,
+            "sodium_mg": payload.sodium_mg,
+            "nutrition_source": payload.nutrition_source,
+        }
+        inferred_cat = payload.category
+        inferred_bc = payload.barcode
+        if payload.auto_nutrition and payload.calories is None:
+            found = lookup_pantry_nutrition(
+                conn,
+                item_name=payload.item_name,
+                barcode=payload.barcode or "",
+            )
+            if not inferred_cat:
+                inferred_cat = found.get("category") or None
+            if not inferred_bc:
+                inferred_bc = str(found.get("barcode") or "")
+            if found.get("calories") is not None:
+                for k in (
+                    "serving_size",
+                    "calories",
+                    "protein_g",
+                    "carbs_g",
+                    "fat_g",
+                    "fiber_g",
+                    "sugar_g",
+                    "sodium_mg",
+                    "nutrition_source",
+                ):
+                    nut[k] = found.get(k) if found.get(k) is not None else nut.get(k)
         return add_or_merge_pantry_item(
             conn,
             item_name=payload.item_name,
@@ -1357,6 +1396,17 @@ def create_pantry_item_endpoint(payload: PantryItemCreate):
             unit=payload.unit,
             location=payload.location,
             aisle=payload.aisle,
+            category=inferred_cat,
+            barcode=inferred_bc,
+            serving_size=str(nut.get("serving_size") or ""),
+            calories=nut.get("calories"),
+            protein_g=nut.get("protein_g"),
+            carbs_g=nut.get("carbs_g"),
+            fat_g=nut.get("fat_g"),
+            fiber_g=nut.get("fiber_g"),
+            sugar_g=nut.get("sugar_g"),
+            sodium_mg=nut.get("sodium_mg"),
+            nutrition_source=str(nut.get("nutrition_source") or ""),
             expires_on=payload.expires_on,
             notes=payload.notes,
         )
@@ -1381,6 +1431,39 @@ def lookup_pantry_barcode_endpoint(barcode: str):
 def stock_pantry_barcode_endpoint(payload: BarcodeStockRequest):
     conn = get_chef_connection()
     try:
+        nut: Dict[str, Any] = {
+            "serving_size": payload.serving_size,
+            "calories": payload.calories,
+            "protein_g": payload.protein_g,
+            "carbs_g": payload.carbs_g,
+            "fat_g": payload.fat_g,
+            "fiber_g": payload.fiber_g,
+            "sugar_g": payload.sugar_g,
+            "sodium_mg": payload.sodium_mg,
+            "nutrition_source": payload.nutrition_source,
+        }
+        inferred_cat = payload.category
+        if payload.calories is None:
+            found = lookup_pantry_nutrition(
+                conn,
+                item_name=payload.item_name,
+                barcode=payload.barcode or "",
+            )
+            if not inferred_cat:
+                inferred_cat = found.get("category") or None
+            if found.get("calories") is not None:
+                for k in (
+                    "serving_size",
+                    "calories",
+                    "protein_g",
+                    "carbs_g",
+                    "fat_g",
+                    "fiber_g",
+                    "sugar_g",
+                    "sodium_mg",
+                    "nutrition_source",
+                ):
+                    nut[k] = found.get(k) if found.get(k) is not None else nut.get(k)
         cached = False
         if payload.remember_barcode and (payload.barcode or "").strip():
             upsert_cached_barcode(
@@ -1391,8 +1474,18 @@ def stock_pantry_barcode_endpoint(payload: BarcodeStockRequest):
                 amount=payload.amount,
                 unit=payload.unit,
                 aisle=payload.aisle,
+                category=inferred_cat,
                 location=payload.location,
                 source="manual",
+                serving_size=str(nut.get("serving_size") or ""),
+                calories=nut.get("calories"),
+                protein_g=nut.get("protein_g"),
+                carbs_g=nut.get("carbs_g"),
+                fat_g=nut.get("fat_g"),
+                fiber_g=nut.get("fiber_g"),
+                sugar_g=nut.get("sugar_g"),
+                sodium_mg=nut.get("sodium_mg"),
+                nutrition_source=str(nut.get("nutrition_source") or ""),
             )
             cached = True
         item = add_or_merge_pantry_item(
@@ -1402,12 +1495,71 @@ def stock_pantry_barcode_endpoint(payload: BarcodeStockRequest):
             unit=payload.unit,
             location=payload.location,
             aisle=payload.aisle,
+            category=inferred_cat,
+            barcode=(payload.barcode or "").strip(),
+            serving_size=str(nut.get("serving_size") or ""),
+            calories=nut.get("calories"),
+            protein_g=nut.get("protein_g"),
+            carbs_g=nut.get("carbs_g"),
+            fat_g=nut.get("fat_g"),
+            fiber_g=nut.get("fiber_g"),
+            sugar_g=nut.get("sugar_g"),
+            sodium_mg=nut.get("sodium_mg"),
+            nutrition_source=str(nut.get("nutrition_source") or ""),
             expires_on=payload.expires_on,
             notes=payload.notes,
         )
         return {"pantry_item": item, "cached": cached}
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.post("/pantry/nutrition/backfill")
+def backfill_pantry_nutrition_endpoint(force: bool = Query(default=False)):
+    conn = get_chef_connection()
+    try:
+        return backfill_pantry_nutrition(conn, force=force)
+    finally:
+        conn.close()
+
+
+@router.post("/pantry/{item_id}/nutrition/refresh", response_model=PantryItem)
+def refresh_pantry_nutrition_endpoint(item_id: int):
+    conn = get_chef_connection()
+    try:
+        row = conn.execute("SELECT * FROM chef_pantry_items WHERE id = ?", (item_id,)).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail=f"Pantry item #{item_id} not found")
+        found = lookup_pantry_nutrition(
+            conn,
+            item_name=str(row["item_name"] or ""),
+            barcode=str(row["barcode"] or ""),
+            force_remote=True,
+        )
+        patch: Dict[str, Any] = {}
+        cur_cat = str(row["category"] or "").strip()
+        new_cat = str(found.get("category") or "").strip()
+        if (not cur_cat or cur_cat == "Other") and new_cat and new_cat != "Other":
+            patch["category"] = new_cat
+        if found.get("barcode") and not row["barcode"]:
+            patch["barcode"] = str(found["barcode"])
+        if found.get("calories") is not None:
+            for k in (
+                "serving_size",
+                "calories",
+                "protein_g",
+                "carbs_g",
+                "fat_g",
+                "fiber_g",
+                "sugar_g",
+                "sodium_mg",
+                "nutrition_source",
+            ):
+                patch[k] = found.get(k)
+        updated = update_pantry_item(conn, item_id, patch) if patch else chef_db._row_to_pantry_item(row)
+        return updated
     finally:
         conn.close()
 

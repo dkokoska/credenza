@@ -527,6 +527,11 @@ export interface MacroPredictionMarketItem {
   category: string;
   probability_pct?: number | null;
   volume_usd?: number | null;
+  ticker?: string | null;
+  volume_24h_usd?: number | null;
+  open_interest_usd?: number | null;
+  close_time?: string | null;
+  subtitle?: string | null;
 }
 
 export interface MacroCftcPositionItem {
@@ -790,6 +795,11 @@ export interface WsjArticle {
   category: string;
   publisher: string;
   tickers: string[];
+  relevance_tier?: "direct" | "sector" | "macro" | string | null;
+  relevance_score?: number | null;
+  relevance_reason?: string | null;
+  matched_sectors?: string[];
+  date_unknown?: boolean;
 }
 
 export interface NewsFeedResponse {
@@ -906,15 +916,43 @@ export interface MorningBriefResponse {
   last_updated_at?: string | null;
 }
 
+export type MemoLens = "balanced" | "core_compounder" | "tactical_swing" | "event_catalyst";
+
+export interface SignalConflictPillar {
+  pillar: string;
+  stance: "bullish" | "bearish" | "neutral" | string;
+  detail: string;
+}
+
+export interface SignalConflictItem {
+  pair: string;
+  severity: "high" | "medium" | string;
+  summary: string;
+}
+
+export interface StockSignalConflictsResponse {
+  symbol: string;
+  alignment: "Aligned" | "Mixed" | "Conflicted" | string;
+  agreement_score: number;
+  bullish_count: number;
+  bearish_count: number;
+  neutral_count: number;
+  pillars: SignalConflictPillar[];
+  conflicts: SignalConflictItem[];
+}
+
 export interface StockMemoResponse {
   symbol: string;
   verdict: string;
   conviction: string;
+  lens?: MemoLens | string;
   executive_summary: string;
   bull_case: string[];
   bear_case: string[];
   catalyst_watch: string[];
   entry_timing: string;
+  conflict_reconciliation?: string;
+  signal_conflicts?: StockSignalConflictsResponse | null;
   model_used: string;
   generated_at: string;
 }
@@ -1243,6 +1281,13 @@ export interface PortfolioAiReviewResponse {
   action_tickers: string[];
   model_used: string;
   generated_at: string;
+}
+
+export interface PortfolioCsvImportResponse {
+  imported_count: number;
+  skipped_count: number;
+  warnings: string[];
+  summary: PortfolioSummaryResponse;
 }
 
 export interface LocalTickerSignal {
@@ -1608,6 +1653,66 @@ export interface PreBuyScorecardResponse {
   outcomes: PreBuyPromoteOutcome[];
 }
 
+export interface SignalBacktestRow {
+  id: number;
+  source: string;
+  symbol: string;
+  signal_date: string;
+  action: string;
+  direction: "long" | "short" | "neutral" | string;
+  conviction: string;
+  lens: string;
+  entry_price?: number | null;
+  stop_loss?: number | null;
+  target_price?: number | null;
+  rationale: string;
+  ret_5d_pct?: number | null;
+  ret_14d_pct?: number | null;
+  ret_30d_pct?: number | null;
+  alpha_5d_pct?: number | null;
+  alpha_14d_pct?: number | null;
+  alpha_30d_pct?: number | null;
+  latest_return_pct?: number | null;
+  days_elapsed: number;
+  path_outcome: "target_hit" | "stop_hit" | "expired" | "open" | string;
+  exit_price?: number | null;
+  exit_date?: string | null;
+  path_return_pct?: number | null;
+}
+
+export interface SignalBacktestAttribution {
+  label: string;
+  count: number;
+  directional_count: number;
+  evaluated_14d: number;
+  win_rate_14d_pct?: number | null;
+  avg_return_14d_pct?: number | null;
+  avg_alpha_14d_pct?: number | null;
+  target_hits: number;
+  stop_hits: number;
+}
+
+export interface SignalBacktestResponse {
+  generated_at: string;
+  total_signals: number;
+  directional_signals: number;
+  evaluated_14d: number;
+  resolved_paths: number;
+  win_rate_5d_pct?: number | null;
+  win_rate_14d_pct?: number | null;
+  win_rate_30d_pct?: number | null;
+  avg_return_14d_pct?: number | null;
+  avg_alpha_14d_pct?: number | null;
+  target_hit_rate_pct?: number | null;
+  stop_hit_rate_pct?: number | null;
+  profit_factor?: number | null;
+  max_win_streak: number;
+  max_loss_streak: number;
+  by_source: SignalBacktestAttribution[];
+  by_verdict: SignalBacktestAttribution[];
+  signals: SignalBacktestRow[];
+}
+
 export interface PreBuyTradeImpactResponse {
   symbol: string;
   sector?: string | null;
@@ -1663,6 +1768,171 @@ export interface PreBuyAiRankResponse {
   brief_regime?: string | null;
   tactical_regime?: string | null;
   tactical_score?: number | null;
+}
+
+export interface RiskXRayAsset {
+  symbol: string;
+  name: string;
+  weight_pct: number;
+  annualized_vol_pct: number;
+  risk_contribution_pct: number;
+  risk_share_pct: number;
+  is_hedge: boolean;
+}
+
+export interface DrawdownEpisode {
+  peak_date: string;
+  trough_date: string;
+  recovery_date?: string | null;
+  drawdown_pct: number;
+  duration_days: number;
+}
+
+export interface PortfolioRiskXRayResponse {
+  period: string;
+  sample_days: number;
+  annualized_vol_pct?: number | null;
+  var_95_daily_pct?: number | null;
+  cvar_95_daily_pct?: number | null;
+  sharpe_ratio?: number | null;
+  max_drawdown_pct?: number | null;
+  assets: RiskXRayAsset[];
+  drawdown_episodes: DrawdownEpisode[];
+  risk_warnings: string[];
+  updated_at: string;
+}
+
+export interface BrinsonSectorRow {
+  sector: string;
+  etf: string;
+  portfolio_weight_pct: number;
+  benchmark_weight_pct: number;
+  portfolio_return_pct: number;
+  benchmark_return_pct: number;
+  allocation_pct: number;
+  selection_pct: number;
+  interaction_pct: number;
+  total_effect_pct: number;
+}
+
+export interface PortfolioBrinsonResponse {
+  period: string;
+  portfolio_return_pct: number;
+  benchmark_return_pct: number;
+  active_return_pct: number;
+  total_allocation_pct: number;
+  total_selection_pct: number;
+  total_interaction_pct: number;
+  sectors: BrinsonSectorRow[];
+  updated_at: string;
+}
+
+export interface RebalanceRow {
+  symbol: string;
+  name: string;
+  price: number;
+  market_value: number;
+  current_weight_pct: number;
+  target_weight_pct: number;
+  drift_pct: number;
+  target_value: number;
+  delta_dollars: number;
+  delta_shares: number;
+  action: "Buy" | "Trim" | "Hold" | string;
+}
+
+export interface RebalancePreviewResponse {
+  total_value: number;
+  current_cash: number;
+  target_weight_sum_pct: number;
+  total_buys_usd: number;
+  total_trims_usd: number;
+  projected_cash_usd: number;
+  projected_cash_pct: number;
+  cash_sufficient: boolean;
+  rows: RebalanceRow[];
+}
+
+export interface RebalanceApplyResponse {
+  preview: RebalancePreviewResponse;
+  saved_count: number;
+  staged_count: number;
+}
+
+export interface ShadowAccountTrade {
+  symbol: string;
+  action: string;
+  closed_at: string;
+  shares: number;
+  entry_price: number;
+  actual_exit_price: number;
+  actual_pnl: number;
+  twin_stop: number;
+  twin_target: number;
+  twin_exit_price: number;
+  twin_exit_date?: string | null;
+  twin_exit_reason: string;
+  twin_pnl: number;
+  behavioral_delta: number;
+  leak_category: string;
+}
+
+export interface ShadowAccountResponse {
+  timeframe: string;
+  trade_count: number;
+  actual_total_pnl: number;
+  twin_total_pnl: number;
+  net_behavioral_delta: number;
+  cut_winners_early_usd: number;
+  held_past_stop_usd: number;
+  actual_win_rate_pct?: number | null;
+  twin_win_rate_pct?: number | null;
+  trades: ShadowAccountTrade[];
+}
+
+export interface ThesisCheckpoint {
+  id: number;
+  symbol: string;
+  horizon: string;
+  review_date: string;
+  price_at_review?: number | null;
+  return_since_entry_pct?: number | null;
+  verdict: string;
+  notes: string;
+  created_at: string;
+}
+
+export interface InvestmentThesisResponse {
+  symbol: string;
+  has_thesis: boolean;
+  is_held: boolean;
+  is_skeleton: boolean;
+  entry_price?: number | null;
+  current_price?: number | null;
+  return_since_entry_pct?: number | null;
+  opened_at: string;
+  thesis_summary: string;
+  assumptions: string[];
+  invalidation_rule: string;
+  status: "active" | "watch" | "broken" | string;
+  last_reviewed_at?: string | null;
+  updated_at?: string | null;
+  days_open: number;
+  days_since_review?: number | null;
+  review_due: boolean;
+  next_due_checkpoint?: string | null;
+  checkpoints: ThesisCheckpoint[];
+}
+
+export interface HoldingThesisStatus {
+  symbol: string;
+  has_thesis: boolean;
+  is_skeleton: boolean;
+  status: string;
+  review_due: boolean;
+  next_due_checkpoint?: string | null;
+  days_open: number;
+  checkpoints_count: number;
 }
 
 export interface SecFilingItem {
@@ -2614,6 +2884,119 @@ export interface PtCustomSummaryItem {
   haircut_note: string;
   thesis_note: string;
   updated_at: string;
+}
+
+export interface FinraShortDayItem {
+  date: string;
+  short_volume: number;
+  short_exempt_volume: number;
+  total_volume: number;
+  short_ratio_pct: number;
+  short_exempt_pct: number;
+}
+
+export interface FinraShortFlowResponse {
+  symbol: string;
+  available: boolean;
+  status: string;
+  source: string;
+  fetched_at?: string | null;
+  cached: boolean;
+  latest_date?: string | null;
+  latest_short_ratio_pct?: number | null;
+  latest_short_volume?: number | null;
+  latest_short_exempt_volume?: number | null;
+  latest_total_volume?: number | null;
+  avg_5d_pct?: number | null;
+  avg_20d_pct?: number | null;
+  trend_delta_pct?: number | null;
+  elevated_days_5d: number;
+  yahoo_short_interest_pct?: number | null;
+  regime: string;
+  tone: "bullish" | "bearish" | "warning" | "neutral" | string;
+  summary: string;
+  days: FinraShortDayItem[];
+  error?: string | null;
+}
+
+export interface RetailBuzzItem {
+  rank: number;
+  ticker: string;
+  name: string;
+  mentions: number;
+  upvotes: number;
+  rank_24h_ago?: number | null;
+  mentions_24h_ago: number;
+  mention_ratio_24h?: number | null;
+  mention_delta_pct?: number | null;
+  rank_change: number;
+  crowding_level: string;
+  tone: "warning" | "info" | "neutral" | string;
+  in_watchlist: boolean;
+  in_portfolio: boolean;
+}
+
+export interface RetailBuzzFeedResponse {
+  available: boolean;
+  status: string;
+  source: string;
+  fetched_at?: string | null;
+  cached: boolean;
+  total_ranked: number;
+  items: RetailBuzzItem[];
+  error?: string | null;
+}
+
+export interface SymbolRetailBuzzResponse {
+  symbol: string;
+  available: boolean;
+  trending: boolean;
+  cached: boolean;
+  fetched_at?: string | null;
+  item?: RetailBuzzItem | null;
+  summary: string;
+}
+
+export interface FinnhubRecommendationMonth {
+  period: string;
+  strong_buy: number;
+  buy: number;
+  hold: number;
+  sell: number;
+  strong_sell: number;
+  total: number;
+  buy_pct: number;
+}
+
+export interface FinnhubInsiderMonth {
+  period: string;
+  year: number;
+  month: number;
+  change: number;
+  mspr: number;
+}
+
+export interface FinnhubPulseResponse {
+  symbol: string;
+  configured: boolean;
+  available: boolean;
+  status: string;
+  source: string;
+  fetched_at?: string | null;
+  cached: boolean;
+  latest_buy_pct?: number | null;
+  prior_buy_pct?: number | null;
+  buy_pct_drift?: number | null;
+  total_analysts: number;
+  revision_trend: string;
+  recommendations: FinnhubRecommendationMonth[];
+  latest_mspr?: number | null;
+  avg_3m_mspr?: number | null;
+  net_share_change_3m?: number | null;
+  insider_stance: string;
+  insider_sentiment: FinnhubInsiderMonth[];
+  summary: string;
+  error?: string | null;
 }
 
 

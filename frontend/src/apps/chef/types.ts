@@ -166,6 +166,21 @@ export interface ChefOverview {
   recent_recipes: RecipeItem[];
 }
 
+export const PANTRY_CATEGORIES = [
+  "Proteins & Meat",
+  "Produce",
+  "Dairy & Eggs",
+  "Canned & Jarred",
+  "Sauces & Condiments",
+  "Grains, Pasta & Rice",
+  "Baking & Flours",
+  "Spices & Oils",
+  "Snacks & Sweets",
+  "Beverages",
+  "Frozen",
+  "Other",
+] as const;
+
 export interface PantryItem {
   id: number;
   item_name: string;
@@ -173,6 +188,17 @@ export interface PantryItem {
   unit: string;
   location: string;
   aisle: string;
+  category?: string;
+  barcode?: string;
+  serving_size?: string;
+  calories?: number | null;
+  protein_g?: number | null;
+  carbs_g?: number | null;
+  fat_g?: number | null;
+  fiber_g?: number | null;
+  sugar_g?: number | null;
+  sodium_mg?: number | null;
+  nutrition_source?: string;
   expires_on: string;
   days_until_expiry?: number | null;
   expiry_status: "expired" | "soon" | "fresh" | "none" | string;
@@ -491,8 +517,18 @@ export interface BarcodeLookupResult {
   amount?: number | null;
   unit: string;
   aisle: string;
+  category?: string;
   location: string;
   image_url: string;
   source: string;
   model_used?: string;
+  serving_size?: string;
+  calories?: number | null;
+  protein_g?: number | null;
+  carbs_g?: number | null;
+  fat_g?: number | null;
+  fiber_g?: number | null;
+  sugar_g?: number | null;
+  sodium_mg?: number | null;
+  nutrition_source?: string;
 }

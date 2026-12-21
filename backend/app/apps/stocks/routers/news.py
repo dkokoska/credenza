@@ -3,7 +3,7 @@ from typing import Optional
 from fastapi import APIRouter, HTTPException, Query
 
 from ..ai import generate_news_digest, get_cached_news_digest
-from ....core.database import get_connection
+from ..db import get_alpha_connection as get_connection
 from ..filings import get_quarterly_filings_feed
 from ..models import (
     AiBriefRequest,

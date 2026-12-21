@@ -2,7 +2,7 @@ from typing import Optional
 
 from fastapi import APIRouter, HTTPException, Query
 
-from ....core.database import get_connection
+from ..db import get_alpha_connection as get_connection
 from ..models import (
     PreBuyAiRankRequest,
     PreBuyAiRankResponse,
@@ -112,6 +112,31 @@ def read_prebuy_scorecard():
     conn = get_connection()
     try:
         return get_prebuy_scorecard(conn)
+    finally:
+        conn.close()
+
+
+@router.get("/signal-backtest")
+def read_signal_backtest(
+    force_refresh: bool = Query(default=False),
+    source: str = Query(default="all"),
+):
+    from ..signal_backtest import run_signal_backtest
+
+    conn = get_connection()
+    try:
+        return run_signal_backtest(conn, force_refresh=force_refresh, source_filter=source)
+    finally:
+        conn.close()
+
+
+@router.post("/signal-backtest/run")
+def run_signal_backtest_endpoint(source: str = Query(default="all")):
+    from ..signal_backtest import run_signal_backtest
+
+    conn = get_connection()
+    try:
+        return run_signal_backtest(conn, force_refresh=True, source_filter=source)
     finally:
         conn.close()
 

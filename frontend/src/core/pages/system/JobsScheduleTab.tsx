@@ -11,12 +11,7 @@ import {
   Rss,
   Zap,
 } from "lucide-react";
-import { formatRelativeTime, sitroomApi } from "../../../apps/sitroom/api";
 import type { SitRoomRefreshStatus } from "../../../apps/sitroom/types";
-import {
-  getSitRoomAutoRefreshPref,
-  setSitRoomAutoRefreshPref,
-} from "../../../apps/sitroom/useSitRoomRefresh";
 import type {
   BackgroundJobRuntimeStatus,
   BackgroundJobsStatusResponse,
@@ -61,6 +56,7 @@ interface Props {
   onToggleJob: (jobId: string) => void;
   onRunJobNow: (jobId: string) => void;
   onRefreshTelemetry: () => void;
+  standaloneAlpha?: boolean;
 }
 
 const MODE_LABELS: Record<string, string> = {
@@ -99,27 +95,36 @@ export const JobsScheduleTab: React.FC<Props> = ({
   onToggleJob,
   onRunJobNow,
   onRefreshTelemetry,
+  standaloneAlpha = false,
 }) => {
+  const showSitroomSync = !standaloneAlpha && import.meta.env.VITE_ALPHA_STANDALONE !== "true";
   const [scheduleOpen, setScheduleOpen] = useState(false);
 
-  // Briefcase OSINT feeds & live sync state
+  // Briefcase OSINT feeds & live sync state (skipped entirely in Standalone Alpha)
   const [sitroomStatus, setSitroomStatus] = useState<SitRoomRefreshStatus | null>(null);
   const [sitroomRefreshing, setSitroomRefreshing] = useState(false);
-  const [sitroomAutoRefresh, setSitroomAutoRefresh] = useState<boolean>(() =>
-    getSitRoomAutoRefreshPref()
-  );
+  const [sitroomAutoRefresh, setSitroomAutoRefresh] = useState<boolean>(true);
   const [sitroomErr, setSitroomErr] = useState<string | null>(null);
   const mountedRef = useRef(true);
 
   useEffect(() => {
     mountedRef.current = true;
+    if (showSitroomSync) {
+      import("../../../apps/sitroom/useSitRoomRefresh")
+        .then((mod) => {
+          if (mountedRef.current) setSitroomAutoRefresh(mod.getSitRoomAutoRefreshPref());
+        })
+        .catch(() => {});
+    }
     return () => {
       mountedRef.current = false;
     };
-  }, []);
+  }, [showSitroomSync]);
 
   const fetchSitroomStatus = useCallback(async () => {
+    if (!showSitroomSync) return;
     try {
+      const { sitroomApi } = await import("../../../apps/sitroom/api");
       const res = await sitroomApi.getRefreshStatus();
       if (mountedRef.current) {
         setSitroomStatus(res);
@@ -127,32 +132,38 @@ export const JobsScheduleTab: React.FC<Props> = ({
     } catch {
       // non-fatal
     }
-  }, []);
+  }, [showSitroomSync]);
 
   useEffect(() => {
+    if (!showSitroomSync) return;
     void fetchSitroomStatus();
-  }, [fetchSitroomStatus]);
+  }, [showSitroomSync, fetchSitroomStatus]);
 
   useEffect(() => {
-    if (!sitroomStatus?.running) return;
+    if (!showSitroomSync || !sitroomStatus?.running) return;
     const timer = window.setInterval(() => {
       void fetchSitroomStatus();
     }, 1200);
     return () => window.clearInterval(timer);
-  }, [sitroomStatus?.running, fetchSitroomStatus]);
+  }, [showSitroomSync, sitroomStatus?.running, fetchSitroomStatus]);
 
   const handleToggleSitroomAuto = () => {
+    if (!showSitroomSync) return;
     setSitroomAutoRefresh((v) => {
       const next = !v;
-      setSitRoomAutoRefreshPref(next);
+      import("../../../apps/sitroom/useSitRoomRefresh")
+        .then((mod) => mod.setSitRoomAutoRefreshPref(next))
+        .catch(() => {});
       return next;
     });
   };
 
   const handleTriggerSitroomRefresh = async () => {
+    if (!showSitroomSync) return;
     setSitroomRefreshing(true);
     setSitroomErr(null);
     try {
+      const { sitroomApi } = await import("../../../apps/sitroom/api");
       const res = await sitroomApi.startRefresh({ includeGdelt: false, includeMarket: true });
       if (mountedRef.current) {
         setSitroomStatus(res);
@@ -466,7 +477,9 @@ export const JobsScheduleTab: React.FC<Props> = ({
                 )}
               </div>
               <p className="text-xs text-slate-400 mt-0.5">
-                Serialized 1-at-a-time execution so FLUX, Darkroom Vision/Faces, and Ollama never collide on VRAM
+                {showSitroomSync
+                  ? "Serialized 1-at-a-time execution so FLUX, Darkroom Vision/Faces, and Ollama never collide on VRAM"
+                  : "Serialized 1-at-a-time execution so local LLM jobs never collide on VRAM"}
               </p>
             </div>
           </div>
@@ -741,7 +754,7 @@ export const JobsScheduleTab: React.FC<Props> = ({
       </div>
 
       {/* Briefcase OSINT Feeds & Live Sync */}
-      {(enabledApps.sitroom ?? true) && (() => {
+      {showSitroomSync && (enabledApps.sitroom ?? true) && (() => {
         const isRunningNow = sitroomRefreshing || Boolean(sitroomStatus?.running);
         const feedsTotal = sitroomStatus?.feeds_total ?? 0;
         const feedsOk = sitroomStatus?.feeds_ok ?? 0;
@@ -790,7 +803,7 @@ export const JobsScheduleTab: React.FC<Props> = ({
                     </span>
                   ) : sitroomStatus?.last_rss_at ? (
                     <span className="text-[11px] text-slate-400">
-                      Intel {formatRelativeTime(sitroomStatus.last_rss_at)}
+                      Intel {formatRelativeAgo(sitroomStatus.last_rss_at)}
                     </span>
                   ) : null}
                 </div>

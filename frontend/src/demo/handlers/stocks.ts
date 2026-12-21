@@ -12,6 +12,8 @@ import type {
   EndgameProjectionResponse,
   EndgameScenarioItem,
   EndgameWorkspaceResponse,
+  FinnhubPulseResponse,
+  FinraShortFlowResponse,
   GuardrailStatusResponse,
   GuardrailVerifyResponse,
   InsiderFeedResponse,
@@ -44,6 +46,7 @@ import type {
   PtCalibrationAuditItem,
   PtCustomSummaryItem,
   PtPeerGroupOption,
+  RetailBuzzFeedResponse,
   ScoringCalibrationPreviewResponse,
   ScoringMoverItem,
   ScoringOverviewResponse,
@@ -59,6 +62,7 @@ import type {
   SwapFundingLegPreview,
   SwapSuggestedCandidate,
   SwapWarningItem,
+  SymbolRetailBuzzResponse,
   TacticalSignalsResponse,
   UniversePackInfo,
   YouTubeFeedResponse,
@@ -2104,6 +2108,105 @@ export function handleStocksDemoRequest(req: DemoParsedRequest): unknown | undef
     saveAlphaState(st);
     return buildPortfolioSummary(st);
   }
+  if (path === "/api/portfolio/export.csv" && method === "GET") {
+    const header = "symbol,shares,avg_cost,sleeve,stop_loss,price_target,target_weight_pct,notes";
+    const lines = [...st.holdings]
+      .sort((a, b) => a.symbol.localeCompare(b.symbol))
+      .map((h) => [
+        h.symbol,
+        h.shares,
+        h.avg_cost,
+        h.sleeve || "core",
+        h.stop_loss ?? "",
+        h.price_target ?? "",
+        h.target_weight_pct ?? "",
+        `"${String(h.notes || "").replace(/"/g, '""')}"`,
+      ].join(","));
+    return [header, ...lines].join("\n") + "\n";
+  }
+  if (path === "/api/portfolio/import-csv" && method === "POST") {
+    const p = body as { csv_text?: string; mode?: "upsert" | "replace"; adjust_cash?: boolean };
+    const rawLines = String(p.csv_text || "").replace(/^\uFEFF/, "").split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "");
+    const splitCsv = (line: string) => line.split(",").map((c) => c.trim().replace(/^"|"$/g, ""));
+    let hdrIdx = -1;
+    let headers: string[] = [];
+    for (let i = 0; i < Math.min(rawLines.length, 10); i += 1) {
+      const cols = splitCsv(rawLines[i]).map(norm);
+      if (cols.some((c) => ["symbol", "ticker", "stock", "security"].includes(c))) {
+        hdrIdx = i;
+        headers = cols;
+        break;
+      }
+    }
+    const warnings: string[] = [];
+    let skipped = 0;
+    const parsed: Array<{ symbol: string; shares: number; avg_cost: number; sleeve: string; stop_loss: number | null; price_target: number | null; target_weight_pct: number | null; notes: string }> = [];
+    if (hdrIdx >= 0) {
+      const idx = (names: string[]) => headers.findIndex((h) => names.includes(h));
+      const si = idx(["symbol", "ticker", "stock", "security"]);
+      const qi = idx(["shares", "quantity", "qty", "units", "position"]);
+      const ci = idx(["avg_cost", "average_cost", "average_cost_basis", "cost_basis_per_share", "cost_per_share", "avg_price", "unit_cost", "price", "last_price"]);
+      const sli = idx(["sleeve", "bucket", "strategy"]);
+      const stpi = idx(["stop_loss", "stop"]);
+      const pti = idx(["price_target", "target", "pt"]);
+      const twi = idx(["target_weight_pct", "target_weight"]);
+      const ni = idx(["notes", "note", "comment"]);
+      const parseNum = (v?: string) => {
+        if (!v) return NaN;
+        return Number(v.replace(/[$,%\s]/g, ""));
+      };
+      for (let i = hdrIdx + 1; i < rawLines.length; i += 1) {
+        const cols = splitCsv(rawLines[i]);
+        const sym = (cols[si] || "").toUpperCase().replace(/\*/g, "").trim();
+        const sh = parseNum(cols[qi]);
+        const ac = parseNum(cols[ci]);
+        if (!sym || ["CASH", "SPAXX", "FDRXX", "VMFXX", "SWVXX", "TOTAL"].includes(sym) || !Number.isFinite(sh) || sh <= 0 || !Number.isFinite(ac) || ac <= 0) {
+          skipped += 1;
+          if (sym) warnings.push(`Row ${i + 1} (${sym}): skipped invalid or non-equity row.`);
+          continue;
+        }
+        const sl = parseNum(cols[stpi]);
+        const pt = parseNum(cols[pti]);
+        const tw = parseNum(cols[twi]);
+        const slv = (cols[sli] || "core").toLowerCase();
+        parsed.push({
+          symbol: sym,
+          shares: sh,
+          avg_cost: ac,
+          sleeve: ["core", "turnaround", "swing"].includes(slv) ? slv : "core",
+          stop_loss: Number.isFinite(sl) && sl > 0 ? sl : null,
+          price_target: Number.isFinite(pt) && pt > 0 ? pt : null,
+          target_weight_pct: Number.isFinite(tw) && tw > 0 && tw <= 100 ? tw : null,
+          notes: cols[ni] || "",
+        });
+      }
+    }
+    if (p.mode === "replace" && parsed.length > 0) st.holdings = [];
+    for (const item of parsed) {
+      const existing = st.holdings.find((h) => h.symbol === item.symbol);
+      if (existing) {
+        existing.shares = item.shares;
+        existing.avg_cost = item.avg_cost;
+        existing.sleeve = item.sleeve;
+        existing.stop_loss = item.stop_loss;
+        existing.price_target = item.price_target;
+        existing.target_weight_pct = item.target_weight_pct;
+        existing.notes = item.notes;
+        existing.updated_at = nowIso();
+      } else {
+        st.holdings.push({ ...item, updated_at: nowIso() });
+      }
+      if (p.adjust_cash) st.cash = Math.max(0, st.cash - item.shares * item.avg_cost);
+    }
+    saveAlphaState(st);
+    return {
+      imported_count: parsed.length,
+      skipped_count: skipped,
+      warnings,
+      summary: buildPortfolioSummary(st),
+    };
+  }
   if (path === "/api/portfolio/holdings" && method === "POST") {
     const p = body as { symbol: string; shares: number; avg_cost: number; stop_loss?: number | null; price_target?: number | null; target_weight_pct?: number | null; sleeve?: string; adjust_cash?: boolean; notes: string };
     const sym = p.symbol.toUpperCase();
@@ -2225,6 +2328,161 @@ export function handleStocksDemoRequest(req: DemoParsedRequest): unknown | undef
         notes: t.notes,
       })),
     } as ClosedTradesScorecardResponse;
+  }
+  if (path === "/api/portfolio/risk-xray") {
+    const pf = buildPortfolioSummary(st);
+    const period = query.get("period") || "1Y";
+    return {
+      period,
+      sample_days: period === "3M" ? 63 : period === "6M" ? 126 : 252,
+      annualized_vol_pct: 17.4,
+      var_95_daily_pct: -1.82,
+      cvar_95_daily_pct: -2.65,
+      sharpe_ratio: 1.38,
+      max_drawdown_pct: -11.4,
+      assets: pf.holdings.slice(0, 6).map((h, i) => ({
+        symbol: h.symbol,
+        name: h.name,
+        weight_pct: h.weight_pct ?? 12,
+        annualized_vol_pct: 22 + i * 3.5,
+        risk_contribution_pct: i === 5 ? -0.4 : 3.2 - i * 0.3,
+        risk_share_pct: i === 5 ? -2.3 : 24.5 - i * 2.5,
+        is_hedge: i === 5,
+      })),
+      drawdown_episodes: [
+        { peak_date: "2026-07-14", trough_date: "2026-08-05", recovery_date: "2026-09-02", drawdown_pct: -11.4, duration_days: 50 },
+        { peak_date: "2026-10-12", trough_date: "2026-10-28", recovery_date: "2026-11-18", drawdown_pct: -6.2, duration_days: 37 },
+      ],
+      risk_warnings: [],
+      updated_at: nowIso(),
+    };
+  }
+  if (path === "/api/portfolio/brinson") {
+    const period = query.get("period") || "1Y";
+    return {
+      period,
+      portfolio_return_pct: 21.8,
+      benchmark_return_pct: 16.2,
+      active_return_pct: 5.6,
+      total_allocation_pct: 1.4,
+      total_selection_pct: 3.7,
+      total_interaction_pct: 0.5,
+      sectors: [
+        { sector: "Technology", etf: "XLK", portfolio_weight_pct: 38.0, benchmark_weight_pct: 31.0, portfolio_return_pct: 29.4, benchmark_return_pct: 22.1, allocation_pct: 0.41, selection_pct: 2.26, interaction_pct: 0.51, total_effect_pct: 3.18 },
+        { sector: "Healthcare", etf: "XLV", portfolio_weight_pct: 18.0, benchmark_weight_pct: 11.5, portfolio_return_pct: 19.2, benchmark_return_pct: 11.8, allocation_pct: -0.29, selection_pct: 0.85, interaction_pct: 0.48, total_effect_pct: 1.04 },
+        { sector: "Financial Services", etf: "XLF", portfolio_weight_pct: 14.0, benchmark_weight_pct: 13.5, portfolio_return_pct: 18.5, benchmark_return_pct: 15.1, allocation_pct: -0.01, selection_pct: 0.46, interaction_pct: 0.02, total_effect_pct: 0.47 },
+        { sector: "Consumer Defensive", etf: "XLP", portfolio_weight_pct: 12.0, benchmark_weight_pct: 6.0, portfolio_return_pct: 14.8, benchmark_return_pct: 12.2, allocation_pct: -0.24, selection_pct: 0.16, interaction_pct: 0.16, total_effect_pct: 0.08 },
+      ],
+      updated_at: nowIso(),
+    };
+  }
+  if (path === "/api/portfolio/rebalance/preview" || path === "/api/portfolio/rebalance/apply") {
+    const pf = buildPortfolioSummary(st);
+    const reqWeights = ((body as { target_weights?: Record<string, number> } | null)?.target_weights) || {};
+    let buys = 0;
+    let trims = 0;
+    const rows = pf.holdings.map((h) => {
+      const curW = h.weight_pct ?? 0;
+      const tgtW = Number(reqWeights[h.symbol] ?? h.target_weight_pct ?? curW);
+      const tgtVal = (pf.total_value * tgtW) / 100;
+      const mv = h.market_value ?? 0;
+      const deltaUsd = tgtVal - mv;
+      const px = h.price ?? h.avg_cost;
+      const action = deltaUsd >= 50 ? "Buy" : deltaUsd <= -50 ? "Trim" : "Hold";
+      if (action === "Buy") buys += deltaUsd;
+      if (action === "Trim") trims += Math.abs(deltaUsd);
+      return {
+        symbol: h.symbol,
+        name: h.name,
+        price: px,
+        market_value: mv,
+        current_weight_pct: curW,
+        target_weight_pct: tgtW,
+        drift_pct: curW - tgtW,
+        target_value: tgtVal,
+        delta_dollars: deltaUsd,
+        delta_shares: px > 0 ? deltaUsd / px : 0,
+        action,
+      };
+    });
+    const projCash = pf.cash + trims - buys;
+    const preview = {
+      total_value: pf.total_value,
+      current_cash: pf.cash,
+      target_weight_sum_pct: rows.reduce((acc, r) => acc + r.target_weight_pct, 0),
+      total_buys_usd: buys,
+      total_trims_usd: trims,
+      projected_cash_usd: projCash,
+      projected_cash_pct: pf.total_value > 0 ? (projCash / pf.total_value) * 100 : 0,
+      cash_sufficient: projCash >= -1,
+      rows,
+    };
+    if (path.endsWith("/apply")) {
+      return { preview, saved_count: rows.length, staged_count: rows.filter((r) => r.action === "Buy").length };
+    }
+    return preview;
+  }
+  if (path === "/api/portfolio/shadow-account") {
+    return {
+      timeframe: query.get("timeframe") || "all",
+      trade_count: 2,
+      actual_total_pnl: 2150,
+      twin_total_pnl: 2980,
+      net_behavioral_delta: -830,
+      cut_winners_early_usd: 1120,
+      held_past_stop_usd: 0,
+      actual_win_rate_pct: 50.0,
+      twin_win_rate_pct: 50.0,
+      trades: [
+        { symbol: "NVDA", action: "SELL", closed_at: "2026-10-18", shares: 20, entry_price: 112, actual_exit_price: 132, actual_pnl: 400, twin_stop: 103.04, twin_target: 145, twin_exit_price: 145, twin_exit_date: "2026-11-05", twin_exit_reason: "target_hit", twin_pnl: 660, behavioral_delta: -260, leak_category: "Cut Winner Early" },
+        { symbol: "META", action: "TRIM", closed_at: "2026-11-12", shares: 10, entry_price: 495, actual_exit_price: 670, actual_pnl: 1750, twin_stop: 455.4, twin_target: 727, twin_exit_price: 727, twin_exit_date: "2026-12-03", twin_exit_reason: "target_hit", twin_pnl: 2320, behavioral_delta: -570, leak_category: "Cut Winner Early" },
+      ],
+    };
+  }
+  if (path === "/api/portfolio/theses") {
+    const pf = buildPortfolioSummary(st);
+    const out: Record<string, unknown> = {};
+    pf.holdings.forEach((h, i) => {
+      out[h.symbol] = {
+        symbol: h.symbol,
+        has_thesis: true,
+        is_skeleton: i > 1,
+        status: "active",
+        review_due: i === 0,
+        next_due_checkpoint: i === 0 ? "1M" : null,
+        days_open: i === 0 ? 42 : 14,
+        checkpoints_count: i === 0 ? 0 : 1,
+      };
+    });
+    return out;
+  }
+  const thesisMatch = path.match(/^\/api\/portfolio\/theses\/([^/]+)(\/seed-memo|\/checkpoints)?$/);
+  if (thesisMatch) {
+    const sym = decodeURIComponent(thesisMatch[1]).toUpperCase();
+    const s = seedFor(sym);
+    return {
+      symbol: sym,
+      has_thesis: true,
+      is_held: st.holdings.some((h) => h.symbol === sym),
+      is_skeleton: false,
+      entry_price: Number((s.price * 0.91).toFixed(2)),
+      current_price: s.price,
+      return_since_entry_pct: 9.9,
+      opened_at: "2026-11-08",
+      thesis_summary: s.summary,
+      assumptions: [`Durability score holds above ${Math.max(60, s.durability_score - 10)}`, "Multi-year EPS compounding stays intact"],
+      invalidation_rule: `${s.cycle_risk} margin contraction or break below 200-DMA on volume`,
+      status: "active",
+      last_reviewed_at: "2026-12-08",
+      updated_at: nowIso(),
+      days_open: 43,
+      days_since_review: 13,
+      review_due: sym === "NVDA",
+      next_due_checkpoint: sym === "NVDA" ? "1M" : null,
+      checkpoints: [
+        { id: 1, symbol: sym, horizon: "1M", review_date: "2026-12-08", price_at_review: s.price, return_since_entry_pct: 9.9, verdict: "Intact", notes: "Demo checkpoint verified.", created_at: nowIso() },
+      ],
+    };
   }
   if (path === "/api/portfolio/history") {
     const pf = buildPortfolioSummary(st);
@@ -2455,6 +2713,42 @@ export function handleStocksDemoRequest(req: DemoParsedRequest): unknown | undef
   if (path === "/api/prebuy/scorecard") {
     return { total_promotions: 3, win_rate_pct: 66.7, avg_return_pct: 11.4, avg_slippage_pct: -0.4, best_symbol: "NVDA", outcomes: [] } as PreBuyScorecardResponse;
   }
+  if (path === "/api/prebuy/signal-backtest" || path === "/api/prebuy/signal-backtest/run") {
+    const src = query.get("source") || "all";
+    const rows = [
+      { id: 1, source: "stock_memo", symbol: "NVDA", signal_date: "2026-11-18", action: "Strong Buy", direction: "long", conviction: "High", lens: "core_compounder", entry_price: 132.5, stop_loss: 121.9, target_price: 162.0, rationale: "Hyperscaler capex momentum intact.", ret_5d_pct: 3.1, ret_14d_pct: 8.4, ret_30d_pct: 14.2, alpha_5d_pct: 2.0, alpha_14d_pct: 6.1, alpha_30d_pct: 10.5, latest_return_pct: 14.2, days_elapsed: 30, path_outcome: "target_hit", exit_price: 162.0, exit_date: "2026-12-12", path_return_pct: 22.3 },
+      { id: 2, source: "morning_brief", symbol: "COST", signal_date: "2026-11-25", action: "Buy / Stage", direction: "long", conviction: "Medium", lens: "balanced", entry_price: 902.0, stop_loss: 830.0, target_price: 980.0, rationale: "Defensive compounder near support.", ret_5d_pct: 1.8, ret_14d_pct: 4.2, ret_30d_pct: null, alpha_5d_pct: 0.9, alpha_14d_pct: 2.6, alpha_30d_pct: null, latest_return_pct: 4.8, days_elapsed: 18, path_outcome: "open", exit_price: 945.0, exit_date: "2026-12-20", path_return_pct: 4.8 },
+      { id: 3, source: "quant_history", symbol: "AVGO", signal_date: "2026-11-10", action: "Strong Buy", direction: "long", conviction: "High", lens: "balanced", entry_price: 171.0, stop_loss: 157.3, target_price: 205.0, rationale: "Quant Strong Buy (84.2)", ret_5d_pct: -2.1, ret_14d_pct: -5.4, ret_30d_pct: -3.2, alpha_5d_pct: -1.5, alpha_14d_pct: -6.1, alpha_30d_pct: -4.8, latest_return_pct: -3.2, days_elapsed: 30, path_outcome: "stop_hit", exit_price: 155.8, exit_date: "2026-11-26", path_return_pct: -8.9 },
+    ];
+    const filtered = src === "all" ? rows : rows.filter((r) => r.source === src);
+    return {
+      generated_at: nowIso(),
+      total_signals: filtered.length,
+      directional_signals: filtered.length,
+      evaluated_14d: filtered.length,
+      resolved_paths: filtered.filter((r) => r.path_outcome === "target_hit" || r.path_outcome === "stop_hit").length,
+      win_rate_5d_pct: 66.7,
+      win_rate_14d_pct: 66.7,
+      win_rate_30d_pct: 50.0,
+      avg_return_14d_pct: 2.4,
+      avg_alpha_14d_pct: 0.9,
+      target_hit_rate_pct: 33.3,
+      stop_hit_rate_pct: 33.3,
+      profit_factor: 2.51,
+      max_win_streak: 2,
+      max_loss_streak: 1,
+      by_source: [
+        { label: "stock_memo", count: 1, directional_count: 1, evaluated_14d: 1, win_rate_14d_pct: 100, avg_return_14d_pct: 8.4, avg_alpha_14d_pct: 6.1, target_hits: 1, stop_hits: 0 },
+        { label: "morning_brief", count: 1, directional_count: 1, evaluated_14d: 1, win_rate_14d_pct: 100, avg_return_14d_pct: 4.2, avg_alpha_14d_pct: 2.6, target_hits: 0, stop_hits: 0 },
+        { label: "quant_history", count: 1, directional_count: 1, evaluated_14d: 1, win_rate_14d_pct: 0, avg_return_14d_pct: -5.4, avg_alpha_14d_pct: -6.1, target_hits: 0, stop_hits: 1 },
+      ],
+      by_verdict: [
+        { label: "Strong Buy", count: 2, directional_count: 2, evaluated_14d: 2, win_rate_14d_pct: 50, avg_return_14d_pct: 1.5, avg_alpha_14d_pct: 0, target_hits: 1, stop_hits: 1 },
+        { label: "Buy / Stage", count: 1, directional_count: 1, evaluated_14d: 1, win_rate_14d_pct: 100, avg_return_14d_pct: 4.2, avg_alpha_14d_pct: 2.6, target_hits: 0, stop_hits: 0 },
+      ],
+      signals: filtered,
+    };
+  }
   if (path === "/api/prebuy/ai-rank") {
     return {
       headline: "Prioritize COST & ASML staged pullbacks while keeping $150K cash floor intact",
@@ -2583,6 +2877,45 @@ export function handleStocksDemoRequest(req: DemoParsedRequest): unknown | undef
   }
 
   // Markets, News, Insider, YouTube, AI Brief/Copilot
+  if (path === "/api/markets/retail-buzz") {
+    const heldSet = new Set(st.holdings.map((h) => h.symbol));
+    const wlSet = new Set(st.stocks.filter((s) => s.in_watchlist === 1).map((s) => s.symbol));
+    const base = [
+      { rank: 1, ticker: "SPY", name: "SPDR S&P 500 ETF Trust", mentions: 275, upvotes: 712, rank_24h_ago: 1, mentions_24h_ago: 112 },
+      { rank: 2, ticker: "NVDA", name: "NVIDIA Corporation", mentions: 257, upvotes: 631, rank_24h_ago: 2, mentions_24h_ago: 98 },
+      { rank: 3, ticker: "MSFT", name: "Microsoft Corporation", mentions: 118, upvotes: 294, rank_24h_ago: 5, mentions_24h_ago: 71 },
+      { rank: 4, ticker: "ASML", name: "ASML Holding N.V.", mentions: 96, upvotes: 221, rank_24h_ago: 11, mentions_24h_ago: 36 },
+      { rank: 5, ticker: "AMZN", name: "Amazon.com, Inc.", mentions: 82, upvotes: 184, rank_24h_ago: 6, mentions_24h_ago: 55 },
+      { rank: 6, ticker: "GOOG", name: "Alphabet Inc.", mentions: 74, upvotes: 162, rank_24h_ago: 7, mentions_24h_ago: 48 },
+      { rank: 7, ticker: "XOM", name: "Exxon Mobil Corporation", mentions: 58, upvotes: 132, rank_24h_ago: 18, mentions_24h_ago: 21 },
+      { rank: 8, ticker: "AVGO", name: "Broadcom Inc.", mentions: 44, upvotes: 109, rank_24h_ago: 10, mentions_24h_ago: 31 },
+    ];
+    const items = base.map((x) => {
+      const ratio = Math.round((x.mentions / x.mentions_24h_ago) * 100) / 100;
+      const surging = x.mentions >= 25 && (ratio >= 2.0 || (x.rank <= 15 && x.mentions >= 60));
+      return {
+        ...x,
+        mention_ratio_24h: ratio,
+        mention_delta_pct: Math.round(((x.mentions - x.mentions_24h_ago) / x.mentions_24h_ago) * 1000) / 10,
+        rank_change: x.rank_24h_ago - x.rank,
+        crowding_level: surging ? "Surging Buzz" : x.rank <= 30 ? "High Buzz" : "Active Buzz",
+        tone: surging ? "warning" : x.rank <= 30 ? "info" : "neutral",
+        in_watchlist: wlSet.has(x.ticker),
+        in_portfolio: heldSet.has(x.ticker),
+      };
+    });
+    return {
+      available: true,
+      status: "ok",
+      source: "ApeWisdom (Reddit)",
+      fetched_at: nowIso(),
+      cached: false,
+      total_ranked: 100,
+      items,
+      error: null,
+    } as RetailBuzzFeedResponse;
+  }
+
   if (path === "/api/markets/macro-horizon") {
     return {
       generated_at: nowIso(),
@@ -2668,8 +3001,49 @@ export function handleStocksDemoRequest(req: DemoParsedRequest): unknown | undef
       ],
       divergences: [],
       prediction_markets: [
-        { source: "Kalshi", title: "Will there be a recession in 2027?", category: "Recession", probability_pct: 22.0, volume_usd: 185000 },
-        { source: "Polymarket", title: "US recession by end of 2026?", category: "Recession", probability_pct: 2.5, volume_usd: 2600000 },
+        {
+          source: "Kalshi",
+          title: "Will there be a recession in 2027?",
+          category: "Recession",
+          probability_pct: 22.0,
+          volume_usd: 1366765,
+          volume_24h_usd: 8401,
+          open_interest_usd: 527557,
+          ticker: "KXRECSSNBER-27",
+          close_time: "2027-12-31T23:59:00Z",
+          subtitle: "Yes",
+        },
+        {
+          source: "Kalshi",
+          title: "Will the Federal Reserve maintain rates at its next meeting?",
+          category: "FOMC Next",
+          probability_pct: 63.0,
+          volume_usd: 270132,
+          volume_24h_usd: 19400,
+          open_interest_usd: 123695,
+          ticker: "KXFEDDECISION-27JAN-H0",
+          close_time: "2027-01-27T19:00:00Z",
+          subtitle: "Fed maintains rate",
+        },
+        {
+          source: "Kalshi",
+          title: "Will the unemployment rate (U-3) be above 4.0%?",
+          category: "Jobs (U-3)",
+          probability_pct: 45.0,
+          volume_usd: 183565,
+          volume_24h_usd: 6200,
+          open_interest_usd: 122380,
+          ticker: "KXU3-27JAN-T4.0",
+          close_time: "2027-01-08T13:30:00Z",
+          subtitle: "Above 4.0%",
+        },
+        {
+          source: "Polymarket",
+          title: "US recession by end of 2026?",
+          category: "Recession",
+          probability_pct: 2.5,
+          volume_usd: 2600000,
+        },
       ],
       cftc_positioning: [
         { key: "spx", label: "E-mini S&P 500", report_date: todayIsoDate(), open_interest: 2520000, lev_net_pct: -6.3, am_net_pct: 35.7, lev_chg_4w: 1.4, am_chg_4w: 0.8 },
@@ -2747,8 +3121,8 @@ export function handleStocksDemoRequest(req: DemoParsedRequest): unknown | undef
   if (path === "/api/news") {
     return {
       articles: [
-        { title: "Data Center Grid Interconnect Backlogs Point to Multi-Year Equipment Cycle", link: "https://example.com/news/1", summary: "Utility and semiconductor demand remain tightly coupled heading into next year.", published_at: nowIso(), category: "Tech", publisher: "Demo Market Wire", tickers: ["NVDA", "NEE", "AVGO"] },
-        { title: "GLP-1 Supply Expansion Accelerates Across Domestic Fill-Finish Lines", link: "https://example.com/news/2", summary: "Healthcare compounders expand margins as sterile capacity scales.", published_at: nowIso(), category: "Healthcare", publisher: "Bio & Markets", tickers: ["LLY"] },
+        { title: "Data Center Grid Interconnect Backlogs Point to Multi-Year Equipment Cycle", link: "https://example.com/news/1", summary: "Utility and semiconductor demand remain tightly coupled heading into next year.", published_at: nowIso(), category: "Tech", publisher: "Demo Market Wire", tickers: ["NVDA", "NEE", "AVGO"], relevance_tier: "direct", relevance_score: 95, relevance_reason: "Direct · Mentions NVDA, NEE, AVGO", matched_sectors: ["Technology", "Utilities"], date_unknown: false },
+        { title: "GLP-1 Supply Expansion Accelerates Across Domestic Fill-Finish Lines", link: "https://example.com/news/2", summary: "Healthcare compounders expand margins as sterile capacity scales.", published_at: nowIso(), category: "Healthcare", publisher: "Bio & Markets", tickers: ["LLY"], relevance_tier: "direct", relevance_score: 88, relevance_reason: "Direct · Mentions LLY", matched_sectors: ["Healthcare"], date_unknown: false },
       ],
       categories: ["All", "Tech", "Healthcare", "Energy"],
       sources: ["Demo Market Wire", "Bio & Markets"],
@@ -2813,19 +3187,47 @@ export function handleStocksDemoRequest(req: DemoParsedRequest): unknown | undef
       generated_at: nowIso(),
     } as LocalWatchlistDigestResponse;
   }
+  const conflictsMatch = path.match(/^\/api\/ai\/conflicts\/([^/]+)$/);
+  if (conflictsMatch) {
+    const sym = decodeURIComponent(conflictsMatch[1]).toUpperCase();
+    const s = seedFor(sym);
+    const isKnife = s.knife_status === "falling_knife";
+    return {
+      symbol: sym,
+      alignment: isKnife ? "Conflicted" : "Aligned",
+      agreement_score: isKnife ? 50 : 88,
+      bullish_count: isKnife ? 2 : 3,
+      bearish_count: isKnife ? 2 : 0,
+      neutral_count: 1,
+      pillars: [
+        { pillar: "Quant Signal", stance: s.composite_score >= 70 ? "bullish" : "neutral", detail: `${s.composite_score >= 80 ? "Strong Buy" : s.composite_score >= 60 ? "Buy" : "Hold / Watch"} (${s.composite_score})` },
+        { pillar: "Valuation / PT", stance: "bullish", detail: "+18.4% vs Base PT" },
+        { pillar: "Technicals", stance: isKnife ? "bearish" : "bullish", detail: isKnife ? "Below 50D SMA" : "Above 50D & 200D SMA" },
+        { pillar: "Insiders & Filings", stance: "neutral", detail: "No recent flags" },
+      ],
+      conflicts: isKnife
+        ? [{ pair: "Valuation vs. Technicals", severity: "high", summary: "Model sees upside, but price sits below key moving averages." }]
+        : [],
+    };
+  }
   const memoMatch = path.match(/^\/api\/ai\/memo\/([^/]+)$/);
   if (memoMatch) {
     const sym = decodeURIComponent(memoMatch[1]).toUpperCase();
+    const lens = String(query.get("lens") || (body as { lens?: string } | null)?.lens || "balanced");
     const s = seedFor(sym);
     return {
       symbol: sym,
-      verdict: s.composite_score >= 80 ? "Accumulate on Pullbacks" : "Hold / Selective",
+      verdict: s.composite_score >= 80 ? "Strong Buy" : "Hold / Watch",
       conviction: "High",
-      executive_summary: `${s.name} (${sym}): ${s.summary}`,
+      lens,
+      executive_summary: `${s.name} (${sym}) [${lens}]: ${s.summary}`,
       bull_case: [`Strong durability (${s.durability_score}/100) and ${Math.round(s.eps_growth_fwd * 100)}% expected EPS growth.`],
       bear_case: [`${s.cycle_risk} cycle exposure if enterprise budgets pause.`],
       catalyst_watch: ["Upcoming quarterly earnings & capital allocation update"],
       entry_timing: s.knife_status === "falling_knife" ? "1/3 Starter only below 50-DMA" : "Constructive 1/2 tranche",
+      conflict_reconciliation: s.knife_status === "falling_knife"
+        ? "Valuation upside conflicts with near-term trend weakness; stagger into 1/3 starter tranche."
+        : "Signals are broadly aligned across quant, valuation, and technical pillars.",
       model_used: "credenza-demo-ai",
       generated_at: nowIso(),
     } as StockMemoResponse;
@@ -2858,6 +3260,161 @@ export function handleStocksDemoRequest(req: DemoParsedRequest): unknown | undef
   }
 
   // Stock sub-routes & individual stock
+  const rbMatch = path.match(/^\/api\/stocks\/([^/]+)\/retail-buzz$/);
+  if (rbMatch) {
+    const sym = decodeURIComponent(rbMatch[1]).toUpperCase();
+    const demoMap: Record<string, { rank: number; mentions: number; prev: number; upvotes: number }> = {
+      NVDA: { rank: 2, mentions: 257, prev: 98, upvotes: 631 },
+      MSFT: { rank: 3, mentions: 118, prev: 71, upvotes: 294 },
+      ASML: { rank: 4, mentions: 96, prev: 36, upvotes: 221 },
+      XOM: { rank: 7, mentions: 58, prev: 21, upvotes: 132 },
+    };
+    const hit = demoMap[sym];
+    if (!hit) {
+      return { symbol: sym, available: true, trending: false, cached: true, fetched_at: nowIso(), item: null, summary: "" } as SymbolRetailBuzzResponse;
+    }
+    const ratio = Math.round((hit.mentions / hit.prev) * 100) / 100;
+    const surging = ratio >= 2.0 || (hit.rank <= 15 && hit.mentions >= 60);
+    return {
+      symbol: sym,
+      available: true,
+      trending: true,
+      cached: true,
+      fetched_at: nowIso(),
+      item: {
+        rank: hit.rank,
+        ticker: sym,
+        name: st.stocks.find((s) => s.symbol === sym)?.name || sym,
+        mentions: hit.mentions,
+        upvotes: hit.upvotes,
+        rank_24h_ago: hit.rank + 3,
+        mentions_24h_ago: hit.prev,
+        mention_ratio_24h: ratio,
+        mention_delta_pct: Math.round(((hit.mentions - hit.prev) / hit.prev) * 1000) / 10,
+        rank_change: 3,
+        crowding_level: surging ? "Surging Buzz" : "High Buzz",
+        tone: surging ? "warning" : "info",
+        in_watchlist: true,
+        in_portfolio: st.holdings.some((h) => h.symbol === sym),
+      },
+      summary: `Ranked #${hit.rank} on Reddit via ApeWisdom with ${hit.mentions} mentions (${ratio.toFixed(1)}x vs 24h ago) — ${surging ? "Surging Buzz" : "High Buzz"} (contrarian crowding context).`,
+    } as SymbolRetailBuzzResponse;
+  }
+
+  const fhMatch = path.match(/^\/api\/stocks\/([^/]+)\/finnhub-pulse$/);
+  if (fhMatch) {
+    const sym = decodeURIComponent(fhMatch[1]).toUpperCase();
+    const isDown = sym === "XOM";
+    const isUp = sym === "NVDA" || sym === "MSFT";
+    const recs = isDown
+      ? [
+          { period: "2026-09-01", strong_buy: 5, buy: 10, hold: 8, sell: 1, strong_sell: 0, total: 24, buy_pct: 62.5 },
+          { period: "2026-10-01", strong_buy: 5, buy: 9, hold: 9, sell: 1, strong_sell: 0, total: 24, buy_pct: 58.3 },
+          { period: "2026-11-01", strong_buy: 4, buy: 9, hold: 10, sell: 1, strong_sell: 0, total: 24, buy_pct: 54.2 },
+          { period: "2026-12-01", strong_buy: 4, buy: 8, hold: 10, sell: 2, strong_sell: 0, total: 24, buy_pct: 50.0 },
+        ]
+      : isUp
+      ? [
+          { period: "2026-09-01", strong_buy: 16, buy: 22, hold: 10, sell: 1, strong_sell: 0, total: 49, buy_pct: 77.6 },
+          { period: "2026-10-01", strong_buy: 18, buy: 22, hold: 9, sell: 0, strong_sell: 0, total: 49, buy_pct: 81.6 },
+          { period: "2026-11-01", strong_buy: 19, buy: 23, hold: 7, sell: 0, strong_sell: 0, total: 49, buy_pct: 85.7 },
+          { period: "2026-12-01", strong_buy: 21, buy: 23, hold: 6, sell: 0, strong_sell: 0, total: 50, buy_pct: 88.0 },
+        ]
+      : [
+          { period: "2026-09-01", strong_buy: 8, buy: 12, hold: 9, sell: 1, strong_sell: 0, total: 30, buy_pct: 66.7 },
+          { period: "2026-10-01", strong_buy: 8, buy: 12, hold: 9, sell: 1, strong_sell: 0, total: 30, buy_pct: 66.7 },
+          { period: "2026-11-01", strong_buy: 9, buy: 11, hold: 9, sell: 1, strong_sell: 0, total: 30, buy_pct: 66.7 },
+          { period: "2026-12-01", strong_buy: 9, buy: 12, hold: 8, sell: 1, strong_sell: 0, total: 30, buy_pct: 70.0 },
+        ];
+    const drift = Math.round((recs[3].buy_pct - recs[0].buy_pct) * 10) / 10;
+    const trend = drift >= 4 ? "Upgrading" : drift <= -4 ? "Downgrading" : "Stable";
+    const avgMspr = isDown ? -24.5 : isUp ? 19.2 : 3.4;
+    const stance = avgMspr >= 15 ? "Accumulating" : avgMspr <= -15 ? "Distributing" : "Neutral";
+    return {
+      symbol: sym,
+      configured: true,
+      available: true,
+      status: "ok",
+      source: "Finnhub",
+      fetched_at: nowIso(),
+      cached: false,
+      latest_buy_pct: recs[3].buy_pct,
+      prior_buy_pct: recs[0].buy_pct,
+      buy_pct_drift: drift,
+      total_analysts: recs[3].total,
+      revision_trend: trend,
+      recommendations: recs,
+      latest_mspr: avgMspr,
+      avg_3m_mspr: avgMspr,
+      net_share_change_3m: isDown ? -48200 : isUp ? 12450 : 1200,
+      insider_stance: stance,
+      insider_sentiment: [
+        { period: "2026-10", year: 2026, month: 10, change: isDown ? -16000 : 4100, mspr: avgMspr - 2 },
+        { period: "2026-11", year: 2026, month: 11, change: isDown ? -14200 : 3800, mspr: avgMspr + 1 },
+        { period: "2026-12", year: 2026, month: 12, change: isDown ? -18000 : 4550, mspr: avgMspr + 1 },
+      ],
+      summary: `Street consensus is ${recs[3].buy_pct.toFixed(1)}% Buy across ${recs[3].total} analysts — ${trend} (${drift >= 0 ? "+" : ""}${drift.toFixed(1)}pp vs 2026-09). 3M insider MSPR averages ${avgMspr >= 0 ? "+" : ""}${avgMspr.toFixed(1)} (${stance}).`,
+      error: null,
+    } as FinnhubPulseResponse;
+  }
+
+  const finraMatch = path.match(/^\/api\/stocks\/([^/]+)\/finra-short$/);
+  if (finraMatch) {
+    const sym = decodeURIComponent(finraMatch[1]).toUpperCase();
+    const seed = st.stocks.find((x) => x.symbol === sym);
+    const baseBySymbol: Record<string, number> = { XOM: 56.8, ASML: 50.4, MSFT: 35.6, NVDA: 44.2 };
+    const base = baseBySymbol[sym] ?? 42 + ((sym.charCodeAt(0) + sym.charCodeAt(sym.length - 1)) % 14);
+    const days = Array.from({ length: 20 }, (_, idx) => {
+      const d = new Date();
+      d.setDate(d.getDate() - (27 - Math.floor((idx * 27) / 19)));
+      const wave = Math.sin((idx + sym.charCodeAt(0)) * 0.7) * 3.4 + (idx >= 15 ? 1.1 : -0.4);
+      const ratio = Math.round(Math.max(24, Math.min(72, base + wave)) * 100) / 100;
+      const total = Math.round((8_000_000 + ((idx * 913_000) % 4_500_000)) * (sym === "NVDA" ? 2.4 : 1));
+      const shortVol = Math.round((total * ratio) / 100);
+      return {
+        date: d.toISOString().slice(0, 10),
+        short_volume: shortVol,
+        short_exempt_volume: Math.round(shortVol * 0.012),
+        total_volume: total,
+        short_ratio_pct: ratio,
+        short_exempt_pct: 0.55,
+      };
+    });
+    const last5 = days.slice(-5);
+    const avg5 = Math.round((last5.reduce((acc, x) => acc + x.short_ratio_pct, 0) / last5.length) * 100) / 100;
+    const avg20 = Math.round((days.reduce((acc, x) => acc + x.short_ratio_pct, 0) / days.length) * 100) / 100;
+    const delta = Math.round((avg5 - avg20) * 100) / 100;
+    const latest = days[days.length - 1];
+    const elevated5 = last5.filter((x) => x.short_ratio_pct >= 50).length;
+    const regime =
+      avg5 >= 55 ? "Heavy Short Flow" : avg5 >= 48 || delta >= 6 ? "Elevated Short Flow" : avg5 <= 38 ? "Light / Covering" : "Balanced Flow";
+    const tone =
+      regime === "Heavy Short Flow" ? "bearish" : regime === "Elevated Short Flow" ? "warning" : regime === "Light / Covering" ? "bullish" : "neutral";
+    return {
+      symbol: sym,
+      available: true,
+      status: "ok",
+      source: "FINRA RegSHO Daily",
+      fetched_at: nowIso(),
+      cached: false,
+      latest_date: latest.date,
+      latest_short_ratio_pct: latest.short_ratio_pct,
+      latest_short_volume: latest.short_volume,
+      latest_short_exempt_volume: latest.short_exempt_volume,
+      latest_total_volume: latest.total_volume,
+      avg_5d_pct: avg5,
+      avg_20d_pct: avg20,
+      trend_delta_pct: delta,
+      elevated_days_5d: elevated5,
+      yahoo_short_interest_pct: seed?.short_interest != null ? Math.round(seed.short_interest * 10000) / 100 : 1.8,
+      regime,
+      tone,
+      summary: `Latest FINRA off-exchange short ratio is ${latest.short_ratio_pct.toFixed(1)}% (${latest.date}). 5D avg ${avg5.toFixed(1)}% sits ${Math.abs(delta).toFixed(1)}pp ${delta >= 0 ? "above" : "below"} the 20D baseline (${avg20.toFixed(1)}%), with ${elevated5}/5 recent sessions >=50%.`,
+      days,
+      error: null,
+    } as FinraShortFlowResponse;
+  }
+
   const notesMatch = path.match(/^\/api\/stocks\/([^/]+)\/notes$/);
   if (notesMatch && method === "PUT") {
     const sym = decodeURIComponent(notesMatch[1]).toUpperCase();

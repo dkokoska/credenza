@@ -281,7 +281,9 @@ export const MetisGlobalWidget: React.FC<Props> = ({
         >
           <div className="flex items-center justify-between gap-2 pb-2 mb-1 border-b border-slate-800/80 shrink-0">
             <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 truncate">
-              Credenza Suite Mentor · Ctrl+K Quick-Bar
+              {import.meta.env.VITE_ALPHA_STANDALONE === "true"
+                ? "Alpha AI Mentor · Ctrl+K Quick-Bar"
+                : "Credenza Suite Mentor · Ctrl+K Quick-Bar"}
             </span>
             <div className="flex items-center gap-1.5 shrink-0">
               <div

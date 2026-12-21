@@ -2,7 +2,7 @@ from typing import List
 
 from fastapi import APIRouter, Query
 
-from ....core.database import get_connection
+from ..db import get_alpha_connection as get_connection
 from ..insider import get_insider_feed, get_insider_for_stock
 from ..models import InsiderFeedResponse, InsiderTransactionItem
 

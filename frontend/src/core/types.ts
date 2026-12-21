@@ -156,6 +156,8 @@ export interface LocalLlmProbeResponse {
 }
 
 export interface SystemSettingsResponse {
+  standalone_app?: string | null;
+  app_name?: string;
   gemini_api_key: string;
   gemini_api_key_configured?: boolean;
   gemini_api_key_masked?: string;
@@ -180,6 +182,12 @@ export interface SystemSettingsResponse {
   nps_api_key?: string;
   nps_api_key_configured?: boolean;
   nps_api_key_masked?: string;
+  firecrawl_api_key?: string;
+  firecrawl_api_key_configured?: boolean;
+  firecrawl_api_key_masked?: string;
+  finnhub_api_key?: string;
+  finnhub_api_key_configured?: boolean;
+  finnhub_api_key_masked?: string;
   home_city?: string;
   home_airport?: string;
   ui_theme?: string;
@@ -214,6 +222,10 @@ export interface SystemSettingsUpdate {
   clear_ticketmaster_api_key?: boolean;
   nps_api_key?: string;
   clear_nps_api_key?: boolean;
+  firecrawl_api_key?: string;
+  clear_firecrawl_api_key?: boolean;
+  finnhub_api_key?: string;
+  clear_finnhub_api_key?: boolean;
   home_city?: string;
   home_airport?: string;
   ui_theme?: string;
@@ -225,6 +237,39 @@ export interface SystemSettingsUpdate {
   photos_vision_batch_size?: number;
   batch_gpu_lane_paused?: boolean;
   market_refresh_schedule?: Partial<MarketRefreshScheduleConfig>;
+}
+
+export interface FinnhubStatusResponse {
+  configured: boolean;
+  masked?: string;
+  ok: boolean | null;
+  sample_symbol?: string | null;
+  sample_price?: number | null;
+  error?: string;
+}
+
+export interface FirecrawlStatusResponse {
+  configured: boolean;
+  masked?: string;
+  ok: boolean | null;
+  remaining_credits: number | null;
+  plan_credits: number | null;
+  billing_period_start: string | null;
+  billing_period_end: string | null;
+  cached_urls: number;
+  error: string;
+}
+
+export interface FirecrawlScrapeResponse {
+  url: string;
+  title: string;
+  description: string;
+  markdown: string;
+  source: "firecrawl" | "http_fallback" | string;
+  cached: boolean;
+  credits_used: number;
+  fetched_at: string;
+  warning?: string;
 }
 
 export interface DeskWeatherHour {

@@ -8,7 +8,7 @@ import re
 import sqlite3
 import threading
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from ...core.database import get_connection
 
@@ -633,6 +633,47 @@ def init_chef_db(db_path: Optional[Path] = None) -> None:
                 conn.execute("ALTER TABLE chef_meal_plan ADD COLUMN groceries_synced_at TEXT")
             if "cooked_at" not in plan_cols:
                 conn.execute("ALTER TABLE chef_meal_plan ADD COLUMN cooked_at TEXT")
+
+            pantry_cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(chef_pantry_items)").fetchall()}
+            for col_name, col_def in (
+                ("category", "TEXT NOT NULL DEFAULT ''"),
+                ("barcode", "TEXT NOT NULL DEFAULT ''"),
+                ("serving_size", "TEXT NOT NULL DEFAULT ''"),
+                ("calories", "REAL"),
+                ("protein_g", "REAL"),
+                ("carbs_g", "REAL"),
+                ("fat_g", "REAL"),
+                ("fiber_g", "REAL"),
+                ("sugar_g", "REAL"),
+                ("sodium_mg", "REAL"),
+                ("nutrition_source", "TEXT NOT NULL DEFAULT ''"),
+            ):
+                if col_name not in pantry_cols:
+                    conn.execute(f"ALTER TABLE chef_pantry_items ADD COLUMN {col_name} {col_def}")
+
+            bc_cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(chef_barcode_cache)").fetchall()}
+            for col_name, col_def in (
+                ("category", "TEXT NOT NULL DEFAULT ''"),
+                ("serving_size", "TEXT NOT NULL DEFAULT ''"),
+                ("calories", "REAL"),
+                ("protein_g", "REAL"),
+                ("carbs_g", "REAL"),
+                ("fat_g", "REAL"),
+                ("fiber_g", "REAL"),
+                ("sugar_g", "REAL"),
+                ("sodium_mg", "REAL"),
+                ("nutrition_source", "TEXT NOT NULL DEFAULT ''"),
+            ):
+                if col_name not in bc_cols:
+                    conn.execute(f"ALTER TABLE chef_barcode_cache ADD COLUMN {col_name} {col_def}")
+
+            # Idempotent backfill for existing pantry rows missing category
+            uncat_rows = conn.execute(
+                "SELECT id, item_name, aisle FROM chef_pantry_items WHERE category IS NULL OR category = ''"
+            ).fetchall()
+            for ur in uncat_rows:
+                cat = classify_pantry_category(str(ur["item_name"] or ""), aisle=str(ur["aisle"] or ""))
+                conn.execute("UPDATE chef_pantry_items SET category = ? WHERE id = ?", (cat, int(ur["id"])))
 
             conn.executescript(
                 """
@@ -2546,7 +2587,18 @@ def parse_product_quantity(raw_qty: str) -> Tuple[Optional[float], str]:
     return 1.0, ""
 
 
+def _opt_float(val: Any) -> Optional[float]:
+    if val is None or val == "":
+        return None
+    try:
+        num = float(val)
+        return round(num, 2) if num == num else None
+    except (TypeError, ValueError):
+        return None
+
+
 def _row_to_barcode_cache(row: sqlite3.Row) -> Dict[str, Any]:
+    keys = set(row.keys())
     return {
         "barcode": str(row["barcode"]),
         "item_name": str(row["item_name"]),
@@ -2554,9 +2606,19 @@ def _row_to_barcode_cache(row: sqlite3.Row) -> Dict[str, Any]:
         "amount": float(row["amount"]) if row["amount"] is not None else 1.0,
         "unit": str(row["unit"] or ""),
         "aisle": str(row["aisle"] or "Other"),
+        "category": str(row["category"] or "") if "category" in keys else "",
         "location": str(row["location"] or "Pantry"),
         "image_url": str(row["image_url"] or ""),
         "source": str(row["source"] or "manual"),
+        "serving_size": str(row["serving_size"] or "") if "serving_size" in keys else "",
+        "calories": _opt_float(row["calories"]) if "calories" in keys else None,
+        "protein_g": _opt_float(row["protein_g"]) if "protein_g" in keys else None,
+        "carbs_g": _opt_float(row["carbs_g"]) if "carbs_g" in keys else None,
+        "fat_g": _opt_float(row["fat_g"]) if "fat_g" in keys else None,
+        "fiber_g": _opt_float(row["fiber_g"]) if "fiber_g" in keys else None,
+        "sugar_g": _opt_float(row["sugar_g"]) if "sugar_g" in keys else None,
+        "sodium_mg": _opt_float(row["sodium_mg"]) if "sodium_mg" in keys else None,
+        "nutrition_source": str(row["nutrition_source"] or "") if "nutrition_source" in keys else "",
         "updated_at": str(row["updated_at"]),
     }
 
@@ -2579,15 +2641,26 @@ def upsert_cached_barcode(
     amount: Optional[float] = None,
     unit: str = "",
     aisle: Optional[str] = None,
+    category: Optional[str] = None,
     location: Optional[str] = None,
     image_url: str = "",
     source: str = "manual",
+    serving_size: str = "",
+    calories: Optional[float] = None,
+    protein_g: Optional[float] = None,
+    carbs_g: Optional[float] = None,
+    fat_g: Optional[float] = None,
+    fiber_g: Optional[float] = None,
+    sugar_g: Optional[float] = None,
+    sodium_mg: Optional[float] = None,
+    nutrition_source: str = "",
 ) -> Dict[str, Any]:
     code = normalize_barcode(barcode)
     clean_name = re.sub(r"\s+", " ", (item_name or "").strip())
     if not clean_name:
         raise ValueError("Item name is required to cache a barcode.")
     target_aisle = classify_aisle(clean_name, aisle)
+    target_cat = classify_pantry_category(clean_name, explicit_category=category, aisle=target_aisle)
     target_loc = (
         location.strip()
         if location and location.strip() in VALID_PANTRY_LOCATIONS
@@ -2598,17 +2671,29 @@ def upsert_cached_barcode(
     conn.execute(
         """
         INSERT INTO chef_barcode_cache (
-            barcode, item_name, brand, amount, unit, aisle, location, image_url, source, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            barcode, item_name, brand, amount, unit, aisle, category, location, image_url, source,
+            serving_size, calories, protein_g, carbs_g, fat_g, fiber_g, sugar_g, sodium_mg, nutrition_source,
+            updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(barcode) DO UPDATE SET
             item_name = excluded.item_name,
             brand = excluded.brand,
             amount = excluded.amount,
             unit = excluded.unit,
             aisle = excluded.aisle,
+            category = CASE WHEN excluded.category != '' THEN excluded.category ELSE chef_barcode_cache.category END,
             location = excluded.location,
             image_url = CASE WHEN excluded.image_url != '' THEN excluded.image_url ELSE chef_barcode_cache.image_url END,
             source = excluded.source,
+            serving_size = CASE WHEN excluded.serving_size != '' THEN excluded.serving_size ELSE chef_barcode_cache.serving_size END,
+            calories = COALESCE(excluded.calories, chef_barcode_cache.calories),
+            protein_g = COALESCE(excluded.protein_g, chef_barcode_cache.protein_g),
+            carbs_g = COALESCE(excluded.carbs_g, chef_barcode_cache.carbs_g),
+            fat_g = COALESCE(excluded.fat_g, chef_barcode_cache.fat_g),
+            fiber_g = COALESCE(excluded.fiber_g, chef_barcode_cache.fiber_g),
+            sugar_g = COALESCE(excluded.sugar_g, chef_barcode_cache.sugar_g),
+            sodium_mg = COALESCE(excluded.sodium_mg, chef_barcode_cache.sodium_mg),
+            nutrition_source = CASE WHEN excluded.nutrition_source != '' THEN excluded.nutrition_source ELSE chef_barcode_cache.nutrition_source END,
             updated_at = excluded.updated_at
         """,
         (
@@ -2618,9 +2703,19 @@ def upsert_cached_barcode(
             amt_val,
             (unit or "").strip(),
             target_aisle,
+            target_cat,
             target_loc,
             (image_url or "").strip(),
             (source or "manual").strip(),
+            (serving_size or "").strip(),
+            _opt_float(calories),
+            _opt_float(protein_g),
+            _opt_float(carbs_g),
+            _opt_float(fat_g),
+            _opt_float(fiber_g),
+            _opt_float(sugar_g),
+            _opt_float(sodium_mg),
+            (nutrition_source or "").strip(),
             now_iso,
         ),
     )
@@ -2630,6 +2725,172 @@ def upsert_cached_barcode(
 
 
 VALID_PANTRY_LOCATIONS: List[str] = ["Fridge", "Freezer", "Pantry", "Spice Rack"]
+
+VALID_PANTRY_CATEGORIES: List[str] = [
+    "Proteins & Meat",
+    "Produce",
+    "Dairy & Eggs",
+    "Canned & Jarred",
+    "Sauces & Condiments",
+    "Grains, Pasta & Rice",
+    "Baking & Flours",
+    "Spices & Oils",
+    "Snacks & Sweets",
+    "Beverages",
+    "Frozen",
+    "Other",
+]
+
+_PANTRY_CATEGORY_RULES: List[Tuple[str, Tuple[str, ...]]] = [
+    (
+        "Frozen",
+        ("frozen", "ice cream", "sorbet", "gelato", "popsicle", "tater tot", "eggo", "freezer"),
+    ),
+    (
+        "Sauces & Condiments",
+        (
+            "sauce", "enchilada", "salsa", "ketchup", "mustard", "mayo", "mayonnaise", "dressing",
+            "marinade", "pesto", "broth", "stock", "vinegar", "soy sauce", "tamari", "fish sauce",
+            "worcestershire", "hot sauce", "sriracha", "miso", "tahini", "paste", "glaze", "syrup",
+            "jam", "jelly", "preserves", "honey", "peanut butter", "almond butter", "relish",
+            "chutney", "bbq", "teriyaki", "alfredo", "marinara", "gravy", "vinaigrette", "hoisin",
+            "oyster sauce", "ponzu", "gochujang", "harissa", "chimichurri",
+        ),
+    ),
+    (
+        "Spices & Oils",
+        (
+            "olive oil", "vegetable oil", "canola oil", "avocado oil", "sesame oil", "coconut oil",
+            "sunflower oil", "grapeseed oil", "cooking spray", "kosher salt", "sea salt", "salt",
+            "black pepper", "peppercorn", "paprika", "cumin", "oregano", "turmeric", "cinnamon",
+            "nutmeg", "chili powder", "garlic powder", "onion powder", "cayenne", "curry powder",
+            "seasoning", "spice", "rub", "coriander", "cardamom", "clove", "allspice", "dried ",
+            "red pepper flakes",
+        ),
+    ),
+    (
+        "Canned & Jarred",
+        (
+            "canned", "jarred", "del monte", "progresso", "campbell", "soup", "chili", "beans",
+            "black bean", "kidney bean", "pinto bean", "white bean", "cannellini", "chickpea",
+            "garbanzo", "diced tomato", "crushed tomato", "whole tomato", "stewed tomato",
+            "white corn", "sweet corn", "cream corn", "pickle", "olive", "caper", "artichoke",
+            "hearts of palm", "canned tuna", "sardine", "coconut milk", "evaporated milk",
+            "condensed milk", "broth", "bouillon",
+        ),
+    ),
+    (
+        "Baking & Flours",
+        (
+            "flour", "sugar", "baking powder", "baking soda", "yeast", "cornstarch", "cocoa",
+            "chocolate chip", "vanilla extract", "molasses", "breadcrumb", "panko", "pie crust",
+            "cake mix", "brownie mix", "pancake mix", "shortening", "powdered sugar", "brown sugar",
+            "gelatin",
+        ),
+    ),
+    (
+        "Grains, Pasta & Rice",
+        (
+            "pasta", "spaghetti", "penne", "rigatoni", "bucatini", "fettuccine", "linguine",
+            "macaroni", "noodle", "ramen", "udon", "soba", "rice", "quinoa", "couscous", "farro",
+            "barley", "oats", "oatmeal", "cereal", "granola", "bread", "tortilla", "bagel", "bun",
+            "roll", "pita", "naan", "baguette", "sourdough", "gnocchi", "polenta", "grits", "lentil",
+        ),
+    ),
+    (
+        "Snacks & Sweets",
+        (
+            "chip", "cracker", "pretzel", "popcorn", "almond", "cashew", "walnut", "pecan",
+            "peanut", "pistachio", "trail mix", "cookie", "candy", "chocolate", "protein bar",
+            "granola bar", "jerky", "dried fruit", "raisin", "gummy", "biscuit", "brownie",
+        ),
+    ),
+    (
+        "Beverages",
+        (
+            "water", "sparkling", "soda", "juice", "coffee", "espresso", "tea", "matcha",
+            "kombucha", "beer", "wine", "seltzer", "lemonade", "energy drink", "almond milk",
+            "oat milk", "soy milk", "cola", "cider", "cold brew",
+        ),
+    ),
+    (
+        "Proteins & Meat",
+        (
+            "chicken", "beef", "steak", "short rib", "ribeye", "sirloin", "tenderloin", "pork",
+            "bacon", "pancetta", "prosciutto", "sausage", "chorizo", "lamb", "turkey", "duck",
+            "salmon", "shrimp", "prawn", "cod", "halibut", "scallop", "tuna", "crab", "lobster",
+            "tilapia", "mussel", "clam", "anchov", "brisket", "tofu", "tempeh", "edamame",
+            "ground chuck", "meatball", "ham",
+        ),
+    ),
+    (
+        "Dairy & Eggs",
+        (
+            "butter", "ghee", "heavy cream", "whipping cream", "cream cheese", "sour cream",
+            "half and half", "creme fraiche", "milk", "buttermilk", "yogurt", "cheese", "parmesan",
+            "parmigiano", "pecorino", "mozzarella", "cheddar", "gruyere", "feta", "ricotta",
+            "mascarpone", "egg", "eggs",
+        ),
+    ),
+    (
+        "Produce",
+        (
+            "onion", "shallot", "garlic", "scallion", "green onion", "chive", "leek", "carrot",
+            "celery", "potato", "sweet potato", "tomato", "broccoli", "broccolini", "cauliflower",
+            "spinach", "kale", "arugula", "lettuce", "cabbage", "mushroom", "bell pepper",
+            "jalapeno", "zucchini", "squash", "eggplant", "asparagus", "green bean", "avocado",
+            "lemon", "lime", "orange", "apple", "banana", "berry", "strawberry", "blueberry",
+            "raspberry", "ginger", "parsley", "cilantro", "basil", "thyme", "rosemary", "sage",
+            "dill", "mint", "tarragon", "corn", "pea", "radish", "cucumber", "fennel", "grape",
+            "mango", "pineapple", "peach", "pear",
+        ),
+    ),
+]
+
+_PANTRY_AISLE_TO_CAT: Dict[str, str] = {
+    "Meat & Seafood": "Proteins & Meat",
+    "Produce": "Produce",
+    "Dairy & Eggs": "Dairy & Eggs",
+    "Bakery": "Grains, Pasta & Rice",
+    "Pantry & Dry Goods": "Grains, Pasta & Rice",
+    "Spices & Oils": "Spices & Oils",
+    "Frozen": "Frozen",
+}
+
+
+def classify_pantry_category(
+    item_name: str,
+    explicit_category: Optional[str] = None,
+    tags: Optional[Sequence[str]] = None,
+    aisle: str = "",
+) -> str:
+    clean_exp = (explicit_category or "").strip()
+    if clean_exp:
+        low_exp = clean_exp.lower()
+        for valid in VALID_PANTRY_CATEGORIES:
+            if valid.lower() == low_exp:
+                return valid
+
+    name_low = f" {re.sub(r'[^a-z0-9 ]+', ' ', (item_name or '').lower())} "
+    for cat, phrases in _PANTRY_CATEGORY_RULES:
+        for ph in phrases:
+            if ph.endswith(" "):
+                if ph in name_low:
+                    return cat
+            elif re.search(rf"\b{re.escape(ph.strip())}s?\b", name_low):
+                return cat
+
+    if tags:
+        tag_blob = " " + " ".join(re.sub(r"[^a-z0-9 ]+", " ", str(t).lower()) for t in tags) + " "
+        for cat, phrases in _PANTRY_CATEGORY_RULES:
+            for ph in phrases:
+                if len(ph.strip()) >= 4 and re.search(rf"\b{re.escape(ph.strip())}s?\b", tag_blob):
+                    return cat
+
+    clean_aisle = (aisle or "").strip()
+    if clean_aisle in _PANTRY_AISLE_TO_CAT:
+        return _PANTRY_AISLE_TO_CAT[clean_aisle]
+    return "Other"
 
 
 def infer_pantry_location(item_name: str, aisle: str) -> str:
@@ -2681,15 +2942,31 @@ def _compute_expiry_meta(expires_on: str) -> Tuple[Optional[int], str]:
 
 
 def _row_to_pantry_item(row: sqlite3.Row) -> Dict[str, Any]:
+    keys = set(row.keys())
     exp_str = str(row["expires_on"] or "").strip()
     days_left, exp_status = _compute_expiry_meta(exp_str)
+    item_name = str(row["item_name"])
+    aisle_val = str(row["aisle"] or "Other")
+    raw_cat = str(row["category"] or "").strip() if "category" in keys else ""
+    cat_val = raw_cat if raw_cat in VALID_PANTRY_CATEGORIES else classify_pantry_category(item_name, aisle=aisle_val)
     return {
         "id": int(row["id"]),
-        "item_name": str(row["item_name"]),
+        "item_name": item_name,
         "amount": float(row["amount"]) if row["amount"] is not None else None,
         "unit": str(row["unit"] or ""),
         "location": str(row["location"] or "Fridge"),
-        "aisle": str(row["aisle"] or "Other"),
+        "aisle": aisle_val,
+        "category": cat_val,
+        "barcode": str(row["barcode"] or "") if "barcode" in keys else "",
+        "serving_size": str(row["serving_size"] or "") if "serving_size" in keys else "",
+        "calories": _opt_float(row["calories"]) if "calories" in keys else None,
+        "protein_g": _opt_float(row["protein_g"]) if "protein_g" in keys else None,
+        "carbs_g": _opt_float(row["carbs_g"]) if "carbs_g" in keys else None,
+        "fat_g": _opt_float(row["fat_g"]) if "fat_g" in keys else None,
+        "fiber_g": _opt_float(row["fiber_g"]) if "fiber_g" in keys else None,
+        "sugar_g": _opt_float(row["sugar_g"]) if "sugar_g" in keys else None,
+        "sodium_mg": _opt_float(row["sodium_mg"]) if "sodium_mg" in keys else None,
+        "nutrition_source": str(row["nutrition_source"] or "") if "nutrition_source" in keys else "",
         "expires_on": exp_str,
         "days_until_expiry": days_left,
         "expiry_status": exp_status,
@@ -2703,14 +2980,22 @@ def list_pantry_items(
     conn: sqlite3.Connection,
     *,
     location: str = "all",
+    category: str = "all",
     expiring_within_days: Optional[int] = None,
 ) -> List[Dict[str, Any]]:
     sql = "SELECT * FROM chef_pantry_items"
+    clauses: List[str] = []
     params: List[Any] = []
     clean_loc = (location or "all").strip()
     if clean_loc and clean_loc.lower() != "all":
-        sql += " WHERE LOWER(location) = LOWER(?)"
+        clauses.append("LOWER(location) = LOWER(?)")
         params.append(clean_loc)
+    clean_cat = (category or "all").strip()
+    if clean_cat and clean_cat.lower() != "all":
+        clauses.append("LOWER(category) = LOWER(?)")
+        params.append(clean_cat)
+    if clauses:
+        sql += " WHERE " + " AND ".join(clauses)
     sql += " ORDER BY CASE WHEN expires_on = '' THEN 1 ELSE 0 END, expires_on ASC, location ASC, item_name ASC"
     rows = conn.execute(sql, tuple(params)).fetchall()
     items = [_row_to_pantry_item(r) for r in rows]
@@ -2732,6 +3017,17 @@ def add_or_merge_pantry_item(
     unit: str = "",
     location: Optional[str] = None,
     aisle: Optional[str] = None,
+    category: Optional[str] = None,
+    barcode: str = "",
+    serving_size: str = "",
+    calories: Optional[float] = None,
+    protein_g: Optional[float] = None,
+    carbs_g: Optional[float] = None,
+    fat_g: Optional[float] = None,
+    fiber_g: Optional[float] = None,
+    sugar_g: Optional[float] = None,
+    sodium_mg: Optional[float] = None,
+    nutrition_source: str = "",
     expires_on: Optional[str] = None,
     notes: str = "",
 ) -> Dict[str, Any]:
@@ -2740,6 +3036,7 @@ def add_or_merge_pantry_item(
         raise ValueError("Pantry item name is required.")
     norm_name, norm_unit = _normalize_item_key(clean_name, unit)
     target_aisle = classify_aisle(clean_name, aisle)
+    target_cat = classify_pantry_category(clean_name, explicit_category=category, aisle=target_aisle)
     target_loc = (
         location.strip()
         if location and location.strip() in VALID_PANTRY_LOCATIONS
@@ -2751,6 +3048,7 @@ def add_or_merge_pantry_item(
         else infer_default_expiry_date(target_aisle, target_loc)
     )
     now_iso = datetime.now(timezone.utc).isoformat()
+    clean_bc = (barcode or "").strip()
 
     existing_rows = conn.execute(
         "SELECT * FROM chef_pantry_items WHERE LOWER(location) = LOWER(?)",
@@ -2770,13 +3068,43 @@ def add_or_merge_pantry_item(
             merged_notes = str(row["notes"] or "").strip()
             if notes.strip() and notes.strip() not in merged_notes:
                 merged_notes = f"{merged_notes}; {notes.strip()}".strip("; ")
+            next_cat = target_cat if (category and category.strip()) else (str(row["category"] or "").strip() or target_cat)
+            next_bc = clean_bc or str(row["barcode"] or "")
+            next_srv = (serving_size or "").strip() or str(row["serving_size"] or "")
+            next_cal = _opt_float(calories) if calories is not None else _opt_float(row["calories"])
+            next_pro = _opt_float(protein_g) if protein_g is not None else _opt_float(row["protein_g"])
+            next_carb = _opt_float(carbs_g) if carbs_g is not None else _opt_float(row["carbs_g"])
+            next_fat = _opt_float(fat_g) if fat_g is not None else _opt_float(row["fat_g"])
+            next_fib = _opt_float(fiber_g) if fiber_g is not None else _opt_float(row["fiber_g"])
+            next_sug = _opt_float(sugar_g) if sugar_g is not None else _opt_float(row["sugar_g"])
+            next_sod = _opt_float(sodium_mg) if sodium_mg is not None else _opt_float(row["sodium_mg"])
+            next_nsrc = (nutrition_source or "").strip() or str(row["nutrition_source"] or "")
             conn.execute(
                 """
                 UPDATE chef_pantry_items
-                SET amount = ?, expires_on = ?, notes = ?, updated_at = ?
+                SET amount = ?, expires_on = ?, notes = ?, category = ?, barcode = ?,
+                    serving_size = ?, calories = ?, protein_g = ?, carbs_g = ?, fat_g = ?,
+                    fiber_g = ?, sugar_g = ?, sodium_mg = ?, nutrition_source = ?, updated_at = ?
                 WHERE id = ?
                 """,
-                (new_amt, next_exp, merged_notes, now_iso, row["id"]),
+                (
+                    new_amt,
+                    next_exp,
+                    merged_notes,
+                    next_cat,
+                    next_bc,
+                    next_srv,
+                    next_cal,
+                    next_pro,
+                    next_carb,
+                    next_fat,
+                    next_fib,
+                    next_sug,
+                    next_sod,
+                    next_nsrc,
+                    now_iso,
+                    row["id"],
+                ),
             )
             conn.commit()
             updated = conn.execute(
@@ -2788,14 +3116,40 @@ def add_or_merge_pantry_item(
     cur = conn.execute(
         """
         INSERT INTO chef_pantry_items (
-            item_name, amount, unit, location, aisle, expires_on, notes, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            item_name, amount, unit, location, aisle, category, barcode,
+            serving_size, calories, protein_g, carbs_g, fat_g, fiber_g, sugar_g, sodium_mg, nutrition_source,
+            expires_on, notes, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
-        (clean_name, amt_val, norm_unit, target_loc, target_aisle, exp_val, notes.strip(), now_iso, now_iso),
+        (
+            clean_name,
+            amt_val,
+            norm_unit,
+            target_loc,
+            target_aisle,
+            target_cat,
+            clean_bc,
+            (serving_size or "").strip(),
+            _opt_float(calories),
+            _opt_float(protein_g),
+            _opt_float(carbs_g),
+            _opt_float(fat_g),
+            _opt_float(fiber_g),
+            _opt_float(sugar_g),
+            _opt_float(sodium_mg),
+            (nutrition_source or "").strip(),
+            exp_val,
+            notes.strip(),
+            now_iso,
+            now_iso,
+        ),
     )
     conn.commit()
     row = conn.execute("SELECT * FROM chef_pantry_items WHERE id = ?", (cur.lastrowid,)).fetchone()
     return _row_to_pantry_item(row)  # type: ignore[arg-type]
+
+
+_NUTRITION_FIELDS = ("calories", "protein_g", "carbs_g", "fat_g", "fiber_g", "sugar_g", "sodium_mg")
 
 
 def update_pantry_item(
@@ -2807,18 +3161,31 @@ def update_pantry_item(
     if row is None:
         return None
     merged = dict(row)
+    macro_edited = False
     for k, v in updates.items():
-        if v is not None:
+        if k in _NUTRITION_FIELDS or k == "serving_size":
+            if k in updates:
+                merged[k] = v
+                if k in _NUTRITION_FIELDS:
+                    macro_edited = True
+        elif v is not None:
             merged[k] = v
     now_iso = datetime.now(timezone.utc).isoformat()
     clean_name = str(merged.get("item_name") or "").strip() or str(row["item_name"])
     target_aisle = classify_aisle(clean_name, str(merged.get("aisle") or row["aisle"] or "Other"))
+    raw_cat = str(merged.get("category") or "").strip()
+    target_cat = classify_pantry_category(clean_name, explicit_category=raw_cat or None, aisle=target_aisle)
     raw_loc = str(merged.get("location") or row["location"] or "Fridge").strip()
     target_loc = raw_loc if raw_loc in VALID_PANTRY_LOCATIONS else infer_pantry_location(clean_name, target_aisle)
+    if macro_edited and "nutrition_source" not in updates:
+        merged["nutrition_source"] = "manual"
     conn.execute(
         """
         UPDATE chef_pantry_items
-        SET item_name = ?, amount = ?, unit = ?, location = ?, aisle = ?, expires_on = ?, notes = ?, updated_at = ?
+        SET item_name = ?, amount = ?, unit = ?, location = ?, aisle = ?, category = ?, barcode = ?,
+            serving_size = ?, calories = ?, protein_g = ?, carbs_g = ?, fat_g = ?,
+            fiber_g = ?, sugar_g = ?, sodium_mg = ?, nutrition_source = ?,
+            expires_on = ?, notes = ?, updated_at = ?
         WHERE id = ?
         """,
         (
@@ -2827,6 +3194,17 @@ def update_pantry_item(
             str(merged.get("unit") or "").strip(),
             target_loc,
             target_aisle,
+            target_cat,
+            str(merged.get("barcode") or "").strip(),
+            str(merged.get("serving_size") or "").strip(),
+            _opt_float(merged.get("calories")),
+            _opt_float(merged.get("protein_g")),
+            _opt_float(merged.get("carbs_g")),
+            _opt_float(merged.get("fat_g")),
+            _opt_float(merged.get("fiber_g")),
+            _opt_float(merged.get("sugar_g")),
+            _opt_float(merged.get("sodium_mg")),
+            str(merged.get("nutrition_source") or "").strip(),
             str(merged.get("expires_on") or "").strip(),
             str(merged.get("notes") or "").strip(),
             now_iso,

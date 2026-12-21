@@ -6,9 +6,14 @@ import {
   ArrowRight,
   ArrowUpRight,
   Check,
+  ChevronDown,
   Compass,
+  Copy,
+  Download,
   ExternalLink,
+  FileText,
   Info,
+  Printer,
   RefreshCw,
   RotateCcw,
   Save,
@@ -32,6 +37,12 @@ import type {
 } from "../types";
 import { fmtPrice } from "../utils/format";
 import { calculatePtPreviewLocal } from "../utils/ptBuilderMath";
+import {
+  buildTargetLockMarkdown,
+  copyTextToClipboard,
+  downloadTextFile,
+  openPrintableBrief,
+} from "../utils/researchBriefExport";
 
 const SECTOR_ALIASES: Record<string, string> = {
   "information technology": "technology",
@@ -113,7 +124,28 @@ export const PtBuilderPage: React.FC<Props> = ({
   const [customList, setCustomList] = useState<PtCustomSummaryItem[]>([]);
   const [auditQueue, setAuditQueue] = useState<PtCalibrationAuditItem[]>([]);
   const [auditOpen, setAuditOpen] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
+  const [exportCopied, setExportCopied] = useState(false);
+  const exportRef = useRef<HTMLDivElement | null>(null);
   const [macroHorizon, setMacroHorizon] = useState<MacroHorizonResponse | null>(null);
+
+  useEffect(() => {
+    if (!exportOpen) return;
+    const onDown = (ev: MouseEvent) => {
+      if (exportRef.current && !exportRef.current.contains(ev.target as Node)) {
+        setExportOpen(false);
+      }
+    };
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") setExportOpen(false);
+    };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [exportOpen]);
   const [investorProfile, setInvestorProfile] = useState<InvestorProfileSettings | null>(null);
   const [selectedSymbol, setSelectedSymbol] = useState<string>(() =>
     (initialSymbol || "AAPL").toUpperCase()
@@ -555,6 +587,71 @@ export const PtBuilderPage: React.FC<Props> = ({
                   Stock Detail
                   <ExternalLink className="w-3 h-3" />
                 </button>
+
+                {inputs && preview && (
+                  <div className="relative" ref={exportRef}>
+                    <button
+                      type="button"
+                      onClick={() => setExportOpen((v) => !v)}
+                      className="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-slate-800/70 hover:bg-slate-800 border border-slate-700/80 text-slate-200 flex items-center gap-1 transition"
+                      title="Export Target Lock Brief"
+                    >
+                      <FileText className="w-3.5 h-3.5 text-cyan-400" />
+                      {exportCopied ? "Copied!" : "Export"}
+                      <ChevronDown className="w-3 h-3 text-slate-400" />
+                    </button>
+                    {exportOpen && (
+                      <div className="absolute right-0 mt-1.5 w-52 rounded-xl bg-[#0d1424] border border-slate-700 shadow-2xl p-1.5 z-40 space-y-0.5 text-xs">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setExportOpen(false);
+                            downloadTextFile(
+                              `${ctx.symbol}-target-lock.md`,
+                              buildTargetLockMarkdown(ctx, inputs, preview)
+                            );
+                          }}
+                          className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left text-slate-200 hover:bg-slate-800 font-medium"
+                        >
+                          <Download className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                          Download Target Lock (.md)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setExportOpen(false);
+                            void copyTextToClipboard(buildTargetLockMarkdown(ctx, inputs, preview)).then(
+                              (ok) => {
+                                if (ok) {
+                                  setExportCopied(true);
+                                  window.setTimeout(() => setExportCopied(false), 1800);
+                                }
+                              }
+                            );
+                          }}
+                          className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left text-slate-200 hover:bg-slate-800 font-medium"
+                        >
+                          <Copy className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                          Copy Markdown
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setExportOpen(false);
+                            openPrintableBrief(
+                              `${ctx.symbol} — Target Lock Brief`,
+                              buildTargetLockMarkdown(ctx, inputs, preview)
+                            );
+                          }}
+                          className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left text-slate-200 hover:bg-slate-800 font-medium"
+                        >
+                          <Printer className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                          Print / Save PDF
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
               </>
             )}
           </div>

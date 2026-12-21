@@ -1,4 +1,5 @@
 import { request } from "../../core/http";
+import { IS_DEMO_MODE } from "../../demo/isDemo";
 import type {
   AcademyGuideItem,
   AcademyReferenceData,
@@ -15,6 +16,8 @@ import type {
   EndgameScenarioItem,
   EndgameWorkspaceResponse,
   FilingBriefResponse,
+  FinnhubPulseResponse,
+  FinraShortFlowResponse,
   GuardrailSettings,
   GuardrailStatusResponse,
   GuardrailVerifyRequest,
@@ -34,6 +37,7 @@ import type {
   PeerCompareAiResponse,
   PortfolioAiReviewResponse,
   PortfolioCorrelationResponse,
+  PortfolioCsvImportResponse,
   PortfolioHistoryResponse,
   PortfolioSummaryResponse,
   PortfolioSwapExecuteRequest,
@@ -49,6 +53,8 @@ import type {
   PreBuyStage,
   PreBuySummaryResponse,
   PreBuyTradeImpactResponse,
+  RetailBuzzFeedResponse,
+  SymbolRetailBuzzResponse,
   InvestorProfileSettings,
   PtBuilderContextResponse,
   PtBuilderInputs,
@@ -234,14 +240,20 @@ export const api = {
       body: JSON.stringify({ force_refresh }),
       timeoutMs: 180_000,
     }),
-  getCachedStockMemo: (symbol: string) =>
-    request<StockMemoResponse | null>(`/api/ai/memo/${encodeURIComponent(symbol)}`),
-  generateStockMemo: (symbol: string, force_refresh = false) =>
+  getCachedStockMemo: (symbol: string, lens: string = "balanced") =>
+    request<StockMemoResponse | null>(
+      `/api/ai/memo/${encodeURIComponent(symbol)}?lens=${encodeURIComponent(lens)}`
+    ),
+  generateStockMemo: (symbol: string, force_refresh = false, lens: string = "balanced") =>
     request<StockMemoResponse>(`/api/ai/memo/${encodeURIComponent(symbol)}`, {
       method: "POST",
-      body: JSON.stringify({ force_refresh }),
+      body: JSON.stringify({ force_refresh, lens }),
       timeoutMs: 180_000,
     }),
+  getStockSignalConflicts: (symbol: string) =>
+    request<import("./types").StockSignalConflictsResponse>(
+      `/api/ai/conflicts/${encodeURIComponent(symbol)}`
+    ),
   askCopilot: (
     question: string,
     history: Pick<CopilotMessage, "role" | "content">[],
@@ -396,6 +408,65 @@ export const api = {
     request<PortfolioHistoryResponse>(
       `/api/portfolio/history?period=${encodeURIComponent(period)}&mode=${encodeURIComponent(mode)}`
     ),
+  importPortfolioCsv: (payload: {
+    csv_text: string;
+    mode?: "upsert" | "replace";
+    adjust_cash?: boolean;
+  }) =>
+    request<PortfolioCsvImportResponse>("/api/portfolio/import-csv", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  exportPortfolioCsvUrl: () => "/api/portfolio/export.csv",
+  downloadPortfolioCsv: async () => {
+    if (IS_DEMO_MODE) {
+      const csvText = await request<string>("/api/portfolio/export.csv");
+      const blob = new Blob([typeof csvText === "string" ? csvText : ""], {
+        type: "text/csv;charset=utf-8",
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "alpha-portfolio.csv";
+      a.click();
+      URL.revokeObjectURL(url);
+      return;
+    }
+    const resp = await fetch("/api/portfolio/export.csv");
+    if (!resp.ok) throw new Error(`Export failed (${resp.status})`);
+    const blob = await resp.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "alpha-portfolio.csv";
+    a.click();
+    URL.revokeObjectURL(url);
+  },
+  downloadAlphaBackupDb: async () => {
+    const stamp = new Date().toISOString().slice(0, 10);
+    if (IS_DEMO_MODE) {
+      const snapshot = await request<PortfolioSummaryResponse>("/api/portfolio");
+      const blob = new Blob([JSON.stringify(snapshot, null, 2)], {
+        type: "application/json;charset=utf-8",
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `alpha-demo-backup-${stamp}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      return;
+    }
+    const resp = await fetch("/api/portfolio/backup.db");
+    if (!resp.ok) throw new Error(`Backup failed (${resp.status})`);
+    const blob = await resp.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `alpha-backup-${stamp}.db`;
+    a.click();
+    URL.revokeObjectURL(url);
+  },
   getPortfolioCorrelation: (lookbackDays = 90) =>
     request<PortfolioCorrelationResponse>(`/api/portfolio/correlation?lookback_days=${lookbackDays}`),
   getCachedPortfolioReview: () =>
@@ -477,6 +548,76 @@ export const api = {
     ),
   getPreBuyScorecard: () =>
     request<PreBuyScorecardResponse>("/api/prebuy/scorecard"),
+  getSignalBacktest: (source: string = "all", forceRefresh = false) =>
+    request<import("./types").SignalBacktestResponse>(
+      `/api/prebuy/signal-backtest?source=${encodeURIComponent(source)}&force_refresh=${forceRefresh ? "true" : "false"}`
+    ),
+  runSignalBacktest: (source: string = "all") =>
+    request<import("./types").SignalBacktestResponse>(
+      `/api/prebuy/signal-backtest/run?source=${encodeURIComponent(source)}`,
+      { method: "POST" }
+    ),
+  getPortfolioRiskXRay: (period: "3M" | "6M" | "1Y" = "1Y") =>
+    request<import("./types").PortfolioRiskXRayResponse>(
+      `/api/portfolio/risk-xray?period=${encodeURIComponent(period)}`
+    ),
+  getPortfolioBrinson: (period: "3M" | "6M" | "1Y" = "1Y") =>
+    request<import("./types").PortfolioBrinsonResponse>(
+      `/api/portfolio/brinson?period=${encodeURIComponent(period)}`
+    ),
+  previewPortfolioRebalance: (target_weights: Record<string, number>) =>
+    request<import("./types").RebalancePreviewResponse>("/api/portfolio/rebalance/preview", {
+      method: "POST",
+      body: JSON.stringify({ target_weights }),
+    }),
+  applyPortfolioRebalance: (target_weights: Record<string, number>, stage_buys_to_prebuy = false) =>
+    request<import("./types").RebalanceApplyResponse>("/api/portfolio/rebalance/apply", {
+      method: "POST",
+      body: JSON.stringify({ target_weights, stage_buys_to_prebuy }),
+    }),
+  getShadowAccount: (timeframe: "all" | "ytd" | "1y" | "90d" = "all") =>
+    request<import("./types").ShadowAccountResponse>(
+      `/api/portfolio/shadow-account?timeframe=${encodeURIComponent(timeframe)}`
+    ),
+  getHoldingThesisStatuses: () =>
+    request<Record<string, import("./types").HoldingThesisStatus>>("/api/portfolio/theses"),
+  getSymbolThesis: (symbol: string) =>
+    request<import("./types").InvestmentThesisResponse>(
+      `/api/portfolio/theses/${encodeURIComponent(symbol)}`
+    ),
+  saveSymbolThesis: (
+    symbol: string,
+    payload: {
+      thesis_summary: string;
+      assumptions: string[];
+      invalidation_rule: string;
+      entry_price?: number | null;
+      status?: string;
+    }
+  ) =>
+    request<import("./types").InvestmentThesisResponse>(
+      `/api/portfolio/theses/${encodeURIComponent(symbol)}`,
+      {
+        method: "PUT",
+        body: JSON.stringify(payload),
+      }
+    ),
+  seedThesisFromMemo: (symbol: string) =>
+    request<import("./types").InvestmentThesisResponse>(
+      `/api/portfolio/theses/${encodeURIComponent(symbol)}/seed-memo`,
+      { method: "POST" }
+    ),
+  addThesisCheckpoint: (
+    symbol: string,
+    payload: { horizon: string; verdict: string; notes?: string }
+  ) =>
+    request<import("./types").InvestmentThesisResponse>(
+      `/api/portfolio/theses/${encodeURIComponent(symbol)}/checkpoints`,
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      }
+    ),
   promotePreBuy: (
     symbol: string,
     payload: {
@@ -710,4 +851,20 @@ export const api = {
     request<InvestorProfileSettings>("/api/settings/playbook/import-metis", {
       method: "POST",
     }),
+  getFinraShortFlow: (symbol: string, forceRefresh = false) =>
+    request<FinraShortFlowResponse>(
+      `/api/stocks/${encodeURIComponent(symbol)}/finra-short${forceRefresh ? "?force_refresh=true" : ""}`
+    ),
+  getRetailBuzzFeed: (limit = 25, forceRefresh = false) =>
+    request<RetailBuzzFeedResponse>(
+      `/api/markets/retail-buzz?limit=${limit}${forceRefresh ? "&force_refresh=true" : ""}`
+    ),
+  getSymbolRetailBuzz: (symbol: string, forceRefresh = false) =>
+    request<SymbolRetailBuzzResponse>(
+      `/api/stocks/${encodeURIComponent(symbol)}/retail-buzz${forceRefresh ? "?force_refresh=true" : ""}`
+    ),
+  getFinnhubPulse: (symbol: string, forceRefresh = false) =>
+    request<FinnhubPulseResponse>(
+      `/api/stocks/${encodeURIComponent(symbol)}/finnhub-pulse${forceRefresh ? "?force_refresh=true" : ""}`
+    ),
 };

@@ -65,6 +65,136 @@ _CORP_SUFFIX_RE = re.compile(
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
 _WS_RE = re.compile(r"\s+")
 
+SECTOR_KEYWORDS: Dict[str, Tuple[str, ...]] = {
+    "Technology": (
+        "semiconductor", "chip", "chips", "gpu", "ai ", "artificial intelligence",
+        "data center", "cloud", "software", "saas", "cybersecurity", "foundr",
+        "wafer", "hyperscaler", "nasdaq", "tech stock",
+    ),
+    "Energy": (
+        "crude", "oil", "brent", "wti", "opec", "refiner", "natural gas",
+        "lng", "shale", "drilling", "energy sector", "pipeline", "barrel",
+    ),
+    "Healthcare": (
+        "pharma", "biotech", "fda", "glp-1", "clinical trial", "drugmaker",
+        "hospital", "medicare", "insurer", "medical device", "oncology",
+    ),
+    "Financial Services": (
+        "bank ", "banks", "banking", "net interest", "credit card", "fintech",
+        "asset manager", "private credit", "investment bank", "ipo", "insurance",
+    ),
+    "Industrials": (
+        "aerospace", "defense", "manufacturing", "freight", "railroad",
+        "construction", "machinery", "grid", "transformer", "aviation", "pentagon",
+    ),
+    "Consumer Cyclical": (
+        "retail", "retailer", "e-commerce", "automaker", "ev ", "electric vehicle",
+        "travel", "airline", "hotel", "restaurant", "consumer spending",
+    ),
+    "Consumer Defensive": (
+        "grocery", "supermarket", "beverage", "food maker", "household product",
+        "staples", "tobacco", "packaged food",
+    ),
+    "Utilities": (
+        "utility", "utilities", "power grid", "electric power", "nuclear power",
+        "renewable", "solar", "wind power", "interconnect",
+    ),
+    "Basic Materials": (
+        "gold", "copper", "lithium", "mining", "miner", "steel", "chemical",
+        "fertilizer", "potash", "aluminum",
+    ),
+    "Real Estate": (
+        "reit", "real estate", "mortgage", "homebuilder", "housing market",
+        "commercial property", "office tower",
+    ),
+    "Communication Services": (
+        "streaming", "telecom", "wireless", "ad spending", "social media",
+        "broadcast", "studio", "cable", "video game",
+    ),
+}
+
+_MACRO_KEYWORDS: Tuple[str, ...] = (
+    "fed ", "federal reserve", "powell", "fomc", "cpi", "pce", "inflation",
+    "treasury", "bond yield", "yields", "gdp", "payroll", "jobs report",
+    "tariff", "tariffs", "recession", "interest rate", "rate cut", "rate hike",
+    "central bank", "opec", "geopolitic", "sanction", "deficit", "fiscal",
+)
+
+
+def _match_sectors(title: str, summary: str) -> Tuple[List[str], bool]:
+    title_low = f" {(title or '').lower()} "
+    body_low = f"{title_low} {(summary or '').lower()} "
+    matched: List[str] = []
+    title_hit = False
+    for sector, keywords in SECTOR_KEYWORDS.items():
+        if any(kw in body_low for kw in keywords):
+            matched.append(sector)
+            if any(kw in title_low for kw in keywords):
+                title_hit = True
+    return matched, title_hit
+
+
+def classify_article_relevance(
+    article: Dict[str, Any],
+    watchlist_sectors: Optional[set[str]] = None,
+) -> Dict[str, Any]:
+    """Attach deterministic Direct / Sector / Macro relevance tier, score, reason & date guardrail."""
+    title = str(article.get("title") or "")
+    summary = str(article.get("summary") or "")
+    publisher = str(article.get("publisher") or "")
+    category = str(article.get("category") or "")
+    tickers = [str(t).upper() for t in (article.get("tickers") or []) if t]
+    pub_at = article.get("published_at")
+    date_unknown = not bool(pub_at and str(pub_at).strip())
+
+    matched_sectors, sector_in_title = _match_sectors(title, summary)
+    wl_sectors_lower = {s.strip().lower() for s in (watchlist_sectors or set()) if s}
+    wl_overlapping = [
+        sec for sec in matched_sectors if not wl_sectors_lower or sec.lower() in wl_sectors_lower
+    ]
+
+    if tickers:
+        score = 80
+        if publisher == "SEC EDGAR" or category in ("Catalysts", "Filings"):
+            score += 15
+        if any(re.search(rf"\b{re.escape(sym)}\b", title.upper()) for sym in tickers[:4]):
+            score += 5
+        score = min(100, score)
+        disp = ", ".join(tickers[:3]) + (f" +{len(tickers) - 3}" if len(tickers) > 3 else "")
+        reason = (
+            f"Direct · SEC Filing ({disp})"
+            if publisher == "SEC EDGAR"
+            else f"Direct · Mentions {disp}"
+        )
+        tier = "direct"
+    elif wl_overlapping:
+        score = 55 + (10 if sector_in_title else 0)
+        reason = f"Sector · {', '.join(wl_overlapping[:2])}"
+        tier = "sector"
+    else:
+        body_low = f" {title.lower()} {summary.lower()} "
+        macro_hit = any(kw in body_low for kw in _MACRO_KEYWORDS)
+        if publisher == "Fed" or category == "Economy":
+            score = 35
+            reason = "Macro · Fed & Economy"
+        elif macro_hit:
+            score = 30
+            reason = "Macro · Rates & Market Theme"
+        elif matched_sectors:
+            score = 25
+            reason = f"Macro · {matched_sectors[0]}"
+        else:
+            score = 15
+            reason = f"Macro · {category or 'Market Wire'}"
+        tier = "macro"
+
+    article["relevance_tier"] = tier
+    article["relevance_score"] = score
+    article["relevance_reason"] = reason
+    article["matched_sectors"] = matched_sectors
+    article["date_unknown"] = date_unknown
+    return article
+
 
 def _strip_html(raw: Optional[str]) -> Optional[str]:
     if not raw:
@@ -249,22 +379,31 @@ def _fetch_single_feed(publisher: str, category: str, url: str) -> List[Dict[str
         return []
 
 
-def _load_watchlist_pairs(conn: Optional[sqlite3.Connection]) -> List[Tuple[str, Optional[str]]]:
+def _load_watchlist_meta(
+    conn: Optional[sqlite3.Connection],
+) -> Tuple[List[Tuple[str, Optional[str]]], set[str]]:
     owns_conn = False
     if conn is None:
-        from ...core.database import get_connection
+        from .db import get_alpha_connection as get_connection
         conn = get_connection()
         owns_conn = True
     try:
         rows = conn.execute(
-            "SELECT symbol, name FROM stocks WHERE is_benchmark = 0 AND in_watchlist = 1"
+            "SELECT symbol, name, sector FROM stocks WHERE is_benchmark = 0 AND in_watchlist = 1"
         ).fetchall()
-        return [(r["symbol"], r["name"]) for r in rows]
+        pairs = [(r["symbol"], r["name"]) for r in rows]
+        sectors = {str(r["sector"]).strip() for r in rows if r["sector"] and str(r["sector"]).strip()}
+        return pairs, sectors
     except Exception:
-        return []
+        return [], set()
     finally:
         if owns_conn:
             conn.close()
+
+
+def _load_watchlist_pairs(conn: Optional[sqlite3.Connection]) -> List[Tuple[str, Optional[str]]]:
+    pairs, _ = _load_watchlist_meta(conn)
+    return pairs
 
 
 def get_wsj_news(
@@ -309,9 +448,11 @@ def get_wsj_news(
         reverse=True,
     )
 
-    watchlist_pairs = _load_watchlist_pairs(conn)
+    watchlist_pairs, watchlist_sectors = _load_watchlist_meta(conn)
     if watchlist_pairs:
         tag_articles_with_watchlist(unique_articles, watchlist_pairs)
+    for art in unique_articles:
+        classify_article_relevance(art, watchlist_sectors)
 
     categories = list(dict.fromkeys(cat for _, cat, _ in NEWS_FEEDS))
     sources = list(dict.fromkeys(pub for pub, _, _ in NEWS_FEEDS))
@@ -331,6 +472,7 @@ def get_wsj_news(
 def get_wsj_news_for_stock(
     symbol: str,
     name: Optional[str] = None,
+    sector: Optional[str] = None,
     conn: Optional[sqlite3.Connection] = None,
     limit: int = 8,
 ) -> List[Dict[str, Any]]:
@@ -339,21 +481,67 @@ def get_wsj_news_for_stock(
         return []
     feed = get_wsj_news(conn=conn, force_refresh=False)
     pattern = _compile_stock_matcher(sym, name)
-    results: List[Dict[str, Any]] = []
+    target_sector = (sector or "").strip().lower()
+
+    direct_hits: List[Dict[str, Any]] = []
+    sector_hits: List[Dict[str, Any]] = []
+    macro_hits: List[Dict[str, Any]] = []
+
     for art in feed.get("articles", []):
-        tickers = art.get("tickers") or []
-        haystack = f"{art.get('title') or ''} {art.get('summary') or ''}"
+        title = str(art.get("title") or "")
+        summary = str(art.get("summary") or "")
+        tickers = [str(t).upper() for t in (art.get("tickers") or [])]
+        haystack = f"{title} {summary}"
+        pub_at = art.get("published_at")
+        date_unknown = not bool(pub_at and str(pub_at).strip())
+
+        item: Dict[str, Any] = {
+            "title": title,
+            "publisher": art.get("publisher") or "WSJ",
+            "link": art["link"],
+            "published_at": pub_at,
+            "summary": summary or None,
+            "date_unknown": date_unknown,
+            **(
+                {"date_warning": "Date unknown — do not cite as near-term catalyst"}
+                if date_unknown
+                else {}
+            ),
+        }
+
         if sym in tickers or pattern.search(haystack):
-            results.append({
-                "title": art["title"],
-                "publisher": art.get("publisher") or "WSJ",
-                "link": art["link"],
-                "published_at": art.get("published_at"),
-                "summary": art.get("summary"),
-            })
-            if len(results) >= limit:
-                break
-    return results
+            score = 95 if sym in title.upper() else 90
+            if art.get("publisher") == "SEC EDGAR":
+                score = 100
+            item["relevance_tier"] = "direct"
+            item["relevance_score"] = score
+            item["relevance_reason"] = f"Direct · {sym}"
+            direct_hits.append(item)
+            continue
+
+        if target_sector:
+            matched_sectors, in_title = _match_sectors(title, summary)
+            if any(s.lower() == target_sector for s in matched_sectors):
+                item["relevance_tier"] = "sector"
+                item["relevance_score"] = 65 if in_title else 55
+                item["relevance_reason"] = f"Sector · {sector}"
+                sector_hits.append(item)
+                continue
+
+        if art.get("relevance_tier") == "macro" and (art.get("relevance_score") or 0) >= 25:
+            item["relevance_tier"] = "macro"
+            item["relevance_score"] = int(art.get("relevance_score") or 25)
+            item["relevance_reason"] = str(art.get("relevance_reason") or "Macro · Market")
+            macro_hits.append(item)
+
+    # Sort each bucket newest first, then strictly direct > sector > macro.
+    # Drop macro filler whenever direct company news exists.
+    direct_hits.sort(key=lambda a: (a["relevance_score"], a.get("published_at") or ""), reverse=True)
+    sector_hits.sort(key=lambda a: (a["relevance_score"], a.get("published_at") or ""), reverse=True)
+    macro_hits.sort(key=lambda a: (a["relevance_score"], a.get("published_at") or ""), reverse=True)
+
+    ranked = direct_hits + sector_hits if direct_hits else direct_hits + sector_hits + macro_hits
+    return ranked[:limit]
 
 
 def get_recent_form4_symbols(conn: Optional[sqlite3.Connection] = None) -> set[str]:
@@ -375,7 +563,7 @@ def get_recent_form4_symbols(conn: Optional[sqlite3.Connection] = None) -> set[s
     owns_conn = False
     try:
         if conn is None:
-            from ...core.database import get_connection
+            from .db import get_alpha_connection as get_connection
             conn = get_connection()
             owns_conn = True
         row = conn.execute(

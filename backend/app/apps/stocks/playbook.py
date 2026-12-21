@@ -225,17 +225,40 @@ def match_no_fly_exclusions(
 
 
 def _fetch_metis_investing_rules(conn: sqlite3.Connection, limit: int = 12) -> List[str]:
+    has_table = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'metis_memories'"
+    ).fetchone()
+    if has_table is not None:
+        try:
+            rows = conn.execute(
+                """
+                SELECT content FROM metis_memories
+                WHERE category = 'investing_rule'
+                ORDER BY pinned DESC, id ASC
+                LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
+            return _clean_rules([r["content"] for r in rows])
+        except Exception:
+            return []
     try:
-        rows = conn.execute(
-            """
-            SELECT content FROM metis_memories
-            WHERE category = 'investing_rule'
-            ORDER BY pinned DESC, id ASC
-            LIMIT ?
-            """,
-            (limit,),
-        ).fetchall()
-        return _clean_rules([r["content"] for r in rows])
+        from ...core.database import get_connection
+
+        core_conn = get_connection()
+        try:
+            rows = core_conn.execute(
+                """
+                SELECT content FROM metis_memories
+                WHERE category = 'investing_rule'
+                ORDER BY pinned DESC, id ASC
+                LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
+            return _clean_rules([r["content"] for r in rows])
+        finally:
+            core_conn.close()
     except Exception:
         return []
 

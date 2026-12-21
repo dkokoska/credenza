@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 
 import yfinance as yf
 
-from ...core.database import get_connection
+from .db import get_alpha_connection as get_connection
 from .catalysts import (
     _EXCHANGE_LABELS,
     _build_financial_points,

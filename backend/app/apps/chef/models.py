@@ -458,6 +458,18 @@ class PantryItemCreate(BaseModel):
     unit: str = ""
     location: Optional[str] = None
     aisle: Optional[str] = None
+    category: Optional[str] = None
+    barcode: str = ""
+    serving_size: str = ""
+    calories: Optional[float] = None
+    protein_g: Optional[float] = None
+    carbs_g: Optional[float] = None
+    fat_g: Optional[float] = None
+    fiber_g: Optional[float] = None
+    sugar_g: Optional[float] = None
+    sodium_mg: Optional[float] = None
+    nutrition_source: str = ""
+    auto_nutrition: bool = True
     expires_on: Optional[str] = None
     notes: str = ""
 
@@ -468,6 +480,17 @@ class PantryItemUpdate(BaseModel):
     unit: Optional[str] = None
     location: Optional[str] = None
     aisle: Optional[str] = None
+    category: Optional[str] = None
+    barcode: Optional[str] = None
+    serving_size: Optional[str] = None
+    calories: Optional[float] = None
+    protein_g: Optional[float] = None
+    carbs_g: Optional[float] = None
+    fat_g: Optional[float] = None
+    fiber_g: Optional[float] = None
+    sugar_g: Optional[float] = None
+    sodium_mg: Optional[float] = None
+    nutrition_source: Optional[str] = None
     expires_on: Optional[str] = None
     notes: Optional[str] = None
 
@@ -479,6 +502,17 @@ class PantryItem(BaseModel):
     unit: str = ""
     location: str = "Fridge"
     aisle: str = "Other"
+    category: str = "Other"
+    barcode: str = ""
+    serving_size: str = ""
+    calories: Optional[float] = None
+    protein_g: Optional[float] = None
+    carbs_g: Optional[float] = None
+    fat_g: Optional[float] = None
+    fiber_g: Optional[float] = None
+    sugar_g: Optional[float] = None
+    sodium_mg: Optional[float] = None
+    nutrition_source: str = ""
     expires_on: str = ""
     days_until_expiry: Optional[int] = None
     expiry_status: str = "none"
@@ -501,10 +535,20 @@ class BarcodeLookupResponse(BaseModel):
     amount: Optional[float] = 1.0
     unit: str = ""
     aisle: str = "Other"
+    category: str = "Other"
     location: str = "Pantry"
     image_url: str = ""
     source: str = ""
     model_used: str = ""
+    serving_size: str = ""
+    calories: Optional[float] = None
+    protein_g: Optional[float] = None
+    carbs_g: Optional[float] = None
+    fat_g: Optional[float] = None
+    fiber_g: Optional[float] = None
+    sugar_g: Optional[float] = None
+    sodium_mg: Optional[float] = None
+    nutrition_source: str = ""
 
 
 class BarcodeStockRequest(BaseModel):
@@ -515,6 +559,16 @@ class BarcodeStockRequest(BaseModel):
     unit: str = ""
     location: Optional[str] = None
     aisle: Optional[str] = None
+    category: Optional[str] = None
+    serving_size: str = ""
+    calories: Optional[float] = None
+    protein_g: Optional[float] = None
+    carbs_g: Optional[float] = None
+    fat_g: Optional[float] = None
+    fiber_g: Optional[float] = None
+    sugar_g: Optional[float] = None
+    sodium_mg: Optional[float] = None
+    nutrition_source: str = ""
     expires_on: Optional[str] = None
     notes: str = ""
     remember_barcode: bool = True

@@ -229,6 +229,7 @@ def get_stock_alerts(conn: sqlite3.Connection) -> Dict[str, Any]:
                 f"Target ${pt:.2f}",
                 "portfolio",
             )
+
         elif sleeve != "core" and dur_score is not None and m_base is not None and px is not None and px >= m_base:
             _push(
                 f"MODEL_BASE_HIT:{sym}",
@@ -240,6 +241,22 @@ def get_stock_alerts(conn: sqlite3.Connection) -> Dict[str, Any]:
                 f"Base ${m_base:.2f}",
                 "portfolio",
             )
+
+        tgt_wt = h.get("target_weight_pct")
+        cur_wt = h.get("weight_pct")
+        if tgt_wt is not None and float(tgt_wt) > 0 and cur_wt is not None:
+            drift = float(cur_wt) - float(tgt_wt)
+            if abs(drift) >= 3.0:
+                _push(
+                    f"WEIGHT_DRIFT:{sym}",
+                    sym,
+                    "WEIGHT_DRIFT",
+                    "warning",
+                    f"{sym} drifted {drift:+.1f}% vs {float(tgt_wt):.1f}% target",
+                    f"Live weight {float(cur_wt):.1f}% vs target {float(tgt_wt):.1f}%. Open Portfolio -> Tools -> Rebalancer.",
+                    f"{drift:+.1f}% drift",
+                    "portfolio",
+                )
 
         delta = h.get("score_delta_7d")
         if delta is not None and delta <= -8.0:
@@ -311,6 +328,26 @@ def get_stock_alerts(conn: sqlite3.Connection) -> Dict[str, Any]:
             f"{wt:.1f}%",
             "portfolio",
         )
+
+    # Living Investment Thesis Review-Due Alerts (auto-seeds skeleton theses for holdings)
+    try:
+        from .theses import list_holding_thesis_statuses
+
+        for sym, tst in list_holding_thesis_statuses(conn).items():
+            if tst.get("review_due") and tst.get("next_due_checkpoint"):
+                cp = str(tst["next_due_checkpoint"])
+                _push(
+                    f"THESIS_REVIEW:{sym}:{cp}",
+                    sym,
+                    "THESIS_REVIEW",
+                    "warning",
+                    f"{sym} {cp} thesis review due",
+                    "Confirm core assumptions & invalidation rule on Stock Detail.",
+                    f"{cp} Due",
+                    "detail",
+                )
+    except Exception:
+        pass
 
     # 7-8. Pre-Buy Staging Alerts
     for it in prebuy.get("items", []):

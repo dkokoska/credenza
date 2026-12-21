@@ -9,8 +9,9 @@ from app.apps.chef import db as chef_db
 from app.apps.games import db as games_db
 from app.apps.photos import db as photos_db
 from app.apps.sidequest import db as sidequest_db
+from app.apps.stocks import db as stocks_db
 from app.apps.trips import db as trips_db
-from app.core import database
+from app.core import database, runtime_scope
 
 
 _LOOPBACK_HOSTS = {"", "localhost", "127.0.0.1", "::1", "testserver"}
@@ -33,6 +34,12 @@ def _isolate_test_environment(tmp_path, monkeypatch):
     monkeypatch.setenv("CREDENZA_TESTING", "1")
 
     monkeypatch.setattr(database, "DB_PATH", tmp_path / "core_default.db")
+    monkeypatch.setattr(stocks_db, "ALPHA_DB_PATH", None)
+    monkeypatch.delenv("ALPHA_DB_PATH", raising=False)
+    monkeypatch.delenv("ALPHA_STANDALONE", raising=False)
+    monkeypatch.delenv("CREDENZA_APP_SCOPE", raising=False)
+    runtime_scope.set_app_scope_override(None)
+    stocks_db.reset_alpha_db_state()
     monkeypatch.setattr(chef_db, "CHEF_DB_PATH", tmp_path / "chef.db")
     monkeypatch.setattr(trips_db, "TRIPS_DB_PATH", tmp_path / "trips.db")
     monkeypatch.setattr(games_db, "GAMES_DB_PATH", tmp_path / "games.db")

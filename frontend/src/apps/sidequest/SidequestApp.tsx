@@ -155,6 +155,7 @@ export const SidequestApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavig
   const [newWorld, setNewWorld] = useState("");
   const [newGenre, setNewGenre] = useState("Open-World Survival RPG");
   const [newFocus, setNewFocus] = useState("");
+  const [newGuideUrl, setNewGuideUrl] = useState("");
   const [newLocalOnly, setNewLocalOnly] = useState(false);
   const [creatingGame, setCreatingGame] = useState(false);
   const [createErr, setCreateErr] = useState<string | null>(null);
@@ -454,6 +455,7 @@ export const SidequestApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavig
               game_name: newName.trim(),
               genre: newGenre.trim(),
               focus_notes: newFocus.trim(),
+              guide_url: newGuideUrl.trim(),
               local_only: newLocalOnly,
             })
           : await sidequestApi.createGame({
@@ -468,6 +470,7 @@ export const SidequestApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavig
       setNewName("");
       setNewWorld("");
       setNewFocus("");
+      setNewGuideUrl("");
       onNavigateHash("#/sidequest/game?tab=overview");
     } catch (err) {
       setCreateErr(err instanceof Error ? err.message : "Failed to create game companion");
@@ -675,6 +678,7 @@ export const SidequestApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavig
             setNewName(sg.name);
             setNewGenre(sg.engine === "Unreal Engine" ? "Open-World / Unreal" : "PC Game");
             setNewFocus("");
+            setNewGuideUrl("");
             setCreateErr(null);
             setNewGameOpen(true);
           }}
@@ -2019,6 +2023,16 @@ export const SidequestApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavig
                       value={newFocus}
                       onChange={(e) => setNewFocus(e.target.value)}
                       className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-slate-100"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[10px] text-slate-400">Wiki / Guide URL (Firecrawl, optional)</label>
+                    <input
+                      type="url"
+                      placeholder="https://... (wiki page, patch notes, or walkthrough)"
+                      value={newGuideUrl}
+                      onChange={(e) => setNewGuideUrl(e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-slate-100 placeholder:text-slate-500"
                     />
                   </div>
                   <label className="inline-flex items-center gap-2 text-[11px] text-slate-300 cursor-pointer">

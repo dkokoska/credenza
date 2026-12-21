@@ -5,19 +5,24 @@ import {
   Camera,
   Check,
   ChefHat,
+  ChevronDown,
+  ChevronUp,
   Clock,
   Loader2,
   PackageCheck,
   Plus,
+  RefreshCw,
+  Save,
   ScanBarcode,
   Send,
   ShoppingCart,
+  Sparkles,
   Trash2,
 } from "lucide-react";
 import { getHashQueryParam, setHashQueryParam } from "../../../core/navigation";
 import { chefApi } from "../api";
 import { PantryBarcodeScannerModal } from "../components/PantryBarcodeScannerModal";
-import type { GroceryItem, PantryItem } from "../types";
+import { PANTRY_CATEGORIES, type GroceryItem, type PantryItem } from "../types";
 import { AISLE_ORDER, formatKitchenAmount } from "../utils";
 
 interface Props {
@@ -26,6 +31,47 @@ interface Props {
 }
 
 const PANTRY_LOCATIONS = ["Fridge", "Freezer", "Pantry", "Spice Rack"];
+
+const NUTRITION_SOURCE_LABELS: Record<string, string> = {
+  openfoodfacts: "Open Food Facts",
+  usda: "USDA FDC",
+  local: "Local Est.",
+  manual: "Manual",
+};
+
+function fmtNum(val?: number | null, suffix = ""): string {
+  if (val == null || Number.isNaN(val)) return "—";
+  const rounded = Number.isInteger(val) ? String(val) : val.toFixed(1).replace(/\.0$/, "");
+  return `${rounded}${suffix}`;
+}
+
+interface PantryEditDraft {
+  category: string;
+  location: string;
+  serving_size: string;
+  calories: string;
+  protein_g: string;
+  carbs_g: string;
+  fat_g: string;
+  fiber_g: string;
+  sugar_g: string;
+  sodium_mg: string;
+}
+
+function buildEditDraft(it: PantryItem): PantryEditDraft {
+  return {
+    category: it.category || "Other",
+    location: it.location || "Pantry",
+    serving_size: it.serving_size || "",
+    calories: it.calories != null ? String(it.calories) : "",
+    protein_g: it.protein_g != null ? String(it.protein_g) : "",
+    carbs_g: it.carbs_g != null ? String(it.carbs_g) : "",
+    fat_g: it.fat_g != null ? String(it.fat_g) : "",
+    fiber_g: it.fiber_g != null ? String(it.fiber_g) : "",
+    sugar_g: it.sugar_g != null ? String(it.sugar_g) : "",
+    sodium_mg: it.sodium_mg != null ? String(it.sodium_mg) : "",
+  };
+}
 
 function formatExpiryBadge(it: PantryItem): { text: string; cls: string } | null {
   if (!it.expires_on) return null;
@@ -81,13 +127,21 @@ export const GroceryListPage: React.FC<Props> = ({ hash, onNavigateHash }) => {
   // Pantry & Fridge state
   const [pantryItems, setPantryItems] = useState<PantryItem[]>([]);
   const [pantryLocFilter, setPantryLocFilter] = useState("all");
+  const [pantryCatFilter, setPantryCatFilter] = useState("all");
+  const [pantryGroupBy, setPantryGroupBy] = useState<"location" | "category">("location");
   const [pName, setPName] = useState("");
   const [pAmount, setPAmount] = useState("");
   const [pUnit, setPUnit] = useState("");
   const [pLocation, setPLocation] = useState("Fridge");
+  const [pCategory, setPCategory] = useState("");
   const [pExpires, setPExpires] = useState("");
   const [scanningFridge, setScanningFridge] = useState(false);
   const [barcodeModalOpen, setBarcodeModalOpen] = useState(false);
+  const [expandedPantryId, setExpandedPantryId] = useState<number | null>(null);
+  const [editDraft, setEditDraft] = useState<PantryEditDraft | null>(null);
+  const [savingPantryId, setSavingPantryId] = useState<number | null>(null);
+  const [refreshingNutId, setRefreshingNutId] = useState<number | null>(null);
+  const [backfillingNut, setBackfillingNut] = useState(false);
 
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -192,20 +246,24 @@ export const GroceryListPage: React.FC<Props> = ({ hash, onNavigateHash }) => {
     if (!pName.trim()) return;
     setError(null);
     try {
-      await chefApi.addPantryItem({
+      const added = await chefApi.addPantryItem({
         item_name: pName.trim(),
         amount: pAmount ? Number(pAmount) : null,
         unit: pUnit.trim(),
         location: pLocation,
+        ...(pCategory ? { category: pCategory } : {}),
+        auto_nutrition: true,
         ...(pExpires.trim() ? { expires_on: pExpires.trim() } : {}),
       });
       setPName("");
       setPAmount("");
       setPUnit("");
+      setPCategory("");
       setPExpires("");
       const updated = await chefApi.listPantry();
       setPantryItems(updated);
-      setNotice("Stocked item in Fridge & Pantry.");
+      const calMsg = added.calories != null ? ` (${fmtNum(added.calories)} kcal)` : "";
+      setNotice(`Stocked ${added.item_name} in ${added.category || added.location}${calMsg}.`);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed adding pantry item");
     }
@@ -247,6 +305,86 @@ export const GroceryListPage: React.FC<Props> = ({ hash, onNavigateHash }) => {
     setPantryItems((prev) => prev.map((x) => (x.id === updated.id ? updated : x)));
   };
 
+  const toggleExpandPantry = (it: PantryItem) => {
+    if (expandedPantryId === it.id) {
+      setExpandedPantryId(null);
+      setEditDraft(null);
+    } else {
+      setExpandedPantryId(it.id);
+      setEditDraft(buildEditDraft(it));
+    }
+  };
+
+  const parseDraftNum = (raw: string): number | null => {
+    const t = raw.trim();
+    if (!t) return null;
+    const n = Number(t);
+    return Number.isFinite(n) && n >= 0 ? n : null;
+  };
+
+  const handleSavePantryDetails = async (item: PantryItem) => {
+    if (!editDraft) return;
+    setSavingPantryId(item.id);
+    setError(null);
+    try {
+      const updated = await chefApi.updatePantryItem(item.id, {
+        category: editDraft.category,
+        location: editDraft.location,
+        serving_size: editDraft.serving_size.trim(),
+        calories: parseDraftNum(editDraft.calories),
+        protein_g: parseDraftNum(editDraft.protein_g),
+        carbs_g: parseDraftNum(editDraft.carbs_g),
+        fat_g: parseDraftNum(editDraft.fat_g),
+        fiber_g: parseDraftNum(editDraft.fiber_g),
+        sugar_g: parseDraftNum(editDraft.sugar_g),
+        sodium_mg: parseDraftNum(editDraft.sodium_mg),
+      });
+      setPantryItems((prev) => prev.map((x) => (x.id === updated.id ? updated : x)));
+      setEditDraft(buildEditDraft(updated));
+      setNotice(`Saved nutrition & category for ${updated.item_name}.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed updating pantry item");
+    } finally {
+      setSavingPantryId(null);
+    }
+  };
+
+  const handleRefreshNutrition = async (item: PantryItem) => {
+    setRefreshingNutId(item.id);
+    setError(null);
+    try {
+      const updated = await chefApi.refreshPantryNutrition(item.id);
+      setPantryItems((prev) => prev.map((x) => (x.id === updated.id ? updated : x)));
+      if (expandedPantryId === item.id) {
+        setEditDraft(buildEditDraft(updated));
+      }
+      setNotice(
+        updated.calories != null
+          ? `Updated nutrition for ${updated.item_name} (${fmtNum(updated.calories)} kcal · ${NUTRITION_SOURCE_LABELS[updated.nutrition_source || ""] || updated.nutrition_source || "lookup"}).`
+          : `No nutrition data found yet for ${updated.item_name} — you can enter it manually.`
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Nutrition refresh failed");
+    } finally {
+      setRefreshingNutId(null);
+    }
+  };
+
+  const handleBackfillNutrition = async () => {
+    setBackfillingNut(true);
+    setError(null);
+    try {
+      const res = await chefApi.backfillPantryNutrition(false);
+      const updatedList = await chefApi.listPantry();
+      setPantryItems(updatedList);
+      setNotice(`Looked up nutrition for ${res.updated}/${res.processed} pantry item(s).`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Backfill failed");
+    } finally {
+      setBackfillingNut(false);
+    }
+  };
+
   const unchecked = useMemo(() => items.filter((i) => !i.checked), [items]);
   const checked = useMemo(() => items.filter((i) => i.checked), [items]);
   const expiringSoon = useMemo(
@@ -265,20 +403,50 @@ export const GroceryListPage: React.FC<Props> = ({ hash, onNavigateHash }) => {
     return map;
   }, [unchecked]);
 
+  const categoryCounts = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const it of pantryItems) {
+      const cat = it.category || "Other";
+      counts[cat] = (counts[cat] || 0) + 1;
+    }
+    return counts;
+  }, [pantryItems]);
+
+  const missingNutritionCount = useMemo(
+    () => pantryItems.filter((it) => it.calories == null).length,
+    [pantryItems]
+  );
+
   const filteredPantry = useMemo(() => {
-    if (pantryLocFilter === "all") return pantryItems;
-    return pantryItems.filter(
-      (it) => it.location.toLowerCase() === pantryLocFilter.toLowerCase()
-    );
-  }, [pantryItems, pantryLocFilter]);
+    return pantryItems.filter((it) => {
+      if (
+        pantryLocFilter !== "all" &&
+        it.location.toLowerCase() !== pantryLocFilter.toLowerCase()
+      ) {
+        return false;
+      }
+      if (
+        pantryCatFilter !== "all" &&
+        (it.category || "Other").toLowerCase() !== pantryCatFilter.toLowerCase()
+      ) {
+        return false;
+      }
+      return true;
+    });
+  }, [pantryItems, pantryLocFilter, pantryCatFilter]);
 
   const groupedPantry = useMemo(() => {
     const map: Record<string, PantryItem[]> = {};
     for (const it of filteredPantry) {
-      (map[it.location || "Fridge"] ||= []).push(it);
+      const key = pantryGroupBy === "category" ? it.category || "Other" : it.location || "Fridge";
+      (map[key] ||= []).push(it);
     }
     return map;
-  }, [filteredPantry]);
+  }, [filteredPantry, pantryGroupBy]);
+
+  const groupKeys = useMemo(() => {
+    return pantryGroupBy === "category" ? [...PANTRY_CATEGORIES] : PANTRY_LOCATIONS;
+  }, [pantryGroupBy]);
 
   return (
     <div className="space-y-5 max-w-4xl mx-auto">
@@ -556,46 +724,103 @@ export const GroceryListPage: React.FC<Props> = ({ hash, onNavigateHash }) => {
             </div>
           )}
 
-          {/* Location Filters + Snap Fridge Photo */}
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-1.5">
-              {["all", ...PANTRY_LOCATIONS].map((loc) => (
+          {/* Location Filters + Category Filter + Group Toggle + Actions */}
+          <div className="space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {["all", ...PANTRY_LOCATIONS].map((loc) => (
+                  <button
+                    key={loc}
+                    type="button"
+                    onClick={() => setPantryLocFilter(loc)}
+                    className={`px-3 py-1 rounded-full text-xs font-semibold border transition ${
+                      pantryLocFilter === loc
+                        ? "bg-emerald-500/20 border-emerald-500/45 text-emerald-200"
+                        : "bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200"
+                    }`}
+                  >
+                    {loc === "all" ? `All (${pantryItems.length})` : loc}
+                  </button>
+                ))}
+              </div>
+
+              <div className="w-full sm:w-auto grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2">
                 <button
-                  key={loc}
                   type="button"
-                  onClick={() => setPantryLocFilter(loc)}
-                  className={`px-3 py-1 rounded-full text-xs font-semibold border transition ${
-                    pantryLocFilter === loc
-                      ? "bg-emerald-500/20 border-emerald-500/45 text-emerald-200"
-                      : "bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200"
-                  }`}
+                  onClick={() => setBarcodeModalOpen(true)}
+                  className="min-h-[40px] px-3.5 py-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-xs font-semibold text-emerald-200 flex items-center justify-center gap-1.5 touch-manipulation"
                 >
-                  {loc === "all" ? `All (${pantryItems.length})` : loc}
+                  <ScanBarcode className="w-4 h-4" />
+                  Scan Barcode
                 </button>
-              ))}
+
+                <label className="min-h-[40px] cursor-pointer px-3.5 py-2 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/35 text-xs font-semibold text-cyan-200 flex items-center justify-center gap-1.5 touch-manipulation">
+                  {scanningFridge ? <Loader2 className="w-4 h-4 animate-spin" /> : <Camera className="w-4 h-4" />}
+                  {scanningFridge ? "Scanning Fridge..." : "Snap Fridge Photo"}
+                  <input
+                    type="file"
+                    accept="image/*"
+                    capture="environment"
+                    onChange={handleSnapFridgePhoto}
+                    className="hidden"
+                  />
+                </label>
+              </div>
             </div>
 
-            <div className="w-full sm:w-auto grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setBarcodeModalOpen(true)}
-                className="min-h-[40px] px-3.5 py-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-xs font-semibold text-emerald-200 flex items-center justify-center gap-1.5 touch-manipulation"
-              >
-                <ScanBarcode className="w-4 h-4" />
-                Scan Barcode
-              </button>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  value={pantryCatFilter}
+                  onChange={(e) => setPantryCatFilter(e.target.value)}
+                  className="px-2.5 py-1.5 rounded-xl bg-slate-900 border border-slate-800 text-xs text-slate-200"
+                >
+                  <option value="all">All Categories ({pantryItems.length})</option>
+                  {PANTRY_CATEGORIES.map((cat) => (
+                    <option key={cat} value={cat}>
+                      {cat} ({categoryCounts[cat] || 0})
+                    </option>
+                  ))}
+                </select>
 
-              <label className="min-h-[40px] cursor-pointer px-3.5 py-2 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/35 text-xs font-semibold text-cyan-200 flex items-center justify-center gap-1.5 touch-manipulation">
-                {scanningFridge ? <Loader2 className="w-4 h-4 animate-spin" /> : <Camera className="w-4 h-4" />}
-                {scanningFridge ? "Scanning Fridge..." : "Snap Fridge Photo"}
-                <input
-                  type="file"
-                  accept="image/*"
-                  capture="environment"
-                  onChange={handleSnapFridgePhoto}
-                  className="hidden"
-                />
-              </label>
+                <div className="inline-flex items-center rounded-xl border border-slate-800 bg-slate-900 p-0.5 text-[11px] font-semibold">
+                  {(
+                    [
+                      { k: "location", label: "By Location" },
+                      { k: "category", label: "By Category" },
+                    ] as const
+                  ).map((mode) => (
+                    <button
+                      key={mode.k}
+                      type="button"
+                      onClick={() => setPantryGroupBy(mode.k)}
+                      className={`px-2.5 py-1 rounded-lg transition ${
+                        pantryGroupBy === mode.k
+                          ? "bg-violet-500/25 text-violet-200"
+                          : "text-slate-400 hover:text-slate-200"
+                      }`}
+                    >
+                      {mode.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {missingNutritionCount > 0 && (
+                <button
+                  type="button"
+                  disabled={backfillingNut}
+                  onClick={() => void handleBackfillNutrition()}
+                  className="px-3 py-1.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-xs font-semibold text-amber-200 inline-flex items-center gap-1.5 disabled:opacity-60"
+                >
+                  {backfillingNut ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Sparkles className="w-3.5 h-3.5" />
+                  )}
+                  Lookup Nutrition ({missingNutritionCount})
+                </button>
+              )}
             </div>
           </div>
 
@@ -617,19 +842,32 @@ export const GroceryListPage: React.FC<Props> = ({ hash, onNavigateHash }) => {
               placeholder="Unit"
               value={pUnit}
               onChange={(e) => setPUnit(e.target.value)}
-              className="col-span-1 sm:col-span-2 px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs text-slate-100"
+              className="col-span-1 sm:col-span-1 px-2.5 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs text-slate-100"
             />
             <input
               type="text"
-              placeholder="Stock fridge/pantry (e.g. chicken thighs, baby spinach, cream)..."
+              placeholder="Stock item (auto-looks up nutrition & category)..."
               value={pName}
               onChange={(e) => setPName(e.target.value)}
-              className="col-span-2 sm:col-span-4 px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs text-slate-100"
+              className="col-span-2 sm:col-span-3 px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs text-slate-100"
             />
+            <select
+              value={pCategory}
+              onChange={(e) => setPCategory(e.target.value)}
+              className="col-span-1 sm:col-span-2 px-2 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs text-slate-200"
+              title="Category (leave Auto to classify automatically)"
+            >
+              <option value="">Auto Category</option>
+              {PANTRY_CATEGORIES.map((cat) => (
+                <option key={cat} value={cat}>
+                  {cat}
+                </option>
+              ))}
+            </select>
             <select
               value={pLocation}
               onChange={(e) => setPLocation(e.target.value)}
-              className="col-span-1 sm:col-span-2 px-2.5 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs text-slate-200"
+              className="col-span-1 sm:col-span-2 px-2 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs text-slate-200"
             >
               {PANTRY_LOCATIONS.map((loc) => (
                 <option key={loc} value={loc}>
@@ -646,7 +884,7 @@ export const GroceryListPage: React.FC<Props> = ({ hash, onNavigateHash }) => {
             />
             <button
               type="submit"
-              className="col-span-2 sm:col-span-1 min-h-[40px] py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-sm flex items-center justify-center touch-manipulation"
+              className="col-span-1 sm:col-span-1 min-h-[40px] py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-sm flex items-center justify-center touch-manipulation"
             >
               <Plus className="w-4 h-4" />
             </button>
@@ -654,65 +892,230 @@ export const GroceryListPage: React.FC<Props> = ({ hash, onNavigateHash }) => {
 
           {filteredPantry.length === 0 ? (
             <div className="bg-[#0d1424] border border-slate-800 rounded-2xl p-8 text-center text-sm text-slate-400">
-              No items logged in {pantryLocFilter === "all" ? "your kitchen" : pantryLocFilter} yet. Check off groceries or snap a fridge photo above!
+              No items logged matching these filters. Check off groceries, scan a barcode, or add an item above!
             </div>
           ) : (
             <div className="space-y-4">
-              {PANTRY_LOCATIONS.map((loc) => {
-                const list = groupedPantry[loc];
+              {groupKeys.map((grp) => {
+                const list = groupedPantry[grp];
                 if (!list || list.length === 0) return null;
                 return (
-                  <div key={loc} className="bg-[#0d1424] border border-slate-800 rounded-2xl overflow-hidden">
+                  <div key={grp} className="bg-[#0d1424] border border-slate-800 rounded-2xl overflow-hidden">
                     <div className="px-4 py-2.5 bg-slate-900/80 border-b border-slate-800 flex items-center justify-between">
-                      <span className="text-xs font-bold uppercase tracking-wider text-emerald-300">{loc}</span>
+                      <span className={`text-xs font-bold uppercase tracking-wider ${pantryGroupBy === "category" ? "text-violet-300" : "text-emerald-300"}`}>
+                        {grp}
+                      </span>
                       <span className="text-[11px] text-slate-500">{list.length}</span>
                     </div>
                     <div className="divide-y divide-slate-800/70">
                       {list.map((it) => {
                         const qty = formatKitchenAmount(it.amount);
                         const exp = formatExpiryBadge(it);
+                        const isExpanded = expandedPantryId === it.id;
+                        const hasMacros = it.calories != null;
+                        const isRefreshing = refreshingNutId === it.id;
                         return (
-                          <div
-                            key={it.id}
-                            className="px-4 py-3 flex flex-wrap items-center justify-between gap-2 hover:bg-slate-900/40"
-                          >
-                            <div className="flex items-center gap-3 min-w-0">
-                              <span className="text-sm text-slate-100 font-medium">
-                                {(qty || it.unit) && (
-                                  <span className="font-bold text-emerald-300 mr-1.5">
-                                    {[qty, it.unit].filter(Boolean).join(" ")}
+                          <div key={it.id} className="hover:bg-slate-900/35">
+                            <div className="px-4 py-3 flex flex-wrap items-center justify-between gap-2">
+                              <button
+                                type="button"
+                                onClick={() => toggleExpandPantry(it)}
+                                className="flex-1 min-w-[200px] flex flex-wrap items-center gap-2 text-left"
+                              >
+                                <span className="text-sm text-slate-100 font-medium">
+                                  {(qty || it.unit) && (
+                                    <span className="font-bold text-emerald-300 mr-1.5">
+                                      {[qty, it.unit].filter(Boolean).join(" ")}
+                                    </span>
+                                  )}
+                                  {it.item_name}
+                                </span>
+                                <span className="px-2 py-0.5 rounded-full bg-violet-500/15 border border-violet-500/30 text-[10px] font-semibold text-violet-200">
+                                  {it.category || "Other"}
+                                </span>
+                                {pantryGroupBy === "category" && (
+                                  <span className="text-[10px] text-slate-500">{it.location}</span>
+                                )}
+                                {hasMacros ? (
+                                  <span className="inline-flex flex-wrap items-center gap-1 px-2 py-0.5 rounded-full bg-slate-900 border border-slate-700/80 text-[10px] text-slate-300 tabular-nums">
+                                    <strong className="text-amber-300">{fmtNum(it.calories)} kcal</strong>
+                                    <span className="text-slate-600">·</span>
+                                    <span>{fmtNum(it.protein_g, "g")} P</span>
+                                    <span className="text-slate-600">·</span>
+                                    <span>{fmtNum(it.carbs_g, "g")} C</span>
+                                    <span className="text-slate-600">·</span>
+                                    <span>{fmtNum(it.fat_g, "g")} F</span>
+                                  </span>
+                                ) : (
+                                  <span className="px-2 py-0.5 rounded-full bg-slate-900/70 border border-slate-800 text-[10px] text-slate-500">
+                                    No macros
                                   </span>
                                 )}
-                                {it.item_name}
-                              </span>
-                              <span className="text-[11px] text-slate-500">{it.aisle}</span>
+                                {isExpanded ? (
+                                  <ChevronUp className="w-3.5 h-3.5 text-slate-500" />
+                                ) : (
+                                  <ChevronDown className="w-3.5 h-3.5 text-slate-500" />
+                                )}
+                              </button>
+
+                              <div className="flex items-center gap-2 shrink-0">
+                                {exp && (
+                                  <span
+                                    className={`px-2 py-0.5 rounded-full border text-[11px] font-semibold inline-flex items-center gap-1 ${exp.cls}`}
+                                  >
+                                    <Clock className="w-3 h-3" /> {exp.text}
+                                  </span>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => handleExtendExpiry(it, 3)}
+                                  className="px-2 py-0.5 rounded-md bg-slate-800 hover:bg-slate-700 text-[11px] text-slate-300"
+                                  title="Extend freshness +3 days"
+                                >
+                                  +3d
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeletePantry(it.id)}
+                                  className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-rose-500/20 text-[11px] text-slate-300 hover:text-rose-300"
+                                  title="Mark used up / remove"
+                                >
+                                  Used Up
+                                </button>
+                              </div>
                             </div>
 
-                            <div className="flex items-center gap-2">
-                              {exp && (
-                                <span
-                                  className={`px-2 py-0.5 rounded-full border text-[11px] font-semibold inline-flex items-center gap-1 ${exp.cls}`}
-                                >
-                                  <Clock className="w-3 h-3" /> {exp.text}
-                                </span>
-                              )}
-                              <button
-                                type="button"
-                                onClick={() => handleExtendExpiry(it, 3)}
-                                className="px-2 py-0.5 rounded-md bg-slate-800 hover:bg-slate-700 text-[11px] text-slate-300"
-                                title="Extend freshness +3 days"
-                              >
-                                +3d
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleDeletePantry(it.id)}
-                                className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-rose-500/20 text-[11px] text-slate-300 hover:text-rose-300"
-                                title="Mark used up / remove"
-                              >
-                                Used Up
-                              </button>
-                            </div>
+                            {isExpanded && editDraft && (
+                              <div className="px-4 pb-3.5 pt-2 bg-slate-950/55 border-t border-slate-800/70 space-y-3 text-xs">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-400">
+                                    <span className="font-bold uppercase tracking-wider text-slate-300">
+                                      Nutrition Facts &amp; Category
+                                    </span>
+                                    {it.nutrition_source && (
+                                      <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-[10px]">
+                                        {NUTRITION_SOURCE_LABELS[it.nutrition_source] || it.nutrition_source}
+                                      </span>
+                                    )}
+                                    {it.barcode && (
+                                      <span className="text-[10px] text-slate-500 font-mono">
+                                        UPC {it.barcode}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="flex items-center gap-2">
+                                    <button
+                                      type="button"
+                                      disabled={isRefreshing}
+                                      onClick={() => void handleRefreshNutrition(it)}
+                                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[11px] text-slate-200 disabled:opacity-50"
+                                    >
+                                      <RefreshCw className={`w-3 h-3 ${isRefreshing ? "animate-spin" : ""}`} />
+                                      Refresh Lookup
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={savingPantryId === it.id}
+                                      onClick={() => void handleSavePantryDetails(it)}
+                                      className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-[11px] disabled:opacity-50"
+                                    >
+                                      {savingPantryId === it.id ? (
+                                        <Loader2 className="w-3 h-3 animate-spin" />
+                                      ) : (
+                                        <Save className="w-3 h-3" />
+                                      )}
+                                      Save
+                                    </button>
+                                  </div>
+                                </div>
+
+                                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                                  <label className="space-y-1">
+                                    <span className="text-[10px] text-slate-500 uppercase">Category</span>
+                                    <select
+                                      value={editDraft.category}
+                                      onChange={(e) =>
+                                        setEditDraft((prev) =>
+                                          prev ? { ...prev, category: e.target.value } : prev
+                                        )
+                                      }
+                                      className="w-full px-2 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs text-slate-100"
+                                    >
+                                      {PANTRY_CATEGORIES.map((cat) => (
+                                        <option key={cat} value={cat}>
+                                          {cat}
+                                        </option>
+                                      ))}
+                                    </select>
+                                  </label>
+
+                                  <label className="space-y-1">
+                                    <span className="text-[10px] text-slate-500 uppercase">Location</span>
+                                    <select
+                                      value={editDraft.location}
+                                      onChange={(e) =>
+                                        setEditDraft((prev) =>
+                                          prev ? { ...prev, location: e.target.value } : prev
+                                        )
+                                      }
+                                      className="w-full px-2 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs text-slate-100"
+                                    >
+                                      {PANTRY_LOCATIONS.map((loc) => (
+                                        <option key={loc} value={loc}>
+                                          {loc}
+                                        </option>
+                                      ))}
+                                    </select>
+                                  </label>
+
+                                  <label className="space-y-1 col-span-2">
+                                    <span className="text-[10px] text-slate-500 uppercase">Serving Size</span>
+                                    <input
+                                      type="text"
+                                      placeholder="e.g. 0.25 cup (60 g)"
+                                      value={editDraft.serving_size}
+                                      onChange={(e) =>
+                                        setEditDraft((prev) =>
+                                          prev ? { ...prev, serving_size: e.target.value } : prev
+                                        )
+                                      }
+                                      className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs text-slate-100"
+                                    />
+                                  </label>
+                                </div>
+
+                                <div className="grid grid-cols-2 sm:grid-cols-7 gap-2">
+                                  {(
+                                    [
+                                      { k: "calories", label: "kcal" },
+                                      { k: "protein_g", label: "Protein (g)" },
+                                      { k: "carbs_g", label: "Carbs (g)" },
+                                      { k: "fat_g", label: "Fat (g)" },
+                                      { k: "fiber_g", label: "Fiber (g)" },
+                                      { k: "sugar_g", label: "Sugar (g)" },
+                                      { k: "sodium_mg", label: "Sodium (mg)" },
+                                    ] as const
+                                  ).map((field) => (
+                                    <label key={field.k} className="space-y-1">
+                                      <span className="text-[10px] text-slate-500">{field.label}</span>
+                                      <input
+                                        type="number"
+                                        step="any"
+                                        min="0"
+                                        placeholder="—"
+                                        value={editDraft[field.k]}
+                                        onChange={(e) =>
+                                          setEditDraft((prev) =>
+                                            prev ? { ...prev, [field.k]: e.target.value } : prev
+                                          )
+                                        }
+                                        className="w-full px-2 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs text-slate-100 tabular-nums"
+                                      />
+                                    </label>
+                                  ))}
+                                </div>
+                              </div>
+                            )}
                           </div>
                         );
                       })}

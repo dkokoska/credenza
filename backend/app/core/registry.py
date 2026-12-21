@@ -267,8 +267,16 @@ for _plugin in _discover_app_plugins():
         APP_DEFINITIONS.append(_plugin.app_definition)
 
 
+def list_active_app_definitions() -> List[AppDefinition]:
+    from .runtime_scope import is_alpha_standalone
+
+    if is_alpha_standalone():
+        return [app_def for app_def in APP_DEFINITIONS if app_def.id == "stocks"]
+    return list(APP_DEFINITIONS)
+
+
 def get_default_enabled_apps() -> Dict[str, bool]:
-    return {app_def.id: app_def.default_enabled for app_def in APP_DEFINITIONS}
+    return {app_def.id: app_def.default_enabled for app_def in list_active_app_definitions()}
 
 
 SUITE_BACKGROUND_JOBS: List[BackgroundJobDefinition] = [
@@ -295,10 +303,14 @@ def get_default_background_jobs() -> Dict[str, bool]:
 
 
 def list_registered_jobs() -> List[BackgroundJobDefinition]:
+    from .runtime_scope import ALPHA_ALLOWED_JOB_IDS, is_alpha_standalone
+
     jobs: List[BackgroundJobDefinition] = []
-    for app_def in APP_DEFINITIONS:
+    for app_def in list_active_app_definitions():
         jobs.extend(app_def.background_jobs)
     jobs.extend(SUITE_BACKGROUND_JOBS)
+    if is_alpha_standalone():
+        return [j for j in jobs if j.id in ALPHA_ALLOWED_JOB_IDS]
     return jobs
 
 

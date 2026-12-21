@@ -2208,6 +2208,127 @@ def test_chef_pantry_barcode_lookup_cache_and_stock(chef_client, monkeypatch):
     assert p_body["model_used"] == "local:gemma4:e4b"
 
 
+def test_chef_pantry_nutrition_lookup_and_12_categories(chef_client, monkeypatch):
+    from app.apps.chef import pantry_nutrition
+
+    monkeypatch.setenv("CREDENZA_TESTING", "1")
+    _, c_db, client = chef_client
+
+    # 1. Fixed 12-category classifier rules
+    assert chef_db.classify_pantry_category("La Preferida Red Enchilada Sauce") == "Sauces & Condiments"
+    assert chef_db.classify_pantry_category("Dei Fratelli Pizza Sauce") == "Sauces & Condiments"
+    assert chef_db.classify_pantry_category("Del Monte White Corn") == "Canned & Jarred"
+    assert chef_db.classify_pantry_category("Chicken Breast") == "Proteins & Meat"
+    assert chef_db.classify_pantry_category("Heavy Cream") == "Dairy & Eggs"
+    assert chef_db.classify_pantry_category("Frozen Blueberries") == "Frozen"
+    assert chef_db.classify_pantry_category("Honeycrisp Apple", explicit_category="Snacks & Sweets") == "Snacks & Sweets"
+    # Invalid custom category falls back to auto-classification
+    assert chef_db.classify_pantry_category("Olive Oil", explicit_category="Not A Real Bucket") == "Spices & Oils"
+
+    # 2. Open Food Facts nutrition extraction (serving preferred + sodium g -> mg)
+    off_srv = pantry_nutrition.extract_off_nutrition(
+        {
+            "serving_size": "0.25 cup (60 g)",
+            "nutriments": {
+                "energy-kcal_serving": 20,
+                "proteins_serving": 1,
+                "carbohydrates_serving": 4,
+                "fat_serving": 0,
+                "fiber_serving": 1,
+                "sugars_serving": 2,
+                "sodium_serving": 0.22,
+            },
+        }
+    )
+    assert off_srv["nutrition_source"] == "openfoodfacts"
+    assert off_srv["serving_size"] == "0.25 cup (60 g)"
+    assert off_srv["calories"] == 20.0
+    assert off_srv["sodium_mg"] == 220.0
+
+    # Per-100g fallback when serving keys absent
+    off_100 = pantry_nutrition.extract_off_nutrition(
+        {
+            "nutriments": {
+                "energy-kcal_100g": 150,
+                "proteins_100g": 6,
+                "salt_100g": 1.0,
+            }
+        }
+    )
+    assert off_100["serving_size"] == "100 g"
+    assert off_100["calories"] == 150.0
+    assert off_100["sodium_mg"] == 400.0
+
+    # 3. Auto-nutrition on POST /api/chef/pantry using local table fallback (no network)
+    r_add = client.post(
+        "/api/chef/pantry",
+        json={"item_name": "Tomato Sauce", "amount": 20, "unit": "oz", "location": "Fridge"},
+    )
+    assert r_add.status_code == 200, r_add.text
+    added = r_add.json()
+    assert added["category"] == "Sauces & Condiments"
+    assert added["calories"] == 32.0
+    assert added["nutrition_source"] == "local"
+
+    # 4. Category filtering on GET /api/chef/pantry
+    r_filt = client.get("/api/chef/pantry?category=Sauces%20%26%20Condiments")
+    assert r_filt.status_code == 200
+    assert len(r_filt.json()) == 1
+    assert r_filt.json()[0]["item_name"] == "Tomato Sauce"
+
+    # 5. Manual edit sets nutrition_source = "manual"
+    r_upd = client.put(
+        f"/api/chef/pantry/{added['id']}",
+        json={"category": "Canned & Jarred", "calories": 45, "protein_g": 2.0, "serving_size": "1/2 cup"},
+    )
+    assert r_upd.status_code == 200
+    upd = r_upd.json()
+    assert upd["category"] == "Canned & Jarred"
+    assert upd["calories"] == 45.0
+    assert upd["nutrition_source"] == "manual"
+
+    # 6. Mocked USDA refresh endpoint overrides with fresh lookup
+    monkeypatch.setattr(
+        pantry_nutrition,
+        "_fetch_usda_nutrition",
+        lambda query, api_key=None: {
+            "serving_size": "61 g",
+            "calories": 20.1,
+            "protein_g": 1.0,
+            "carbs_g": 4.0,
+            "fat_g": 0.0,
+            "fiber_g": 1.0,
+            "sugar_g": 2.0,
+            "sodium_mg": 280.0,
+            "nutrition_source": "usda",
+            "category_hint": "Tomatoes",
+        },
+    )
+    r_ref = client.post(f"/api/chef/pantry/{added['id']}/nutrition/refresh")
+    assert r_ref.status_code == 200
+    ref = r_ref.json()
+    assert ref["calories"] == 20.1
+    assert ref["sodium_mg"] == 280.0
+    assert ref["nutrition_source"] == "usda"
+
+    # 7. Backfill endpoint fills un-enriched items
+    r_raw = client.post(
+        "/api/chef/pantry",
+        json={"item_name": "White Corn", "auto_nutrition": False, "location": "Pantry"},
+    )
+    assert r_raw.status_code == 200
+    assert r_raw.json()["calories"] is None
+
+    r_bf = client.post("/api/chef/pantry/nutrition/backfill")
+    assert r_bf.status_code == 200
+    assert r_bf.json()["updated"] >= 1
+    refreshed = client.get("/api/chef/pantry").json()
+    corn = next(x for x in refreshed if x["item_name"] == "White Corn")
+    assert corn["category"] == "Canned & Jarred"
+    assert corn["calories"] == 20.1
+
+
+
 
 
 

@@ -3,7 +3,7 @@ from typing import Optional
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 
-from ....core.database import get_connection
+from ..db import get_alpha_connection as get_connection
 from ..academy import (
     build_live_ticker_lab,
     delete_academy_guide,

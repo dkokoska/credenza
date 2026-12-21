@@ -99,6 +99,7 @@ def _build_alpha_section(
         return section
 
     try:
+        from ..apps.stocks.db import alpha_conn_for
         from ..apps.stocks.markets import get_cached_markets_state
         from ..apps.stocks.tactical import compute_tactical_horizon
 
@@ -137,7 +138,8 @@ def _build_alpha_section(
             section["commodities"] = comm_items[:4]
 
         if frames:
-            tact = compute_tactical_horizon(core_conn, frames=frames, overview=ov)
+            with alpha_conn_for(core_conn) as aconn:
+                tact = compute_tactical_horizon(aconn, frames=frames, overview=ov)
             if isinstance(tact, dict):
                 section["tactical"] = {
                     "composite_score": tact.get("composite_score"),
@@ -147,9 +149,11 @@ def _build_alpha_section(
         pass
 
     try:
+        from ..apps.stocks.db import alpha_conn_for
         from ..apps.stocks.portfolio import get_portfolio_summary
 
-        port = get_portfolio_summary(core_conn, include_extended=False)
+        with alpha_conn_for(core_conn) as aconn:
+            port = get_portfolio_summary(aconn, include_extended=False)
         holdings = list(port.get("holdings") or [])
         sorted_movers = sorted(
             [h for h in holdings if h.get("change_pct") is not None],
@@ -219,9 +223,11 @@ def _build_alpha_section(
 
     if section.get("macro") is None:
         try:
+            from ..apps.stocks.db import alpha_conn_for
             from ..apps.stocks.macro_engine import get_cached_macro_horizon
 
-            cached_macro = get_cached_macro_horizon(core_conn)
+            with alpha_conn_for(core_conn) as aconn:
+                cached_macro = get_cached_macro_horizon(aconn)
             if isinstance(cached_macro, dict) and (cached_macro.get("regime_label") or cached_macro.get("quadrant")):
                 section["macro"] = {
                     "quadrant": cached_macro.get("quadrant"),
@@ -235,9 +241,11 @@ def _build_alpha_section(
             pass
 
     try:
+        from ..apps.stocks.db import alpha_conn_for
         from ..apps.stocks.prebuy import get_prebuy_summary
 
-        pb = get_prebuy_summary(core_conn, include_extended=False)
+        with alpha_conn_for(core_conn) as aconn:
+            pb = get_prebuy_summary(aconn, include_extended=False)
         in_zone = [it for it in (pb.get("items") or []) if it.get("in_buy_zone")]
         section["prebuy"] = {
             "in_buy_zone_count": len(in_zone),

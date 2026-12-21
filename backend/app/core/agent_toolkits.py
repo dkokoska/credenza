@@ -2,24 +2,6 @@ from datetime import datetime, timezone
 import sqlite3
 from typing import Any, Dict, List, Tuple
 
-from ..apps.baseball.valuation import (
-    compute_breakout_radar,
-    compute_consensus_summary,
-    compute_draft_board,
-    compute_portfolio_exposure,
-    compute_roto_valuations,
-    compute_scratchpad,
-)
-from ..apps.sitroom.ai_brief import get_recent_video_summaries
-from ..apps.sitroom.intel import (
-    fetch_osint_news,
-    get_flashpoints_radar,
-    get_market_impact,
-    get_theater_detail,
-    get_theater_summaries,
-)
-from ..apps.sitroom.polymarket import get_polymarket_payload
-from ..apps.sitroom.watches import get_local_daily_timeline, list_watch_rules
 from ..apps.stocks.catalysts import fetch_stock_catalysts
 from ..apps.stocks.insider import get_insider_feed, get_insider_for_stock
 from ..apps.stocks.markets import get_cached_markets_state, get_markets_overview
@@ -32,6 +14,44 @@ from ..apps.stocks.tactical import (
 )
 from .agent_runtime import AppAgentSpec, SamplePromptSpec, add_action_card, register_app_agent
 from .plugins import discover_app_plugins
+from .runtime_scope import is_alpha_standalone
+
+if not is_alpha_standalone():
+    from ..apps.baseball.valuation import (
+        compute_breakout_radar,
+        compute_consensus_summary,
+        compute_draft_board,
+        compute_portfolio_exposure,
+        compute_roto_valuations,
+        compute_scratchpad,
+    )
+    from ..apps.sitroom.ai_brief import get_recent_video_summaries
+    from ..apps.sitroom.intel import (
+        fetch_osint_news,
+        get_flashpoints_radar,
+        get_market_impact,
+        get_theater_detail,
+        get_theater_summaries,
+    )
+    from ..apps.sitroom.polymarket import get_polymarket_payload
+    from ..apps.sitroom.watches import get_local_daily_timeline, list_watch_rules
+    from .toolkits import (
+        CHEF_PROMPTS,
+        CHEF_TOOLS,
+        GAMES_PROMPTS,
+        GAMES_TOOLS,
+        PHOTOS_PROMPTS,
+        PHOTOS_TOOLS,
+        SIDEQUEST_PROMPTS,
+        SIDEQUEST_TOOLS,
+        WATCHROOM_PROMPTS,
+        WATCHROOM_TOOLS,
+        _exec_chef_tool,
+        _exec_games_tool,
+        _exec_photos_tool,
+        _exec_sidequest_tool,
+        _exec_watchroom_tool,
+    )
 
 _INITIALIZED = False
 
@@ -191,6 +211,18 @@ STOCKS_PROMPTS: List[SamplePromptSpec] = [
 
 
 def _exec_stocks_tool(
+    conn: sqlite3.Connection,
+    fn: str,
+    args: Dict[str, Any],
+    cards: Dict[str, Dict[str, Any]],
+) -> Tuple[Dict[str, Any], str]:
+    from ..apps.stocks.db import alpha_conn_for
+
+    with alpha_conn_for(conn) as aconn:
+        return _exec_stocks_tool_impl(aconn, fn, args, cards)
+
+
+def _exec_stocks_tool_impl(
     conn: sqlite3.Connection,
     fn: str,
     args: Dict[str, Any],
@@ -838,25 +870,7 @@ def _exec_sitroom_tool(
     raise ValueError(f"Unknown Briefcase tool '{fn}'.")
 
 
-# ── 4. WATCHROOM AGENT ───────────────────────────────────────────────────────
-
-from .toolkits import (
-    CHEF_PROMPTS,
-    CHEF_TOOLS,
-    GAMES_PROMPTS,
-    GAMES_TOOLS,
-    PHOTOS_PROMPTS,
-    PHOTOS_TOOLS,
-    SIDEQUEST_PROMPTS,
-    SIDEQUEST_TOOLS,
-    WATCHROOM_PROMPTS,
-    WATCHROOM_TOOLS,
-    _exec_chef_tool,
-    _exec_games_tool,
-    _exec_photos_tool,
-    _exec_sidequest_tool,
-    _exec_watchroom_tool,
-)
+# ── 4. WATCHROOM & SUITE TOOLKITS (lazy-loaded in register_builtin_app_agents) ──
 
 
 def register_builtin_app_agents() -> None:
@@ -864,24 +878,6 @@ def register_builtin_app_agents() -> None:
     if _INITIALIZED:
         return
     _INITIALIZED = True
-
-    register_app_agent(
-        AppAgentSpec(
-            app_id="chef",
-            title="Chef Culinary & Kitchen Agent",
-            subtitle="Tool-grounded across Recipe Vault, Tonight's Dinner Plan, Aisle Grocery List & Telegram Push",
-            accent="orange",
-            system_instruction=(
-                "You are Chef, Credenza's hands-on culinary and kitchen agent.\n"
-                "Default household batch size is 4 servings with high-end kitchen equipment (cast iron, Dutch oven, convection oven, stand mixer, food processor, high-speed blender, instant-read thermometer).\n"
-                "Always query live Chef tools before quoting recipes, calories, meal plans, or grocery items."
-            ),
-            tools=CHEF_TOOLS,
-            mutating_tools={"manage_chef_groceries", "send_grocery_list_telegram"},
-            sample_prompts=CHEF_PROMPTS,
-            execute_tool=_exec_chef_tool,
-        )
-    )
 
     register_app_agent(
         AppAgentSpec(
@@ -900,6 +896,30 @@ def register_builtin_app_agents() -> None:
             mutating_tools={"stage_stock_in_prebuy", "save_stock_research_note"},
             sample_prompts=STOCKS_PROMPTS,
             execute_tool=_exec_stocks_tool,
+        )
+    )
+
+    if is_alpha_standalone():
+        from .metis_agent import register_metis_agent
+
+        register_metis_agent()
+        return
+
+    register_app_agent(
+        AppAgentSpec(
+            app_id="chef",
+            title="Chef Culinary & Kitchen Agent",
+            subtitle="Tool-grounded across Recipe Vault, Tonight's Dinner Plan, Aisle Grocery List & Telegram Push",
+            accent="orange",
+            system_instruction=(
+                "You are Chef, Credenza's hands-on culinary and kitchen agent.\n"
+                "Default household batch size is 4 servings with high-end kitchen equipment (cast iron, Dutch oven, convection oven, stand mixer, food processor, high-speed blender, instant-read thermometer).\n"
+                "Always query live Chef tools before quoting recipes, calories, meal plans, or grocery items."
+            ),
+            tools=CHEF_TOOLS,
+            mutating_tools={"manage_chef_groceries", "send_grocery_list_telegram"},
+            sample_prompts=CHEF_PROMPTS,
+            execute_tool=_exec_chef_tool,
         )
     )
 

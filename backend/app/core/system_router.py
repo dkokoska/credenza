@@ -7,24 +7,6 @@ from fastapi.responses import Response
 from pydantic import BaseModel
 
 from .alpha_lock import is_alpha_unlocked_in_context
-from .daily_briefing import (
-    _eastern_now,
-    act_on_daily_briefing_photo,
-    build_briefing_spoken_script,
-    build_daily_briefing,
-    format_daily_briefing_telegram,
-    generate_editors_note,
-    invalidate_daily_briefing_cache,
-    synthesize_daily_briefing_audio,
-)
-from .great_reads import (
-    cycle_great_read,
-    fetch_great_read_reader_view,
-    mark_great_read_state,
-    refresh_great_reads,
-    summarize_great_read_tldr,
-    toggle_great_read_bookmark,
-)
 from .database import (
     DEFAULT_CHEF_FLUX_BATCH_SIZE,
     DEFAULT_CHEF_FLUX_GPU_BATCH_SIZE,
@@ -66,13 +48,15 @@ from .llm import (
     DEFAULT_GEMINI_LIVE_MODEL,
     DEFAULT_GEMINI_MODEL,
     DEFAULT_LOCAL_LLM_URL,
+    DEPRECATED_GEMINI_MODEL_ALIASES,
     VALID_GEMINI_LIVE_MODEL_IDS,
     VALID_GEMINI_MODEL_IDS,
     VALID_LOCAL_APP_ROUTES,
     VALID_LOCAL_LLM_ROUTING,
     probe_local_llm,
 )
-from .registry import APP_DEFINITIONS, list_registered_jobs
+from .registry import list_active_app_definitions, list_registered_jobs
+from .runtime_scope import get_active_app_scope, get_suite_display_name, is_alpha_standalone
 from .scheduler import execute_job_sync, get_jobs_status_snapshot, notify_scheduler_wakeup
 from .server_control import (
     control_background_engine,
@@ -237,6 +221,12 @@ class SystemSettingsResponse(BaseModel):
     nps_api_key: str = ""
     nps_api_key_configured: bool = False
     nps_api_key_masked: str = ""
+    firecrawl_api_key: str = ""
+    firecrawl_api_key_configured: bool = False
+    firecrawl_api_key_masked: str = ""
+    finnhub_api_key: str = ""
+    finnhub_api_key_configured: bool = False
+    finnhub_api_key_masked: str = ""
     home_city: str = ""
     home_airport: str = ""
     ui_theme: str = DEFAULT_UI_THEME
@@ -248,6 +238,8 @@ class SystemSettingsResponse(BaseModel):
     photos_vision_batch_size: int = DEFAULT_PHOTOS_VISION_BATCH_SIZE
     batch_gpu_lane_paused: bool = False
     market_refresh_schedule: MarketRefreshScheduleConfig = MarketRefreshScheduleConfig()
+    standalone_app: Optional[str] = None
+    app_name: str = "Credenza"
     registered_apps: List[RegisteredAppMeta]
     registered_jobs: List[RegisteredJobMeta]
     job_statuses: List[BackgroundJobRuntimeStatus] = []
@@ -271,6 +263,10 @@ class SystemSettingsUpdate(BaseModel):
     clear_ticketmaster_api_key: bool = False
     nps_api_key: Optional[str] = None
     clear_nps_api_key: bool = False
+    firecrawl_api_key: Optional[str] = None
+    clear_firecrawl_api_key: bool = False
+    finnhub_api_key: Optional[str] = None
+    clear_finnhub_api_key: bool = False
     home_city: Optional[str] = None
     home_airport: Optional[str] = None
     ui_theme: Optional[str] = None
@@ -285,6 +281,14 @@ class SystemSettingsUpdate(BaseModel):
 
 
 router = APIRouter(prefix="/api/system", tags=["system"])
+
+def _require_suite_briefing():
+    if is_alpha_standalone():
+        raise HTTPException(status_code=404, detail="Daily Briefing is not available in Standalone Alpha.")
+    from . import daily_briefing as _db_mod
+    from . import great_reads as _gr_mod
+
+    return _db_mod, _gr_mod
 
 
 def _mask_api_key(key: str) -> str:
@@ -302,7 +306,17 @@ def _build_response(cfg: Dict, conn=None) -> SystemSettingsResponse:
     raw_gplaces = str(cfg.get("google_places_api_key") or "").strip()
     raw_tm = str(cfg.get("ticketmaster_api_key") or "").strip()
     raw_nps = str(cfg.get("nps_api_key") or "").strip()
+    raw_firecrawl = str(cfg.get("firecrawl_api_key") or "").strip()
+    raw_finnhub = str(cfg.get("finnhub_api_key") or "").strip()
+    if not raw_finnhub:
+        try:
+            from ..apps.stocks.finnhub import resolve_finnhub_api_key
+
+            raw_finnhub = resolve_finnhub_api_key()
+        except Exception:
+            raw_finnhub = ""
     raw_model = str(cfg.get("gemini_model") or "").strip()
+    raw_model = DEPRECATED_GEMINI_MODEL_ALIASES.get(raw_model, raw_model)
     raw_live = str(cfg.get("gemini_live_model") or "").strip()
     raw_local_routing = str(cfg.get("local_llm_routing") or "hybrid").strip().lower()
     raw_app_routes = cfg.get("local_llm_app_routes") if isinstance(cfg.get("local_llm_app_routes"), dict) else {}
@@ -334,6 +348,12 @@ def _build_response(cfg: Dict, conn=None) -> SystemSettingsResponse:
         nps_api_key="",
         nps_api_key_configured=bool(raw_nps),
         nps_api_key_masked=_mask_api_key(raw_nps),
+        firecrawl_api_key="",
+        firecrawl_api_key_configured=bool(raw_firecrawl),
+        firecrawl_api_key_masked=_mask_api_key(raw_firecrawl),
+        finnhub_api_key="",
+        finnhub_api_key_configured=bool(raw_finnhub),
+        finnhub_api_key_masked=_mask_api_key(raw_finnhub),
         home_city=str(cfg.get("home_city") or "").strip(),
         home_airport=str(cfg.get("home_airport") or "").strip(),
         ui_theme=normalize_ui_theme(cfg.get("ui_theme")),
@@ -345,6 +365,8 @@ def _build_response(cfg: Dict, conn=None) -> SystemSettingsResponse:
         photos_vision_batch_size=normalize_photos_vision_batch_size(cfg.get("photos_vision_batch_size")),
         batch_gpu_lane_paused=bool(cfg.get("batch_gpu_lane_paused", False)),
         market_refresh_schedule=MarketRefreshScheduleConfig(**sched),
+        standalone_app=get_active_app_scope(),
+        app_name=get_suite_display_name(),
         registered_apps=[
             RegisteredAppMeta(
                 id=a.id,
@@ -354,7 +376,7 @@ def _build_response(cfg: Dict, conn=None) -> SystemSettingsResponse:
                 category=a.category,
                 default_enabled=a.default_enabled,
             )
-            for a in APP_DEFINITIONS
+            for a in list_active_app_definitions()
         ],
         registered_jobs=[
             RegisteredJobMeta(
@@ -426,7 +448,7 @@ def update_system_settings(payload: SystemSettingsUpdate):
                 raise HTTPException(status_code=400, detail=f"Unsupported local LLM routing mode '{rt_clean}'.")
             update_dict["local_llm_routing"] = rt_clean
 
-        valid_app_ids = {a.id for a in APP_DEFINITIONS}
+        valid_app_ids = {a.id for a in list_active_app_definitions()}
         valid_llm_app_ids = valid_app_ids | {"metis"}
         if payload.local_llm_app_routes is not None:
             cleaned_routes: Dict[str, str] = {}
@@ -463,6 +485,26 @@ def update_system_settings(payload: SystemSettingsUpdate):
         elif payload.nps_api_key is not None and payload.nps_api_key.strip():
             update_dict["nps_api_key"] = payload.nps_api_key.strip()
 
+        if payload.clear_firecrawl_api_key:
+            update_dict["firecrawl_api_key"] = ""
+        elif payload.firecrawl_api_key is not None and payload.firecrawl_api_key.strip():
+            update_dict["firecrawl_api_key"] = payload.firecrawl_api_key.strip()
+
+        finnhub_sync_val: Optional[str] = None
+        if payload.clear_finnhub_api_key:
+            update_dict["finnhub_api_key"] = ""
+            finnhub_sync_val = ""
+        elif payload.finnhub_api_key is not None and payload.finnhub_api_key.strip():
+            update_dict["finnhub_api_key"] = payload.finnhub_api_key.strip()
+            finnhub_sync_val = update_dict["finnhub_api_key"]
+        if finnhub_sync_val is not None:
+            try:
+                from ..apps.stocks.finnhub import sync_finnhub_key_to_alpha_db
+
+                sync_finnhub_key_to_alpha_db(finnhub_sync_val)
+            except Exception:
+                pass
+
         if payload.home_city is not None:
             update_dict["home_city"] = payload.home_city.strip()[:80]
         if payload.home_airport is not None:
@@ -470,13 +512,13 @@ def update_system_settings(payload: SystemSettingsUpdate):
         if payload.ui_theme is not None:
             update_dict["ui_theme"] = normalize_ui_theme(payload.ui_theme)
 
-        valid_app_ids = {a.id for a in APP_DEFINITIONS}
+        valid_app_ids = {a.id for a in list_active_app_definitions()}
         if payload.enabled_apps is not None:
             merged_apps = dict(current.get("enabled_apps") or {})
             for app_id, enabled in payload.enabled_apps.items():
                 if app_id in valid_app_ids:
                     merged_apps[app_id] = bool(enabled)
-            if not any(merged_apps.get(a.id, True) for a in APP_DEFINITIONS):
+            if not any(merged_apps.get(a.id, True) for a in list_active_app_definitions()):
                 raise HTTPException(status_code=400, detail="At least one app must remain enabled.")
             update_dict["enabled_apps"] = merged_apps
 
@@ -695,10 +737,11 @@ def get_daily_briefing_endpoint(
     live_sports: bool = Query(default=False),
     force: bool = Query(default=False),
 ):
+    _db_mod, _gr_mod = _require_suite_briefing()
     conn = get_connection()
     try:
         alpha_unlocked = is_alpha_unlocked_in_context()
-        return build_daily_briefing(
+        return _db_mod.build_daily_briefing(
             conn,
             alpha_unlocked=alpha_unlocked,
             include_live_sports=bool(live_sports),
@@ -710,11 +753,12 @@ def get_daily_briefing_endpoint(
 
 @router.get("/daily-briefing/great-reads")
 def get_daily_briefing_great_reads_endpoint(force: bool = Query(default=False)):
+    _db_mod, _gr_mod = _require_suite_briefing()
     conn = get_connection()
     try:
-        today_et = _eastern_now().strftime("%Y-%m-%d")
-        res = refresh_great_reads(conn, today_et=today_et, force=bool(force))
-        invalidate_daily_briefing_cache()
+        today_et = _db_mod._eastern_now().strftime("%Y-%m-%d")
+        res = _gr_mod.refresh_great_reads(conn, today_et=today_et, force=bool(force))
+        _db_mod.invalidate_daily_briefing_cache()
         return res
     finally:
         conn.close()
@@ -722,11 +766,12 @@ def get_daily_briefing_great_reads_endpoint(force: bool = Query(default=False)):
 
 @router.post("/daily-briefing/great-reads/cycle")
 def cycle_daily_briefing_great_reads_endpoint():
+    _db_mod, _gr_mod = _require_suite_briefing()
     conn = get_connection()
     try:
-        today_et = _eastern_now().strftime("%Y-%m-%d")
-        res = cycle_great_read(conn, today_et=today_et)
-        invalidate_daily_briefing_cache()
+        today_et = _db_mod._eastern_now().strftime("%Y-%m-%d")
+        res = _gr_mod.cycle_great_read(conn, today_et=today_et)
+        _db_mod.invalidate_daily_briefing_cache()
         return res
     finally:
         conn.close()
@@ -750,16 +795,17 @@ class GreatReadStateRequest(BaseModel):
 
 @router.post("/daily-briefing/great-reads/bookmark")
 def toggle_daily_briefing_great_read_bookmark_endpoint(body: GreatReadBookmarkRequest):
+    _db_mod, _gr_mod = _require_suite_briefing()
     conn = get_connection()
     try:
-        today_et = _eastern_now().strftime("%Y-%m-%d")
-        res = toggle_great_read_bookmark(
+        today_et = _db_mod._eastern_now().strftime("%Y-%m-%d")
+        res = _gr_mod.toggle_great_read_bookmark(
             conn,
             article=body.article,
             saved=body.saved,
             today_et=today_et,
         )
-        invalidate_daily_briefing_cache()
+        _db_mod.invalidate_daily_briefing_cache()
         return res
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
@@ -769,16 +815,17 @@ def toggle_daily_briefing_great_read_bookmark_endpoint(body: GreatReadBookmarkRe
 
 @router.post("/daily-briefing/great-reads/state")
 def update_daily_briefing_great_read_state_endpoint(body: GreatReadStateRequest):
+    _db_mod, _gr_mod = _require_suite_briefing()
     conn = get_connection()
     try:
-        today_et = _eastern_now().strftime("%Y-%m-%d")
-        res = mark_great_read_state(
+        today_et = _db_mod._eastern_now().strftime("%Y-%m-%d")
+        res = _gr_mod.mark_great_read_state(
             conn,
             article_id=body.article_id,
             action=body.action,
             today_et=today_et,
         )
-        invalidate_daily_briefing_cache()
+        _db_mod.invalidate_daily_briefing_cache()
         return res
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
@@ -791,9 +838,10 @@ def get_daily_briefing_great_read_reader_endpoint(
     url: str = Query(..., min_length=8),
     force: bool = Query(default=False),
 ):
+    _db_mod, _gr_mod = _require_suite_briefing()
     conn = get_connection()
     try:
-        return fetch_great_read_reader_view(conn, url=url, force=bool(force))
+        return _gr_mod.fetch_great_read_reader_view(conn, url=url, force=bool(force))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     except requests.RequestException as exc:
@@ -804,9 +852,10 @@ def get_daily_briefing_great_read_reader_endpoint(
 
 @router.post("/daily-briefing/great-reads/tldr")
 def generate_daily_briefing_great_read_tldr_endpoint(body: GreatReadTldrRequest):
+    _db_mod, _gr_mod = _require_suite_briefing()
     conn = get_connection()
     try:
-        return summarize_great_read_tldr(
+        return _gr_mod.summarize_great_read_tldr(
             conn,
             url=body.url,
             title=body.title,
@@ -824,17 +873,18 @@ def generate_daily_briefing_great_read_tldr_endpoint(body: GreatReadTldrRequest)
 
 @router.post("/daily-briefing/telegram")
 def push_daily_briefing_telegram_endpoint(live_sports: bool = Query(default=True)):
+    _db_mod, _gr_mod = _require_suite_briefing()
     from .metis_telegram import send_telegram_push
 
     conn = get_connection()
     try:
         alpha_unlocked = is_alpha_unlocked_in_context()
-        payload = build_daily_briefing(
+        payload = _db_mod.build_daily_briefing(
             conn,
             alpha_unlocked=alpha_unlocked,
             include_live_sports=bool(live_sports),
         )
-        text = format_daily_briefing_telegram(payload)
+        text = _db_mod.format_daily_briefing_telegram(payload)
         res = send_telegram_push(conn, text)
         return {
             "ok": bool(res.get("ok")),
@@ -852,6 +902,7 @@ def generate_daily_briefing_editors_note_endpoint(
     live_sports: bool = Query(default=False),
     provider: str = Query(default="auto"),
 ):
+    _db_mod, _gr_mod = _require_suite_briefing()
     prov = (provider or "auto").strip().lower()
     if prov not in {"auto", "local", "cloud"}:
         raise HTTPException(status_code=400, detail="Provider must be 'auto', 'local', or 'cloud'.")
@@ -859,7 +910,7 @@ def generate_daily_briefing_editors_note_endpoint(
     conn = get_connection()
     try:
         alpha_unlocked = is_alpha_unlocked_in_context()
-        return generate_editors_note(
+        return _db_mod.generate_editors_note(
             conn,
             alpha_unlocked=alpha_unlocked,
             force=bool(force),
@@ -883,9 +934,10 @@ class DailyBriefingPhotoActionRequest(BaseModel):
 
 @router.post("/daily-briefing/photo/action")
 def daily_briefing_photo_action_endpoint(payload: DailyBriefingPhotoActionRequest):
+    _db_mod, _gr_mod = _require_suite_briefing()
     conn = get_connection()
     try:
-        return act_on_daily_briefing_photo(
+        return _db_mod.act_on_daily_briefing_photo(
             conn,
             photo_id=int(payload.photo_id),
             action=str(payload.action or "skip").strip().lower(),
@@ -898,10 +950,11 @@ def daily_briefing_photo_action_endpoint(payload: DailyBriefingPhotoActionReques
 
 @router.get("/daily-briefing/spoken-script")
 def get_daily_briefing_spoken_script_endpoint(live_sports: bool = Query(default=False)):
+    _db_mod, _gr_mod = _require_suite_briefing()
     conn = get_connection()
     try:
         alpha_unlocked = is_alpha_unlocked_in_context()
-        snapshot = build_daily_briefing(
+        snapshot = _db_mod.build_daily_briefing(
             conn,
             alpha_unlocked=alpha_unlocked,
             include_live_sports=bool(live_sports),
@@ -909,7 +962,7 @@ def get_daily_briefing_spoken_script_endpoint(live_sports: bool = Query(default=
         return {
             "date_et": str(snapshot["meta"]["date_et"]),
             "alpha_locked": bool(snapshot["meta"]["alpha_locked"]),
-            "script": build_briefing_spoken_script(snapshot),
+            "script": _db_mod.build_briefing_spoken_script(snapshot),
         }
     finally:
         conn.close()
@@ -921,10 +974,11 @@ def generate_daily_briefing_audio_endpoint(
     force: bool = Query(default=False),
     live_sports: bool = Query(default=False),
 ):
+    _db_mod, _gr_mod = _require_suite_briefing()
     conn = get_connection()
     try:
         alpha_unlocked = is_alpha_unlocked_in_context()
-        res = synthesize_daily_briefing_audio(
+        res = _db_mod.synthesize_daily_briefing_audio(
             conn,
             alpha_unlocked=alpha_unlocked,
             voice=voice,
@@ -949,4 +1003,106 @@ def generate_daily_briefing_audio_endpoint(
         raise HTTPException(status_code=502, detail=f"Morning briefing TTS failed: {exc}")
     finally:
         conn.close()
+
+
+class FirecrawlTestRequest(BaseModel):
+    api_key: Optional[str] = None
+
+
+class FirecrawlScrapeRequest(BaseModel):
+    url: str
+    force: bool = False
+
+
+@router.get("/firecrawl/status")
+def get_firecrawl_status_endpoint(check_live: bool = Query(default=False)):
+    from .firecrawl_client import (
+        get_firecrawl_cache_stats,
+        get_firecrawl_credit_usage,
+        resolve_firecrawl_api_key,
+    )
+
+    conn = get_connection()
+    try:
+        key = resolve_firecrawl_api_key(conn)
+        cache_stats = get_firecrawl_cache_stats(conn)
+        if not check_live or not key:
+            return {
+                "configured": bool(key),
+                "masked": _mask_api_key(key),
+                "ok": None,
+                "remaining_credits": None,
+                "plan_credits": None,
+                "billing_period_start": None,
+                "billing_period_end": None,
+                "cached_urls": cache_stats["cached_urls"],
+                "error": "",
+            }
+        usage = get_firecrawl_credit_usage(conn)
+        usage["masked"] = _mask_api_key(key)
+        return usage
+    finally:
+        conn.close()
+
+
+@router.post("/firecrawl/test")
+def test_firecrawl_endpoint(payload: FirecrawlTestRequest):
+    from .firecrawl_client import get_firecrawl_credit_usage
+
+    conn = get_connection()
+    try:
+        return get_firecrawl_credit_usage(conn, api_key_override=payload.api_key)
+    finally:
+        conn.close()
+
+
+@router.post("/firecrawl/scrape")
+def scrape_url_endpoint(payload: FirecrawlScrapeRequest):
+    from .firecrawl_client import deep_read_url
+
+    conn = get_connection()
+    try:
+        res = deep_read_url(conn, payload.url, force=bool(payload.force))
+        return {
+            "url": res["url"],
+            "title": res["title"],
+            "description": res["description"],
+            "markdown": res["markdown"],
+            "source": res["source"],
+            "cached": res["cached"],
+            "credits_used": res["credits_used"],
+            "fetched_at": res["fetched_at"],
+            "warning": res.get("warning", ""),
+        }
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.get("/finnhub/status")
+def get_finnhub_status_endpoint(verify: bool = Query(default=False)):
+    from ..apps.stocks.finnhub import resolve_finnhub_api_key, verify_finnhub_key
+
+    key = resolve_finnhub_api_key()
+    if not verify or not key:
+        return {
+            "configured": bool(key),
+            "masked": _mask_api_key(key),
+            "ok": None,
+            "sample_symbol": None,
+            "sample_price": None,
+            "error": "",
+        }
+    res = verify_finnhub_key(key)
+    return {
+        "configured": True,
+        "masked": _mask_api_key(key),
+        "ok": bool(res.get("ok")),
+        "sample_symbol": res.get("sample_symbol"),
+        "sample_price": res.get("sample_price"),
+        "error": res.get("error") or "",
+    }
 

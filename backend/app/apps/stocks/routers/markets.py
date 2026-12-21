@@ -3,7 +3,7 @@ from typing import Optional
 
 from fastapi import APIRouter, HTTPException, Query
 
-from ....core.database import get_connection
+from ..db import get_alpha_connection as get_connection
 from ..macro_engine import (
     generate_macro_forecast,
     get_cached_macro_forecast,
@@ -11,6 +11,7 @@ from ..macro_engine import (
 )
 from ..market_data import fetch_chart_series, fetch_extended_quotes
 from ..markets import get_markets_overview
+from ..retail_buzz import get_retail_buzz_feed
 from ..models import (
     AiBriefRequest,
     ExtendedQuotesResponse,
@@ -18,6 +19,7 @@ from ..models import (
     MacroHorizonResponse,
     MarketChartResponse,
     MarketsOverviewResponse,
+    RetailBuzzFeedResponse,
 )
 
 router = APIRouter(prefix="/api/markets", tags=["markets"])
@@ -92,3 +94,15 @@ def read_market_chart(symbol: str, period: str = Query(default="1Y")):
         performance=performance,
         technical_overview=technical_overview,
     )
+
+
+@router.get("/retail-buzz", response_model=RetailBuzzFeedResponse)
+def read_retail_buzz(
+    force_refresh: bool = Query(default=False),
+    limit: int = Query(default=25, ge=5, le=100),
+):
+    conn = get_connection()
+    try:
+        return get_retail_buzz_feed(conn, force_refresh=force_refresh, limit=limit)
+    finally:
+        conn.close()

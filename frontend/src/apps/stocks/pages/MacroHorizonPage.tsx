@@ -39,7 +39,10 @@ type MacroTab = "brief" | "cycle_odds" | "pillars" | "playbook";
 function pmCategoryCls(cat: string): string {
   const c = cat.toLowerCase();
   if (c.includes("recession")) return "bg-rose-500/15 border-rose-500/35 text-rose-300";
-  if (c.includes("cut") || c.includes("rate") || c.includes("fed")) {
+  if (c.includes("jobs") || c.includes("u-3") || c.includes("unemploy")) {
+    return "bg-indigo-500/15 border-indigo-500/35 text-indigo-300";
+  }
+  if (c.includes("fomc") || c.includes("cut") || c.includes("rate") || c.includes("fed")) {
     return "bg-cyan-500/15 border-cyan-500/35 text-cyan-300";
   }
   if (c.includes("inflation") || c.includes("cpi")) {
@@ -52,6 +55,7 @@ function pmCategoryCls(cat: string): string {
 function pmBarColor(cat: string): string {
   const c = cat.toLowerCase();
   if (c.includes("recession")) return "bg-rose-400";
+  if (c.includes("jobs") || c.includes("u-3") || c.includes("unemploy")) return "bg-indigo-400";
   if (c.includes("inflation") || c.includes("cpi")) return "bg-amber-400";
   if (c.includes("gdp")) return "bg-emerald-400";
   return "bg-cyan-400";
@@ -64,26 +68,98 @@ function fmtUsdCompact(v?: number | null): string | null {
   return `$${Math.round(v)}`;
 }
 
+function fmtCloseShort(iso?: string | null): string | null {
+  if (!iso) return null;
+  try {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return null;
+    const mon = d.toLocaleString("en-US", { month: "short" });
+    const yr = String(d.getFullYear()).slice(-2);
+    return `${mon} '${yr}`;
+  } catch {
+    return null;
+  }
+}
+
 const PredictionMarketsGrid: React.FC<{
   markets: MacroPredictionMarketItem[];
 }> = ({ markets }) => {
+  const [sourceFilter, setSourceFilter] = useState<"all" | "Kalshi" | "Polymarket">("all");
+
+  const counts = useMemo(() => {
+    let kalshi = 0;
+    let polymarket = 0;
+    for (const m of markets ?? []) {
+      const s = (m.source || "").toLowerCase();
+      if (s === "kalshi") kalshi += 1;
+      else if (s === "polymarket") polymarket += 1;
+    }
+    return { all: (markets ?? []).length, kalshi, polymarket };
+  }, [markets]);
+
+  const filtered = useMemo(() => {
+    if (sourceFilter === "all") return markets ?? [];
+    return (markets ?? []).filter((m) => (m.source || "").toLowerCase() === sourceFilter.toLowerCase());
+  }, [markets, sourceFilter]);
+
   if (!markets || markets.length === 0) {
     return <div className="text-xs text-slate-500">No active macro prediction contracts returned.</div>;
   }
   return (
     <div className="space-y-2">
-      {markets.map((pm, idx) => {
+      {counts.kalshi > 0 && counts.polymarket > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5 pb-0.5">
+          {(
+            [
+              ["all", `All (${counts.all})`],
+              ["Kalshi", `Kalshi (${counts.kalshi})`],
+              ["Polymarket", `Polymarket (${counts.polymarket})`],
+            ] as const
+          ).map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              onClick={() => setSourceFilter(key)}
+              className={`px-2 py-0.5 rounded-full border text-[10px] font-semibold transition ${
+                sourceFilter === key
+                  ? key === "Kalshi"
+                    ? "bg-teal-500/20 border-teal-500/50 text-teal-200"
+                    : key === "Polymarket"
+                    ? "bg-violet-500/20 border-violet-500/50 text-violet-200"
+                    : "bg-cyan-500/20 border-cyan-500/50 text-cyan-200"
+                  : "bg-slate-950/60 border-slate-800 text-slate-400 hover:text-slate-200"
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      )}
+      {filtered.map((pm, idx) => {
         const prob = Math.max(0, Math.min(100, pm.probability_pct ?? 0));
         const volStr = fmtUsdCompact(pm.volume_usd);
+        const oiStr = fmtUsdCompact(pm.open_interest_usd);
+        const closeStr = fmtCloseShort(pm.close_time);
+        const isKalshi = (pm.source || "").toLowerCase() === "kalshi";
+        const showSubtitle =
+          Boolean(pm.subtitle) &&
+          !(pm.title || "").toLowerCase().includes((pm.subtitle || "").toLowerCase());
         return (
           <div
-            key={`${pm.source}-${idx}`}
+            key={`${pm.source}-${pm.ticker || idx}`}
             className="rounded-lg bg-slate-950/75 border border-slate-800 px-3 py-2 space-y-1.5"
           >
             <div className="flex items-start justify-between gap-2 text-xs">
-              <span className="text-slate-200 font-medium leading-snug line-clamp-2" title={pm.title}>
-                {pm.title}
-              </span>
+              <div className="min-w-0 space-y-0.5">
+                <span className="text-slate-200 font-medium leading-snug line-clamp-2" title={pm.title}>
+                  {pm.title}
+                </span>
+                {showSubtitle && (
+                  <span className="inline-block px-1.5 py-0.2 rounded bg-slate-900/90 border border-slate-800 text-[9.5px] font-semibold text-cyan-200/90">
+                    {pm.subtitle}
+                  </span>
+                )}
+              </div>
               <span className="font-extrabold text-cyan-300 tabular-nums shrink-0">
                 {pm.probability_pct != null ? `${pm.probability_pct.toFixed(1)}%` : "—"}
               </span>
@@ -94,16 +170,26 @@ const PredictionMarketsGrid: React.FC<{
                 style={{ width: `${prob}%` }}
               />
             </div>
-            <div className="flex items-center justify-between gap-2 text-[10px] text-slate-400">
-              <div className="flex items-center gap-1.5">
-                <span className="px-1.5 py-0.5 rounded bg-slate-900 border border-slate-800 text-slate-300 font-semibold">
+            <div className="flex flex-wrap items-center justify-between gap-1.5 text-[10px] text-slate-400">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span
+                  className={`px-1.5 py-0.5 rounded border font-semibold ${
+                    isKalshi
+                      ? "bg-teal-500/10 border-teal-500/35 text-teal-300"
+                      : "bg-violet-500/10 border-violet-500/35 text-violet-300"
+                  }`}
+                >
                   {pm.source}
                 </span>
                 <span className={`px-1.5 py-0.5 rounded border font-semibold ${pmCategoryCls(pm.category)}`}>
                   {pm.category}
                 </span>
+                {closeStr && <span className="text-slate-500 tabular-nums">{closeStr}</span>}
               </div>
-              {volStr && <span className="tabular-nums text-slate-500">Vol {volStr}</span>}
+              <div className="flex items-center gap-2 tabular-nums text-slate-500">
+                {oiStr && <span>OI {oiStr}</span>}
+                {volStr && <span>Vol {volStr}</span>}
+              </div>
             </div>
           </div>
         );

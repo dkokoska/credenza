@@ -20,6 +20,7 @@ def generate_game_companion_pack(
     game_name: str,
     genre: str = "",
     focus_notes: str = "",
+    guide_url: str = "",
     local_only: bool = False,
 ) -> Dict[str, Any]:
     clean_name = (game_name or "").strip()
@@ -29,10 +30,31 @@ def generate_game_companion_pack(
     api_key = "" if local_only else require_gemini_key(core_conn, app_id="sidequest")
     genre_hint = (genre or "").strip() or "Open-World Survival / RPG"
     notes_hint = (focus_notes or "").strip()
+    guide_context = ""
+    guide_source_label = ""
+    clean_guide_url = (guide_url or "").strip()
+    if clean_guide_url:
+        from ...core.firecrawl_client import deep_read_url
+
+        try:
+            scraped = deep_read_url(core_conn, clean_guide_url, max_chars=6500)
+            guide_title = str(scraped.get("title") or "").strip()
+            guide_md = str(scraped.get("markdown") or "").strip()
+            if guide_md:
+                guide_source_label = f"{guide_title or clean_guide_url} ({scraped.get('source', 'web')})"
+                guide_context = (
+                    f"Reference Guide / Wiki Excerpt (ground pins, recipes, tech nodes, and quests in this when relevant):\n"
+                    f"Title: {guide_title}\n"
+                    f"URL: {scraped['url']}\n"
+                    f"{guide_md}\n\n"
+                )
+        except Exception as exc:
+            raise ValueError(f"Could not scrape guide URL: {exc}") from exc
 
     prompt = (
         f"Build a structured game companion dataset for '{clean_name}' (Genre: {genre_hint}).\n"
         + (f"Player Focus Notes: {notes_hint}\n" if notes_hint else "")
+        + guide_context
         + "Use a top-down 0..1000 x 0..1000 map coordinate space (500,500 center; lower y = North).\n"
         "Return a valid JSON object with these exact keys:\n"
         '- "world_name": world or map name (string)\n'
@@ -73,7 +95,10 @@ def generate_game_companion_pack(
         "journal": [
             {
                 "title": f"{clean_name} Companion Initialized",
-                "body": f"Auto-generated map pins, crafting recipes, tech nodes, and quests via {actual_model}.",
+                "body": (
+                    f"Auto-generated map pins, crafting recipes, tech nodes, and quests via {actual_model}."
+                    + (f" Grounded in guide: {guide_source_label}." if guide_source_label else "")
+                ),
                 "tags": ["ai-pack"],
             }
         ],

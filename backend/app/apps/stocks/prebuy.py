@@ -1753,4 +1753,24 @@ def generate_prebuy_ranker(
         "tactical_score": (tactical_ctx or {}).get("composite_score"),
     }
     _save_cached_ai(conn, cache_key, result, actual_model)
+    try:
+        from .signal_backtest import record_signal_call
+
+        for pick in ranked_picks[:3]:
+            if not isinstance(pick, dict) or not pick.get("symbol"):
+                continue
+            record_signal_call(
+                conn,
+                source="ai_ranker",
+                symbol=str(pick["symbol"]),
+                action=str(pick.get("action") or "Buy"),
+                conviction="High" if int(pick.get("rank") or 9) <= 2 else "Medium",
+                lens="balanced",
+                entry_price=pick.get("entry_target") or pick.get("current_price"),
+                stop_loss=pick.get("stop_loss"),
+                target_price=pick.get("model_base_target"),
+                rationale=str(pick.get("reason") or pick.get("rationale") or "")[:240],
+            )
+    except Exception:
+        pass
     return result

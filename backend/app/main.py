@@ -25,11 +25,8 @@ from .apps.photos.db import init_photos_db
 from .apps.photos.router import router as photos_router
 from .apps.sidequest.db import init_sidequest_db
 from .apps.sidequest.router import router as sidequest_router
-from .apps.stocks.durability import backfill_baseline_price_targets
+from .apps.stocks.db import ensure_alpha_seeded, init_alpha_db
 from .apps.stocks.routers import academy, ai, endgame, insider, markets, news, portfolio, prebuy, pt_builder, settings, stocks, youtube
-from .apps.stocks.schema import get_settings
-from .apps.stocks.scoring import rescore_all_stocks
-from .apps.stocks.sp500_seeder import seed_sp500_into_db
 from .core import agent_router, alpha_lock, curated_lists_router, metis_router, spotify_router, system_router, twitch_relay
 from .core.agent_toolkits import register_builtin_app_agents
 from .core.database import get_connection, get_core_settings, init_db
@@ -86,6 +83,7 @@ async def _background_refresh_loop():
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     init_db()
+    init_alpha_db()
     init_chef_db()
     init_trips_db()
     init_games_db()
@@ -97,32 +95,7 @@ async def lifespan(app: FastAPI):
         init_photos_db()
     except Exception as exc:
         logger.warning("Darkroom photos vault deferred initialization: %s", exc)
-    conn = get_connection()
-    try:
-        now = datetime.now(timezone.utc).isoformat()
-        conn.executemany(
-            """
-            INSERT OR IGNORE INTO stocks (
-                symbol, yahoo_symbol, name, is_benchmark, in_watchlist, notes, data_source, last_updated
-            ) VALUES (?, ?, ?, 1, 0, '', 'sp500_seed', ?)
-            """,
-            [
-                ("COMP:IND", "^IXIC", "Nasdaq Composite", now),
-                ("DJI", "^DJI", "Dow Jones Industrial Average", now),
-                ("BTC-USD", "BTC-USD", "Bitcoin", now),
-            ],
-        )
-        conn.commit()
-        non_bench_count = conn.execute(
-            "SELECT COUNT(*) AS cnt FROM stocks WHERE is_benchmark = 0"
-        ).fetchone()["cnt"]
-        if non_bench_count == 0:
-            seed_sp500_into_db(conn)
-            cfg = get_settings(conn)
-            rescore_all_stocks(conn, cfg)
-        backfill_baseline_price_targets(conn)
-    finally:
-        conn.close()
+    ensure_alpha_seeded()
 
     testing_mode = os.environ.get("CREDENZA_TESTING", "").strip().lower() in ("1", "true", "yes")
     scheduler_tasks = [] if testing_mode else start_background_scheduler()

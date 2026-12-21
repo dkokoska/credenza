@@ -1322,36 +1322,54 @@ def _emit_escalating_filing_drift_nudge(
         from ...core.metis_db import add_nudge_if_new, get_metis_config, is_in_quiet_hours
         from ...core.metis_telegram import send_telegram_push
 
-        cfg = get_metis_config(conn)
-        if not cfg.get("proactive_holding_alerts", True):
-            return False
-
-        current_acc = str(diff_res.get("current_accession") or acc or "").strip()
-        headline = str(diff_res.get("headline") or "").strip()
-        exec_sum = str(diff_res.get("executive_summary") or "").strip()
-        body = f"{headline}. {exec_sum}".strip(". ") or f"Escalating YoY risk drift detected in {sym} {form_group}."
-
-        nudge = add_nudge_if_new(
-            conn,
-            dedup_key=f"sec_filing_risk_drift:{sym}:{form_group}:{current_acc}",
-            category="holding_guard",
-            severity="high",
-            title=f"{sym} {form_group} Risk Drift Escalating",
-            body=body,
-            action_hash=f"#/stock/{sym}",
+        has_metis = (
+            conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'metis_nudges'"
+            ).fetchone()
+            is not None
         )
-        if not nudge:
-            return False
+        core_conn = conn
+        close_core = False
+        if not has_metis:
+            from ...core.database import get_connection as _get_core_conn
 
-        if cfg.get("telegram_enabled"):
-            tg_filter = str(cfg.get("telegram_nudge_filter") or "all").strip().lower()
-            if tg_filter != "off" and not is_in_quiet_hours(cfg):
-                send_telegram_push(
-                    conn,
-                    f"[{nudge['category']}] {nudge['title']}\n{body}",
-                    silent=False,
-                )
-        return True
+            core_conn = _get_core_conn()
+            close_core = True
+
+        try:
+            cfg = get_metis_config(core_conn)
+            if not cfg.get("proactive_holding_alerts", True):
+                return False
+
+            current_acc = str(diff_res.get("current_accession") or acc or "").strip()
+            headline = str(diff_res.get("headline") or "").strip()
+            exec_sum = str(diff_res.get("executive_summary") or "").strip()
+            body = f"{headline}. {exec_sum}".strip(". ") or f"Escalating YoY risk drift detected in {sym} {form_group}."
+
+            nudge = add_nudge_if_new(
+                core_conn,
+                dedup_key=f"sec_filing_risk_drift:{sym}:{form_group}:{current_acc}",
+                category="holding_guard",
+                severity="high",
+                title=f"{sym} {form_group} Risk Drift Escalating",
+                body=body,
+                action_hash=f"#/stock/{sym}",
+            )
+            if not nudge:
+                return False
+
+            if cfg.get("telegram_enabled"):
+                tg_filter = str(cfg.get("telegram_nudge_filter") or "all").strip().lower()
+                if tg_filter != "off" and not is_in_quiet_hours(cfg):
+                    send_telegram_push(
+                        core_conn,
+                        f"[{nudge['category']}] {nudge['title']}\n{body}",
+                        silent=False,
+                    )
+            return True
+        finally:
+            if close_core:
+                core_conn.close()
     except Exception:
         return False
 

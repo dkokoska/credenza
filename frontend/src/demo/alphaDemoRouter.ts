@@ -1,0 +1,27 @@
+import { parseDemoRequest } from "./demoStore";
+import { handleCoreDemoRequest } from "./handlers/core";
+import { handleMetisDemoRequest } from "./handlers/metis";
+import { handleStocksDemoRequest } from "./handlers/stocks";
+
+type HandlerFn = (req: ReturnType<typeof parseDemoRequest>) => unknown | undefined;
+
+const HANDLERS: HandlerFn[] = [
+  handleCoreDemoRequest,
+  handleMetisDemoRequest,
+  handleStocksDemoRequest,
+];
+
+export async function handleDemoRequest<T>(
+  url: string,
+  options?: RequestInit & { timeoutMs?: number; cacheTtlMs?: number; noCache?: boolean }
+): Promise<T> {
+  const req = parseDemoRequest(url, options);
+  for (const handler of HANDLERS) {
+    const result = handler(req);
+    if (result !== undefined) {
+      return result as T;
+    }
+  }
+  console.warn(`[alpha-demo] Unhandled demo endpoint (${req.method} ${req.path}); returning empty fallback.`);
+  return {} as T;
+}

@@ -360,6 +360,7 @@ body[data-credenza-theme]:not([data-credenza-theme="midnight"]) {
 }
 
 [data-credenza-theme]:not([data-credenza-theme="midnight"]) .bg-\[\#0d1424\],
+[data-credenza-theme]:not([data-credenza-theme="midnight"]) .bg-\[\#090f1d\],
 [data-credenza-theme]:not([data-credenza-theme="midnight"]) .bg-\[\#0f172a\],
 [data-credenza-theme]:not([data-credenza-theme="midnight"]) .bg-\[\#111827\],
 [data-credenza-theme]:not([data-credenza-theme="midnight"]) .bg-slate-900,
@@ -370,7 +371,9 @@ body[data-credenza-theme]:not([data-credenza-theme="midnight"]) {
 [data-credenza-theme]:not([data-credenza-theme="midnight"]) [class^="bg-slate-900/"],
 [data-credenza-theme]:not([data-credenza-theme="midnight"]) [class*=" bg-slate-900/"],
 [data-credenza-theme]:not([data-credenza-theme="midnight"]) [class^="bg-[#0d1424]/"],
-[data-credenza-theme]:not([data-credenza-theme="midnight"]) [class*=" bg-[#0d1424]/"] {
+[data-credenza-theme]:not([data-credenza-theme="midnight"]) [class*=" bg-[#0d1424]/"],
+[data-credenza-theme]:not([data-credenza-theme="midnight"]) [class^="bg-[#090f1d]/"],
+[data-credenza-theme]:not([data-credenza-theme="midnight"]) [class*=" bg-[#090f1d]/"] {
   background-color: var(--cz-surface-soft) !important;
 }
 

@@ -248,6 +248,7 @@ def generate_sidequest_game_ai(payload: SidequestAiGenerateRequest):
             game_name=payload.game_name,
             genre=payload.genre,
             focus_notes=payload.focus_notes,
+            guide_url=payload.guide_url,
             local_only=payload.local_only,
         )
         return out["workspace"]
@@ -1579,6 +1580,7 @@ def promote_sidequest_library_entry(item_id: int, payload: SidequestPromoteReque
             item_id,
             mode=payload.mode,
             focus_notes=payload.focus_notes,
+            guide_url=payload.guide_url,
             local_only=payload.local_only,
         )
     except LookupError as exc:

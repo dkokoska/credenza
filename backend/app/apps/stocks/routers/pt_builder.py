@@ -2,7 +2,7 @@ from typing import List
 
 from fastapi import APIRouter, HTTPException, Query
 
-from ....core.database import get_connection
+from ..db import get_alpha_connection as get_connection
 from ..models import (
     PtBuilderContextResponse,
     PtBuilderOutput,

@@ -210,10 +210,10 @@ function buildInitialChefState(): ChefDemoState {
   ];
 
   const pantry: PantryItem[] = [
-    { id: 1, item_name: "salmon fillets", amount: 2, unit: "fillets", location: "Fridge", aisle: "Seafood", expires_on: tomorrow, days_until_expiry: 1, expiry_status: "soon", notes: "Use tonight", created_at: now, updated_at: now },
-    { id: 2, item_name: "white miso paste", amount: 1, unit: "tub", location: "Fridge", aisle: "International", expires_on: "2027-03-01", days_until_expiry: 75, expiry_status: "fresh", notes: "", created_at: now, updated_at: now },
-    { id: 3, item_name: "parmesan cheese", amount: 8, unit: "oz", location: "Fridge", aisle: "Dairy", expires_on: "2027-01-15", days_until_expiry: 30, expiry_status: "fresh", notes: "", created_at: now, updated_at: now },
-    { id: 4, item_name: "heavy cream", amount: 1, unit: "pint", location: "Fridge", aisle: "Dairy", expires_on: tomorrow, days_until_expiry: 2, expiry_status: "soon", notes: "For vodka sauce", created_at: now, updated_at: now },
+    { id: 1, item_name: "salmon fillets", amount: 2, unit: "fillets", location: "Fridge", aisle: "Seafood", category: "Proteins & Meat", serving_size: "170 g", calories: 354, protein_g: 34.7, carbs_g: 0, fat_g: 22.8, fiber_g: 0, sugar_g: 0, sodium_mg: 99, nutrition_source: "usda", expires_on: tomorrow, days_until_expiry: 1, expiry_status: "soon", notes: "Use tonight", created_at: now, updated_at: now },
+    { id: 2, item_name: "white miso paste", amount: 1, unit: "tub", location: "Fridge", aisle: "International", category: "Sauces & Condiments", serving_size: "1 tbsp (18 g)", calories: 35, protein_g: 2.1, carbs_g: 4.8, fat_g: 1.1, fiber_g: 1.0, sugar_g: 1.1, sodium_mg: 670, nutrition_source: "openfoodfacts", expires_on: "2027-03-01", days_until_expiry: 75, expiry_status: "fresh", notes: "", created_at: now, updated_at: now },
+    { id: 3, item_name: "parmesan cheese", amount: 8, unit: "oz", location: "Fridge", aisle: "Dairy", category: "Dairy & Eggs", serving_size: "28 g", calories: 120, protein_g: 10.8, carbs_g: 1.1, fat_g: 8.0, fiber_g: 0, sugar_g: 0.2, sodium_mg: 440, nutrition_source: "usda", expires_on: "2027-01-15", days_until_expiry: 30, expiry_status: "fresh", notes: "", created_at: now, updated_at: now },
+    { id: 4, item_name: "heavy cream", amount: 1, unit: "pint", location: "Fridge", aisle: "Dairy", category: "Dairy & Eggs", serving_size: "1 tbsp (15 ml)", calories: 51, protein_g: 0.4, carbs_g: 0.4, fat_g: 5.4, fiber_g: 0, sugar_g: 0.4, sodium_mg: 6, nutrition_source: "usda", expires_on: tomorrow, days_until_expiry: 2, expiry_status: "soon", notes: "For vodka sauce", created_at: now, updated_at: now },
   ];
 
   const guides: ChefGuideItem[] = [
@@ -850,10 +850,54 @@ export function handleChefDemoRequest(req: DemoParsedRequest): unknown | undefin
     } as BarcodeLookupResult;
   }
 
+  if (path === "/api/chef/pantry/nutrition/backfill" && method === "POST") {
+    return { processed: 0, updated: 0, skipped: 0, items: [] };
+  }
+
+  const pNutMatch = path.match(/^\/api\/chef\/pantry\/(\d+)\/nutrition\/refresh$/);
+  if (pNutMatch && method === "POST") {
+    const id = Number(pNutMatch[1]);
+    const found = st.pantry.find((x) => x.id === id);
+    if (found) {
+      found.serving_size = found.serving_size || "100 g";
+      found.calories = found.calories ?? 140;
+      found.protein_g = found.protein_g ?? 6;
+      found.carbs_g = found.carbs_g ?? 18;
+      found.fat_g = found.fat_g ?? 5;
+      found.nutrition_source = "credenza-demo";
+      found.updated_at = nowIso();
+      saveChefState(st);
+      return found;
+    }
+  }
+
   if (path === "/api/chef/pantry") {
     if (method === "POST") {
       const p = body as Partial<PantryItem>;
-      const item: PantryItem = { id: nextNumericId(st.pantry, 1), item_name: p.item_name || "Item", amount: p.amount ?? 1, unit: p.unit || "", location: p.location || "Fridge", aisle: p.aisle || "Pantry", expires_on: p.expires_on || "", days_until_expiry: 14, expiry_status: "fresh", notes: p.notes || "", created_at: nowIso(), updated_at: nowIso() };
+      const item: PantryItem = {
+        id: nextNumericId(st.pantry, 1),
+        item_name: p.item_name || "Item",
+        amount: p.amount ?? 1,
+        unit: p.unit || "",
+        location: p.location || "Fridge",
+        aisle: p.aisle || "Pantry",
+        category: p.category || "Other",
+        serving_size: p.serving_size || "100 g",
+        calories: p.calories ?? 120,
+        protein_g: p.protein_g ?? 5,
+        carbs_g: p.carbs_g ?? 15,
+        fat_g: p.fat_g ?? 4,
+        fiber_g: p.fiber_g ?? 2,
+        sugar_g: p.sugar_g ?? 3,
+        sodium_mg: p.sodium_mg ?? 180,
+        nutrition_source: p.nutrition_source || "credenza-demo",
+        expires_on: p.expires_on || "",
+        days_until_expiry: 14,
+        expiry_status: "fresh",
+        notes: p.notes || "",
+        created_at: nowIso(),
+        updated_at: nowIso(),
+      };
       st.pantry.unshift(item);
       saveChefState(st);
       return item;

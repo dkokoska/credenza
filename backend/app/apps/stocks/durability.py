@@ -991,7 +991,7 @@ def refresh_valuations_batch(
     symbols: List[str],
     force_refresh: bool = False,
 ) -> Dict[str, Any]:
-    from ...core.database import get_connection
+    from .db import get_alpha_connection as get_connection
 
     seen = set()
     clean: List[str] = []
@@ -1051,7 +1051,7 @@ _VALUATION_JOB_STATE: Dict[str, Any] = {
 
 
 def get_valuation_upgrade_status() -> Dict[str, Any]:
-    from ...core.database import get_connection
+    from .db import get_alpha_connection as get_connection
 
     remaining = 0
     stale_count = 0
@@ -1103,7 +1103,7 @@ def start_valuation_upgrade_job(
     force_refresh: bool = False,
     stale_days: Optional[int] = None,
 ) -> Dict[str, Any]:
-    from ...core.database import get_connection
+    from .db import get_alpha_connection as get_connection
 
     with _VALUATION_JOB_LOCK:
         if _VALUATION_JOB_STATE["running"]:

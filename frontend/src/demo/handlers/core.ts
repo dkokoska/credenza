@@ -185,7 +185,8 @@ function buildDemoTldr(article: GreatReadArticle): GreatReadTldr {
 }
 
 function buildInitialCoreState(): CoreDemoState {
-  const registeredApps = [
+  const isStandaloneAlpha = import.meta.env.VITE_ALPHA_STANDALONE === "true";
+  const allRegisteredApps = [
     { id: "stocks", name: "Alpha", subtitle: "GARP & Technical Terminal", description: "Screener, PT Builder, Portfolio, Endgame", category: "command" as const, default_enabled: true },
     { id: "sitroom", name: "Briefcase", subtitle: "Global Conflict & OSINT Tracker", description: "Situation Desk, Map, Theaters, Telemetry", category: "command" as const, default_enabled: true },
     { id: "baseball", name: "Bullpen", subtitle: "Roto Draft & Statcast Lab", description: "Projections, Rater, Draft Board, Radar", category: "command" as const, default_enabled: true },
@@ -196,26 +197,38 @@ function buildInitialCoreState(): CoreDemoState {
     { id: "watchroom", name: "Tube", subtitle: "Streaming Hub & TV Remotes", description: "Discover, Sports Ticker, Queue, Remotes", category: "home" as const, default_enabled: true },
     { id: "trips", name: "Wayfinder", subtitle: "U.S. Cities, Sports & Trips", description: "Itineraries, OSRM Routes, Ballparks, Packing", category: "play" as const, default_enabled: true },
   ];
+  const registeredApps = isStandaloneAlpha
+    ? allRegisteredApps.filter((a) => a.id === "stocks")
+    : allRegisteredApps;
 
-  const registeredJobs = [
+  const allRegisteredJobs = [
     { id: "stocks_refresh", app_id: "stocks", name: "Alpha Quote & Technical Sweep", description: "Refreshes equity quotes, RSI, and 20/50/200-DMAs.", lane: "fast" as const, default_enabled: true, default_interval_sec: 900 },
     { id: "sitroom_sync", app_id: "sitroom", name: "Briefcase Telemetry Pulse", description: "Aggregates OSINT feeds, seismic, flights, and outage signals.", lane: "fast" as const, default_enabled: true, default_interval_sec: 600 },
     { id: "sidequest_enrich", app_id: "sidequest", name: "Sidequest Library Metadata Sync", description: "Updates critic scores, playtimes, and patch notes.", lane: "batch_gpu" as const, default_enabled: false, default_interval_sec: 3600 },
     { id: "photos_vision", app_id: "photos", name: "Darkroom Local Vision Tagging", description: "Tags scenes and perceptual hashes on local archive.", lane: "batch_gpu" as const, default_enabled: false, requires_local_llm: true, default_interval_sec: 7200 },
   ];
+  const registeredJobs = isStandaloneAlpha
+    ? allRegisteredJobs.filter((j) => j.app_id === "stocks")
+    : allRegisteredJobs;
 
   const enabledApps: Record<string, boolean> = {};
   for (const app of registeredApps) enabledApps[app.id] = app.default_enabled;
 
   const settings: SystemSettingsResponse = {
+    standalone_app: isStandaloneAlpha ? "stocks" : null,
+    app_name: isStandaloneAlpha ? "Alpha" : "Credenza",
     gemini_api_key: "",
     gemini_api_key_configured: true,
     gemini_api_key_masked: "demo••••••••key",
-    gemini_model: "gemini-3.8-flash",
+    gemini_model: "gemini-helium",
     gemini_live_model: "gemini-4-live",
     available_gemini_models: [
-      { id: "gemini-3.8-flash", label: "Gemini 3.8 Flash", tier: "fast", description: "Low-latency reasoning & multimodal extraction" },
-      { id: "gemini-3.8-pro", label: "Gemini 3.8 Pro", tier: "deep", description: "Deep financial & multi-document synthesis" },
+      { id: "gemini-3.5-flash-lite", label: "Gemini 3.5 Flash-Lite", tier: "Free / Budget", description: "Fastest & cheapest ($0.30/$2.50 per 1M tokens) — great default for batch jobs & quick chats" },
+      { id: "gemini-3.8-flash", label: "Gemini 3.8 Flash", tier: "Balanced", description: "Fast general-purpose Flash with strong tool calling" },
+      { id: "gemini-helium", label: "Gemini Helium", tier: "Free / Fast G4", description: "Latest fast Gemini 4 (Dec 2026) — 1M context, 40%+ fewer output tokens, 5 thinking levels ($1.50/$7.50 per 1M)" },
+      { id: "gemini-4-hydrogen", label: "Gemini 4 Hydrogen", tier: "Free / Fast G4", description: "Fast everyday Gemini 4 upgrade ($1.50/$7.50 per 1M tokens)" },
+      { id: "gemini-4-neon", label: "Gemini 4 Neon", tier: "Paid / Frontier", description: "Frontier-level Gemini 4 intelligence ($3.00/$15.00 per 1M tokens)" },
+      { id: "gemini-4-carbon", label: "Gemini 4 Carbon", tier: "Paid / Deep Science", description: "Deep reasoning for agentic science, chemistry & complex analysis ($4.00/$20.00 per 1M tokens)" },
     ],
     available_gemini_live_models: [
       { id: "gemini-4-live", label: "Gemini 4 Live", tier: "live", description: "Low-latency duplex voice & barge-in" },
@@ -229,6 +242,10 @@ function buildInitialCoreState(): CoreDemoState {
     tmdb_api_key_masked: "demo••••••••tmdb",
     google_places_api_key_configured: false,
     ticketmaster_api_key_configured: false,
+    firecrawl_api_key_configured: true,
+    firecrawl_api_key_masked: "••••demo",
+    finnhub_api_key_configured: true,
+    finnhub_api_key_masked: "••••demo",
     home_city: "Boston",
     home_airport: "BOS",
     ui_theme: "obsidian",
@@ -874,6 +891,22 @@ export function handleCoreDemoRequest(req: DemoParsedRequest): unknown | undefin
         ...(upd.local_llm_model ? { local_llm_model: upd.local_llm_model } : {}),
         ...(upd.enabled_apps ? { enabled_apps: { ...st.settings.enabled_apps, ...upd.enabled_apps } } : {}),
         ...(upd.background_jobs ? { background_jobs: { ...st.settings.background_jobs, ...upd.background_jobs } } : {}),
+        ...(upd.clear_firecrawl_api_key
+          ? { firecrawl_api_key_configured: false, firecrawl_api_key_masked: "" }
+          : upd.firecrawl_api_key
+          ? {
+              firecrawl_api_key_configured: true,
+              firecrawl_api_key_masked: `••••${upd.firecrawl_api_key.slice(-4)}`,
+            }
+          : {}),
+        ...(upd.clear_finnhub_api_key
+          ? { finnhub_api_key_configured: false, finnhub_api_key_masked: "" }
+          : upd.finnhub_api_key
+          ? {
+              finnhub_api_key_configured: true,
+              finnhub_api_key_masked: `••••${upd.finnhub_api_key.slice(-4)}`,
+            }
+          : {}),
       };
       for (const job of st.jobs.jobs) {
         job.enabled = Boolean(st.settings.background_jobs[job.id]);
@@ -883,6 +916,65 @@ export function handleCoreDemoRequest(req: DemoParsedRequest): unknown | undefin
       saveCoreState(st);
     }
     return { ...st.settings, job_statuses: st.jobs.jobs };
+  }
+
+  if (path === "/api/system/finnhub/status") {
+    const ok = Boolean(st.settings.finnhub_api_key_configured);
+    return {
+      configured: ok,
+      masked: st.settings.finnhub_api_key_masked || "",
+      ok: ok ? true : null,
+      sample_symbol: ok ? "AAPL" : null,
+      sample_price: ok ? 248.35 : null,
+      error: ok ? "" : "Finnhub API key not configured",
+    };
+  }
+
+  if (path === "/api/system/firecrawl/status") {
+    return {
+      configured: Boolean(st.settings.firecrawl_api_key_configured),
+      masked: st.settings.firecrawl_api_key_masked || "",
+      ok: Boolean(st.settings.firecrawl_api_key_configured),
+      remaining_credits: st.settings.firecrawl_api_key_configured ? 1200 : null,
+      plan_credits: st.settings.firecrawl_api_key_configured ? 1000 : null,
+      billing_period_start: "2026-12-21T00:00:00Z",
+      billing_period_end: "2027-01-21T00:00:00Z",
+      cached_urls: 4,
+      error: "",
+    };
+  }
+
+  if (path === "/api/system/firecrawl/test" && method === "POST") {
+    return {
+      configured: true,
+      ok: true,
+      remaining_credits: 1200,
+      plan_credits: 1000,
+      billing_period_start: "2026-12-21T00:00:00Z",
+      billing_period_end: "2027-01-21T00:00:00Z",
+      cached_urls: 4,
+      error: "",
+    };
+  }
+
+  if (path === "/api/system/firecrawl/scrape" && method === "POST") {
+    const reqUrl = String((body as { url?: string } | null)?.url || "https://example.com");
+    return {
+      url: reqUrl,
+      title: "Demo Deep Read Preview",
+      description: "Simulated Firecrawl Markdown extraction in Live Browser Demo mode.",
+      markdown:
+        `# Demo Deep Read Preview\n\n` +
+        `Source: ${reqUrl}\n\n` +
+        `In self-hosted Credenza, Firecrawl extracts full JavaScript-rendered articles, ` +
+        `investor-relations press releases, recipes, and game wikis into clean Markdown ` +
+        `and caches them locally in SQLite so repeat reads cost **0 credits**.`,
+      source: "firecrawl",
+      cached: true,
+      credits_used: 0,
+      fetched_at: nowIso(),
+      warning: "",
+    };
   }
 
   if (path === "/api/system/local-llm/probe") {

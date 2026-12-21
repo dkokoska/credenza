@@ -31,6 +31,7 @@ import { api } from "../api";
 import { AiRatingBadge } from "../components/AiRatingBadge";
 import { PlaybookGuardrailsStrip, type PlaybookFilterMode } from "../components/PlaybookGuardrailsStrip";
 import { PromoteToPortfolioModal } from "../components/PromoteToPortfolioModal";
+import { SignalBacktestPanel } from "../components/SignalBacktestPanel";
 import type { SwapSimulatorSeed } from "../components/SwapSimulatorModal";
 import {
   INCLUDE_PORTFOLIO_STORAGE_KEY,
@@ -168,6 +169,7 @@ export const PreBuyPage: React.FC<Props> = ({
   const [scorecard, setScorecard] = useState<PreBuyScorecardResponse | null>(null);
   const [scorecardLoading, setScorecardLoading] = useState(false);
   const [scorecardError, setScorecardError] = useState<string | null>(null);
+  const [scorecardView, setScorecardView] = useState<"execution" | "signals">("execution");
   const [tacticalSignals, setTacticalSignals] = useState<TacticalSignalsResponse | null>(null);
   const scorecardLoadedRef = useRef(false);
   const extLoadedKeyRef = useRef<string>("");
@@ -1938,26 +1940,57 @@ export const PreBuyPage: React.FC<Props> = ({
         />
       )}
 
-      {/* TAB 4: Execution Scorecard */}
+      {/* TAB 4: Execution Scorecard & AI Signal Backtester */}
       {activeTab === "scorecard" && (
-        <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-4 space-y-3 text-xs">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h2 className="text-sm font-bold text-slate-100">Pre-Buy Execution Scorecard</h2>
-              <p className="text-[11px] text-slate-400">
-                Tracks entry slippage vs staged target and post-promotion return across every promoted tranche
-              </p>
+        <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-4 space-y-4 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-800/80">
+            <div className="inline-flex rounded-lg bg-slate-950 border border-slate-800 p-0.5 text-[11px]">
+              <button
+                type="button"
+                onClick={() => setScorecardView("execution")}
+                className={`px-3 py-1 rounded-md font-semibold transition ${
+                  scorecardView === "execution"
+                    ? "bg-cyan-500/20 text-cyan-200 border border-cyan-500/40"
+                    : "text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                Execution Scorecard
+              </button>
+              <button
+                type="button"
+                onClick={() => setScorecardView("signals")}
+                className={`px-3 py-1 rounded-md font-semibold transition ${
+                  scorecardView === "signals"
+                    ? "bg-cyan-500/20 text-cyan-200 border border-cyan-500/40"
+                    : "text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                AI Signal Backtester
+              </button>
             </div>
-            <button
-              type="button"
-              onClick={() => void handleRefreshScorecard()}
-              disabled={scorecardLoading}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-[11px] font-semibold disabled:opacity-50"
-            >
-              <RefreshCw className={`w-3 h-3 ${scorecardLoading ? "animate-spin" : ""}`} />
-              Refresh
-            </button>
+            {scorecardView === "execution" && (
+              <button
+                type="button"
+                onClick={() => void handleRefreshScorecard()}
+                disabled={scorecardLoading}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-[11px] font-semibold disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3 h-3 ${scorecardLoading ? "animate-spin" : ""}`} />
+                Refresh
+              </button>
+            )}
           </div>
+
+          {scorecardView === "signals" ? (
+            <SignalBacktestPanel onSelectStock={onSelectStock} />
+          ) : (
+            <div className="space-y-3">
+              <div>
+                <h2 className="text-sm font-bold text-slate-100">Pre-Buy Execution Scorecard</h2>
+                <p className="text-[11px] text-slate-400">
+                  Tracks entry slippage vs staged target and post-promotion return across every promoted tranche
+                </p>
+              </div>
           {scorecard && scorecard.total_promotions > 0 ? (
             <>
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs tabular-nums">
@@ -2039,6 +2072,8 @@ export const PreBuyPage: React.FC<Props> = ({
             <div className="py-8 text-center text-slate-400">Loading execution scorecard...</div>
           ) : (
             <div className="py-8 text-center text-slate-500">No promoted entries logged yet.</div>
+          )}
+            </div>
           )}
         </div>
       )}

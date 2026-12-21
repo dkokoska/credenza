@@ -77,6 +77,7 @@ export const sidequestApi = {
     game_name: string;
     genre?: string;
     focus_notes?: string;
+    guide_url?: string;
     local_only?: boolean;
   }) =>
     request<SidequestWorkspaceResponse>("/api/sidequest/games/ai-generate", {
@@ -560,7 +561,7 @@ export const sidequestApi = {
 
   promoteLibraryGame: (
     itemId: number,
-    payload: { mode?: "manual" | "ai"; focus_notes?: string; local_only?: boolean }
+    payload: { mode?: "manual" | "ai"; focus_notes?: string; guide_url?: string; local_only?: boolean }
   ) =>
     request<{
       game_id: string;

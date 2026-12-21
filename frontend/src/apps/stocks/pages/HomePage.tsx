@@ -11,7 +11,10 @@ import {
   Gauge,
   Globe,
   LayoutDashboard,
+  Palette,
   ShieldAlert,
+  Upload,
+  X,
 } from "lucide-react";
 import { api } from "../api";
 import { MorningBriefCard } from "../components/MorningBriefCard";
@@ -118,6 +121,13 @@ export const HomePage: React.FC<Props> = ({
   const [localDigestCollapsed, setLocalDigestCollapsed] = useState(false);
   const [localDigestLoading, setLocalDigestLoading] = useState(false);
   const [localDigestErr, setLocalDigestErr] = useState<string | null>(null);
+  const [onboardingDismissed, setOnboardingDismissed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem("alpha_onboarding_dismissed") === "1";
+    } catch {
+      return false;
+    }
+  });
   const [tacticalSignalsOpen, setTacticalSignalsOpen] = useState(false);
   const [loaded, setLoaded] = useState(false);
 
@@ -215,6 +225,66 @@ export const HomePage: React.FC<Props> = ({
 
   return (
     <div className="space-y-4">
+      {loaded && portfolio !== null && portfolio.holdings.length === 0 && !onboardingDismissed && (
+        <div className="rounded-xl border border-blue-500/35 bg-gradient-to-r from-[#0b162b] via-[#0d182d] to-[#0b162b] px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0">
+            <div className="text-xs font-bold text-slate-100">Welcome to Alpha — get started in 30 seconds</div>
+            <div className="text-[11px] text-slate-400 mt-0.5">
+              Import a brokerage CSV, explore the GARP screener, or configure optional local/cloud AI and dark themes.
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                onNavigate("portfolio");
+                window.setTimeout(() => {
+                  window.dispatchEvent(new CustomEvent("alpha:open-csv-import"));
+                }, 120);
+              }}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-cyan-200 text-xs font-semibold transition"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              Import Portfolio CSV
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate("dashboard")}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 text-xs font-medium transition"
+            >
+              <LayoutDashboard className="w-3.5 h-3.5 text-cyan-400" />
+              Screening Room
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                window.location.hash = "#/system";
+              }}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 text-xs font-medium transition"
+            >
+              <Palette className="w-3.5 h-3.5 text-blue-400" />
+              AI &amp; Themes
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setOnboardingDismissed(true);
+                try {
+                  localStorage.setItem("alpha_onboarding_dismissed", "1");
+                } catch {
+                  // ignore storage errors
+                }
+              }}
+              title="Dismiss quick-start banner"
+              aria-label="Dismiss quick-start banner"
+              className="p-1.5 rounded-lg text-slate-400 hover:text-slate-100 hover:bg-slate-800/80 transition"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Row 1: Compact Executive Pulse Strip ("Look Here First" HUD) */}
       <div className="bg-[#0d1424] border border-slate-800 rounded-xl grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 divide-y sm:divide-y-0 xl:divide-x divide-slate-800/80 overflow-hidden">
         {/* Cell 1: Portfolio */}

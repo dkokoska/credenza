@@ -1,3 +1,5 @@
+from datetime import datetime, timedelta, timezone
+from email.utils import format_datetime
 import json
 from pathlib import Path
 import sys
@@ -65,7 +67,8 @@ def _mock_gdelt_geo_response():
     }
 
 
-def _mock_rss_xml(title: str, link: str, pub_date: str = "Mon, 07 Dec 2026 09:00:00 GMT") -> str:
+def _mock_rss_xml(title: str, link: str, pub_date: str | None = None) -> str:
+    effective_pub = pub_date or format_datetime(datetime.now(timezone.utc) - timedelta(hours=2), usegmt=True)
     return f"""<?xml version="1.0" encoding="UTF-8"?>
     <rss version="2.0">
       <channel>
@@ -74,7 +77,7 @@ def _mock_rss_xml(title: str, link: str, pub_date: str = "Mon, 07 Dec 2026 09:00
           <title>{title}</title>
           <link>{link}</link>
           <description>Conflict update regarding {title}</description>
-          <pubDate>{pub_date}</pubDate>
+          <pubDate>{effective_pub}</pubDate>
         </item>
       </channel>
     </rss>"""

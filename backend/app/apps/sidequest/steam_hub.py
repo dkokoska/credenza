@@ -1367,6 +1367,7 @@ def promote_library_game_to_companion(
     *,
     mode: str = "manual",
     focus_notes: str = "",
+    guide_url: str = "",
     local_only: bool = False,
 ) -> Dict[str, Any]:
     from .ai_builder import generate_game_companion_pack
@@ -1400,6 +1401,7 @@ def promote_library_game_to_companion(
             game_name=item["title"],
             genre=genre_label,
             focus_notes=focus_notes,
+            guide_url=guide_url,
             local_only=local_only,
         )
         new_game_id = str(res["game_id"])

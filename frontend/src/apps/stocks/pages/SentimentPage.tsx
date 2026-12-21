@@ -33,6 +33,7 @@ import type {
   NewsDigestResponse,
   PreBuyItem,
   PreBuyStage,
+  RetailBuzzFeedResponse,
   StockSummary,
   YouTubeAnalysis,
 } from "../types";
@@ -118,6 +119,7 @@ export const SentimentPage: React.FC<Props> = ({
   const [data, setData] = useState<MarketsOverviewResponse | null>(null);
   const [newsDigest, setNewsDigest] = useState<NewsDigestResponse | null>(null);
   const [ytAnalyses, setYtAnalyses] = useState<YouTubeAnalysis[]>([]);
+  const [retailBuzz, setRetailBuzz] = useState<RetailBuzzFeedResponse | null>(null);
   const [activeTab, setActiveTab] = useState<SentimentTab>("macro");
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -128,14 +130,16 @@ export const SentimentPage: React.FC<Props> = ({
     else setLoading(true);
     setError(null);
     try {
-      const [overview, digest, yt] = await Promise.all([
+      const [overview, digest, yt, buzz] = await Promise.all([
         api.getMarketsOverview(force),
         api.getCachedNewsDigest().catch(() => null),
         api.getYouTubeAnalyses().catch(() => [] as YouTubeAnalysis[]),
+        api.getRetailBuzzFeed(12, force).catch(() => null),
       ]);
       setData(overview);
       setNewsDigest(digest);
       setYtAnalyses(yt);
+      setRetailBuzz(buzz);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load sentiment analysis");
     } finally {
@@ -1061,6 +1065,64 @@ export const SentimentPage: React.FC<Props> = ({
               </div>
             </div>
           </div>
+
+          {/* Retail Crowding Radar (Reddit / ApeWisdom) */}
+          {retailBuzz?.available && retailBuzz.items.length > 0 && (
+            <div className="bg-[#0d1424] border border-slate-800 rounded-xl p-4 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Activity className="w-4 h-4 text-violet-400 shrink-0" />
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-slate-200">
+                    Retail Crowding Radar (Reddit / ApeWisdom)
+                  </h3>
+                  <span className="text-[10px] text-slate-500">
+                    Top {Math.min(10, retailBuzz.items.length)} discussed · contrarian crowding context
+                  </span>
+                </div>
+                {retailBuzz.cached && (
+                  <span className="text-[10px] text-slate-500">30m cache</span>
+                )}
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {retailBuzz.items.slice(0, 10).map((b) => {
+                  const isSurging = b.crowding_level === "Surging Buzz";
+                  return (
+                    <button
+                      key={b.ticker}
+                      type="button"
+                      onClick={() => onSelectStock(b.ticker)}
+                      title={`${b.name}: #${b.rank} · ${b.mentions} mentions · ${b.upvotes} upvotes${
+                        b.mention_ratio_24h != null ? ` (${b.mention_ratio_24h.toFixed(1)}x vs 24h ago)` : ""
+                      }`}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] transition ${
+                        isSurging
+                          ? "bg-amber-500/10 border-amber-500/35 hover:border-amber-400/60 text-amber-100"
+                          : "bg-slate-950/75 border-slate-800 hover:border-cyan-500/40 text-slate-200"
+                      }`}
+                    >
+                      <span className="text-[10px] text-slate-500 tabular-nums">#{b.rank}</span>
+                      <span className="font-bold">{b.ticker}</span>
+                      <span className="text-[10px] text-slate-400 tabular-nums">{b.mentions}</span>
+                      {b.mention_ratio_24h != null && b.mention_ratio_24h >= 1.5 && (
+                        <span
+                          className={`px-1 rounded text-[9px] font-bold tabular-nums ${
+                            isSurging ? "bg-amber-500/20 text-amber-200" : "bg-violet-500/20 text-violet-200"
+                          }`}
+                        >
+                          {b.mention_ratio_24h.toFixed(1)}x
+                        </span>
+                      )}
+                      {(b.in_portfolio || ownedSymbols?.has(b.ticker)) && (
+                        <span className="px-1 rounded bg-emerald-500/20 text-emerald-200 text-[8px] font-bold">
+                          OWNED
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </section>
       )}
 

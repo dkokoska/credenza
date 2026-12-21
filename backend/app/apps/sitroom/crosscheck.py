@@ -1056,14 +1056,17 @@ def get_symbol_geopolitical_exposure(conn: sqlite3.Connection, symbol: str) -> D
     sector = ""
     industry = ""
     try:
-        row = conn.execute(
-            "SELECT name, sector, industry FROM stocks WHERE UPPER(symbol) = ?",
-            (sym,),
-        ).fetchone()
-        if row is not None:
-            name = str(row["name"] or sym)
-            sector = str(row["sector"] or "")
-            industry = str(row["industry"] or "")
+        from ..stocks.db import alpha_conn_for
+
+        with alpha_conn_for(conn) as aconn:
+            row = aconn.execute(
+                "SELECT name, sector, industry FROM stocks WHERE UPPER(symbol) = ?",
+                (sym,),
+            ).fetchone()
+            if row is not None:
+                name = str(row["name"] or sym)
+                sector = str(row["sector"] or "")
+                industry = str(row["industry"] or "")
     except Exception:
         pass
 

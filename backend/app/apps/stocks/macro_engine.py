@@ -685,10 +685,29 @@ def _parse_polymarket_yes_prob(mkt: Dict[str, Any]) -> Optional[float]:
     return None
 
 
+def _kalshi_fp_float(mkt: Dict[str, Any], *keys: str) -> Optional[float]:
+    """Parse Kalshi v2 fixed-point string fields (e.g. volume_fp='1835.65') or legacy numeric fields."""
+    for key in keys:
+        raw = mkt.get(key)
+        if raw is None or raw == "":
+            continue
+        val = _clean_float(raw, 2)
+        if val is not None:
+            return val
+    return None
+
+
+def _kalshi_close_key(close_time: Optional[str]) -> str:
+    if not close_time:
+        return "9999-99-99"
+    return str(close_time)[:10]
+
+
 def _fetch_prediction_odds() -> List[Dict[str, Any]]:
     """Fetch live real-money macro probabilities from Kalshi Trade API v2 & Polymarket Gamma API."""
     results: List[Dict[str, Any]] = []
     seen_titles: set[str] = set()
+    now_iso_date = datetime.now(timezone.utc).strftime("%Y-%m-%d")
 
     def _add_contract(item: Dict[str, Any]) -> None:
         title_clean = _clean_prediction_title(item.get("title") or "")
@@ -699,12 +718,14 @@ def _fetch_prediction_odds() -> List[Dict[str, Any]]:
         item["title"] = title_clean
         results.append(item)
 
-    # 1. Kalshi diverse macro series (filtered to informative strikes near 8%-92%)
+    # 1. Kalshi v2 diverse macro series (mve_filter=exclude skips parlays; _fp fields carry live volume/OI)
     kalshi_series = (
         ("KXRECSSNBER", "Recession", 1.0, 99.0, 2),
+        ("KXFEDDECISION", "FOMC Next", 8.0, 92.0, 2),
         ("KXRATECUTCOUNT", "Fed Cuts", 8.0, 92.0, 2),
         ("KXFED", "Fed Rates", 12.0, 88.0, 2),
         ("KXCPI", "Inflation", 12.0, 88.0, 1),
+        ("KXU3", "Jobs (U-3)", 12.0, 88.0, 1),
         ("KXGDP", "GDP", 12.0, 88.0, 1),
     )
     for series, category, min_p, max_p, cap in kalshi_series:
@@ -712,7 +733,12 @@ def _fetch_prediction_odds() -> List[Dict[str, Any]]:
             url = "https://api.elections.kalshi.com/trade-api/v2/markets"
             r = requests.get(
                 url,
-                params={"status": "open", "limit": 50, "series_ticker": series},
+                params={
+                    "status": "open",
+                    "limit": 100,
+                    "series_ticker": series,
+                    "mve_filter": "exclude",
+                },
                 headers=_BROWSER_HEADERS,
                 timeout=8,
             )
@@ -725,24 +751,60 @@ def _fetch_prediction_odds() -> List[Dict[str, Any]]:
                 prob = _kalshi_prob_pct(m)
                 if prob is None or prob < min_p or prob > max_p:
                     continue
-                vol = _clean_float(m.get("volume_24h") or m.get("volume"), 0)
+                vol_24h = _kalshi_fp_float(m, "volume_24h_fp", "volume_24h")
+                vol_total = _kalshi_fp_float(m, "volume_fp", "volume")
+                oi = _kalshi_fp_float(m, "open_interest_fp", "open_interest")
+                vol = vol_total if (vol_total is not None and vol_total > 0) else vol_24h
+                close_time = str(m.get("close_time") or "").strip() or None
+                subtitle = str(m.get("yes_sub_title") or m.get("subtitle") or "").strip() or None
+                ticker = str(m.get("ticker") or "").strip() or None
+                liq = (vol or 0.0) + (oi or 0.0)
                 candidates.append(
                     {
                         "source": "Kalshi",
-                        "title": str(m.get("title") or m.get("ticker") or ""),
+                        "title": str(m.get("title") or ticker or ""),
                         "category": category,
                         "probability_pct": prob,
                         "volume_usd": vol,
+                        "ticker": ticker,
+                        "volume_24h_usd": vol_24h,
+                        "open_interest_usd": oi,
+                        "close_time": close_time,
+                        "subtitle": subtitle,
                         "_dist": abs(prob - 50.0),
+                        "_liq": liq,
+                        "_close_key": _kalshi_close_key(close_time),
                     }
                 )
-            # Pick most informative strikes closest to 50% (or highest probability for recession)
-            if category == "Recession":
-                candidates.sort(key=lambda x: -(x["probability_pct"] or 0.0))
+            if not candidates:
+                continue
+
+            liquid = [c for c in candidates if c["_liq"] > 0]
+            pool = liquid if liquid else candidates
+
+            if category == "FOMC Next":
+                upcoming = [c for c in pool if c["_close_key"] >= now_iso_date]
+                target_pool = upcoming if upcoming else pool
+                earliest_close = min(c["_close_key"] for c in target_pool)
+                meeting_pool = [c for c in target_pool if c["_close_key"] == earliest_close]
+                meeting_pool.sort(key=lambda x: (-(x["probability_pct"] or 0.0), -x["_liq"]))
+                chosen = meeting_pool[:cap]
+            elif category == "Recession":
+                pool.sort(key=lambda x: (-(x["probability_pct"] or 0.0), -x["_liq"]))
+                chosen = pool[:cap]
             else:
-                candidates.sort(key=lambda x: x["_dist"])
-            for c in candidates[:cap]:
+                upcoming = [c for c in pool if c["_close_key"] >= now_iso_date]
+                target_pool = upcoming if upcoming else pool
+                # Prefer nearest upcoming close_time bucket with active liquidity
+                nearest_close = min(c["_close_key"] for c in target_pool)
+                bucket = [c for c in target_pool if c["_close_key"] == nearest_close]
+                bucket.sort(key=lambda x: (x["_dist"], -x["_liq"]))
+                chosen = bucket[:cap]
+
+            for c in chosen:
                 c.pop("_dist", None)
+                c.pop("_liq", None)
+                c.pop("_close_key", None)
                 _add_contract(c)
         except Exception:
             continue

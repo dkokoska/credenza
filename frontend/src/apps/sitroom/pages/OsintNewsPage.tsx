@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ChevronDown, ChevronUp, Cpu, ExternalLink, Layers, Loader2, Newspaper, Plus, Rss, Search, Youtube } from "lucide-react";
+import { ChevronDown, ChevronUp, Cpu, ExternalLink, Flame, Layers, Loader2, Newspaper, Plus, Rss, Search, Youtube } from "lucide-react";
 
 const VideoBriefingsPage = React.lazy(() =>
   import("./VideoBriefingsPage").then((m) => ({ default: m.VideoBriefingsPage }))
@@ -12,6 +12,7 @@ import {
   sitroomApi,
 } from "../api";
 import { FolderTabShell } from "../../../core/components/FolderTabBar";
+import { DeepReadModal } from "../../../core/components/DeepReadModal";
 import type { LocalOsintTriageResponse, NewsResponse, SitRoomArticle } from "../types";
 import type { SitRoomRefreshHandle } from "../useSitRoomRefresh";
 
@@ -69,6 +70,7 @@ export const OsintNewsPage: React.FC<Props> = ({ activeTheater, onChangeTheater,
   const [triageErr, setTriageErr] = useState<string | null>(null);
   const [triageOpen, setTriageOpen] = useState(true);
   const [trackedNotice, setTrackedNotice] = useState<string | null>(null);
+  const [deepReadTarget, setDeepReadTarget] = useState<{ url: string; title: string } | null>(null);
   const prevRevisionRef = useRef(refresh.revision);
 
   const loadNews = useCallback(
@@ -484,15 +486,26 @@ export const OsintNewsPage: React.FC<Props> = ({ activeTheater, onChangeTheater,
                   {art.summary && <p className="text-xs text-slate-400 line-clamp-2">{art.summary}</p>}
                 </div>
 
-                <a
-                  href={art.link}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs text-cyan-300 shrink-0"
-                >
-                  Read
-                  <ExternalLink className="w-3.5 h-3.5" />
-                </a>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setDeepReadTarget({ url: art.link, title: art.title })}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-orange-500/10 hover:bg-orange-500/20 border border-orange-500/30 text-xs text-orange-300 transition"
+                    title="Extract clean article text via Firecrawl (cached locally)"
+                  >
+                    <Flame className="w-3.5 h-3.5" />
+                    Deep Read
+                  </button>
+                  <a
+                    href={art.link}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs text-cyan-300"
+                  >
+                    Read
+                    <ExternalLink className="w-3.5 h-3.5" />
+                  </a>
+                </div>
               </div>
 
               {isExpanded && similar.length > 0 && (
@@ -534,6 +547,12 @@ export const OsintNewsPage: React.FC<Props> = ({ activeTheater, onChangeTheater,
       </div>
         </>
       )}
+      <DeepReadModal
+        open={Boolean(deepReadTarget)}
+        url={deepReadTarget?.url || ""}
+        fallbackTitle={deepReadTarget?.title}
+        onClose={() => setDeepReadTarget(null)}
+      />
     </div>
   );
 };

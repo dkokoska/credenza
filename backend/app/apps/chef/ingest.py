@@ -244,25 +244,8 @@ def _flatten_instructions(raw: Any) -> List[Dict[str, Any]]:
     return steps
 
 
-def scrape_recipe_from_url(
-    core_conn: sqlite3.Connection,
-    chef_conn: sqlite3.Connection,
-    url: str,
-) -> Dict[str, Any]:
-    safe_url = validate_outbound_url(url)
-    try:
-        resp = requests.get(safe_url, headers=_HEADERS, timeout=15)
-    except requests.RequestException as exc:
-        raise ValueError(f"Could not fetch recipe URL: {exc}") from exc
-    if resp.status_code != 200 or not resp.text:
-        raise ValueError(f"Failed to download recipe URL (HTTP {resp.status_code}).")
-
-    settings = get_chef_settings(chef_conn)
-    html_text = resp.text
-
-    # 1. Try schema.org JSON-LD first
-    recipe_ld: Optional[Dict[str, Any]] = None
-    for match in _JSONLD_SCRIPT_RE.finditer(html_text):
+def _extract_recipe_jsonld_from_html(html_text: str) -> Optional[Dict[str, Any]]:
+    for match in _JSONLD_SCRIPT_RE.finditer(html_text or ""):
         raw_json = (match.group(1) or "").strip()
         if not raw_json:
             continue
@@ -272,7 +255,92 @@ def scrape_recipe_from_url(
             continue
         recipe_ld = _find_recipe_jsonld(parsed_ld)
         if recipe_ld:
-            break
+            return recipe_ld
+    return None
+
+
+def _looks_like_bot_interstitial(plain_text: str) -> bool:
+    low = (plain_text or "").lower()
+    if len(low) < 200:
+        return True
+    if len(low) < 900 and any(
+        marker in low
+        for marker in (
+            "just a moment",
+            "enable javascript",
+            "checking your browser",
+            "access denied",
+            "cf-browser-verification",
+            "verify you are human",
+        )
+    ):
+        return True
+    return False
+
+
+def scrape_recipe_from_url(
+    core_conn: sqlite3.Connection,
+    chef_conn: sqlite3.Connection,
+    url: str,
+) -> Dict[str, Any]:
+    from ...core.firecrawl_client import resolve_firecrawl_api_key, scrape_url_with_firecrawl
+
+    safe_url = validate_outbound_url(url)
+    settings = get_chef_settings(chef_conn)
+    html_text = ""
+    fetch_error = ""
+    used_firecrawl = False
+    fc_markdown = ""
+    fc_title = ""
+
+    try:
+        resp = requests.get(safe_url, headers=_HEADERS, timeout=15)
+        resp.encoding = "utf-8"
+        if resp.status_code == 200 and resp.text:
+            html_text = resp.text
+        else:
+            fetch_error = f"Failed to download recipe URL (HTTP {resp.status_code})."
+    except requests.RequestException as exc:
+        fetch_error = f"Could not fetch recipe URL: {exc}"
+
+    # 1. Try schema.org JSON-LD from free HTTP fetch first
+    recipe_ld: Optional[Dict[str, Any]] = (
+        _extract_recipe_jsonld_from_html(html_text) if html_text else None
+    )
+
+    plain = ""
+    if not recipe_ld and html_text:
+        stripped = _HTML_NOISE_RE.sub(" ", html_text)
+        plain = _WS_RE.sub(" ", html.unescape(_HTML_TAG_RE.sub(" ", stripped))).strip()
+
+    # 1b. Fallback to Firecrawl when free fetch failed, returned sparse HTML, or hit a bot wall
+    needs_firecrawl = not recipe_ld and (not html_text or _looks_like_bot_interstitial(plain))
+    if needs_firecrawl:
+        if resolve_firecrawl_api_key(core_conn):
+            try:
+                fc_res = scrape_url_with_firecrawl(
+                    core_conn,
+                    safe_url,
+                    formats=("markdown", "html"),
+                    only_main_content=False,
+                )
+                fc_html = str(fc_res.get("html") or "")
+                fc_markdown = str(fc_res.get("markdown") or "").strip()
+                fc_title = str(fc_res.get("title") or "").strip()
+                if fc_html:
+                    recipe_ld = _extract_recipe_jsonld_from_html(fc_html)
+                    if recipe_ld or not html_text:
+                        html_text = fc_html
+                used_firecrawl = True
+            except Exception as fc_exc:
+                if not html_text:
+                    raise ValueError(
+                        f"{fetch_error} Firecrawl fallback also failed: {fc_exc}"
+                    ) from fc_exc
+        elif not html_text:
+            raise ValueError(
+                f"{fetch_error} Add a Firecrawl API key in System Settings to unlock blocked or JS-heavy recipe sites."
+            )
 
     if recipe_ld:
         title = html.unescape(str(recipe_ld.get("name") or "Imported Recipe")).strip()
@@ -349,19 +417,24 @@ def scrape_recipe_from_url(
             source_url=safe_url,
             image_url=image_url,
         )
-        draft["model_used"] = "schema.org/json-ld"
+        draft["model_used"] = "schema.org/json-ld (firecrawl)" if used_firecrawl else "schema.org/json-ld"
         return draft
 
-    # 2. Fallback: extract clean text and structure via LLM
-    parser = _MetaTitleParser()
-    try:
-        parser.feed(html_text[:30000])
-    except Exception:
-        pass
-    page_title = _WS_RE.sub(" ", "".join(parser.title_chunks)).strip()
-    stripped = _HTML_NOISE_RE.sub(" ", html_text)
-    plain = _WS_RE.sub(" ", html.unescape(_HTML_TAG_RE.sub(" ", stripped))).strip()
-    if len(plain) < 100:
+    # 2. Fallback: extract clean text / Firecrawl Markdown and structure via LLM
+    page_title = fc_title
+    if not page_title and html_text:
+        parser = _MetaTitleParser()
+        try:
+            parser.feed(html_text[:30000])
+        except Exception:
+            pass
+        page_title = _WS_RE.sub(" ", "".join(parser.title_chunks)).strip()
+
+    content_text = fc_markdown if (used_firecrawl and fc_markdown) else plain
+    if not content_text and html_text:
+        stripped = _HTML_NOISE_RE.sub(" ", html_text)
+        content_text = _WS_RE.sub(" ", html.unescape(_HTML_TAG_RE.sub(" ", stripped))).strip()
+    if len(content_text) < 100:
         raise ValueError("Could not extract readable recipe text from that webpage.")
 
     prompt = (
@@ -369,7 +442,7 @@ def scrape_recipe_from_url(
         f"Page Title: {page_title}\n"
         f"Source URL: {safe_url}\n"
         f"Default Servings if unspecified: {settings['default_servings']}\n\n"
-        f"Webpage Text:\n{plain[:16000]}\n\n"
+        f"Webpage Text:\n{content_text[:16000]}\n\n"
         + _recipe_json_schema_prompt()
     )
     parsed, model_used = _call_chef_llm_json(core_conn, prompt, temperature=0.2, timeout=75)
@@ -379,7 +452,7 @@ def scrape_recipe_from_url(
         source_type="url",
         source_url=safe_url,
     )
-    draft["model_used"] = model_used
+    draft["model_used"] = f"{model_used} (firecrawl)" if used_firecrawl else model_used
     return draft
 
 

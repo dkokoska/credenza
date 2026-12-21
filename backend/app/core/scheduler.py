@@ -507,43 +507,47 @@ def _execute_job_handler(
 ) -> str:
     if job_id == "stocks_ticker_pulse":
         from ..apps.stocks import markets as stocks_markets
+        from ..apps.stocks.db import alpha_conn_for
         from ..apps.stocks.market_data import refresh_23x5_and_crypto_prices, refresh_watchlist_prices
 
-        if manual or plan.get("execution_mode") == "full_prices":
-            ts = stocks_markets._CACHE.get("ts")
-            fresh_cutoff = max(25, int(plan.get("effective_interval_sec") or 60) - 5)
-            need_overview = (
-                manual
-                or ts is None
-                or (datetime.now(timezone.utc) - ts).total_seconds() >= fresh_cutoff
-            )
-            if need_overview:
-                with ThreadPoolExecutor(max_workers=1) as pool:
-                    overview_fut = pool.submit(stocks_markets.get_markets_overview, True)
-                    res = refresh_watchlist_prices(conn)
-                    overview_fut.result()
-            else:
-                res = refresh_watchlist_prices(conn)
-            tier_lbl = "active tickers" if res.get("tier") == "active" else "tickers"
-            msg = f"{res.get('refreshed', 0)} {tier_lbl} + market tape refreshed"
-            if res.get("failed"):
-                msg += f" ({res['failed']} failed)"
-            return msg
+        with alpha_conn_for(conn) as aconn:
+            if manual or plan.get("execution_mode") == "full_prices":
+                ts = stocks_markets._CACHE.get("ts")
+                fresh_cutoff = max(25, int(plan.get("effective_interval_sec") or 60) - 5)
+                need_overview = (
+                    manual
+                    or ts is None
+                    or (datetime.now(timezone.utc) - ts).total_seconds() >= fresh_cutoff
+                )
+                if need_overview:
+                    with ThreadPoolExecutor(max_workers=1) as pool:
+                        overview_fut = pool.submit(stocks_markets.get_markets_overview, True)
+                        res = refresh_watchlist_prices(aconn)
+                        overview_fut.result()
+                else:
+                    res = refresh_watchlist_prices(aconn)
+                tier_lbl = "active tickers" if res.get("tier") == "active" else "tickers"
+                msg = f"{res.get('refreshed', 0)} {tier_lbl} + market tape refreshed"
+                if res.get("failed"):
+                    msg += f" ({res['failed']} failed)"
+                return msg
 
-        res = refresh_23x5_and_crypto_prices(conn)
-        return (
-            f"{res.get('futures_refreshed', 0)} futures & {res.get('refreshed', 0)} crypto refreshed (off-hours)"
-        )
+            res = refresh_23x5_and_crypto_prices(aconn)
+            return (
+                f"{res.get('futures_refreshed', 0)} futures & {res.get('refreshed', 0)} crypto refreshed (off-hours)"
+            )
 
     if job_id == "stocks_watchlist_refresh":
+        from ..apps.stocks.db import alpha_conn_for
         from ..apps.stocks.macro_engine import get_macro_horizon
         from ..apps.stocks.market_data import refresh_watchlist_stocks
 
-        res = refresh_watchlist_stocks(conn)
-        try:
-            get_macro_horizon(conn, force_refresh=False)
-        except Exception:
-            pass
+        with alpha_conn_for(conn) as aconn:
+            res = refresh_watchlist_stocks(aconn)
+            try:
+                get_macro_horizon(aconn, force_refresh=False)
+            except Exception:
+                pass
         msg = f"{res.get('refreshed', 0)} stocks rescored"
         if res.get("failed"):
             msg += f" ({res['failed']} failed)"
@@ -563,10 +567,11 @@ def _execute_job_handler(
 
     if job_id == "stocks_local_digest":
         from ..apps.stocks.ai import run_stocks_local_intelligence_sweep
+        from ..apps.stocks.db import alpha_conn_for
 
-        with background_local_llm_scope():
+        with background_local_llm_scope(), alpha_conn_for(conn) as aconn:
             res = run_stocks_local_intelligence_sweep(
-                conn,
+                aconn,
                 force_refresh=True,
                 force_news_pulse=manual,
             )
@@ -585,10 +590,11 @@ def _execute_job_handler(
         return " + ".join(parts)
 
     if job_id == "stocks_local_filings":
+        from ..apps.stocks.db import alpha_conn_for
         from ..apps.stocks.filings import run_local_filings_sweep
 
-        with background_local_llm_scope():
-            res = run_local_filings_sweep(conn, max_filings=4, force_feed_refresh=True)
+        with background_local_llm_scope(), alpha_conn_for(conn) as aconn:
+            res = run_local_filings_sweep(aconn, max_filings=4, force_feed_refresh=True)
         parts = []
         s_cnt = len(res.get("summarized") or [])
         d_cnt = len(res.get("diffed") or [])
@@ -751,6 +757,10 @@ def execute_job_sync(
 ) -> Dict[str, Any]:
     """Run a single background job synchronously with telemetry and contention checks."""
     global _ACTIVE_BATCH_GPU_JOB
+    from .runtime_scope import ALPHA_ALLOWED_JOB_IDS, is_alpha_standalone
+
+    if is_alpha_standalone() and job_id not in ALPHA_ALLOWED_JOB_IDS:
+        raise ValueError(f"Background job '{job_id}' is not available in Standalone Alpha.")
     job_def = get_registered_job(job_id)
     if job_def is None:
         raise KeyError(f"Unknown background job '{job_id}'.")

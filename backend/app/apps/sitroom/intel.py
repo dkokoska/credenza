@@ -1278,11 +1278,14 @@ def get_market_impact(conn: sqlite3.Connection, force: bool = False) -> Dict[str
 
         # Fallback to local stocks table for any missing symbols
         try:
+            from ..stocks.db import alpha_conn_for
+
             placeholders = ",".join("?" for _ in syms)
-            rows = conn.execute(
-                f"SELECT symbol, price, change_pct FROM stocks WHERE symbol IN ({placeholders})",
-                syms,
-            ).fetchall()
+            with alpha_conn_for(conn) as aconn:
+                rows = aconn.execute(
+                    f"SELECT symbol, price, change_pct FROM stocks WHERE symbol IN ({placeholders})",
+                    syms,
+                ).fetchall()
             db_map = {r["symbol"]: (r["price"], r["change_pct"]) for r in rows}
         except Exception:
             db_map = {}
@@ -1320,15 +1323,18 @@ def get_market_impact(conn: sqlite3.Connection, force: bool = False) -> Dict[str
     total_exposed = 0.0
     if alpha_unlocked:
         try:
-            holdings = conn.execute(
-                """
-                SELECT h.symbol, h.shares, h.avg_cost, s.name, s.price, s.sector, s.industry
-                FROM portfolio_holdings h
-                LEFT JOIN stocks s ON UPPER(s.symbol) = UPPER(h.symbol)
-                WHERE h.shares > 0
-                ORDER BY h.symbol ASC
-                """
-            ).fetchall()
+            from ..stocks.db import alpha_conn_for
+
+            with alpha_conn_for(conn) as aconn:
+                holdings = aconn.execute(
+                    """
+                    SELECT h.symbol, h.shares, h.avg_cost, s.name, s.price, s.sector, s.industry
+                    FROM portfolio_holdings h
+                    LEFT JOIN stocks s ON UPPER(s.symbol) = UPPER(h.symbol)
+                    WHERE h.shares > 0
+                    ORDER BY h.symbol ASC
+                    """
+                ).fetchall()
             for h in holdings:
                 sym = str(h["symbol"]).upper()
                 match = _classify_holding_exposure(sym, h["sector"] or "", h["industry"] or "")

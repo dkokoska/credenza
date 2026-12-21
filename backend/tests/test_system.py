@@ -34,8 +34,10 @@ def test_system_settings_defaults_and_updates(system_client):
     assert body["gemini_api_key_masked"] == ""
     assert body["gemini_model"] == "gemini-3.5-flash-lite"
     assert body["gemini_live_model"] == "gemini-4-live"
+    assert any(m["id"] == "gemini-helium" for m in body["available_gemini_models"])
     assert any(m["id"] == "gemini-4-hydrogen" for m in body["available_gemini_models"])
     assert any(m["id"] == "gemini-4-carbon" for m in body["available_gemini_models"])
+    assert not any(m["id"] == "gemini-4-argon" for m in body["available_gemini_models"])
     assert any(m["id"] == "gemini-4-live" for m in body["available_gemini_live_models"])
     assert body["tmdb_api_key_configured"] is False
     assert body["enabled_apps"]["stocks"] is True
@@ -81,7 +83,7 @@ def test_system_settings_defaults_and_updates(system_client):
         "/api/system/settings",
         json={
             "gemini_api_key": "test-shared-key",
-            "gemini_model": "gemini-4-hydrogen",
+            "gemini_model": "gemini-helium",
             "gemini_live_model": "gemini-3.8-live-extended-thinking",
             "tmdb_api_key": "tmdb-v3-secret-9999",
             "google_places_api_key": "gplaces-secret-4321",
@@ -103,7 +105,7 @@ def test_system_settings_defaults_and_updates(system_client):
     assert updated["gemini_api_key"] == ""
     assert updated["gemini_api_key_configured"] is True
     assert updated["gemini_api_key_masked"] == "••••-key"
-    assert updated["gemini_model"] == "gemini-4-hydrogen"
+    assert updated["gemini_model"] == "gemini-helium"
     assert updated["gemini_live_model"] == "gemini-3.8-live-extended-thinking"
     assert updated["tmdb_api_key_configured"] is True
     assert updated["tmdb_api_key_masked"] == "••••9999"

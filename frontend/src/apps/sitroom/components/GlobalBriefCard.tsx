@@ -181,7 +181,7 @@ export const GlobalBriefCard: React.FC<Props> = ({
           <ShieldCheck className="w-5 h-5 text-amber-400 shrink-0" />
           <div className="min-w-0">
             <h3 className="text-sm font-semibold text-slate-100">
-              Abiding Planet
+              Our Abiding Planet
             </h3>
             {brief ? (
               <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-500">

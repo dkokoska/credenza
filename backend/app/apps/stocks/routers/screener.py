@@ -1,7 +1,7 @@
 from typing import List
 from fastapi import APIRouter, HTTPException
 
-from ....core.database import get_connection
+from ..db import get_alpha_connection as get_connection
 from ..models import ScreenerFilters, StockSummary
 from ..screener import UNIVERSE_PRESETS, lookup_ticker, scan_universe
 from .stocks import row_to_summary

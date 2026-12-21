@@ -41,6 +41,8 @@ __pycache__/
 node_modules/
 dist/
 dist-demo/
+dist-alpha/
+dist-alpha-demo/
 .vite/
 *.tsbuildinfo
 

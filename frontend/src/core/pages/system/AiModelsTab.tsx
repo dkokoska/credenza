@@ -28,6 +28,7 @@ interface Props {
   availableGeminiLiveModels?: GeminiModelMeta[];
   geminiKeyConfigured: boolean;
   registeredApps: RegisteredAppMeta[];
+  standaloneAlpha?: boolean;
   onGoToKeys: () => void;
 }
 
@@ -59,13 +60,16 @@ export const AiModelsTab: React.FC<Props> = ({
   availableGeminiLiveModels,
   geminiKeyConfigured,
   registeredApps,
+  standaloneAlpha = false,
   onGoToKeys,
 }) => {
   const [overridesOpen, setOverridesOpen] = useState(false);
 
+  const isAlphaOnly = standaloneAlpha || import.meta.env.VITE_ALPHA_STANDALONE === "true";
+
   const allAppsForRouting = useMemo(
-    () => [{ id: "metis", name: "Metis (Suite Mentor)" }, ...registeredApps],
-    [registeredApps]
+    () => [{ id: "metis", name: isAlphaOnly ? "Metis (Alpha Mentor)" : "Metis (Suite Mentor)" }, ...registeredApps],
+    [registeredApps, isAlphaOnly]
   );
 
   const activeOverrides = useMemo(
@@ -82,7 +86,10 @@ export const AiModelsTab: React.FC<Props> = ({
 
   const geminiChoices = availableGeminiModels ?? [
     { id: "gemini-3.5-flash-lite", label: "Gemini 3.5 Flash-Lite", tier: "Free / Budget", description: "" },
+    { id: "gemini-helium", label: "Gemini Helium", tier: "Free / Fast G4", description: "" },
     { id: "gemini-4-hydrogen", label: "Gemini 4 Hydrogen", tier: "Free / Fast G4", description: "" },
+    { id: "gemini-4-neon", label: "Gemini 4 Neon", tier: "Paid / Frontier", description: "" },
+    { id: "gemini-4-carbon", label: "Gemini 4 Carbon", tier: "Paid / Deep Science", description: "" },
   ];
 
   const liveChoices = availableGeminiLiveModels ?? [
@@ -113,7 +120,9 @@ export const AiModelsTab: React.FC<Props> = ({
                 </span>
               </div>
               <p className="text-xs text-slate-400 mt-0.5">
-                Route chat, structured JSON tasks, OSINT triage, and local vision to your local model server
+                {isAlphaOnly
+                  ? "Route chat, structured JSON tasks, filing/news digests, and local analysis to your local model server"
+                  : "Route chat, structured JSON tasks, OSINT triage, and local vision to your local model server"}
               </p>
             </div>
           </div>

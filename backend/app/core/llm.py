@@ -109,6 +109,12 @@ AVAILABLE_GEMINI_MODELS: List[Dict[str, str]] = [
         "description": "Fast general-purpose Flash with strong tool calling",
     },
     {
+        "id": "gemini-helium",
+        "label": "Gemini Helium",
+        "tier": "Free / Fast G4",
+        "description": "Latest fast Gemini 4 (Dec 2026) — 1M context, 40%+ fewer output tokens, 5 thinking levels ($1.50/$7.50 per 1M)",
+    },
+    {
         "id": "gemini-4-hydrogen",
         "label": "Gemini 4 Hydrogen",
         "tier": "Free / Fast G4",
@@ -121,18 +127,16 @@ AVAILABLE_GEMINI_MODELS: List[Dict[str, str]] = [
         "description": "Frontier-level Gemini 4 intelligence ($3.00/$15.00 per 1M tokens)",
     },
     {
-        "id": "gemini-4-argon",
-        "label": "Gemini 4 Argon",
-        "tier": "Paid / Fast Pro",
-        "description": "Fast sibling to flagship reasoning ($4.00/$20.00 per 1M tokens)",
-    },
-    {
         "id": "gemini-4-carbon",
         "label": "Gemini 4 Carbon",
         "tier": "Paid / Deep Science",
         "description": "Deep reasoning for agentic science, chemistry & complex analysis ($4.00/$20.00 per 1M tokens)",
     },
 ]
+
+DEPRECATED_GEMINI_MODEL_ALIASES: Dict[str, str] = {
+    "gemini-4-argon": "gemini-4-carbon",
+}
 
 AVAILABLE_GEMINI_LIVE_MODELS: List[Dict[str, str]] = [
     {
@@ -157,7 +161,7 @@ AVAILABLE_GEMINI_LIVE_MODELS: List[Dict[str, str]] = [
 
 VALID_GEMINI_MODEL_IDS = {m["id"] for m in AVAILABLE_GEMINI_MODELS}
 VALID_GEMINI_LIVE_MODEL_IDS = {m["id"] for m in AVAILABLE_GEMINI_LIVE_MODELS}
-REASONING_GEMINI_MODELS = {"gemini-4-carbon", "gemini-4-argon", "gemini-4-neon"}
+REASONING_GEMINI_MODELS = {"gemini-4-carbon", "gemini-4-neon"}
 
 
 def set_active_llm_app(app_id: str) -> contextvars.Token:
@@ -624,6 +628,7 @@ def get_active_gemini_model() -> str:
         try:
             cfg = get_core_settings(conn)
             val = str(cfg.get("gemini_model") or "").strip()
+            val = DEPRECATED_GEMINI_MODEL_ALIASES.get(val, val)
             if val in VALID_GEMINI_MODEL_IDS:
                 return val
         finally:
@@ -656,11 +661,14 @@ def require_gemini_key(conn: sqlite3.Connection, app_id: Optional[str] = None) -
 
     # Backward compatibility check for legacy settings table
     try:
-        row = conn.execute("SELECT value FROM settings WHERE key = 'gemini_api_key'").fetchone()
-        if row is not None:
-            legacy_val = str(json.loads(row["value"]) or "").strip()
-            if legacy_val:
-                return legacy_val
+        from ..apps.stocks.db import alpha_conn_for
+
+        with alpha_conn_for(conn) as aconn:
+            row = aconn.execute("SELECT value FROM settings WHERE key = 'gemini_api_key'").fetchone()
+            if row is not None:
+                legacy_val = str(json.loads(row["value"]) or "").strip()
+                if legacy_val:
+                    return legacy_val
     except Exception:
         pass
 
@@ -1391,9 +1399,12 @@ def resolve_gemini_api_key(conn: sqlite3.Connection) -> str:
     api_key = str(core_cfg.get("gemini_api_key") or "").strip()
     if not api_key:
         try:
-            row = conn.execute("SELECT value FROM settings WHERE key = 'gemini_api_key'").fetchone()
-            if row is not None:
-                api_key = str(json.loads(row["value"]) or "").strip()
+            from ..apps.stocks.db import alpha_conn_for
+
+            with alpha_conn_for(conn) as aconn:
+                row = aconn.execute("SELECT value FROM settings WHERE key = 'gemini_api_key'").fetchone()
+                if row is not None:
+                    api_key = str(json.loads(row["value"]) or "").strip()
         except Exception:
             pass
     if not api_key:
@@ -1438,7 +1449,7 @@ def _resolve_gemini_thinking_level(active_model: str, thinking_level: Optional[s
     if not thinking_level:
         return None
     lvl = str(thinking_level).strip().upper()
-    if lvl not in ("MINIMAL", "LOW", "MEDIUM", "HIGH"):
+    if lvl not in ("MINIMAL", "LOW", "MEDIUM", "HIGH", "XHIGH"):
         return None
     if lvl == "MINIMAL" and active_model in REASONING_GEMINI_MODELS:
         return "LOW"

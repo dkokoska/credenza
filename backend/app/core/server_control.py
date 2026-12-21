@@ -21,6 +21,8 @@ from .scheduler import (
     stop_background_scheduler,
 )
 
+from .runtime_scope import get_active_app_scope, get_suite_display_name, is_alpha_standalone
+
 BOOT_ID = uuid.uuid4().hex[:12]
 STARTED_AT = datetime.now(timezone.utc)
 STARTED_MONO = time.monotonic()
@@ -28,6 +30,10 @@ STARTED_MONO = time.monotonic()
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent.parent
 RUN_DIR = REPO_ROOT / ".run"
 MANAGE_PS1 = REPO_ROOT / "manage.ps1"
+
+
+def _get_manage_ps1() -> Path:
+    return REPO_ROOT / ("manage-alpha.ps1" if is_alpha_standalone() else "manage.ps1")
 
 VALID_SERVER_ACTIONS = ("restart", "rebuild", "stop")
 
@@ -40,6 +46,8 @@ def get_health_payload() -> Dict[str, Any]:
     """Return lightweight server health & boot identity for live reconnect detection."""
     return {
         "status": "ok",
+        "app_name": get_suite_display_name(),
+        "standalone_app": get_active_app_scope(),
         "pid": os.getpid(),
         "boot_id": BOOT_ID,
         "started_at": STARTED_AT.isoformat(),
@@ -169,7 +177,7 @@ def get_server_status(port: int = 8080) -> Dict[str, Any]:
 
     lan_ip = _detect_lan_ip()
     eff_port = int(port) if port else 8080
-    manage_ok = MANAGE_PS1.exists()
+    manage_ok = _get_manage_ps1().exists()
     return {
         "status": "ok",
         "pid": os.getpid(),
@@ -217,8 +225,9 @@ def read_server_logs(tail_lines: int = 80) -> Dict[str, Any]:
 def _spawn_manage_action(action: str, port: int, force: bool = False) -> None:
     if os.name != "nt":
         raise RuntimeError("In-app manage.ps1 server control is currently supported on Windows hosts.")
-    if not MANAGE_PS1.exists():
-        raise RuntimeError(f"Server manager script not found at {MANAGE_PS1}")
+    manage_ps1 = _get_manage_ps1()
+    if not manage_ps1.exists():
+        raise RuntimeError(f"Server manager script not found at {manage_ps1}")
 
     RUN_DIR.mkdir(parents=True, exist_ok=True)
     control_log = RUN_DIR / "control_action.log"
@@ -232,7 +241,7 @@ def _spawn_manage_action(action: str, port: int, force: bool = False) -> None:
         pass
     ps_script = (
         f"Start-Sleep -Milliseconds 600; "
-        f"& '{str(MANAGE_PS1)}' -Action {action} -Port {int(port)} -CallerPid {caller_pid}"
+        f"& '{str(manage_ps1)}' -Action {action} -Port {int(port)} -CallerPid {caller_pid}"
         + (" -Force" if force else "")
         + f" *> '{str(control_log)}'"
     )

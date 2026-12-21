@@ -671,6 +671,11 @@ class MacroPredictionMarketItem(BaseModel):
     category: str = "Macro"
     probability_pct: Optional[float] = None
     volume_usd: Optional[float] = None
+    ticker: Optional[str] = None
+    volume_24h_usd: Optional[float] = None
+    open_interest_usd: Optional[float] = None
+    close_time: Optional[str] = None
+    subtitle: Optional[str] = None
 
 
 class MacroCftcPositionItem(BaseModel):
@@ -796,6 +801,11 @@ class WsjArticle(BaseModel):
     category: str
     publisher: str = "WSJ"
     tickers: List[str] = Field(default_factory=list)
+    relevance_tier: Optional[str] = None
+    relevance_score: Optional[int] = None
+    relevance_reason: Optional[str] = None
+    matched_sectors: List[str] = Field(default_factory=list)
+    date_unknown: bool = False
 
 
 class NewsFeedResponse(BaseModel):
@@ -866,6 +876,7 @@ class YouTubeAnalyzeRequest(BaseModel):
 class AiBriefRequest(BaseModel):
     force_refresh: bool = False
     local_only: bool = False
+    lens: str = "balanced"
 
 
 class PreBuyAiRankRequest(AiBriefRequest):
@@ -938,11 +949,14 @@ class StockMemoResponse(BaseModel):
     symbol: str
     verdict: str = "Hold / Watch"
     conviction: str = "Medium"
+    lens: str = "balanced"
     executive_summary: str
     bull_case: List[str] = Field(default_factory=list)
     bear_case: List[str] = Field(default_factory=list)
     catalyst_watch: List[str] = Field(default_factory=list)
     entry_timing: str = ""
+    conflict_reconciliation: str = ""
+    signal_conflicts: Optional[Dict[str, Any]] = None
     model_used: str
     generated_at: str
 
@@ -2386,6 +2400,133 @@ class PtPublishRequest(BaseModel):
 class PtPreviewRequest(BaseModel):
     symbol: str
     inputs: PtBuilderInputs
+
+
+class FinraShortDayItem(BaseModel):
+    date: str
+    short_volume: int
+    short_exempt_volume: int = 0
+    total_volume: int
+    short_ratio_pct: float
+    short_exempt_pct: float = 0.0
+
+
+class FinraShortFlowResponse(BaseModel):
+    symbol: str
+    available: bool = False
+    status: str = "no_data"
+    source: str = "FINRA RegSHO Daily"
+    fetched_at: Optional[str] = None
+    cached: bool = False
+    latest_date: Optional[str] = None
+    latest_short_ratio_pct: Optional[float] = None
+    latest_short_volume: Optional[int] = None
+    latest_short_exempt_volume: Optional[int] = None
+    latest_total_volume: Optional[int] = None
+    avg_5d_pct: Optional[float] = None
+    avg_20d_pct: Optional[float] = None
+    trend_delta_pct: Optional[float] = None
+    elevated_days_5d: int = 0
+    yahoo_short_interest_pct: Optional[float] = None
+    regime: str = "No RegSHO Data"
+    tone: str = "neutral"
+    summary: str = ""
+    days: List[FinraShortDayItem] = Field(default_factory=list)
+    error: Optional[str] = None
+
+
+class PortfolioCsvImportRequest(BaseModel):
+    csv_text: str
+    mode: Literal["upsert", "replace"] = "upsert"
+    adjust_cash: bool = False
+
+
+class PortfolioCsvImportResponse(BaseModel):
+    imported_count: int
+    skipped_count: int
+    warnings: List[str] = Field(default_factory=list)
+    summary: PortfolioSummaryResponse
+
+
+class RetailBuzzItem(BaseModel):
+    rank: int
+    ticker: str
+    name: str
+    mentions: int = 0
+    upvotes: int = 0
+    rank_24h_ago: Optional[int] = None
+    mentions_24h_ago: int = 0
+    mention_ratio_24h: Optional[float] = None
+    mention_delta_pct: Optional[float] = None
+    rank_change: int = 0
+    crowding_level: str = "Active Buzz"
+    tone: str = "neutral"
+    in_watchlist: bool = False
+    in_portfolio: bool = False
+
+
+class RetailBuzzFeedResponse(BaseModel):
+    available: bool = False
+    status: str = "empty"
+    source: str = "ApeWisdom (Reddit)"
+    fetched_at: Optional[str] = None
+    cached: bool = False
+    total_ranked: int = 0
+    items: List[RetailBuzzItem] = Field(default_factory=list)
+    error: Optional[str] = None
+
+
+class SymbolRetailBuzzResponse(BaseModel):
+    symbol: str
+    available: bool = False
+    trending: bool = False
+    cached: bool = False
+    fetched_at: Optional[str] = None
+    item: Optional[RetailBuzzItem] = None
+    summary: str = ""
+
+
+class FinnhubRecommendationMonth(BaseModel):
+    period: str
+    strong_buy: int = 0
+    buy: int = 0
+    hold: int = 0
+    sell: int = 0
+    strong_sell: int = 0
+    total: int = 0
+    buy_pct: float = 0.0
+
+
+class FinnhubInsiderMonth(BaseModel):
+    period: str
+    year: int
+    month: int
+    change: int = 0
+    mspr: float = 0.0
+
+
+class FinnhubPulseResponse(BaseModel):
+    symbol: str
+    configured: bool = False
+    available: bool = False
+    status: str = "unconfigured"
+    source: str = "Finnhub"
+    fetched_at: Optional[str] = None
+    cached: bool = False
+    latest_buy_pct: Optional[float] = None
+    prior_buy_pct: Optional[float] = None
+    buy_pct_drift: Optional[float] = None
+    total_analysts: int = 0
+    revision_trend: str = "Stable"
+    recommendations: List[FinnhubRecommendationMonth] = Field(default_factory=list)
+    latest_mspr: Optional[float] = None
+    avg_3m_mspr: Optional[float] = None
+    net_share_change_3m: Optional[int] = None
+    insider_stance: str = "Neutral"
+    insider_sentiment: List[FinnhubInsiderMonth] = Field(default_factory=list)
+    summary: str = ""
+    error: Optional[str] = None
+
 
 
 
