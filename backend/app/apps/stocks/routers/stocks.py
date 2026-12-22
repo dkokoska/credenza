@@ -189,10 +189,13 @@ def list_benchmarks():
             SELECT * FROM stocks
             WHERE is_benchmark = 1
             ORDER BY CASE symbol
-                WHEN 'COMP:IND' THEN 0
-                WHEN 'DJI' THEN 1
-                WHEN 'BTC-USD' THEN 2
-                ELSE 3
+                WHEN 'SPX:IND' THEN 0
+                WHEN 'COMP:IND' THEN 1
+                WHEN 'DJI' THEN 2
+                WHEN 'BTC-USD' THEN 3
+                WHEN 'GC=F' THEN 4
+                WHEN 'CL=F' THEN 5
+                ELSE 6
             END, symbol ASC
             """
         ).fetchall()
@@ -257,6 +260,20 @@ def start_upgrade_cycle_pts(payload: ValuationBatchRequest):
 @router.post("/stocks/upgrade-cycle-pts/cancel", response_model=ValuationUpgradeStatusResponse)
 def cancel_upgrade_cycle_pts():
     return cancel_valuation_upgrade_job()
+
+
+@router.post("/stocks/recalc-baseline-pts")
+def recalc_baseline_pts():
+    from ..price_target import backfill_baseline_price_targets
+
+    conn = get_connection()
+    try:
+        recalculated = backfill_baseline_price_targets(
+            conn, force_non_custom=True, include_upgraded=True
+        )
+        return {"recalculated": recalculated}
+    finally:
+        conn.close()
 
 
 @router.post("/stocks/seed-sp500")

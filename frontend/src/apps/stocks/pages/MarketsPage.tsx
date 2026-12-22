@@ -36,6 +36,24 @@ import { fmtPct } from "../utils/format";
 
 type AssetSortKey = "name" | "price" | "change_pct" | "perf_1w" | "perf_1m";
 type CrossWindow = "1D" | "1W" | "1M";
+export type MarketRegionFilter =
+  | "all"
+  | "us"
+  | "europe"
+  | "asia"
+  | "fx_rates"
+  | "crypto"
+  | "commodities";
+
+const REGION_FILTER_OPTIONS: Array<{ id: MarketRegionFilter; label: string }> = [
+  { id: "all", label: "All" },
+  { id: "us", label: "US" },
+  { id: "europe", label: "Europe" },
+  { id: "asia", label: "Asia" },
+  { id: "fx_rates", label: "FX & Rates" },
+  { id: "crypto", label: "Crypto" },
+  { id: "commodities", label: "Commodities" },
+];
 
 const YIELD_SYMBOLS = new Set(["^IRX", "^FVX", "^TNX", "^TYX"]);
 const FX_FOUR_DECIMAL_SYMBOLS = new Set(["EURUSD=X", "GBPUSD=X"]);
@@ -66,7 +84,7 @@ function formatAssetPrice(item: MarketAssetItem): string {
   return `$${p.toLocaleString("en-US", { minimumFractionDigits: decimals, maximumFractionDigits: decimals })}`;
 }
 
-function getGlobalSessionStatus(): {
+export function getGlobalSessionStatus(): {
   region: string;
   hours: string;
   open: boolean;
@@ -296,6 +314,13 @@ const AssetTableCard: React.FC<{
 
 interface MarketsProps {
   embedded?: boolean;
+  embeddedView?: "overview" | "tables";
+  externalData?: MarketsOverviewResponse | null;
+  externalLoading?: boolean;
+  externalError?: string | null;
+  regionFilter?: MarketRegionFilter;
+  onChangeRegionFilter?: (next: MarketRegionFilter) => void;
+  onJumpToRegion?: (region: MarketRegionFilter) => void;
   refreshVersion?: number;
   stocks?: StockSummary[];
   ownedSymbols?: Set<string>;
@@ -305,6 +330,13 @@ interface MarketsProps {
 
 export const MarketsPage: React.FC<MarketsProps> = ({
   embedded = false,
+  embeddedView,
+  externalData,
+  externalLoading,
+  externalError,
+  regionFilter: regionFilterProp,
+  onChangeRegionFilter,
+  onJumpToRegion,
   refreshVersion = 0,
   stocks = [],
   ownedSymbols,
@@ -312,11 +344,22 @@ export const MarketsPage: React.FC<MarketsProps> = ({
   onSelectStock,
 }) => {
   const [viewTab, setViewTab] = useState<"overview" | "heatmap">("overview");
-  const [data, setData] = useState<MarketsOverviewResponse | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [internalData, setInternalData] = useState<MarketsOverviewResponse | null>(null);
+  const [internalLoading, setInternalLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [internalError, setInternalError] = useState<string | null>(null);
   const [crossWindow, setCrossWindow] = useState<CrossWindow>("1M");
+  const [localRegion, setLocalRegion] = useState<MarketRegionFilter>("all");
+
+  const useExternal = externalData !== undefined;
+  const data = useExternal ? externalData : internalData;
+  const loading = useExternal ? (externalLoading ?? false) : internalLoading;
+  const error = useExternal ? (externalError ?? null) : internalError;
+  const activeRegion = regionFilterProp ?? localRegion;
+  const setActiveRegion = (next: MarketRegionFilter) => {
+    if (onChangeRegionFilter) onChangeRegionFilter(next);
+    else setLocalRegion(next);
+  };
 
   // Click-to-chart modal state
   const [selectedAsset, setSelectedAsset] = useState<MarketAssetItem | null>(null);
@@ -326,23 +369,25 @@ export const MarketsPage: React.FC<MarketsProps> = ({
   const [chartError, setChartError] = useState<string | null>(null);
 
   const loadData = async (force = false) => {
+    if (useExternal) return;
     if (force) setRefreshing(true);
-    else setLoading(true);
-    setError(null);
+    else setInternalLoading(true);
+    setInternalError(null);
     try {
       const res = await api.getMarketsOverview(force);
-      setData(res);
+      setInternalData(res);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load market overview");
+      setInternalError(err instanceof Error ? err.message : "Failed to load market overview");
     } finally {
-      setLoading(false);
+      setInternalLoading(false);
       setRefreshing(false);
     }
   };
 
   useEffect(() => {
+    if (useExternal) return;
     loadData(false);
-  }, [refreshVersion]);
+  }, [refreshVersion, useExternal]);
 
   useEffect(() => {
     if (!selectedAsset) return;
@@ -382,13 +427,13 @@ export const MarketsPage: React.FC<MarketsProps> = ({
   const regionalPulse = useMemo(() => {
     if (!data) return [];
     const usEquities = data.indices.filter((i) => US_EQUITY_SYMS.has(i.display_symbol));
-    const groups: { label: string; items: MarketAssetItem[] }[] = [
-      { label: "US Equities", items: usEquities.length > 0 ? usEquities : data.indices },
-      { label: "Europe", items: data.europe ?? [] },
-      { label: "Asia", items: data.asia ?? [] },
-      { label: "FX & Rates", items: data.fx_rates ?? [] },
-      { label: "Crypto", items: data.crypto },
-      { label: "Commodities", items: data.commodities },
+    const groups: { regionKey: MarketRegionFilter; label: string; items: MarketAssetItem[] }[] = [
+      { regionKey: "us", label: "US Equities", items: usEquities.length > 0 ? usEquities : data.indices },
+      { regionKey: "europe", label: "Europe", items: data.europe ?? [] },
+      { regionKey: "asia", label: "Asia", items: data.asia ?? [] },
+      { regionKey: "fx_rates", label: "FX & Rates", items: data.fx_rates ?? [] },
+      { regionKey: "crypto", label: "Crypto", items: data.crypto },
+      { regionKey: "commodities", label: "Commodities", items: data.commodities },
     ];
 
     const avgField = (
@@ -422,6 +467,7 @@ export const MarketsPage: React.FC<MarketsProps> = ({
       }
 
       return {
+        regionKey: g.regionKey,
         label: g.label,
         adv,
         tot,
@@ -489,9 +535,13 @@ export const MarketsPage: React.FC<MarketsProps> = ({
     [stocks]
   );
 
+  const showOverview = !embeddedView || embeddedView === "overview";
+  const showTables = !embeddedView || embeddedView === "tables";
+
   return (
-    <div className="space-y-6">
-      {/* Header & Session Clocks */}
+    <div className="space-y-5">
+      {/* Header & Session Clocks (hidden when parent MarketPulsePage renders shared header) */}
+      {!embeddedView && (
       <div className="flex flex-wrap items-center justify-between gap-4">
         {!embedded ? (
           <div className="flex flex-wrap items-center gap-4">
@@ -583,6 +633,7 @@ export const MarketsPage: React.FC<MarketsProps> = ({
           </button>
         </div>
       </div>
+      )}
 
       {!embedded && viewTab === "heatmap" ? (
         <MarketHeatmap
@@ -603,7 +654,7 @@ export const MarketsPage: React.FC<MarketsProps> = ({
         <>
 
       {/* 23×5 Opening Tape & US Equity Futures Strip */}
-      {(data.opening_tape || (data.futures && data.futures.length > 0)) && (
+      {showOverview && (data.opening_tape || (data.futures && data.futures.length > 0)) && (
         <section
           className={`rounded-xl border p-4 space-y-3 ${
             data.opening_tape?.tone === "bearish"
@@ -699,11 +750,12 @@ export const MarketsPage: React.FC<MarketsProps> = ({
         </section>
       )}
 
-      {data.tactical_outlook && (
+      {showOverview && data.tactical_outlook && (
         <TacticalHorizonCard outlook={data.tactical_outlook} compact />
       )}
 
       {/* Regional Breadth Pulse Strip */}
+      {showOverview && (
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3">
         {regionalPulse.map((p) => {
           const up1d = (p.avg1d ?? 0) >= 0;
@@ -712,7 +764,25 @@ export const MarketsPage: React.FC<MarketsProps> = ({
           return (
             <div
               key={p.label}
-              className="bg-[#0d1424] border border-slate-800 rounded-xl p-3.5 space-y-2"
+              onClick={onJumpToRegion ? () => onJumpToRegion(p.regionKey) : undefined}
+              role={onJumpToRegion ? "button" : undefined}
+              tabIndex={onJumpToRegion ? 0 : undefined}
+              onKeyDown={
+                onJumpToRegion
+                  ? (e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        onJumpToRegion(p.regionKey);
+                      }
+                    }
+                  : undefined
+              }
+              title={onJumpToRegion ? `Jump to ${p.label} table` : undefined}
+              className={`bg-[#0d1424] border border-slate-800 rounded-xl p-3.5 space-y-2 ${
+                onJumpToRegion
+                  ? "cursor-pointer hover:border-cyan-500/45 transition"
+                  : ""
+              }`}
             >
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-semibold text-slate-200">{p.label}</span>
@@ -764,7 +834,8 @@ export const MarketsPage: React.FC<MarketsProps> = ({
                 {p.leader && (
                   <button
                     type="button"
-                    onClick={() => {
+                    onClick={(e) => {
+                      e.stopPropagation();
                       setChartPeriod("1Y");
                       setSelectedAsset(p.leader);
                     }}
@@ -786,9 +857,10 @@ export const MarketsPage: React.FC<MarketsProps> = ({
           );
         })}
       </div>
+      )}
 
       {/* Cross-Asset Relative Performance Chart */}
-      {crossAssetData.length > 0 && (
+      {showOverview && crossAssetData.length > 0 && (
         <section className="bg-[#0d1424] border border-slate-800 rounded-xl p-4 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2">
@@ -874,8 +946,8 @@ export const MarketsPage: React.FC<MarketsProps> = ({
             </ResponsiveContainer>
           </div>
 
-          {/* Interactive Ticker & Asset-Class Legend */}
-          <div className="flex flex-wrap items-center gap-2 pt-2.5 border-t border-slate-800/80 text-[11px]">
+          {/* Compact Single-Line Interactive Ticker Legend */}
+          <div className="flex flex-wrap items-center gap-1.5 pt-2.5 border-t border-slate-800/80 text-[11px]">
             {crossAssetData.map((entry) => {
               const pos = entry.pct >= 0;
               return (
@@ -886,18 +958,15 @@ export const MarketsPage: React.FC<MarketsProps> = ({
                     setChartPeriod("1Y");
                     setSelectedAsset(entry.item);
                   }}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-900/75 hover:bg-slate-800 border border-slate-800 transition"
-                  title={`Open interactive chart for ${entry.name} (${entry.assetClass})`}
+                  className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-slate-900/75 hover:bg-slate-800 border border-slate-800 hover:border-cyan-500/40 transition whitespace-nowrap"
+                  title={`${entry.name} · ${entry.assetClass} — Click to open chart`}
                 >
                   <span
-                    className={`w-2 h-2 rounded-full shrink-0 ${
+                    className={`w-1.5 h-1.5 rounded-full shrink-0 ${
                       pos ? "bg-emerald-400" : "bg-rose-400"
                     }`}
                   />
                   <span className="font-bold text-slate-100">{entry.symbol}</span>
-                  <span className="text-slate-400">
-                    {entry.name} · {entry.assetClass}
-                  </span>
                   <span
                     className={`font-semibold tabular-nums ${
                       pos ? "text-emerald-400" : "text-rose-400"
@@ -914,66 +983,112 @@ export const MarketsPage: React.FC<MarketsProps> = ({
       )}
 
       {/* Market Asset Tables */}
-      <div className="grid grid-cols-1 xl:grid-cols-2 gap-5">
-        {data.futures && data.futures.length > 0 && (
-          <AssetTableCard
-            title="US Equity Futures (23×5)"
-            items={data.futures}
-            onSelectAsset={(item) => {
-              setChartPeriod("1Y");
-              setSelectedAsset(item);
-            }}
-          />
-        )}
-        <AssetTableCard
-          title="US Markets & Rates"
-          items={data.indices}
-          onSelectAsset={(item) => {
-            setChartPeriod("1Y");
-            setSelectedAsset(item);
-          }}
-        />
-        <AssetTableCard
-          title="FX & US Treasury Yields"
-          items={data.fx_rates ?? []}
-          onSelectAsset={(item) => {
-            setChartPeriod("1Y");
-            setSelectedAsset(item);
-          }}
-        />
-        <AssetTableCard
-          title="European Markets"
-          items={data.europe ?? []}
-          onSelectAsset={(item) => {
-            setChartPeriod("1Y");
-            setSelectedAsset(item);
-          }}
-        />
-        <AssetTableCard
-          title="Asian Markets"
-          items={data.asia ?? []}
-          onSelectAsset={(item) => {
-            setChartPeriod("1Y");
-            setSelectedAsset(item);
-          }}
-        />
-        <AssetTableCard
-          title="Crypto"
-          items={data.crypto}
-          onSelectAsset={(item) => {
-            setChartPeriod("1Y");
-            setSelectedAsset(item);
-          }}
-        />
-        <AssetTableCard
-          title="Commodities"
-          items={data.commodities}
-          onSelectAsset={(item) => {
-            setChartPeriod("1Y");
-            setSelectedAsset(item);
-          }}
-        />
-      </div>
+      {showTables && (
+        <div className="space-y-4">
+          {embeddedView === "tables" && (
+            <div className="flex flex-wrap items-center gap-1.5 bg-[#0d1424]/70 border border-slate-800 rounded-xl px-3 py-2 text-[11px]">
+              {REGION_FILTER_OPTIONS.map((opt) => {
+                const active = activeRegion === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setActiveRegion(opt.id)}
+                    className={`px-2.5 py-1 rounded-lg border font-semibold transition ${
+                      active
+                        ? "bg-cyan-500/20 border-cyan-400/70 text-cyan-200"
+                        : "bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200 hover:border-slate-700"
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          <div
+            className={`grid grid-cols-1 gap-5 ${
+              embeddedView === "tables" && activeRegion !== "all" && activeRegion !== "us"
+                ? ""
+                : "xl:grid-cols-2"
+            }`}
+          >
+            {(activeRegion === "all" || activeRegion === "us") &&
+              data.futures &&
+              data.futures.length > 0 && (
+                <AssetTableCard
+                  title="US Equity Futures (23×5)"
+                  items={data.futures}
+                  onSelectAsset={(item) => {
+                    setChartPeriod("1Y");
+                    setSelectedAsset(item);
+                  }}
+                />
+              )}
+            {(activeRegion === "all" || activeRegion === "us") && (
+              <AssetTableCard
+                title="US Markets & Rates"
+                items={data.indices}
+                onSelectAsset={(item) => {
+                  setChartPeriod("1Y");
+                  setSelectedAsset(item);
+                }}
+              />
+            )}
+            {(activeRegion === "all" || activeRegion === "fx_rates") && (
+              <AssetTableCard
+                title="FX & US Treasury Yields"
+                items={data.fx_rates ?? []}
+                onSelectAsset={(item) => {
+                  setChartPeriod("1Y");
+                  setSelectedAsset(item);
+                }}
+              />
+            )}
+            {(activeRegion === "all" || activeRegion === "europe") && (
+              <AssetTableCard
+                title="European Markets"
+                items={data.europe ?? []}
+                onSelectAsset={(item) => {
+                  setChartPeriod("1Y");
+                  setSelectedAsset(item);
+                }}
+              />
+            )}
+            {(activeRegion === "all" || activeRegion === "asia") && (
+              <AssetTableCard
+                title="Asian Markets"
+                items={data.asia ?? []}
+                onSelectAsset={(item) => {
+                  setChartPeriod("1Y");
+                  setSelectedAsset(item);
+                }}
+              />
+            )}
+            {(activeRegion === "all" || activeRegion === "crypto") && (
+              <AssetTableCard
+                title="Crypto"
+                items={data.crypto}
+                onSelectAsset={(item) => {
+                  setChartPeriod("1Y");
+                  setSelectedAsset(item);
+                }}
+              />
+            )}
+            {(activeRegion === "all" || activeRegion === "commodities") && (
+              <AssetTableCard
+                title="Commodities"
+                items={data.commodities}
+                onSelectAsset={(item) => {
+                  setChartPeriod("1Y");
+                  setSelectedAsset(item);
+                }}
+              />
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Interactive Asset Chart Modal */}
       {selectedAsset && (

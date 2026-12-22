@@ -228,6 +228,93 @@ def fetch_finnhub_insider_sentiment(
     return []
 
 
+def _safe_pos_float(val: Any) -> Optional[float]:
+    try:
+        f = float(val)
+        if f != f or f in (float("inf"), float("-inf")):
+            return None
+        return f
+    except (TypeError, ValueError):
+        return None
+
+
+def _series_5y_median(annual_series: Dict[str, Any], keys: Tuple[str, ...], lo: float = 0.2, hi: float = 120.0) -> Optional[float]:
+    import statistics
+
+    for k in keys:
+        items = annual_series.get(k)
+        if not isinstance(items, list) or not items:
+            continue
+        sorted_items = sorted(
+            (it for it in items if isinstance(it, dict)),
+            key=lambda x: str(x.get("period") or ""),
+            reverse=True,
+        )
+        vals: List[float] = []
+        for it in sorted_items[:5]:
+            v = _safe_pos_float(it.get("v"))
+            if v is not None and lo <= v <= hi:
+                vals.append(v)
+        if vals:
+            return round(float(statistics.median(vals)), 2)
+    return None
+
+
+def fetch_finnhub_basic_metrics(
+    symbol: str,
+    api_key: str,
+    conn: Optional[sqlite3.Connection] = None,
+) -> Dict[str, Any]:
+    """Fetch free-tier `/stock/metric?metric=all` scalars and 5Y historical medians.
+
+    NEVER calls `/stock/price-target` (HTTP 403 on free tier).
+    """
+    key = str(api_key or "").strip()
+    if not key:
+        return {}
+    if os.environ.get("CREDENZA_TESTING") == "1" and getattr(_finnhub_get, "__module__", "") == __name__:
+        return {}
+
+    data = _finnhub_get(
+        "/stock/metric",
+        {"symbol": symbol.strip().upper(), "metric": "all"},
+        key,
+        conn=conn,
+    )
+    if not isinstance(data, dict):
+        return {}
+
+    m = data.get("metric") if isinstance(data.get("metric"), dict) else {}
+    series = data.get("series") if isinstance(data.get("series"), dict) else {}
+    annual = series.get("annual") if isinstance(series.get("annual"), dict) else {}
+
+    out: Dict[str, Any] = {
+        "pfcf_ttm": _safe_pos_float(m.get("pfcfShareTTM")),
+        "ebitda_ps_ttm": _safe_pos_float(m.get("ebitdPerShareTTM")),
+        "ev_ebitda_ttm": _safe_pos_float(m.get("evEbitdaTTM")),
+        "eps_ttm": _safe_pos_float(m.get("epsTTM")),
+        "eps_normalized_annual": _safe_pos_float(m.get("epsNormalizedAnnual")),
+        "revenue_ps_ttm": _safe_pos_float(m.get("revenuePerShareTTM")),
+        "book_value_ps": (
+            _safe_pos_float(m.get("bookValuePerShareQuarterly"))
+            or _safe_pos_float(m.get("bookValuePerShareAnnual"))
+        ),
+        "tangible_book_ps": (
+            _safe_pos_float(m.get("tangibleBookValuePerShareQuarterly"))
+            or _safe_pos_float(m.get("tangibleBookValuePerShareAnnual"))
+        ),
+        "ps_ttm": _safe_pos_float(m.get("psTTM")),
+        "pb_quarterly": _safe_pos_float(m.get("pbQuarterly")),
+        "cash_ps": _safe_pos_float(m.get("cashPerSharePerShareQuarterly")),
+        "hist_5y_pe": _series_5y_median(annual, ("pe", "peTTM"), lo=3.0, hi=90.0),
+        "hist_5y_pb": _series_5y_median(annual, ("pb", "pbQuarterly"), lo=0.2, hi=40.0),
+        "hist_5y_ev_sales": _series_5y_median(annual, ("ps", "evToSales", "evSales"), lo=0.2, hi=40.0),
+        "hist_5y_pfcf": _series_5y_median(annual, ("pfcf", "fcfMultiple", "currentEv/freeCashFlow"), lo=2.0, hi=90.0),
+        "hist_5y_ev_ebitda": _series_5y_median(annual, ("evToEbitda", "evEbitda", "ev"), lo=2.0, hi=60.0),
+    }
+    return {k: v for k, v in out.items() if v is not None}
+
+
 def verify_finnhub_key(api_key: str) -> Dict[str, Any]:
     """Perform 1 tiny `/quote?symbol=AAPL` call to verify a Finnhub API key."""
     key = str(api_key or "").strip()

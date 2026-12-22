@@ -1,8 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { Bell, ChevronDown, RefreshCw, Search, Trash2, TrendingDown, TrendingUp, X, Zap } from "lucide-react";
+import { Bell, ChevronDown, RefreshCw, Search, Trash2, X, Zap } from "lucide-react";
 import type { StockTab } from "../StocksApp";
 import type { OpeningTapeSignal, StockAlertsResponse, StockSummary } from "../types";
-import { fmtIndex, fmtPct, fmtPrice } from "../utils/format";
+import { fmtPct, fmtPrice } from "../utils/format";
 
 interface Props {
   benchmarks: StockSummary[];
@@ -21,25 +21,44 @@ interface Props {
   onOpenMarkets?: () => void;
 }
 
-const SYMBOL_ORDER: Record<string, number> = {
-  "COMP:IND": 0,
-  DJI: 1,
-  "BTC-USD": 2,
-  GOOG: 3,
+const TOP_TICKER_ORDER = ["SPX:IND", "COMP:IND", "DJI", "BTC-USD", "GC=F", "CL=F"] as const;
+const TOP_TICKER_SET = new Set<string>(TOP_TICKER_ORDER);
+const TOP_TICKER_RANK: Record<string, number> = {
+  "SPX:IND": 0,
+  "COMP:IND": 1,
+  DJI: 2,
+  "BTC-USD": 3,
+  "GC=F": 4,
+  "CL=F": 5,
 };
 
 function displayLabel(symbol: string): string {
+  if (symbol === "SPX:IND") return "S&P 500";
   if (symbol === "COMP:IND") return "NASDAQ";
+  if (symbol === "DJI") return "DOW";
   if (symbol === "BTC-USD") return "BTC";
+  if (symbol === "GC=F") return "GOLD";
+  if (symbol === "CL=F") return "OIL";
   return symbol;
 }
 
+function labelColorClass(symbol: string): string {
+  if (symbol === "BTC-USD") return "text-amber-300";
+  if (symbol === "GC=F") return "text-yellow-300";
+  if (symbol === "CL=F") return "text-sky-300";
+  return "text-slate-200";
+}
+
 function formatTickerPrice(symbol: string, price?: number | null): string {
-  if (symbol === "COMP:IND" || symbol === "DJI") {
-    return fmtIndex(price);
+  if (symbol === "SPX:IND" || symbol === "COMP:IND" || symbol === "DJI") {
+    return price !== null && price !== undefined
+      ? Math.round(price).toLocaleString("en-US")
+      : "—";
   }
-  if (symbol === "BTC-USD") {
-    return price !== null && price !== undefined ? `$${fmtIndex(price)}` : "—";
+  if (symbol === "BTC-USD" || symbol === "GC=F") {
+    return price !== null && price !== undefined
+      ? `$${Math.round(price).toLocaleString("en-US")}`
+      : "—";
   }
   return fmtPrice(price);
 }
@@ -114,18 +133,18 @@ export const BenchmarkBar: React.FC<Props> = ({
 
   const tickerItems = useMemo(() => {
     const bySym = new Map<string, StockSummary>();
-    for (const b of [...benchmarks, ...pinnedStocks]) {
-      if (!bySym.has(b.symbol)) {
+    for (const b of benchmarks) {
+      if (TOP_TICKER_SET.has(b.symbol) && !bySym.has(b.symbol)) {
         bySym.set(b.symbol, b);
       }
     }
-    return Array.from(bySym.values()).sort((a, b) => {
-      const oa = SYMBOL_ORDER[a.symbol] ?? 99;
-      const ob = SYMBOL_ORDER[b.symbol] ?? 99;
-      if (oa !== ob) return oa - ob;
-      return a.symbol.localeCompare(b.symbol);
-    });
-  }, [benchmarks, pinnedStocks]);
+    return Array.from(bySym.values()).sort(
+      (a, b) => (TOP_TICKER_RANK[a.symbol] ?? 99) - (TOP_TICKER_RANK[b.symbol] ?? 99)
+    );
+  }, [benchmarks]);
+
+  // Suppress unused prop warning while keeping backwards-compatible signature
+  void pinnedStocks;
 
   const pickSymbol = (sym: string) => {
     onSearchTicker(sym);
@@ -146,120 +165,89 @@ export const BenchmarkBar: React.FC<Props> = ({
   };
 
   const handleItemClick = (symbol: string) => {
-    if ((symbol === "COMP:IND" || symbol === "DJI") && onOpenMarkets) {
+    if (symbol === "BTC-USD") {
+      onSearchTicker(symbol);
+      return;
+    }
+    if (onOpenMarkets) {
       onOpenMarkets();
       return;
     }
     onSearchTicker(symbol);
   };
 
-  const renderHalfTrack = (halfKey: string) => (
-    <div className="flex items-center gap-3 pr-3 shrink-0">
-      {[0, 1, 2].map((rep) => (
-        <React.Fragment key={`${halfKey}-${rep}`}>
+  const marketsTooltip = useMemo(() => {
+    if (
+      openingTape &&
+      (openingTape.es_change_pct != null || openingTape.nq_change_pct != null)
+    ) {
+      const parts: string[] = [];
+      if (openingTape.es_change_pct != null) parts.push(`ES ${fmtPct(openingTape.es_change_pct, true)}`);
+      if (openingTape.nq_change_pct != null) parts.push(`NQ ${fmtPct(openingTape.nq_change_pct, true)}`);
+      return `${openingTape.session_label} · ${parts.join(" · ")} — ${openingTape.headline}`;
+    }
+    return "Open Global Market Data";
+  }, [openingTape]);
+
+  const marketsDotCls =
+    openingTape?.tone === "bearish"
+      ? "bg-rose-400"
+      : openingTape?.tone === "bullish"
+      ? "bg-emerald-400"
+      : "bg-emerald-400";
+
+  return (
+    <header className="h-12 mx-3 sm:mx-4 lg:mx-6 mt-2.5 rounded-xl border border-slate-800/90 bg-[#0d1424]/95 backdrop-blur-md shadow-md px-3 lg:px-3.5 flex items-center justify-between gap-2.5 sticky top-2.5 z-20">
+      <div className="flex-1 min-w-0 flex items-center gap-2 overflow-hidden">
+        <button
+          type="button"
+          onClick={() => onOpenMarkets?.()}
+          className="inline-flex items-center gap-1.5 text-[11px] uppercase tracking-wider font-semibold text-slate-400 hover:text-cyan-300 shrink-0 transition"
+          title={marketsTooltip}
+        >
+          <span className={`w-2 h-2 rounded-full animate-pulse ${marketsDotCls}`} />
+          <span className="hidden 2xl:inline">Markets</span>
+        </button>
+
+        <div className="flex-1 min-w-0 flex items-center gap-1.5 overflow-x-auto no-scrollbar">
           {tickerItems.map((item) => {
             const pct = item.change_pct ?? 0;
             const up = pct >= 0;
             const isCrypto = item.symbol === "BTC-USD";
-            const isStock = item.is_benchmark === 0;
             return (
               <button
-                key={`${halfKey}-${rep}-${item.symbol}`}
+                key={item.symbol}
                 type="button"
                 onClick={() => handleItemClick(item.symbol)}
                 title={
-                  item.is_benchmark === 1 && !isCrypto
-                    ? `${item.name || item.symbol} — Open Global Market Data`
-                    : `${item.name || item.symbol} — Open detail view`
+                  isCrypto
+                    ? `${item.name || item.symbol} ${fmtPrice(item.price)} — Open detail view`
+                    : `${item.name || item.symbol} ${
+                        item.price != null ? item.price.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : "—"
+                      } — Open Global Market Data`
                 }
-                className="flex items-center gap-2 px-3 py-1 rounded-md bg-slate-900/90 border border-slate-800 hover:border-cyan-500/45 text-xs shrink-0 transition cursor-pointer"
+                className="flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-slate-900/90 border border-slate-800 hover:border-cyan-500/45 text-[11px] shrink-0 transition cursor-pointer whitespace-nowrap"
               >
-                <span
-                  className={`font-semibold ${
-                    isCrypto
-                      ? "text-amber-300"
-                      : isStock
-                      ? "text-cyan-300"
-                      : "text-slate-200"
-                  }`}
-                >
+                <span className={`font-semibold ${labelColorClass(item.symbol)}`}>
                   {displayLabel(item.symbol)}
                 </span>
                 <span className="tabular-nums text-slate-200">
                   {formatTickerPrice(item.symbol, item.price)}
                 </span>
                 <span
-                  className={`tabular-nums inline-flex items-center gap-0.5 font-medium ${
-                    up ? "text-emerald-400" : "text-rose-400"
+                  className={`tabular-nums font-medium ${
+                    item.change_pct == null
+                      ? "text-slate-500"
+                      : up
+                      ? "text-emerald-400"
+                      : "text-rose-400"
                   }`}
                 >
-                  {up ? <TrendingUp className="w-3 h-3" /> : <TrendingDown className="w-3 h-3" />}
                   {fmtPct(item.change_pct, true)}
                 </span>
               </button>
             );
           })}
-        </React.Fragment>
-      ))}
-    </div>
-  );
-
-  return (
-    <header className="h-12 mx-3 sm:mx-4 lg:mx-6 mt-2.5 rounded-xl border border-slate-800/90 bg-[#0d1424]/95 backdrop-blur-md shadow-md px-3.5 lg:px-4 flex items-center justify-between gap-3 sticky top-2.5 z-20">
-      <div className="flex-1 min-w-0 flex items-center gap-3 overflow-hidden">
-        <button
-          type="button"
-          onClick={() => onOpenMarkets?.()}
-          className="inline-flex items-center gap-1.5 text-[11px] uppercase tracking-wider font-semibold text-slate-400 hover:text-cyan-300 shrink-0 transition"
-          title="Open Global Market Data"
-        >
-          <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-          <span className="hidden sm:inline">Markets</span>
-        </button>
-
-        {openingTape && (openingTape.es_change_pct != null || openingTape.nq_change_pct != null) && (
-          <button
-            type="button"
-            onClick={() => onOpenMarkets?.()}
-            title={`${openingTape.session_label} · ${openingTape.regime} — ${openingTape.headline}`}
-            className={`hidden md:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-[11px] font-semibold tabular-nums shrink-0 transition ${
-              openingTape.tone === "bearish"
-                ? "bg-rose-500/15 border-rose-500/40 text-rose-300 hover:border-rose-400"
-                : openingTape.tone === "bullish"
-                ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-300 hover:border-emerald-400"
-                : "bg-slate-900 border-slate-700 text-slate-300 hover:border-cyan-500/45"
-            }`}
-          >
-            <span className="uppercase text-[10px] opacity-80">
-              {openingTape.session === "premarket"
-                ? "PRE"
-                : openingTape.session === "overnight"
-                ? "23×5"
-                : openingTape.session === "afterhours"
-                ? "AH"
-                : "FUT"}
-            </span>
-            {openingTape.es_change_pct != null && (
-              <span>ES {fmtPct(openingTape.es_change_pct, true)}</span>
-            )}
-            {openingTape.nq_change_pct != null && (
-              <span className="opacity-90">NQ {fmtPct(openingTape.nq_change_pct, true)}</span>
-            )}
-          </button>
-        )}
-
-        <div className="ticker-container flex-1 min-w-0 overflow-hidden relative">
-          <div className="pointer-events-none absolute inset-y-0 left-0 w-4 bg-gradient-to-r from-[#0d1424] to-transparent z-10" />
-          <div className="pointer-events-none absolute inset-y-0 right-0 w-6 bg-gradient-to-l from-[#0d1424] to-transparent z-10" />
-          {tickerItems.length > 0 && (
-            <div
-              className="animate-ticker"
-              style={{ "--ticker-duration": "32s" } as React.CSSProperties}
-            >
-              {renderHalfTrack("a")}
-              {renderHalfTrack("b")}
-            </div>
-          )}
         </div>
       </div>
 
@@ -287,7 +275,7 @@ export const BenchmarkBar: React.FC<Props> = ({
                 }
               }}
               placeholder="Ticker..."
-              className="w-28 sm:w-36 focus:w-44 pl-8 pr-3 py-1.5 text-xs rounded-lg bg-slate-900 border border-slate-700 text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-cyan-500 transition-all"
+              className="w-24 sm:w-28 focus:w-40 pl-8 pr-3 py-1.5 text-xs rounded-lg bg-slate-900 border border-slate-700 text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-cyan-500 transition-all"
             />
           </form>
 

@@ -69,6 +69,44 @@ function formatGameTime(iso: string): string {
   });
 }
 
+function formatCountdown(iso: string, nowMs: number): string | null {
+  if (!iso) return null;
+  const ts = Date.parse(iso);
+  if (Number.isNaN(ts)) return null;
+  const diffMs = ts - nowMs;
+  if (diffMs <= 0) return "Starting soon";
+  const mins = Math.floor(diffMs / 60_000);
+  if (mins < 60) return `Starts in ${Math.max(1, mins)}m`;
+  const hrs = Math.floor(mins / 60);
+  const remMins = mins % 60;
+  if (hrs < 24) return remMins > 0 ? `Starts in ${hrs}h ${remMins}m` : `Starts in ${hrs}h`;
+  const dt = new Date(ts);
+  const nowDt = new Date(nowMs);
+  const tom = new Date(nowDt);
+  tom.setDate(tom.getDate() + 1);
+  if (dt.toDateString() === tom.toDateString()) {
+    return `Tomorrow ${dt.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}`;
+  }
+  if (hrs < 72) {
+    return dt.toLocaleString(undefined, { weekday: "short", hour: "numeric", minute: "2-digit" });
+  }
+  return null;
+}
+
+function resolveEventChannelStatus(
+  ev: SportsEventItem,
+  enabledServiceIds: Set<string>
+): { matchedEnabled: string[]; broadcasts: string[]; included: boolean } {
+  const matchedEnabled = (ev.matched_services || []).filter(
+    (sid) => enabledServiceIds.size === 0 || enabledServiceIds.has(sid)
+  );
+  return {
+    matchedEnabled,
+    broadcasts: ev.broadcasts || [],
+    included: matchedEnabled.length > 0,
+  };
+}
+
 const CompetitorRow: React.FC<{
   side?: SportsCompetitor | null;
   showScore: boolean;
@@ -151,6 +189,12 @@ export const SportsPage: React.FC<Props> = ({
     eventId: string;
   } | null>(null);
   const [queuedSportsMap, setQueuedSportsMap] = useState<Record<string, number>>({});
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+
+  useEffect(() => {
+    const id = window.setInterval(() => setNowMs(Date.now()), 60_000);
+    return () => window.clearInterval(id);
+  }, []);
 
   const enabledServiceIds = new Set(subscriptions.filter((s) => s.enabled).map((s) => s.service_id));
   const enabledSubsKey = Array.from(enabledServiceIds).sort().join(",");
@@ -224,6 +268,7 @@ export const SportsPage: React.FC<Props> = ({
       void loadMyTeams(false);
     } else {
       void loadScoreboard(false);
+      if (!myTeamsData) void loadMyTeams(false);
     }
   }, [viewMode, loadMyTeams, loadScoreboard, enabledSubsKey]);
 
@@ -362,7 +407,14 @@ export const SportsPage: React.FC<Props> = ({
           ) : isFinal ? (
             <span className="text-slate-400 font-medium">{ev.status_detail || "Final"}</span>
           ) : (
-            <span className="text-cyan-300 font-medium">{formatGameTime(ev.start_time)}</span>
+            <div className="flex items-center gap-1.5">
+              {formatCountdown(ev.start_time, nowMs) && (
+                <span className="px-1.5 py-0.5 rounded bg-cyan-500/15 border border-cyan-500/35 text-cyan-200 text-[10px] font-semibold tabular-nums">
+                  {formatCountdown(ev.start_time, nowMs)}
+                </span>
+              )}
+              <span className="text-slate-400 font-medium">{formatGameTime(ev.start_time)}</span>
+            </div>
           )}
         </div>
 
@@ -748,6 +800,113 @@ export const SportsPage: React.FC<Props> = ({
           </div>
         )}
       </div>
+
+      {/* Favorite Teams Game-Day Spotlight Strip */}
+      {(() => {
+        const spotlight = [...(myTeamsData?.live_games ?? []), ...(myTeamsData?.upcoming_games ?? [])].slice(0, 6);
+        if (spotlight.length === 0) return null;
+        return (
+          <div className="bg-[#0d1424] border border-cyan-500/30 rounded-xl p-3.5 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex items-center gap-1.5 font-bold text-slate-100">
+                <Star className="w-3.5 h-3.5 text-amber-400 fill-amber-400" />
+                <span>Favorite Teams Spotlight</span>
+                <span className="text-[10.5px] font-medium text-slate-400 tabular-nums">
+                  ({(myTeamsData?.live_games ?? []).length} live · {(myTeamsData?.upcoming_games ?? []).length} upcoming)
+                </span>
+              </div>
+              <span className="text-[10px] text-slate-500">Live score &amp; active sub channel match</span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+              {spotlight.map((ev) => {
+                const isLive = ev.state === "live";
+                const ch = resolveEventChannelStatus(ev, enabledServiceIds);
+                const countdown = !isLive ? formatCountdown(ev.start_time, nowMs) : null;
+                const primarySvc = ch.matchedEnabled[0] || ev.primary_service;
+                return (
+                  <div
+                    key={`spot-${ev.league}-${ev.id}`}
+                    className={`rounded-xl border p-3 space-y-2 ${
+                      isLive
+                        ? "bg-emerald-500/[0.06] border-emerald-500/45"
+                        : "bg-slate-950/75 border-slate-800"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2 text-[10px]">
+                      <span className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 font-bold text-slate-200 uppercase">
+                        {ev.league_name}
+                      </span>
+                      {isLive ? (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-500/45 text-emerald-200 font-bold">
+                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                          LIVE · {ev.status_detail || "In Progress"}
+                        </span>
+                      ) : (
+                        <span className="px-2 py-0.5 rounded-full bg-cyan-500/15 border border-cyan-500/35 text-cyan-200 font-semibold tabular-nums">
+                          {countdown || formatGameTime(ev.start_time)}
+                        </span>
+                      )}
+                    </div>
+
+                    {ev.is_racing ? (
+                      <div className="text-xs font-semibold text-slate-100 truncate">{ev.name}</div>
+                    ) : (
+                      <div className="space-y-1">
+                        <CompetitorRow side={ev.away} showScore={isLive} />
+                        <CompetitorRow side={ev.home} showScore={isLive} />
+                      </div>
+                    )}
+
+                    <div className="flex flex-wrap items-center justify-between gap-1.5 pt-1.5 border-t border-slate-800/80 text-[10px]">
+                      <div className="flex flex-wrap items-center gap-1 min-w-0">
+                        {ch.included ? (
+                          ch.matchedEnabled.slice(0, 2).map((sid) => (
+                            <span
+                              key={sid}
+                              className="px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/40 text-emerald-200 font-semibold"
+                            >
+                              ✓ On {serviceLabel(sid)}
+                            </span>
+                          ))
+                        ) : ch.broadcasts.length > 0 ? (
+                          <span className="px-1.5 py-0.5 rounded bg-amber-500/10 border border-amber-500/35 text-amber-200 font-medium">
+                            Network: {ch.broadcasts.slice(0, 2).join(", ")}
+                          </span>
+                        ) : (
+                          <span className="text-slate-500">Broadcast TBD</span>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-1 shrink-0">
+                        {!ev.is_racing && (
+                          <button
+                            type="button"
+                            onClick={() => setSelectedGame({ league: ev.league, eventId: ev.id })}
+                            className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-medium"
+                          >
+                            GameCenter
+                          </button>
+                        )}
+                        {primarySvc && (
+                          <button
+                            type="button"
+                            onClick={() => void handleLaunchTvService(primarySvc)}
+                            className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-cyan-200 font-semibold"
+                          >
+                            <Tv className="w-2.5 h-2.5" />
+                            TV
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Feedback & Errors */}
       {tvMsg && (

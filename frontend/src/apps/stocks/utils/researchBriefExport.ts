@@ -235,6 +235,12 @@ export function buildTargetLockMarkdown(
     `- **Margin of Safety Discount:** ${(inputs.mos_discount_pct ?? 0).toFixed(1)}%`,
   ];
 
+  if (inputs.subtract_sbc_from_fcf && inputs.sbc_per_share != null && inputs.sbc_per_share > 0) {
+    lines.push(`- **Owner Earnings Adjustment:** FCF − SBC (-${fmtUsd(inputs.sbc_per_share)}/sh)`);
+  }
+  if (preview.expectations && preview.expectations.verdict !== "Unavailable") {
+    lines.push(`- **Implied Expectations:** ${preview.expectations.verdict} — ${preview.expectations.summary}`);
+  }
   if (inputs.haircut_note?.trim()) {
     lines.push(`- **Haircut Rationale:** ${inputs.haircut_note.trim()}`);
   }

@@ -1,7 +1,14 @@
-import React from "react";
-import { ArrowLeftRight, BookOpen, CheckCircle2, ShieldAlert, X } from "lucide-react";
+import React, { useEffect, useRef, useState } from "react";
+import { ArrowLeftRight, BookOpen, CheckCircle2, Compass, ShieldAlert, X } from "lucide-react";
 
 export type PlaybookFilterMode = "all" | "overweight" | "dust" | "sector_cap" | "no_fly";
+
+export interface MacroPosturePill {
+  quadrant: string;
+  compositeScore: number;
+  divergenceTitle?: string | null;
+  exitRule?: string | null;
+}
 
 interface Props {
   mode: "portfolio" | "prebuy";
@@ -15,6 +22,8 @@ interface Props {
   cash?: number;
   permanentCashBufferUsd?: number;
   cashBufferFlexible?: boolean;
+  macroPosture?: MacroPosturePill | null;
+  onOpenMacroHorizon?: () => void;
   activeFilter: PlaybookFilterMode;
   onChangeFilter: (next: PlaybookFilterMode) => void;
   onOpenSwapSimulator?: () => void;
@@ -33,11 +42,34 @@ export const PlaybookGuardrailsStrip: React.FC<Props> = ({
   cash = 0,
   permanentCashBufferUsd = 0,
   cashBufferFlexible = true,
+  macroPosture = null,
+  onOpenMacroHorizon,
   activeFilter,
   onChangeFilter,
   onOpenSwapSimulator,
   onOpenPlaybook,
 }) => {
+  const [macroOpen, setMacroOpen] = useState(false);
+  const macroRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!macroOpen) return;
+    const onMouseDown = (e: MouseEvent) => {
+      if (macroRef.current && !macroRef.current.contains(e.target as Node)) {
+        setMacroOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMacroOpen(false);
+    };
+    document.addEventListener("mousedown", onMouseDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onMouseDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [macroOpen]);
+
   const capWarn = holdingsCapStatus === "at_or_over_cap" || holdingsCapStatus === "near_cap";
   const cashGap = permanentCashBufferUsd > 0 ? permanentCashBufferUsd - cash : 0;
   const cashBreached = cashGap > 0;
@@ -54,10 +86,75 @@ export const PlaybookGuardrailsStrip: React.FC<Props> = ({
     onChangeFilter(activeFilter === key ? "all" : key);
   };
 
+  const macroPillNode = macroPosture ? (
+    <div ref={macroRef} className="relative inline-flex items-center">
+      <button
+        type="button"
+        onClick={() => setMacroOpen((v) => !v)}
+        title={macroPosture.exitRule || `Macro Risk Posture: ${macroPosture.quadrant}`}
+        className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border border-amber-500/40 bg-amber-500/12 hover:bg-amber-500/20 text-amber-200 font-semibold tabular-nums transition"
+      >
+        <Compass className="w-3 h-3 text-amber-300 shrink-0" />
+        <span>
+          {macroPosture.quadrant} ({macroPosture.compositeScore >= 0 ? `+${macroPosture.compositeScore}` : macroPosture.compositeScore})
+        </span>
+        {macroPosture.divergenceTitle && (
+          <span className="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0" />
+        )}
+      </button>
+
+      {macroOpen && (
+        <div className="absolute left-0 top-full mt-1.5 w-80 sm:w-96 rounded-xl border border-amber-500/40 bg-[#0d1424] shadow-2xl shadow-black/80 p-3 z-30 space-y-2 text-[11px]">
+          <div className="flex items-start justify-between gap-2">
+            <div className="font-bold text-amber-200 leading-snug">
+              Macro Risk Posture: {macroPosture.quadrant} (
+              {macroPosture.compositeScore >= 0
+                ? `+${macroPosture.compositeScore}`
+                : macroPosture.compositeScore}
+              )
+              {macroPosture.divergenceTitle ? ` · ${macroPosture.divergenceTitle}` : ""}
+            </div>
+            <button
+              type="button"
+              onClick={() => setMacroOpen(false)}
+              className="p-0.5 rounded text-slate-400 hover:text-slate-200 hover:bg-slate-800 shrink-0"
+              aria-label="Close macro posture details"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+          {macroPosture.exitRule && (
+            <p className="text-slate-300 leading-relaxed">{macroPosture.exitRule}</p>
+          )}
+          {onOpenMacroHorizon && (
+            <div className="pt-1 border-t border-slate-800/80 flex justify-end">
+              <button
+                type="button"
+                onClick={() => {
+                  setMacroOpen(false);
+                  onOpenMacroHorizon();
+                }}
+                className="text-[11px] font-semibold text-cyan-300 hover:text-cyan-200"
+              >
+                Open Macro Horizon →
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  ) : null;
+
   if (!hasAnyIssue) {
     return (
-      <div className="bg-[#0d1424]/90 border border-slate-800/80 rounded-lg px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+      <div
+        className={`bg-[#0d1424]/90 rounded-lg px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] border ${
+          macroPosture ? "border-amber-500/30" : "border-slate-800/80"
+        }`}
+      >
         <div className="flex flex-wrap items-center gap-2 text-slate-300">
+          {macroPillNode}
+          {macroPillNode && <span className="w-px h-3.5 bg-slate-800" aria-hidden="true" />}
           <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 font-semibold">
             <CheckCircle2 className="w-3 h-3" />
             Playbook: All Clear
@@ -92,6 +189,15 @@ export const PlaybookGuardrailsStrip: React.FC<Props> = ({
               Rules
             </button>
           )}
+          {macroPosture && onOpenMacroHorizon && (
+            <button
+              type="button"
+              onClick={onOpenMacroHorizon}
+              className="px-2 py-0.5 rounded text-[11px] font-semibold text-cyan-300 hover:text-cyan-200 whitespace-nowrap transition"
+            >
+              Macro →
+            </button>
+          )}
         </div>
       </div>
     );
@@ -100,6 +206,8 @@ export const PlaybookGuardrailsStrip: React.FC<Props> = ({
   return (
     <div className="bg-[#0d1424] border border-amber-500/30 rounded-lg px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
       <div className="flex flex-wrap items-center gap-1.5">
+        {macroPillNode}
+        {macroPillNode && <span className="w-px h-3.5 bg-slate-800 mx-0.5" aria-hidden="true" />}
         <span className="inline-flex items-center gap-1 text-amber-300 font-semibold mr-1">
           <ShieldAlert className="w-3.5 h-3.5" />
           Playbook
@@ -117,7 +225,6 @@ export const PlaybookGuardrailsStrip: React.FC<Props> = ({
             }`}
           >
             Cap {holdingsCount}/{maxHoldings}
-            {onOpenSwapSimulator ? " · Swap →" : ""}
           </button>
         )}
 
@@ -227,6 +334,15 @@ export const PlaybookGuardrailsStrip: React.FC<Props> = ({
           >
             <BookOpen className="w-3 h-3 text-cyan-400" />
             Rules
+          </button>
+        )}
+        {macroPosture && onOpenMacroHorizon && (
+          <button
+            type="button"
+            onClick={onOpenMacroHorizon}
+            className="px-2 py-0.5 rounded text-[11px] font-semibold text-cyan-300 hover:text-cyan-200 whitespace-nowrap transition"
+          >
+            Macro →
           </button>
         )}
       </div>

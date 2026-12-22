@@ -126,7 +126,7 @@ def test_fastapi_endpoints(temp_db, monkeypatch):
         r_bench = client.get("/api/benchmarks")
         assert r_bench.status_code == 200
         bench_syms = [b["symbol"] for b in r_bench.json()]
-        assert bench_syms == ["COMP:IND", "DJI", "BTC-USD"]
+        assert bench_syms == ["SPX:IND", "COMP:IND", "DJI", "BTC-USD", "GC=F", "CL=F"]
 
         r_settings = client.put(
             "/api/settings",

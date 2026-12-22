@@ -513,3 +513,118 @@ def test_adr_currency_mismatched_price_to_cf_rejected(pt_db):
     assert "cash_flow" not in {a["id"] for a in pt_adr["anchors"]}
     assert pt_adr["base_target"] < 450.0
 
+
+def test_cyclical_and_financial_algo_pt_guardrails(pt_db):
+    # FANG-like Energy E&P with +62% rebound EPS growth should NOT get a software-style 22x P/E or 14.5x P/CF
+    pt_fang = pt_mod._compute_price_target(
+        conn=pt_db,
+        sym="FANGTST",
+        current_price=175.81,
+        beta=1.1,
+        forward_pe=7.94,
+        eps_growth_fwd=0.621,
+        sector="Energy",
+        industry="Oil & Gas E&P",
+        wall_street_target=None,
+        consensus={"next_year_eps": 21.24},
+        cycle_val={},
+        bs={},
+        eco=None,
+        cycle_risk_level="Moderate",
+        stock_metrics={"price_to_cf": 4.47},
+        peer_multiples_override={
+            "peer_median_pe": 9.0,
+            "peer_median_pcf": 6.6,
+            "peer_group_scope": "Industry",
+            "peer_count": 10,
+        },
+    )
+    assert pt_fang is not None
+    assert pt_fang["base_target"] < 250.0
+    c1_fang = next(a for a in pt_fang["anchors"] if a["id"] == "consensus_1y")
+    cf_fang = next(a for a in pt_fang["anchors"] if a["id"] == "cash_flow")
+    # 21.24 * 12.15 <= 258
+    assert c1_fang["implied_price"] <= 21.24 * 12.2 + 0.5
+    # 39.33 * 8.58 <= 338
+    assert cf_fang["implied_price"] <= (175.81 / 4.47) * 8.6 + 1.0
+
+    # PFG-like Asset Management / Financial should exclude distorted cash_flow anchor and stay near peer P/E
+    pt_pfg = pt_mod._compute_price_target(
+        conn=pt_db,
+        sym="PFGTST",
+        current_price=96.95,
+        beta=1.0,
+        forward_pe=9.40,
+        eps_growth_fwd=2.06,
+        sector="Financial Services",
+        industry="Asset Management",
+        wall_street_target=None,
+        consensus={"next_year_eps": 10.03},
+        cycle_val={},
+        bs={},
+        eco=None,
+        cycle_risk_level="Moderate",
+        stock_metrics={"price_to_cf": 3.61, "yield_fwd": 0.03},
+        peer_multiples_override={
+            "peer_median_pe": 10.6,
+            "peer_median_pcf": 8.0,
+            "peer_group_scope": "Industry",
+            "peer_count": 8,
+        },
+    )
+    assert pt_pfg is not None
+    assert "cash_flow" not in {a["id"] for a in pt_pfg["anchors"]}
+    c1_pfg = next(a for a in pt_pfg["anchors"] if a["id"] == "consensus_1y")
+    assert c1_pfg["implied_price"] <= 10.03 * 14.5 + 0.5
+    assert pt_pfg["base_target"] < 160.0
+
+
+def test_adr_foreign_currency_eps_and_norm_pe_rejected(pt_db):
+    # TSM-like ADR with TWD foreign-currency EPS / normalized P/E / P/CF
+    pt_tsm = pt_mod._compute_price_target(
+        conn=pt_db,
+        sym="TSMTST",
+        current_price=342.30,
+        beta=1.2,
+        forward_pe=13.8,
+        eps_growth_fwd=0.687,
+        sector="Technology",
+        industry="Semiconductors",
+        wall_street_target=None,
+        consensus={"next_year_eps": 780.0, "cur_year_eps": 520.0},
+        cycle_val={"years_analyzed": 5, "normalized_pe": 0.45, "median_op_margin": 0.40},
+        bs={},
+        eco=None,
+        cycle_risk_level="Elevated",
+        stock_metrics={"price_to_cf": 0.54},
+    )
+    assert pt_tsm is not None
+    anchor_ids = {a["id"] for a in pt_tsm["anchors"]}
+    assert "mid_cycle" not in anchor_ids
+    assert "cash_flow" not in anchor_ids
+    assert pt_tsm["base_target"] < 800.0
+
+    # SONY-like ADR with JPY foreign-currency EPS / P/CF
+    pt_sony = pt_mod._compute_price_target(
+        conn=pt_db,
+        sym="SONYTST",
+        current_price=26.34,
+        beta=0.95,
+        forward_pe=21.5,
+        eps_growth_fwd=0.273,
+        sector="Technology",
+        industry="Consumer Electronics",
+        wall_street_target=None,
+        consensus={"next_year_eps": 185.0, "cur_year_eps": 160.0},
+        cycle_val={"years_analyzed": 5, "normalized_pe": 1.2, "median_op_margin": 0.12},
+        bs={},
+        eco=None,
+        cycle_risk_level="Moderate",
+        stock_metrics={"price_to_cf": 0.07},
+    )
+    assert pt_sony is not None
+    sony_ids = {a["id"] for a in pt_sony["anchors"]}
+    assert "mid_cycle" not in sony_ids
+    assert "cash_flow" not in sony_ids
+    assert pt_sony["base_target"] < 60.0
+

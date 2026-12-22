@@ -142,6 +142,10 @@ export const api = {
     request<ValuationUpgradeStatus>("/api/stocks/upgrade-cycle-pts/cancel", {
       method: "POST",
     }),
+  recalcBaselinePts: () =>
+    request<{ recalculated: number }>("/api/stocks/recalc-baseline-pts", {
+      method: "POST",
+    }),
   getUniversePacks: () => request<UniversePackInfo[]>("/api/stocks/universe-packs"),
   seedUniversePack: (packId: string) =>
     request<{

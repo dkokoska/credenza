@@ -407,6 +407,27 @@ def fetch_local_llm_models(
     return models
 
 
+_EMBEDDING_MODEL_RE = re.compile(
+    r"(?:^|[:/_\-.])(?:embedding[a-z0-9-]*|embed[a-z0-9-]*|bge|all-minilm|snowflake-arctic-embed|text-embedding|e5|gte)(?:$|[:/_\-.])",
+    re.IGNORECASE,
+)
+
+
+def _is_embedding_only_model(model: Dict[str, Any]) -> bool:
+    """Return True when a local model appears to be embedding-only (no chat/completion support)."""
+    caps_raw = model.get("capabilities")
+    if isinstance(caps_raw, list) and caps_raw:
+        caps = {str(c).strip().lower() for c in caps_raw if str(c).strip()}
+        has_embed = bool(caps & {"embedding", "embeddings"})
+        has_chat = bool(caps & {"completion", "chat", "tools", "vision"})
+        if has_embed and not has_chat:
+            return True
+    mid = str(model.get("id") or model.get("name") or "").strip()
+    if mid and _EMBEDDING_MODEL_RE.search(mid):
+        return True
+    return False
+
+
 def _resolve_local_model_and_modalities(
     base_url: str,
     configured_model: str,
@@ -423,11 +444,13 @@ def _resolve_local_model_and_modalities(
                 return clean_cfg, list(m.get("modalities") or ["text"])
         return clean_cfg, ["text"]
 
-    for m in models:
+    chat_models = [m for m in models if not _is_embedding_only_model(m)]
+    pool = chat_models if chat_models else models
+    for m in pool:
         if m.get("status") == "loaded":
             return m["id"], list(m.get("modalities") or ["text"])
-    if models:
-        return models[0]["id"], list(models[0].get("modalities") or ["text"])
+    if pool:
+        return pool[0]["id"], list(pool[0].get("modalities") or ["text"])
     raise ValueError("No models are available on the local LLM server.")
 
 
@@ -436,15 +459,16 @@ def get_loaded_local_model(
     *,
     force_refresh: bool = True,
 ) -> Tuple[str, List[str]]:
-    """Return the currently loaded local model (never triggers an automatic router VRAM swap)."""
+    """Return the currently loaded local chat model (skips embedding-only models & avoids VRAM swaps)."""
     models = fetch_local_llm_models(base_url, force_refresh=force_refresh)
-    for m in models:
+    chat_models = [m for m in models if not _is_embedding_only_model(m)]
+    for m in chat_models:
         if m.get("status") == "loaded":
             return m["id"], list(m.get("modalities") or ["text"])
-    if models and all(m.get("status") == "available" for m in models):
-        return models[0]["id"], list(models[0].get("modalities") or ["text"])
+    if chat_models and all(m.get("status") == "available" for m in models):
+        return chat_models[0]["id"], list(chat_models[0].get("modalities") or ["text"])
     raise ValueError(
-        "No model is currently loaded on your local llama-server (skipping to avoid automatic VRAM swap)."
+        "No chat model is currently loaded on your local LLM server (skipping to avoid automatic VRAM swap)."
     )
 
 
@@ -489,13 +513,15 @@ def probe_local_llm(url: str, model: str = "", run_test: bool = False) -> Dict[s
             "error": str(exc),
         }
 
+    chat_models = [m for m in models if not _is_embedding_only_model(m)]
+    probe_pool = chat_models if chat_models else models
     loaded_model = ""
-    for m in models:
+    for m in probe_pool:
         if m.get("status") == "loaded":
             loaded_model = m["id"]
             break
-    if not loaded_model and models:
-        loaded_model = models[0]["id"]
+    if not loaded_model and probe_pool:
+        loaded_model = probe_pool[0]["id"]
 
     selected_model = (model or "").strip() or loaded_model
     res: Dict[str, Any] = {
@@ -1218,10 +1244,12 @@ def get_local_llm_context_length(
         for m in models:
             if cfg_model and m.get("id") == cfg_model and m.get("context_length"):
                 return int(m["context_length"])
-        for m in models:
+        chat_models = [m for m in models if not _is_embedding_only_model(m)]
+        ctx_pool = chat_models if chat_models else models
+        for m in ctx_pool:
             if m.get("status") == "loaded" and m.get("context_length"):
                 return int(m["context_length"])
-        for m in models:
+        for m in ctx_pool:
             if m.get("context_length"):
                 return int(m["context_length"])
     except Exception:

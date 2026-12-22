@@ -127,10 +127,10 @@ const STOCK_SEEDS: StockSeedSpec[] = [
 ];
 
 const PEER_GROUPS: PtPeerGroupOption[] = [
-  { key: "semiconductors", label: "Semiconductors & Compute", scope: "industry", count: 14, median_pe: 28.5, median_pcf: 29.0, median_ev_ebitda: 22.0 },
-  { key: "software_cloud", label: "Cloud & Platform Software", scope: "industry", count: 18, median_pe: 29.0, median_pcf: 25.5, median_ev_ebitda: 21.0 },
-  { key: "healthcare_leaders", label: "Biopharma & MedTech", scope: "sector", count: 16, median_pe: 27.5, median_pcf: 28.0, median_ev_ebitda: 20.5 },
-  { key: "quality_compounders", label: "Quality Compounders", scope: "universe", count: 25, median_pe: 26.0, median_pcf: 24.0, median_ev_ebitda: 18.5 },
+  { key: "semiconductors", label: "Semiconductors & Compute", scope: "industry", count: 14, median_pe: 28.5, median_pcf: 29.0, median_ev_ebitda: 22.0, median_ev_sales: 9.5, median_p_tbv: 5.2 },
+  { key: "software_cloud", label: "Cloud & Platform Software", scope: "industry", count: 18, median_pe: 29.0, median_pcf: 25.5, median_ev_ebitda: 21.0, median_ev_sales: 8.2, median_p_tbv: 4.8 },
+  { key: "healthcare_leaders", label: "Biopharma & MedTech", scope: "sector", count: 16, median_pe: 27.5, median_pcf: 28.0, median_ev_ebitda: 20.5, median_ev_sales: 5.8, median_p_tbv: 3.4 },
+  { key: "quality_compounders", label: "Quality Compounders", scope: "universe", count: 25, median_pe: 26.0, median_pcf: 24.0, median_ev_ebitda: 18.5, median_ev_sales: 4.5, median_p_tbv: 2.2 },
 ];
 
 interface CustomPtRecord {
@@ -1217,6 +1217,12 @@ function buildPtBuilderContext(st: AlphaDemoState, symbol: string): PtBuilderCon
   const fcfMult = Math.round((price / Math.max(0.5, seed.fcf_ps)) * 1.18 * 10) / 10;
   const peMult = Math.round(seed.pe_fwd * 1.15 * 10) / 10;
   const evMult = Math.round(((price + seed.net_debt_ps) / Math.max(0.5, seed.ebitda_ps)) * 1.16 * 10) / 10;
+  const revPs = Math.round(Math.max(1.5, seed.ebitda_ps * 2.8) * 100) / 100;
+  const tbvPs = Math.round(Math.max(2.0, price / Math.max(1.2, rawGroup.median_p_tbv ?? 2.2)) * 100) / 100;
+  const sbcPs = seed.sector === "Technology" ? Math.round(seed.fcf_ps * 0.22 * 100) / 100 : Math.round(seed.fcf_ps * 0.06 * 100) / 100;
+  const sbcPct = Math.round((sbcPs / Math.max(0.1, seed.fcf_ps)) * 1000) / 10;
+  const evsMult = rawGroup.median_ev_sales ?? 5.0;
+  const ptbvMult = rawGroup.median_p_tbv ?? 2.2;
   const archPresets = [
     {
       key: "compounder_garp",
@@ -1226,6 +1232,8 @@ function buildPtBuilderContext(st: AlphaDemoState, symbol: string): PtBuilderCon
         { id: "fcf_multiple", label: "FCF Multiple", enabled: true, weight: 40, target_multiple: fcfMult },
         { id: "forward_pe", label: "Forward P/E", enabled: true, weight: 35, target_multiple: peMult },
         { id: "ev_ebitda", label: "EV / EBITDA", enabled: true, weight: 15, target_multiple: evMult },
+        { id: "ev_sales", label: "EV / Sales", enabled: false, weight: 0, target_multiple: evsMult },
+        { id: "p_tbv", label: "P / TBV", enabled: false, weight: 0, target_multiple: ptbvMult },
         { id: "street_anchor", label: "Street Consensus", enabled: true, weight: 10, target_multiple: null },
       ],
       recommended_bear_spread_pct: 20,
@@ -1239,6 +1247,8 @@ function buildPtBuilderContext(st: AlphaDemoState, symbol: string): PtBuilderCon
         { id: "fcf_multiple", label: "FCF Multiple", enabled: true, weight: 25, target_multiple: Math.round(fcfMult * 0.9 * 10) / 10 },
         { id: "forward_pe", label: "Forward P/E", enabled: true, weight: 30, target_multiple: Math.round(peMult * 0.9 * 10) / 10 },
         { id: "ev_ebitda", label: "EV / EBITDA", enabled: true, weight: 35, target_multiple: evMult },
+        { id: "ev_sales", label: "EV / Sales", enabled: false, weight: 0, target_multiple: evsMult },
+        { id: "p_tbv", label: "P / TBV", enabled: false, weight: 0, target_multiple: ptbvMult },
         { id: "street_anchor", label: "Street Consensus", enabled: true, weight: 10, target_multiple: null },
       ],
       recommended_bear_spread_pct: 24,
@@ -1247,12 +1257,14 @@ function buildPtBuilderContext(st: AlphaDemoState, symbol: string): PtBuilderCon
     {
       key: "financials",
       label: "Financials / Banks",
-      description: "Disables EV/EBITDA & FCF; weights 80% Forward P/E + 20% Street.",
+      description: "Disables EV/EBITDA & FCF; weights 55% Forward P/E + 30% P/TBV + 15% Street.",
       methods: [
         { id: "fcf_multiple", label: "FCF Multiple", enabled: false, weight: 0, target_multiple: fcfMult },
-        { id: "forward_pe", label: "Forward P/E", enabled: true, weight: 80, target_multiple: peMult },
+        { id: "forward_pe", label: "Forward P/E", enabled: true, weight: 55, target_multiple: peMult },
         { id: "ev_ebitda", label: "EV / EBITDA", enabled: false, weight: 0, target_multiple: evMult },
-        { id: "street_anchor", label: "Street Consensus", enabled: true, weight: 20, target_multiple: null },
+        { id: "ev_sales", label: "EV / Sales", enabled: false, weight: 0, target_multiple: evsMult },
+        { id: "p_tbv", label: "P / TBV", enabled: true, weight: 30, target_multiple: ptbvMult },
+        { id: "street_anchor", label: "Street Consensus", enabled: true, weight: 15, target_multiple: null },
       ],
       recommended_bear_spread_pct: 18,
       recommended_bull_spread_pct: 20,
@@ -1265,6 +1277,8 @@ function buildPtBuilderContext(st: AlphaDemoState, symbol: string): PtBuilderCon
         { id: "fcf_multiple", label: "FCF Multiple", enabled: true, weight: 35, target_multiple: fcfMult },
         { id: "forward_pe", label: "Forward P/E", enabled: true, weight: 35, target_multiple: peMult },
         { id: "ev_ebitda", label: "EV / EBITDA", enabled: true, weight: 20, target_multiple: evMult },
+        { id: "ev_sales", label: "EV / Sales", enabled: false, weight: 0, target_multiple: evsMult },
+        { id: "p_tbv", label: "P / TBV", enabled: false, weight: 0, target_multiple: ptbvMult },
         { id: "street_anchor", label: "Street Consensus", enabled: true, weight: 10, target_multiple: null },
       ],
       recommended_bear_spread_pct: 16,
@@ -1280,11 +1294,17 @@ function buildPtBuilderContext(st: AlphaDemoState, symbol: string): PtBuilderCon
     haircut_note: seed.cycle_risk === "Elevated" ? "Cycle normalization buffer" : "",
     thesis_note: seed.summary,
     fcf_per_share: seed.fcf_ps,
-    fcf_source: "NTM Consensus FCF",
+    fcf_source: "NTM",
     ntm_eps: seed.ntm_eps,
-    eps_source: "Forward NTM EPS",
+    eps_source: "NTM",
     ebitda_per_share: seed.ebitda_ps,
-    ebitda_source: "Forward NTM EBITDA",
+    ebitda_source: "NTM",
+    revenue_per_share: revPs,
+    revenue_source: "NTM",
+    tbv_per_share: tbvPs,
+    tbv_source: "TTM Fallback",
+    subtract_sbc_from_fcf: false,
+    sbc_per_share: sbcPs,
     net_debt_per_share: seed.net_debt_ps,
     street_target: seed.street_pt,
     methods: matchedPreset.methods,
@@ -1304,7 +1324,8 @@ function buildPtBuilderContext(st: AlphaDemoState, symbol: string): PtBuilderCon
     algoPt,
     defaultInputs.cyclical_haircut_pct,
     prof.min_upside_to_base_pct ?? 18,
-    prof.min_asymmetry_rr ?? 1.75
+    prof.min_asymmetry_rr ?? 1.75,
+    stock.eps_growth_fwd ?? null
   );
 
   return {
@@ -1351,26 +1372,80 @@ function buildPtBuilderContext(st: AlphaDemoState, symbol: string): PtBuilderCon
     macro_sector_stance: seed.sector === "Technology" || seed.sector === "Healthcare" ? "tailwind" : "neutral",
     macro_mos_suggested_pct: 2,
     macro_mos_reason: "Reflation (+2%)",
+    street_low: Math.round(seed.street_pt * 0.84 * 100) / 100,
+    street_high: Math.round(seed.street_pt * 1.18 * 100) / 100,
+    street_analyst_count: 28,
+    sbc_per_share: sbcPs,
+    sbc_pct_of_fcf: sbcPct,
+    auto_hydrated: true,
+    multiple_anchors: {
+      fcf_multiple: {
+        current: Math.round((price / Math.max(0.5, seed.fcf_ps)) * 10) / 10,
+        peer: Math.round(rawGroup.median_pcf * 1.15 * 10) / 10,
+        hist_5y: Math.round((price / Math.max(0.5, seed.fcf_ps)) * 0.94 * 10) / 10,
+      },
+      forward_pe: {
+        current: Math.round(seed.pe_fwd * 10) / 10,
+        peer: rawGroup.median_pe,
+        hist_5y: Math.round(seed.pe_fwd * 0.92 * 10) / 10,
+      },
+      ev_ebitda: {
+        current: Math.round(((price + seed.net_debt_ps) / Math.max(0.5, seed.ebitda_ps)) * 10) / 10,
+        peer: rawGroup.median_ev_ebitda,
+        hist_5y: Math.round(((price + seed.net_debt_ps) / Math.max(0.5, seed.ebitda_ps)) * 0.95 * 10) / 10,
+      },
+      ev_sales: {
+        current: Math.round(((price + seed.net_debt_ps) / Math.max(0.5, revPs)) * 100) / 100,
+        peer: evsMult,
+        hist_5y: Math.round(((price + seed.net_debt_ps) / Math.max(0.5, revPs)) * 0.9 * 100) / 100,
+      },
+      p_tbv: {
+        current: Math.round((price / Math.max(0.5, tbvPs)) * 100) / 100,
+        peer: ptbvMult,
+        hist_5y: Math.round((price / Math.max(0.5, tbvPs)) * 0.93 * 100) / 100,
+      },
+    },
     raw_peer_group: rawGroup,
     peer_groups: PEER_GROUPS,
     metrics: {
       fcf_per_share: {
         value: seed.fcf_ps,
-        source: "NTM Consensus FCF",
-        note: "Demo institutional consensus estimate",
-        candidates: [{ label: "NTM Consensus FCF", value: seed.fcf_ps, source: "NTM", note: "Forward 12M" }],
+        source: "NTM",
+        note: "Demo institutional consensus FCF",
+        candidates: [
+          { label: `Forward FCF/sh ($${seed.fcf_ps.toFixed(2)})`, value: seed.fcf_ps, source: "NTM", note: "Forward 12M" },
+          { label: `3Y Avg Norm FCF/sh ($${(seed.fcf_ps * 0.85).toFixed(2)})`, value: Math.round(seed.fcf_ps * 0.85 * 100) / 100, source: "Normalized", note: "3Y Normalized" },
+        ],
       },
       ntm_eps: {
         value: seed.ntm_eps,
-        source: "Forward NTM EPS",
+        source: "NTM",
         note: "Blend of next-4-quarters analyst estimates",
-        candidates: [{ label: "Forward NTM EPS", value: seed.ntm_eps, source: "NTM", note: "Consensus" }],
+        candidates: [{ label: `Forward NTM EPS ($${seed.ntm_eps.toFixed(2)})`, value: seed.ntm_eps, source: "NTM", note: "Consensus" }],
       },
       ebitda_per_share: {
         value: seed.ebitda_ps,
-        source: "Forward NTM EBITDA",
+        source: "NTM",
         note: "Operating cash-generation baseline",
-        candidates: [{ label: "Forward NTM EBITDA", value: seed.ebitda_ps, source: "NTM", note: "Consensus" }],
+        candidates: [{ label: `Forward NTM EBITDA ($${seed.ebitda_ps.toFixed(2)})`, value: seed.ebitda_ps, source: "NTM", note: "Consensus" }],
+      },
+      revenue_per_share: {
+        value: revPs,
+        source: "NTM",
+        note: "Trailing/Forward revenue per share",
+        candidates: [{ label: `Forward Rev/sh ($${revPs.toFixed(2)})`, value: revPs, source: "NTM", note: "Consensus" }],
+      },
+      tbv_per_share: {
+        value: tbvPs,
+        source: "TTM Fallback",
+        note: "Tangible book / book value per share",
+        candidates: [{ label: `Book/TBV/sh ($${tbvPs.toFixed(2)})`, value: tbvPs, source: "TTM Fallback", note: "Latest balance sheet" }],
+      },
+      street_target: {
+        value: seed.street_pt,
+        source: "Street Consensus",
+        note: `Mean of 28 analysts ($${(seed.street_pt * 0.84).toFixed(0)}–$${(seed.street_pt * 1.18).toFixed(0)})`,
+        candidates: [{ label: `Wall Street Mean ($${seed.street_pt.toFixed(2)})`, value: seed.street_pt, source: "Street Consensus", note: "Consensus" }],
       },
     },
     net_debt_per_share: seed.net_debt_ps,
@@ -1599,8 +1674,12 @@ export function handleStocksDemoRequest(req: DemoParsedRequest): unknown | undef
   }
   if (path === "/api/benchmarks") {
     return [
-      { ...seedToStock(seedFor("MSFT")), symbol: "SPY", name: "SPDR S&P 500 ETF Trust", sector: "Index", industry: "Large Blend", is_benchmark: 1, in_watchlist: 0, price: 602.45, change_pct: 0.0048, composite_score: 72 },
-      { ...seedToStock(seedFor("NVDA")), symbol: "QQQ", name: "Invesco QQQ Trust", sector: "Index", industry: "Large Growth", is_benchmark: 1, in_watchlist: 0, price: 524.18, change_pct: 0.0082, composite_score: 75 },
+      { ...seedToStock(seedFor("MSFT")), symbol: "SPX:IND", name: "S&P 500", sector: "Index", industry: "Large Blend", is_benchmark: 1, in_watchlist: 0, price: 6024.5, change_pct: 0.0048, composite_score: 72 },
+      { ...seedToStock(seedFor("NVDA")), symbol: "COMP:IND", name: "Nasdaq Composite", sector: "Index", industry: "Large Growth", is_benchmark: 1, in_watchlist: 0, price: 19482.15, change_pct: 0.0082, composite_score: 75 },
+      { ...seedToStock(seedFor("MSFT")), symbol: "DJI", name: "Dow Jones Industrial Average", sector: "Index", industry: "Large Value", is_benchmark: 1, in_watchlist: 0, price: 43820.4, change_pct: 0.0036, composite_score: 70 },
+      { ...seedToStock(seedFor("MSFT")), symbol: "BTC-USD", name: "Bitcoin", sector: "Crypto", industry: "Digital Asset", is_benchmark: 1, in_watchlist: 0, price: 94250, change_pct: 0.0135, composite_score: null },
+      { ...seedToStock(seedFor("XOM")), symbol: "GC=F", name: "Gold", sector: "Commodity", industry: "Precious Metals", is_benchmark: 1, in_watchlist: 0, price: 2684.3, change_pct: 0.0031, composite_score: null },
+      { ...seedToStock(seedFor("XOM")), symbol: "CL=F", name: "WTI Crude Oil", sector: "Commodity", industry: "Energy Futures", is_benchmark: 1, in_watchlist: 0, price: 70.15, change_pct: -0.0064, composite_score: null },
     ];
   }
 
@@ -1654,6 +1733,9 @@ export function handleStocksDemoRequest(req: DemoParsedRequest): unknown | undef
   }
   if (path === "/api/stocks/refresh" || path === "/api/stocks/refresh-prices" || path === "/api/stocks/refresh-valuations") {
     return { refreshed: st.stocks.length, failed: 0, symbols: st.stocks.map((s) => s.symbol), mode: "demo_snapshot" };
+  }
+  if (path === "/api/stocks/recalc-baseline-pts" && method === "POST") {
+    return { recalculated: st.stocks.filter((s) => !s.is_benchmark && !s.model_pt_is_custom).length };
   }
 
   // Tactical signals

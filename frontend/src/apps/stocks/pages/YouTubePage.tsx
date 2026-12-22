@@ -19,6 +19,7 @@ import {
   Youtube,
 } from "lucide-react";
 import { api } from "../api";
+import { DarkSelect } from "../components/DarkSelect";
 import type { PreBuyItem, PreBuyStage, YouTubeAnalysis, YouTubeFeedResponse } from "../types";
 
 interface Props {
@@ -458,25 +459,31 @@ export const YouTubePage: React.FC<Props> = ({
       {/* Unified Filter Bar */}
       <div className="bg-[#0d1424] border border-slate-800 rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2">
-          <select
+          <DarkSelect
             value={selectedChannelId}
-            onChange={(e) => setSelectedChannelId(e.target.value)}
-            className="px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-xs text-slate-100 focus:outline-none focus:border-cyan-500"
-          >
-            <option value="ALL">All Channels ({data.videos.length})</option>
-            {[...data.channels]
-              .sort((a, b) => a.name.localeCompare(b.name))
-              .map((ch) => (
-                <option key={ch.channel_id} value={ch.channel_id}>
-                  {ch.name} ({channelCounts.get(ch.channel_id) ?? 0})
-                </option>
-              ))}
-            {hasAdHoc && (
-              <option value="__adhoc__">
-                Saved / Ad-Hoc ({channelCounts.get("__adhoc__") ?? 0})
-              </option>
-            )}
-          </select>
+            onChange={(val) => setSelectedChannelId(val)}
+            ariaLabel="Filter by channel"
+            searchable={data.channels.length > 8}
+            buttonClassName="px-3 py-1.5 text-xs text-slate-100 min-w-[180px]"
+            menuClassName="w-64"
+            options={[
+              { value: "ALL", label: `All Channels (${data.videos.length})` },
+              ...[...data.channels]
+                .sort((a, b) => a.name.localeCompare(b.name))
+                .map((ch) => ({
+                  value: ch.channel_id,
+                  label: `${ch.name} (${channelCounts.get(ch.channel_id) ?? 0})`,
+                })),
+              ...(hasAdHoc
+                ? [
+                    {
+                      value: "__adhoc__",
+                      label: `Saved / Ad-Hoc (${channelCounts.get("__adhoc__") ?? 0})`,
+                    },
+                  ]
+                : []),
+            ]}
+          />
 
           <button
             type="button"

@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowLeft, Briefcase, GitCompare, Layers, Search, Target } from "lucide-react";
+import { ArrowLeft, Check, ChevronDown, GitCompare, Layers, Search, Target } from "lucide-react";
 import type { PreBuyItem, StockSummary } from "../types";
 import { canonicalSector, fmtCompact, fmtPct, fmtPrice, scoreTextColor } from "../utils/format";
 
@@ -15,11 +15,13 @@ interface Props {
   onOpenTickerLab?: (symbol: string) => void;
 }
 
+type PositionFocus = "all" | "owned" | "prebuy";
+
 interface HeatmapPrefs {
   universe: string;
   lens: HeatmapLens;
   sizeMode: SizeMode;
-  focusPositions: boolean;
+  positionFocus: PositionFocus;
 }
 
 const PREFS_KEY = "alpha_heatmap_prefs_v1";
@@ -28,14 +30,20 @@ const DEFAULT_PREFS: HeatmapPrefs = {
   universe: "sp500",
   lens: "change_1d",
   sizeMode: "market_cap",
-  focusPositions: false,
+  positionFocus: "all",
 };
 
 function loadPrefs(): HeatmapPrefs {
   try {
     const raw = window.localStorage.getItem(PREFS_KEY);
     if (!raw) return DEFAULT_PREFS;
-    const p = JSON.parse(raw) as Partial<HeatmapPrefs>;
+    const p = JSON.parse(raw) as Partial<HeatmapPrefs> & { focusPositions?: boolean };
+    const positionFocus: PositionFocus =
+      p.positionFocus === "owned" || p.positionFocus === "prebuy"
+        ? p.positionFocus
+        : p.focusPositions
+        ? "owned"
+        : "all";
     return {
       universe: typeof p.universe === "string" && p.universe ? p.universe : "sp500",
       lens:
@@ -46,7 +54,7 @@ function loadPrefs(): HeatmapPrefs {
           ? p.lens
           : "change_1d",
       sizeMode: p.sizeMode === "equal" ? "equal" : "market_cap",
-      focusPositions: Boolean(p.focusPositions),
+      positionFocus,
     };
   } catch {
     return DEFAULT_PREFS;
@@ -306,7 +314,11 @@ interface HoveredTile {
   h: number;
 }
 
-const MAP_HEIGHT = 660;
+function computeViewportMapHeight(): number {
+  if (typeof window === "undefined") return 640;
+  return Math.max(540, Math.min(860, Math.round(window.innerHeight - 235)));
+}
+
 const SECTOR_HEADER_H = 22;
 
 export const MarketHeatmap: React.FC<Props> = ({
@@ -321,11 +333,14 @@ export const MarketHeatmap: React.FC<Props> = ({
   const [universe, setUniverse] = useState<string>(initialPrefs.universe);
   const [lens, setLens] = useState<HeatmapLens>(initialPrefs.lens);
   const [sizeMode, setSizeMode] = useState<SizeMode>(initialPrefs.sizeMode);
-  const [focusPositions, setFocusPositions] = useState<boolean>(initialPrefs.focusPositions);
+  const [positionFocus, setPositionFocus] = useState<PositionFocus>(initialPrefs.positionFocus);
   const [selectedSector, setSelectedSector] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [hovered, setHovered] = useState<HoveredTile | null>(null);
+  const [universeOpen, setUniverseOpen] = useState(false);
+  const [mapHeight, setMapHeight] = useState<number>(() => computeViewportMapHeight());
 
+  const universeRef = useRef<HTMLDivElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [mapWidth, setMapWidth] = useState<number>(1100);
   const lastWidthRef = useRef<number>(0);
@@ -335,12 +350,46 @@ export const MarketHeatmap: React.FC<Props> = ({
     try {
       window.localStorage.setItem(
         PREFS_KEY,
-        JSON.stringify({ universe, lens, sizeMode, focusPositions })
+        JSON.stringify({ universe, lens, sizeMode, positionFocus })
       );
     } catch {
       // Ignore storage failures
     }
-  }, [universe, lens, sizeMode, focusPositions]);
+  }, [universe, lens, sizeMode, positionFocus]);
+
+  useEffect(() => {
+    if (!universeOpen) return;
+    const onMouseDown = (e: MouseEvent) => {
+      if (universeRef.current && !universeRef.current.contains(e.target as Node)) {
+        setUniverseOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setUniverseOpen(false);
+    };
+    document.addEventListener("mousedown", onMouseDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onMouseDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [universeOpen]);
+
+  useEffect(() => {
+    let resizeRaf: number | null = null;
+    const onResize = () => {
+      if (resizeRaf !== null) return;
+      resizeRaf = window.requestAnimationFrame(() => {
+        resizeRaf = null;
+        setMapHeight(computeViewportMapHeight());
+      });
+    };
+    window.addEventListener("resize", onResize);
+    return () => {
+      window.removeEventListener("resize", onResize);
+      if (resizeRaf !== null) window.cancelAnimationFrame(resizeRaf);
+    };
+  }, []);
 
   useEffect(() => {
     const el = containerRef.current;
@@ -526,7 +575,7 @@ export const MarketHeatmap: React.FC<Props> = ({
       }
     }
 
-    const topNodes = squarify(Array.from(buckets.values()), 0, 0, mapWidth, MAP_HEIGHT);
+    const topNodes = squarify(Array.from(buckets.values()), 0, 0, mapWidth, mapHeight);
 
     return topNodes.map((gNode) => {
       const b = gNode.item;
@@ -548,7 +597,25 @@ export const MarketHeatmap: React.FC<Props> = ({
         tiles,
       };
     });
-  }, [activeStocks, mapWidth, selectedSector, sizeMode, fallbackCap, lens]);
+  }, [activeStocks, mapWidth, mapHeight, selectedSector, sizeMode, fallbackCap, lens]);
+
+  const lensOutliers = useMemo(() => {
+    const scored = activeStocks
+      .map((s) => ({ stock: s, val: getMetricValue(s, lens) }))
+      .filter((x): x is { stock: StockSummary; val: number } => x.val !== null && !Number.isNaN(x.val));
+    if (scored.length === 0) return { leaders: [] as Array<{ stock: StockSummary; val: number }>, laggards: [] as Array<{ stock: StockSummary; val: number }> };
+    const desc = [...scored].sort((a, b) => b.val - a.val);
+    const leaders = desc.slice(0, 5);
+    const leaderSyms = new Set(leaders.map((x) => x.stock.symbol));
+    const laggards = [...scored]
+      .sort((a, b) => a.val - b.val)
+      .filter((x) => !leaderSyms.has(x.stock.symbol))
+      .slice(0, 5);
+    return { leaders, laggards };
+  }, [activeStocks, lens]);
+
+  const activeUniverseLabel =
+    universeOptions.find((o) => o.id === universe)?.label ?? "S&P 500";
 
   const cleanQuery = query.trim().toLowerCase();
 
@@ -579,27 +646,58 @@ export const MarketHeatmap: React.FC<Props> = ({
   }, [lens]);
 
   return (
-    <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-4 space-y-3">
-      {/* Top Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-800">
-            <Layers className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-            <select
-              value={universe}
-              onChange={(e) => {
-                setUniverse(e.target.value);
-                setHovered(null);
-              }}
+    <div className="bg-[#0d1424] border border-slate-800 rounded-xl p-3.5 space-y-2.5">
+      {/* Single-Row Compact Toolbar */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {/* Custom Dark Universe Popover */}
+          <div ref={universeRef} className="relative">
+            <button
+              type="button"
+              onClick={() => setUniverseOpen((v) => !v)}
               aria-label="Heatmap Universe"
-              className="bg-transparent text-xs font-semibold text-slate-200 focus:outline-none cursor-pointer pr-1"
+              aria-expanded={universeOpen}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-950 border text-[11.5px] font-semibold text-slate-200 transition ${
+                universeOpen
+                  ? "border-cyan-500/60 text-cyan-200"
+                  : "border-slate-800 hover:border-slate-700"
+              }`}
             >
-              {universeOptions.map((opt) => (
-                <option key={opt.id} value={opt.id} className="bg-slate-900 text-slate-100">
-                  {opt.label}
-                </option>
-              ))}
-            </select>
+              <Layers className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+              <span className="whitespace-nowrap">{activeUniverseLabel}</span>
+              <ChevronDown
+                className={`w-3.5 h-3.5 text-slate-400 transition-transform ${
+                  universeOpen ? "rotate-180" : ""
+                }`}
+              />
+            </button>
+
+            {universeOpen && (
+              <div className="absolute left-0 top-full mt-1.5 w-60 rounded-xl bg-[#0d1424] border border-slate-700 shadow-2xl shadow-black/80 p-1 z-40">
+                {universeOptions.map((opt) => {
+                  const selected = opt.id === universe;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => {
+                        setUniverse(opt.id);
+                        setHovered(null);
+                        setUniverseOpen(false);
+                      }}
+                      className={`w-full px-2.5 py-1.5 rounded-lg text-left text-xs flex items-center justify-between gap-2 transition ${
+                        selected
+                          ? "bg-cyan-500/15 text-cyan-200 font-semibold"
+                          : "text-slate-300 hover:bg-slate-800/80"
+                      }`}
+                    >
+                      <span className="truncate">{opt.label}</span>
+                      {selected && <Check className="w-3.5 h-3.5 text-cyan-400 shrink-0" />}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
           <div className="inline-flex items-center rounded-lg border border-slate-800 bg-slate-950 p-0.5">
@@ -608,7 +706,7 @@ export const MarketHeatmap: React.FC<Props> = ({
                 key={opt.id}
                 type="button"
                 onClick={() => setLens(opt.id)}
-                className={`px-2.5 py-1 rounded-md text-xs font-semibold transition ${
+                className={`px-2 py-1 rounded-md text-[11px] font-semibold transition whitespace-nowrap ${
                   lens === opt.id
                     ? "bg-cyan-500 text-slate-950"
                     : "text-slate-400 hover:text-slate-200"
@@ -623,7 +721,7 @@ export const MarketHeatmap: React.FC<Props> = ({
             <button
               type="button"
               onClick={() => setSizeMode("market_cap")}
-              className={`px-2 py-1 rounded-md text-[11px] font-semibold transition ${
+              className={`px-2 py-1 rounded-md text-[11px] font-semibold transition whitespace-nowrap ${
                 sizeMode === "market_cap"
                   ? "bg-slate-800 text-cyan-300"
                   : "text-slate-500 hover:text-slate-300"
@@ -635,7 +733,7 @@ export const MarketHeatmap: React.FC<Props> = ({
             <button
               type="button"
               onClick={() => setSizeMode("equal")}
-              className={`px-2 py-1 rounded-md text-[11px] font-semibold transition ${
+              className={`px-2 py-1 rounded-md text-[11px] font-semibold transition whitespace-nowrap ${
                 sizeMode === "equal"
                   ? "bg-slate-800 text-cyan-300"
                   : "text-slate-500 hover:text-slate-300"
@@ -647,31 +745,15 @@ export const MarketHeatmap: React.FC<Props> = ({
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setFocusPositions((v) => !v)}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition ${
-              focusPositions
-                ? "bg-emerald-500/15 border-emerald-500/45 text-emerald-300"
-                : "bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200"
-            }`}
-            title="Highlight Portfolio holdings and Pre-Buy staged stocks"
-          >
-            <Briefcase className="w-3.5 h-3.5" />
-            My Positions
-          </button>
-
-          <div className="relative">
-            <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              type="text"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Find ticker..."
-              className="w-32 focus:w-44 transition-all pl-8 pr-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-800 text-xs text-slate-200 placeholder:text-slate-600 focus:outline-none focus:border-cyan-500"
-            />
-          </div>
+        <div className="relative">
+          <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <input
+            type="text"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Find ticker..."
+            className="w-32 focus:w-44 transition-all pl-8 pr-2.5 py-1 rounded-lg bg-slate-950 border border-slate-800 text-[11.5px] text-slate-200 placeholder:text-slate-600 focus:outline-none focus:border-cyan-500"
+          />
         </div>
       </div>
 
@@ -722,18 +804,40 @@ export const MarketHeatmap: React.FC<Props> = ({
           {(stats.ownedCnt > 0 || stats.prebuyCnt > 0) && (
             <>
               <span className="text-slate-600">·</span>
-              <span className="inline-flex items-center gap-2">
+              <span className="inline-flex items-center gap-1.5">
                 {stats.ownedCnt > 0 && (
-                  <span className="inline-flex items-center gap-1 text-emerald-300">
-                    <span className="w-2 h-2 rounded-full bg-emerald-400" />
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setPositionFocus((prev) => (prev === "owned" ? "all" : "owned"))
+                    }
+                    title="Click to spotlight only your Portfolio holdings"
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border font-semibold transition ${
+                      positionFocus === "owned"
+                        ? "bg-emerald-500/20 border-emerald-400/70 text-emerald-200"
+                        : "bg-slate-950/70 border-slate-800 text-emerald-300/90 hover:border-emerald-500/45"
+                    }`}
+                  >
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
                     {stats.ownedCnt} Owned
-                  </span>
+                  </button>
                 )}
                 {stats.prebuyCnt > 0 && (
-                  <span className="inline-flex items-center gap-1 text-cyan-300">
-                    <span className="w-2 h-2 rounded-full bg-cyan-400" />
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setPositionFocus((prev) => (prev === "prebuy" ? "all" : "prebuy"))
+                    }
+                    title="Click to spotlight only Pre-Buy staged candidates"
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border font-semibold transition ${
+                      positionFocus === "prebuy"
+                        ? "bg-cyan-500/20 border-cyan-400/70 text-cyan-200"
+                        : "bg-slate-950/70 border-slate-800 text-cyan-300/90 hover:border-cyan-500/45"
+                    }`}
+                  >
+                    <span className="w-1.5 h-1.5 rounded-full bg-cyan-400" />
                     {stats.prebuyCnt} Pre-Buy
-                  </span>
+                  </button>
                 )}
               </span>
             </>
@@ -765,7 +869,7 @@ export const MarketHeatmap: React.FC<Props> = ({
       <div
         ref={containerRef}
         className="relative w-full rounded-lg overflow-hidden border border-slate-800 bg-slate-950 select-none"
-        style={{ height: MAP_HEIGHT, contain: "layout paint" }}
+        style={{ height: mapHeight, contain: "layout paint" }}
         onMouseLeave={() => setHovered(null)}
       >
         {activeStocks.length === 0 ? (
@@ -863,7 +967,9 @@ export const MarketHeatmap: React.FC<Props> = ({
                   !cleanQuery ||
                   s.symbol.toLowerCase().includes(cleanQuery) ||
                   (s.name ?? "").toLowerCase().includes(cleanQuery);
-                const dimmedByPos = focusPositions && !isOwned && !isPrebuy;
+                const dimmedByPos =
+                  (positionFocus === "owned" && !isOwned) ||
+                  (positionFocus === "prebuy" && !isPrebuy);
                 const dimmed = dimmedByPos || !matchesSearch;
 
                 const showSymbolAndVal = t.w >= 46 && t.h >= 30;
@@ -958,7 +1064,7 @@ export const MarketHeatmap: React.FC<Props> = ({
           const left = placeLeft
             ? Math.max(8, hovered.x - tipW - 8)
             : Math.min(mapWidth - tipW - 8, hovered.x + hovered.w + 8);
-          const top = Math.max(8, Math.min(MAP_HEIGHT - tipH - 8, hovered.y));
+          const top = Math.max(8, Math.min(mapHeight - tipH - 8, hovered.y));
 
           return (
             <div
@@ -1046,6 +1152,49 @@ export const MarketHeatmap: React.FC<Props> = ({
           );
         })()}
       </div>
+
+      {/* Lens Outliers Strip (Top 5 Leaders / Laggards) */}
+      {(lensOutliers.leaders.length > 0 || lensOutliers.laggards.length > 0) && (
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] pt-0.5 px-0.5">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-[10px] uppercase tracking-wider font-semibold text-emerald-400/90 mr-0.5">
+              Top
+            </span>
+            {lensOutliers.leaders.map(({ stock: s, val }) => (
+              <button
+                key={`lead-${s.symbol}`}
+                type="button"
+                onClick={() => onSelectStock?.(s.symbol)}
+                title={`${s.name || s.symbol} — Open terminal`}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/10 border border-emerald-500/30 hover:border-emerald-400 text-emerald-200 font-semibold tabular-nums transition"
+              >
+                <span>{s.symbol}</span>
+                <span className="text-emerald-300/90">{formatMetricValue(val, lens)}</span>
+              </button>
+            ))}
+          </div>
+
+          {lensOutliers.laggards.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[10px] uppercase tracking-wider font-semibold text-rose-400/90 mr-0.5">
+                Lag
+              </span>
+              {lensOutliers.laggards.map(({ stock: s, val }) => (
+                <button
+                  key={`lag-${s.symbol}`}
+                  type="button"
+                  onClick={() => onSelectStock?.(s.symbol)}
+                  title={`${s.name || s.symbol} — Open terminal`}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-500/10 border border-rose-500/30 hover:border-rose-400 text-rose-200 font-semibold tabular-nums transition"
+                >
+                  <span>{s.symbol}</span>
+                  <span className="text-rose-300/90">{formatMetricValue(val, lens)}</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 };

@@ -573,17 +573,22 @@ def init_schema(conn: sqlite3.Connection) -> None:
             [(cid, name, handle, cat, now_iso) for cid, name, handle, cat in DEFAULT_YOUTUBE_CHANNELS],
         )
 
-    # Ensure BTC-USD benchmark exists on already-seeded databases without blocking fresh lifespan seeding
+    # Ensure core macro benchmark tickers exist on already-seeded databases without blocking fresh lifespan seeding
     existing_stocks = conn.execute("SELECT COUNT(*) AS cnt FROM stocks").fetchone()["cnt"]
     if existing_stocks > 0 and "yahoo_symbol" in cols:
         now_iso = datetime.now(timezone.utc).isoformat()
-        conn.execute(
+        conn.executemany(
             """
             INSERT OR IGNORE INTO stocks (
                 symbol, yahoo_symbol, name, is_benchmark, in_watchlist, notes, data_source, last_updated
-            ) VALUES ('BTC-USD', 'BTC-USD', 'Bitcoin', 1, 0, '', 'sp500_seed', ?)
+            ) VALUES (?, ?, ?, 1, 0, '', 'sp500_seed', ?)
             """,
-            (now_iso,),
+            [
+                ("SPX:IND", "^GSPC", "S&P 500", now_iso),
+                ("BTC-USD", "BTC-USD", "Bitcoin", now_iso),
+                ("GC=F", "GC=F", "Gold", now_iso),
+                ("CL=F", "CL=F", "WTI Crude Oil", now_iso),
+            ],
         )
 
 

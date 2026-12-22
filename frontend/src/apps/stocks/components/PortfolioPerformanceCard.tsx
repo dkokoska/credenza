@@ -13,6 +13,7 @@ import {
   YAxis,
 } from "recharts";
 import { api } from "../api";
+import { DarkSelect } from "./DarkSelect";
 import type { PortfolioHistoryResponse } from "../types";
 
 interface Props {
@@ -98,16 +99,18 @@ export const PortfolioPerformanceCard: React.FC<Props> = ({
             </button>
           </div>
 
-          <select
+          <DarkSelect
             value={mode}
-            onChange={(e) => setMode(e.target.value as "auto" | "snapshots" | "backfill")}
-            aria-label="History mode"
-            className="px-2 py-1 rounded-lg bg-slate-950 border border-slate-800 text-slate-300 text-[11px]"
-          >
-            <option value="auto">Auto History</option>
-            <option value="backfill">Backfill Holdings</option>
-            <option value="snapshots">Daily Snapshots</option>
-          </select>
+            onChange={(val) => setMode(val as "auto" | "snapshots" | "backfill")}
+            ariaLabel="History mode"
+            align="right"
+            buttonClassName="px-2 py-1 text-[11px] text-slate-300 border-slate-800"
+            options={[
+              { value: "auto", label: "Auto History" },
+              { value: "backfill", label: "Backfill Holdings" },
+              { value: "snapshots", label: "Daily Snapshots" },
+            ]}
+          />
 
           <div className="inline-flex rounded-lg bg-slate-950 border border-slate-800 p-0.5">
             {PERIODS.map((p) => (

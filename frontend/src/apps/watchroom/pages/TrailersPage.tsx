@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { ExternalLink, Film, Plus, RefreshCw, Trash2, Tv, Users } from "lucide-react";
+import { ExternalLink, Film, MonitorPlay, Plus, RefreshCw, Trash2, Tv, Users } from "lucide-react";
+import { pingCompanionDock, sendVideoToCompanionDock } from "../../../core/desk/deskVideoBridge";
 import { formatRelativeTime, serviceBadgeCls, serviceLabel, watchroomApi } from "../api";
+import { WatchroomTrailerModal } from "../components/WatchroomTrailerModal";
 import type { SubscriptionItem, TrailerItem, TrailersResponse, TvDeviceItem } from "../types";
 
 interface Props {
@@ -37,8 +39,28 @@ export const TrailersPage: React.FC<Props> = ({ subscriptions, activeTv }) => {
   );
 
   useEffect(() => {
+    pingCompanionDock();
+  }, []);
+
+  useEffect(() => {
     void loadTrailers(false);
   }, [loadTrailers]);
+
+  const handleQuickDock = (t: TrailerItem) => {
+    const watchUrl = t.video_url || `https://www.youtube.com/watch?v=${t.video_id}`;
+    const res = sendVideoToCompanionDock({
+      url: watchUrl,
+      title: t.title,
+      channel_name: t.channel_name,
+      source: "youtube",
+      thumbnail_url: t.thumbnail_url ?? null,
+    });
+    if (res === "blocked") {
+      setTvMsg("Popup blocked — allow popups for Credenza to open Companion Dock.");
+    } else {
+      setTvMsg(res === "sent" ? `Sent "${t.title}" to Companion Dock.` : `Opened "${t.title}" in Companion Dock.`);
+    }
+  };
 
   const handleAddChannel = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -187,39 +209,14 @@ export const TrailersPage: React.FC<Props> = ({ subscriptions, activeTv }) => {
         </div>
       )}
 
-      {/* Selected Inline Trailer Player */}
+      {/* Moveable Floating Trailer Popout */}
       {selectedTrailer && (
-        <div className="bg-[#0d1424] border border-violet-500/40 rounded-xl p-4 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="text-sm font-semibold text-slate-100">{selectedTrailer.title}</div>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => void handlePlayOnTv(selectedTrailer)}
-                className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-500/40 text-cyan-200 text-xs font-semibold"
-              >
-                <Tv className="w-3.5 h-3.5" />
-                Play on {activeTv ? activeTv.name : "TV"}
-              </button>
-              <button
-                type="button"
-                onClick={() => setSelectedTrailer(null)}
-                className="px-2.5 py-1 rounded-lg bg-slate-800 text-xs text-slate-300"
-              >
-                Close
-              </button>
-            </div>
-          </div>
-          <div className="aspect-video max-h-[440px] w-full rounded-lg overflow-hidden bg-black">
-            <iframe
-              title={selectedTrailer.title}
-              src={`https://www.youtube.com/embed/${selectedTrailer.video_id}?autoplay=1`}
-              className="w-full h-full"
-              allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-              allowFullScreen
-            />
-          </div>
-        </div>
+        <WatchroomTrailerModal
+          trailer={selectedTrailer}
+          activeTv={activeTv}
+          onPlayOnTv={(t) => void handlePlayOnTv(t)}
+          onClose={() => setSelectedTrailer(null)}
+        />
       )}
 
       {/* Trailer Cards */}
@@ -259,7 +256,7 @@ export const TrailersPage: React.FC<Props> = ({ subscriptions, activeTv }) => {
               </div>
             </div>
 
-            <div className="px-3.5 pb-3.5 flex items-center gap-2 text-xs">
+            <div className="px-3.5 pb-3.5 flex items-center gap-1.5 text-xs">
               <button
                 type="button"
                 onClick={() => setSelectedTrailer(t)}
@@ -269,17 +266,26 @@ export const TrailersPage: React.FC<Props> = ({ subscriptions, activeTv }) => {
               </button>
               <button
                 type="button"
+                onClick={() => handleQuickDock(t)}
+                title="Play trailer in Companion Dock"
+                className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-violet-200"
+              >
+                <MonitorPlay className="w-3.5 h-3.5" />
+                Dock
+              </button>
+              <button
+                type="button"
                 onClick={() => void handlePlayOnTv(t)}
                 title={`Open trailer in YouTube on ${activeTv ? activeTv.name : "TV"}`}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-cyan-300"
+                className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-cyan-300"
               >
                 <Tv className="w-3.5 h-3.5" />
-                Cast TV
+                TV
               </button>
               <a
                 href={t.video_url}
                 target="_blank"
-                rel="noreferrer"
+                rel="noopener noreferrer"
                 title="Open on YouTube"
                 className="p-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300"
               >

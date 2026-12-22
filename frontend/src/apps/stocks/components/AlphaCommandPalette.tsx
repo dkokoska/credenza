@@ -26,6 +26,7 @@ const ALPHA_VIEWS: Array<{ id: string; title: string; subtitle: string; hash: st
   { id: "prebuy", title: "Antechamber", subtitle: "Pre-buy staging & entry zones", hash: "#/prebuy", chord: "g a" },
   { id: "endgame", title: "Endgame", subtitle: "Retirement & withdrawal simulator", hash: "#/endgame", chord: "g e" },
   { id: "markets", title: "Market Pulse", subtitle: "Indices, futures, sentiment & tape", hash: "#/markets", chord: "g m" },
+  { id: "heatmap", title: "S&P 500 Heatmap", subtitle: "Cap-weighted sector treemap & lenses", hash: "#/heatmap", chord: "" },
   { id: "macro", title: "Macro Horizon", subtitle: "Cycle quadrant & divergences", hash: "#/macro", chord: "" },
   { id: "news", title: "Media Coverage", subtitle: "Market news, SEC filings & YouTube", hash: "#/news", chord: "g n" },
   { id: "compare", title: "Comparison Tool", subtitle: "Side-by-side peer metrics", hash: "#/compare", chord: "" },

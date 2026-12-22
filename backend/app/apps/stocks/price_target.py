@@ -30,6 +30,21 @@ def _is_valid_price_to_cf(pcf: Optional[float], forward_pe: Optional[float]) -> 
     return True
 
 
+def _is_valid_adr_eps(
+    eps: Optional[float],
+    current_price: float,
+    forward_pe: Optional[float],
+) -> bool:
+    """Reject foreign-currency EPS values on ADRs (e.g., TWD/JPY/CNY vs USD quote)."""
+    if eps is None or eps <= 0:
+        return False
+    if current_price > 0 and forward_pe is not None and forward_pe > 2.0:
+        usd_fwd_eps = current_price / forward_pe
+        if usd_fwd_eps > 0 and (eps > usd_fwd_eps * 2.5 or eps < usd_fwd_eps * 0.20):
+            return False
+    return True
+
+
 def _get_sector_peer_median_pe(
     conn: sqlite3.Connection,
     symbol: str,
@@ -509,6 +524,18 @@ def _compute_price_target(
             raw_haircut = max(0.45, raw_haircut * 0.88)
         peak_eps_haircut = round(raw_haircut, 4)
 
+    # Sector/industry guardrails against software-style GARP inflation on cyclicals & financials
+    sec_l = str(sector or "").strip().lower()
+    ind_l = str(industry or "").strip().lower()
+    is_financial_inst = (
+        ("financial" in sec_l and not any(k in ind_l for k in ("credit services", "financial data", "stock exchanges")))
+        or any(k in ind_l for k in ("bank", "insurance", "mortgage", "reit", "capital markets", "asset management"))
+    )
+    is_commodity_cyclical = (
+        sec_l in ("energy", "basic materials")
+        or any(k in ind_l for k in ("oil", "gas", "steel", "mining", "metal", "airline", "auto manufacturers", "refining", "coal", "chemicals"))
+    )
+
     # Build up to 4 valuation anchors
     raw_anchors: Dict[str, Dict[str, Any]] = {}
 
@@ -516,8 +543,14 @@ def _compute_price_target(
     next_eps = _safe_float(consensus.get("next_year_eps"))
     cur_eps = _safe_float(consensus.get("cur_year_eps"))
     next_eps_g = _safe_float(consensus.get("next_year_eps_growth"))
+    if not _is_valid_adr_eps(next_eps, current_price, forward_pe):
+        next_eps = None
+    if not _is_valid_adr_eps(cur_eps, current_price, forward_pe):
+        cur_eps = None
     if (next_eps is None or next_eps <= 0) and cur_eps is not None and cur_eps > 0 and next_eps_g is not None:
-        next_eps = cur_eps * (1.0 + _clamp(next_eps_g, -0.40, 0.60))
+        cand_next = cur_eps * (1.0 + _clamp(next_eps_g, -0.40, 0.60))
+        if _is_valid_adr_eps(cand_next, current_price, forward_pe):
+            next_eps = cand_next
     if (next_eps is None or next_eps <= 0) and forward_pe is not None and forward_pe > 0:
         next_eps = current_price / forward_pe
 
@@ -548,10 +581,17 @@ def _compute_price_target(
             rev_factor *= 0.95
 
         g1_mult_cap = 0.05 if peak_eps_haircut < 1.0 else (0.15 if cyclical_mult_factor < 1.0 else 0.30)
-        garp_pe = _clamp(12.0 + _clamp(g1 * 100.0, 0.0, g1_mult_cap * 100.0) * 0.85, 11.0, 36.0)
-        cons_mult = _clamp(0.55 * peer_median_pe + 0.45 * garp_pe, 10.0, 38.0)
+        if is_commodity_cyclical or is_financial_inst:
+            g1_mult_cap = min(g1_mult_cap, 0.08)
+            garp_pe = _clamp(8.0 + _clamp(g1 * 100.0, 0.0, g1_mult_cap * 100.0) * 0.60, 7.0, 16.0)
+            pe_cap = max(6.5, min(peer_median_pe * 1.35, 18.0))
+            cons_mult = _clamp(0.80 * peer_median_pe + 0.20 * garp_pe, 6.5, pe_cap)
+        else:
+            garp_pe = _clamp(12.0 + _clamp(g1 * 100.0, 0.0, g1_mult_cap * 100.0) * 0.85, 11.0, 36.0)
+            pe_cap = min(38.0, max(peer_median_pe * 1.50, 16.0))
+            cons_mult = _clamp(0.55 * peer_median_pe + 0.45 * garp_pe, 10.0, pe_cap)
         if cyclical_mult_factor < 1.0:
-            cons_mult = _clamp(cons_mult * cyclical_mult_factor, 7.0, 38.0)
+            cons_mult = _clamp(cons_mult * cyclical_mult_factor, 6.5, 38.0)
         eff_next_eps = next_eps
         peak_suffix = ""
         if peak_eps_haircut < 1.0:
@@ -575,7 +615,12 @@ def _compute_price_target(
     # Anchor 2: Mid-Cycle Normalized Earnings
     norm_pe = _safe_float(cycle_val.get("normalized_pe"))
     med_om = _safe_float(cycle_val.get("median_op_margin"))
-    if norm_pe is not None and norm_pe > 0 and med_om is not None and med_om > 0:
+    norm_pe_valid = (
+        norm_pe is not None
+        and norm_pe > 0
+        and not (forward_pe is not None and forward_pe > 2.0 and norm_pe < max(3.0, forward_pe * 0.25))
+    )
+    if norm_pe_valid and med_om is not None and med_om > 0:
         mid_eps = current_price / norm_pe
         if peak_eps_haircut < 1.0 and years_analyzed < 5:
             norm_blend = 0.0 if years_analyzed <= 2 else 0.5
@@ -596,7 +641,7 @@ def _compute_price_target(
 
     # Anchor 3: 5Y Multi-Stage Fade DCF
     eps0_is_fwd = False
-    if cur_eps is not None and cur_eps > 0:
+    if _is_valid_adr_eps(cur_eps, current_price, forward_pe):
         eps0: Optional[float] = cur_eps
     elif forward_pe is not None and forward_pe > 0:
         eps0 = current_price / forward_pe
@@ -614,6 +659,10 @@ def _compute_price_target(
             eff_eps0 = eps0 * peak_eps_haircut
             g_y2 = _clamp(g_y2_raw, -0.15, 0.05)
             g_term = 0.04
+        elif is_commodity_cyclical or is_financial_inst:
+            eff_eps0 = eps0
+            g_y2 = _clamp(g_y2_raw, -0.10, 0.08)
+            g_term = 0.035
         else:
             eff_eps0 = eps0
             g_y2 = _clamp(g_y2_raw, -0.10, 0.35)
@@ -635,7 +684,10 @@ def _compute_price_target(
                 g_term,
             ]
         fcf_mult = _clamp(fcf_conv, 0.55, 1.05) if fcf_conv is not None else 0.85
-        term_mult = _clamp(peer_median_pe * 0.85, 12.0, 24.0)
+        if is_commodity_cyclical or is_financial_inst:
+            term_mult = _clamp(peer_median_pe * 0.90, 7.0, 14.0)
+        else:
+            term_mult = _clamp(peer_median_pe * 0.85, 12.0, 24.0)
         if cyclical_mult_factor < 1.0:
             term_mult = _clamp(term_mult * cyclical_mult_factor, 7.5, 24.0)
         if peak_eps_haircut < 1.0:
@@ -660,17 +712,25 @@ def _compute_price_target(
             }
 
     # Anchor 4: Cash Flow & Dividend Total-Return Anchor (Upgrade 2)
+    # Exclude distorted P/CF cash-flow anchor for banks, insurers & asset managers.
     price_to_cf = _safe_float(metrics.get("price_to_cf"))
     yield_fwd = _safe_float(metrics.get("yield_fwd"))
     payout_ratio = _safe_float(metrics.get("payout_ratio"))
-    if _is_valid_price_to_cf(price_to_cf, forward_pe):
+    if (not is_financial_inst) and _is_valid_price_to_cf(price_to_cf, forward_pe):
         assert price_to_cf is not None
         cfps = current_price / price_to_cf
         g1_pcf_cap = 0.05 if peak_eps_haircut < 1.0 else (0.15 if cyclical_mult_factor < 1.0 else 0.25)
-        garp_pcf = _clamp(9.0 + _clamp(g1 * 100.0, 0.0, g1_pcf_cap * 100.0) * 0.65, 8.0, 28.0)
-        target_pcf = _clamp(0.60 * peer_median_pcf + 0.40 * garp_pcf, 7.0, 32.0)
+        if is_commodity_cyclical:
+            g1_pcf_cap = min(g1_pcf_cap, 0.08)
+            garp_pcf = _clamp(6.0 + _clamp(g1 * 100.0, 0.0, g1_pcf_cap * 100.0) * 0.45, 5.0, 12.0)
+            pcf_cap = max(4.5, min(peer_median_pcf * 1.30, 12.0))
+            target_pcf = _clamp(0.80 * peer_median_pcf + 0.20 * garp_pcf, 4.5, pcf_cap)
+        else:
+            garp_pcf = _clamp(9.0 + _clamp(g1 * 100.0, 0.0, g1_pcf_cap * 100.0) * 0.65, 8.0, 28.0)
+            pcf_cap = min(32.0, max(peer_median_pcf * 1.45, 12.0))
+            target_pcf = _clamp(0.60 * peer_median_pcf + 0.40 * garp_pcf, 7.0, pcf_cap)
         if cyclical_mult_factor < 1.0:
-            target_pcf = _clamp(target_pcf * cyclical_mult_factor, 5.5, 32.0)
+            target_pcf = _clamp(target_pcf * cyclical_mult_factor, 4.5, 32.0)
 
         extra_parts: List[str] = []
         if peak_eps_haircut < 1.0 and price_to_cf < peer_median_pcf * 0.65:
@@ -917,7 +977,11 @@ def _compute_price_target(
     }
 
 
-def backfill_baseline_price_targets(conn: sqlite3.Connection) -> int:
+def backfill_baseline_price_targets(
+    conn: sqlite3.Connection,
+    force_non_custom: bool = False,
+    include_upgraded: bool = False,
+) -> int:
     """Populate baseline Bear/Base/Bull Model PTs from stored valuation, cash-flow & peer medians.
 
     Leaves cycle_risk_level, durability_score, and model_updated_at NULL so Screening Room
@@ -954,17 +1018,23 @@ def backfill_baseline_price_targets(conn: sqlite3.Connection) -> int:
             if ind:
                 pcf_by_ind.setdefault(ind, []).append(pcf)
 
+    where_clauses = [
+        "is_benchmark = 0",
+        "COALESCE(model_pt_is_custom, 0) = 0",
+        "price IS NOT NULL AND price > 0",
+        "((pe_fwd IS NOT NULL AND pe_fwd > 0) OR (price_to_cf IS NOT NULL AND price_to_cf > 0))",
+    ]
+    if not (force_non_custom and include_upgraded):
+        where_clauses.append("model_updated_at IS NULL")
+    where_sql = " AND ".join(where_clauses)
     target_rows = conn.execute(
-        """
+        f"""
         SELECT symbol, sector, industry, price, beta_24m, pe_fwd, eps_growth_fwd,
                price_to_cf, debt_to_fcf, lt_debt_to_cap, yield_fwd, payout_ratio,
-               week52_low, week52_high, sma_200, eps_actual, eps_estimate, short_interest
+               week52_low, week52_high, sma_200, eps_actual, eps_estimate, short_interest,
+               cycle_risk_level, durability_score
         FROM stocks
-        WHERE is_benchmark = 0
-          AND model_updated_at IS NULL
-          AND COALESCE(model_pt_is_custom, 0) = 0
-          AND price IS NOT NULL AND price > 0
-          AND ((pe_fwd IS NOT NULL AND pe_fwd > 0) OR (price_to_cf IS NOT NULL AND price_to_cf > 0))
+        WHERE {where_sql}
         """
     ).fetchall()
 
@@ -1033,7 +1103,7 @@ def backfill_baseline_price_targets(conn: sqlite3.Connection) -> int:
             cycle_val={},
             bs={},
             eco=None,
-            cycle_risk_level="Moderate",
+            cycle_risk_level=str(r["cycle_risk_level"] or "Moderate"),
             stock_metrics=stock_metrics,
             peer_multiples_override={
                 "peer_median_pe": peer_pe,
@@ -1041,6 +1111,7 @@ def backfill_baseline_price_targets(conn: sqlite3.Connection) -> int:
                 "peer_group_scope": scope,
                 "peer_count": cnt,
             },
+            durability_score=(int(r["durability_score"]) if r["durability_score"] is not None else None),
         )
         if pt is not None:
             updates.append((
@@ -1052,16 +1123,19 @@ def backfill_baseline_price_targets(conn: sqlite3.Connection) -> int:
             ))
 
     if updates:
+        update_guard = (
+            "WHERE symbol = ? AND COALESCE(model_pt_is_custom, 0) = 0"
+            if (force_non_custom and include_upgraded)
+            else "WHERE symbol = ? AND model_updated_at IS NULL AND COALESCE(model_pt_is_custom, 0) = 0"
+        )
         conn.executemany(
-            """
+            f"""
             UPDATE stocks
             SET model_bear_target = ?,
                 model_base_target = ?,
                 model_bull_target = ?,
                 model_asymmetry_rr = ?
-            WHERE symbol = ?
-              AND model_updated_at IS NULL
-              AND COALESCE(model_pt_is_custom, 0) = 0
+            {update_guard}
             """,
             updates,
         )

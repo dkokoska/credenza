@@ -36,12 +36,32 @@ export function evaluateHoldingStance(
   }
 
   const stopHit = flags.has("Stop Hit");
+  const stopNear =
+    !stopHit &&
+    ((h.stop_distance_pct != null && h.stop_distance_pct > 0 && h.stop_distance_pct <= 0.03) ||
+      flags.has("Near Stop") ||
+      flags.has("Core Pullback (Near Stop)") ||
+      flags.has("Turnaround Watch (Near Stop)"));
   const targetHit = flags.has("Target Hit") || flags.has("Model Base Hit");
+  const targetNear =
+    !targetHit &&
+    h.target_distance_pct != null &&
+    h.target_distance_pct > 0 &&
+    h.target_distance_pct <= 0.05;
   const scoreDrop = flags.has("Score Drop");
-  const fallingKnife = h.knife_status === "falling_knife";
-  const stretched = h.knife_status === "stretched_high" || (h.rsi_14 != null && h.rsi_14 > 70);
+  const rawKnife = h.knife_status === "falling_knife";
   const cautionTier = h.signal_tier === "Caution";
   const aiAvoid = h.ai_verdict === "Avoid";
+  const severeKnife =
+    rawKnife &&
+    ((h.rsi_14 != null && h.rsi_14 < 35) ||
+      (h.total_pnl_pct != null && h.total_pnl_pct <= -0.08) ||
+      (h.stop_distance_pct != null && h.stop_distance_pct <= 0.05) ||
+      cautionTier ||
+      aiAvoid ||
+      scoreDrop);
+  const softTrend = rawKnife && !severeKnife;
+  const stretched = h.knife_status === "stretched_high" || (h.rsi_14 != null && h.rsi_14 > 70);
   const quantAiDiv = hasQuantAiDivergence(h.signal_tier, h.ai_verdict);
   const trimWatch =
     h.model_upside_pct != null &&
@@ -71,11 +91,24 @@ export function evaluateHoldingStance(
     reasons.push("Stop loss triggered");
     candidateTags.push("Stop Hit");
   }
-  if (fallingKnife) {
+  if (stopNear) {
+    if (h.stop_distance_pct != null) {
+      reasons.push(`Within ${(h.stop_distance_pct * 100).toFixed(1)}% of stop loss`);
+      candidateTags.push(`SL +${(h.stop_distance_pct * 100).toFixed(1)}%`);
+    } else {
+      reasons.push("Near stop loss");
+      candidateTags.push("Near Stop");
+    }
+  }
+  if (severeKnife) {
     reasons.push(
-      `Below 20/50-DMA with weak momentum (${h.recommended_tranche_label || "caution"})`
+      `Below 20/50-DMA with severe momentum/drawdown (${h.recommended_tranche_label || "caution"})`
     );
     candidateTags.push("Falling Knife");
+  }
+  if (softTrend) {
+    reasons.push("Below 20/50-DMA with soft momentum — quality intact, wait to add");
+    candidateTags.push("Soft Trend");
   }
   if (aiAvoid) {
     reasons.push("AI Memo verdict: Avoid");
@@ -92,6 +125,10 @@ export function evaluateHoldingStance(
   if (targetHit) {
     reasons.push(flags.has("Target Hit") ? "Price target reached" : "Model base target reached");
     candidateTags.push("Take Profit");
+  }
+  if (targetNear && h.target_distance_pct != null) {
+    reasons.push(`Within ${(h.target_distance_pct * 100).toFixed(1)}% of price target`);
+    candidateTags.push(`TP +${(h.target_distance_pct * 100).toFixed(1)}%`);
   }
   if (scoreDrop) {
     reasons.push("Significant 7-day Quant score drop");
@@ -150,7 +187,12 @@ export function evaluateHoldingStance(
     priority = 100;
     label = "Stop Hit";
     tone = "rose";
-  } else if (fallingKnife) {
+  } else if (stopNear) {
+    bucket = "action";
+    priority = 98;
+    label = "Stop Near";
+    tone = "rose";
+  } else if (severeKnife) {
     bucket = "action";
     priority = 95;
     label = "Falling Knife";
@@ -185,6 +227,11 @@ export function evaluateHoldingStance(
     priority = 72;
     label = "Trim Overwt";
     tone = "amber";
+  } else if (targetNear) {
+    bucket = "working";
+    priority = 66;
+    label = "Target Near";
+    tone = "emerald";
   } else if (dipAdd) {
     bucket = "add";
     priority = 60;
@@ -200,6 +247,11 @@ export function evaluateHoldingStance(
     priority = 52;
     label = "Rebal Buy";
     tone = "cyan";
+  } else if (softTrend) {
+    bucket = "hold";
+    priority = 42;
+    label = "Soft Trend";
+    tone = "amber";
   } else if (
     h.signal_tier === "Strong Buy" ||
     h.signal_tier === "Buy" ||

@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowDown, ArrowUp, ArrowUpDown, Calendar, ChevronDown, ChevronLeft, ChevronRight, Database, GitCompare, Globe, HelpCircle, Plus, RefreshCw, RotateCcw, Search, SlidersHorizontal, TrendingUp, X } from "lucide-react";
+import { ArrowDown, ArrowUp, ArrowUpDown, Calendar, ChevronDown, ChevronLeft, ChevronRight, Database, GitCompare, Globe, HelpCircle, Plus, RefreshCw, RotateCcw, Search, SlidersHorizontal, Star, TrendingUp, X } from "lucide-react";
 import { api } from "../api";
 import type { AcademyMetricContext } from "../components/AcademyMetricDrawer";
 import { AiRatingBadge } from "../components/AiRatingBadge";
@@ -226,6 +226,61 @@ const STRATEGY_PRESETS: ({
   },
 ];
 
+const PINNED_SCREENS_STORAGE_KEY = "alpha_pinned_screens_v1";
+const DEFAULT_PINNED_SCREENS = [
+  "value_quality",
+  "asymmetric_bargains",
+  "deep_pullback",
+  "fortress",
+  "stabilized_bargains",
+  "rs_leaders",
+  "trim_watch",
+];
+
+type PresetCategory = "Value & Bargains" | "Momentum & Technicals" | "Income, Risk & Catalysts";
+const PRESET_CATEGORY_ORDER: PresetCategory[] = [
+  "Value & Bargains",
+  "Momentum & Technicals",
+  "Income, Risk & Catalysts",
+];
+const PRESET_CATEGORIES: Record<string, PresetCategory> = {
+  value_quality: "Value & Bargains",
+  asymmetric_bargains: "Value & Bargains",
+  garp: "Value & Bargains",
+  fortress: "Value & Bargains",
+  deep_pullback: "Value & Bargains",
+  oversold: "Value & Bargains",
+  midcap_val: "Value & Bargains",
+  stabilized_bargains: "Value & Bargains",
+  capitulation_washouts: "Value & Bargains",
+  score_risers: "Momentum & Technicals",
+  midcap_growth: "Momentum & Technicals",
+  rs_leaders: "Momentum & Technicals",
+  vol_accum: "Momentum & Technicals",
+  bb_squeeze: "Momentum & Technicals",
+  insider_value: "Income, Risk & Catalysts",
+  dividend: "Income, Risk & Catalysts",
+  earnings: "Income, Risk & Catalysts",
+  trim_watch: "Income, Risk & Catalysts",
+};
+
+function loadInitialPinnedScreens(): string[] {
+  try {
+    const raw = window.localStorage.getItem(PINNED_SCREENS_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        const valid = new Set(STRATEGY_PRESETS.map((p) => p.id));
+        const cleaned = parsed.filter((id): id is string => typeof id === "string" && valid.has(id));
+        if (cleaned.length > 0) return cleaned;
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return DEFAULT_PINNED_SCREENS;
+}
+
 function parseNum(s: string): number | null {
   const t = s.trim();
   if (!t) return null;
@@ -260,8 +315,11 @@ export const DashboardPage: React.FC<Props> = ({
   onExplainMetric,
 }) => {
   const [search, setSearch] = useState("");
-  const [tierFilter, setTierFilter] = useState<string>("ALL");
   const [sectorFilter, setSectorFilter] = useState<string>("ALL");
+  const [showSectorMenu, setShowSectorMenu] = useState<boolean>(false);
+  const sectorMenuRef = useRef<HTMLDivElement | null>(null);
+  const [showSignalMenu, setShowSignalMenu] = useState<boolean>(false);
+  const signalMenuRef = useRef<HTMLDivElement | null>(null);
   const [showFilters, setShowFilters] = useState<boolean>(false);
   const [rangeFilters, setRangeFilters] = useState<RangeFilters>(EMPTY_RANGE_FILTERS);
   const [earningsWithin14d, setEarningsWithin14d] = useState<boolean>(false);
@@ -271,6 +329,11 @@ export const DashboardPage: React.FC<Props> = ({
   const [prebuyOnly, setPrebuyOnly] = useState<boolean>(false);
   const [showDataTools, setShowDataTools] = useState<boolean>(false);
   const dataToolsRef = useRef<HTMLDivElement | null>(null);
+  const [showMoreScreens, setShowMoreScreens] = useState<boolean>(false);
+  const moreScreensRef = useRef<HTMLDivElement | null>(null);
+  const [pinnedScreenIds, setPinnedScreenIds] = useState<string[]>(() => loadInitialPinnedScreens());
+  const [refreshActionBusy, setRefreshActionBusy] = useState<string | null>(null);
+  const [refreshToast, setRefreshToast] = useState<{ tone: "ok" | "err"; text: string } | null>(null);
   const [alphaFilter, setAlphaFilter] = useState<"rs_leader" | "vol_accum" | "bb_squeeze" | null>(null);
   const [bubbleFilter, setBubbleFilter] = useState<string | null>(null);
   const [aiMemoFilter, setAiMemoFilter] = useState<"all" | "has_memo" | "high_conviction">("all");
@@ -330,24 +393,23 @@ export const DashboardPage: React.FC<Props> = ({
     return c;
   }, [presetExtra]);
 
-  const activeFilterCount = useMemo(
+  const drawerFilterCount = useMemo(
     () =>
       Object.values(rangeFilters).filter((v) => v.trim() !== "").length +
       (earningsWithin14d ? 1 : 0) +
       (excludeHighCycleRisk ? 1 : 0) +
-      (hideFallingKnives ? 1 : 0) +
-      (hideOwned ? 1 : 0) +
-      (prebuyOnly ? 1 : 0) +
       activeExtraCount +
       (alphaFilter ? 1 : 0) +
-      (bubbleFilter ? 1 : 0) +
       (aiMemoFilter !== "all" ? 1 : 0),
-    [rangeFilters, earningsWithin14d, excludeHighCycleRisk, hideFallingKnives, hideOwned, prebuyOnly, activeExtraCount, alphaFilter, bubbleFilter, aiMemoFilter]
+    [rangeFilters, earningsWithin14d, excludeHighCycleRisk, activeExtraCount, alphaFilter, aiMemoFilter]
   );
 
   const hasAnyResettableFilter =
-    activeFilterCount > 0 ||
-    tierFilter !== "ALL" ||
+    drawerFilterCount > 0 ||
+    hideFallingKnives ||
+    hideOwned ||
+    prebuyOnly ||
+    Boolean(bubbleFilter) ||
     sectorFilter !== "ALL" ||
     search.trim() !== "" ||
     universeFilter !== "all_equities";
@@ -556,6 +618,62 @@ export const DashboardPage: React.FC<Props> = ({
   }, [showDataTools]);
 
   useEffect(() => {
+    if (!showMoreScreens) return;
+    const onDown = (e: MouseEvent) => {
+      if (moreScreensRef.current && !moreScreensRef.current.contains(e.target as Node)) {
+        setShowMoreScreens(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setShowMoreScreens(false);
+    };
+    window.addEventListener("mousedown", onDown);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("mousedown", onDown);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [showMoreScreens]);
+
+  useEffect(() => {
+    if (!showSectorMenu && !showSignalMenu) return;
+    const onDown = (e: MouseEvent) => {
+      if (showSectorMenu && sectorMenuRef.current && !sectorMenuRef.current.contains(e.target as Node)) {
+        setShowSectorMenu(false);
+      }
+      if (showSignalMenu && signalMenuRef.current && !signalMenuRef.current.contains(e.target as Node)) {
+        setShowSignalMenu(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setShowSectorMenu(false);
+        setShowSignalMenu(false);
+      }
+    };
+    window.addEventListener("mousedown", onDown);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("mousedown", onDown);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [showSectorMenu, showSignalMenu]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(PINNED_SCREENS_STORAGE_KEY, JSON.stringify(pinnedScreenIds));
+    } catch {
+      // ignore storage errors
+    }
+  }, [pinnedScreenIds]);
+
+  const togglePinnedScreen = (id: string) => {
+    setPinnedScreenIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+    );
+  };
+
+  useEffect(() => {
     api.getUniversePacks().then(setPacks).catch(() => {});
   }, [stocks.length]);
 
@@ -644,19 +762,26 @@ export const DashboardPage: React.FC<Props> = ({
     return stocks.filter((s) => s.universe_pack === universeFilter);
   }, [stocks, universeFilter]);
 
-  const counts = useMemo(() => {
-    let strongBuy = 0;
-    let buy = 0;
-    let hold = 0;
-    let caution = 0;
+  const sectorCounts = useMemo(() => {
+    const map = new Map<string, number>();
     for (const s of universeStocks) {
-      if (s.signal_tier === "Strong Buy") strongBuy++;
-      else if (s.signal_tier === "Buy") buy++;
-      else if (s.signal_tier === "Hold / Watch") hold++;
-      else if (s.signal_tier === "Caution") caution++;
+      const norm = canonicalSector(s.sector);
+      if (norm) map.set(norm, (map.get(norm) ?? 0) + 1);
     }
-    return { total: universeStocks.length, strongBuy, buy, hold, caution };
+    return Array.from(map.entries())
+      .map(([name, count]) => ({ name, count }))
+      .sort((a, b) => a.name.localeCompare(b.name));
   }, [universeStocks]);
+
+  const activeBubbleLabel = useMemo(() => {
+    if (!bubbleFilter) return null;
+    return bubbleOptions.find((o) => o.id === bubbleFilter)?.label ?? bubbleFilter;
+  }, [bubbleFilter, bubbleOptions]);
+
+  const activeUniverseLabel = useMemo(() => {
+    if (universeFilter === "all_equities") return null;
+    return packs.find((p) => p.id === universeFilter)?.label ?? universeFilter;
+  }, [universeFilter, packs]);
 
   const upgrades7d = useMemo(
     () =>
@@ -702,7 +827,6 @@ export const DashboardPage: React.FC<Props> = ({
     const yieldMin = parseNum(rangeFilters.yieldMin);
 
     const list = universeStocks.filter((s) => {
-      if (tierFilter !== "ALL" && s.signal_tier !== tierFilter) return false;
       if (sectorFilter !== "ALL" && canonicalSector(s.sector) !== sectorFilter) return false;
       if (q) {
         const hay = `${s.symbol} ${s.name ?? ""} ${s.sector ?? ""}`.toLowerCase();
@@ -793,11 +917,11 @@ export const DashboardPage: React.FC<Props> = ({
       return sortAsc ? va - vb : vb - va;
     });
     return list;
-  }, [universeStocks, search, tierFilter, sectorFilter, rangeFilters, earningsWithin14d, excludeHighCycleRisk, hideFallingKnives, hideOwned, ownedSymbols, presetExtra, prebuyOnly, prebuyMap, alphaFilter, bubbleFilter, aiMemoFilter, bubblesBySymbol, sortKey, sortAsc]);
+  }, [universeStocks, search, sectorFilter, rangeFilters, earningsWithin14d, excludeHighCycleRisk, hideFallingKnives, hideOwned, ownedSymbols, presetExtra, prebuyOnly, prebuyMap, alphaFilter, bubbleFilter, aiMemoFilter, bubblesBySymbol, sortKey, sortAsc]);
 
   useEffect(() => {
     setPage(1);
-  }, [universeFilter, search, tierFilter, sectorFilter, rangeFilters, earningsWithin14d, excludeHighCycleRisk, hideFallingKnives, hideOwned, presetExtra, prebuyOnly, alphaFilter, bubbleFilter, aiMemoFilter, pageSize]);
+  }, [universeFilter, search, sectorFilter, rangeFilters, earningsWithin14d, excludeHighCycleRisk, hideFallingKnives, hideOwned, presetExtra, prebuyOnly, alphaFilter, bubbleFilter, aiMemoFilter, pageSize]);
 
   const allBaselineCandidates = useMemo(
     () => filtered.filter((s) => !s.cycle_risk_level).map((s) => s.symbol),
@@ -866,6 +990,65 @@ export const DashboardPage: React.FC<Props> = ({
     }
   };
 
+  const runQuickRefresh = async (
+    key: "prices" | "full" | "port_pb_pts" | "recalc_all_pts"
+  ) => {
+    if (refreshActionBusy) return;
+    setRefreshActionBusy(key);
+    setActionError(null);
+    setRefreshToast(null);
+    setShowDataTools(false);
+    try {
+      if (key === "prices") {
+        const res = await api.refreshPrices();
+        await onRefreshWatchlist();
+        setRefreshToast({
+          tone: "ok",
+          text: `Refreshed live prices for ${res.refreshed} ticker(s)${res.failed ? ` (${res.failed} failed)` : ""}.`,
+        });
+      } else if (key === "full") {
+        const res = await api.refreshAll();
+        await onRefreshWatchlist();
+        setRefreshToast({
+          tone: "ok",
+          text: `Full market & score refresh complete: ${res.refreshed} updated${res.failed ? ` (${res.failed} failed)` : ""}.`,
+        });
+      } else if (key === "port_pb_pts") {
+        const res = await api.refreshValuations([], true);
+        await onRefreshWatchlist();
+        setRefreshToast({
+          tone: "ok",
+          text: `Refreshed Model PTs for ${res.refreshed} Portfolio & Pre-Buy ticker(s) (Custom PTs protected).`,
+        });
+      } else if (key === "recalc_all_pts") {
+        const res = await api.recalcBaselinePts();
+        await onRefreshWatchlist();
+        setRefreshToast({
+          tone: "ok",
+          text: `Fast-recalculated ${res.recalculated} non-custom Algo PT(s) (Custom PTs protected).`,
+        });
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Refresh failed";
+      setRefreshToast({ tone: "err", text: msg });
+    } finally {
+      setRefreshActionBusy(null);
+    }
+  };
+
+  const pinnedPresets = useMemo(() => {
+    const pinnedSet = new Set(pinnedScreenIds);
+    const out = STRATEGY_PRESETS.filter(
+      (p) => pinnedSet.has(p.id) || (activePreset != null && p.id === activePreset)
+    );
+    return out;
+  }, [pinnedScreenIds, activePreset]);
+
+  const unpinnedCount = useMemo(() => {
+    const pinnedSet = new Set(pinnedScreenIds);
+    return STRATEGY_PRESETS.filter((p) => !pinnedSet.has(p.id)).length;
+  }, [pinnedScreenIds]);
+
   const totalPages = pageSize === 0 ? 1 : Math.max(1, Math.ceil(filtered.length / pageSize));
   const safePage = Math.min(page, totalPages);
   const paginated = useMemo(() => {
@@ -891,20 +1074,20 @@ export const DashboardPage: React.FC<Props> = ({
     return sortAsc ? <ArrowUp className="w-3 h-3 text-cyan-400" /> : <ArrowDown className="w-3 h-3 text-cyan-400" />;
   };
 
-  const dataJobRunning = Boolean(hydration?.running || ptUpgrade?.running);
+  const dataJobRunning = Boolean(hydration?.running || ptUpgrade?.running || refreshActionBusy);
   const dataAttentionCount =
     (hydration?.missing_count ?? 0) > 0 || staleCycleCandidates.length > 0 ? 1 : 0;
 
   return (
-    <div className="space-y-3">
-      {/* Compact Signal Ribbon: 7D Upgrades + Upcoming 14D Earnings */}
+    <div className="space-y-2.5">
+      {/* Row 1: Single-line Signal Ribbon (7D Upgrades + Earnings 14D) */}
       {(upgrades7d.length > 0 || upcomingEarnings14d.total > 0) && (
-        <div className="bg-[#0d1424] border border-slate-800 rounded-xl px-3.5 py-2 space-y-1.5 text-[11px]">
+        <div className="bg-[#0d1424] border border-slate-800 rounded-xl px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
           {upgrades7d.length > 0 && (
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-emerald-400 mr-1 shrink-0">
+            <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+              <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-emerald-400 mr-0.5 shrink-0">
                 <TrendingUp className="w-3 h-3" />
-                7D Upgrades:
+                7D:
               </span>
               {upgrades7d.map((s) => (
                 <button
@@ -912,7 +1095,7 @@ export const DashboardPage: React.FC<Props> = ({
                   type="button"
                   onClick={() => onSelectStock(s.symbol)}
                   title={s.name ?? s.symbol}
-                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-900 hover:bg-slate-800 border border-emerald-500/30 transition"
+                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-900 hover:bg-slate-800 border border-emerald-500/30 transition"
                 >
                   <span className="font-bold text-slate-100">{s.symbol}</span>
                   <span className="text-emerald-400 font-semibold tabular-nums">
@@ -923,53 +1106,51 @@ export const DashboardPage: React.FC<Props> = ({
             </div>
           )}
           {upcomingEarnings14d.total > 0 && (
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-                <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-amber-300 mr-1 shrink-0">
-                  <Calendar className="w-3 h-3" />
-                  Earnings 14D ({upcomingEarnings14d.total}):
-                </span>
-                {upcomingEarnings14d.items.map(({ stock: s, days, owned }) => (
-                  <button
-                    key={s.symbol}
-                    type="button"
-                    onClick={() => onSelectStock(s.symbol)}
-                    title={`${s.name ?? s.symbol}${owned ? " (Owned)" : ""}`}
-                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-900 hover:bg-slate-800 border transition ${
-                      owned ? "border-cyan-500/45" : "border-amber-500/25"
-                    }`}
-                  >
-                    <span className={`font-bold ${owned ? "text-cyan-300" : "text-slate-100"}`}>
-                      {s.symbol}
-                    </span>
-                    <span className="text-amber-300 font-semibold tabular-nums">
-                      {days === 0 ? "Today" : `${days}d`}
-                    </span>
-                  </button>
-                ))}
-              </div>
+            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+              <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-amber-300 mr-0.5">
+                <Calendar className="w-3 h-3" />
+                14D ({upcomingEarnings14d.total}):
+              </span>
+              {upcomingEarnings14d.items.slice(0, 5).map(({ stock: s, days, owned }) => (
+                <button
+                  key={s.symbol}
+                  type="button"
+                  onClick={() => onSelectStock(s.symbol)}
+                  title={`${s.name ?? s.symbol}${owned ? " (Owned)" : ""}`}
+                  className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-900 hover:bg-slate-800 border transition ${
+                    owned ? "border-cyan-500/45" : "border-amber-500/25"
+                  }`}
+                >
+                  <span className={`font-bold ${owned ? "text-cyan-300" : "text-slate-100"}`}>
+                    {s.symbol}
+                  </span>
+                  <span className="text-amber-300 font-semibold tabular-nums">
+                    {days === 0 ? "Today" : `${days}d`}
+                  </span>
+                </button>
+              ))}
               <button
                 type="button"
                 onClick={() => {
                   setEarningsWithin14d((v) => !v);
                   setPage(1);
                 }}
-                className={`px-2 py-0.5 rounded border text-[10px] font-semibold transition shrink-0 ${
+                className={`px-2 py-0.5 rounded border text-[10px] font-semibold transition ${
                   earningsWithin14d
                     ? "bg-amber-500/20 border-amber-400/50 text-amber-200"
                     : "bg-slate-900 border-slate-700 text-slate-300 hover:text-slate-100"
                 }`}
               >
-                {earningsWithin14d ? "Showing 14D ✓" : "Filter Table"}
+                {earningsWithin14d ? "14D ✓" : "Filter"}
               </button>
             </div>
           )}
         </div>
       )}
 
-      {/* Row 1: Search, Quick Filters, Compare & Data Tools Popover */}
+      {/* Row 2: Unified Control Bar (Search, Sectors, Signals, Filters + Decision Toggles + Refreshes & Data) */}
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
           <div className="relative">
             <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
             <input
@@ -977,67 +1158,158 @@ export const DashboardPage: React.FC<Props> = ({
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Filter ticker or company..."
-              className="w-52 sm:w-56 pl-8 pr-2.5 py-1.5 text-xs rounded-lg bg-slate-900 border border-slate-700 text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-cyan-500"
+              className="w-44 sm:w-52 pl-8 pr-2.5 py-1.5 text-xs rounded-lg bg-slate-900 border border-slate-700 text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-cyan-500"
             />
           </div>
 
-          <select
-            value={sectorFilter}
-            onChange={(e) => setSectorFilter(e.target.value)}
-            className="px-2.5 py-1.5 text-xs rounded-lg bg-slate-900 border border-slate-700 text-slate-200 focus:outline-none focus:border-cyan-500"
-          >
-            <option value="ALL">All Sectors ({sectors.length})</option>
-            {sectors.map((sec) => (
-              <option key={sec} value={sec}>
-                {sec}
-              </option>
-            ))}
-          </select>
+          {/* Custom Sector Popover (tight width, zero native dropdown stretch) */}
+          <div className="relative" ref={sectorMenuRef}>
+            <button
+              type="button"
+              onClick={() => {
+                setShowSectorMenu((v) => !v);
+                setShowSignalMenu(false);
+                setShowDataTools(false);
+                setShowMoreScreens(false);
+              }}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs rounded-lg border transition whitespace-nowrap ${
+                sectorFilter !== "ALL"
+                  ? "bg-cyan-500/15 border-cyan-500/45 text-cyan-200 font-semibold"
+                  : showSectorMenu
+                  ? "bg-slate-800 border-slate-600 text-slate-100"
+                  : "bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200"
+              }`}
+            >
+              <span>{sectorFilter === "ALL" ? "All Sectors" : sectorFilter}</span>
+              {sectorFilter === "ALL" && (
+                <span className="text-[10px] text-slate-400 tabular-nums">{sectors.length}</span>
+              )}
+              <ChevronDown className="w-3 h-3 text-slate-400 shrink-0" />
+            </button>
 
-          <select
-            value={bubbleFilter ?? "ALL"}
-            onChange={(e) => setBubbleFilter(e.target.value === "ALL" ? null : e.target.value)}
-            className={`px-2.5 py-1.5 text-xs rounded-lg border focus:outline-none focus:border-cyan-500 ${
-              bubbleFilter
-                ? "bg-cyan-500/15 border-cyan-500/40 text-cyan-200 font-medium"
-                : "bg-slate-900 border-slate-700 text-slate-200"
-            }`}
-            title="Filter watchlist by active signal bubble"
-          >
-            <option value="ALL">All Signals ({bubbleOptions.length})</option>
-            {bubbleOptions.map((opt) => (
-              <option key={opt.id} value={opt.id}>
-                {opt.label} ({opt.count})
-              </option>
-            ))}
-          </select>
+            {showSectorMenu && (
+              <div className="absolute left-0 mt-1.5 z-40 w-60 max-w-[calc(100vw-2rem)] max-h-80 overflow-y-auto rounded-xl bg-[#0b1120] border border-slate-700 shadow-2xl p-1.5 space-y-0.5 text-xs">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSectorFilter("ALL");
+                    setShowSectorMenu(false);
+                  }}
+                  className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-left transition ${
+                    sectorFilter === "ALL"
+                      ? "bg-cyan-500/15 text-cyan-200 font-semibold"
+                      : "text-slate-200 hover:bg-slate-900"
+                  }`}
+                >
+                  <span>All Sectors</span>
+                  <span className="text-[10.5px] text-slate-400 tabular-nums">{universeStocks.length}</span>
+                </button>
+                <div className="border-t border-slate-800 my-1" />
+                {sectorCounts.map((item) => {
+                  const active = sectorFilter === item.name;
+                  return (
+                    <button
+                      key={item.name}
+                      type="button"
+                      onClick={() => {
+                        setSectorFilter(active ? "ALL" : item.name);
+                        setShowSectorMenu(false);
+                      }}
+                      className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-left transition ${
+                        active
+                          ? "bg-cyan-500/15 text-cyan-200 font-semibold"
+                          : "text-slate-300 hover:bg-slate-900 hover:text-slate-100"
+                      }`}
+                    >
+                      <span className="truncate">{item.name}</span>
+                      <span className="text-[10.5px] text-slate-400 tabular-nums ml-2 shrink-0">{item.count}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
 
-          <select
-            value={aiMemoFilter}
-            onChange={(e) => setAiMemoFilter(e.target.value as "all" | "has_memo" | "high_conviction")}
-            className={`px-2.5 py-1.5 text-xs rounded-lg border focus:outline-none focus:border-cyan-500 ${
-              aiMemoFilter !== "all"
-                ? "bg-cyan-500/15 border-cyan-500/40 text-cyan-200 font-medium"
-                : "bg-slate-900 border-slate-700 text-slate-200"
-            }`}
-            title="Filter by cached AI Investment Memo"
-          >
-            <option value="all">AI Memo: All</option>
-            <option value="has_memo">Has AI Memo</option>
-            <option value="high_conviction">AI High Conviction</option>
-          </select>
+          {/* Custom Signals Popover */}
+          <div className="relative" ref={signalMenuRef}>
+            <button
+              type="button"
+              onClick={() => {
+                setShowSignalMenu((v) => !v);
+                setShowSectorMenu(false);
+                setShowDataTools(false);
+                setShowMoreScreens(false);
+              }}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs rounded-lg border transition whitespace-nowrap ${
+                bubbleFilter
+                  ? "bg-cyan-500/15 border-cyan-500/45 text-cyan-200 font-semibold"
+                  : showSignalMenu
+                  ? "bg-slate-800 border-slate-600 text-slate-100"
+                  : "bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200"
+              }`}
+              title="Filter watchlist by active signal bubble"
+            >
+              <span>{activeBubbleLabel ?? "Signals"}</span>
+              {!bubbleFilter && (
+                <span className="text-[10px] text-slate-400 tabular-nums">{bubbleOptions.length}</span>
+              )}
+              <ChevronDown className="w-3 h-3 text-slate-400 shrink-0" />
+            </button>
+
+            {showSignalMenu && (
+              <div className="absolute left-0 mt-1.5 z-40 w-64 max-w-[calc(100vw-2rem)] max-h-80 overflow-y-auto rounded-xl bg-[#0b1120] border border-slate-700 shadow-2xl p-1.5 space-y-0.5 text-xs">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBubbleFilter(null);
+                    setShowSignalMenu(false);
+                  }}
+                  className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-left transition ${
+                    !bubbleFilter
+                      ? "bg-cyan-500/15 text-cyan-200 font-semibold"
+                      : "text-slate-200 hover:bg-slate-900"
+                  }`}
+                >
+                  <span>All Signals</span>
+                  <span className="text-[10.5px] text-slate-400 tabular-nums">{bubbleOptions.length}</span>
+                </button>
+                <div className="border-t border-slate-800 my-1" />
+                {bubbleOptions.map((opt) => {
+                  const active = bubbleFilter === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => {
+                        setBubbleFilter(active ? null : opt.id);
+                        setShowSignalMenu(false);
+                      }}
+                      className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-left transition ${
+                        active
+                          ? "bg-cyan-500/15 text-cyan-200 font-semibold"
+                          : "text-slate-300 hover:bg-slate-900 hover:text-slate-100"
+                      }`}
+                    >
+                      <span className="truncate">{opt.label}</span>
+                      <span className="text-[10.5px] text-slate-400 tabular-nums ml-2 shrink-0">{opt.count}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
 
           <button
             type="button"
             onClick={() => setShowFilters((v) => !v)}
             className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition ${
-              showFilters || activeFilterCount > 0
+              showFilters || drawerFilterCount > 0
                 ? "bg-cyan-500/15 border-cyan-500/40 text-cyan-300"
                 : "bg-slate-900 border-slate-700 text-slate-300 hover:bg-slate-800"
             }`}
           >
             <SlidersHorizontal className="w-3.5 h-3.5" />
-            Filters{activeFilterCount > 0 ? ` (${activeFilterCount})` : ""}
+            Filters{drawerFilterCount > 0 ? ` (${drawerFilterCount})` : ""}
           </button>
 
           {hasAnyResettableFilter && (
@@ -1054,13 +1326,12 @@ export const DashboardPage: React.FC<Props> = ({
                 setAlphaFilter(null);
                 setBubbleFilter(null);
                 setAiMemoFilter("all");
-                setTierFilter("ALL");
                 setSectorFilter("ALL");
                 setSearch("");
                 setUniverseFilter("all_equities");
                 setActivePreset(null);
               }}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs text-slate-400 hover:text-slate-200"
+              className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs text-slate-400 hover:text-slate-200"
               title="Reset all filters and search"
             >
               <RotateCcw className="w-3 h-3" />
@@ -1090,85 +1361,174 @@ export const DashboardPage: React.FC<Props> = ({
           )}
         </div>
 
-        {/* Data Tools Popover */}
-        <div className="relative" ref={dataToolsRef}>
+        {/* Right Controls: Decision Toggles + Consolidated Refreshes & Data Popover */}
+        <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
           <button
             type="button"
-            onClick={() => setShowDataTools((v) => !v)}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition ${
-              dataJobRunning
-                ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-200"
-                : showDataTools
-                ? "bg-slate-800 border-slate-600 text-slate-100"
-                : "bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-300"
+            onClick={() => setHideFallingKnives((v) => !v)}
+            className={`px-2 py-1.5 rounded-lg border font-semibold transition ${
+              hideFallingKnives
+                ? "bg-rose-500/15 border-rose-500/45 text-rose-200"
+                : "bg-slate-900 border-slate-800 text-slate-400 hover:text-rose-200"
             }`}
-            title="Hydrate Yahoo fundamentals or batch-upgrade Cycle-Adjusted Price Targets"
+            title="Exclude stocks currently classified as Falling Knife"
           >
-            {dataJobRunning ? (
-              <RefreshCw className="w-3.5 h-3.5 animate-spin text-emerald-300" />
-            ) : (
-              <Database className="w-3.5 h-3.5 text-slate-400" />
-            )}
-            <span>
-              {hydration?.running
-                ? `Hydrating ${hydration.completed}/${hydration.total}`
-                : ptUpgrade?.running
-                ? `PTs ${ptUpgrade.completed}/${ptUpgrade.total}`
-                : "Data Tools"}
-            </span>
-            {!dataJobRunning && dataAttentionCount > 0 && (
-              <span className="w-1.5 h-1.5 rounded-full bg-amber-400" />
-            )}
-            <ChevronDown className="w-3 h-3 text-slate-400" />
+            Hide Knives
           </button>
+          {(ownedSymbols?.size ?? 0) > 0 && (
+            <button
+              type="button"
+              onClick={() => setHideOwned((v) => !v)}
+              className={`px-2 py-1.5 rounded-lg border font-semibold transition ${
+                hideOwned
+                  ? "bg-emerald-500/15 border-emerald-500/45 text-emerald-200"
+                  : "bg-slate-900 border-slate-800 text-slate-400 hover:text-emerald-200"
+              }`}
+              title="Hide positions you already hold in Portfolio"
+            >
+              Hide Owned
+            </button>
+          )}
+          {onStagePreBuy && (
+            <button
+              type="button"
+              onClick={() => setPrebuyOnly((v) => !v)}
+              className={`px-2 py-1.5 rounded-lg border font-semibold transition tabular-nums ${
+                prebuyOnly
+                  ? "bg-cyan-500/20 border-cyan-400 text-cyan-200"
+                  : "bg-slate-900 border-slate-800 text-slate-400 hover:text-cyan-300"
+              }`}
+              title="Filter Screening Room to stocks staged in Antechamber"
+            >
+              Pre-Buy ({Object.keys(prebuyMap ?? {}).length})
+            </button>
+          )}
 
-          {showDataTools && (
-            <div className="absolute right-0 mt-1.5 z-40 w-72 rounded-xl bg-[#0b1120] border border-slate-700 shadow-2xl p-3 space-y-2.5 text-xs">
-              <div className="flex items-center justify-between text-[11px] text-slate-400">
-                <span className="font-semibold text-slate-200 uppercase tracking-wider text-[10px]">
-                  Watchlist Data Jobs
-                </span>
-                <span className="tabular-nums">
-                  {filtered.length} filtered
-                </span>
-              </div>
+          {/* Consolidated Refreshes & Data Popover */}
+          <div className="relative" ref={dataToolsRef}>
+            <button
+              type="button"
+              onClick={() => {
+                setShowDataTools((v) => !v);
+                setShowSectorMenu(false);
+                setShowSignalMenu(false);
+                setShowMoreScreens(false);
+              }}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition ${
+                dataJobRunning
+                  ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-200"
+                  : showDataTools
+                  ? "bg-slate-800 border-slate-600 text-slate-100"
+                  : "bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200"
+              }`}
+              title="Consolidates quote refreshes, fundamentals hydration, mass PT recalculations, and universe packs"
+            >
+              {dataJobRunning ? (
+                <RefreshCw className="w-3.5 h-3.5 animate-spin text-emerald-300" />
+              ) : (
+                <Database className="w-3.5 h-3.5 text-cyan-400" />
+              )}
+              <span>
+                {refreshActionBusy === "prices"
+                  ? "Prices..."
+                  : refreshActionBusy === "full"
+                  ? "Refreshing..."
+                  : refreshActionBusy === "port_pb_pts"
+                  ? "Port PTs..."
+                  : refreshActionBusy === "recalc_all_pts"
+                  ? "Recalcing..."
+                  : hydration?.running
+                  ? `Hydrating ${hydration.completed}/${hydration.total}`
+                  : ptUpgrade?.running
+                  ? `PTs ${ptUpgrade.completed}/${ptUpgrade.total}`
+                  : "Refreshes & Data"}
+              </span>
+              {!dataJobRunning && dataAttentionCount > 0 && (
+                <span className="w-1.5 h-1.5 rounded-full bg-amber-400" />
+              )}
+              <ChevronDown className="w-3 h-3 text-slate-400" />
+            </button>
 
-              <button
-                type="button"
-                onClick={() => {
-                  void handleHydrate();
-                  setShowDataTools(false);
-                }}
-                disabled={Boolean(hydration?.running)}
-                className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-300 font-medium disabled:opacity-50 transition"
-              >
-                <Database className="w-3.5 h-3.5" />
-                {hydration?.running
-                  ? `Hydrating ${hydration.completed}/${hydration.total}...`
-                  : (hydration?.missing_count ?? 0) > 0
-                  ? `Hydrate Fundamentals (${hydration?.missing_count} missing)`
-                  : "Re-hydrate Fundamentals"}
-              </button>
-
-              {(allBaselineCandidates.length > 0 || staleCycleCandidates.length > 0 || ptUpgrade?.running) && (
-                <div className="pt-2 border-t border-slate-800 space-y-2">
-                  <div className="flex items-center justify-between text-[11px] text-slate-400">
-                    <span>Batch Size</span>
-                    <select
-                      aria-label="Cycle PT batch size"
-                      value={ptBatchLimit}
-                      disabled={Boolean(ptUpgrade?.running)}
-                      onChange={(e) => setPtBatchLimit(Number(e.target.value))}
-                      className="bg-slate-950 border border-slate-700 rounded px-2 py-0.5 text-[11px] text-indigo-200 focus:outline-none disabled:opacity-50"
+            {showDataTools && (
+              <div className="absolute right-0 mt-1.5 z-40 w-80 rounded-xl bg-[#0b1120] border border-slate-700 shadow-2xl p-3 space-y-2.5 text-xs">
+                {/* Section 1: Quotes & Fundamentals */}
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                    <span>Quotes &amp; Fundamentals</span>
+                    <span className="tabular-nums font-normal normal-case">{filtered.length} filtered</span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      disabled={Boolean(refreshActionBusy)}
+                      onClick={() => void runQuickRefresh("prices")}
+                      className="px-2 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 font-medium inline-flex items-center justify-center gap-1 disabled:opacity-50"
                     >
-                      <option value={25}>25</option>
-                      <option value={50}>50</option>
-                      <option value={100}>100</option>
-                      <option value={250}>250</option>
-                      <option value={0}>
-                        All ({Math.max(allBaselineCandidates.length, staleCycleCandidates.length)})
-                      </option>
-                    </select>
+                      <RefreshCw className="w-3 h-3 text-cyan-400" />
+                      Live Prices
+                    </button>
+                    <button
+                      type="button"
+                      disabled={Boolean(refreshActionBusy)}
+                      onClick={() => void runQuickRefresh("full")}
+                      className="px-2 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 font-medium inline-flex items-center justify-center gap-1 disabled:opacity-50"
+                    >
+                      <RefreshCw className="w-3 h-3 text-emerald-400" />
+                      Full Refresh
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void handleHydrate();
+                      setShowDataTools(false);
+                    }}
+                    disabled={Boolean(hydration?.running)}
+                    className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-300 font-medium disabled:opacity-50 transition"
+                  >
+                    <Database className="w-3.5 h-3.5" />
+                    {hydration?.running
+                      ? `Hydrating ${hydration.completed}/${hydration.total}...`
+                      : (hydration?.missing_count ?? 0) > 0
+                      ? `Hydrate Missing (${hydration?.missing_count})`
+                      : "Re-hydrate Fundamentals"}
+                  </button>
+                </div>
+
+                {/* Section 2: Price Targets */}
+                <div className="pt-2 border-t border-slate-800 space-y-1.5">
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                      <span>Price Targets (Custom Protected)</span>
+                      <span className="font-normal normal-case text-slate-500">
+                        {filtered.length} filtered
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-1 text-[10px]">
+                      <span className="text-slate-500">Cycle Batch:</span>
+                      <div className="inline-flex items-center gap-0.5 bg-slate-950 border border-slate-800 rounded-md p-0.5">
+                        {[
+                          { v: 25, label: "25" },
+                          { v: 50, label: "50" },
+                          { v: 100, label: "100" },
+                          { v: 0, label: "All" },
+                        ].map((opt) => (
+                          <button
+                            key={opt.v}
+                            type="button"
+                            disabled={Boolean(ptUpgrade?.running)}
+                            onClick={() => setPtBatchLimit(opt.v)}
+                            className={`px-1.5 py-0.5 rounded font-medium tabular-nums transition disabled:opacity-50 ${
+                              ptBatchLimit === opt.v
+                                ? "bg-indigo-500/25 text-indigo-200"
+                                : "text-slate-400 hover:text-slate-200"
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
                   </div>
 
                   {(allBaselineCandidates.length > 0 || ptUpgrade?.running) && (
@@ -1201,194 +1561,333 @@ export const DashboardPage: React.FC<Props> = ({
                       Refresh Stale PTs ({selectedStaleCandidates.length})
                     </button>
                   )}
+
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      disabled={Boolean(refreshActionBusy)}
+                      onClick={() => void runQuickRefresh("port_pb_pts")}
+                      className="px-2 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-cyan-200 font-medium text-[11px] disabled:opacity-50"
+                      title="Refresh Model PTs for all Portfolio holdings and Antechamber items"
+                    >
+                      Port + Pre-Buy PTs
+                    </button>
+                    <button
+                      type="button"
+                      disabled={Boolean(refreshActionBusy)}
+                      onClick={() => void runQuickRefresh("recalc_all_pts")}
+                      className="px-2 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-indigo-500/40 text-indigo-200 font-medium text-[11px] disabled:opacity-50"
+                      title="Fast offline recalculation of all non-custom Algo PTs (preserves stored cycle risk & durability)"
+                    >
+                      Recalc All Algo PTs
+                    </button>
+                  </div>
                 </div>
-              )}
-            </div>
-          )}
+
+                {/* Section 3: Universe Packs (tucked cleanly out of main chrome) */}
+                {packs.length > 0 && (
+                  <div className="pt-2 border-t border-slate-800 space-y-1.5">
+                    <div className="inline-flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                      <Globe className="w-3 h-3" />
+                      Universe Filter / Packs
+                    </div>
+                    <div className="flex flex-wrap gap-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setUniverseFilter("all_equities");
+                          setShowDataTools(false);
+                        }}
+                        className={`px-2 py-0.5 rounded border text-[10.5px] transition ${
+                          universeFilter === "all_equities"
+                            ? "bg-indigo-500/25 border-indigo-400 text-indigo-100 font-semibold"
+                            : "bg-slate-900 border-slate-800 text-slate-300 hover:bg-slate-800"
+                        }`}
+                      >
+                        All Equities
+                      </button>
+                      {packs.map((pack) => {
+                        const isSeeded = pack.seeded_count > 0 || pack.id === "sp500";
+                        const isActive = universeFilter === pack.id;
+                        const isSeeding = seedingPackId === pack.id;
+                        return (
+                          <button
+                            key={pack.id}
+                            type="button"
+                            disabled={seedingPackId !== null}
+                            onClick={() => {
+                              void handleSelectOrSeedPack(pack);
+                              setShowDataTools(false);
+                            }}
+                            title={pack.description}
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[10.5px] transition disabled:opacity-60 ${
+                              isActive
+                                ? "bg-indigo-500/25 border-indigo-400 text-indigo-100 font-semibold"
+                                : isSeeded
+                                ? "bg-slate-900 border-slate-800 text-slate-300 hover:bg-slate-800"
+                                : "bg-slate-950 border-dashed border-slate-700 text-cyan-300 hover:bg-slate-800"
+                            }`}
+                          >
+                            {isSeeding ? (
+                              <RefreshCw className="w-2.5 h-2.5 animate-spin" />
+                            ) : !isSeeded ? (
+                              <Plus className="w-2.5 h-2.5" />
+                            ) : null}
+                            <span>
+                              {pack.label} ({isSeeded ? pack.seeded_count : pack.total_symbols})
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
         </div>
       </div>
 
-      {/* Row 2: Tier Filter Pills (with KPI counts) + Decision Toggles */}
-      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-        <div className="flex flex-wrap items-center gap-1.5">
-          {[
-            { id: "ALL", label: "All", count: counts.total, activeCls: "bg-cyan-500/20 border-cyan-500/50 text-cyan-200" },
-            { id: "Strong Buy", label: "Strong Buy", count: counts.strongBuy, activeCls: "bg-emerald-500/20 border-emerald-500/50 text-emerald-200", numCls: "text-emerald-400" },
-            { id: "Buy", label: "Buy", count: counts.buy, activeCls: "bg-cyan-500/20 border-cyan-500/50 text-cyan-200", numCls: "text-cyan-400" },
-            { id: "Hold / Watch", label: "Hold", count: counts.hold, activeCls: "bg-amber-500/20 border-amber-500/50 text-amber-200", numCls: "text-amber-300" },
-            { id: "Caution", label: "Caution", count: counts.caution, activeCls: "bg-rose-500/20 border-rose-500/50 text-rose-200", numCls: "text-rose-400" },
-          ].map((t) => {
-            const active = tierFilter === t.id;
-            return (
-              <button
-                key={t.id}
-                type="button"
-                onClick={() => setTierFilter(active && t.id !== "ALL" ? "ALL" : t.id)}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border font-semibold transition ${
-                  active
-                    ? t.activeCls
-                    : "bg-slate-900/80 border-slate-800 text-slate-400 hover:text-slate-200 hover:border-slate-700"
-                }`}
-              >
-                <span>{t.label}</span>
-                <span className={`px-1 rounded bg-slate-950/75 text-[10px] tabular-nums ${!active && t.numCls ? t.numCls : ""}`}>
-                  {t.count}
-                </span>
-              </button>
-            );
-          })}
-        </div>
-
-        <div className="flex flex-wrap items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => setHideFallingKnives((v) => !v)}
-            className={`px-2.5 py-1 rounded-lg border font-semibold transition ${
-              hideFallingKnives
-                ? "bg-rose-500/15 border-rose-500/45 text-rose-200"
-                : "bg-slate-900 border-slate-800 text-slate-400 hover:text-rose-200"
-            }`}
-            title="Exclude stocks currently classified as Falling Knife (below 20/50-DMA with soft momentum)"
-          >
-            Hide Falling Knives
-          </button>
-          {(ownedSymbols?.size ?? 0) > 0 && (
-            <button
-              type="button"
-              onClick={() => setHideOwned((v) => !v)}
-              className={`px-2.5 py-1 rounded-lg border font-semibold transition ${
-                hideOwned
-                  ? "bg-emerald-500/15 border-emerald-500/45 text-emerald-200"
-                  : "bg-slate-900 border-slate-800 text-slate-400 hover:text-emerald-200"
-              }`}
-              title="Hide positions you already hold in Portfolio"
-            >
-              Hide Owned
-            </button>
-          )}
-          {onStagePreBuy && (
-            <button
-              type="button"
-              onClick={() => setPrebuyOnly((v) => !v)}
-              className={`px-2.5 py-1 rounded-lg border font-semibold transition ${
-                prebuyOnly
-                  ? "bg-cyan-500/20 border-cyan-400 text-cyan-200"
-                  : "bg-slate-900 border-slate-800 text-slate-400 hover:text-cyan-300"
-              }`}
-              title="Filter Screening Room to stocks staged in Antechamber"
-            >
-              Pre-Buy Only ({Object.keys(prebuyMap ?? {}).length})
-            </button>
-          )}
-        </div>
-      </div>
-
-      {/* Universe Packs Bar */}
-      {packs.length > 0 && (
-        <div className="flex flex-wrap items-center gap-1 text-xs">
-          <span className="inline-flex items-center gap-1 text-[10px] uppercase tracking-wider text-slate-500 mr-1">
-            <Globe className="w-3 h-3" />
-            Universe:
+      {/* Row 3: Single-line Customizable Pinned Screens + More Screens Popover + Live Filtered/Total Count */}
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+        <div className="flex flex-wrap items-center gap-1 min-w-0">
+          <span className="text-[10px] uppercase tracking-wider text-slate-500 mr-1">
+            Screens:
           </span>
-          <button
-            type="button"
-            onClick={() => setUniverseFilter("all_equities")}
-            className={`px-2 py-0.5 rounded-md border text-[11px] transition ${
-              universeFilter === "all_equities"
-                ? "bg-indigo-500/20 border-indigo-400/60 text-indigo-200 font-semibold"
-                : "bg-slate-900/70 hover:bg-slate-800 border-slate-800 text-slate-300"
-            }`}
-            title="Show all equities (excludes ETFs)"
-          >
-            All Equities
-          </button>
-          {packs.map((pack) => {
-            const isSeeded = pack.seeded_count > 0 || pack.id === "sp500";
-            const isActive = universeFilter === pack.id;
-            const isSeeding = seedingPackId === pack.id;
+          {pinnedPresets.map((preset) => {
+            const isActive = activePreset === preset.id;
+            const isPinned = pinnedScreenIds.includes(preset.id);
+            if (!isPinned && isActive) {
+              return (
+                <div
+                  key={preset.id}
+                  className="inline-flex items-center rounded-md border border-dashed border-cyan-400/70 bg-cyan-500/15 overflow-hidden text-[11px]"
+                >
+                  <button
+                    type="button"
+                    onClick={() => applyStrategyPreset(preset.id)}
+                    title={`${preset.description} (Temporary — click star to pin)`}
+                    className="px-2 py-0.5 text-cyan-200 font-semibold"
+                  >
+                    {preset.label}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => togglePinnedScreen(preset.id)}
+                    title="Pin this screen to your quick row"
+                    className="px-1.5 py-0.5 border-l border-cyan-500/35 text-cyan-300 hover:text-amber-300"
+                  >
+                    <Star className="w-3 h-3" />
+                  </button>
+                </div>
+              );
+            }
             return (
               <button
-                key={pack.id}
+                key={preset.id}
                 type="button"
-                disabled={seedingPackId !== null}
-                onClick={() => void handleSelectOrSeedPack(pack)}
-                title={
-                  isSeeded
-                    ? `${pack.description} (Click to filter)`
-                    : `Click to add ${pack.total_symbols} ${pack.label} tickers and fetch live quotes: ${pack.description}`
-                }
-                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] transition disabled:opacity-60 ${
+                onClick={() => applyStrategyPreset(preset.id)}
+                title={preset.description}
+                className={`px-2 py-0.5 rounded-md border text-[11px] transition ${
                   isActive
-                    ? "bg-indigo-500/25 border-indigo-400 text-indigo-100 font-semibold"
-                    : isSeeded
-                    ? "bg-slate-900/70 hover:bg-slate-800 border-slate-800 text-slate-300"
-                    : "bg-slate-950/70 hover:bg-slate-800/80 border-dashed border-slate-700 text-cyan-300"
+                    ? "bg-cyan-500/20 border-cyan-500/50 text-cyan-300 font-semibold"
+                    : "bg-slate-900/70 hover:bg-slate-800 border-slate-800 text-slate-300"
                 }`}
               >
-                {isSeeding ? (
-                  <RefreshCw className="w-3 h-3 animate-spin" />
-                ) : !isSeeded ? (
-                  <Plus className="w-3 h-3" />
-                ) : null}
-                <span>
-                  {pack.label} ({isSeeded ? pack.seeded_count : pack.total_symbols})
-                </span>
+                {preset.label}
               </button>
             );
           })}
+
+          <div className="relative" ref={moreScreensRef}>
+            <button
+              type="button"
+              onClick={() => {
+                setShowMoreScreens((v) => !v);
+                setShowSectorMenu(false);
+                setShowSignalMenu(false);
+                setShowDataTools(false);
+              }}
+              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] transition ${
+                showMoreScreens
+                  ? "bg-slate-800 border-slate-600 text-slate-100 font-semibold"
+                  : "bg-slate-950/70 hover:bg-slate-800 border-slate-700/80 text-slate-300"
+              }`}
+              title="Browse all 18 screens and click ★ to pin/unpin your favorites"
+            >
+              <span>{unpinnedCount > 0 ? `More (${unpinnedCount})` : "Manage"}</span>
+              <ChevronDown className="w-3 h-3 text-slate-400" />
+            </button>
+
+            {showMoreScreens && (
+              <div className="absolute left-0 mt-1.5 z-40 w-80 max-w-[calc(100vw-2rem)] max-h-96 overflow-y-auto rounded-xl bg-[#0b1120] border border-slate-700 shadow-2xl p-2.5 space-y-2.5 text-xs">
+                <div className="flex items-center justify-between text-[10px] text-slate-400 px-1">
+                  <span>Click name to apply · ★ to pin to top row</span>
+                  <button
+                    type="button"
+                    onClick={() => setPinnedScreenIds(DEFAULT_PINNED_SCREENS)}
+                    className="text-cyan-400 hover:text-cyan-300 font-semibold"
+                  >
+                    Reset 7 defaults
+                  </button>
+                </div>
+                {PRESET_CATEGORY_ORDER.map((cat) => {
+                  const items = STRATEGY_PRESETS.filter((p) => PRESET_CATEGORIES[p.id] === cat);
+                  return (
+                    <div key={cat} className="space-y-1">
+                      <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500 px-1">
+                        {cat}
+                      </div>
+                      {items.map((preset) => {
+                        const isPinned = pinnedScreenIds.includes(preset.id);
+                        const isActive = activePreset === preset.id;
+                        return (
+                          <div
+                            key={preset.id}
+                            className={`flex items-center justify-between gap-2 px-1.5 py-1 rounded-lg border transition ${
+                              isActive
+                                ? "bg-cyan-500/15 border-cyan-500/40"
+                                : "bg-slate-950/60 border-transparent hover:bg-slate-900 hover:border-slate-800"
+                            }`}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => {
+                                applyStrategyPreset(preset.id);
+                                setShowMoreScreens(false);
+                              }}
+                              title={preset.description}
+                              className="flex-1 text-left min-w-0"
+                            >
+                              <div className={`text-[11px] font-semibold truncate ${isActive ? "text-cyan-200" : "text-slate-200"}`}>
+                                {preset.label}
+                              </div>
+                              <div className="text-[10px] text-slate-500 truncate">
+                                {preset.description}
+                              </div>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => togglePinnedScreen(preset.id)}
+                              title={isPinned ? "Unpin from quick row" : "Pin to quick row"}
+                              className="p-1 rounded hover:bg-slate-800 shrink-0"
+                            >
+                              <Star
+                                className={`w-3.5 h-3.5 ${
+                                  isPinned
+                                    ? "fill-amber-400 text-amber-400"
+                                    : "text-slate-500 hover:text-amber-300"
+                                }`}
+                              />
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Live Filtered / Total Count Badge */}
+        <div
+          className={`ml-auto px-2 py-0.5 rounded-md border text-[11px] tabular-nums shrink-0 ${
+            filtered.length !== universeStocks.length || hasAnyResettableFilter
+              ? "bg-cyan-500/10 border-cyan-500/35 text-cyan-200 font-semibold"
+              : "bg-slate-900/80 border-slate-800 text-slate-400"
+          }`}
+          title="Live count of matching stocks vs total in active universe"
+        >
+          {activeUniverseLabel && (
+            <span className="text-indigo-300 mr-1">{activeUniverseLabel} ·</span>
+          )}
+          {filtered.length !== universeStocks.length || hasAnyResettableFilter ? (
+            <>
+              <span>{filtered.length}</span>
+              <span className="opacity-65"> / {universeStocks.length} stocks</span>
+            </>
+          ) : (
+            <span>{universeStocks.length} stocks</span>
+          )}
+        </div>
+      </div>
+
+      {refreshToast && (
+        <div
+          className={`px-3 py-1.5 rounded-lg border text-xs flex items-center justify-between gap-2 ${
+            refreshToast.tone === "ok"
+              ? "bg-emerald-500/10 border-emerald-500/35 text-emerald-300"
+              : "bg-rose-500/10 border-rose-500/35 text-rose-300"
+          }`}
+        >
+          <span>{refreshToast.text}</span>
+          <button
+            type="button"
+            onClick={() => setRefreshToast(null)}
+            className="opacity-75 hover:opacity-100"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
         </div>
       )}
-
-      {/* 1-Click Strategy Screen Presets */}
-      <div className="flex flex-wrap items-center gap-1 text-xs">
-        <span className="text-[10px] uppercase tracking-wider text-slate-500 mr-1">
-          Screens:
-        </span>
-        {STRATEGY_PRESETS.map((preset) => {
-          const isActive = activePreset === preset.id;
-          return (
-            <button
-              key={preset.id}
-              type="button"
-              onClick={() => applyStrategyPreset(preset.id)}
-              title={preset.description}
-              className={`px-2 py-0.5 rounded-md border text-[11px] transition ${
-                isActive
-                  ? "bg-cyan-500/20 border-cyan-500/50 text-cyan-300 font-semibold"
-                  : "bg-slate-900/70 hover:bg-slate-800 border-slate-800 text-slate-300"
-              }`}
-            >
-              {preset.label}
-            </button>
-          );
-        })}
-      </div>
 
       {/* Advanced Range Filter Panel */}
       {showFilters && (
         <div className="bg-slate-900/80 border border-slate-800 rounded-xl p-4 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
             <span className="font-semibold text-slate-200">Quantitative Range Filters</span>
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-[11px] text-slate-500 mr-1">Mkt Cap Presets:</span>
-              <button
-                onClick={() => updateRange({ mcapMin: "1", mcapMax: "10" })}
-                className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] text-slate-300"
-              >
-                $1–10B
-              </button>
-              <button
-                onClick={() => updateRange({ mcapMin: "10", mcapMax: "100" })}
-                className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] text-slate-300"
-              >
-                $10–100B
-              </button>
-              <button
-                onClick={() => updateRange({ mcapMin: "100", mcapMax: "" })}
-                className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] text-slate-300"
-              >
-                $100B+
-              </button>
+            <div className="flex flex-wrap items-center gap-3">
+              <div className="flex items-center gap-1.5">
+                <span className="text-[11px] text-slate-500">AI Memo:</span>
+                <div className="inline-flex items-center gap-0.5 bg-slate-950 border border-slate-700/80 rounded-lg p-0.5">
+                  {(
+                    [
+                      { v: "all" as const, label: "All" },
+                      { v: "has_memo" as const, label: "Has Memo" },
+                      { v: "high_conviction" as const, label: "High Conv" },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.v}
+                      type="button"
+                      onClick={() => setAiMemoFilter(opt.v)}
+                      className={`px-2 py-0.5 rounded-md text-[11px] font-medium transition ${
+                        aiMemoFilter === opt.v
+                          ? "bg-cyan-500/20 text-cyan-200"
+                          : "text-slate-400 hover:text-slate-200"
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[11px] text-slate-500">Mkt Cap:</span>
+                <button
+                  type="button"
+                  onClick={() => updateRange({ mcapMin: "1", mcapMax: "10" })}
+                  className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] text-slate-300"
+                >
+                  $1–10B
+                </button>
+                <button
+                  type="button"
+                  onClick={() => updateRange({ mcapMin: "10", mcapMax: "100" })}
+                  className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] text-slate-300"
+                >
+                  $10–100B
+                </button>
+                <button
+                  type="button"
+                  onClick={() => updateRange({ mcapMin: "100", mcapMax: "" })}
+                  className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] text-slate-300"
+                >
+                  $100B+
+                </button>
+              </div>
             </div>
           </div>
 

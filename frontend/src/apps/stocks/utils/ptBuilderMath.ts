@@ -2,6 +2,7 @@ import type {
   PtBuilderInputs,
   PtBuilderOutput,
   PtExceptionFlag,
+  PtImpliedExpectations,
   PtMethodResult,
   PtSensitivityCell,
   PtWaterfallStep,
@@ -32,10 +33,18 @@ function evaluateMethodsForScale(
   rawBlendedPt: number | null;
   unavailableEnabled: string[];
 } {
-  const fcf =
+  const rawFcf =
     inputs.fcf_per_share != null && inputs.fcf_per_share > 0
       ? inputs.fcf_per_share * metricScale
       : null;
+  const sbcPs =
+    inputs.sbc_per_share != null && inputs.sbc_per_share > 0
+      ? inputs.sbc_per_share * metricScale
+      : 0;
+  const fcf =
+    rawFcf != null && inputs.subtract_sbc_from_fcf && sbcPs > 0
+      ? rawFcf - sbcPs
+      : rawFcf;
   const eps =
     inputs.ntm_eps != null && inputs.ntm_eps > 0
       ? inputs.ntm_eps * metricScale
@@ -43,6 +52,14 @@ function evaluateMethodsForScale(
   const ebitda =
     inputs.ebitda_per_share != null && inputs.ebitda_per_share > 0
       ? inputs.ebitda_per_share * metricScale
+      : null;
+  const rev =
+    inputs.revenue_per_share != null && inputs.revenue_per_share > 0
+      ? inputs.revenue_per_share * metricScale
+      : null;
+  const tbv =
+    inputs.tbv_per_share != null && inputs.tbv_per_share > 0
+      ? inputs.tbv_per_share * metricScale
       : null;
   const netDebt = Number(inputs.net_debt_per_share || 0);
   const street =
@@ -59,7 +76,13 @@ function evaluateMethodsForScale(
     const label = m.label || mid;
     let mult: number | null = m.target_multiple ?? null;
     if (mult != null && mid !== "street_anchor") {
-      mult = Math.max(3, round2(mult + multipleDelta));
+      if (mid === "ev_sales") {
+        mult = Math.max(0.5, round2(mult + multipleDelta * 0.25));
+      } else if (mid === "p_tbv") {
+        mult = Math.max(0.3, round2(mult + multipleDelta * 0.15));
+      } else {
+        mult = Math.max(3, round2(mult + multipleDelta));
+      }
     }
 
     let available = false;
@@ -71,11 +94,20 @@ function evaluateMethodsForScale(
 
     if (mid === "fcf_multiple") {
       inputVal = fcf != null ? round2(fcf) : null;
-      inputSource = inputs.fcf_source;
-      if (fcf != null && fcf > 0 && mult != null && mult > 0) {
+      inputSource =
+        inputs.subtract_sbc_from_fcf && sbcPs > 0 && rawFcf != null
+          ? `${inputs.fcf_source} (-SBC)`
+          : inputs.fcf_source;
+      if (rawFcf != null && inputs.subtract_sbc_from_fcf && sbcPs > 0 && fcf != null && fcf <= 0) {
+        reason = "FCF <= 0 after subtracting SBC";
+      } else if (fcf != null && fcf > 0 && mult != null && mult > 0) {
         implied = round2(fcf * mult);
         available = true;
-        formulaText = `$${fcf.toFixed(2)} FCF/sh × ${mult.toFixed(1)}x`;
+        if (inputs.subtract_sbc_from_fcf && sbcPs > 0 && rawFcf != null) {
+          formulaText = `($${rawFcf.toFixed(2)} FCF − $${sbcPs.toFixed(2)} SBC) × ${mult.toFixed(1)}x`;
+        } else {
+          formulaText = `$${fcf.toFixed(2)} FCF/sh × ${mult.toFixed(1)}x`;
+        }
       } else {
         reason = fcf == null ? "Missing or non-positive FCF/sh" : "Set target multiple > 0";
       }
@@ -105,6 +137,33 @@ function evaluateMethodsForScale(
         }
       } else {
         reason = ebitda == null ? "EBITDA/sh unavailable" : "Set target EV/EBITDA > 0";
+      }
+    } else if (mid === "ev_sales") {
+      inputVal = rev != null ? round2(rev) : null;
+      inputSource = inputs.revenue_source || "Unavailable";
+      if (rev != null && rev > 0 && mult != null && mult > 0) {
+        const eqPs = rev * mult - netDebt;
+        if (eqPs > 0) {
+          implied = round2(eqPs);
+          available = true;
+          const ndSign =
+            netDebt >= 0 ? `- $${Math.abs(netDebt).toFixed(2)}` : `+ $${Math.abs(netDebt).toFixed(2)}`;
+          formulaText = `$${rev.toFixed(2)} Rev/sh × ${mult.toFixed(2)}x ${ndSign} NetDebt`;
+        } else {
+          reason = "Implied equity value <= 0 after net debt";
+        }
+      } else {
+        reason = rev == null ? "Revenue/sh unavailable" : "Set target EV/Sales > 0";
+      }
+    } else if (mid === "p_tbv") {
+      inputVal = tbv != null ? round2(tbv) : null;
+      inputSource = inputs.tbv_source || "Unavailable";
+      if (tbv != null && tbv > 0 && mult != null && mult > 0) {
+        implied = round2(tbv * mult);
+        available = true;
+        formulaText = `$${tbv.toFixed(2)} TBV/Book/sh × ${mult.toFixed(2)}x`;
+      } else {
+        reason = tbv == null ? "TBV/Book/sh unavailable" : "Set target P/TBV > 0";
       }
     } else if (mid === "street_anchor") {
       inputVal = street != null ? round2(street) : null;
@@ -171,13 +230,89 @@ function evaluateMethodsForScale(
   };
 }
 
+function computeExpectationsLocal(
+  currentPrice: number,
+  finalBasePt: number | null,
+  effMinUpside: number,
+  methods: PtMethodResult[],
+  netDebtPerShare: number,
+  epsGrowthFwd: number | null
+): PtImpliedExpectations {
+  if (!currentPrice || currentPrice <= 0 || !finalBasePt || finalBasePt <= 0) {
+    return {
+      primary_lens_label: "",
+      verdict: "Unavailable",
+      summary: "Insufficient valuation inputs to infer expectations.",
+    };
+  }
+  const nonStreet = methods.filter(
+    (m) => m.effective_weight_pct > 0 && m.id !== "street_anchor" && m.input_value != null && m.input_value > 0
+  );
+  const primary = nonStreet.reduce<PtMethodResult | null>(
+    (best, cur) => (!best || cur.effective_weight_pct > best.effective_weight_pct ? cur : best),
+    null
+  );
+  let impliedExitMult: number | null = null;
+  if (primary && primary.input_value && primary.input_value > 0) {
+    impliedExitMult =
+      primary.id === "ev_ebitda" || primary.id === "ev_sales"
+        ? round1((currentPrice + netDebtPerShare) / primary.input_value)
+        : round1(currentPrice / primary.input_value);
+  }
+  const implied1yDeltaPct = round1((currentPrice / finalBasePt - 1) * 100);
+  const hurdleTarget = currentPrice * (1 + effMinUpside / 100);
+  const ratio = hurdleTarget / finalBasePt;
+  const implied3yCagrPct = ratio > 0 ? round1((Math.pow(ratio, 1 / 3) - 1) * 100) : null;
+  const consPct = epsGrowthFwd != null ? round1(epsGrowthFwd * 100) : null;
+  const effCons = consPct != null ? Math.min(consPct, 25) : null;
+
+  let verdict: PtImpliedExpectations["verdict"] = "Unavailable";
+  if (implied3yCagrPct != null) {
+    if (implied3yCagrPct <= 0 && finalBasePt >= currentPrice) verdict = "Underpriced Bar";
+    else if (implied3yCagrPct > 22) verdict = "Rich Expectations";
+    else if (effCons != null) {
+      if (implied3yCagrPct < effCons - 3 && implied3yCagrPct <= 18) verdict = "Underpriced Bar";
+      else if (implied3yCagrPct > effCons + 3) verdict = "Rich Expectations";
+      else verdict = "Fairly Priced";
+    } else {
+      if (implied3yCagrPct < 8) verdict = "Underpriced Bar";
+      else if (implied3yCagrPct > 18) verdict = "Rich Expectations";
+      else verdict = "Fairly Priced";
+    }
+  }
+
+  let summary = "";
+  if (implied3yCagrPct != null && implied3yCagrPct <= 0 && finalBasePt >= currentPrice) {
+    summary = `Current fundamentals already clear your +${effMinUpside.toFixed(0)}% hurdle at today's target multiples.`;
+  } else if (implied3yCagrPct != null && consPct != null && consPct > 25) {
+    summary = `Needs ${implied3yCagrPct.toFixed(1)}%/yr 3Y CAGR to clear +${effMinUpside.toFixed(0)}% hurdle vs 25% capped 3Y benchmark (${consPct.toFixed(1)}% 1Y est).`;
+  } else if (implied3yCagrPct != null && consPct != null) {
+    summary = `Needs ${implied3yCagrPct.toFixed(1)}%/yr 3Y CAGR to clear +${effMinUpside.toFixed(0)}% hurdle vs ${consPct.toFixed(1)}% fwd consensus.`;
+  } else if (implied3yCagrPct != null) {
+    summary = `Needs ${implied3yCagrPct.toFixed(1)}%/yr 3Y CAGR to clear +${effMinUpside.toFixed(0)}% hurdle at these multiples.`;
+  }
+
+  return {
+    implied_exit_multiple: impliedExitMult,
+    primary_lens_label: primary?.label ?? "Blended",
+    implied_1y_delta_for_spot_pct: implied1yDeltaPct,
+    implied_3y_cagr_for_hurdle_pct: implied3yCagrPct,
+    consensus_fwd_growth_pct: consPct,
+    verdict,
+    summary,
+  };
+}
+
 export function calculatePtPreviewLocal(
   currentPrice: number,
   inputs: PtBuilderInputs,
   algoBasePt: number | null = null,
   algoHaircutPct = 0,
   minUpsidePct = 18,
-  minAsymmetryRr = 1.75
+  minAsymmetryRr = 1.75,
+  epsGrowthFwd: number | null = null,
+  hist5yPe: number | null = null,
+  peerMedianPe: number | null = null
 ): PtBuilderOutput {
   const { methods, rawBlendedPt, unavailableEnabled } = evaluateMethodsForScale(inputs, 1, 0);
   const haircutPct = clamp(Number(inputs.cyclical_haircut_pct || 0), 0, 60);
@@ -297,7 +432,7 @@ export function calculatePtPreviewLocal(
       title: "No Active Valuation Methods",
       detail:
         "All enabled methods lack valid inputs or weights sum to 0%. Enter a manual metric or enable another lens.",
-      action_hint: "Enable Forward P/E or Street Target, or enter a manual FCF/EPS value.",
+      action_hint: "apply_archetype",
     });
   }
 
@@ -307,6 +442,7 @@ export function calculatePtPreviewLocal(
       severity: "warning",
       title: "FCF/Share Unavailable or Non-Positive",
       detail: "Free cash flow per share is missing or <= 0. FCF Multiple cannot price negative cash flow.",
+      action_hint: "switch_fcf_to_ev_sales",
     });
   } else if (inputs.fcf_source === "TTM Fallback" || inputs.fcf_source === "Normalized") {
     exceptions.push({
@@ -314,7 +450,27 @@ export function calculatePtPreviewLocal(
       severity: "info",
       title: `Using ${inputs.fcf_source} FCF`,
       detail: `Forward NTM FCF was unavailable; cascaded to ${inputs.fcf_source} ($${inputs.fcf_per_share.toFixed(2)}/sh).`,
+      action_hint: "upgrade_fcf_source",
     });
+  }
+
+  if (
+    inputs.sbc_per_share != null &&
+    inputs.sbc_per_share > 0 &&
+    inputs.fcf_per_share != null &&
+    inputs.fcf_per_share > 0 &&
+    !inputs.subtract_sbc_from_fcf
+  ) {
+    const sbcPct = (inputs.sbc_per_share / inputs.fcf_per_share) * 100;
+    if (sbcPct >= 20) {
+      exceptions.push({
+        code: "HIGH_SBC_DRAG",
+        severity: "warning",
+        title: `High SBC Drag (${sbcPct.toFixed(0)}% of FCF)`,
+        detail: `Stock-based comp ($${inputs.sbc_per_share.toFixed(2)}/sh) consumes ${sbcPct.toFixed(0)}% of reported FCF ($${inputs.fcf_per_share.toFixed(2)}/sh).`,
+        action_hint: "enable_sbc_adjust",
+      });
+    }
   }
 
   if (unavailableEnabled.length > 0) {
@@ -344,6 +500,7 @@ export function calculatePtPreviewLocal(
         severity: "warning",
         title: "Upside Above +150%",
         detail: `Implied upside is +${(upsideToBasePct * 100).toFixed(0)}%. Double-check per-share units or cyclical peak multiples.`,
+        action_hint: "tame_extreme_upside",
       });
     }
     if (finalBasePt < currentPrice) {
@@ -352,25 +509,64 @@ export function calculatePtPreviewLocal(
         severity: "warning",
         title: "Base PT Below Spot Price",
         detail: `Final Base PT ($${finalBasePt.toFixed(2)}) sits ${Math.abs((upsideToBasePct || 0) * 100).toFixed(1)}% below spot ($${currentPrice.toFixed(2)}).`,
+        action_hint: "stage_pullback_or_trim",
       });
     }
   }
 
-  const activeImplieds = methods
-    .filter((m) => m.effective_weight_pct > 0 && m.implied_price != null)
-    .map((m) => m.implied_price as number);
+  const activeMethodObjs = methods.filter((m) => m.effective_weight_pct > 0 && m.implied_price != null);
+  const activeImplieds = activeMethodObjs.map((m) => m.implied_price as number);
   if (activeImplieds.length >= 2) {
     const minVal = Math.min(...activeImplieds);
     const maxVal = Math.max(...activeImplieds);
     if (minVal > 0 && maxVal / minVal >= 1.75) {
+      const sorted = [...activeImplieds].sort((a, b) => a - b);
+      const mid = Math.floor(sorted.length / 2);
+      const med = sorted.length % 2 === 0 ? (sorted[mid - 1] + sorted[mid]) / 2 : sorted[mid];
+      const outlier = activeMethodObjs.reduce((best, cur) =>
+        Math.abs((cur.implied_price || 0) - med) > Math.abs((best.implied_price || 0) - med) ? cur : best
+      );
       exceptions.push({
         code: "WIDE_METHOD_DISPERSION",
         severity: "info",
         title: "Wide Lens Dispersion",
-        detail: `Highest lens ($${maxVal.toFixed(2)}) is ${(maxVal / minVal).toFixed(2)}x the lowest lens ($${minVal.toFixed(2)}).`,
+        detail: `Highest lens ($${maxVal.toFixed(2)}) is ${(maxVal / minVal).toFixed(2)}x the lowest lens ($${minVal.toFixed(2)}). Furthest outlier: ${outlier.label} ($${(outlier.implied_price || 0).toFixed(2)}).`,
+        action_hint: "drop_outlier_lens",
+        action_meta: {
+          outlier_id: outlier.id,
+          outlier_label: outlier.label,
+          outlier_price: round2(outlier.implied_price || 0),
+        },
       });
     }
   }
+
+  if (hist5yPe != null && peerMedianPe != null && hist5yPe > 0 && peerMedianPe > 0) {
+    const peMethod = inputs.methods.find((m) => m.id === "forward_pe" && m.enabled);
+    if (
+      peMethod != null &&
+      peMethod.target_multiple != null &&
+      hist5yPe >= peerMedianPe * 2.2 &&
+      peMethod.target_multiple < hist5yPe * 0.55
+    ) {
+      exceptions.push({
+        code: "PEER_MULTIPLE_MISMATCH",
+        severity: "warning",
+        title: "Peer Multiple Mismatch",
+        detail: `Stock's 5Y median P/E (${hist5yPe.toFixed(1)}x) is ${(hist5yPe / peerMedianPe).toFixed(1)}x its peer group (${peerMedianPe.toFixed(1)}x), depressing target P/E (${peMethod.target_multiple.toFixed(1)}x).`,
+        action_hint: "snap_5y_multiples",
+      });
+    }
+  }
+
+  const expectations = computeExpectationsLocal(
+    currentPrice,
+    finalBasePt,
+    effMinUpside,
+    methods,
+    Number(inputs.net_debt_per_share || 0),
+    epsGrowthFwd
+  );
 
   const growthDeltas = [-20, -10, 0, 10, 20];
   const multipleDeltas = [-4, -2, 0, 2, 4];
@@ -419,6 +615,7 @@ export function calculatePtPreviewLocal(
     hurdle_clears_now: hurdleClearsNow,
     vs_algo_pct: vsAlgoPct,
     vs_street_pct: vsStreetPct,
+    expectations,
     methods,
     waterfall,
     exceptions,

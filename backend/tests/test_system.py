@@ -597,6 +597,73 @@ def test_call_local_loaded_json_avoids_vram_swap(system_client, monkeypatch):
         conn.close()
 
 
+def test_call_local_loaded_json_skips_embedding_models(system_client, monkeypatch):
+    db_file, _ = system_client
+    llm._LOCAL_MODELS_CACHE.clear()
+
+    assert llm._is_embedding_only_model({"id": "embeddinggemma-biomed:latest", "capabilities": []}) is True
+    assert llm._is_embedding_only_model({"id": "nomic-embed-text:latest", "capabilities": []}) is True
+    assert llm._is_embedding_only_model({"id": "bge-m3:latest", "capabilities": []}) is True
+    assert llm._is_embedding_only_model({"id": "custom-model:latest", "capabilities": ["embedding"]}) is True
+    assert llm._is_embedding_only_model({"id": "gemma4:e4b", "capabilities": ["completion", "vision"]}) is False
+    assert llm._is_embedding_only_model({"id": "qwen3:14b", "capabilities": ["completion", "tools"]}) is False
+    assert llm._is_embedding_only_model({"id": "llama3.3:70b", "capabilities": []}) is False
+
+    class _FakeResp:
+        def __init__(self, status_code, payload):
+            self.status_code = status_code
+            self._payload = payload
+            self.text = json.dumps(payload)
+
+        def json(self):
+            return self._payload
+
+    conn = database.get_connection(db_file)
+    try:
+        database.save_core_settings(
+            conn,
+            {
+                "local_llm_enabled": True,
+                "local_llm_url": "http://127.0.0.1:11434",
+                "local_llm_model": "",
+            },
+        )
+        # Case A: Both embedding model (listed first) and chat model are loaded -> pick chat model
+        posted_models = []
+
+        def fake_post(url, json=None, timeout=60):
+            posted_models.append(json["model"])
+            return _FakeResp(200, {"choices": [{"message": {"role": "assistant", "content": '{"ok": true}'}}]})
+
+        monkeypatch.setattr(llm.requests, "post", fake_post)
+        monkeypatch.setattr(
+            llm,
+            "fetch_local_llm_models",
+            lambda url, force_refresh=True, timeout=5: [
+                {"id": "embeddinggemma-biomed:latest", "status": "loaded", "modalities": ["text"], "capabilities": ["embedding"]},
+                {"id": "gemma4:e4b", "status": "loaded", "modalities": ["text", "vision"], "capabilities": ["completion", "vision"]},
+            ],
+        )
+        res, model_used = llm.call_local_loaded_json(conn, "Ping")
+        assert res == {"ok": True}
+        assert model_used == "local:gemma4:e4b"
+        assert posted_models == ["gemma4:e4b"]
+
+        # Case B: Only embedding model is loaded (chat model unloaded) -> refuse without hitting HTTP 400
+        monkeypatch.setattr(
+            llm,
+            "fetch_local_llm_models",
+            lambda url, force_refresh=True, timeout=5: [
+                {"id": "embeddinggemma-biomed:latest", "status": "loaded", "modalities": ["text"], "capabilities": ["embedding"]},
+                {"id": "gemma4:e4b", "status": "available", "modalities": ["text", "vision"], "capabilities": ["completion", "vision"]},
+            ],
+        )
+        with pytest.raises(ValueError, match="automatic VRAM swap"):
+            llm.call_local_loaded_json(conn, "Ping")
+    finally:
+        conn.close()
+
+
 def test_system_desk_weather_endpoint_mocked(system_client, monkeypatch):
     from app.core import system_router
 

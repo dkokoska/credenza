@@ -2,6 +2,7 @@ import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 import logging
+import os
 import sqlite3
 import threading
 import time
@@ -53,6 +54,55 @@ _ACTIVE_BATCH_GPU_JOB: Optional[str] = None
 
 _WAKEUP_LOCK = threading.Lock()
 _WAKEUP_SUBSCRIBERS: List[Tuple[asyncio.AbstractEventLoop, asyncio.Event]] = []
+
+_ALPHA_SHARED_JOB_IDS = frozenset(
+    {
+        "stocks_ticker_pulse",
+        "stocks_watchlist_refresh",
+        "stocks_local_digest",
+        "stocks_local_filings",
+    }
+)
+_LEASE_HEARTBEAT_INTERVAL_SEC = 30.0
+
+
+def _active_credenza_alpha_lease() -> Optional[Dict[str, Any]]:
+    try:
+        from .runtime_scope import is_alpha_standalone
+
+        if not is_alpha_standalone():
+            return None
+        from ..apps.stocks import db as stocks_db
+
+        return stocks_db.get_active_credenza_alpha_lease(exclude_self_pid=True)
+    except Exception:
+        return None
+
+
+def _touch_credenza_alpha_lease_safe() -> None:
+    try:
+        from .runtime_scope import is_alpha_standalone
+
+        if is_alpha_standalone():
+            return
+        from ..apps.stocks import db as stocks_db
+
+        stocks_db.touch_credenza_alpha_lease()
+    except Exception:
+        pass
+
+
+def _release_credenza_alpha_lease_safe() -> None:
+    try:
+        from .runtime_scope import is_alpha_standalone
+
+        if is_alpha_standalone():
+            return
+        from ..apps.stocks import db as stocks_db
+
+        stocks_db.release_credenza_alpha_lease()
+    except Exception:
+        pass
 
 
 def reset_scheduler_state() -> None:
@@ -780,6 +830,25 @@ def execute_job_sync(
         elif not plan["can_run"]:
             return {"status": "skipped", "plan": plan, "telemetry": _get_telemetry_copy(job_id)}
 
+        if not manual and job_id in _ALPHA_SHARED_JOB_IDS:
+            if is_alpha_standalone():
+                if _active_credenza_alpha_lease() is not None:
+                    telem = _update_telemetry(
+                        job_id,
+                        running=False,
+                        last_status="deferred",
+                        last_summary="Yielded — Credenza (:8080) scheduler active on shared alpha.db",
+                        last_error="",
+                    )
+                    return {
+                        "status": "deferred",
+                        "retry_in_sec": 60,
+                        "plan": plan,
+                        "telemetry": telem,
+                    }
+            else:
+                _touch_credenza_alpha_lease_safe()
+
         if not manual and job_def.requires_local_llm and is_interactive_local_llm_busy():
             telem = _update_telemetry(
                 job_id,
@@ -896,6 +965,7 @@ def get_jobs_status_snapshot(conn: Optional[sqlite3.Connection] = None) -> Dict[
     now = datetime.now(timezone.utc)
     sched = normalize_market_refresh_schedule(core_cfg.get("market_refresh_schedule"))
     win = evaluate_market_window(sched, now_utc=now)
+    yielded_to_credenza = _active_credenza_alpha_lease() is not None
 
     jobs_out: List[Dict[str, Any]] = []
     for job_def in list_registered_jobs():
@@ -907,6 +977,12 @@ def get_jobs_status_snapshot(conn: Optional[sqlite3.Connection] = None) -> Dict[
         if telem.get("running"):
             effective_state = "running"
             state_label = "Running..."
+        elif (
+            (yielded_to_credenza and job_def.id in _ALPHA_SHARED_JOB_IDS and plan["can_run"])
+            or (last_status == "deferred" and plan["can_run"] and "Yielded" in (telem.get("last_summary") or ""))
+        ):
+            effective_state = "deferred"
+            state_label = "Yielded (Credenza active)"
         elif last_status == "deferred" and plan["can_run"]:
             effective_state = "deferred"
             state_label = (
@@ -1043,13 +1119,30 @@ async def _job_loop(job_id: str) -> None:
         _update_telemetry(job_id, next_run_at=None)
 
 
+async def _credenza_alpha_lease_loop() -> None:
+    try:
+        while True:
+            await asyncio.to_thread(_touch_credenza_alpha_lease_safe)
+            await asyncio.sleep(_LEASE_HEARTBEAT_INTERVAL_SEC)
+    except asyncio.CancelledError:
+        return
+    finally:
+        await asyncio.to_thread(_release_credenza_alpha_lease_safe)
+
+
 def start_background_scheduler() -> List[asyncio.Task]:
     """Spawn one adaptive async scheduler task per registered background job."""
     try:
         _ensure_telemetry_hydrated()
     except Exception:
         logger.exception("Failed initial job telemetry hydration")
-    return [asyncio.create_task(_job_loop(job.id)) for job in list_registered_jobs()]
+    tasks = [asyncio.create_task(_job_loop(job.id)) for job in list_registered_jobs()]
+    from .runtime_scope import is_alpha_standalone
+
+    testing_mode = os.environ.get("CREDENZA_TESTING", "").strip().lower() in ("1", "true", "yes")
+    if not is_alpha_standalone() and not testing_mode:
+        tasks.append(asyncio.create_task(_credenza_alpha_lease_loop()))
+    return tasks
 
 
 async def stop_background_scheduler(tasks: List[asyncio.Task]) -> None:
@@ -1061,3 +1154,4 @@ async def stop_background_scheduler(tasks: List[asyncio.Task]) -> None:
             await task
         except asyncio.CancelledError:
             pass
+    _release_credenza_alpha_lease_safe()

@@ -303,7 +303,9 @@ def test_hurdle_max_buy_solver_and_archetypes(calib_env):
         method_map = {m["id"]: m for m in jpm["inputs"]["methods"]}
         assert method_map["fcf_multiple"]["enabled"] is False
         assert method_map["ev_ebitda"]["enabled"] is False
-        assert method_map["forward_pe"]["weight"] == pytest.approx(80.0, abs=0.1)
+        assert method_map["p_tbv"]["enabled"] is True
+        assert method_map["p_tbv"]["weight"] == pytest.approx(30.0, abs=0.1)
+        assert method_map["forward_pe"]["weight"] == pytest.approx(55.0, abs=0.1)
 
         # Cyclical Energy stock during Contraction gets +8% Contraction + +4% Headwind = +12% Macro MOS default
         xom = client.get("/api/stocks/pt-builder/XOM").json()

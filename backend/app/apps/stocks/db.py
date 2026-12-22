@@ -13,13 +13,14 @@ no explicit ``ALPHA_DB_PATH`` override is set.
 from __future__ import annotations
 
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+import json
 import logging
 import os
 from pathlib import Path
 import sqlite3
 import threading
-from typing import Dict, Iterator, List, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 from ...core import database
 
@@ -29,6 +30,8 @@ DEFAULT_ALPHA_DB_PATH = Path(__file__).resolve().parent.parent.parent.parent / "
 ALPHA_DB_PATH: Optional[Path] = None
 
 _ALPHA_MIGRATION_SENTINEL = "__alpha_db_migrated_v1"
+CREDENZA_ALPHA_LEASE_KEY = "__credenza_alpha_scheduler_lease"
+CREDENZA_ALPHA_LEASE_TTL_SEC = 90
 _ALPHA_SCHEMA_LOCK = threading.Lock()
 _ALPHA_INITIALIZED_PATHS: set[str] = set()
 
@@ -315,9 +318,12 @@ def ensure_alpha_seeded() -> None:
             ) VALUES (?, ?, ?, 1, 0, '', 'sp500_seed', ?)
             """,
             [
+                ("SPX:IND", "^GSPC", "S&P 500", now),
                 ("COMP:IND", "^IXIC", "Nasdaq Composite", now),
                 ("DJI", "^DJI", "Dow Jones Industrial Average", now),
                 ("BTC-USD", "BTC-USD", "Bitcoin", now),
+                ("GC=F", "GC=F", "Gold", now),
+                ("CL=F", "CL=F", "WTI Crude Oil", now),
             ],
         )
         conn.commit()
@@ -331,3 +337,108 @@ def ensure_alpha_seeded() -> None:
         backfill_baseline_price_targets(conn)
     finally:
         conn.close()
+
+
+def _parse_iso_utc(raw: Optional[str]) -> Optional[datetime]:
+    if not raw:
+        return None
+    try:
+        dt = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt
+    except Exception:
+        return None
+
+
+def touch_credenza_alpha_lease(
+    ttl_sec: int = CREDENZA_ALPHA_LEASE_TTL_SEC,
+    *,
+    pid: Optional[int] = None,
+    db_path: Optional[Path] = None,
+) -> None:
+    """Write/refresh Credenza's scheduler heartbeat lease in shared alpha.db (WAL-safe)."""
+    try:
+        now = datetime.now(timezone.utc)
+        expires = now + timedelta(seconds=int(ttl_sec))
+        payload = {
+            "owner": "credenza",
+            "pid": int(pid if pid is not None else os.getpid()),
+            "heartbeat_at": now.isoformat(),
+            "expires_at": expires.isoformat(),
+        }
+        conn = get_alpha_connection(db_path)
+        try:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO ai_cache (cache_key, payload_json, model_used, created_at)
+                VALUES (?, ?, 'scheduler_lease', ?)
+                """,
+                (CREDENZA_ALPHA_LEASE_KEY, json.dumps(payload), now.isoformat()),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+    except Exception:
+        logger.debug("Failed to touch Credenza Alpha scheduler lease", exc_info=True)
+
+
+def release_credenza_alpha_lease(
+    *,
+    pid: Optional[int] = None,
+    db_path: Optional[Path] = None,
+) -> None:
+    """Delete Credenza's scheduler lease only if owned by ``pid`` (default current PID)."""
+    target_pid = int(pid if pid is not None else os.getpid())
+    try:
+        conn = get_alpha_connection(db_path)
+        try:
+            row = conn.execute(
+                "SELECT payload_json FROM ai_cache WHERE cache_key = ?",
+                (CREDENZA_ALPHA_LEASE_KEY,),
+            ).fetchone()
+            if not row or not row["payload_json"]:
+                return
+            data = json.loads(row["payload_json"])
+            if int(data.get("pid") or -1) == target_pid:
+                conn.execute("DELETE FROM ai_cache WHERE cache_key = ?", (CREDENZA_ALPHA_LEASE_KEY,))
+                conn.commit()
+        finally:
+            conn.close()
+    except Exception:
+        logger.debug("Failed to release Credenza Alpha scheduler lease", exc_info=True)
+
+
+def get_active_credenza_alpha_lease(
+    *,
+    exclude_self_pid: bool = True,
+    now_utc: Optional[datetime] = None,
+    db_path: Optional[Path] = None,
+) -> Optional[Dict[str, Any]]:
+    """Return active Credenza scheduler lease dict if unexpired (and not owned by self PID)."""
+    now = now_utc or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    try:
+        conn = get_alpha_connection(db_path)
+        try:
+            row = conn.execute(
+                "SELECT payload_json FROM ai_cache WHERE cache_key = ?",
+                (CREDENZA_ALPHA_LEASE_KEY,),
+            ).fetchone()
+        finally:
+            conn.close()
+        if not row or not row["payload_json"]:
+            return None
+        data = json.loads(row["payload_json"])
+        if not isinstance(data, dict) or data.get("owner") != "credenza":
+            return None
+        expires = _parse_iso_utc(data.get("expires_at"))
+        if expires is None or expires <= now:
+            return None
+        lease_pid = int(data.get("pid") or -1)
+        if exclude_self_pid and lease_pid == os.getpid():
+            return None
+        return data
+    except Exception:
+        return None

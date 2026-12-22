@@ -40,6 +40,10 @@ import type {
 
 interface Props {
   embedded?: boolean;
+  embeddedView?: "sentiment_internals" | "breadth_credit";
+  externalData?: MarketsOverviewResponse | null;
+  externalLoading?: boolean;
+  externalError?: string | null;
   stocks?: StockSummary[];
   refreshVersion?: number;
   ownedSymbols?: Set<string>;
@@ -107,6 +111,10 @@ function MacroSparkline({ values, tone }: { values?: number[]; tone: string }) {
 
 export const SentimentPage: React.FC<Props> = ({
   embedded = false,
+  embeddedView,
+  externalData,
+  externalLoading,
+  externalError,
   stocks = [],
   refreshVersion = 0,
   ownedSymbols,
@@ -116,41 +124,48 @@ export const SentimentPage: React.FC<Props> = ({
   onSelectStock,
   onOpenScoopTab,
 }) => {
-  const [data, setData] = useState<MarketsOverviewResponse | null>(null);
+  const [internalData, setInternalData] = useState<MarketsOverviewResponse | null>(null);
   const [newsDigest, setNewsDigest] = useState<NewsDigestResponse | null>(null);
   const [ytAnalyses, setYtAnalyses] = useState<YouTubeAnalysis[]>([]);
   const [retailBuzz, setRetailBuzz] = useState<RetailBuzzFeedResponse | null>(null);
   const [activeTab, setActiveTab] = useState<SentimentTab>("macro");
-  const [loading, setLoading] = useState(true);
+  const [internalLoading, setInternalLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [internalError, setInternalError] = useState<string | null>(null);
+
+  const useExternal = externalData !== undefined;
+  const data = useExternal ? externalData : internalData;
+  const loading = useExternal ? (externalLoading ?? false) : internalLoading;
+  const error = useExternal ? (externalError ?? null) : internalError;
 
   const loadData = async (force = false) => {
     if (force) setRefreshing(true);
-    else setLoading(true);
-    setError(null);
+    else if (!useExternal) setInternalLoading(true);
+    if (!useExternal) setInternalError(null);
     try {
       const [overview, digest, yt, buzz] = await Promise.all([
-        api.getMarketsOverview(force),
+        useExternal ? Promise.resolve(null) : api.getMarketsOverview(force),
         api.getCachedNewsDigest().catch(() => null),
         api.getYouTubeAnalyses().catch(() => [] as YouTubeAnalysis[]),
         api.getRetailBuzzFeed(12, force).catch(() => null),
       ]);
-      setData(overview);
+      if (!useExternal && overview) setInternalData(overview);
       setNewsDigest(digest);
       setYtAnalyses(yt);
       setRetailBuzz(buzz);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load sentiment analysis");
+      if (!useExternal) {
+        setInternalError(err instanceof Error ? err.message : "Failed to load sentiment analysis");
+      }
     } finally {
-      setLoading(false);
+      if (!useExternal) setInternalLoading(false);
       setRefreshing(false);
     }
   };
 
   useEffect(() => {
     loadData(false);
-  }, [refreshVersion]);
+  }, [refreshVersion, useExternal]);
 
   const chartSeries = useMemo(() => {
     if (!data?.sentiment.history) return [];
@@ -364,10 +379,16 @@ export const SentimentPage: React.FC<Props> = ({
     breadth.tiers.hold +
     breadth.tiers.caution;
 
+  const showHero = !embeddedView || embeddedView === "sentiment_internals";
+  const showMacroCredit = embeddedView ? embeddedView === "breadth_credit" : activeTab === "macro";
+  const showBreadth = embeddedView ? embeddedView === "breadth_credit" : activeTab === "breadth";
+  const showInternals = embeddedView ? embeddedView === "sentiment_internals" : activeTab === "internals";
+
   return (
     <div className="space-y-5">
-      {/* Header */}
-      {!embedded ? (
+      {/* Header (hidden when parent MarketPulsePage owns shared header) */}
+      {!embeddedView && (
+        !embedded ? (
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-2.5">
             <Gauge className="w-5 h-5 text-cyan-400" />
@@ -412,9 +433,11 @@ export const SentimentPage: React.FC<Props> = ({
             </button>
           </div>
         </div>
+      )
       )}
 
       {/* Compact Balanced Hero: Gauge (4 cols) + 30-Day Trajectory with Inline Consensus Pills (8 cols) */}
+      {showHero && (
       <section className="space-y-2.5">
         <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-stretch">
           <div className="xl:col-span-4">
@@ -539,8 +562,10 @@ export const SentimentPage: React.FC<Props> = ({
           </div>
         )}
       </section>
+      )}
 
-      {/* Sub-Navigation Tabs */}
+      {/* Sub-Navigation Tabs (hidden when embedded in flat 4-tab MarketPulsePage) */}
+      {!embeddedView && (
       <div className="flex flex-wrap items-center gap-1.5 border-b border-slate-800 pb-3">
         {(
           [
@@ -579,9 +604,10 @@ export const SentimentPage: React.FC<Props> = ({
           );
         })}
       </div>
+      )}
 
       {/* Tab 1: Macro & Credit */}
-      {activeTab === "macro" && (
+      {showMacroCredit && (
         <section className="space-y-4">
           {/* Auto-Computed Macro Regime Summary Banner */}
           {macroRegime && (
@@ -858,7 +884,7 @@ export const SentimentPage: React.FC<Props> = ({
       )}
 
       {/* Tab 2: S&P 500 Breadth */}
-      {activeTab === "breadth" && (
+      {showBreadth && (
         <section className="space-y-5">
           <div className="flex items-center justify-between gap-2">
             <div>
@@ -1127,7 +1153,7 @@ export const SentimentPage: React.FC<Props> = ({
       )}
 
       {/* Tab 3: Internals & History */}
-      {activeTab === "internals" && (
+      {showInternals && (
         <section className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
           {/* Compact 7-Row Horizontal Breakdown */}
           <div className="xl:col-span-5 bg-[#0d1424] border border-slate-800 rounded-xl p-4 space-y-3">

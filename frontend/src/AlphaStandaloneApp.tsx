@@ -41,19 +41,29 @@ function matchAlphaHash(rawHash: string): { isSystem: boolean; tab: string } {
   if (clean === "" || clean === "#" || clean === "#/" || clean === "#/home" || clean === "#/stocks") {
     return { isSystem: false, tab: "home" };
   }
-  if (clean === "#/screening" || clean === "#/dashboard") return { isSystem: false, tab: "dashboard" };
-  if (clean === "#/themes" || clean === "#/lists") return { isSystem: false, tab: "lists" };
+  if (
+    clean === "#/screening" ||
+    clean === "#/dashboard" ||
+    clean === "#/watchlist" ||
+    clean === "#/themes" ||
+    clean === "#/lists"
+  ) {
+    return { isSystem: false, tab: "dashboard" };
+  }
   if (clean === "#/portfolio") return { isSystem: false, tab: "portfolio" };
   if (clean === "#/endgame") return { isSystem: false, tab: "endgame" };
   if (clean === "#/prebuy" || clean === "#/antechamber") return { isSystem: false, tab: "prebuy" };
-  if (clean === "#/markets") return { isSystem: false, tab: "markets" };
+  if (clean === "#/markets" || clean === "#/sentiment") return { isSystem: false, tab: "markets" };
+  if (clean === "#/heatmap") return { isSystem: false, tab: "heatmap" };
   if (clean === "#/macro") return { isSystem: false, tab: "macro" };
-  if (clean === "#/sentiment") return { isSystem: false, tab: "sentiment" };
-  if (clean === "#/news") return { isSystem: false, tab: "news" };
-  if (clean === "#/youtube") return { isSystem: false, tab: "youtube" };
+  if (clean === "#/news" || clean === "#/youtube" || clean === "#/insider") {
+    return { isSystem: false, tab: "news" };
+  }
   if (clean === "#/academy") return { isSystem: false, tab: "academy" };
   if (clean === "#/compare") return { isSystem: false, tab: "compare" };
-  if (clean === "#/pt-builder" || clean === "#/target-lock") return { isSystem: false, tab: "pt_builder" };
+  if (clean === "#/pt-builder" || clean === "#/target-lock" || clean.startsWith("#/pt-builder/")) {
+    return { isSystem: false, tab: "pt_builder" };
+  }
   if (clean === "#/stocks/agent" || clean === "#/agent") return { isSystem: false, tab: "stocks_agent" };
   if (clean === "#/settings") return { isSystem: false, tab: "settings" };
   if (clean.startsWith("#/stock/")) return { isSystem: false, tab: "detail" };

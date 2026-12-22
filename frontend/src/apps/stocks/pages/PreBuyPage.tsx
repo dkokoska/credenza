@@ -4,15 +4,14 @@ import {
   ArrowLeftRight,
   ArrowRightCircle,
   BarChart3,
-  BookOpen,
   Bookmark,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
   Cloud,
   Compass,
   Cpu,
-  DollarSign,
   GitCompare,
   Loader2,
   Pencil,
@@ -22,6 +21,7 @@ import {
   Search,
   Sparkles,
   Table2,
+  Target,
   Trash2,
   Wrench,
   X,
@@ -65,15 +65,36 @@ interface Props {
   onOpenPlaybook?: () => void;
   onOpenSwapSimulator?: (seed?: Partial<SwapSimulatorSeed>) => void;
   onOpenMacroHorizon?: () => void;
+  onOpenPtBuilder?: (symbol: string) => void;
   onStagePreBuy?: (symbol: string, stage: PreBuyStage) => Promise<void> | void;
   onStageAndAutoPlan?: (symbol: string, stage: PreBuyStage) => Promise<void> | void;
   onPreBuyUpdated: (next: PreBuySummaryResponse) => void;
   onPromoted: (res: PreBuyPromoteResponse) => void;
 }
 
-type PreBuyTab = "queue" | "ranker" | "discovery" | "scorecard" | "tools";
+type PreBuyTab = "queue" | "ranker" | "discovery" | "scorecard";
 type StageFilter = "all" | "buy_zone" | "near_zone" | PreBuyStage;
 type SortKey = "priority" | "entry_dist" | "score" | "model_upside" | "planned" | "rsi";
+
+const SORT_OPTIONS: Array<{ id: SortKey; label: string }> = [
+  { id: "priority", label: "Zone & Stage" },
+  { id: "entry_dist", label: "Closest Entry" },
+  { id: "score", label: "Buy Score" },
+  { id: "model_upside", label: "Model Upside" },
+  { id: "planned", label: "Planned $" },
+  { id: "rsi", label: "Lowest RSI" },
+];
+
+function formatRiskReward(val?: number | null): { text: string; title?: string } {
+  if (val == null || val <= 0) return { text: "—" };
+  if (val > 15) {
+    return {
+      text: "15R+",
+      title: `Exact R:R ${val.toFixed(1)}R (very tight downside denominator)`,
+    };
+  }
+  return { text: `${val >= 10 ? val.toFixed(1) : Number(val.toFixed(2))}R` };
+}
 
 function stageBadgeCls(stage: string): string {
   if (stage === "ready") return "bg-emerald-500/15 border-emerald-500/40 text-emerald-300";
@@ -120,6 +141,7 @@ export const PreBuyPage: React.FC<Props> = ({
   onOpenPlaybook,
   onOpenSwapSimulator,
   onOpenMacroHorizon,
+  onOpenPtBuilder,
   onStagePreBuy,
   onStageAndAutoPlan,
   onPreBuyUpdated,
@@ -133,6 +155,35 @@ export const PreBuyPage: React.FC<Props> = ({
   const [selectedCompare, setSelectedCompare] = useState<string[]>([]);
   const [showStageForm, setShowStageForm] = useState(false);
   const [expandedSym, setExpandedSym] = useState<string | null>(null);
+  const [toolsOpen, setToolsOpen] = useState(false);
+  const [sortOpen, setSortOpen] = useState(false);
+  const toolsRef = useRef<HTMLDivElement | null>(null);
+  const sortRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!toolsOpen && !sortOpen) return;
+    const onMouseDown = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (toolsOpen && toolsRef.current && !toolsRef.current.contains(target)) {
+        setToolsOpen(false);
+      }
+      if (sortOpen && sortRef.current && !sortRef.current.contains(target)) {
+        setSortOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setToolsOpen(false);
+        setSortOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onMouseDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onMouseDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [toolsOpen, sortOpen]);
 
   // Stage New Stock form
   const [symInput, setSymInput] = useState("");
@@ -713,37 +764,157 @@ export const PreBuyPage: React.FC<Props> = ({
                 </span>
               ) : undefined,
           },
-          {
-            id: "tools",
-            label: "Tools",
-            icon:
-              autoPlanning || valRefreshing ? (
-                <RefreshCw className="w-3.5 h-3.5 animate-spin text-cyan-400" />
-              ) : (
-                <Wrench className="w-3.5 h-3.5" />
-              ),
-          },
         ]}
         rightSlot={
-          activeTab === "queue" && queueTotal > 0 ? (
-            <button
-              type="button"
-              onClick={() => setShowStageForm((v) => !v)}
-              className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-semibold border transition ${
-                stageFormOpen
-                  ? "bg-slate-800 border-slate-700 text-slate-200"
-                  : "bg-cyan-500/15 hover:bg-cyan-500/25 border-cyan-500/40 text-cyan-200"
-              }`}
-            >
-              <Plus className="w-3.5 h-3.5" />
-              Stage Stock
-              {stageFormOpen ? (
-                <ChevronUp className="w-3.5 h-3.5 text-slate-400" />
-              ) : (
-                <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+          <div className="flex items-center gap-1.5">
+            <div ref={toolsRef} className="relative">
+              <button
+                type="button"
+                onClick={() => setToolsOpen((v) => !v)}
+                aria-expanded={toolsOpen}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold border transition ${
+                  toolsOpen
+                    ? "bg-slate-800 border-cyan-500/50 text-cyan-200"
+                    : "bg-slate-900/90 hover:bg-slate-800 border-slate-700/80 text-slate-200"
+                }`}
+                title="Queue maintenance & comparison tools"
+              >
+                {autoPlanning || valRefreshing ? (
+                  <RefreshCw className="w-3.5 h-3.5 animate-spin text-cyan-400" />
+                ) : (
+                  <Wrench className="w-3.5 h-3.5 text-slate-400" />
+                )}
+                <span>Tools</span>
+                <ChevronDown
+                  className={`w-3.5 h-3.5 text-slate-400 transition-transform ${
+                    toolsOpen ? "rotate-180" : ""
+                  }`}
+                />
+              </button>
+
+              {toolsOpen && (
+                <div className="absolute right-0 top-full mt-1.5 w-72 rounded-xl bg-[#0d1424] border border-slate-700 shadow-2xl shadow-black/80 p-1.5 z-40 space-y-1 text-xs">
+                  <button
+                    type="button"
+                    disabled={autoPlanning || queueTotal === 0}
+                    onClick={() => {
+                      setToolsOpen(false);
+                      void handleAutoPlanAll(undefined, false);
+                    }}
+                    className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-slate-800/80 disabled:opacity-50 flex items-start justify-between gap-2 transition"
+                  >
+                    <span className="flex items-start gap-2 min-w-0">
+                      <Sparkles className="w-3.5 h-3.5 text-emerald-400 shrink-0 mt-0.5" />
+                      <span>
+                        <span className="block font-semibold text-slate-100">Auto-Plan Missing</span>
+                        <span className="block text-[10.5px] text-slate-400">
+                          Fill missing Entry, SL, TP &amp; sizing
+                        </span>
+                      </span>
+                    </span>
+                    <span className="px-1.5 py-0.5 rounded bg-slate-950 border border-slate-800 text-[10px] text-slate-300 tabular-nums shrink-0">
+                      {missingPlanCount}/{queueTotal}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={autoPlanning || queueTotal === 0}
+                    onClick={() => {
+                      setToolsOpen(false);
+                      void handleAutoPlanAll(undefined, true);
+                    }}
+                    className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-slate-800/80 disabled:opacity-50 flex items-start gap-2 transition"
+                  >
+                    <Sparkles className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
+                    <span>
+                      <span className="block font-semibold text-slate-100">Overwrite All Plans</span>
+                      <span className="block text-[10.5px] text-slate-400">
+                        Recompute levels for all staged rows
+                      </span>
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={valRefreshing || queueTotal === 0}
+                    onClick={() => {
+                      setToolsOpen(false);
+                      handleRefreshValuations();
+                    }}
+                    className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-slate-800/80 disabled:opacity-50 flex items-start justify-between gap-2 transition"
+                  >
+                    <span className="flex items-start gap-2 min-w-0">
+                      <RefreshCw
+                        className={`w-3.5 h-3.5 text-indigo-400 shrink-0 mt-0.5 ${
+                          valRefreshing ? "animate-spin" : ""
+                        }`}
+                      />
+                      <span>
+                        <span className="block font-semibold text-slate-100">Refresh Model PTs</span>
+                        <span className="block text-[10.5px] text-slate-400">
+                          Recompute cycle-adjusted targets
+                        </span>
+                      </span>
+                    </span>
+                    <span className="px-1.5 py-0.5 rounded bg-slate-950 border border-slate-800 text-[10px] text-slate-300 tabular-nums shrink-0">
+                      {withModelPtCount}/{queueTotal}
+                    </span>
+                  </button>
+
+                  <div className="border-t border-slate-800 my-1" />
+
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      disabled={compareTargets.length < 2}
+                      onClick={() => {
+                        setToolsOpen(false);
+                        onCompareSymbols(compareTargets);
+                      }}
+                      className="flex-1 text-left px-2.5 py-2 rounded-lg hover:bg-slate-800/80 disabled:opacity-50 flex items-center justify-between gap-2 transition"
+                    >
+                      <span className="inline-flex items-center gap-2 font-semibold text-cyan-200">
+                        <GitCompare className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                        {selectedCompare.length >= 2
+                          ? `Compare (${selectedCompare.length})`
+                          : `Compare Top ${Math.max(compareTargets.length, 2)}`}
+                      </span>
+                    </button>
+                    {selectedCompare.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setSelectedCompare([])}
+                        className="px-2 py-1.5 rounded-lg text-[10.5px] text-slate-400 hover:text-slate-200 hover:bg-slate-800/80 shrink-0"
+                      >
+                        Clear
+                      </button>
+                    )}
+                  </div>
+                </div>
               )}
-            </button>
-          ) : undefined
+            </div>
+
+            {activeTab === "queue" && queueTotal > 0 && (
+              <button
+                type="button"
+                onClick={() => setShowStageForm((v) => !v)}
+                className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-semibold border transition ${
+                  stageFormOpen
+                    ? "bg-slate-800 border-slate-700 text-slate-200"
+                    : "bg-cyan-500/15 hover:bg-cyan-500/25 border-cyan-500/40 text-cyan-200"
+                }`}
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Stage Stock
+                {stageFormOpen ? (
+                  <ChevronUp className="w-3.5 h-3.5 text-slate-400" />
+                ) : (
+                  <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+                )}
+              </button>
+            )}
+          </div>
         }
       />
 
@@ -763,6 +934,16 @@ export const PreBuyPage: React.FC<Props> = ({
             cash={prebuy?.portfolio_cash ?? 0}
             permanentCashBufferUsd={prebuy?.permanent_cash_buffer_usd ?? 0}
             cashBufferFlexible={prebuy?.cash_buffer_flexible ?? true}
+            macroPosture={
+              prebuy?.macro_quadrant
+                ? {
+                    quadrant: prebuy.macro_quadrant,
+                    compositeScore: prebuy.macro_score ?? 0,
+                    exitRule: prebuy.macro_entry_posture ?? null,
+                  }
+                : null
+            }
+            onOpenMacroHorizon={onOpenMacroHorizon}
             activeFilter={playbookFilter}
             onChangeFilter={setPlaybookFilter}
             onOpenSwapSimulator={onOpenSwapSimulator ? () => onOpenSwapSimulator() : undefined}
@@ -791,42 +972,70 @@ export const PreBuyPage: React.FC<Props> = ({
                 )}
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2 text-xs">
+              <div className="flex flex-wrap items-end gap-2 text-xs">
                 <input
                   type="text"
                   required
                   value={symInput}
                   onChange={(e) => setSymInput(e.target.value.toUpperCase())}
                   placeholder="Ticker (AAPL)"
-                  className="px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-slate-100 placeholder:text-slate-500 uppercase focus:outline-none focus:border-cyan-400"
+                  className="w-28 px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-slate-100 placeholder:text-slate-500 uppercase focus:outline-none focus:border-cyan-400"
                 />
-                <select
-                  value={stageInput}
-                  onChange={(e) => setStageInput(e.target.value as PreBuyStage)}
-                  className="px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-slate-100"
+                <div
+                  className="inline-flex items-center rounded-lg bg-slate-950 border border-slate-700 p-0.5"
+                  role="group"
+                  aria-label="Stage"
                 >
-                  <option value="ready">Ready to Buy</option>
-                  <option value="pullback">Pullback Watch</option>
-                  <option value="researching">Researching</option>
-                </select>
-                <select
-                  value={sleeveInput}
-                  onChange={(e) => setSleeveInput(e.target.value as PositionSleeve)}
-                  className="px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-slate-100"
+                  {(
+                    [
+                      { id: "ready", label: "Ready" },
+                      { id: "pullback", label: "Pullback" },
+                      { id: "researching", label: "Research" },
+                    ] as const
+                  ).map((st) => (
+                    <button
+                      key={st.id}
+                      type="button"
+                      onClick={() => setStageInput(st.id)}
+                      className={`px-2 py-1 rounded-md text-[11px] font-semibold transition ${
+                        stageInput === st.id
+                          ? stageBadgeCls(st.id)
+                          : "text-slate-400 hover:text-slate-200"
+                      }`}
+                    >
+                      {st.label}
+                    </button>
+                  ))}
+                </div>
+                <div
+                  className="inline-flex items-center rounded-lg bg-slate-950 border border-slate-700 p-0.5"
+                  role="group"
+                  aria-label="Sleeve"
                   title="Position sleeve carried into Portfolio on promote"
                 >
-                  <option value="core">Core Sleeve</option>
-                  <option value="swing">Swing Sleeve</option>
-                  <option value="turnaround">Turnaround</option>
-                </select>
+                  {(["core", "swing", "turnaround"] as const).map((slKey) => (
+                    <button
+                      key={slKey}
+                      type="button"
+                      onClick={() => setSleeveInput(slKey)}
+                      className={`px-2 py-1 rounded-md text-[11px] font-semibold transition ${
+                        sleeveInput === slKey
+                          ? "bg-cyan-500/25 text-cyan-200"
+                          : "text-slate-400 hover:text-slate-200"
+                      }`}
+                    >
+                      {slKey === "core" ? "Core" : slKey === "swing" ? "Swing" : "Turn"}
+                    </button>
+                  ))}
+                </div>
                 <input
                   type="number"
                   step="any"
                   min="0"
                   value={entryInput}
                   onChange={(e) => setEntryInput(e.target.value)}
-                  placeholder="Target Entry $"
-                  className="px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-slate-100 placeholder:text-slate-500"
+                  placeholder="Entry $"
+                  className="w-24 px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-slate-100 placeholder:text-slate-500"
                 />
                 <input
                   type="number"
@@ -834,8 +1043,8 @@ export const PreBuyPage: React.FC<Props> = ({
                   min="0"
                   value={stopInput}
                   onChange={(e) => setStopInput(e.target.value)}
-                  placeholder="Stop Loss $"
-                  className="px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-slate-100 placeholder:text-slate-500"
+                  placeholder="Stop $"
+                  className="w-24 px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-slate-100 placeholder:text-slate-500"
                 />
                 <input
                   type="number"
@@ -843,8 +1052,8 @@ export const PreBuyPage: React.FC<Props> = ({
                   min="0"
                   value={targetInput}
                   onChange={(e) => setTargetInput(e.target.value)}
-                  placeholder="Price Target $"
-                  className="px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-slate-100 placeholder:text-slate-500"
+                  placeholder="Target $"
+                  className="w-24 px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-slate-100 placeholder:text-slate-500"
                 />
                 <input
                   type="number"
@@ -853,14 +1062,14 @@ export const PreBuyPage: React.FC<Props> = ({
                   value={plannedInput}
                   onChange={(e) => setPlannedInput(e.target.value)}
                   placeholder="Planned $"
-                  className="px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-slate-100 placeholder:text-slate-500"
+                  className="w-24 px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-slate-100 placeholder:text-slate-500"
                 />
                 <input
                   type="text"
                   value={notesInput}
                   onChange={(e) => setNotesInput(e.target.value)}
                   placeholder="Entry trigger / thesis"
-                  className="px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-slate-100 placeholder:text-slate-500"
+                  className="flex-1 min-w-[160px] px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-slate-100 placeholder:text-slate-500"
                 />
                 <button
                   type="submit"
@@ -922,7 +1131,9 @@ export const PreBuyPage: React.FC<Props> = ({
                   className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border font-semibold transition ${
                     stageFilter === tab.id
                       ? "bg-cyan-500/20 border-cyan-400 text-cyan-200"
-                      : "bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200"
+                      : `bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200${
+                          tab.count === 0 ? " opacity-55" : ""
+                        }`
                   }`}
                 >
                   <span>{tab.label}</span>
@@ -932,71 +1143,14 @@ export const PreBuyPage: React.FC<Props> = ({
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              <span
-                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-800 tabular-nums ${
-                  (prebuy?.cash_remaining_after_plan ?? 0) < 0 ? "text-rose-400" : "text-emerald-400"
-                }`}
-                title={
-                  (prebuy?.permanent_cash_buffer_usd ?? 0) > 0
-                    ? `Total cash $${(prebuy?.portfolio_cash ?? 0).toLocaleString("en-US", {
-                        maximumFractionDigits: 0,
-                      })} · Permanent safety buffer $${(
-                        prebuy?.permanent_cash_buffer_usd ?? 0
-                      ).toLocaleString("en-US", { maximumFractionDigits: 0 })} · Remaining after plan: $${(
-                        prebuy?.cash_remaining_after_plan ?? 0
-                      ).toLocaleString("en-US", { maximumFractionDigits: 0 })}`
-                    : `Remaining after plan: $${(prebuy?.cash_remaining_after_plan ?? 0).toLocaleString("en-US", {
-                        maximumFractionDigits: 0,
-                      })}`
-                }
-              >
-                <DollarSign className="w-3 h-3 text-cyan-400" />
-                <span className="font-semibold">
-                  ${(prebuy?.total_planned_amount ?? 0).toLocaleString("en-US", { maximumFractionDigits: 0 })}
-                </span>
-                <span className="text-slate-500">
-                  / $
-                  {(
-                    (prebuy?.permanent_cash_buffer_usd ?? 0) > 0
-                      ? prebuy?.deployable_cash_usd ?? 0
-                      : prebuy?.portfolio_cash ?? 0
-                  ).toLocaleString("en-US", { maximumFractionDigits: 0 })}{" "}
-                  {(prebuy?.permanent_cash_buffer_usd ?? 0) > 0 ? "deployable" : "cash"}
-                </span>
-              </span>
-
-              {prebuy?.macro_quadrant && (
+              {selectedCompare.length >= 2 && (
                 <button
                   type="button"
-                  onClick={() => onOpenMacroHorizon?.()}
-                  title={prebuy.macro_entry_posture || "Open 1-3M Macro Horizon"}
-                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border font-semibold transition tabular-nums ${
-                    (prebuy.macro_score ?? 0) >= 12
-                      ? "bg-emerald-500/10 hover:bg-emerald-500/20 border-emerald-500/35 text-emerald-300"
-                      : (prebuy.macro_score ?? 0) <= -12
-                      ? "bg-rose-500/10 hover:bg-rose-500/20 border-rose-500/35 text-rose-300"
-                      : "bg-slate-950 hover:bg-slate-800 border-slate-700 text-cyan-300"
-                  }`}
+                  onClick={() => onCompareSymbols(selectedCompare)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-cyan-200 font-semibold transition"
                 >
-                  <Compass className="w-3 h-3" />
-                  <span>
-                    {prebuy.macro_quadrant}{" "}
-                    {prebuy.macro_score != null
-                      ? `${prebuy.macro_score >= 0 ? "+" : ""}${prebuy.macro_score}`
-                      : ""}
-                  </span>
-                </button>
-              )}
-
-              {onOpenPlaybook && (
-                <button
-                  type="button"
-                  onClick={onOpenPlaybook}
-                  title="Edit barbell cash reserve, buy hurdles & Playbook rules"
-                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-950 hover:bg-slate-800 border border-slate-800 hover:border-cyan-500/40 text-cyan-300 font-semibold transition"
-                >
-                  <BookOpen className="w-3 h-3" />
-                  Playbook
+                  <GitCompare className="w-3 h-3" />
+                  Compare ({selectedCompare.length})
                 </button>
               )}
 
@@ -1021,18 +1175,58 @@ export const PreBuyPage: React.FC<Props> = ({
                 />
               </div>
 
-              <select
-                value={sortBy}
-                onChange={(e) => setSortBy(e.target.value as SortKey)}
-                className="px-2 py-1 rounded-lg bg-slate-950 border border-slate-700 text-slate-200"
-              >
-                <option value="priority">Sort: Zone &amp; Stage</option>
-                <option value="entry_dist">Sort: Closest Entry</option>
-                <option value="score">Sort: Buy Score</option>
-                <option value="model_upside">Sort: Model Upside</option>
-                <option value="planned">Sort: Planned $</option>
-                <option value="rsi">Sort: Lowest RSI</option>
-              </select>
+              <span className="text-[10.5px] text-slate-400 tabular-nums px-0.5">
+                {displayedItems.length !== queueTotal
+                  ? `${displayedItems.length} / ${queueTotal}`
+                  : `${queueTotal} shown`}
+              </span>
+
+              <div ref={sortRef} className="relative">
+                <button
+                  type="button"
+                  onClick={() => setSortOpen((v) => !v)}
+                  aria-expanded={sortOpen}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-950 border text-[11px] font-semibold transition ${
+                    sortOpen
+                      ? "border-cyan-500/60 text-cyan-200"
+                      : "border-slate-700 text-slate-200 hover:border-slate-600"
+                  }`}
+                >
+                  <span className="text-slate-500 font-medium">Sort:</span>
+                  <span>{SORT_OPTIONS.find((o) => o.id === sortBy)?.label ?? "Zone & Stage"}</span>
+                  <ChevronDown
+                    className={`w-3.5 h-3.5 text-slate-400 transition-transform ${
+                      sortOpen ? "rotate-180" : ""
+                    }`}
+                  />
+                </button>
+
+                {sortOpen && (
+                  <div className="absolute right-0 top-full mt-1.5 w-48 rounded-xl bg-[#0d1424] border border-slate-700 shadow-2xl shadow-black/80 p-1 z-40">
+                    {SORT_OPTIONS.map((opt) => {
+                      const active = sortBy === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => {
+                            setSortBy(opt.id);
+                            setSortOpen(false);
+                          }}
+                          className={`w-full px-2.5 py-1.5 rounded-lg text-left text-xs flex items-center justify-between gap-2 transition ${
+                            active
+                              ? "bg-cyan-500/15 text-cyan-200 font-semibold"
+                              : "text-slate-300 hover:bg-slate-800/80"
+                          }`}
+                        >
+                          <span>{opt.label}</span>
+                          {active && <Check className="w-3.5 h-3.5 text-cyan-400 shrink-0" />}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
             </div>
           </div>
 
@@ -1231,17 +1425,39 @@ export const PreBuyPage: React.FC<Props> = ({
                                 {fmtPrice(it.price)}
                               </div>
                               {it.target_entry ? (
-                                <div
-                                  className={`text-[10px] whitespace-nowrap ${
-                                    it.pct_to_entry != null && it.pct_to_entry <= 0
-                                      ? "text-emerald-400 font-medium"
-                                      : "text-amber-300"
-                                  }`}
-                                >
-                                  Ent {fmtPrice(it.target_entry)}
-                                  {it.pct_to_entry != null &&
-                                    ` (${it.pct_to_entry > 0 ? `+${it.pct_to_entry}%` : `${it.pct_to_entry}%`})`}
-                                </div>
+                                (() => {
+                                  const d = it.pct_to_entry;
+                                  const labelCls =
+                                    d == null
+                                      ? "text-slate-400"
+                                      : d <= 0
+                                      ? "text-emerald-300"
+                                      : d <= 3
+                                      ? "text-cyan-300"
+                                      : d <= 10
+                                      ? "text-amber-300 font-medium"
+                                      : d <= 15
+                                      ? "text-slate-300"
+                                      : "text-slate-500";
+                                  const pctCls =
+                                    d == null
+                                      ? ""
+                                      : d <= 0
+                                      ? "ml-1 px-1 rounded bg-emerald-500/20 border border-emerald-500/45 text-emerald-200 font-bold"
+                                      : d <= 3
+                                      ? "ml-1 px-1 rounded bg-cyan-500/20 border border-cyan-500/45 text-cyan-200 font-bold"
+                                      : "ml-1";
+                                  return (
+                                    <div className={`text-[10px] whitespace-nowrap ${labelCls}`}>
+                                      Ent {fmtPrice(it.target_entry)}
+                                      {d != null && (
+                                        <span className={pctCls}>
+                                          {d > 0 ? `+${d}%` : `${d}%`}
+                                        </span>
+                                      )}
+                                    </div>
+                                  );
+                                })()
                               ) : it.ext_session && it.ext_price != null ? (
                                 <div
                                   className={`text-[10px] whitespace-nowrap ${
@@ -1261,79 +1477,110 @@ export const PreBuyPage: React.FC<Props> = ({
                                 {it.stop_loss ? fmtPrice(it.stop_loss) : "—"} /{" "}
                                 {it.price_target ? fmtPrice(it.price_target) : "—"}
                               </div>
-                              <div
-                                className={`text-[10px] font-bold ${
-                                  (it.reward_risk ?? 0) >= 1.5 ? "text-cyan-300" : "text-slate-400"
-                                }`}
-                              >
-                                {it.reward_risk ? `${it.reward_risk}R` : "—"}
-                              </div>
+                              {(() => {
+                                const rr = formatRiskReward(it.reward_risk);
+                                return (
+                                  <div
+                                    title={rr.title}
+                                    className={`text-[10px] font-bold ${
+                                      (it.reward_risk ?? 0) >= 1.5 ? "text-cyan-300" : "text-slate-400"
+                                    }`}
+                                  >
+                                    {rr.text}
+                                  </div>
+                                );
+                              })()}
                             </td>
 
                             {/* 5. Model PT */}
                             <td className="py-1.5 px-2.5 text-right tabular-nums leading-tight">
                               {it.model_base_target != null ? (
-                                <div
-                                  className="inline-flex flex-col items-end gap-0.5"
-                                  title={it.model_pt_summary ?? undefined}
-                                >
-                                  <div className="flex items-center gap-1 whitespace-nowrap">
-                                    {it.model_pt_is_custom && (
-                                      <span
-                                        className="px-1 py-0.5 rounded text-[9px] font-semibold bg-indigo-500/20 border border-indigo-500/40 text-indigo-300"
-                                        title="Custom published PT"
-                                      >
-                                        Custom
-                                      </span>
-                                    )}
-                                    <span className="font-semibold text-slate-100">
-                                      {fmtPrice(it.model_base_target)}
-                                    </span>
-                                    {it.model_upside_pct != null && (
-                                      <span
-                                        className={`text-[10px] font-semibold ${
-                                          it.model_upside_pct >= 0 ? "text-emerald-400" : "text-rose-400"
-                                        }`}
-                                      >
-                                        {fmtPct(it.model_upside_pct, true)}
-                                      </span>
-                                    )}
-                                  </div>
-                                  <div className="flex items-center gap-1 whitespace-nowrap">
-                                    <span
-                                      className={`px-1 py-0.5 rounded text-[9px] font-semibold border ${
-                                        it.cycle_risk_level === "Low"
-                                          ? "bg-emerald-500/15 border-emerald-500/35 text-emerald-300"
-                                          : it.cycle_risk_level === "Moderate"
-                                          ? "bg-cyan-500/15 border-cyan-500/35 text-cyan-300"
-                                          : it.cycle_risk_level === "Elevated"
-                                          ? "bg-amber-500/15 border-amber-500/35 text-amber-300"
-                                          : it.cycle_risk_level
-                                          ? "bg-rose-500/15 border-rose-500/35 text-rose-300"
-                                          : "bg-slate-800 border-slate-700 text-slate-400"
-                                      }`}
+                                (() => {
+                                  const asym = formatRiskReward(it.model_asymmetry_rr);
+                                  const inner = (
+                                    <>
+                                      <div className="flex items-center gap-1 whitespace-nowrap">
+                                        {it.model_pt_is_custom && (
+                                          <span
+                                            className="px-1 py-0.5 rounded text-[9px] font-semibold bg-indigo-500/20 border border-indigo-500/40 text-indigo-300"
+                                            title="Custom published PT"
+                                          >
+                                            Custom
+                                          </span>
+                                        )}
+                                        <span className="font-semibold text-slate-100 group-hover:text-cyan-300 transition">
+                                          {fmtPrice(it.model_base_target)}
+                                        </span>
+                                        {it.model_upside_pct != null && (
+                                          <span
+                                            className={`text-[10px] font-semibold ${
+                                              it.model_upside_pct >= 0 ? "text-emerald-400" : "text-rose-400"
+                                            }`}
+                                          >
+                                            {fmtPct(it.model_upside_pct, true)}
+                                          </span>
+                                        )}
+                                      </div>
+                                      <div className="flex items-center gap-1 whitespace-nowrap">
+                                        <span
+                                          className={`px-1 py-0.5 rounded text-[9px] font-semibold border ${
+                                            it.cycle_risk_level === "Low"
+                                              ? "bg-emerald-500/15 border-emerald-500/35 text-emerald-300"
+                                              : it.cycle_risk_level === "Moderate"
+                                              ? "bg-cyan-500/15 border-cyan-500/35 text-cyan-300"
+                                              : it.cycle_risk_level === "Elevated"
+                                              ? "bg-amber-500/15 border-amber-500/35 text-amber-300"
+                                              : it.cycle_risk_level
+                                              ? "bg-rose-500/15 border-rose-500/35 text-rose-300"
+                                              : "bg-slate-800 border-slate-700 text-slate-400"
+                                          }`}
+                                        >
+                                          {shortCycleLabel(it.cycle_risk_level)}
+                                        </span>
+                                        {it.model_asymmetry_rr != null && it.model_asymmetry_rr > 0 && (
+                                          <span
+                                            title={asym.title}
+                                            className="text-[9.5px] text-indigo-300 font-semibold"
+                                          >
+                                            {asym.text}
+                                          </span>
+                                        )}
+                                        {it.meets_buy_hurdle != null && (
+                                          <span
+                                            title={it.hurdle_note ?? undefined}
+                                            className={`px-1 py-0.5 rounded border text-[8.5px] font-semibold ${
+                                              it.meets_buy_hurdle
+                                                ? "bg-emerald-500/15 border-emerald-500/35 text-emerald-300"
+                                                : "bg-amber-500/15 border-amber-500/35 text-amber-300"
+                                            }`}
+                                          >
+                                            {it.meets_buy_hurdle ? "Hurdle ✓" : "Below"}
+                                          </span>
+                                        )}
+                                      </div>
+                                    </>
+                                  );
+                                  return onOpenPtBuilder ? (
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        onOpenPtBuilder(it.symbol);
+                                      }}
+                                      className="group inline-flex flex-col items-end gap-0.5 text-right cursor-pointer"
+                                      title={`Open in Target Lock${it.model_pt_summary ? ` · ${it.model_pt_summary}` : ""}`}
                                     >
-                                      {shortCycleLabel(it.cycle_risk_level)}
-                                    </span>
-                                    {it.model_asymmetry_rr != null && it.model_asymmetry_rr > 0 && (
-                                      <span className="text-[9.5px] text-indigo-300 font-semibold">
-                                        {it.model_asymmetry_rr.toFixed(1)}R
-                                      </span>
-                                    )}
-                                    {it.meets_buy_hurdle != null && (
-                                      <span
-                                        title={it.hurdle_note ?? undefined}
-                                        className={`px-1 py-0.5 rounded border text-[8.5px] font-semibold ${
-                                          it.meets_buy_hurdle
-                                            ? "bg-emerald-500/15 border-emerald-500/35 text-emerald-300"
-                                            : "bg-amber-500/15 border-amber-500/35 text-amber-300"
-                                        }`}
-                                      >
-                                        {it.meets_buy_hurdle ? "Hurdle ✓" : "Below"}
-                                      </span>
-                                    )}
-                                  </div>
-                                </div>
+                                      {inner}
+                                    </button>
+                                  ) : (
+                                    <div
+                                      className="group inline-flex flex-col items-end gap-0.5"
+                                      title={it.model_pt_summary ?? undefined}
+                                    >
+                                      {inner}
+                                    </div>
+                                  );
+                                })()
                               ) : (
                                 <span className="text-slate-600">—</span>
                               )}
@@ -1470,6 +1717,17 @@ export const PreBuyPage: React.FC<Props> = ({
                                         >
                                           <ArrowLeftRight className="w-3.5 h-3.5" />
                                           Swap Sim
+                                        </button>
+                                      )}
+                                      {onOpenPtBuilder && (
+                                        <button
+                                          type="button"
+                                          onClick={() => onOpenPtBuilder(it.symbol)}
+                                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-cyan-200 font-semibold"
+                                          title={`Open ${it.symbol} in Target Lock to inspect or override Model PT`}
+                                        >
+                                          <Target className="w-3.5 h-3.5" />
+                                          Target Lock
                                         </button>
                                       )}
 
@@ -2075,136 +2333,6 @@ export const PreBuyPage: React.FC<Props> = ({
           )}
             </div>
           )}
-        </div>
-      )}
-
-      {/* TAB 5: Queue Maintenance & Comparison Tools */}
-      {activeTab === "tools" && (
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
-          <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-4 flex flex-col justify-between gap-3">
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-1.5 text-sm font-bold text-emerald-200">
-                  <Sparkles className="w-4 h-4 text-emerald-400" />
-                  Auto-Plan Missing
-                </span>
-                <span className="px-2 py-0.5 rounded bg-slate-950/80 border border-slate-800 text-[10.5px] text-slate-300 tabular-nums">
-                  {missingPlanCount} of {queueTotal} missing
-                </span>
-              </div>
-              <p className="text-slate-400 leading-relaxed">
-                Fill missing Entry, Stop, Target, and 2% portfolio sizing across staged candidates using support anchors.
-              </p>
-            </div>
-            <div className="flex flex-wrap items-center gap-2 pt-1">
-              <button
-                type="button"
-                disabled={autoPlanning || queueTotal === 0}
-                onClick={() => void handleAutoPlanAll(undefined, false)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-200 font-semibold disabled:opacity-50"
-              >
-                {autoPlanning ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <Sparkles className="w-3.5 h-3.5" />
-                )}
-                <span>{autoPlanning ? "Auto-Planning..." : "Auto-Plan Missing"}</span>
-              </button>
-              <button
-                type="button"
-                disabled={autoPlanning || queueTotal === 0}
-                onClick={() => void handleAutoPlanAll(undefined, true)}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-950/70 hover:bg-slate-800 border border-slate-700/80 text-slate-300 font-medium disabled:opacity-50"
-                title="Recompute Entry, Stop, Target, and Planned Size for all staged stocks"
-              >
-                Overwrite All
-              </button>
-            </div>
-          </div>
-
-          <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-4 flex flex-col justify-between gap-3">
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-1.5 text-sm font-bold text-indigo-200">
-                  <RefreshCw className={`w-4 h-4 text-indigo-400 ${valRefreshing ? "animate-spin" : ""}`} />
-                  Refresh Model PTs
-                </span>
-                <span className="px-2 py-0.5 rounded bg-slate-950/80 border border-slate-800 text-[10.5px] text-slate-300 tabular-nums">
-                  {withModelPtCount} of {queueTotal} with PTs
-                </span>
-              </div>
-              <p className="text-slate-400 leading-relaxed">
-                Compute cycle-adjusted Model Price Targets and implied upside percentages for staged candidates.
-              </p>
-            </div>
-            <div className="flex items-center gap-2 pt-1">
-              <button
-                type="button"
-                disabled={valRefreshing || queueTotal === 0}
-                onClick={handleRefreshValuations}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/40 text-indigo-200 font-semibold disabled:opacity-50"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${valRefreshing ? "animate-spin" : ""}`} />
-                <span>{valRefreshing ? "Computing PTs..." : "Refresh Model PTs"}</span>
-              </button>
-            </div>
-          </div>
-
-          <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-4 flex flex-col justify-between gap-3">
-            <div className="space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-1.5 text-sm font-bold text-cyan-200">
-                  <GitCompare className="w-4 h-4 text-cyan-400" />
-                  Compare Candidates
-                </span>
-                {selectedCompare.length > 0 ? (
-                  <button
-                    type="button"
-                    onClick={() => setSelectedCompare([])}
-                    className="text-[11px] text-slate-400 hover:text-slate-200 underline underline-offset-2"
-                  >
-                    Clear ({selectedCompare.length})
-                  </button>
-                ) : (
-                  <span className="text-[10.5px] text-slate-500">Top staged queue</span>
-                )}
-              </div>
-              <p className="text-slate-400 leading-relaxed">
-                {selectedCompare.length >= 2
-                  ? "Comparing your checked Queue selections side by side:"
-                  : "Launch side-by-side Compare on checked Queue picks or the top staged candidates:"}
-              </p>
-              {compareTargets.length > 0 && (
-                <div className="flex flex-wrap gap-1.5">
-                  {compareTargets.map((sym) => (
-                    <button
-                      key={sym}
-                      type="button"
-                      onClick={() => onSelectStock(sym)}
-                      className="px-2 py-0.5 rounded bg-slate-950/90 border border-cyan-500/30 text-cyan-300 hover:border-cyan-400 font-bold text-[11px]"
-                    >
-                      {sym}
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-            <div className="flex items-center gap-2 pt-1">
-              <button
-                type="button"
-                disabled={compareTargets.length < 2}
-                onClick={() => onCompareSymbols(compareTargets)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-cyan-200 font-semibold disabled:opacity-50"
-              >
-                <GitCompare className="w-3.5 h-3.5" />
-                <span>
-                  {selectedCompare.length >= 2
-                    ? `Compare (${selectedCompare.length})`
-                    : `Compare Top ${Math.max(compareTargets.length, 2)}`}
-                </span>
-              </button>
-            </div>
-          </div>
         </div>
       )}
 

@@ -445,3 +445,193 @@ def test_publish_protection_overlay_and_reset(pt_env):
         assert anet_after["model_pt_is_custom"] is False
         assert anet_after["model_base_target"] is not None
         assert anet_after["model_base_target"] != pytest.approx(238.50, abs=0.05)
+
+
+def test_pt_builder_profile_hydration_real_peers_and_archetypes(pt_env):
+    import json
+
+    conn = database.get_connection(pt_env)
+    try:
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO stock_company_profiles (symbol, profile_json, updated_at)
+            VALUES (?, ?, '2026-12-20T00:00:00+00:00')
+            """,
+            (
+                "ANET",
+                json.dumps(
+                    {
+                        "free_cashflow": 6_000_000_000.0,
+                        "ev_to_ebitda": 31.5,
+                        "total_revenue": 9_000_000_000.0,
+                        "price_to_book": 12.0,
+                    }
+                ),
+            ),
+        )
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO stock_company_profiles (symbol, profile_json, updated_at)
+            VALUES (?, ?, '2026-12-20T00:00:00+00:00')
+            """,
+            (
+                "CSCO",
+                json.dumps(
+                    {
+                        "free_cashflow": 14_000_000_000.0,
+                        "ev_to_ebitda": 11.2,
+                        "total_revenue": 54_000_000_000.0,
+                        "price_to_book": 4.8,
+                    }
+                ),
+            ),
+        )
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO stocks (
+                symbol, yahoo_symbol, name, sector, industry, is_benchmark, in_watchlist,
+                price, market_cap, pe_fwd, eps_growth_fwd, beta_24m, durability_score, cycle_risk_level
+            ) VALUES ('JPMX', 'JPMX', 'Test Bank Corp', 'Financial Services', 'Banks - Diversified', 0, 1,
+                      120.0, 300_000_000_000.0, 12.0, 0.08, 1.0, 75, 'Low')
+            """
+        )
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO stock_company_profiles (symbol, profile_json, updated_at)
+            VALUES ('JPMX', ?, '2026-12-20T00:00:00+00:00')
+            """,
+            (json.dumps({"price_to_book": 1.6, "total_revenue": 150_000_000_000.0}),),
+        )
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO stocks (
+                symbol, yahoo_symbol, name, sector, industry, is_benchmark, in_watchlist,
+                price, market_cap, eps_growth_fwd, revenue_fwd, beta_24m, durability_score, cycle_risk_level
+            ) VALUES ('HYGR', 'HYGR', 'Pre-FCF Growth Co', 'Technology', 'Software - Application', 0, 1,
+                      80.0, 8_000_000_000.0, 0.35, 0.30, 1.4, 55, 'Low')
+            """
+        )
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO stock_company_profiles (symbol, profile_json, updated_at)
+            VALUES ('HYGR', ?, '2026-12-20T00:00:00+00:00')
+            """,
+            (json.dumps({"total_revenue": 1_000_000_000.0, "price_to_book": 8.0}),),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    with TestClient(main.app) as client:
+        # ANET should hydrate true FCF/sh from profile (not OCF proxy), EBITDA/sh, Rev/sh, TBV/sh, and real peer medians
+        anet = client.get("/api/stocks/pt-builder/ANET").json()
+        assert anet["metrics"]["fcf_per_share"]["source"] == "NTM"
+        assert "Profile TTM FCF/sh" in anet["metrics"]["fcf_per_share"]["candidates"][1]["label"]
+        assert anet["metrics"]["ebitda_per_share"]["value"] is not None
+        assert anet["metrics"]["revenue_per_share"]["value"] is not None
+        assert anet["metrics"]["tbv_per_share"]["value"] is not None
+        assert anet["multiple_anchors"]["forward_pe"]["peer"] is not None
+        # Real peer EV/EBITDA median across ANET(31.5) & CSCO(11.2) = 21.4 (not synthetic 0.72 * pe)
+        comm_pg = next(pg for pg in anet["peer_groups"] if pg["key"] == "industry:Communication Equipment")
+        assert comm_pg["median_ev_ebitda"] == pytest.approx(21.4, abs=0.2)
+        assert comm_pg["median_ev_sales"] > 1.0
+        assert comm_pg["median_p_tbv"] > 1.0
+
+        # Financials archetype enables P/TBV lens
+        bank = client.get("/api/stocks/pt-builder/JPMX").json()
+        assert bank["detected_archetype_key"] == "financials"
+        ptbv_m = next(m for m in bank["inputs"]["methods"] if m["id"] == "p_tbv")
+        assert ptbv_m["enabled"] is True
+        assert ptbv_m["weight"] == pytest.approx(30.0, abs=0.1)
+
+        # Pre-FCF High-Growth enables EV/Sales lens
+        hygr = client.get("/api/stocks/pt-builder/HYGR").json()
+        assert hygr["detected_archetype_key"] == "high_growth"
+        evs_m = next(m for m in hygr["inputs"]["methods"] if m["id"] == "ev_sales")
+        assert evs_m["enabled"] is True
+        assert evs_m["weight"] == pytest.approx(45.0, abs=0.1)
+
+
+def test_pt_builder_sbc_expectations_and_outlier_exception():
+    # SBC drag >= 20% flags HIGH_SBC_DRAG when not subtracted
+    sbc_inputs = PtBuilderInputs(
+        fcf_per_share=10.0,
+        fcf_source="NTM",
+        ntm_eps=10.0,
+        eps_source="NTM",
+        sbc_per_share=3.0,
+        subtract_sbc_from_fcf=False,
+        methods=[
+            PtMethodInput(id="fcf_multiple", label="FCF Multiple", enabled=True, weight=50.0, target_multiple=20.0),
+            PtMethodInput(id="forward_pe", label="Forward P/E", enabled=True, weight=50.0, target_multiple=20.0),
+        ],
+    )
+    out = calculate_pt_preview(current_price=150.0, inputs=sbc_inputs, min_upside_pct=18.0, eps_growth_fwd=0.25)
+    assert "HIGH_SBC_DRAG" in {e.code for e in out.exceptions}
+    assert out.expectations is not None
+    assert out.expectations.verdict == "Underpriced Bar"
+    assert out.expectations.implied_3y_cagr_for_hurdle_pct is not None
+
+    # Subtracting SBC lowers FCF/sh from 10 -> 7 (140 vs 200 -> blend 170) and clears HIGH_SBC_DRAG
+    sbc_inputs.subtract_sbc_from_fcf = True
+    adj_out = calculate_pt_preview(current_price=150.0, inputs=sbc_inputs, min_upside_pct=18.0, eps_growth_fwd=0.25)
+    assert adj_out.raw_blended_pt == pytest.approx(170.0, abs=0.1)
+    assert "HIGH_SBC_DRAG" not in {e.code for e in adj_out.exceptions}
+
+    # Wide dispersion identifies exact outlier lens in action_meta
+    disp_inputs = PtBuilderInputs(
+        fcf_per_share=10.0,
+        fcf_source="NTM",
+        ntm_eps=10.0,
+        eps_source="NTM",
+        ebitda_per_share=10.0,
+        ebitda_source="NTM",
+        net_debt_per_share=0.0,
+        methods=[
+            PtMethodInput(id="fcf_multiple", label="FCF Multiple", enabled=True, weight=34.0, target_multiple=10.0),
+            PtMethodInput(id="forward_pe", label="Forward P/E", enabled=True, weight=33.0, target_multiple=11.0),
+            PtMethodInput(id="ev_ebitda", label="EV / EBITDA", enabled=True, weight=33.0, target_multiple=30.0),
+        ],
+    )
+    disp_out = calculate_pt_preview(current_price=100.0, inputs=disp_inputs)
+    disp_exc = next(e for e in disp_out.exceptions if e.code == "WIDE_METHOD_DISPERSION")
+    assert disp_exc.action_hint == "drop_outlier_lens"
+    assert disp_exc.action_meta is not None
+    assert disp_exc.action_meta["outlier_id"] == "ev_ebitda"
+
+    # Rich expectations verdict when hurdle requires way above consensus growth
+    rich_out = calculate_pt_preview(current_price=280.0, inputs=sbc_inputs, min_upside_pct=18.0, eps_growth_fwd=0.05)
+    assert rich_out.expectations is not None
+    assert rich_out.expectations.verdict == "Rich Expectations"
+
+
+def test_pt_builder_anet_expectations_cap_and_peer_mismatch():
+    # Exact ANET scenario: Spot $224.38, Base ~$71-$75 from depressed 11.8x P/E vs 8.4x peers & 47x 5Y median
+    anet_inputs = PtBuilderInputs(
+        fcf_per_share=3.80,
+        fcf_source="NTM",
+        ntm_eps=6.04,
+        eps_source="NTM",
+        ebitda_per_share=5.82,
+        ebitda_source="NTM",
+        net_debt_per_share=-13.48,
+        methods=[
+            PtMethodInput(id="fcf_multiple", label="FCF Multiple", enabled=True, weight=40.0, target_multiple=22.3),
+            PtMethodInput(id="forward_pe", label="Forward P/E", enabled=True, weight=35.0, target_multiple=11.8),
+            PtMethodInput(id="ev_ebitda", label="EV / EBITDA", enabled=True, weight=15.0, target_multiple=9.2),
+        ],
+    )
+    out = calculate_pt_preview(
+        current_price=224.38,
+        inputs=anet_inputs,
+        min_upside_pct=18.0,
+        eps_growth_fwd=0.821,
+        hist_5y_pe=47.0,
+        peer_median_pe=8.4,
+    )
+    assert out.expectations is not None
+    assert out.expectations.verdict == "Rich Expectations"
+    assert "25% capped 3Y benchmark" in out.expectations.summary
+    mismatch = next((e for e in out.exceptions if e.code == "PEER_MULTIPLE_MISMATCH"), None)
+    assert mismatch is not None
+    assert mismatch.action_hint == "snap_5y_multiples"

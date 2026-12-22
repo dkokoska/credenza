@@ -39,6 +39,7 @@ import { api } from "../api";
 import type { AcademyMetricContext } from "../components/AcademyMetricDrawer";
 import { AiRatingBadge } from "../components/AiRatingBadge";
 import { daysUntil } from "../components/CatalystsPanel";
+import { DarkSelect } from "../components/DarkSelect";
 import { PreBuyPillButton } from "../components/PreBuyPillButton";
 import { SectorHeatmap } from "../components/SectorHeatmap";
 import type {
@@ -1021,25 +1022,26 @@ export const ComparePage: React.FC<Props> = ({
               {/* Inline + Add controls */}
               {selected.length < 4 && (
                 <div className="flex flex-wrap items-center gap-1.5">
-                  <select
+                  <DarkSelect
                     value=""
-                    onChange={(e) => {
-                      if (e.target.value) addSymbol(e.target.value);
+                    onChange={(val) => {
+                      if (val) addSymbol(val);
                     }}
-                    className="px-2 py-1 rounded-lg bg-slate-950 border border-slate-700 text-[11px] text-slate-200 max-w-[180px]"
-                  >
-                    <option value="">
-                      {selectedSector
-                        ? `+ ${selectedSector} (${dropdownPool.length})...`
-                        : `+ Watchlist (${dropdownPool.length})...`}
-                    </option>
-                    {dropdownPool.map((w) => (
-                      <option key={w.symbol} value={w.symbol}>
-                        {w.symbol}
-                        {w.name && w.name !== w.symbol ? ` — ${w.name}` : ""}
-                      </option>
-                    ))}
-                  </select>
+                    searchable
+                    ariaLabel="Add stock from watchlist"
+                    placeholder={
+                      selectedSector
+                        ? `+ ${selectedSector} (${dropdownPool.length})`
+                        : `+ Watchlist (${dropdownPool.length})`
+                    }
+                    buttonClassName="px-2.5 py-1 text-[11px] max-w-[190px]"
+                    menuClassName="w-64"
+                    options={dropdownPool.map((w) => ({
+                      value: w.symbol,
+                      label: w.symbol,
+                      sublabel: w.name && w.name !== w.symbol ? w.name : undefined,
+                    }))}
+                  />
 
                   <form
                     onSubmit={(e) => {

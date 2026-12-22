@@ -104,6 +104,7 @@ const STOCK_NAV_ITEMS = [
   { id: "pt_builder", label: "Target Lock", hash: "#/pt-builder", icon: <Target className="w-4 h-4" /> },
   { id: "academy", label: "Alpha Academy", hash: "#/academy", icon: <GraduationCap className="w-4 h-4" /> },
   { id: "markets", label: "Market Pulse", hash: "#/markets", icon: <Gauge className="w-4 h-4" />, section: "Markets & Intel" },
+  { id: "heatmap", label: "S&P 500 Heatmap", hash: "#/heatmap", icon: <LayoutGrid className="w-4 h-4" /> },
   { id: "macro", label: "Macro Horizon", hash: "#/macro", icon: <Compass className="w-4 h-4" /> },
   { id: "news", label: "Media Coverage", hash: "#/news", icon: <Newspaper className="w-4 h-4" /> },
   { id: "settings", label: "Scoring Settings", hash: "#/settings", icon: <Settings className="w-4 h-4" />, section: "Tools" },
@@ -143,8 +144,7 @@ const WATCHROOM_NAV_ITEMS = [
   { id: "watchroom_discover", label: "Discover", hash: "#/watchroom/discover", icon: <Compass className="w-4 h-4" /> },
   { id: "watchroom_sports", label: "Sports", hash: "#/watchroom/sports", icon: <Trophy className="w-4 h-4" /> },
   { id: "watchroom_queue", label: "Queue & Tonight", hash: "#/watchroom/queue", icon: <Bookmark className="w-4 h-4" /> },
-  { id: "watchroom_trailers", label: "Trailers", hash: "#/watchroom/trailers", icon: <Film className="w-4 h-4" /> },
-  { id: "watchroom_news", label: "Ent. News", hash: "#/watchroom/news", icon: <Newspaper className="w-4 h-4" /> },
+  { id: "watchroom_trailers", label: "Trailers & News", hash: "#/watchroom/trailers", icon: <Film className="w-4 h-4" /> },
   { id: "watchroom_tv", label: "TV Remotes", hash: "#/watchroom/tv", icon: <Tv className="w-4 h-4" /> },
   { id: "watchroom_agent", label: "Watch Agent", hash: "#/watchroom/agent", icon: <Bot className="w-4 h-4" /> },
 ];
@@ -208,6 +208,7 @@ export const APP_REGISTRY: AppManifest[] = [
       if (cleanHash === "#/pt-builder" || /^#\/pt-builder\/[^/?#]+$/i.test(cleanHash)) return "pt_builder";
       if (cleanHash === "#/watchlist" || cleanHash === "#/themes" || cleanHash === "#/lists") return "dashboard";
       if (cleanHash === "#/sentiment" || cleanHash === "#/markets") return "markets";
+      if (cleanHash === "#/heatmap") return "heatmap";
       if (cleanHash === "#/macro") return "macro";
       if (cleanHash === "#/insider" || cleanHash === "#/youtube" || cleanHash === "#/news") return "news";
       if (cleanHash === "#/academy") return "academy";
@@ -378,6 +379,7 @@ export const APP_REGISTRY: AppManifest[] = [
     navItems: WATCHROOM_NAV_ITEMS,
     matchHash: (cleanHash: string) => {
       if (cleanHash === "#/watchroom") return "watchroom_discover";
+      if (cleanHash === "#/watchroom/news") return "watchroom_trailers";
       const found = WATCHROOM_NAV_ITEMS.find((n) => n.hash === cleanHash);
       return found ? found.id : null;
     },

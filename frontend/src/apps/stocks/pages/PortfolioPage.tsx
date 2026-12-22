@@ -24,6 +24,7 @@ import {
   ShieldAlert,
   Sparkles,
   Table2,
+  Target,
   Trash2,
   Upload,
   Wrench,
@@ -70,6 +71,7 @@ interface Props {
   onOpenPlaybook?: () => void;
   onOpenSwapSimulator?: (seed?: Partial<SwapSimulatorSeed>) => void;
   onOpenMacroHorizon?: () => void;
+  onOpenPtBuilder?: (symbol: string) => void;
   onPortfolioChanged?: () => void;
 }
 
@@ -123,6 +125,14 @@ function stanceBadgeCls(tone: HoldingStance["tone"]): string {
 }
 
 type PortfolioTab = "holdings" | "charts" | "sold" | "activity" | "dividends" | "ai";
+
+function fmtCompactUsd(val: number): string {
+  const abs = Math.abs(val);
+  const sign = val < 0 ? "-" : "";
+  if (abs >= 1_000_000) return `${sign}$${(abs / 1_000_000).toFixed(2).replace(/\.00$/, "")}M`;
+  if (abs >= 1_000) return `${sign}$${(abs / 1_000).toFixed(1).replace(/\.0$/, "")}k`;
+  return `${sign}$${Math.round(abs).toLocaleString("en-US")}`;
+}
 
 function fmtSignedCurrency(val: number): string {
   const sign = val >= 0 ? "+" : "-";
@@ -232,6 +242,7 @@ export const PortfolioPage: React.FC<Props> = ({
   onOpenPlaybook,
   onOpenSwapSimulator,
   onOpenMacroHorizon,
+  onOpenPtBuilder,
   onPortfolioChanged,
 }) => {
   const [data, setData] = useState<PortfolioSummaryResponse | null>(null);
@@ -987,9 +998,9 @@ export const PortfolioPage: React.FC<Props> = ({
                       }`}
                     >
                       {(data.permanent_cash_buffer_usd ?? 0) > 0
-                        ? `Deploy ${fmtMoney(data.deployable_cash_usd ?? 0)} · ${
-                            data.cash_buffer_flexible ? "Soft" : "Res"
-                          } ${fmtMoney(data.permanent_cash_buffer_usd ?? 0)}`
+                        ? `${fmtCompactUsd(data.deployable_cash_usd ?? 0)} deploy · ${fmtCompactUsd(
+                            data.permanent_cash_buffer_usd ?? 0
+                          )} ${data.cash_buffer_flexible ? "soft" : "res"} · ${cashPct.toFixed(0)}%`
                         : `${cashPct.toFixed(1)}% · ${(data.cash_apy_pct ?? 3.25).toFixed(2)}% APY`}
                     </div>
                   </div>
@@ -1470,39 +1481,6 @@ export const PortfolioPage: React.FC<Props> = ({
 
             {activeTab === "holdings" && (
               <>
-                {macroHorizon &&
-                  (macroHorizon.divergences.length > 0 || macroHorizon.composite_score <= -20) && (
-                    <div className="rounded-xl border border-amber-500/35 bg-amber-500/[0.06] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
-                      <div className="flex items-start gap-2 min-w-0 flex-1">
-                        <Compass className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
-                        <div className="min-w-0">
-                          <div className="font-bold text-amber-200">
-                            Macro Risk Posture: {macroHorizon.quadrant} (
-                            {macroHorizon.composite_score >= 0
-                              ? `+${macroHorizon.composite_score}`
-                              : macroHorizon.composite_score}
-                            )
-                            {macroHorizon.divergences.length > 0
-                              ? ` · ${macroHorizon.divergences[0].title}`
-                              : ""}
-                          </div>
-                          <div className="text-[11px] text-slate-300 truncate">
-                            {macroHorizon.action_posture.exit_rule}
-                          </div>
-                        </div>
-                      </div>
-                      {onOpenMacroHorizon && (
-                        <button
-                          type="button"
-                          onClick={onOpenMacroHorizon}
-                          className="text-[11px] font-semibold text-cyan-300 hover:text-cyan-200 whitespace-nowrap"
-                        >
-                          Macro Horizon →
-                        </button>
-                      )}
-                    </div>
-                  )}
-
                 {/* Collapsible Add Position Form */}
                 {addFormOpen && (
                   <form
@@ -1606,15 +1584,26 @@ export const PortfolioPage: React.FC<Props> = ({
 
         <div className="space-y-1">
           <label className="text-[11px] text-slate-400 block">Sleeve</label>
-          <select
-            value={sleeveInput}
-            onChange={(e) => setSleeveInput(e.target.value as PositionSleeve)}
-            className="px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-slate-100"
-          >
-            <option value="core">Core</option>
-            <option value="swing">Swing</option>
-            <option value="turnaround">Turnaround</option>
-          </select>
+          <div className="inline-flex items-center rounded-lg bg-slate-950 border border-slate-700 p-0.5">
+            {(["core", "swing", "turnaround"] as const).map((slKey) => {
+              const active = sleeveInput === slKey;
+              const label = slKey === "core" ? "Core" : slKey === "swing" ? "Swing" : "Turn";
+              return (
+                <button
+                  key={slKey}
+                  type="button"
+                  onClick={() => setSleeveInput(slKey)}
+                  className={`px-2 py-1 rounded-md text-[11px] font-semibold transition ${
+                    active
+                      ? "bg-cyan-500/25 text-cyan-200"
+                      : "text-slate-400 hover:text-slate-200"
+                  }`}
+                >
+                  {label}
+                </button>
+              );
+            })}
+          </div>
         </div>
 
         {data && data.total_value > 0 && (
@@ -1684,7 +1673,7 @@ export const PortfolioPage: React.FC<Props> = ({
       </form>
                 )}
 
-      {/* Live Playbook Guardrails Compliance Strip */}
+      {/* Live Playbook Guardrails & Macro Posture Ribbon */}
       <PlaybookGuardrailsStrip
         mode="portfolio"
         holdingsCount={data.holdings.length}
@@ -1697,6 +1686,18 @@ export const PortfolioPage: React.FC<Props> = ({
         cash={data.cash}
         permanentCashBufferUsd={data.permanent_cash_buffer_usd ?? 0}
         cashBufferFlexible={data.cash_buffer_flexible ?? true}
+        macroPosture={
+          macroHorizon &&
+          (macroHorizon.divergences.length > 0 || macroHorizon.composite_score <= -20)
+            ? {
+                quadrant: macroHorizon.quadrant,
+                compositeScore: macroHorizon.composite_score,
+                divergenceTitle: macroHorizon.divergences[0]?.title ?? null,
+                exitRule: macroHorizon.action_posture?.exit_rule ?? null,
+              }
+            : null
+        }
+        onOpenMacroHorizon={onOpenMacroHorizon}
         activeFilter={playbookFilter}
         onChangeFilter={setPlaybookFilter}
         onOpenSwapSimulator={onOpenSwapSimulator ? () => onOpenSwapSimulator() : undefined}
@@ -1747,7 +1748,9 @@ export const PortfolioPage: React.FC<Props> = ({
                   className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border font-semibold transition ${
                     isActive
                       ? pill.activeCls
-                      : "bg-slate-900/70 border-slate-800 text-slate-400 hover:text-slate-200 hover:border-slate-700"
+                      : `bg-slate-900/70 border-slate-800 text-slate-400 hover:text-slate-200 hover:border-slate-700${
+                          pill.count === 0 ? " opacity-55" : ""
+                        }`
                   }`}
                 >
                   <span>{pill.label}</span>
@@ -1769,15 +1772,17 @@ export const PortfolioPage: React.FC<Props> = ({
                 <span className="px-1.5 text-[10px] text-slate-500 font-semibold">Macro:</span>
                 {(
                   [
-                    { id: "all", label: "All", activeCls: "bg-slate-700 text-slate-100" },
+                    { id: "all", label: "All", count: data.holdings.length, activeCls: "bg-slate-700 text-slate-100" },
                     {
                       id: "tailwind",
                       label: `Tailwind (${macroCounts.tailwind})`,
+                      count: macroCounts.tailwind,
                       activeCls: "bg-emerald-500/20 text-emerald-200",
                     },
                     {
                       id: "headwind",
                       label: `Headwind (${macroCounts.headwind})`,
+                      count: macroCounts.headwind,
                       activeCls: "bg-rose-500/20 text-rose-200",
                     },
                   ] as const
@@ -1787,7 +1792,9 @@ export const PortfolioPage: React.FC<Props> = ({
                     type="button"
                     onClick={() => setMacroFilter(mBtn.id)}
                     className={`px-2 py-0.5 rounded-md font-semibold transition ${
-                      macroFilter === mBtn.id ? mBtn.activeCls : "text-slate-400 hover:text-slate-200"
+                      macroFilter === mBtn.id
+                        ? mBtn.activeCls
+                        : `text-slate-400 hover:text-slate-200${mBtn.count === 0 ? " opacity-55" : ""}`
                     }`}
                   >
                     {mBtn.label}
@@ -1795,30 +1802,44 @@ export const PortfolioPage: React.FC<Props> = ({
                 ))}
               </div>
             )}
-            <span className="hidden lg:inline text-[10px] text-slate-500">
-              Click any row to trade, edit, or inspect levels
+            <span className="text-[10.5px] text-slate-400 tabular-nums px-1">
+              {sortedHoldings.length !== data.holdings.length
+                ? `${sortedHoldings.length} / ${data.holdings.length}`
+                : `${data.holdings.length} shown`}
             </span>
-            <button
-              type="button"
-              onClick={() => {
-                if (sortKey === "stance") {
+            <div className="inline-flex items-center rounded-lg border border-slate-800 bg-slate-900/80 p-0.5 text-[10.5px]">
+              <span className="px-1.5 text-[10px] text-slate-500 font-semibold">Sort:</span>
+              <button
+                type="button"
+                onClick={() => {
                   setSortKey("market_value");
                   setSortAsc(false);
-                } else {
+                }}
+                className={`px-2 py-0.5 rounded-md font-semibold transition ${
+                  sortKey === "market_value" && !sortAsc
+                    ? "bg-cyan-500/20 text-cyan-200"
+                    : "text-slate-400 hover:text-slate-200"
+                }`}
+                title="Sort by position market value (largest first)"
+              >
+                Value
+              </button>
+              <button
+                type="button"
+                onClick={() => {
                   setSortKey("stance");
                   setSortAsc(false);
-                }
-              }}
-              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border font-semibold transition ${
-                sortKey === "stance"
-                  ? "bg-amber-500/20 border-amber-500/50 text-amber-200"
-                  : "bg-slate-900/70 border-slate-800 text-slate-300 hover:border-slate-700"
-              }`}
-              title="Sort positions by most urgent action first"
-            >
-              <ArrowUpDown className="w-3 h-3" />
-              Action Priority
-            </button>
+                }}
+                className={`px-2 py-0.5 rounded-md font-semibold transition ${
+                  sortKey === "stance" && !sortAsc
+                    ? "bg-amber-500/20 text-amber-200"
+                    : "text-slate-400 hover:text-slate-200"
+                }`}
+                title="Sort positions by most urgent action first"
+              >
+                Action
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -2004,15 +2025,16 @@ export const PortfolioPage: React.FC<Props> = ({
                           >
                             {h.ext_session.toUpperCase()} {fmtPrice(h.ext_price)}
                           </div>
-                        ) : (
+                        ) : h.intraday_basis && h.change_pct != null ? (
                           <div
-                            className={`text-[10px] ${
-                              (h.change_pct ?? 0) >= 0 ? "text-emerald-400/80" : "text-rose-400/80"
+                            className={`text-[10px] whitespace-nowrap ${
+                              h.change_pct >= 0 ? "text-emerald-400/80" : "text-rose-400/80"
                             }`}
+                            title="Full-session stock move"
                           >
-                            {h.change_pct != null ? `${fmtPct(h.change_pct, true)} 1D` : "—"}
+                            Stk {fmtPct(h.change_pct, true)}
                           </div>
-                        )}
+                        ) : null}
                       </td>
 
                       {/* 3. Value / Wt */}
@@ -2119,34 +2141,104 @@ export const PortfolioPage: React.FC<Props> = ({
 
                       {/* 6. Stop / Target */}
                       <td className="py-1.5 px-2.5 text-right tabular-nums text-[11px] leading-tight">
-                        <div className={h.stop_loss != null ? "text-rose-300/90 whitespace-nowrap" : "text-slate-600"}>
-                          {h.stop_loss != null ? (
+                        {(() => {
+                          const slDist = h.stop_distance_pct;
+                          const tpDist = h.target_distance_pct;
+                          const stopHit = slDist != null && slDist <= 0;
+                          const stopCrit = slDist != null && slDist > 0 && slDist <= 0.03;
+                          const stopWarn = slDist != null && slDist > 0.03 && slDist <= 0.06;
+                          const tpHit = tpDist != null && tpDist <= 0;
+                          const tpNear = tpDist != null && tpDist > 0 && tpDist <= 0.05;
+                          const showBar =
+                            h.stop_loss != null &&
+                            h.price_target != null &&
+                            h.price != null &&
+                            h.price_target > h.stop_loss;
+                          const posPct = showBar
+                            ? Math.max(
+                                0,
+                                Math.min(
+                                  100,
+                                  ((h.price! - h.stop_loss!) / (h.price_target! - h.stop_loss!)) * 100
+                                )
+                              )
+                            : 0;
+                          const dotCls =
+                            posPct <= 20
+                              ? "bg-rose-400"
+                              : posPct >= 80
+                              ? "bg-emerald-400"
+                              : "bg-cyan-400";
+                          const fillCls =
+                            posPct <= 20
+                              ? "bg-rose-500/45"
+                              : posPct >= 80
+                              ? "bg-emerald-500/45"
+                              : "bg-cyan-500/35";
+                          return (
                             <>
-                              SL {fmtPrice(h.stop_loss)}
-                              {h.stop_distance_pct != null && (
-                                <span className="text-[9.5px] text-slate-500 ml-1">
-                                  ({fmtPct(h.stop_distance_pct, true)})
-                                </span>
+                              <div className={h.stop_loss != null ? "text-rose-300/90 whitespace-nowrap" : "text-slate-600"}>
+                                {h.stop_loss != null ? (
+                                  <>
+                                    SL {fmtPrice(h.stop_loss)}
+                                    {slDist != null && (
+                                      <span
+                                        className={`ml-1 text-[9.5px] ${
+                                          stopHit || stopCrit
+                                            ? "px-1 rounded bg-rose-500/20 border border-rose-500/45 text-rose-200 font-bold"
+                                            : stopWarn
+                                            ? "text-amber-300 font-semibold"
+                                            : "text-slate-500"
+                                        }`}
+                                      >
+                                        {fmtPct(slDist, true)}
+                                      </span>
+                                    )}
+                                  </>
+                                ) : (
+                                  "SL —"
+                                )}
+                              </div>
+                              <div className={h.price_target != null ? "text-emerald-300/90 whitespace-nowrap" : "text-slate-600"}>
+                                {h.price_target != null ? (
+                                  <>
+                                    TP {fmtPrice(h.price_target)}
+                                    {tpDist != null && (
+                                      <span
+                                        className={`ml-1 text-[9.5px] ${
+                                          tpHit || tpNear
+                                            ? "px-1 rounded bg-emerald-500/20 border border-emerald-500/45 text-emerald-200 font-bold"
+                                            : "text-slate-500"
+                                        }`}
+                                      >
+                                        {fmtPct(tpDist, true)}
+                                      </span>
+                                    )}
+                                  </>
+                                ) : (
+                                  "TP —"
+                                )}
+                              </div>
+                              {showBar && (
+                                <div
+                                  className="w-[104px] ml-auto mt-1 h-1 rounded-full bg-slate-800 relative"
+                                  title={`Stop ${fmtPrice(h.stop_loss)} → Spot ${fmtPrice(h.price)} (${Math.round(
+                                    posPct
+                                  )}%) → TP ${fmtPrice(h.price_target)}`}
+                                >
+                                  <div
+                                    className={`h-full rounded-full ${fillCls}`}
+                                    style={{ width: `${posPct}%` }}
+                                  />
+                                  <span
+                                    className={`absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-2 h-2 rounded-full ring-1 ring-slate-950 ${dotCls}`}
+                                    style={{ left: `${posPct}%` }}
+                                  />
+                                </div>
                               )}
                             </>
-                          ) : (
-                            "SL —"
-                          )}
-                        </div>
-                        <div className={h.price_target != null ? "text-emerald-300/90 whitespace-nowrap" : "text-slate-600"}>
-                          {h.price_target != null ? (
-                            <>
-                              TP {fmtPrice(h.price_target)}
-                              {h.target_distance_pct != null && (
-                                <span className="text-[9.5px] text-slate-500 ml-1">
-                                  ({fmtPct(h.target_distance_pct, true)})
-                                </span>
-                              )}
-                            </>
-                          ) : (
-                            "TP —"
-                          )}
-                        </div>
+                          );
+                        })()}
                       </td>
 
                       {/* 7. Quant & AI (Score + Tier + AiRatingBadge + RSI) */}
@@ -2217,53 +2309,108 @@ export const PortfolioPage: React.FC<Props> = ({
                       {/* 8. Model PT */}
                       <td className="py-1.5 px-2.5 text-right tabular-nums leading-tight">
                         {h.model_base_target != null ? (
-                          <div
-                            className="inline-flex flex-col items-end gap-0.5"
-                            title={
-                              h.model_pt_summary ??
-                              (h.model_bear_target != null || h.model_bull_target != null
-                                ? `Bear ${fmtPrice(h.model_bear_target)} · Bull ${fmtPrice(h.model_bull_target)}`
-                                : undefined)
-                            }
-                          >
-                            <div className="font-semibold text-slate-100 whitespace-nowrap flex items-center justify-end gap-1">
-                              {h.model_pt_is_custom && (
+                          onOpenPtBuilder ? (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onOpenPtBuilder(h.symbol);
+                              }}
+                              className="group inline-flex flex-col items-end gap-0.5 text-right cursor-pointer"
+                              title={`Open in Target Lock · ${
+                                h.model_pt_summary ??
+                                (h.model_bear_target != null || h.model_bull_target != null
+                                  ? `Bear ${fmtPrice(h.model_bear_target)} · Bull ${fmtPrice(h.model_bull_target)}`
+                                  : h.symbol)
+                              }`}
+                            >
+                              <div className="font-semibold text-slate-100 group-hover:text-cyan-300 transition whitespace-nowrap flex items-center justify-end gap-1">
+                                {h.model_pt_is_custom && (
+                                  <span
+                                    className="px-1 py-0.5 rounded text-[9px] font-semibold bg-indigo-500/20 border border-indigo-500/40 text-indigo-300"
+                                    title="Custom published PT"
+                                  >
+                                    Custom
+                                  </span>
+                                )}
+                                {fmtPrice(h.model_base_target)}
+                              </div>
+                              <div className="flex items-center gap-1">
+                                {h.model_upside_pct != null && (
+                                  <span
+                                    className={`text-[10px] font-semibold ${
+                                      h.model_upside_pct >= 0 ? "text-emerald-400" : "text-rose-400"
+                                    }`}
+                                  >
+                                    {fmtPct(h.model_upside_pct, true)}
+                                  </span>
+                                )}
                                 <span
-                                  className="px-1 py-0.5 rounded text-[9px] font-semibold bg-indigo-500/20 border border-indigo-500/40 text-indigo-300"
-                                  title="Custom published PT"
-                                >
-                                  Custom
-                                </span>
-                              )}
-                              {fmtPrice(h.model_base_target)}
-                            </div>
-                            <div className="flex items-center gap-1">
-                              {h.model_upside_pct != null && (
-                                <span
-                                  className={`text-[10px] font-semibold ${
-                                    h.model_upside_pct >= 0 ? "text-emerald-400" : "text-rose-400"
+                                  className={`px-1 py-0.5 rounded text-[9px] font-semibold border ${
+                                    h.cycle_risk_level === "Low"
+                                      ? "bg-emerald-500/15 border-emerald-500/35 text-emerald-300"
+                                      : h.cycle_risk_level === "Moderate"
+                                      ? "bg-cyan-500/15 border-cyan-500/35 text-cyan-300"
+                                      : h.cycle_risk_level === "Elevated"
+                                      ? "bg-amber-500/15 border-amber-500/35 text-amber-300"
+                                      : h.cycle_risk_level
+                                      ? "bg-rose-500/15 border-rose-500/35 text-rose-300"
+                                      : "bg-slate-800 border-slate-700 text-slate-400"
                                   }`}
                                 >
-                                  {fmtPct(h.model_upside_pct, true)}
+                                  {shortCycleLabel(h.cycle_risk_level)}
                                 </span>
-                              )}
-                              <span
-                                className={`px-1 py-0.5 rounded text-[9px] font-semibold border ${
-                                  h.cycle_risk_level === "Low"
-                                    ? "bg-emerald-500/15 border-emerald-500/35 text-emerald-300"
-                                    : h.cycle_risk_level === "Moderate"
-                                    ? "bg-cyan-500/15 border-cyan-500/35 text-cyan-300"
-                                    : h.cycle_risk_level === "Elevated"
-                                    ? "bg-amber-500/15 border-amber-500/35 text-amber-300"
-                                    : h.cycle_risk_level
-                                    ? "bg-rose-500/15 border-rose-500/35 text-rose-300"
-                                    : "bg-slate-800 border-slate-700 text-slate-400"
-                                }`}
-                              >
-                                {shortCycleLabel(h.cycle_risk_level)}
-                              </span>
+                              </div>
+                            </button>
+                          ) : (
+                            <div
+                              className="inline-flex flex-col items-end gap-0.5"
+                              title={
+                                h.model_pt_summary ??
+                                (h.model_bear_target != null || h.model_bull_target != null
+                                  ? `Bear ${fmtPrice(h.model_bear_target)} · Bull ${fmtPrice(h.model_bull_target)}`
+                                  : undefined)
+                              }
+                            >
+                              <div className="font-semibold text-slate-100 whitespace-nowrap flex items-center justify-end gap-1">
+                                {h.model_pt_is_custom && (
+                                  <span
+                                    className="px-1 py-0.5 rounded text-[9px] font-semibold bg-indigo-500/20 border border-indigo-500/40 text-indigo-300"
+                                    title="Custom published PT"
+                                  >
+                                    Custom
+                                  </span>
+                                )}
+                                {fmtPrice(h.model_base_target)}
+                              </div>
+                              <div className="flex items-center gap-1">
+                                {h.model_upside_pct != null && (
+                                  <span
+                                    className={`text-[10px] font-semibold ${
+                                      h.model_upside_pct >= 0 ? "text-emerald-400" : "text-rose-400"
+                                    }`}
+                                  >
+                                    {fmtPct(h.model_upside_pct, true)}
+                                  </span>
+                                )}
+                                <span
+                                  className={`px-1 py-0.5 rounded text-[9px] font-semibold border ${
+                                    h.cycle_risk_level === "Low"
+                                      ? "bg-emerald-500/15 border-emerald-500/35 text-emerald-300"
+                                      : h.cycle_risk_level === "Moderate"
+                                      ? "bg-cyan-500/15 border-cyan-500/35 text-cyan-300"
+                                      : h.cycle_risk_level === "Elevated"
+                                      ? "bg-amber-500/15 border-amber-500/35 text-amber-300"
+                                      : h.cycle_risk_level
+                                      ? "bg-rose-500/15 border-rose-500/35 text-rose-300"
+                                      : "bg-slate-800 border-slate-700 text-slate-400"
+                                  }`}
+                                >
+                                  {shortCycleLabel(h.cycle_risk_level)}
+                                </span>
+                              </div>
                             </div>
-                          </div>
+                          )
                         ) : (
                           <span className="text-slate-600">—</span>
                         )}
@@ -2364,18 +2511,30 @@ export const PortfolioPage: React.FC<Props> = ({
                                   className="w-16 px-2 py-1 rounded bg-slate-900 border border-cyan-500/50 text-right text-slate-100 tabular-nums"
                                 />
                               </label>
-                              <label className="space-y-1">
+                              <div className="space-y-1">
                                 <span className="text-slate-400 block">Sleeve</span>
-                                <select
-                                  value={editSleeve}
-                                  onChange={(e) => setEditSleeve(e.target.value as PositionSleeve)}
-                                  className="px-2 py-1 rounded bg-slate-900 border border-slate-700 text-slate-100"
-                                >
-                                  <option value="core">Core</option>
-                                  <option value="swing">Swing</option>
-                                  <option value="turnaround">Turnaround</option>
-                                </select>
-                              </label>
+                                <div className="inline-flex items-center rounded bg-slate-900 border border-slate-700 p-0.5">
+                                  {(["core", "swing", "turnaround"] as const).map((slKey) => {
+                                    const active = editSleeve === slKey;
+                                    const label =
+                                      slKey === "core" ? "Core" : slKey === "swing" ? "Swing" : "Turn";
+                                    return (
+                                      <button
+                                        key={slKey}
+                                        type="button"
+                                        onClick={() => setEditSleeve(slKey)}
+                                        className={`px-2 py-0.5 rounded text-[10.5px] font-semibold transition ${
+                                          active
+                                            ? "bg-cyan-500/25 text-cyan-200"
+                                            : "text-slate-400 hover:text-slate-200"
+                                        }`}
+                                      >
+                                        {label}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              </div>
                               <label className="space-y-1 flex-1 min-w-[160px]">
                                 <span className="text-slate-400 block">Notes</span>
                                 <input
@@ -2449,6 +2608,16 @@ export const PortfolioPage: React.FC<Props> = ({
                                     title={`Simulate selling or trimming ${h.symbol} into an Antechamber candidate`}
                                   >
                                     <ArrowLeftRight className="w-3 h-3" /> Swap
+                                  </button>
+                                )}
+                                {onOpenPtBuilder && (
+                                  <button
+                                    type="button"
+                                    onClick={() => onOpenPtBuilder(h.symbol)}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-cyan-200 font-semibold"
+                                    title={`Open ${h.symbol} in Target Lock to inspect or override Model PT`}
+                                  >
+                                    <Target className="w-3 h-3" /> Target Lock
                                   </button>
                                 )}
                                 <button

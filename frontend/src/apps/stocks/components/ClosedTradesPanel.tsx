@@ -12,6 +12,7 @@ import {
   X,
 } from "lucide-react";
 import { api } from "../api";
+import { DarkSelect } from "./DarkSelect";
 import type { ClosedTradeItem, ClosedTradesScorecardResponse } from "../types";
 import { fmtPct, fmtPrice } from "../utils/format";
 
@@ -503,19 +504,22 @@ export const ClosedTradesPanel: React.FC<Props> = ({ refreshKey = 0, onSelectSto
                   </td>
                   <td className="py-2.5 px-4 min-w-[200px]">
                     <div className="space-y-1">
-                      <select
+                      <DarkSelect
                         value={t.exit_tag || ""}
                         disabled={savingTxId === t.tx_id}
-                        onChange={(e) => void handleSaveTag(t, e.target.value)}
-                        className="px-2 py-0.5 rounded bg-slate-950 border border-slate-800 text-[11px] text-slate-200 focus:outline-none focus:border-cyan-500 cursor-pointer"
-                      >
-                        <option value="">+ Exit Reason</option>
-                        {EXIT_REASON_TAGS.map((tagOpt) => (
-                          <option key={tagOpt} value={tagOpt}>
-                            {tagOpt}
-                          </option>
-                        ))}
-                      </select>
+                        onChange={(val) => void handleSaveTag(t, val)}
+                        placeholder="+ Exit Reason"
+                        ariaLabel="Exit reason tag"
+                        buttonClassName="px-2 py-0.5 text-[11px] border-slate-800 text-slate-200"
+                        menuClassName="min-w-[165px]"
+                        options={[
+                          { value: "", label: "Clear Reason" },
+                          ...EXIT_REASON_TAGS.map((tagOpt) => ({
+                            value: tagOpt,
+                            label: tagOpt,
+                          })),
+                        ]}
+                      />
 
                       {editingNoteId === t.tx_id ? (
                         <div className="flex items-center gap-1">

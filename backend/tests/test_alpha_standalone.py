@@ -427,3 +427,75 @@ def test_portfolio_csv_import_export_and_sqlite_backup(tmp_path, monkeypatch):
         assert syms == ["NVDA"]
     finally:
         bconn.close()
+
+
+def test_standalone_alpha_yields_shared_jobs_when_credenza_lease_active(tmp_path, monkeypatch):
+    core_db = tmp_path / "alpha_core.db"
+    alpha_db = tmp_path / "alpha.db"
+
+    monkeypatch.setenv("ALPHA_STANDALONE", "1")
+    monkeypatch.setattr(database, "DB_PATH", core_db)
+    monkeypatch.setattr(stocks_db, "ALPHA_DB_PATH", alpha_db)
+    runtime_scope.set_app_scope_override("stocks")
+    try:
+        stocks_db.reset_alpha_db_state()
+        scheduler.reset_scheduler_state()
+        database.init_db(core_db)
+        stocks_db.init_alpha_db(alpha_db, migrate_from_legacy=False)
+
+        with database.get_connection(core_db) as conn:
+            database.save_core_settings(
+                conn,
+                {
+                    "enabled_apps": {"stocks": True},
+                    "background_jobs": {"stocks_ticker_pulse": True},
+                    "market_refresh_schedule": {"mode": "always_fast", "active_interval_sec": 60},
+                },
+            )
+
+        calls = {"n": 0}
+
+        def fake_handler(job_id, conn, plan, *, manual):
+            calls["n"] += 1
+            return "mock ok"
+
+        monkeypatch.setattr(scheduler, "_execute_job_handler", fake_handler)
+
+        # 1. Foreign Credenza PID holds an active lease -> Standalone Alpha yields automatic runs
+        stocks_db.touch_credenza_alpha_lease(ttl_sec=90, pid=999999, db_path=alpha_db)
+        r_auto = scheduler.execute_job_sync("stocks_ticker_pulse", manual=False)
+        assert r_auto["status"] == "deferred"
+        assert r_auto["retry_in_sec"] == 60
+        assert "Yielded" in r_auto["telemetry"]["last_summary"]
+        assert calls["n"] == 0
+
+        # Snapshot surfaces clear Yielded badge
+        snap = scheduler.get_jobs_status_snapshot()
+        tp_job = next(j for j in snap["jobs"] if j["id"] == "stocks_ticker_pulse")
+        assert tp_job["effective_state"] == "deferred"
+        assert tp_job["state_label"] == "Yielded (Credenza active)"
+
+        # 2. Manual trigger STILL executes immediately
+        r_man = scheduler.execute_job_sync("stocks_ticker_pulse", manual=True)
+        assert r_man["status"] == "ok"
+        assert calls["n"] == 1
+
+        # 3. Releasing lease with mismatched PID leaves foreign lease intact
+        stocks_db.release_credenza_alpha_lease(pid=888888, db_path=alpha_db)
+        assert stocks_db.get_active_credenza_alpha_lease(exclude_self_pid=True, db_path=alpha_db) is not None
+
+        # 4. Releasing with matching PID lets Standalone Alpha resume automatic runs
+        stocks_db.release_credenza_alpha_lease(pid=999999, db_path=alpha_db)
+        r_resumed = scheduler.execute_job_sync("stocks_ticker_pulse", manual=False)
+        assert r_resumed["status"] == "ok"
+        assert calls["n"] == 2
+
+        # 5. Expired lease is ignored automatically
+        stocks_db.touch_credenza_alpha_lease(ttl_sec=-5, pid=999999, db_path=alpha_db)
+        assert stocks_db.get_active_credenza_alpha_lease(exclude_self_pid=True, db_path=alpha_db) is None
+        r_exp = scheduler.execute_job_sync("stocks_ticker_pulse", manual=False)
+        assert r_exp["status"] == "ok"
+        assert calls["n"] == 3
+    finally:
+        runtime_scope.set_app_scope_override(None)
+        scheduler.reset_scheduler_state()

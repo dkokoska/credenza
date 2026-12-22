@@ -42,6 +42,9 @@ const StockListsPage = React.lazy(() =>
 const MarketPulsePage = React.lazy(() =>
   import("./pages/MarketPulsePage").then((m) => ({ default: m.MarketPulsePage }))
 );
+const MarketHeatmap = React.lazy(() =>
+  import("./components/MarketHeatmap").then((m) => ({ default: m.MarketHeatmap }))
+);
 const MacroHorizonPage = React.lazy(() =>
   import("./pages/MacroHorizonPage").then((m) => ({ default: m.MacroHorizonPage }))
 );
@@ -72,6 +75,7 @@ export type StockTab =
   | "endgame"
   | "prebuy"
   | "markets"
+  | "heatmap"
   | "macro"
   | "sentiment"
   | "news"
@@ -91,6 +95,7 @@ const TAB_TO_HASH: Record<Exclude<StockTab, "detail">, string> = {
   endgame: "#/endgame",
   prebuy: "#/prebuy",
   markets: "#/markets",
+  heatmap: "#/heatmap",
   macro: "#/macro",
   sentiment: "#/sentiment",
   news: "#/news",
@@ -110,6 +115,7 @@ const TAB_LABELS: Record<StockTab, string> = {
   endgame: "Endgame",
   prebuy: "Antechamber",
   markets: "Market Pulse",
+  heatmap: "S&P 500 Heatmap",
   macro: "Macro Horizon",
   sentiment: "Market Pulse",
   news: "Media Coverage",
@@ -179,9 +185,11 @@ export const StocksApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
   );
   const [pulseSeed, setPulseSeed] = useState<{ tab: MarketPulseTab; nonce: number }>(() => {
     const clean = (hash || "").trim();
-    if (/^#\/markets\?tab=tape/i.test(clean)) return { tab: "tape", nonce: 1 };
-    if (/^#\/markets\?tab=heatmap/i.test(clean)) return { tab: "heatmap", nonce: 1 };
-    return { tab: "sentiment", nonce: 1 };
+    if (/^#\/sentiment/i.test(clean)) return { tab: "sentiment", nonce: 1 };
+    if (/^#\/markets\?tab=sentiment/i.test(clean)) return { tab: "sentiment", nonce: 1 };
+    if (/^#\/markets\?tab=breadth/i.test(clean)) return { tab: "breadth", nonce: 1 };
+    if (/^#\/markets\?tab=tables/i.test(clean)) return { tab: "tables", nonce: 1 };
+    return { tab: "tape", nonce: 1 };
   });
   const [scoopSeed, setScoopSeed] = useState<{
     tab: "news" | "form4" | "videos";
@@ -206,7 +214,7 @@ export const StocksApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
     }
     return { tab: "queue", nonce: 1 };
   });
-  const btcHydratedRef = useRef(false);
+  const hydratedBenchmarksRef = useRef<Set<string>>(new Set());
   const mutationSeqRef = useRef(0);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastSwapHashRef = useRef<string>("");
@@ -251,7 +259,9 @@ export const StocksApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
     } else if (/^#\/markets$/i.test(pathOnly)) {
       const params = new URLSearchParams(queryStr || "");
       const qt = params.get("tab");
-      if (qt === "tape" || qt === "heatmap" || qt === "sentiment") {
+      if (qt === "heatmap") {
+        onNavigateHash("#/heatmap");
+      } else if (qt === "tape" || qt === "sentiment" || qt === "breadth" || qt === "tables") {
         setPulseSeed((p) => ({ tab: qt, nonce: p.nonce + 1 }));
       }
     } else if (/^#\/insider$/i.test(pathOnly)) {
@@ -359,19 +369,27 @@ export const StocksApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
       const [s, b] = await Promise.all([api.getStocks(), api.getBenchmarks()]);
       setStocks(s);
       setBenchmarks(b);
-      const btc = b.find((x) => x.symbol === "BTC-USD");
-      if (btc && btc.price == null && !btcHydratedRef.current) {
-        btcHydratedRef.current = true;
-        api
-          .refreshSingleStock("BTC-USD")
-          .then((refreshed) => {
-            setBenchmarks((prev) =>
-              prev.map((x) => (x.symbol === refreshed.symbol ? refreshed : x))
-            );
-          })
-          .catch(() => {
-            // non-fatal
-          });
+      const TOP_HYDRATE = ["SPX:IND", "COMP:IND", "DJI", "BTC-USD", "GC=F", "CL=F"];
+      const missingBench = b.filter(
+        (x) =>
+          TOP_HYDRATE.includes(x.symbol) &&
+          x.price == null &&
+          !hydratedBenchmarksRef.current.has(x.symbol)
+      );
+      if (missingBench.length > 0) {
+        for (const item of missingBench) {
+          hydratedBenchmarksRef.current.add(item.symbol);
+          api
+            .refreshSingleStock(item.symbol)
+            .then((refreshed) => {
+              setBenchmarks((prev) =>
+                prev.map((x) => (x.symbol === refreshed.symbol ? refreshed : x))
+              );
+            })
+            .catch(() => {
+              // non-fatal
+            });
+        }
       }
       loadPortfolioMap();
       loadPreBuy();
@@ -428,7 +446,7 @@ export const StocksApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
       }
       if (tab === "markets") {
         setPulseSeed((p) => ({ tab: "tape", nonce: p.nonce + 1 }));
-        onNavigateHash("#/markets?tab=tape");
+        onNavigateHash("#/markets");
         return;
       }
       if (tab === "youtube") {
@@ -523,10 +541,6 @@ export const StocksApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
   };
 
   const ownedSymbols = useMemo(() => new Set(Object.keys(ownedMap)), [ownedMap]);
-  const pinnedHeaderStocks = useMemo(
-    () => stocks.filter((s) => ownedSymbols.has(s.symbol)).slice(0, 3),
-    [stocks, ownedSymbols]
-  );
 
   const handleDismissAlert = useCallback(async (alertId: string) => {
     mutationSeqRef.current += 1;
@@ -691,7 +705,6 @@ export const StocksApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
       <BenchmarkBar
         benchmarks={benchmarks}
         openingTape={openingTape}
-        pinnedStocks={pinnedHeaderStocks}
         watchlist={stocks}
         alerts={alerts}
         refreshing={refreshMode !== null}
@@ -744,6 +757,7 @@ export const StocksApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
                 onOpenPlaybook={openPlaybook}
                 onOpenPreBuyRanker={() => onNavigateHash("#/prebuy?tab=ranker")}
                 onOpenMacroHorizon={() => onNavigateHash("#/macro")}
+                onOpenPtBuilder={openPtBuilder}
                 onDismissAlert={handleDismissAlert}
               />
             </div>
@@ -806,6 +820,7 @@ export const StocksApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
                 onOpenPlaybook={openPlaybook}
                 onOpenSwapSimulator={openSwapSimulator}
                 onOpenMacroHorizon={() => onNavigateHash("#/macro")}
+                onOpenPtBuilder={openPtBuilder}
                 onPortfolioChanged={handlePortfolioChanged}
               />
             </div>
@@ -832,6 +847,7 @@ export const StocksApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
                 onOpenPlaybook={openPlaybook}
                 onOpenSwapSimulator={openSwapSimulator}
                 onOpenMacroHorizon={() => onNavigateHash("#/macro")}
+                onOpenPtBuilder={openPtBuilder}
                 onStagePreBuy={handleStagePreBuy}
                 onStageAndAutoPlan={handleStageAndAutoPlan}
                 onPreBuyUpdated={handlePreBuyUpdated}
@@ -858,6 +874,19 @@ export const StocksApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
                   setScoopSeed((p) => ({ tab, nonce: p.nonce + 1 }));
                   onNavigateHash(tab === "videos" ? "#/youtube" : tab === "form4" ? "#/insider" : "#/news");
                 }}
+              />
+            </div>
+          )}
+
+          {visitedTabs.has("heatmap") && (
+            <div className={activeTab === "heatmap" ? "block" : "hidden"}>
+              <MarketHeatmap
+                stocks={stocks}
+                ownedSymbols={ownedSymbols}
+                prebuyMap={prebuyMap}
+                onSelectStock={openStockDetail}
+                onCompareSymbols={openCompareWith}
+                onOpenTickerLab={(sym) => openAcademyTarget({ subTab: "lab", symbol: sym })}
               />
             </div>
           )}
@@ -924,6 +953,7 @@ export const StocksApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
             <div className={activeTab === "pt_builder" ? "block" : "hidden"}>
               <PtBuilderPage
                 watchlist={stocks}
+                ownedSymbols={Object.keys(ownedMap)}
                 initialSymbol={ptBuilderSeed?.symbol}
                 openNonce={ptBuilderSeed?.nonce}
                 onSelectStock={openStockDetail}

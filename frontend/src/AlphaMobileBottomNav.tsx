@@ -57,7 +57,7 @@ export const AlphaMobileBottomNav: React.FC<Props> = ({
         <button
           type="button"
           onClick={() => onNavigateHash("#/markets")}
-          className={itemCls(!isSystemActive && (activeTab === "markets" || activeTab === "sentiment" || activeTab === "macro"))}
+          className={itemCls(!isSystemActive && (activeTab === "markets" || activeTab === "heatmap" || activeTab === "sentiment" || activeTab === "macro"))}
         >
           <Gauge className="w-[18px] h-[18px]" />
           <span>Markets</span>

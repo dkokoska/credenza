@@ -2701,6 +2701,8 @@ export interface PtPeerGroupOption {
   median_pe: number;
   median_pcf: number;
   median_ev_ebitda: number;
+  median_ev_sales?: number;
+  median_p_tbv?: number;
 }
 
 export interface PtMethodInput {
@@ -2723,6 +2725,12 @@ export interface PtBuilderInputs {
   eps_source: string;
   ebitda_per_share?: number | null;
   ebitda_source: string;
+  revenue_per_share?: number | null;
+  revenue_source?: string;
+  tbv_per_share?: number | null;
+  tbv_source?: string;
+  subtract_sbc_from_fcf?: boolean;
+  sbc_per_share?: number | null;
   net_debt_per_share: number;
   street_target?: number | null;
   methods: PtMethodInput[];
@@ -2762,6 +2770,17 @@ export interface PtExceptionFlag {
   title: string;
   detail: string;
   action_hint?: string | null;
+  action_meta?: Record<string, unknown> | null;
+}
+
+export interface PtImpliedExpectations {
+  implied_exit_multiple?: number | null;
+  primary_lens_label: string;
+  implied_1y_delta_for_spot_pct?: number | null;
+  implied_3y_cagr_for_hurdle_pct?: number | null;
+  consensus_fwd_growth_pct?: number | null;
+  verdict: "Underpriced Bar" | "Fairly Priced" | "Rich Expectations" | "Unavailable" | string;
+  summary: string;
 }
 
 export interface PtSensitivityCell {
@@ -2808,6 +2827,7 @@ export interface PtBuilderOutput {
   hurdle_clears_now?: boolean;
   vs_algo_pct?: number | null;
   vs_street_pct?: number | null;
+  expectations?: PtImpliedExpectations | null;
   methods: PtMethodResult[];
   waterfall: PtWaterfallStep[];
   exceptions: PtExceptionFlag[];
@@ -2831,6 +2851,7 @@ export interface PtBuilderContextResponse {
   is_custom_published: boolean;
   custom_updated_at?: string | null;
   fundamentals_fetched_at?: string | null;
+  auto_hydrated?: boolean;
   live_refresh_warning?: string | null;
   algo_pt?: PriceTargetModel | null;
   algo_haircut_pct: number;
@@ -2842,6 +2863,12 @@ export interface PtBuilderContextResponse {
   macro_sector_stance?: string | null;
   macro_mos_suggested_pct?: number;
   macro_mos_reason?: string;
+  street_low?: number | null;
+  street_high?: number | null;
+  street_analyst_count?: number | null;
+  sbc_per_share?: number | null;
+  sbc_pct_of_fcf?: number | null;
+  multiple_anchors?: Record<string, { current?: number | null; peer?: number | null; hist_5y?: number | null }>;
   raw_peer_group: PtPeerGroupOption;
   peer_groups: PtPeerGroupOption[];
   metrics: Record<string, PtMetricField>;

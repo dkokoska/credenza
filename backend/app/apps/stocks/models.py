@@ -2208,6 +2208,8 @@ class PtPeerGroupOption(BaseModel):
     median_pe: float = 20.0
     median_pcf: float = 15.0
     median_ev_ebitda: float = 14.0
+    median_ev_sales: float = 4.0
+    median_p_tbv: float = 1.8
 
 
 class PtMethodInput(BaseModel):
@@ -2230,6 +2232,12 @@ class PtBuilderInputs(BaseModel):
     eps_source: str = "Unavailable"
     ebitda_per_share: Optional[float] = None
     ebitda_source: str = "Unavailable"
+    revenue_per_share: Optional[float] = None
+    revenue_source: str = "Unavailable"
+    tbv_per_share: Optional[float] = None
+    tbv_source: str = "Unavailable"
+    subtract_sbc_from_fcf: bool = False
+    sbc_per_share: Optional[float] = None
     net_debt_per_share: float = 0.0
     street_target: Optional[float] = None
     methods: List[PtMethodInput] = Field(default_factory=list)
@@ -2269,6 +2277,17 @@ class PtExceptionFlag(BaseModel):
     title: str
     detail: str
     action_hint: Optional[str] = None
+    action_meta: Optional[Dict[str, Any]] = None
+
+
+class PtImpliedExpectations(BaseModel):
+    implied_exit_multiple: Optional[float] = None
+    primary_lens_label: str = ""
+    implied_1y_delta_for_spot_pct: Optional[float] = None
+    implied_3y_cagr_for_hurdle_pct: Optional[float] = None
+    consensus_fwd_growth_pct: Optional[float] = None
+    verdict: str = "Unavailable"
+    summary: str = ""
 
 
 class PtSensitivityCell(BaseModel):
@@ -2315,6 +2334,7 @@ class PtBuilderOutput(BaseModel):
     hurdle_clears_now: bool = False
     vs_algo_pct: Optional[float] = None
     vs_street_pct: Optional[float] = None
+    expectations: Optional[PtImpliedExpectations] = None
     methods: List[PtMethodResult] = Field(default_factory=list)
     waterfall: List[PtWaterfallStep] = Field(default_factory=list)
     exceptions: List[PtExceptionFlag] = Field(default_factory=list)
@@ -2338,6 +2358,7 @@ class PtBuilderContextResponse(BaseModel):
     is_custom_published: bool = False
     custom_updated_at: Optional[str] = None
     fundamentals_fetched_at: Optional[str] = None
+    auto_hydrated: bool = False
     live_refresh_warning: Optional[str] = None
     algo_pt: Optional[Dict[str, Any]] = None
     algo_haircut_pct: float = 0.0
@@ -2349,6 +2370,12 @@ class PtBuilderContextResponse(BaseModel):
     macro_sector_stance: Optional[str] = None
     macro_mos_suggested_pct: float = 0.0
     macro_mos_reason: str = ""
+    street_low: Optional[float] = None
+    street_high: Optional[float] = None
+    street_analyst_count: Optional[int] = None
+    sbc_per_share: Optional[float] = None
+    sbc_pct_of_fcf: Optional[float] = None
+    multiple_anchors: Dict[str, Dict[str, Optional[float]]] = Field(default_factory=dict)
     raw_peer_group: PtPeerGroupOption
     peer_groups: List[PtPeerGroupOption] = Field(default_factory=list)
     metrics: Dict[str, PtMetricField] = Field(default_factory=dict)
