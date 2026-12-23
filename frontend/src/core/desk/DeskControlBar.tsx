@@ -4,6 +4,7 @@ import {
   Bell,
   Clock,
   Compass,
+  Cpu,
   Image as ImageIcon,
   LayoutGrid,
   Link2,
@@ -19,7 +20,7 @@ import {
   Tv,
   X,
 } from "lucide-react";
-import type { AppManifest } from "../types";
+import type { AppManifest, SystemVitalsResponse } from "../types";
 import { DESK_THEMES, type DeskTheme, type DeskThemeId } from "./deskThemes";
 import { formatTimerMs, type DeskViewMode } from "./deskUtils";
 
@@ -61,6 +62,9 @@ interface DeskControlBarProps {
   dockingMonitor: boolean;
   onDockMonitor2: () => void;
   onCloseWindow: () => void;
+  vitals?: SystemVitalsResponse | null;
+  sysTabActive?: boolean;
+  onOpenSysVitals?: () => void;
 }
 
 export const DeskControlBar: React.FC<DeskControlBarProps> = ({
@@ -101,6 +105,9 @@ export const DeskControlBar: React.FC<DeskControlBarProps> = ({
   dockingMonitor,
   onDockMonitor2,
   onCloseWindow,
+  vitals = null,
+  sysTabActive = false,
+  onOpenSysVitals,
 }) => {
   return (
     <div
@@ -333,6 +340,40 @@ export const DeskControlBar: React.FC<DeskControlBarProps> = ({
           <span className="hidden lg:inline-flex items-center px-2.5 py-1 rounded-lg border border-amber-500/40 bg-amber-500/15 text-amber-200 text-xs font-semibold">
             {fullscreenNotice}
           </span>
+        )}
+
+        {vitals && onOpenSysVitals && (
+          <button
+            type="button"
+            onClick={onOpenSysVitals}
+            title="Open live System Vitals (Sys tab)"
+            className={`hidden xl:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-semibold tabular-nums transition hover:brightness-125 ${
+              sysTabActive
+                ? "bg-emerald-500/15 border-emerald-500/45 text-emerald-200"
+                : theme.badgeCls
+            }`}
+          >
+            <Cpu className={`w-3.5 h-3.5 shrink-0 ${sysTabActive ? "text-emerald-300" : theme.accentText}`} />
+            <span>CPU {Math.round(vitals.cpu.percent)}%</span>
+            <span className="opacity-45">·</span>
+            <span>RAM {Math.round(vitals.memory.percent)}%</span>
+            {vitals.gpu && vitals.gpu.temp_c != null && (
+              <>
+                <span className="opacity-45">·</span>
+                <span
+                  className={
+                    vitals.gpu.temp_c >= 78
+                      ? "text-rose-300"
+                      : vitals.gpu.temp_c >= 60
+                      ? "text-amber-300"
+                      : "text-emerald-300"
+                  }
+                >
+                  {vitals.gpu.short_name.replace(/^RTX\s+/i, "")} {Math.round(vitals.gpu.temp_c)}°C
+                </span>
+              </>
+            )}
+          </button>
         )}
 
         <div

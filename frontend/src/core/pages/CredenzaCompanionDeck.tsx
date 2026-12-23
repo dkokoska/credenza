@@ -8,7 +8,8 @@ import { DeskVideoView } from "../components/DeskVideoView";
 import { MetisWorkspacePanel } from "../components/MetisWorkspacePanel";
 import { DeskClockWeatherCard } from "../desk/DeskClockWeatherCard";
 import { DeskControlBar } from "../desk/DeskControlBar";
-import { DeskNotesAndAiCard, DeskTasksContext } from "../desk/DeskNotesAndAiCard";
+import { DeskNotesAndAiCard, DeskTasksContext, type DeskRightPaneMode } from "../desk/DeskNotesAndAiCard";
+import { useDeskVitals } from "../desk/useDeskVitals";
 import { DeskMarketsTicker } from "../desk/DeskTickerBar";
 import {
   CLOCK_24H_STORAGE_KEY,
@@ -160,6 +161,28 @@ export const CredenzaCompanionDeck: React.FC<Props> = ({ hash, onNavigateHash })
       return "midnight";
     }
   });
+  const [rightPaneMode, setRightPaneMode] = useState<DeskRightPaneMode>(() => {
+    try {
+      const saved = localStorage.getItem("credenza_desk_right_pane_v1");
+      return saved === "tasks" || saved === "sys" || saved === "pad" ? saved : "pad";
+    } catch {
+      return "pad";
+    }
+  });
+  useEffect(() => {
+    try {
+      localStorage.setItem("credenza_desk_right_pane_v1", rightPaneMode);
+    } catch {
+      // Ignore
+    }
+  }, [rightPaneMode]);
+  const {
+    vitals,
+    history: vitalsHistory,
+    loading: vitalsLoading,
+    error: vitalsError,
+    refresh: refreshVitals,
+  } = useDeskVitals({ fastMode: viewMode === "desk" && rightPaneMode === "sys" });
   const theme = DESK_THEMES[themeId];
 
   useEffect(() => {
@@ -1199,6 +1222,12 @@ export const CredenzaCompanionDeck: React.FC<Props> = ({ hash, onNavigateHash })
           });
         }}
         onCloseWindow={() => void closeCompanionWindow()}
+        vitals={vitals}
+        sysTabActive={viewMode === "desk" && rightPaneMode === "sys"}
+        onOpenSysVitals={() => {
+          setViewMode("desk");
+          setRightPaneMode("sys");
+        }}
       />
 
       {/* CENTER COCKPIT AREA (Persistent Media Mount + Active View) */}
@@ -1329,6 +1358,13 @@ export const CredenzaCompanionDeck: React.FC<Props> = ({ hash, onNavigateHash })
                   window.setTimeout(() => setCopiedNote(false), 1500);
                 }}
                 onClearScratchpad={handleClearScratchpad}
+                paneMode={rightPaneMode}
+                onChangePaneMode={setRightPaneMode}
+                vitals={vitals}
+                vitalsHistory={vitalsHistory}
+                vitalsLoading={vitalsLoading}
+                vitalsError={vitalsError}
+                onRefreshVitals={() => void refreshVitals()}
               />
             </DeskTasksContext.Provider>
           </div>

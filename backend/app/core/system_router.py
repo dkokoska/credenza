@@ -1106,3 +1106,82 @@ def get_finnhub_status_endpoint(verify: bool = Query(default=False)):
         "error": res.get("error") or "",
     }
 
+
+class SystemCpuVitals(BaseModel):
+    percent: float
+    freq_ghz: Optional[float] = None
+    cores_logical: Optional[int] = None
+
+
+class SystemMemoryVitals(BaseModel):
+    used_gb: float
+    total_gb: float
+    percent: float
+
+
+class SystemGpuVitals(BaseModel):
+    name: str
+    short_name: str
+    util_pct: float
+    temp_c: Optional[float] = None
+    vram_used_gb: float
+    vram_total_gb: float
+    vram_pct: float
+    power_w: Optional[float] = None
+    power_limit_w: Optional[float] = None
+
+
+class SystemDiskVitals(BaseModel):
+    label: str
+    mountpoint: str
+    used_gb: float
+    total_gb: float
+    free_gb: float
+    percent: float
+
+
+class SystemDiskIoVitals(BaseModel):
+    read_mb_s: Optional[float] = None
+    write_mb_s: Optional[float] = None
+
+
+class SystemNetworkVitals(BaseModel):
+    name: str
+    send_kbps: float
+    recv_kbps: float
+
+
+class SystemOllamaModelVitals(BaseModel):
+    name: str
+    vram_gb: Optional[float] = None
+    gpu_pct: Optional[float] = None
+    context_length: Optional[int] = None
+    expires_at: Optional[str] = None
+
+
+class SystemOllamaNodeVitals(BaseModel):
+    enabled: bool
+    url: str
+    host_label: str
+    reachable: bool
+    configured_model: str
+    loaded_models: List[SystemOllamaModelVitals] = []
+
+
+class SystemVitalsResponse(BaseModel):
+    sampled_at: str
+    cpu: SystemCpuVitals
+    memory: SystemMemoryVitals
+    gpu: Optional[SystemGpuVitals] = None
+    disks: List[SystemDiskVitals] = []
+    disk_io: Optional[SystemDiskIoVitals] = None
+    network: Optional[SystemNetworkVitals] = None
+    ollama: Optional[SystemOllamaNodeVitals] = None
+
+
+@router.get("/vitals", response_model=SystemVitalsResponse)
+def get_system_vitals_endpoint(include_ollama: bool = Query(default=True)):
+    from .system_vitals import collect_system_vitals
+
+    return collect_system_vitals(include_ollama=include_ollama)
+

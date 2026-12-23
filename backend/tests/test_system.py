@@ -1762,6 +1762,87 @@ def test_app_categories_and_scheduler_lane_isolation_serialization(system_client
         scheduler._BATCH_GPU_SERIAL_LOCK.release()
 
 
+def test_system_vitals_endpoint_with_gpu_and_ollama(system_client, monkeypatch):
+    import shutil
+    import subprocess
+    from app.core import system_vitals
+
+    _, client = system_client
+    system_vitals.reset_system_vitals_state()
+
+    put_resp = client.put(
+        "/api/system/settings",
+        json={
+            "local_llm_enabled": True,
+            "local_llm_url": "http://192.168.50.55:11434",
+            "local_llm_model": "gemma4:26b",
+        },
+    )
+    assert put_resp.status_code == 200
+
+    class _FakeCompleted:
+        returncode = 0
+        stdout = "NVIDIA GeForce RTX 5090, 9, 30.59, 10571, 32607, 59.29, 575.00\n"
+        stderr = ""
+
+    class _FakeResponse:
+        status_code = 200
+
+        def json(self):
+            return {
+                "models": [
+                    {
+                        "name": "gemma4:26b",
+                        "size": 18730000000,
+                        "size_vram": 18730000000,
+                        "context_length": 32768,
+                        "expires_at": "2026-12-23T12:00:00Z",
+                    }
+                ]
+            }
+
+    monkeypatch.setattr(shutil, "which", lambda name: "nvidia-smi" if name == "nvidia-smi" else None)
+    monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: _FakeCompleted())
+    monkeypatch.setattr(system_vitals.requests, "get", lambda *args, **kwargs: _FakeResponse())
+
+    resp = client.get("/api/system/vitals?include_ollama=true")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["cpu"]["percent"] >= 0
+    assert data["memory"]["total_gb"] > 0
+    assert data["gpu"] is not None
+    assert data["gpu"]["short_name"] == "RTX 5090"
+    assert data["gpu"]["temp_c"] == pytest.approx(30.6, abs=0.1)
+    assert data["gpu"]["vram_used_gb"] == pytest.approx(10.3, abs=0.1)
+    assert data["gpu"]["vram_total_gb"] == pytest.approx(31.8, abs=0.2)
+    assert data["gpu"]["power_w"] == pytest.approx(59.3, abs=0.1)
+    assert data["ollama"] is not None
+    assert data["ollama"]["enabled"] is True
+    assert data["ollama"]["host_label"] == "192.168.50.55"
+    assert data["ollama"]["reachable"] is True
+    assert data["ollama"]["loaded_models"][0]["name"] == "gemma4:26b"
+    assert data["ollama"]["loaded_models"][0]["gpu_pct"] == pytest.approx(100.0, abs=0.1)
+    assert data["ollama"]["loaded_models"][0]["context_length"] == 32768
+
+
+def test_system_vitals_handles_missing_nvidia_smi(system_client, monkeypatch):
+    import shutil
+    from app.core import system_vitals
+
+    _, client = system_client
+    system_vitals.reset_system_vitals_state()
+    monkeypatch.setattr(shutil, "which", lambda _name: None)
+
+    resp = client.get("/api/system/vitals?include_ollama=false")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["gpu"] is None
+    assert data["cpu"]["percent"] >= 0
+    assert data["memory"]["total_gb"] > 0
+    assert isinstance(data["disks"], list)
+    assert data["ollama"] is None
+
+
 
 
 

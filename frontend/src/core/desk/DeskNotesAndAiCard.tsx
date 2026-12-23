@@ -1,6 +1,9 @@
 import React from "react";
-import { Check, Copy, Star, StickyNote, Trash2, Repeat } from "lucide-react";
+import { Check, Copy, Cpu, RefreshCw, Star, StickyNote, Trash2, Repeat } from "lucide-react";
+import type { SystemVitalsResponse } from "../types";
 import type { DeskTheme } from "./deskThemes";
+import { DeskSystemVitalsPane } from "./DeskSystemVitalsPane";
+import type { DeskVitalsHistory } from "./useDeskVitals";
 
 import {
   BellRing as TaskBellIcon,
@@ -24,6 +27,8 @@ export interface DeskTasksContextValue {
 
 export const DeskTasksContext = React.createContext<DeskTasksContextValue | null>(null);
 
+export type DeskRightPaneMode = "pad" | "tasks" | "sys";
+
 interface DeskNotesAndAiCardProps {
   theme: DeskTheme;
   timeFormatted: string;
@@ -35,6 +40,13 @@ interface DeskNotesAndAiCardProps {
   onChangeScratchpad: (val: string) => void;
   onCopyScratchpad: () => void;
   onClearScratchpad: () => void;
+  paneMode?: DeskRightPaneMode;
+  onChangePaneMode?: (mode: DeskRightPaneMode) => void;
+  vitals?: SystemVitalsResponse | null;
+  vitalsHistory?: DeskVitalsHistory;
+  vitalsLoading?: boolean;
+  vitalsError?: string | null;
+  onRefreshVitals?: () => void;
 }
 
 export const DeskNotesAndAiCard: React.FC<DeskNotesAndAiCardProps> = ({
@@ -48,6 +60,13 @@ export const DeskNotesAndAiCard: React.FC<DeskNotesAndAiCardProps> = ({
   onChangeScratchpad,
   onCopyScratchpad,
   onClearScratchpad,
+  paneMode,
+  onChangePaneMode,
+  vitals = null,
+  vitalsHistory,
+  vitalsLoading = false,
+  vitalsError = null,
+  onRefreshVitals,
 }) => {
   return (
     <section
@@ -72,6 +91,13 @@ export const DeskNotesAndAiCard: React.FC<DeskNotesAndAiCardProps> = ({
         onChangeScratchpad={onChangeScratchpad}
         onCopyScratchpad={onCopyScratchpad}
         onClearScratchpad={onClearScratchpad}
+        controlledPaneMode={paneMode}
+        onChangePaneMode={onChangePaneMode}
+        vitals={vitals}
+        vitalsHistory={vitalsHistory}
+        vitalsLoading={vitalsLoading}
+        vitalsError={vitalsError}
+        onRefreshVitals={onRefreshVitals}
       />
     </section>
   );
@@ -93,6 +119,14 @@ function fmtDockDue(dueAt: string | null): string {
   }
 }
 
+const EMPTY_VITALS_HISTORY: DeskVitalsHistory = {
+  cpu: [],
+  memory: [],
+  gpu: [],
+  netRecv: [],
+  netSend: [],
+};
+
 interface DeskPadOrTasksSectionProps {
   theme: DeskTheme;
   scratchpad: string;
@@ -101,6 +135,13 @@ interface DeskPadOrTasksSectionProps {
   onChangeScratchpad: (val: string) => void;
   onCopyScratchpad: () => void;
   onClearScratchpad: () => void;
+  controlledPaneMode?: DeskRightPaneMode;
+  onChangePaneMode?: (mode: DeskRightPaneMode) => void;
+  vitals?: SystemVitalsResponse | null;
+  vitalsHistory?: DeskVitalsHistory;
+  vitalsLoading?: boolean;
+  vitalsError?: string | null;
+  onRefreshVitals?: () => void;
 }
 
 function DeskPadOrTasksSection({
@@ -111,9 +152,24 @@ function DeskPadOrTasksSection({
   onChangeScratchpad,
   onCopyScratchpad,
   onClearScratchpad,
+  controlledPaneMode,
+  onChangePaneMode,
+  vitals = null,
+  vitalsHistory,
+  vitalsLoading = false,
+  vitalsError = null,
+  onRefreshVitals,
 }: DeskPadOrTasksSectionProps) {
   const tasksCtx = React.useContext(DeskTasksContext);
-  const [paneMode, setPaneMode] = React.useState<"pad" | "tasks">("pad");
+  const [internalPaneMode, setInternalPaneMode] = React.useState<DeskRightPaneMode>("pad");
+  const paneMode = controlledPaneMode ?? internalPaneMode;
+  const setPaneMode = React.useCallback(
+    (next: DeskRightPaneMode) => {
+      if (onChangePaneMode) onChangePaneMode(next);
+      else setInternalPaneMode(next);
+    },
+    [onChangePaneMode]
+  );
   const [titleInput, setTitleInput] = React.useState("");
   const [dueInput, setDueInput] = React.useState("");
   const [busy, setBusy] = React.useState(false);
@@ -162,17 +218,17 @@ function DeskPadOrTasksSection({
     <div className="flex-1 min-h-0 flex flex-col gap-1.5">
       <div className="flex items-center justify-between text-base gap-2 flex-wrap">
         <div className="flex items-center gap-2 min-w-0">
-          {tasksCtx ? (
-            <div className="inline-flex items-center rounded-lg border border-slate-700/70 bg-slate-950/50 p-0.5 text-sm">
-              <button
-                type="button"
-                onClick={() => setPaneMode("pad")}
-                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-semibold transition ${
-                  paneMode === "pad" ? "bg-amber-500/20 text-amber-200" : `${theme.textMuted} hover:text-white`
-                }`}
-              >
-                <StickyNote className="w-3.5 h-3.5 text-amber-400 shrink-0" /> Pad
-              </button>
+          <div className="inline-flex items-center rounded-lg border border-slate-700/70 bg-slate-950/50 p-0.5 text-sm">
+            <button
+              type="button"
+              onClick={() => setPaneMode("pad")}
+              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-semibold transition ${
+                paneMode === "pad" ? "bg-amber-500/20 text-amber-200" : `${theme.textMuted} hover:text-white`
+              }`}
+            >
+              <StickyNote className="w-3.5 h-3.5 text-amber-400 shrink-0" /> Pad
+            </button>
+            {tasksCtx && (
               <button
                 type="button"
                 onClick={() => setPaneMode("tasks")}
@@ -182,12 +238,17 @@ function DeskPadOrTasksSection({
               >
                 <TaskListIcon className="w-3.5 h-3.5 text-cyan-400 shrink-0" /> Tasks ({tasksCtx.openTaskCount})
               </button>
-            </div>
-          ) : (
-            <span className={`inline-flex items-center gap-1.5 font-semibold truncate ${theme.textMuted}`}>
-              <StickyNote className="w-4 h-4 text-amber-400 shrink-0" /> Scratchpad (auto-saved)
-            </span>
-          )}
+            )}
+            <button
+              type="button"
+              onClick={() => setPaneMode("sys")}
+              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-semibold transition ${
+                paneMode === "sys" ? "bg-emerald-500/20 text-emerald-200" : `${theme.textMuted} hover:text-white`
+              }`}
+            >
+              <Cpu className="w-3.5 h-3.5 text-emerald-400 shrink-0" /> Sys
+            </button>
+          </div>
           {paneMode === "pad" && padUpdatedByMetis && (
             <span className="px-2 py-0.5 rounded-full border border-emerald-500/40 bg-emerald-500/15 text-emerald-300 text-xs font-semibold shrink-0 animate-pulse">
               Updated by Metis
@@ -215,12 +276,37 @@ function DeskPadOrTasksSection({
               </button>
             )}
           </div>
+        ) : paneMode === "sys" ? (
+          <div className="flex items-center gap-1.5 text-xs">
+            <span className="inline-flex items-center gap-1 text-emerald-300/90 font-medium">
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+              Live · 2.5s
+            </span>
+            {onRefreshVitals && (
+              <button
+                type="button"
+                onClick={onRefreshVitals}
+                title="Refresh system vitals"
+                className={`p-0.5 rounded hover:text-white ${theme.textMuted}`}
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
         ) : (
           <span className={`text-xs ${theme.textMuted}`}>Synced with Metis</span>
         )}
       </div>
 
-      {paneMode === "pad" || !tasksCtx ? (
+      {paneMode === "sys" ? (
+        <DeskSystemVitalsPane
+          theme={theme}
+          vitals={vitals}
+          history={vitalsHistory ?? EMPTY_VITALS_HISTORY}
+          loading={vitalsLoading}
+          error={vitalsError}
+        />
+      ) : paneMode === "pad" || !tasksCtx ? (
         <textarea
           value={scratchpad}
           onChange={(e) => onChangeScratchpad(e.target.value)}

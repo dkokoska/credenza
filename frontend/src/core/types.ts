@@ -1011,3 +1011,75 @@ export interface DailyBriefingTelegramResponse {
   sent_chunks: number;
   preview: string;
 }
+
+export interface SystemCpuVitals {
+  percent: number;
+  freq_ghz: number | null;
+  cores_logical: number | null;
+}
+
+export interface SystemMemoryVitals {
+  used_gb: number;
+  total_gb: number;
+  percent: number;
+}
+
+export interface SystemGpuVitals {
+  name: string;
+  short_name: string;
+  util_pct: number;
+  temp_c: number | null;
+  vram_used_gb: number;
+  vram_total_gb: number;
+  vram_pct: number;
+  power_w: number | null;
+  power_limit_w: number | null;
+}
+
+export interface SystemDiskVitals {
+  label: string;
+  mountpoint: string;
+  used_gb: number;
+  total_gb: number;
+  free_gb: number;
+  percent: number;
+}
+
+export interface SystemDiskIoVitals {
+  read_mb_s: number | null;
+  write_mb_s: number | null;
+}
+
+export interface SystemNetworkVitals {
+  name: string;
+  send_kbps: number;
+  recv_kbps: number;
+}
+
+export interface SystemOllamaModelVitals {
+  name: string;
+  vram_gb: number | null;
+  gpu_pct: number | null;
+  context_length: number | null;
+  expires_at: string | null;
+}
+
+export interface SystemOllamaNodeVitals {
+  enabled: boolean;
+  url: string;
+  host_label: string;
+  reachable: boolean;
+  configured_model: string;
+  loaded_models: SystemOllamaModelVitals[];
+}
+
+export interface SystemVitalsResponse {
+  sampled_at: string;
+  cpu: SystemCpuVitals;
+  memory: SystemMemoryVitals;
+  gpu: SystemGpuVitals | null;
+  disks: SystemDiskVitals[];
+  disk_io: SystemDiskIoVitals | null;
+  network: SystemNetworkVitals | null;
+  ollama: SystemOllamaNodeVitals | null;
+}

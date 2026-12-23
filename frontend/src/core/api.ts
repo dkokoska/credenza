@@ -34,6 +34,7 @@ import type {
   SpotifyTrackItem,
   SystemSettingsResponse,
   SystemSettingsUpdate,
+  SystemVitalsResponse,
 } from "./types";
 
 export const coreApi = {
@@ -48,6 +49,11 @@ export const coreApi = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
+  getSystemVitals: (includeOllama = true) =>
+    request<SystemVitalsResponse>(
+      `/api/system/vitals?include_ollama=${includeOllama ? "true" : "false"}`,
+      { timeoutMs: 5000 }
+    ),
   getSystemJobs: () => request<BackgroundJobsStatusResponse>("/api/system/jobs"),
   runSystemJob: (jobId: string) =>
     request<BackgroundJobRunResponse>(`/api/system/jobs/${encodeURIComponent(jobId)}/run`, {

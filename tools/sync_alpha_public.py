@@ -44,6 +44,7 @@ BACKEND_CORE_FILES: tuple[str, ...] = (
     "scheduler.py",
     "server_control.py",
     "system_router.py",
+    "system_vitals.py",
     "url_safety.py",
 )
 
