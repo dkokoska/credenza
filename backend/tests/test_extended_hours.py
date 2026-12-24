@@ -659,3 +659,280 @@ def test_record_portfolio_snapshot_uses_eastern_trading_date(monkeypatch, isolat
         row = conn.execute("SELECT date FROM portfolio_snapshots WHERE date = '2026-12-11'").fetchone()
         assert row is not None
 
+
+def test_missing_prior_day_bar_uses_live_prev_close_for_1d_pnl(monkeypatch, isolated_client):
+    """When Yahoo 5d/1d bars omit the prior trading day (no NaN), priority live quotes fix 1D P&L."""
+    import pandas as pd
+    from app.apps.stocks import portfolio
+
+    market_data.clear_extended_quote_cache()
+    _seed_stock("AMZN", "Amazon.com Inc.", price=269.62, change=5.24, change_pct=5.24 / 264.38)
+    with database.get_connection() as conn:
+        conn.execute(
+            "INSERT INTO portfolio_holdings (symbol, shares, avg_cost, notes, created_at, updated_at) "
+            "VALUES ('AMZN', 100.0, 200.0, '', '2026-12-01T15:00:00+00:00', '2026-12-01T15:00:00+00:00')"
+        )
+        conn.commit()
+
+    # Simulate Yahoo omitting 2026-12-22 bar (leaves 2026-12-21 as iloc[-2])
+    idx = pd.to_datetime(["2026-12-18", "2026-12-21", "2026-12-23"])
+    amzn_df = pd.DataFrame(
+        {
+            "Open": [260.90, 267.86, 273.10],
+            "High": [265.00, 270.00, 273.20],
+            "Low": [260.00, 267.00, 270.00],
+            "Close": [264.38, 269.62, 272.06],
+            "Volume": [1000.0, 1200.0, 1100.0],
+        },
+        index=idx,
+    )
+    monkeypatch.setattr(
+        market_data,
+        "_download_chunk_frames",
+        lambda targets, period, chunk_size=180: {"AMZN": market_data._clean_download_frame(amzn_df)},
+    )
+    live_calls = []
+
+    def fake_fetch(symbols, force_refresh=False):
+        live_calls.append((list(symbols), force_refresh))
+        return {
+            "AMZN": {
+                "symbol": "AMZN",
+                "market_state": "REGULAR",
+                "regular_market_date": "2026-12-23",
+                "regular_price": 272.06,
+                "regular_prev_close": 272.83,
+                "regular_change": -0.77,
+                "regular_change_pct": -0.77 / 272.83,
+                "regular_open": 273.10,
+                "regular_day_high": 273.20,
+                "regular_day_low": 270.00,
+                "regular_volume": 1150.0,
+            }
+        }
+
+    monkeypatch.setattr(market_data, "fetch_extended_quotes", fake_fetch)
+    monkeypatch.setattr(portfolio, "fetch_extended_quotes", fake_fetch)
+
+    try:
+        with database.get_connection() as conn:
+            market_data._apply_5d_price_frames(conn, [("AMZN", "AMZN")])
+            row = conn.execute(
+                "SELECT price, prev_close, change, change_pct FROM stocks WHERE symbol = 'AMZN'"
+            ).fetchone()
+            assert row["price"] == pytest.approx(272.06)
+            assert row["prev_close"] == pytest.approx(272.83)
+            assert row["change"] == pytest.approx(-0.77)
+            assert row["change_pct"] == pytest.approx(-0.77 / 272.83, rel=1e-4)
+
+            s_no_ext = portfolio.get_portfolio_summary(conn, include_extended=False)
+            s_ext = portfolio.get_portfolio_summary(conn, include_extended=True)
+            assert s_no_ext["day_pnl"] == pytest.approx(-77.0)
+            assert s_ext["day_pnl"] == pytest.approx(-77.0)
+            assert s_no_ext["total_value"] == pytest.approx(s_ext["total_value"])
+        assert live_calls[0][1] is True
+    finally:
+        market_data.clear_extended_quote_cache()
+
+
+def test_quick_prices_refreshes_stale_ext_quote_cache(monkeypatch, isolated_client):
+    """Quick Prices must overwrite stale _EXT_QUOTE_CACHE entries so Portfolio doesn't flip back."""
+    import time
+    import pandas as pd
+    from app.apps.stocks import portfolio
+
+    market_data.reset_price_pulse_state()
+    market_data.clear_extended_quote_cache()
+    _seed_stock("HIG", "Hartford Insurance", price=125.59, change=1.28, change_pct=1.28 / 124.31)
+    with database.get_connection() as conn:
+        conn.execute(
+            "INSERT INTO portfolio_holdings (symbol, shares, avg_cost, notes, created_at, updated_at) "
+            "VALUES ('HIG', 100.0, 100.0, '', '2026-12-01T15:00:00+00:00', '2026-12-01T15:00:00+00:00')"
+        )
+        conn.commit()
+
+    # Seed stale cached quote in _EXT_QUOTE_CACHE
+    with market_data._EXT_QUOTE_LOCK:
+        market_data._EXT_QUOTE_CACHE["HIG"] = (
+            time.monotonic(),
+            {
+                "symbol": "HIG",
+                "market_state": "REGULAR",
+                "regular_market_date": "2026-12-23",
+                "regular_price": 124.00,
+                "regular_prev_close": 127.93,
+                "regular_change": -3.93,
+                "regular_change_pct": -3.93 / 127.93,
+            },
+        )
+
+    idx = pd.to_datetime(["2026-12-21", "2026-12-23"])
+    hig_df = pd.DataFrame(
+        {
+            "Open": [124.31, 128.86],
+            "High": [126.00, 129.00],
+            "Low": [124.00, 127.50],
+            "Close": [125.59, 127.99],
+            "Volume": [500.0, 600.0],
+        },
+        index=idx,
+    )
+    monkeypatch.setattr(
+        market_data,
+        "_download_chunk_frames",
+        lambda targets, period, chunk_size=180: {"HIG": market_data._clean_download_frame(hig_df)},
+    )
+    monkeypatch.setattr(
+        market_data,
+        "_fetch_single_extended_quote",
+        lambda sym: {
+            "symbol": sym,
+            "market_state": "REGULAR",
+            "regular_market_date": "2026-12-23",
+            "regular_price": 127.99,
+            "regular_prev_close": 127.93,
+            "regular_change": 0.06,
+            "regular_change_pct": 0.06 / 127.93,
+        },
+    )
+
+    try:
+        with database.get_connection() as conn:
+            res = market_data.refresh_watchlist_prices(conn)
+            assert res["refreshed"] == 1
+            ext = portfolio.get_portfolio_summary(conn, include_extended=True)
+            assert ext["total_value"] == pytest.approx(12799.0)
+            assert ext["day_pnl"] == pytest.approx(6.0)
+    finally:
+        market_data.reset_price_pulse_state()
+        market_data.clear_extended_quote_cache()
+
+
+def test_batched_full_refresh_syncs_priority_live_quotes(monkeypatch, isolated_client):
+    """_refresh_watchlist_batched also overlays priority live quotes when prior bar is missing."""
+    import pandas as pd
+
+    market_data.clear_extended_quote_cache()
+    _seed_stock("VLO", "Valero Energy", price=360.98, change=3.62, change_pct=3.62 / 357.36)
+    with database.get_connection() as conn:
+        conn.execute(
+            "INSERT INTO portfolio_holdings (symbol, shares, avg_cost, notes, created_at, updated_at) "
+            "VALUES ('VLO', 50.0, 300.0, '', '2026-12-01T15:00:00+00:00', '2026-12-01T15:00:00+00:00')"
+        )
+        conn.commit()
+
+    idx = pd.to_datetime(["2026-12-18", "2026-12-21", "2026-12-23"])
+    vlo_df = pd.DataFrame(
+        {
+            "Open": [352.16, 357.83, 362.20],
+            "High": [358.00, 361.50, 369.00],
+            "Low": [350.00, 357.00, 362.00],
+            "Close": [357.36, 360.98, 368.10],
+            "Volume": [1000.0, 1100.0, 1200.0],
+        },
+        index=idx,
+    )
+    monkeypatch.setattr(
+        market_data,
+        "_download_chunk_frames",
+        lambda targets, period, chunk_size=80: {"VLO": market_data._clean_download_frame(vlo_df)},
+    )
+    monkeypatch.setattr(
+        market_data,
+        "compute_technicals",
+        lambda df: {
+            "latest": {},
+            "series": {
+                "candles": [
+                    {
+                        "open": float(r["Open"]),
+                        "high": float(r["High"]),
+                        "low": float(r["Low"]),
+                        "close": float(r["Close"]),
+                        "volume": float(r["Volume"]),
+                    }
+                    for _, r in df.iterrows()
+                ]
+            },
+        },
+    )
+    calls = []
+
+    def fake_ext(syms, force_refresh=False):
+        calls.append((list(syms), force_refresh))
+        return {
+            "VLO": {
+                "symbol": "VLO",
+                "market_state": "REGULAR",
+                "regular_market_date": "2026-12-23",
+                "regular_price": 368.10,
+                "regular_prev_close": 365.69,
+                "regular_change": 2.41,
+                "regular_change_pct": 2.41 / 365.69,
+            }
+        }
+
+    monkeypatch.setattr(market_data, "fetch_extended_quotes", fake_ext)
+
+    try:
+        with database.get_connection() as conn:
+            res = market_data._refresh_watchlist_batched(conn, [("VLO", "VLO")])
+            assert res["refreshed"] == 1
+            row = conn.execute(
+                "SELECT price, prev_close, change, change_pct FROM stocks WHERE symbol = 'VLO'"
+            ).fetchone()
+            assert row["price"] == pytest.approx(368.10)
+            assert row["prev_close"] == pytest.approx(365.69)
+            assert row["change"] == pytest.approx(2.41)
+            assert row["change_pct"] == pytest.approx(2.41 / 365.69, rel=1e-4)
+        assert calls == [(["VLO"], True)]
+    finally:
+        market_data.clear_extended_quote_cache()
+
+
+def test_safe_yf_download_serializes_and_caps_threads(monkeypatch):
+    """safe_yf_download must cap thread count and serialize overlapping calls under _YF_DOWNLOAD_LOCK."""
+    import threading
+    import time
+    from app.apps.stocks import news
+
+    seen_threads = []
+    active = 0
+    max_active = 0
+    state_lock = threading.Lock()
+
+    def fake_download(tickers, threads=True, **kwargs):
+        nonlocal active, max_active
+        with state_lock:
+            seen_threads.append((len(tickers) if isinstance(tickers, list) else 1, threads))
+            active += 1
+            max_active = max(max_active, active)
+        time.sleep(0.03)
+        with state_lock:
+            active -= 1
+        return None
+
+    monkeypatch.setattr(market_data.yf, "download", fake_download)
+
+    # Single ticker uses threads=False
+    market_data.safe_yf_download("AAPL", period="5d")
+    # Oversized batch is capped at YF_DOWNLOAD_MAX_THREADS
+    many = [f"T{i}" for i in range(40)]
+    t1 = threading.Thread(target=lambda: market_data.safe_yf_download(many, threads=True, period="5d"))
+    t2 = threading.Thread(target=lambda: market_data.safe_yf_download(many, threads=32, period="5d"))
+    t1.start()
+    t2.start()
+    t1.join()
+    t2.join()
+
+    assert seen_threads[0] == (1, False)
+    assert all(th == market_data.YF_DOWNLOAD_MAX_THREADS for cnt, th in seen_threads[1:])
+    assert max_active == 1
+
+    # Verify _compile_stock_matcher caches compiled regex objects
+    news._compile_stock_matcher.cache_clear()
+    p1 = news._compile_stock_matcher("MSFT", "Microsoft Corporation")
+    p2 = news._compile_stock_matcher("MSFT", "Microsoft Corporation")
+    assert p1 is p2
+    assert news._compile_stock_matcher.cache_info().hits >= 1
+

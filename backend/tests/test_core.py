@@ -4338,6 +4338,7 @@ def test_alpha_ticker_pulse_optimizations(temp_db, monkeypatch):
             }
 
         monkeypatch.setattr(market_data, "_download_chunk_frames", _fake_download_chunks)
+        monkeypatch.setattr(market_data, "fetch_extended_quotes", lambda syms, force_refresh=False: {})
         monkeypatch.setattr(portfolio, "record_portfolio_snapshot", lambda _c, commit=True: snap_calls.append("snap"))
 
         # First call -> full tier (50 stocks) + snapshot recorded

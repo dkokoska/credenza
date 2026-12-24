@@ -1,6 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
+from functools import lru_cache
 import html
 import json
 import re
@@ -316,6 +317,7 @@ def _clean_company_name(name: Optional[str], symbol: str) -> Optional[str]:
     return None
 
 
+@lru_cache(maxsize=2048)
 def _compile_stock_matcher(symbol: str, name: Optional[str]) -> re.Pattern[str]:
     sym = symbol.strip().upper()
     esc_sym = re.escape(sym)
@@ -346,7 +348,7 @@ def tag_articles_with_watchlist(
         s = (sym or "").strip().upper()
         if not s:
             continue
-        matchers.append((s, _compile_stock_matcher(s, name)))
+        matchers.append((s, _compile_stock_matcher(s, name or "")))
 
     for art in articles:
         haystack = f"{art.get('title') or ''} {art.get('summary') or ''}"
@@ -362,7 +364,7 @@ def tag_articles_with_watchlist(
 
 def _fetch_single_feed(publisher: str, category: str, url: str) -> List[Dict[str, Any]]:
     ua = (
-        "StockPicker/1.0 (local-equity-research; contact@localhost)"
+        "CredenzaAlpha/1.0 (local-equity-research; contact@localhost)"
         if "sec.gov" in url
         else "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
     )

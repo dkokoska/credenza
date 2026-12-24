@@ -291,7 +291,7 @@ export const PhotoAlbumsFoldersView: React.FC<Props> = ({
       <section className="rounded-xl border border-slate-800 bg-[#0d1424] p-4 space-y-2.5">
         <div className="font-bold uppercase tracking-wider text-[11px] text-slate-400 flex items-center gap-1.5">
           <Folder className="w-4 h-4 text-amber-400" />
-          On-Disk Vault Folders ({stats?.active_root || "D:\\credpic"})
+          On-Disk Vault Folders ({stats?.active_root || "Darkroom Vault"})
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
           {folders.map((fn) => (

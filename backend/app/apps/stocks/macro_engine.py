@@ -884,7 +884,9 @@ def _fetch_cross_asset_canaries() -> Dict[str, pd.Series]:
     ]
     out: Dict[str, pd.Series] = {}
     try:
-        df = yf.download(
+        from .market_data import safe_yf_download
+
+        df = safe_yf_download(
             tickers,
             period="3mo",
             interval="1d",

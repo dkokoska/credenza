@@ -3509,3 +3509,44 @@ def test_sitroom_video_summary_transcript_classification_and_scheduler_errors(si
     finally:
         conn.close()
 
+
+def test_get_telemetry_pulse_uses_isolated_connections_for_file_db(sitroom_client, monkeypatch):
+    import sqlite3
+
+    from app.apps.sitroom import telemetry
+    from app.core import database
+
+    db_file, _client = sitroom_client
+    caller_conn = database.get_connection(db_file)
+    try:
+        seen = []
+
+        def _fake_haz(wconn, theater="global", force=False):
+            seen.append(("hazards", id(wconn), wconn is not caller_conn, isinstance(wconn, sqlite3.Connection)))
+            return {"hazards": [], "fab_zone_alerts": [], "space_weather": None}
+
+        def _fake_out(wconn, theater="global", force=False):
+            seen.append(("outages", id(wconn), wconn is not caller_conn, isinstance(wconn, sqlite3.Connection)))
+            return {"alerts": []}
+
+        def _fake_fed(wconn, force=False):
+            seen.append(("fedreg", id(wconn), wconn is not caller_conn, isinstance(wconn, sqlite3.Connection)))
+            return {"documents": []}
+
+        monkeypatch.setattr(telemetry, "get_physical_hazards", _fake_haz)
+        monkeypatch.setattr(telemetry, "get_internet_outages", _fake_out)
+        monkeypatch.setattr(telemetry, "get_federal_register_documents", _fake_fed)
+        monkeypatch.setattr(telemetry, "get_cached_mil_air", lambda c, theater="global": None)
+
+        res = telemetry.get_telemetry_pulse(caller_conn, theater="global", force=True)
+        assert res["hazards"] == []
+        assert res["outages"] == []
+        assert res["federal_register"] == []
+        assert len(seen) == 3
+        assert {name for name, _, _, _ in seen} == {"hazards", "outages", "fedreg"}
+        assert all(is_distinct and is_sqlite for _, _, is_distinct, is_sqlite in seen)
+        # Caller connection remains open and usable afterwards
+        assert caller_conn.execute("SELECT 1").fetchone()[0] == 1
+    finally:
+        caller_conn.close()
+

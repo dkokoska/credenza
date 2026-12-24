@@ -2107,7 +2107,7 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
           onNavigateHash={onNavigateHash}
           context={{
             total_items: stats?.total_items ?? total,
-            active_root: stats?.active_root ?? "D:\\credpic",
+            active_root: stats?.active_root ?? "your Darkroom vault",
             selected_count: selectedIds.size,
           }}
           onDataMutated={() => {

@@ -1534,4 +1534,33 @@ def test_bucket_populator_scrapbook_and_agent_tool(trips_client, monkeypatch):
         tconn.close()
 
 
+def test_http_session_is_thread_local():
+    from concurrent.futures import ThreadPoolExecutor
+    import threading
+
+    from app.apps.trips import providers
+
+    s1 = providers._get_http_session()
+    s2 = providers._get_http_session()
+    assert s1 is s2
+
+    barrier = threading.Barrier(2)
+
+    def _worker():
+        sess = providers._get_http_session()
+        barrier.wait(timeout=5)
+        return id(sess)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        f1 = pool.submit(_worker)
+        f2 = pool.submit(_worker)
+        id1 = f1.result()
+        id2 = f2.result()
+
+    assert id1 != id2
+    assert id1 != id(s1)
+    assert id2 != id(s1)
+
+
+
 

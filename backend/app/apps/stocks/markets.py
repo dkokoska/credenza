@@ -7,7 +7,7 @@ import numpy as np
 import pandas as pd
 import yfinance as yf
 
-from .market_data import fetch_extended_quotes
+from .market_data import fetch_extended_quotes, safe_yf_download
 
 US_FUTURES: List[Tuple[str, str, str]] = [
     ("ES=F", "ES", "S&P 500 Futures"),
@@ -481,12 +481,11 @@ def _download_frames(symbols: List[str], *, period: str = "1y") -> Dict[str, pd.
     if not symbols:
         return frames
     try:
-        raw = yf.download(
+        raw = safe_yf_download(
             symbols,
             period=period,
             interval="1d",
             group_by="ticker",
-            threads=True,
             progress=False,
         )
         if raw is None or raw.empty:

@@ -143,7 +143,7 @@ export const PhotoAiLabView: React.FC<Props> = ({
             Select a Photo from Timeline to Enter Generative AI Lab
           </div>
           <p className="text-xs text-slate-400 max-w-md mx-auto">
-            Restyle, clean distractions, swap lighting, or chain multi-turn edits with Gemini Nano Banana 2.1. Every output saves safely into D:\credpic\Creations\ linked to its original.
+            Restyle, clean distractions, swap lighting, or chain multi-turn edits with Gemini Nano Banana 2.1. Every output saves safely into your vault's Creations/ folder linked to its original.
           </p>
         </div>
       ) : (
@@ -242,7 +242,7 @@ export const PhotoAiLabView: React.FC<Props> = ({
               disabled={generating}
               className="w-full py-2.5 rounded-lg bg-gradient-to-r from-fuchsia-500 to-rose-500 hover:brightness-110 text-slate-950 font-bold"
             >
-              {generating ? "Generating Creation..." : "Generate Creation in D:\\credpic\\Creations"}
+              {generating ? "Generating Creation..." : "Generate Creation in Vault"}
             </button>
           </form>
 

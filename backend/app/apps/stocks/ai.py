@@ -1849,7 +1849,7 @@ def ask_copilot(
     investor_block = format_investor_profile_prompt_block(conn, cash=portfolio_ctx.get("cash"))
 
     prompt = (
-        "You are StockPicker Terminal AI, a sharp quantitative equity & macro research copilot.\n"
+        "You are Credenza Alpha AI, a sharp quantitative equity & macro research copilot.\n"
         "Answer the user's question accurately using ONLY the live database snapshot below (do not invent stock numbers not in the context).\n"
         "Keep answers concise, scannable, and data-backed.\n\n"
         f"{investor_block}\n\n"

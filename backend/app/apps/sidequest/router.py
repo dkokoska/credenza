@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import re
 import struct
+import sys
 from typing import Any, Dict, List, Optional, Tuple
 import uuid
 
@@ -699,12 +700,24 @@ def read_sidequest_compendium(game_id: str) -> Dict[str, Any]:
         conn.close()
 
 
-_DEFAULT_STEAM_COMMON_DIRS = [
-    r"D:\SteamLibrary\steamapps\common",
-    r"C:\Program Files (x86)\Steam\steamapps\common",
-    r"E:\SteamLibrary\steamapps\common",
-]
-_STEAM_VDF_PATH = Path(r"C:\Program Files (x86)\Steam\steamapps\libraryfolders.vdf")
+_DEFAULT_STEAM_COMMON_DIRS = (
+    [
+        r"D:\SteamLibrary\steamapps\common",
+        r"C:\Program Files (x86)\Steam\steamapps\common",
+        r"E:\SteamLibrary\steamapps\common",
+    ]
+    if sys.platform == "win32"
+    else [
+        str(Path.home() / ".local/share/Steam/steamapps/common"),
+        str(Path.home() / ".steam/steam/steamapps/common"),
+        str(Path.home() / ".var/app/com.valvesoftware.Steam/.local/share/Steam/steamapps/common"),
+    ]
+)
+_STEAM_VDF_PATH = (
+    Path(r"C:\Program Files (x86)\Steam\steamapps\libraryfolders.vdf")
+    if sys.platform == "win32"
+    else Path.home() / ".local/share/Steam/steamapps/libraryfolders.vdf"
+)
 _STEAM_SKIP_FOLDERS = {
     "steamworks shared",
     "steam controller configs",

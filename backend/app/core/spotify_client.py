@@ -3,6 +3,7 @@ import hashlib
 import html
 import json
 import math
+import os
 import re
 import secrets
 import threading
@@ -20,6 +21,11 @@ from pydantic import BaseModel
 from . import database
 
 DEFAULT_REDIRECT_URI = "http://127.0.0.1:8080/api/system/spotify/callback"
+
+
+def _default_redirect_uri() -> str:
+    port = (os.environ.get("PORT") or "8080").strip() or "8080"
+    return f"http://127.0.0.1:{port}/api/system/spotify/callback"
 SPOTIFY_SCOPES = " ".join(
     [
         "user-read-playback-state",
@@ -173,7 +179,7 @@ def _mask_secret(value: str) -> str:
 
 
 def _normalize_redirect_uri(uri: Optional[str]) -> str:
-    clean = (uri or "").strip() or DEFAULT_REDIRECT_URI
+    clean = (uri or "").strip() or _default_redirect_uri()
     if clean.startswith("http://localhost:"):
         clean = "http://127.0.0.1:" + clean[len("http://localhost:") :]
     elif clean == "http://localhost":
@@ -206,7 +212,7 @@ def _ensure_spotify_table(conn) -> None:
         INSERT OR IGNORE INTO spotify_auth (id, redirect_uri)
         VALUES (1, ?)
         """,
-        (DEFAULT_REDIRECT_URI,),
+        (_default_redirect_uri(),),
     )
     conn.execute(
         """
@@ -232,7 +238,7 @@ def _load_auth_row(conn) -> Dict[str, Any]:
         return {
             "client_id": "",
             "client_secret": "",
-            "redirect_uri": DEFAULT_REDIRECT_URI,
+            "redirect_uri": _default_redirect_uri(),
             "access_token": "",
             "refresh_token": "",
             "expires_at": 0,

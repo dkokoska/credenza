@@ -197,7 +197,7 @@ export const SpotifySetupCard: React.FC<SpotifySetupCardProps> = ({
           </form>
 
           <div className={`text-xs ${theme.textMuted}`}>
-            Tokens stay stored locally in Credenza SQLite (`stockpicker.db`) and refresh automatically.
+            Tokens stay stored locally in Credenza SQLite and refresh automatically.
           </div>
         </section>
       </div>

@@ -137,7 +137,11 @@ export const DeskMusicView: React.FC<DeskMusicViewProps> = ({
   const lastTrackUriRef = useRef("");
 
   const connected = Boolean(status?.connected);
-  const redirectUri = status?.redirect_uri || "http://127.0.0.1:8080/api/system/spotify/callback";
+  const fallbackRedirectUri =
+    typeof window !== "undefined"
+      ? `${window.location.origin.replace("://localhost", "://127.0.0.1")}/api/system/spotify/callback`
+      : "http://127.0.0.1:8000/api/system/spotify/callback";
+  const redirectUri = status?.redirect_uri || fallbackRedirectUri;
   const activeTrack = player?.item ?? null;
   const activeDevice = player?.device ?? null;
   const activeTrackUri = activeTrack?.uri || "";

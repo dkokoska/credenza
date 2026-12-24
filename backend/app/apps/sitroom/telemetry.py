@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 import logging
 import math
+from pathlib import Path
 import sqlite3
 import threading
 import time
@@ -11,6 +12,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import requests
 
+from ...core.database import _get_conn_db_file, get_connection
 from .intel import _load_snapshot, _save_snapshot
 
 logger = logging.getLogger(__name__)
@@ -110,6 +112,22 @@ _FAB_ZONE_BOXES: List[Tuple[str, float, float, float, float]] = [
 def invalidate_telemetry_caches() -> None:
     with _TELEMETRY_LOCK:
         _MEM_CACHE.clear()
+
+
+def _run_with_worker_conn(
+    db_file: Optional[Path],
+    fallback_conn: Optional[sqlite3.Connection],
+    fn: Callable[..., Any],
+    *args: Any,
+    **kwargs: Any,
+) -> Any:
+    if db_file is not None:
+        wconn = get_connection(db_file)
+        try:
+            return fn(wconn, *args, **kwargs)
+        finally:
+            wconn.close()
+    return fn(fallback_conn, *args, **kwargs)
 
 
 def _safe_float(val: Any) -> Optional[float]:
@@ -684,9 +702,10 @@ def get_physical_hazards(
                 return _filter_hazards_response(snap_data, theater, degraded=False)
 
     getter = http_get or requests.get
+    db_file = _get_conn_db_file(conn) if conn is not None else None
     with ThreadPoolExecutor(max_workers=3) as pool:
         f_eq = pool.submit(_fetch_usgs_quakes, getter, now)
-        f_eo = pool.submit(_fetch_eonet_events, conn, getter, now)
+        f_eo = pool.submit(_run_with_worker_conn, db_file, conn, _fetch_eonet_events, getter, now)
         f_sw = pool.submit(_fetch_noaa_space_weather, getter, now)
         quakes, deg_eq = f_eq.result()
         eonet, deg_eo = f_eo.result()
@@ -937,10 +956,11 @@ def get_telemetry_pulse(
     force: bool = False,
 ) -> Dict[str, Any]:
     """Return physical hazards, IODA blackouts, Federal Register filings, and cached Mil Air summary."""
+    db_file = _get_conn_db_file(conn) if conn is not None else None
     with ThreadPoolExecutor(max_workers=3) as pool:
-        f_haz = pool.submit(get_physical_hazards, conn, theater, force)
-        f_out = pool.submit(get_internet_outages, conn, theater, force)
-        f_fed = pool.submit(get_federal_register_documents, conn, force)
+        f_haz = pool.submit(_run_with_worker_conn, db_file, conn, get_physical_hazards, theater, force)
+        f_out = pool.submit(_run_with_worker_conn, db_file, conn, get_internet_outages, theater, force)
+        f_fed = pool.submit(_run_with_worker_conn, db_file, conn, get_federal_register_documents, force)
         hazards = f_haz.result()
         outages = f_out.result()
         fedreg = f_fed.result()

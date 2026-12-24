@@ -331,27 +331,13 @@ export const PortfolioPage: React.FC<Props> = ({
     setLoading(true);
     setError(null);
     try {
-      const res = await api.getPortfolio(false);
+      const [res, ts] = await Promise.all([
+        api.getPortfolio(true).catch(() => api.getPortfolio(false)),
+        api.getHoldingThesisStatuses().catch(() => null),
+      ]);
       if (portfolioReqSeqRef.current !== seq) return;
       syncCashFields(res);
-      void api
-        .getHoldingThesisStatuses()
-        .then((ts) => {
-          if (portfolioReqSeqRef.current === seq) setThesisStatuses(ts || {});
-        })
-        .catch(() => {});
-      if (res.holdings.length > 0) {
-        void api
-          .getPortfolio(true)
-          .then((extRes) => {
-            if (portfolioReqSeqRef.current === seq) {
-              syncCashFields(extRes);
-            }
-          })
-          .catch(() => {
-            // Non-fatal extended-hours enrichment
-          });
-      }
+      if (ts) setThesisStatuses(ts);
     } catch (err) {
       if (portfolioReqSeqRef.current === seq) {
         setError(err instanceof Error ? err.message : "Failed to load portfolio");

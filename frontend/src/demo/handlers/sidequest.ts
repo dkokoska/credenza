@@ -139,7 +139,7 @@ function buildInitialSidequestState(): SidequestDemoState {
       playtime_2weeks_min: 0,
       last_played_at: "2026-10-04",
       installed: true,
-      install_path: "C:/Steam/BG3",
+      install_path: "/steam/BG3",
       engine: "Other",
       ue_pak_count: 0,
       disk_size_bytes: 0,
@@ -186,7 +186,7 @@ function buildInitialSidequestState(): SidequestDemoState {
       playtime_2weeks_min: 420,
       last_played_at: now,
       installed: true,
-      install_path: "C:/Steam/Starfall",
+      install_path: "/steam/Starfall",
       engine: "Unreal Engine",
       ue_pak_count: 4,
       disk_size_bytes: 0,
@@ -233,7 +233,7 @@ function buildInitialSidequestState(): SidequestDemoState {
       playtime_2weeks_min: 180,
       last_played_at: now,
       installed: true,
-      install_path: "C:/Steam/HadesII",
+      install_path: "/steam/HadesII",
       engine: "Other",
       ue_pak_count: 0,
       disk_size_bytes: 0,
@@ -698,7 +698,7 @@ export function handleSidequestDemoRequest(req: DemoParsedRequest): unknown | un
   }
 
   if (path === "/api/sidequest/steam-games") {
-    return { libraries_checked: ["C:/Program Files (x86)/Steam (Demo)"], games: [] };
+    return { libraries_checked: ["/steam/steamapps/common (Demo)"], games: [] };
   }
 
   if (path === "/api/sidequest/wishlist") {

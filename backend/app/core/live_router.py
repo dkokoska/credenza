@@ -199,7 +199,7 @@ def _build_live_session_spec(
 
         return sys_inst, decls, run_core_tool
 
-    sys_inst = "You are StockPicker's helpful voice assistant. Keep spoken answers concise and accurate."
+    sys_inst = "You are Credenza's helpful voice assistant. Keep spoken answers concise and accurate."
     return sys_inst, [], lambda fn, args: ({"error": f"No tools for app '{clean_app}'"}, "No tools", False, {})
 
 

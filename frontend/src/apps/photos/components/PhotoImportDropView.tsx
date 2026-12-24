@@ -29,7 +29,7 @@ interface UploadProgressState {
 const UPLOAD_CHUNK_SIZE = 10;
 
 export const PhotoImportDropView: React.FC<Props> = ({ stats, albums, onImported }) => {
-  const [rootInput, setRootInput] = useState(stats?.configured_root || "D:\\credpic");
+  const [rootInput, setRootInput] = useState(stats?.configured_root || "");
   const [savingRoot, setSavingRoot] = useState(false);
   const [scanningVault, setScanningVault] = useState(false);
   const [scanProgress, setScanProgress] = useState<ScanProgressStatus | null>(null);
@@ -49,7 +49,11 @@ export const PhotoImportDropView: React.FC<Props> = ({ stats, albums, onImported
   }, [stats?.configured_root]);
 
   useEffect(() => {
-    photosApi.getPhoneDropInfo(8080).then(setDropInfo).catch(() => {});
+    const activePort =
+      typeof window !== "undefined" && window.location.port
+        ? Number(window.location.port)
+        : 8000;
+    photosApi.getPhoneDropInfo(activePort).then(setDropInfo).catch(() => {});
   }, []);
 
   const finishScan = useCallback(
@@ -377,7 +381,7 @@ export const PhotoImportDropView: React.FC<Props> = ({ stats, albums, onImported
               <span className="w-2.5 h-2.5 rounded-full bg-amber-400 animate-ping" />
               <span>
                 {scanProgress.phase === "walking"
-                  ? `Scanning D:\\credpic (${scanProgress.scanned.toLocaleString()} found)...`
+                  ? `Scanning ${stats?.active_root || "Darkroom vault"} (${scanProgress.scanned.toLocaleString()} found)...`
                   : scanProgress.phase === "indexing"
                   ? `Indexing multi-core: ${scanProgress.processed.toLocaleString()} / ${scanProgress.total_candidates.toLocaleString()} (${scanPct}%)`
                   : "Pruning deleted records & orphan thumbnails..."}
@@ -489,7 +493,7 @@ export const PhotoImportDropView: React.FC<Props> = ({ stats, albums, onImported
           </div>
           <p className="text-slate-400 max-w-md">
             Exact SHA-256 duplicates are skipped automatically. Large drops upload in live-tracked chunks into{" "}
-            <code className="text-slate-200">D:\credpic\YYYY\YYYY-MM\</code>.
+            <code className="text-slate-200">&lt;vault&gt;/YYYY/YYYY-MM/</code>.
           </p>
           <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
             <select
@@ -541,7 +545,7 @@ export const PhotoImportDropView: React.FC<Props> = ({ stats, albums, onImported
               Phone Wi-Fi QR Drop
             </div>
             <p className="text-slate-400 text-[11px]">
-              Scan with iPhone or Android on home Wi-Fi to beam your camera roll straight to D:\credpic with zero cloud upload.
+              Scan with iPhone or Android on home Wi-Fi to beam your camera roll straight to your Darkroom vault with zero cloud upload.
             </p>
             {dropInfo && (
               <a
@@ -591,7 +595,7 @@ export const PhotoImportDropView: React.FC<Props> = ({ stats, albums, onImported
               value={takeoutDir}
               onChange={(e) => setTakeoutDir(e.target.value)}
               disabled={importingTakeout}
-              placeholder="Or local unzipped Takeout folder path e.g. D:\Downloads\Takeout"
+              placeholder="Or local unzipped Takeout folder path e.g. /home/user/Downloads/Takeout"
               className="flex-1 px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-slate-100"
             />
             <button

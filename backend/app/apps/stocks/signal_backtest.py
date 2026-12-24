@@ -327,12 +327,13 @@ def _fetch_forward_ohlc_map(symbols: List[str], min_date: str) -> Dict[str, List
         return {}
 
     try:
-        df = yf.download(
+        from .market_data import safe_yf_download
+
+        df = safe_yf_download(
             tickers,
             start=min_date,
             progress=False,
             auto_adjust=True,
-            threads=True,
             group_by="ticker",
         )
     except Exception:

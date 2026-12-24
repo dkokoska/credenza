@@ -43,6 +43,7 @@ _HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit
 
 _INTEL_LOCK = threading.Lock()
 _REFRESH_LOCK = threading.Lock()
+_SNAPSHOT_DB_LOCK = threading.Lock()
 _GDELT_GEO_CACHE: Dict[Tuple[str, str], Tuple[datetime, List[Dict[str, Any]], bool]] = {}
 _GDELT_TIMELINE_CACHE: Dict[Tuple[str, str], Tuple[datetime, List[Dict[str, Any]], bool]] = {}
 _GDELT_COOLDOWN_UNTIL: Optional[datetime] = None
@@ -159,10 +160,11 @@ def _load_snapshot(conn: Optional[sqlite3.Connection], cache_key: str) -> Option
     if conn is None:
         return None
     try:
-        row = conn.execute(
-            "SELECT payload_json, updated_at FROM sitroom_snapshot_cache WHERE cache_key = ?",
-            (cache_key,),
-        ).fetchone()
+        with _SNAPSHOT_DB_LOCK:
+            row = conn.execute(
+                "SELECT payload_json, updated_at FROM sitroom_snapshot_cache WHERE cache_key = ?",
+                (cache_key,),
+            ).fetchone()
         if not row:
             return None
         ts = datetime.fromisoformat(str(row["updated_at"]).replace("Z", "+00:00"))
@@ -177,17 +179,20 @@ def _save_snapshot(conn: Optional[sqlite3.Connection], cache_key: str, data: Any
     if conn is None:
         return
     try:
-        conn.execute(
-            """
-            INSERT INTO sitroom_snapshot_cache (cache_key, payload_json, updated_at)
-            VALUES (?, ?, ?)
-            ON CONFLICT(cache_key) DO UPDATE SET
-                payload_json = excluded.payload_json,
-                updated_at = excluded.updated_at
-            """,
-            (cache_key, json.dumps(data), ts.isoformat()),
-        )
-        conn.commit()
+        payload = json.dumps(data)
+        updated_at = ts.isoformat()
+        with _SNAPSHOT_DB_LOCK:
+            conn.execute(
+                """
+                INSERT INTO sitroom_snapshot_cache (cache_key, payload_json, updated_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(cache_key) DO UPDATE SET
+                    payload_json = excluded.payload_json,
+                    updated_at = excluded.updated_at
+                """,
+                (cache_key, payload, updated_at),
+            )
+            conn.commit()
     except Exception:
         pass
 
@@ -196,8 +201,9 @@ def _clear_snapshot(conn: Optional[sqlite3.Connection], cache_key: str) -> None:
     if conn is None:
         return
     try:
-        conn.execute("DELETE FROM sitroom_snapshot_cache WHERE cache_key = ?", (cache_key,))
-        conn.commit()
+        with _SNAPSHOT_DB_LOCK:
+            conn.execute("DELETE FROM sitroom_snapshot_cache WHERE cache_key = ?", (cache_key,))
+            conn.commit()
     except Exception:
         pass
 
@@ -1261,13 +1267,14 @@ def get_market_impact(conn: sqlite3.Connection, force: bool = False) -> Dict[str
         syms = [p["symbol"] for p in MARKET_PROXIES]
         live_map: Dict[str, Tuple[Optional[float], Optional[float]]] = {}
         try:
-            df = yf.download(
-                tickers=syms,
+            from ..stocks.market_data import safe_yf_download
+
+            df = safe_yf_download(
+                syms,
                 period="5d",
                 interval="1d",
                 group_by="ticker",
                 progress=False,
-                threads=True,
                 auto_adjust=False,
             )
             multi = len(syms) > 1

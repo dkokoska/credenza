@@ -163,7 +163,7 @@ def generate_trip_ics(trip: Dict[str, Any], items: List[Dict[str, Any]]) -> str:
     lines = [
         "BEGIN:VCALENDAR",
         "VERSION:2.0",
-        "PRODID:-//StockPicker TripDesk//EN",
+        "PRODID:-//Credenza TripDesk//EN",
         "CALSCALE:GREGORIAN",
         f"X-WR-CALNAME:{_ics_escape(trip['name'])}",
     ]
@@ -194,7 +194,7 @@ def generate_trip_ics(trip: Dict[str, Any], items: List[Dict[str, Any]]) -> str:
         lines.extend(
             [
                 "BEGIN:VEVENT",
-                f"UID:tripdesk-{trip['id']}-item-{it['id']}@stockpicker.local",
+                f"UID:tripdesk-{trip['id']}-item-{it['id']}@credenza.local",
                 f"DTSTAMP:{now_stamp}",
                 *dt_lines,
                 f"SUMMARY:{_ics_escape(str(it.get('title') or 'Trip Stop'))}",

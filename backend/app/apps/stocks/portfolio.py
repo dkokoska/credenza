@@ -341,7 +341,7 @@ def get_portfolio_summary(
         SELECT h.symbol, h.shares, h.avg_cost, h.stop_loss, h.price_target, h.target_weight_pct,
                COALESCE(h.sleeve, 'core') AS sleeve, h.notes,
                h.created_at, h.updated_at,
-               s.name, s.sector, s.industry, s.price, s.change, s.change_pct, s.day_low, s.day_high,
+               s.yahoo_symbol, s.name, s.sector, s.industry, s.price, s.change, s.change_pct, s.day_low, s.day_high,
                s.yield_fwd, s.div_rate_fwd, s.ex_div_date, s.payout_date, s.div_frequency,
                s.beta_24m, s.composite_score, s.signal_tier, s.rsi_14, s.next_earnings_date,
                s.model_bear_target, s.model_base_target, s.model_bull_target,
@@ -355,10 +355,17 @@ def get_portfolio_summary(
 
     ext_map: Dict[str, Dict[str, Any]] = {}
     if include_extended and rows:
-        ext_map = fetch_extended_quotes(
-            [str(r["symbol"]) for r in rows],
-            force_refresh=force_extended,
-        )
+        fetch_syms = [str(r["yahoo_symbol"] or r["symbol"]) for r in rows]
+        raw_ext: Dict[str, Dict[str, Any]] = {}
+        for idx in range(0, len(fetch_syms), 60):
+            chunk = fetch_syms[idx : idx + 60]
+            raw_ext.update(fetch_extended_quotes(chunk, force_refresh=force_extended))
+        for r in rows:
+            sym_up = str(r["symbol"]).upper()
+            ysym_up = str(r["yahoo_symbol"] or r["symbol"]).upper()
+            q_hit = raw_ext.get(ysym_up) or raw_ext.get(sym_up)
+            if q_hit:
+                ext_map[sym_up] = q_hit
 
     now_utc = _now_utc()
     now_et = now_utc.astimezone(_us_eastern_tz(now_utc))

@@ -3,6 +3,7 @@ from datetime import date, datetime, timedelta
 import math
 import os
 import sqlite3
+import threading
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import quote
 
@@ -14,18 +15,26 @@ from ...core.llm import call_gemini_grounded_json
 from .catalog import US_CITIES, build_place_review_links, build_ticket_links, get_team_city_meta, lookup_us_city
 from .db import load_cache, save_cache
 
-_HEADERS = {"User-Agent": "TripDesk/1.0 (StockPicker Suite)"}
+_HEADERS = {"User-Agent": "TripDesk/1.0 (Credenza Suite)"}
 _HTTP_TIMEOUT = 10
 _ORIG_REQUESTS_GET = requests.get
-_HTTP_SESSION = requests.Session()
-_HTTP_SESSION.mount("https://", HTTPAdapter(pool_connections=16, pool_maxsize=16))
-_HTTP_SESSION.mount("http://", HTTPAdapter(pool_connections=16, pool_maxsize=16))
+_HTTP_SESSION_LOCAL = threading.local()
+
+
+def _get_http_session() -> requests.Session:
+    sess = getattr(_HTTP_SESSION_LOCAL, "session", None)
+    if sess is None:
+        sess = requests.Session()
+        sess.mount("https://", HTTPAdapter(pool_connections=8, pool_maxsize=8))
+        sess.mount("http://", HTTPAdapter(pool_connections=8, pool_maxsize=8))
+        _HTTP_SESSION_LOCAL.session = sess
+    return sess
 
 
 def _pooled_get(url: str, **kwargs: Any):
     if requests.get is not _ORIG_REQUESTS_GET:
         return requests.get(url, **kwargs)
-    return _HTTP_SESSION.get(url, **kwargs)
+    return _get_http_session().get(url, **kwargs)
 
 
 def _trip_months(start_date: str, end_date: str) -> set[int]:

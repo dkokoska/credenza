@@ -165,7 +165,26 @@ cd ../backend
 uvicorn app.main:app --host 0.0.0.0 --port 8080
 ```
 
-Then open **http://127.0.0.1:8080/** in your browser. All SQLite databases (`stockpicker.db`, `chef.db`, `photos.db`, `trips.db`, `games.db`, `sidequest.db`, `metis.db`) initialize automatically on first launch with sample seed data.
+Then open **http://127.0.0.1:8080/** in your browser. All SQLite databases (`stockpicker.db`, `alpha.db`, `chef.db`, `photos.db`, `trips.db`, `games.db`, `sidequest.db`, `metis.db`) initialize automatically on first launch with sample seed data.
+
+### Linux / Ubuntu Server Deployment & Migration Notes
+
+If you deploy Credenza as an always-on service on Ubuntu Server or migrate an existing Windows instance to Linux, keep these checks in mind:
+
+- **Systemd limits & crash diagnostics:** Set `LimitNOFILE=65536` (Ubuntu's default `1024` soft limit can cause transient `sqlite3.OperationalError: unable to open database file` under concurrent WAL access) and `Environment="PYTHONFAULTHANDLER=1"` (prints native C-extension tracebacks to `journalctl`). Both are preconfigured in [deploy/credenza.service](deploy/credenza.service).
+- **Recommended system packages:** Install `ffmpeg` (Darkroom video thumbnails and multimodal frame sampling), `sqlite3` (CLI diagnostics/backups), and `rsync` (resumable vault transfers):
+  ```bash
+  sudo apt install -y ffmpeg sqlite3 rsync
+  ```
+- **Optional GPU/ML dependencies:** Background jobs such as Chef FLUX dish painting and Darkroom local face clustering / visual embeddings require PyTorch (`torch`). On Linux, Python 3.12/3.13 venvs currently have the broadest CUDA wheel compatibility; if `torch` is not installed, disable those jobs in **System Settings (`#/system`)**.
+- **Expand Ubuntu Server LVM before large media imports:** Ubuntu Server defaults to a `100G` root LV even on multi-TB NVMe drives. Check `lsblk` / `df -h`, and expand if needed:
+  ```bash
+  sudo lvextend -r -l +100%FREE /dev/ubuntu-vg/ubuntu-lv
+  ```
+- **Migrating an existing Windows instance to Linux:**
+  - **Darkroom vault portability:** `.credenza/photos.db` stores POSIX forward-slash relative paths, so copying the entire vault directory including `.credenza/` and `thumbs/` preserves albums, favorites, develop edits, and thumbnails without re-indexing. Point **Darkroom → Import & Vault** to the new Linux path and run an incremental scan.
+  - **File permissions:** SMB/NTFS transfers can leave media folders world-writable (`0707`). Normalize them with `find <dir> -type d -exec chmod 755 {} + && find <dir> -type f -exec chmod 644 {} +`.
+  - **Loopback URLs & port changes:** Prefer `http://127.0.0.1:...` over LAN IPs for local Ollama/proxy URLs so DHCP changes never break routing. If changing ports (e.g., `:8080` → `:8000`), update your Spotify OAuth Redirect URI in both Credenza and the Spotify Developer Dashboard, and clear any Windows-only Sidequest Steam library paths.
 
 ---
 

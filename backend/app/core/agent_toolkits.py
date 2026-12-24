@@ -1024,7 +1024,7 @@ def register_builtin_app_agents() -> None:
         AppAgentSpec(
             app_id="photos",
             title="Darkroom Archivist & Curator Agent",
-            subtitle="Tool-grounded across D:\\credpic Photo/Video Archive, Albums, On This Day Memories, Duplicate Stacks & Parlor Packs",
+            subtitle="Tool-grounded across Darkroom Photo/Video Archive, Albums, On This Day Memories, Duplicate Stacks & Parlor Packs",
             accent="rose",
             system_instruction=(
                 "You are Darkroom's personal Photo Archivist & Visual Curator.\n"

@@ -1023,9 +1023,9 @@ export function handleCoreDemoRequest(req: DemoParsedRequest): unknown | undefin
         power_limit_w: 575,
       },
       disks: [
-        { label: "C:", mountpoint: "C:\\", used_gb: 412.6, total_gb: 1862.0, free_gb: 1449.4, percent: 22.2 },
-        { label: "D:", mountpoint: "D:\\", used_gb: 1840.2, total_gb: 3726.0, free_gb: 1885.8, percent: 49.4 },
-        { label: "E:", mountpoint: "E:\\", used_gb: 690.5, total_gb: 1862.0, free_gb: 1171.5, percent: 37.1 },
+        { label: "/", mountpoint: "/", used_gb: 412.6, total_gb: 1862.0, free_gb: 1449.4, percent: 22.2 },
+        { label: "/data", mountpoint: "/data", used_gb: 1840.2, total_gb: 3726.0, free_gb: 1885.8, percent: 49.4 },
+        { label: "/archive", mountpoint: "/archive", used_gb: 690.5, total_gb: 1862.0, free_gb: 1171.5, percent: 37.1 },
       ],
       disk_io: {
         read_mb_s: Number(Math.max(0, 1.8 + wave(1.4, 11, 0.4)).toFixed(2)),
@@ -1038,8 +1038,8 @@ export function handleCoreDemoRequest(req: DemoParsedRequest): unknown | undefin
       },
       ollama: {
         enabled: true,
-        url: "http://192.168.50.55:11434",
-        host_label: "192.168.50.55",
+        url: "http://127.0.0.1:11434",
+        host_label: "localhost",
         reachable: true,
         configured_model: "gemma4:26b",
         loaded_models: [
@@ -1136,7 +1136,7 @@ export function handleCoreDemoRequest(req: DemoParsedRequest): unknown | undefin
       connected: true,
       client_id_masked: "demo••••spotify",
       has_client_secret: true,
-      redirect_uri: "http://127.0.0.1:8080/callback",
+      redirect_uri: "http://127.0.0.1:8000/callback",
       user_id: "credenza-demo",
       user_display_name: "Demo Studio Listener",
       user_product: "premium",

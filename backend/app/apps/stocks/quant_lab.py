@@ -68,12 +68,13 @@ def _fetch_daily_close_series(symbols: List[str], period: str = "1Y") -> Dict[st
         return {}
 
     try:
-        df = yf.download(
+        from .market_data import safe_yf_download
+
+        df = safe_yf_download(
             tickers,
             period=yf_period,
             progress=False,
             auto_adjust=True,
-            threads=True,
             group_by="ticker",
         )
     except Exception:
@@ -117,12 +118,13 @@ def _fetch_shadow_ohlc_map(symbols: List[str], min_date: str) -> Dict[str, List[
         return {}
 
     try:
-        df = yf.download(
+        from .market_data import safe_yf_download
+
+        df = safe_yf_download(
             tickers,
             start=min_date,
             progress=False,
             auto_adjust=True,
-            threads=True,
             group_by="ticker",
         )
     except Exception:

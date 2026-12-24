@@ -33,6 +33,8 @@ from .scoring import score_stock
 from .technicals import compute_technicals
 
 _REFRESH_LOCK = threading.Lock()
+_YF_DOWNLOAD_LOCK = threading.Lock()
+YF_DOWNLOAD_MAX_THREADS = 8
 _EXT_QUOTE_CACHE: Dict[str, Tuple[float, Dict[str, Any]]] = {}
 _EXT_QUOTE_LOCK = threading.Lock()
 _EXT_QUOTE_TTL_SECONDS = 60.0
@@ -55,6 +57,18 @@ def clear_extended_quote_cache() -> None:
     """Clear cached extended-hours / 23x5 quotes (used by tests and manual resets)."""
     with _EXT_QUOTE_LOCK:
         _EXT_QUOTE_CACHE.clear()
+
+
+def invalidate_extended_quote_cache(symbols: Optional[List[str]] = None) -> None:
+    """Invalidate cached extended-hours / live quotes for specific symbols (or all)."""
+    if symbols is None:
+        clear_extended_quote_cache()
+        return
+    with _EXT_QUOTE_LOCK:
+        for raw in symbols:
+            sym = str(raw or "").strip().upper()
+            if sym:
+                _EXT_QUOTE_CACHE.pop(sym, None)
 
 
 def _safe_num(val: Any) -> Optional[float]:
@@ -315,6 +329,7 @@ def refresh_single_stock(conn: sqlite3.Connection, symbol: str) -> Tuple[bool, O
         )
     upsert_company_profile(conn, merged["symbol"], fetched.get("company_profile"), commit=False)
     conn.commit()
+    invalidate_extended_quote_cache([merged["symbol"], yahoo_sym])
     try:
         if merged.get("model_updated_at") is None:
             from .durability import backfill_baseline_price_targets
@@ -403,26 +418,37 @@ def _detect_trailing_nan_date(df: Any) -> Optional[str]:
     return None
 
 
+def _load_priority_symbols_ordered(conn: sqlite3.Connection) -> List[str]:
+    """Return deduplicated uppercase symbols ordered: holdings, benchmarks, prebuy."""
+    ordered: List[str] = []
+    seen: set[str] = set()
+    queries = (
+        "SELECT symbol FROM portfolio_holdings ORDER BY symbol ASC",
+        "SELECT symbol FROM stocks WHERE is_benchmark = 1 ORDER BY symbol ASC",
+        "SELECT symbol FROM prebuy_items ORDER BY symbol ASC",
+    )
+    for sql in queries:
+        for r in conn.execute(sql).fetchall():
+            if not r or not r[0]:
+                continue
+            sym = str(r[0]).strip().upper()
+            if sym and sym not in seen:
+                seen.add(sym)
+                ordered.append(sym)
+    return ordered
+
+
 def _load_priority_symbols(conn: sqlite3.Connection) -> set[str]:
     """Return uppercase symbols in holdings, pre-buy staging, or benchmarks."""
-    rows = conn.execute(
-        """
-        SELECT symbol FROM portfolio_holdings
-        UNION
-        SELECT symbol FROM prebuy_items
-        UNION
-        SELECT symbol FROM stocks WHERE is_benchmark = 1
-        """
-    ).fetchall()
-    return {str(r[0]).strip().upper() for r in rows if r and r[0]}
+    return set(_load_priority_symbols_ordered(conn))
 
 
-def _repair_priority_nan_quotes(
+def _sync_priority_live_quotes(
     conn: sqlite3.Connection,
     frames_by_sym: Dict[str, Any],
     targets: List[Tuple[str, str]],
 ) -> Tuple[Dict[str, str], Dict[str, Dict[str, Any]]]:
-    """Detect trailing-NaN bars across frames and batch-fetch live quotes for priority symbols."""
+    """Detect trailing-NaN bars and refresh live quotes for all priority symbols."""
     trailing_nan_by_sym: Dict[str, str] = {}
     for sym, _ in targets:
         df = frames_by_sym.get(sym)
@@ -431,25 +457,117 @@ def _repair_priority_nan_quotes(
             if nan_dt:
                 trailing_nan_by_sym[sym] = nan_dt
 
-    repaired_quotes: Dict[str, Dict[str, Any]] = {}
-    if trailing_nan_by_sym:
-        priority_syms = _load_priority_symbols(conn)
-        sym_to_ysym = {str(s).upper(): (ys or s) for s, ys in targets}
-        repair_req: List[Tuple[str, str]] = []
-        for sym in trailing_nan_by_sym:
-            up = str(sym).upper()
-            if up in priority_syms:
-                repair_req.append((up, sym_to_ysym.get(up, up)))
-        if repair_req:
-            try:
-                raw_q = fetch_extended_quotes([ys for _, ys in repair_req], force_refresh=True)
-                for sym_up, ysym in repair_req:
+    live_quotes: Dict[str, Dict[str, Any]] = {}
+    priority_ordered = _load_priority_symbols_ordered(conn)
+    sym_to_ysym = {str(s).upper(): (ys or s) for s, ys in targets}
+    sync_req: List[Tuple[str, str]] = [
+        (sym_up, sym_to_ysym[sym_up])
+        for sym_up in priority_ordered
+        if sym_up in sym_to_ysym
+    ]
+    if sync_req:
+        try:
+            for idx in range(0, len(sync_req), 60):
+                chunk = sync_req[idx : idx + 60]
+                raw_q = fetch_extended_quotes([ys for _, ys in chunk], force_refresh=True)
+                for sym_up, ysym in chunk:
                     q = raw_q.get(str(ysym).upper()) or raw_q.get(sym_up)
                     if q:
-                        repaired_quotes[sym_up] = q
-            except Exception:
-                repaired_quotes = {}
-    return trailing_nan_by_sym, repaired_quotes
+                        live_quotes[sym_up] = q
+        except Exception:
+            pass
+    return trailing_nan_by_sym, live_quotes
+
+
+_repair_priority_nan_quotes = _sync_priority_live_quotes
+
+
+def _apply_live_quote_overlay(
+    q: Optional[Dict[str, Any]],
+    last_bar_date: str,
+    nan_date: Optional[str],
+    price: float,
+    prev_close: Optional[float],
+    change: Optional[float],
+    change_pct: Optional[float],
+    open_price: Optional[float],
+    day_high: Optional[float],
+    day_low: Optional[float],
+    volume: Optional[float],
+    existing_open: Optional[float],
+    existing_high: Optional[float],
+    existing_low: Optional[float],
+    existing_vol: Optional[float],
+) -> Tuple[bool, float, Optional[float], Optional[float], Optional[float], Optional[float], Optional[float], Optional[float], Optional[float]]:
+    """Overlay authoritative regular-session live quote fields when fresh."""
+    q_px = _safe_num(q.get("regular_price")) if q else None
+    q_dt = str(q.get("regular_market_date") or "") if q else ""
+    if nan_date:
+        is_fresh = bool(
+            q and q_px is not None and q_px > 0 and (not q_dt or not last_bar_date or q_dt > last_bar_date)
+        )
+    else:
+        is_fresh = bool(
+            q and q_px is not None and q_px > 0 and (not q_dt or not last_bar_date or q_dt >= last_bar_date)
+        )
+
+    if not is_fresh or q is None or q_px is None:
+        return (False, price, prev_close, change, change_pct, open_price, day_high, day_low, volume)
+
+    price = q_px
+    q_prev = _safe_num(q.get("regular_prev_close"))
+    q_chg = _safe_num(q.get("regular_change"))
+    q_chg_pct = _safe_num(q.get("regular_change_pct"))
+
+    if q_prev is not None and q_prev > 0:
+        prev_close = q_prev
+    elif q_chg is not None and (price - q_chg) > 0:
+        prev_close = price - q_chg
+
+    if q_chg is not None:
+        change = q_chg
+    elif prev_close is not None and prev_close > 0:
+        change = price - prev_close
+
+    if q_chg_pct is not None:
+        change_pct = q_chg_pct
+    elif change is not None and prev_close is not None and prev_close > 0:
+        change_pct = change / prev_close
+
+    if nan_date:
+        open_price = _safe_num(q.get("regular_open")) or existing_open or open_price
+        day_high = _safe_num(q.get("regular_day_high")) or existing_high or day_high
+        day_low = _safe_num(q.get("regular_day_low")) or existing_low or day_low
+        volume = _safe_num(q.get("regular_volume")) or existing_vol or volume
+    else:
+        open_price = _safe_num(q.get("regular_open")) or open_price or existing_open
+        day_high = _safe_num(q.get("regular_day_high")) or day_high or existing_high
+        day_low = _safe_num(q.get("regular_day_low")) or day_low or existing_low
+        volume = _safe_num(q.get("regular_volume")) or volume or existing_vol
+
+    return (True, price, prev_close, change, change_pct, open_price, day_high, day_low, volume)
+
+
+def safe_yf_download(tickers: Any, **kwargs: Any) -> Any:
+    """Serialize yf.download calls and cap worker threads to prevent curl_cffi thread storms."""
+    if isinstance(tickers, (str, bytes)):
+        n_tickers = 1
+    else:
+        try:
+            n_tickers = len(tickers)
+        except TypeError:
+            n_tickers = 1
+
+    req_threads = kwargs.pop("threads", None)
+    if n_tickers <= 1 or req_threads is False:
+        eff_threads: Any = False
+    elif isinstance(req_threads, int) and not isinstance(req_threads, bool) and req_threads > 0:
+        eff_threads = min(req_threads, YF_DOWNLOAD_MAX_THREADS, n_tickers)
+    else:
+        eff_threads = min(YF_DOWNLOAD_MAX_THREADS, n_tickers)
+
+    with _YF_DOWNLOAD_LOCK:
+        return yf.download(tickers, threads=eff_threads, **kwargs)
 
 
 def _download_chunk_frames(
@@ -466,12 +584,11 @@ def _download_chunk_frames(
         ysym_to_sym = {ysym: sym for sym, ysym in chunk}
         ysyms = [ysym for _, ysym in chunk]
         try:
-            raw = yf.download(
+            raw = safe_yf_download(
                 ysyms,
                 period=period,
                 interval="1d",
                 group_by="ticker",
-                threads=True,
                 progress=False,
             )
             if raw is None or raw.empty:
@@ -491,17 +608,9 @@ def _download_chunk_frames(
             pass
         return out
 
-    if len(chunks) == 1:
-        return _download_one(chunks[0])
-
     frames_by_sym: Dict[str, Any] = {}
-    with ThreadPoolExecutor(max_workers=min(3, len(chunks))) as pool:
-        futs = [pool.submit(_download_one, ch) for ch in chunks]
-        for fut in as_completed(futs):
-            try:
-                frames_by_sym.update(fut.result())
-            except Exception:
-                continue
+    for ch in chunks:
+        frames_by_sym.update(_download_one(ch))
     return frames_by_sym
 
 
@@ -516,7 +625,7 @@ def _refresh_watchlist_batched(
     failed: List[str] = []
 
     frames_by_sym = _download_chunk_frames(targets, period="1y", chunk_size=80)
-    trailing_nan_by_sym, repaired_quotes = _repair_priority_nan_quotes(conn, frames_by_sym, targets)
+    trailing_nan_by_sym, live_quotes = _sync_priority_live_quotes(conn, frames_by_sym, targets)
 
     # Fetch SPY benchmark 3-month return once for Relative Strength calculation
     spy_3m_ret: Optional[float] = None
@@ -570,37 +679,43 @@ def _refresh_watchlist_batched(
         last_bar_date = _format_bar_date(valid.index[-1])
         repaired_applied = False
         preserve_existing_quote = False
-        if nan_date:
-            q = repaired_quotes.get(str(sym).upper())
-            q_px = _safe_num(q.get("regular_price")) if q else None
-            q_dt = str(q.get("regular_market_date") or "") if q else ""
-            if q and q_px is not None and q_px > 0 and (not q_dt or not last_bar_date or q_dt > last_bar_date):
-                price = q_px
-                q_prev = _safe_num(q.get("regular_prev_close"))
-                if q_prev is not None and q_prev > 0:
-                    prev_close = q_prev
-                q_chg = _safe_num(q.get("regular_change"))
-                if q_chg is not None:
-                    change = q_chg
-                elif prev_close is not None and prev_close > 0:
-                    change = price - prev_close
-                q_chg_pct = _safe_num(q.get("regular_change_pct"))
-                if q_chg_pct is not None:
-                    change_pct = q_chg_pct
-                elif change is not None and prev_close is not None and prev_close > 0:
-                    change_pct = change / prev_close
-                open_p = _safe_num(q.get("regular_open")) or _safe_num(existing.get("open_price")) or open_p
-                day_hi = _safe_num(q.get("regular_day_high")) or _safe_num(existing.get("day_high")) or max(price, day_hi)
-                day_lo = _safe_num(q.get("regular_day_low")) or _safe_num(existing.get("day_low")) or min(price, day_lo)
-                vol_v = _safe_num(q.get("regular_volume")) or _safe_num(existing.get("volume")) or vol_v
-                w52_high = max(w52_high, day_hi, price)
-                w52_low = min(w52_low, day_lo, price)
-                repaired_applied = True
-            else:
-                db_upd_date = _iso_to_et_date_str(existing.get("last_updated"))
-                db_px = _safe_num(existing.get("price"))
-                if db_px is not None and db_px > 0 and db_upd_date and db_upd_date >= nan_date:
-                    preserve_existing_quote = True
+        q = live_quotes.get(str(sym).upper())
+        (
+            overlay_applied,
+            price,
+            prev_close,
+            change,
+            change_pct,
+            open_p,
+            day_hi,
+            day_lo,
+            vol_v,
+        ) = _apply_live_quote_overlay(
+            q=q,
+            last_bar_date=last_bar_date,
+            nan_date=nan_date,
+            price=price,
+            prev_close=prev_close,
+            change=change,
+            change_pct=change_pct,
+            open_price=open_p,
+            day_high=day_hi,
+            day_low=day_lo,
+            volume=vol_v,
+            existing_open=_safe_num(existing.get("open_price")),
+            existing_high=_safe_num(existing.get("day_high")),
+            existing_low=_safe_num(existing.get("day_low")),
+            existing_vol=_safe_num(existing.get("volume")),
+        )
+        if overlay_applied:
+            w52_high = max(w52_high, day_hi or price, price)
+            w52_low = min(w52_low, day_lo or price, price)
+            repaired_applied = True
+        elif nan_date:
+            db_upd_date = _iso_to_et_date_str(existing.get("last_updated"))
+            db_px = _safe_num(existing.get("price"))
+            if db_px is not None and db_px > 0 and db_upd_date and db_upd_date >= nan_date:
+                preserve_existing_quote = True
 
         vols = [float(c["volume"]) for c in candles[-20:] if c.get("volume") is not None]
         avg_vol = (sum(vols) / len(vols)) if vols else None
@@ -690,7 +805,7 @@ def _apply_5d_price_frames(
     if not targets:
         return [], []
     frames_by_sym = _download_chunk_frames(targets, period="5d", chunk_size=180)
-    trailing_nan_by_sym, repaired_quotes = _repair_priority_nan_quotes(conn, frames_by_sym, targets)
+    trailing_nan_by_sym, live_quotes = _sync_priority_live_quotes(conn, frames_by_sym, targets)
     existing_by_sym: Dict[str, sqlite3.Row] = {}
     sym_list = [sym for sym, _ in targets]
     for idx in range(0, len(sym_list), 400):
@@ -712,18 +827,77 @@ def _apply_5d_price_frames(
     update_rows: List[Tuple[Any, ...]] = []
 
     for sym, _ in targets:
-        df = frames_by_sym.get(sym)
-        if df is None or df.empty or "Close" not in df.columns:
-            failed.append(sym)
-            continue
-
-        valid = df.dropna(subset=["Close"])
-        if valid.empty:
-            failed.append(sym)
-            continue
-
         row = existing_by_sym.get(sym)
         if not row:
+            continue
+
+        q = live_quotes.get(str(sym).upper())
+        df = frames_by_sym.get(sym)
+        valid = df.dropna(subset=["Close"]) if (df is not None and not df.empty and "Close" in df.columns) else None
+        if valid is None or valid.empty:
+            q_px = _safe_num(q.get("regular_price")) if q else None
+            if q and q_px is not None and q_px > 0:
+                price = q_px
+                prev_close = _safe_num(row["prev_close"])
+                change = None
+                change_pct = None
+                open_price = _safe_num(row["open_price"])
+                day_high = _safe_num(row["day_high"])
+                day_low = _safe_num(row["day_low"])
+                volume = _safe_num(row["volume"])
+                (
+                    overlay_applied,
+                    price,
+                    prev_close,
+                    change,
+                    change_pct,
+                    open_price,
+                    day_high,
+                    day_low,
+                    volume,
+                ) = _apply_live_quote_overlay(
+                    q=q,
+                    last_bar_date="",
+                    nan_date=None,
+                    price=price,
+                    prev_close=prev_close,
+                    change=change,
+                    change_pct=change_pct,
+                    open_price=open_price,
+                    day_high=day_high,
+                    day_low=day_low,
+                    volume=volume,
+                    existing_open=_safe_num(row["open_price"]),
+                    existing_high=_safe_num(row["day_high"]),
+                    existing_low=_safe_num(row["day_low"]),
+                    existing_vol=_safe_num(row["volume"]),
+                )
+                if overlay_applied:
+                    existing_w52_high = _safe_num(row["week52_high"])
+                    existing_w52_low = _safe_num(row["week52_low"])
+                    hi_probe = day_high if (day_high is not None and day_high > 0) else price
+                    lo_probe = day_low if (day_low is not None and day_low > 0) else price
+                    w52_high = max(existing_w52_high, hi_probe) if existing_w52_high is not None else hi_probe
+                    w52_low = min(existing_w52_low, lo_probe) if existing_w52_low is not None else lo_probe
+                    update_rows.append(
+                        (
+                            price,
+                            prev_close,
+                            change,
+                            change_pct,
+                            open_price,
+                            day_high,
+                            day_low,
+                            volume,
+                            w52_high,
+                            w52_low,
+                            now,
+                            sym,
+                        )
+                    )
+                    refreshed.append(sym)
+                    continue
+            failed.append(sym)
             continue
 
         last = valid.iloc[-1]
@@ -750,37 +924,41 @@ def _apply_5d_price_frames(
         change_pct = (change / prev_close) if (change is not None and prev_close is not None and prev_close > 0) else None
 
         nan_date = trailing_nan_by_sym.get(sym)
-        if nan_date:
-            last_bar_date = _format_bar_date(valid.index[-1])
-            q = repaired_quotes.get(str(sym).upper())
-            q_px = _safe_num(q.get("regular_price")) if q else None
-            q_dt = str(q.get("regular_market_date") or "") if q else ""
-            if q and q_px is not None and q_px > 0 and (not q_dt or not last_bar_date or q_dt > last_bar_date):
-                price = q_px
-                q_prev = _safe_num(q.get("regular_prev_close"))
-                if q_prev is not None and q_prev > 0:
-                    prev_close = q_prev
-                q_chg = _safe_num(q.get("regular_change"))
-                if q_chg is not None:
-                    change = q_chg
-                elif prev_close is not None and prev_close > 0:
-                    change = price - prev_close
-                q_chg_pct = _safe_num(q.get("regular_change_pct"))
-                if q_chg_pct is not None:
-                    change_pct = q_chg_pct
-                elif change is not None and prev_close is not None and prev_close > 0:
-                    change_pct = change / prev_close
-                open_price = _safe_num(q.get("regular_open")) or _safe_num(row["open_price"]) or open_price
-                day_high = _safe_num(q.get("regular_day_high")) or _safe_num(row["day_high"]) or day_high
-                day_low = _safe_num(q.get("regular_day_low")) or _safe_num(row["day_low"]) or day_low
-                volume = _safe_num(q.get("regular_volume")) or _safe_num(row["volume"]) or volume
-            else:
-                db_upd_date = _iso_to_et_date_str(row["last_updated"])
-                db_px = _safe_num(row["price"])
-                if db_px is not None and db_px > 0 and db_upd_date and db_upd_date >= nan_date:
-                    # Do not roll a fresh quote back to an older bar when Yahoo emits trailing NaN
-                    refreshed.append(sym)
-                    continue
+        last_bar_date = _format_bar_date(valid.index[-1])
+        (
+            overlay_applied,
+            price,
+            prev_close,
+            change,
+            change_pct,
+            open_price,
+            day_high,
+            day_low,
+            volume,
+        ) = _apply_live_quote_overlay(
+            q=q,
+            last_bar_date=last_bar_date,
+            nan_date=nan_date,
+            price=price,
+            prev_close=prev_close,
+            change=change,
+            change_pct=change_pct,
+            open_price=open_price,
+            day_high=day_high,
+            day_low=day_low,
+            volume=volume,
+            existing_open=_safe_num(row["open_price"]),
+            existing_high=_safe_num(row["day_high"]),
+            existing_low=_safe_num(row["day_low"]),
+            existing_vol=_safe_num(row["volume"]),
+        )
+        if not overlay_applied and nan_date:
+            db_upd_date = _iso_to_et_date_str(row["last_updated"])
+            db_px = _safe_num(row["price"])
+            if db_px is not None and db_px > 0 and db_upd_date and db_upd_date >= nan_date:
+                # Do not roll a fresh quote back to an older bar when Yahoo emits trailing NaN
+                refreshed.append(sym)
+                continue
 
         existing_w52_high = _safe_num(row["week52_high"])
         existing_w52_low = _safe_num(row["week52_low"])
@@ -1041,6 +1219,15 @@ def _refresh_watchlist_stocks_impl(conn: sqlite3.Connection) -> Dict[str, Any]:
         refreshed.append(sym)
 
     conn.commit()
+    if refreshed:
+        sym_to_ysym = {sym: ysym for sym, ysym in targets}
+        inv_syms: List[str] = []
+        for s in refreshed:
+            inv_syms.append(s)
+            ys = sym_to_ysym.get(s)
+            if ys and ys != s:
+                inv_syms.append(ys)
+        invalidate_extended_quote_cache(inv_syms)
     try:
         from .portfolio import record_portfolio_snapshot
 
@@ -1477,7 +1664,7 @@ def fetch_extended_quotes(
 
     if missing:
         fetched: Dict[str, Dict[str, Any]] = {}
-        workers = min(8, len(missing))
+        workers = min(4, len(missing))
         with ThreadPoolExecutor(max_workers=workers) as ex:
             future_map = {ex.submit(_fetch_single_extended_quote, sym): sym for sym in missing}
             for fut in as_completed(future_map):

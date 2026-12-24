@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import re
 import sqlite3
+import sys
 import threading
 import time
 from typing import Any, Dict, List, Optional, Tuple
@@ -32,12 +33,24 @@ VALID_LIBRARY_STATUSES = {
     "shelved",
 }
 
-DEFAULT_STEAM_COMMON_DIRS = [
-    r"D:\SteamLibrary\steamapps\common",
-    r"C:\Program Files (x86)\Steam\steamapps\common",
-    r"E:\SteamLibrary\steamapps\common",
-]
-STEAM_VDF_PATH = Path(r"C:\Program Files (x86)\Steam\steamapps\libraryfolders.vdf")
+DEFAULT_STEAM_COMMON_DIRS = (
+    [
+        r"D:\SteamLibrary\steamapps\common",
+        r"C:\Program Files (x86)\Steam\steamapps\common",
+        r"E:\SteamLibrary\steamapps\common",
+    ]
+    if sys.platform == "win32"
+    else [
+        str(Path.home() / ".local/share/Steam/steamapps/common"),
+        str(Path.home() / ".steam/steam/steamapps/common"),
+        str(Path.home() / ".var/app/com.valvesoftware.Steam/.local/share/Steam/steamapps/common"),
+    ]
+)
+STEAM_VDF_PATH = (
+    Path(r"C:\Program Files (x86)\Steam\steamapps\libraryfolders.vdf")
+    if sys.platform == "win32"
+    else Path.home() / ".local/share/Steam/steamapps/libraryfolders.vdf"
+)
 
 _NON_ALNUM_RE = re.compile(r"[^a-z0-9\s]+")
 _WS_RE = re.compile(r"\s+")

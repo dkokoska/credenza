@@ -147,7 +147,7 @@ export const HomePage: React.FC<Props> = ({
   useEffect(() => {
     let active = true;
     Promise.all([
-      api.getPortfolio().catch(() => null),
+      api.getPortfolio(true).catch(() => api.getPortfolio(false).catch(() => null)),
       api.getMarketsOverview(false).catch(() => null),
       api.getTacticalSignals({ limit: 5 }).catch(() => null),
       api.getCachedLocalWatchlistDigest().catch(() => null),

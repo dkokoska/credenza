@@ -5,6 +5,7 @@ import logging
 import math
 import os
 import struct
+import sys
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
@@ -88,11 +89,18 @@ def _load_oodle_dll() -> Any:
             repo_root / "tools" / "sidequest-ue-extract" / "bin" / "Release" / "net10.0" / "oo2core_9_win64.dll",
             repo_root / "tools" / "sidequest-ue-extract" / "oo2core_9_win64.dll",
         ]
-        steam_roots = [
-            Path("D:/SteamLibrary/steamapps/common/Bellwright"),
-            Path("C:/Program Files (x86)/Steam/steamapps/common/Bellwright"),
-            Path("E:/SteamLibrary/steamapps/common/Bellwright"),
-        ]
+        steam_roots = (
+            [
+                Path("D:/SteamLibrary/steamapps/common/Bellwright"),
+                Path("C:/Program Files (x86)/Steam/steamapps/common/Bellwright"),
+                Path("E:/SteamLibrary/steamapps/common/Bellwright"),
+            ]
+            if sys.platform == "win32"
+            else [
+                Path.home() / ".local/share/Steam/steamapps/common/Bellwright",
+                Path.home() / ".steam/steam/steamapps/common/Bellwright",
+            ]
+        )
         for sroot in steam_roots:
             if sroot.is_dir():
                 candidates.extend(sorted(sroot.rglob("oo2core_9_win64.dll")))

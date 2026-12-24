@@ -564,7 +564,7 @@ def _login_myacled(session: requests.Session, email: str, password: str) -> None
     if resp.status_code != 200:
         raise AcledAuthError(f"Unable to load ACLED login form (HTTP {resp.status_code}).")
 
-    soup = BeautifulSoup(resp.text, "lxml")
+    soup = BeautifulSoup(resp.text, "html.parser")
     form = soup.find("form", id="user-login-form") or soup.find("form", class_=re.compile(r"user-login-form"))
     if not form:
         raise AcledAuthError("Could not locate Drupal login form on acleddata.com/user/login.")
@@ -694,7 +694,7 @@ def _download_region_file(session: requests.Session, slug: str, url: str) -> Tup
     if _has_antibot_gate(resp.text):
         raise AcledAntiBotError(f"ACLED presented an anti-bot gate on {slug}; use manual CSV/XLSX upload.")
 
-    soup = BeautifulSoup(resp.text, "lxml")
+    soup = BeautifulSoup(resp.text, "html.parser")
     candidates: List[Tuple[int, str]] = []
     for a in soup.find_all("a", href=True):
         href = str(a["href"]).strip()

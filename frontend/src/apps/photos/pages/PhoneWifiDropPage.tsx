@@ -44,7 +44,7 @@ export const PhoneWifiDropPage: React.FC<{ onNavigateHash: (hash: string) => voi
             </div>
             <div>
               <h1 className="text-lg font-black tracking-tight">Darkroom Wi-Fi Drop</h1>
-              <p className="text-xs text-slate-400">Direct phone-to-PC upload (D:\credpic)</p>
+              <p className="text-xs text-slate-400">Direct phone-to-Credenza upload (Darkroom Vault)</p>
             </div>
           </div>
           <button

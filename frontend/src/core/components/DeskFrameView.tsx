@@ -249,7 +249,7 @@ export const DeskFrameView: React.FC<Props> = ({ requestedSource, onNavigateMain
           <ImageIcon className="w-8 h-8 text-rose-400 opacity-70" />
           <div className="text-sm font-bold text-slate-200">No photos in Darkroom yet</div>
           <p className="text-xs max-w-md">
-            Drop images into D:\credpic or scan from Darkroom on Monitor 1 to stream your panoramic Triptych here.
+            Drop images into your Darkroom vault or scan from Darkroom on Monitor 1 to stream your panoramic Triptych here.
           </p>
         </div>
       ) : (
