@@ -3550,3 +3550,181 @@ def test_get_telemetry_pulse_uses_isolated_connections_for_file_db(sitroom_clien
     finally:
         caller_conn.close()
 
+
+def test_gps_jamming_detection_filters_ground_and_mlat():
+    from app.apps.sitroom import telemetry
+
+    raw_ac = [
+        # Ground tower station with nac_p=0, nic=0 -> MUST be ignored
+        {"hex": "aaa001", "flight": "PHXT01", "t": "TWR", "lat": 33.5, "lon": -111.5, "alt_baro": 1200, "nac_p": 0, "nic": 0, "sil": 0, "type": "adsb_icao"},
+        # Aircraft on ground -> MUST be ignored
+        {"hex": "aaa002", "flight": "GND01", "t": "C17", "lat": 34.0, "lon": 35.5, "alt_baro": "ground", "nac_p": 0, "nic": 0, "sil": 0, "type": "adsb_icao"},
+        # MLAT aircraft without real GPS nac_p -> MUST be ignored
+        {"hex": "aaa003", "flight": "MLAT1", "t": "K35R", "lat": 34.1, "lon": 35.6, "alt_baro": 28000, "nac_p": 0, "nic": 0, "sil": 0, "type": "mlat"},
+        # Two airborne ADS-B aircraft in Eastern Med with severe GPS degradation -> MUST emit high zone
+        {"hex": "bbb001", "flight": "RCH101", "t": "C17", "lat": 34.2, "lon": 35.7, "alt_baro": 24000, "nac_p": 2, "nic": 2, "sil": 1, "type": "adsb_icao"},
+        {"hex": "bbb002", "flight": "LAGR22", "t": "K35R", "lat": 34.4, "lon": 35.8, "alt_baro": 26000, "nac_p": 3, "nic": 3, "sil": 1, "type": "adsb_icao"},
+        # Healthy airborne aircraft in same cell -> counted in total_count, not degraded
+        {"hex": "bbb003", "flight": "NATO33", "t": "E3TF", "lat": 34.3, "lon": 35.9, "alt_baro": 30000, "nac_p": 10, "nic": 9, "sil": 3, "type": "adsb_icao"},
+    ]
+    parsed = telemetry._parse_mil_air_payload(raw_ac, "2026-12-26T17:00:00+00:00")
+    assert parsed["gps_degraded_count"] == 2
+    assert len(parsed["gps_jamming_zones"]) == 1
+    zone = parsed["gps_jamming_zones"][0]
+    assert zone["degraded_count"] == 2
+    assert zone["total_count"] == 3
+    assert zone["severity"] == "high"
+    assert set(zone["sample_callsigns"]) == {"RCH101", "LAGR22"}
+
+
+def test_convergence_alerts_and_welford_baseline_persistence(sitroom_client):
+    import json
+    from datetime import datetime, timezone
+
+    from app.core import database
+
+    db_file, client = sitroom_client
+    conn = database.get_connection(db_file)
+    now = datetime.now(timezone.utc).isoformat()
+    try:
+        # Seed cached RSS (5 high/crit iran_me), Mil-Air (6 airborne incl 2 GPS degraded), and IODA outage (1)
+        rss = [
+            {"id": f"r{i}", "theater": "iran_me", "severity": "high", "title": f"Alert {i}", "publisher": "BBC"}
+            for i in range(5)
+        ]
+        mil = {
+            "aircraft": [
+                {"hex": f"h{i}", "theater": "iran_me", "on_ground": False, "gps_degraded": i < 2}
+                for i in range(6)
+            ],
+            "total": 6,
+            "updated_at": now,
+        }
+        outages = {
+            "alerts": [{"id": "io1", "theater": "iran_me", "level": "critical", "country_name": "Iran"}],
+            "updated_at": now,
+        }
+        for k, v in (
+            ("rss_articles", rss),
+            ("telemetry:mil_air", mil),
+            ("telemetry:outages", outages),
+        ):
+            conn.execute(
+                "INSERT OR REPLACE INTO sitroom_snapshot_cache (cache_key, payload_json, updated_at) VALUES (?, ?, ?)",
+                (k, json.dumps(v), now),
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+    resp1 = client.get("/api/sitroom/convergence?theater=global")
+    assert resp1.status_code == 200
+    body1 = resp1.json()
+    assert body1["baselines_tracked"] >= 8
+    iran_alerts = [a for a in body1["alerts"] if a["theater"] == "iran_me"]
+    assert len(iran_alerts) == 1
+    assert iran_alerts[0]["stream_count"] >= 3
+    assert iran_alerts[0]["level"] in ("HIGH", "CRITICAL")
+
+    # Calling again immediately does NOT increment sample_count beyond 1 (hourly guard)
+    resp2 = client.get("/api/sitroom/convergence?theater=iran_me")
+    assert resp2.status_code == 200
+    conn = database.get_connection(db_file)
+    try:
+        cnt = conn.execute(
+            "SELECT sample_count FROM sitroom_signal_baselines WHERE theater = 'iran_me' AND stream_key = 'mil_air'"
+        ).fetchone()["sample_count"]
+        assert cnt == 1
+    finally:
+        conn.close()
+
+
+def test_cluster_brief_cached_and_map_30d_window(sitroom_client, monkeypatch):
+    from app.apps.sitroom import ai_brief
+
+    _db_file, client = sitroom_client
+    monkeypatch.setattr(ai_brief, "call_local_loaded_json", lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("offline")))
+    monkeypatch.setattr(ai_brief, "require_gemini_key", lambda *a, **kw: "")
+
+    payload = {
+        "cluster_key": "test-hormuz-01",
+        "theater": "iran_me",
+        "articles": [
+            {"title": "Tankers alter course near Hormuz", "publisher": "BBC", "summary": "Shipping operators reroute."},
+            {"title": "Strait of Hormuz sees tanker diversions", "publisher": "gCaptain", "summary": "Vessels hold position."},
+        ],
+    }
+    r1 = client.post("/api/sitroom/news/cluster-brief", json=payload)
+    assert r1.status_code == 200
+    b1 = r1.json()
+    assert b1["corroboration_grade"] == "MODERATE"
+    assert b1["source_count"] == 2
+    assert b1["cached"] is False
+
+    r2 = client.post("/api/sitroom/news/cluster-brief", json=payload)
+    assert r2.status_code == 200
+    assert r2.json()["cached"] is True
+
+    # 30d window accepted by /map
+    m = client.get("/api/sitroom/map?theater=global&window=30d&force=false")
+    assert m.status_code == 200
+    assert m.json()["window"] == "30d"
+
+
+def test_investigation_dossiers_full_lifecycle(sitroom_client, monkeypatch):
+    from app.apps.sitroom import dossiers
+
+    _db_file, client = sitroom_client
+    monkeypatch.setattr(dossiers, "call_local_loaded_json", lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("offline")))
+    monkeypatch.setattr(dossiers, "require_gemini_key", lambda *a, **kw: "")
+
+    # Create case
+    c_res = client.post(
+        "/api/sitroom/cases",
+        json={"title": "Hormuz Tanker Risk", "theater": "iran_me", "notes": "Watch freight spreads"},
+    )
+    assert c_res.status_code == 200
+    cid = c_res.json()["id"]
+
+    # Pin item & verify URL dedupe
+    item_payload = {
+        "item_type": "article",
+        "title": "Shipping lane alert issued",
+        "url": "https://example.com/hormuz-1",
+        "source": "gCaptain",
+        "theater": "iran_me",
+        "severity": "high",
+    }
+    p1 = client.post(f"/api/sitroom/cases/{cid}/items", json=item_payload)
+    p2 = client.post(f"/api/sitroom/cases/{cid}/items", json=item_payload)
+    assert p1.status_code == 200 and p2.status_code == 200
+    assert p1.json()["id"] == p2.json()["id"]
+    iid = p1.json()["id"]
+
+    # Update analyst note on pinned item
+    un = client.patch(f"/api/sitroom/cases/{cid}/items/{iid}", json={"analyst_note": "Confirmed by AIS"})
+    assert un.status_code == 200
+    assert un.json()["analyst_note"] == "Confirmed by AIS"
+
+    # Synthesize brief (deterministic fallback cached)
+    s1 = client.post(f"/api/sitroom/cases/{cid}/synthesize", json={"force": False})
+    assert s1.status_code == 200
+    assert s1.json()["executive_assessment"]
+    assert s1.json()["cached"] is False
+
+    s2 = client.post(f"/api/sitroom/cases/{cid}/synthesize", json={"force": False})
+    assert s2.status_code == 200
+    assert s2.json()["cached"] is True
+
+    # Get detail shows 1 deduped item and cached brief
+    det = client.get(f"/api/sitroom/cases/{cid}")
+    assert det.status_code == 200
+    assert len(det.json()["items"]) == 1
+    assert det.json()["ai_brief"] is not None
+
+    # Delete item then case
+    assert client.delete(f"/api/sitroom/cases/{cid}/items/{iid}").status_code == 200
+    assert client.delete(f"/api/sitroom/cases/{cid}").status_code == 200
+    assert client.get(f"/api/sitroom/cases/{cid}").status_code == 404
+
+

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ChevronDown, ChevronUp, Cpu, ExternalLink, Flame, Layers, Loader2, Newspaper, Plus, Rss, Search, Youtube } from "lucide-react";
+import { ChevronDown, ChevronUp, Cpu, ExternalLink, Flame, Layers, Loader2, Newspaper, Plus, Rss, Search, ShieldCheck, Sparkles, Youtube } from "lucide-react";
 
 const VideoBriefingsPage = React.lazy(() =>
   import("./VideoBriefingsPage").then((m) => ({ default: m.VideoBriefingsPage }))
@@ -13,7 +13,8 @@ import {
 } from "../api";
 import { FolderTabShell } from "../../../core/components/FolderTabBar";
 import { DeepReadModal } from "../../../core/components/DeepReadModal";
-import type { LocalOsintTriageResponse, NewsResponse, SitRoomArticle } from "../types";
+import { PinToCaseButton } from "../components/PinToCaseButton";
+import type { ClusterBriefResponse, LocalOsintTriageResponse, NewsResponse, SitRoomArticle } from "../types";
 import type { SitRoomRefreshHandle } from "../useSitRoomRefresh";
 
 interface Props {
@@ -24,15 +25,28 @@ interface Props {
   initialSubTab?: "wire" | "video";
 }
 
-const STOP_WORDS = new Set(["that", "this", "with", "from", "have", "will", "into", "over", "after", "about", "amid", "near", "more", "says", "said"]);
+const STOP_WORDS = new Set([
+  "that", "this", "with", "from", "have", "will", "into", "over", "after",
+  "about", "amid", "near", "more", "says", "said", "their", "they", "were",
+  "been", "what", "when", "than", "then", "also", "some", "most", "could",
+  "would", "should", "against", "between", "under", "during", "report", "reports",
+]);
 
 function tokenizeTitle(title: string): Set<string> {
   const words = title.toLowerCase().replace(/[^a-z0-9\s]/g, " ").split(/\s+/);
   const out = new Set<string>();
   for (const w of words) {
-    if (w.length >= 4 && !STOP_WORDS.has(w)) out.add(w);
+    if (w.length >= 3 && !STOP_WORDS.has(w)) out.add(w);
   }
   return out;
+}
+
+function sharedTokenCount(a: Set<string>, b: Set<string>): number {
+  let inter = 0;
+  for (const t of a) {
+    if (b.has(t)) inter += 1;
+  }
+  return inter;
 }
 
 function jaccardSimilarity(a: Set<string>, b: Set<string>): number {
@@ -62,7 +76,10 @@ export const OsintNewsPage: React.FC<Props> = ({ activeTheater, onChangeTheater,
   const [category, setCategory] = useState("all");
   const [query, setQuery] = useState("");
   const [groupDuplicates, setGroupDuplicates] = useState(true);
+  const [corroboratedOnly, setCorroboratedOnly] = useState(false);
   const [expandedClusters, setExpandedClusters] = useState<Record<string, boolean>>({});
+  const [clusterBriefs, setClusterBriefs] = useState<Record<string, ClusterBriefResponse>>({});
+  const [clusterBusy, setClusterBusy] = useState<Record<string, boolean>>({});
   const [data, setData] = useState<NewsResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [triage, setTriage] = useState<LocalOsintTriageResponse | null>(null);
@@ -151,7 +168,14 @@ export const OsintNewsPage: React.FC<Props> = ({ activeTheater, onChangeTheater,
       let matched = false;
       for (const cl of clusters) {
         if (cl.lead.theater !== art.theater) continue;
-        if (jaccardSimilarity(cl.tokens, tokens) >= 0.55) {
+        const j = jaccardSimilarity(cl.tokens, tokens);
+        const shared = sharedTokenCount(cl.tokens, tokens);
+        const sameLoc = Boolean(
+          cl.lead.location_name &&
+          art.location_name &&
+          cl.lead.location_name.toLowerCase() === art.location_name.toLowerCase()
+        );
+        if (j >= 0.36 || shared >= 3 || (sameLoc && shared >= 2)) {
           cl.similar.push(art);
           matched = true;
           break;
@@ -161,8 +185,41 @@ export const OsintNewsPage: React.FC<Props> = ({ activeTheater, onChangeTheater,
         clusters.push({ lead: art, tokens, similar: [] });
       }
     }
-    return clusters.map(({ lead, similar }) => ({ lead, similar }));
-  }, [filteredArticles, groupDuplicates]);
+    const mapped = clusters.map(({ lead, similar }) => ({ lead, similar }));
+    if (corroboratedOnly) {
+      return mapped.filter((c) => {
+        const pubs = new Set([c.lead.publisher, ...c.similar.map((s) => s.publisher)].filter(Boolean));
+        return pubs.size >= 2;
+      });
+    }
+    return mapped;
+  }, [filteredArticles, groupDuplicates, corroboratedOnly]);
+
+  const handleSynthesizeCluster = async (lead: SitRoomArticle, similar: SitRoomArticle[]) => {
+    const key = lead.id;
+    setClusterBusy((prev) => ({ ...prev, [key]: true }));
+    setExpandedClusters((prev) => ({ ...prev, [key]: true }));
+    try {
+      const all = [lead, ...similar];
+      const res = await sitroomApi.synthesizeCluster({
+        cluster_key: key,
+        theater: lead.theater,
+        articles: all.map((a) => ({
+          title: a.title,
+          publisher: a.publisher,
+          summary: a.summary || "",
+          published_at: a.published_at || "",
+          url: a.link || "",
+          severity: a.severity,
+        })),
+      });
+      setClusterBriefs((prev) => ({ ...prev, [key]: res }));
+    } catch {
+      // non-fatal
+    } finally {
+      setClusterBusy((prev) => ({ ...prev, [key]: false }));
+    }
+  };
 
   return (
     <div className="space-y-4">
@@ -273,6 +330,21 @@ export const OsintNewsPage: React.FC<Props> = ({ activeTheater, onChangeTheater,
               </span>
             )}
           </button>
+          {groupDuplicates && (
+            <button
+              type="button"
+              onClick={() => setCorroboratedOnly((v) => !v)}
+              title="Show only stories corroborated by 2+ distinct outlets"
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-medium transition ${
+                corroboratedOnly
+                  ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-200"
+                  : "bg-slate-900 border-slate-700 text-slate-300 hover:bg-slate-800"
+              }`}
+            >
+              <ShieldCheck className="w-3.5 h-3.5" />
+              Corroborated Only
+            </button>
+          )}
           <button
             type="button"
             onClick={() => onNavigateHash?.("#/sitroom/desk?tab=settings")}
@@ -447,6 +519,10 @@ export const OsintNewsPage: React.FC<Props> = ({ activeTheater, onChangeTheater,
       <div className="bg-[#0d1424] border border-slate-800 rounded-xl divide-y divide-slate-800/70">
         {clusteredArticles.map(({ lead: art, similar }) => {
           const isExpanded = !!expandedClusters[art.id];
+          const uniquePubs = Array.from(new Set([art.publisher, ...similar.map((s) => s.publisher)].filter(Boolean)));
+          const isCorroborated = uniquePubs.length >= 2;
+          const brief = clusterBriefs[art.id];
+          const isSynthBusy = Boolean(clusterBusy[art.id]);
           return (
             <div key={art.id} className="p-4 space-y-2.5">
               <div className="flex flex-wrap items-start justify-between gap-3">
@@ -465,6 +541,15 @@ export const OsintNewsPage: React.FC<Props> = ({ activeTheater, onChangeTheater,
                     <span className="px-2 py-0.5 rounded bg-slate-900 border border-slate-800 text-slate-400">
                       {CATEGORY_LABELS[art.category] || art.category}
                     </span>
+                    {isCorroborated ? (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 font-semibold">
+                        <ShieldCheck className="w-3 h-3" /> Corroborated · {uniquePubs.length} outlets
+                      </span>
+                    ) : (
+                      <span className="px-1.5 py-0.5 rounded bg-slate-900 border border-slate-800 text-slate-500">
+                        Single-Source
+                      </span>
+                    )}
                     <span className="text-slate-300 font-semibold">{art.publisher}</span>
                     {art.location_name && <span className="text-cyan-300">· {art.location_name}</span>}
                     <span className="text-slate-500">· {formatRelativeTime(art.published_at)}</span>
@@ -486,7 +571,33 @@ export const OsintNewsPage: React.FC<Props> = ({ activeTheater, onChangeTheater,
                   {art.summary && <p className="text-xs text-slate-400 line-clamp-2">{art.summary}</p>}
                 </div>
 
-                <div className="flex items-center gap-1.5 shrink-0">
+                <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                  {similar.length > 0 && (
+                    <button
+                      type="button"
+                      disabled={isSynthBusy}
+                      onClick={() => void handleSynthesizeCluster(art, similar)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-xs text-emerald-200 font-medium disabled:opacity-50 transition"
+                      title="Generate cached multi-source AI synthesis for this cluster"
+                    >
+                      {isSynthBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
+                      Synthesize
+                    </button>
+                  )}
+                  <PinToCaseButton
+                    item={{
+                      item_type: similar.length > 0 ? "cluster" : "article",
+                      title: art.title,
+                      subtitle: similar.length > 0
+                        ? `${uniquePubs.length} outlets: ${uniquePubs.slice(0, 4).join(", ")}`
+                        : art.summary || "",
+                      url: art.link,
+                      source: art.publisher,
+                      theater: art.theater,
+                      severity: art.severity,
+                      occurred_at: art.published_at || "",
+                    }}
+                  />
                   <button
                     type="button"
                     onClick={() => setDeepReadTarget({ url: art.link, title: art.title })}
@@ -507,6 +618,41 @@ export const OsintNewsPage: React.FC<Props> = ({ activeTheater, onChangeTheater,
                   </a>
                 </div>
               </div>
+
+              {brief && (
+                <div className="p-3 rounded-lg bg-emerald-950/20 border border-emerald-500/30 space-y-2 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-bold text-emerald-200">{brief.headline}</span>
+                    <span className="text-[10px] font-mono text-slate-400">
+                      {brief.corroboration_grade} · {brief.source_count} sources · {brief.model_used}
+                    </span>
+                  </div>
+                  <p className="text-slate-200 leading-relaxed">{brief.what_happened}</p>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2 text-[11px]">
+                    {brief.confirmed_points.length > 0 && (
+                      <div>
+                        <span className="font-bold text-emerald-300">Confirmed:</span>
+                        <ul className="list-disc pl-4 text-slate-300 space-y-0.5 mt-0.5">
+                          {brief.confirmed_points.map((p, i) => <li key={i}>{p}</li>)}
+                        </ul>
+                      </div>
+                    )}
+                    {brief.disputed_or_unclear.length > 0 && (
+                      <div>
+                        <span className="font-bold text-amber-300">Disputed / Unclear:</span>
+                        <ul className="list-disc pl-4 text-slate-300 space-y-0.5 mt-0.5">
+                          {brief.disputed_or_unclear.map((d, i) => <li key={i}>{d}</li>)}
+                        </ul>
+                      </div>
+                    )}
+                  </div>
+                  {brief.market_angle && (
+                    <div className="text-[11px] text-cyan-200">
+                      <strong>Market Angle:</strong> {brief.market_angle}
+                    </div>
+                  )}
+                </div>
+              )}
 
               {isExpanded && similar.length > 0 && (
                 <div className="pl-3 border-l-2 border-amber-500/30 space-y-1.5 pt-1">

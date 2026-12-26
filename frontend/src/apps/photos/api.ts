@@ -564,6 +564,15 @@ export const photosApi = {
       body: JSON.stringify(payload),
     }),
 
+  listPersonFaces: (
+    personId: number,
+    limit = 48,
+    offset = 0
+  ): Promise<import("./types").PersonFacesResponse> =>
+    apiFetch(
+      `/api/photos/people/${personId}/faces?limit=${limit}&offset=${offset}`
+    ),
+
   mergePeople: (source_ids: number[], target_id: number): Promise<PhotoPerson> =>
     apiFetch("/api/photos/people/merge", {
       method: "POST",
@@ -658,4 +667,68 @@ export const photosApi = {
       body: JSON.stringify({ photo_ids }),
       timeoutMs: 180_000,
     }),
+
+  semanticSearch: (
+    q: string,
+    limit = 48
+  ): Promise<{
+    query: string;
+    model: string;
+    visual_ready: boolean;
+    indexed: number;
+    total: number;
+    results: Array<{ item: PhotoItem; score: number; match_pct: number; reasons: string[] }>;
+  }> =>
+    apiFetch(`/api/photos/semantic-search?q=${encodeURIComponent(q)}&limit=${limit}`),
+
+  listAlbumShares: (
+    albumId: number
+  ): Promise<{
+    shares: Array<{
+      token: string;
+      album_id: number;
+      label: string;
+      expires_at: string;
+      created_at: string;
+      revoked: boolean;
+      share_hash: string;
+    }>;
+  }> => apiFetch(`/api/photos/albums/${albumId}/shares`),
+
+  createAlbumShare: (
+    albumId: number,
+    payload: { label?: string; expires_in_days?: number | null }
+  ): Promise<{
+    token: string;
+    album_id: number;
+    label: string;
+    expires_at: string;
+    created_at: string;
+    revoked: boolean;
+    share_hash: string;
+  }> =>
+    apiFetch(`/api/photos/albums/${albumId}/shares`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+
+  revokeAlbumShare: (albumId: number, token: string): Promise<{ ok: boolean }> =>
+    apiFetch(`/api/photos/albums/${albumId}/shares/${encodeURIComponent(token)}`, {
+      method: "DELETE",
+    }),
+
+  getSharedAlbum: (
+    token: string
+  ): Promise<{
+    album: {
+      id: number;
+      name: string;
+      description: string;
+      label: string;
+      photo_count: number;
+      expires_at: string;
+    };
+    photos: PhotoItem[];
+  }> => apiFetch(`/api/photos/shared/${encodeURIComponent(token)}`),
 };

@@ -10,6 +10,7 @@ from .database import get_connection, get_core_settings
 
 _WEATHER_CACHE: Dict[str, Tuple[float, Dict[str, Any]]] = {}
 _WEATHER_TTL_SEC = 600.0
+_MAX_WEATHER_ENTRIES = 64
 _WEATHER_HEADERS = {"User-Agent": "Credenza/1.0 (DeskCompanion)"}
 _IP_LOC_CACHE: Optional[Tuple[float, Dict[str, Any]]] = None
 _IP_LOC_TTL_SEC = 1800.0
@@ -479,5 +480,14 @@ def get_desk_weather(
         "updated_at": datetime.now(timezone.utc).isoformat(),
         "source": "Open-Meteo",
     }
+    expired = [
+        k for k, (ts, _) in _WEATHER_CACHE.items()
+        if (now_mono - ts) >= _WEATHER_TTL_SEC
+    ]
+    for k in expired:
+        _WEATHER_CACHE.pop(k, None)
+    while len(_WEATHER_CACHE) >= _MAX_WEATHER_ENTRIES and cache_key not in _WEATHER_CACHE:
+        oldest_key = min(_WEATHER_CACHE, key=lambda k: _WEATHER_CACHE[k][0])
+        _WEATHER_CACHE.pop(oldest_key, None)
     _WEATHER_CACHE[cache_key] = (now_mono, payload)
     return DeskWeatherResponse(**payload)

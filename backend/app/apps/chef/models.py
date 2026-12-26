@@ -128,6 +128,8 @@ class RecipeItem(BaseModel):
     rating: Optional[int] = None
     cook_count: int = 0
     last_cooked_at: Optional[str] = None
+    pantry_match_pct: Optional[int] = None
+    pantry_missing_count: Optional[int] = None
     created_at: str
     updated_at: str
     logs: List[CookLogItem] = Field(default_factory=list)
@@ -277,9 +279,15 @@ class TonightMatchRequest(BaseModel):
     scope: str = "all"
     favorite_only: bool = False
     use_pantry: bool = True
+    include_staples: bool = True
+    pantry_first: bool = False
+    max_missing: Optional[int] = Field(default=None, ge=0, le=20)
+    prioritize_expiring: bool = False
     include_ai: bool = True
     skip_vault: bool = False
     include_curated_lists: bool = True
+    dinners_only: bool = True
+    shuffle: bool = False
 
 
 class PhotoBatchStartRequest(BaseModel):
@@ -350,6 +358,7 @@ class MealPlanToGroceriesRequest(BaseModel):
 
 class AddRecipeGroceriesRequest(BaseModel):
     servings: Optional[int] = Field(default=None, ge=1, le=48)
+    missing_only: bool = False
 
 
 class DatasetPreviewRequest(BaseModel):
@@ -469,6 +478,8 @@ class PantryItemCreate(BaseModel):
     sugar_g: Optional[float] = None
     sodium_mg: Optional[float] = None
     nutrition_source: str = ""
+    canonical_ingredient: Optional[str] = None
+    is_cooking_ingredient: Optional[bool] = None
     auto_nutrition: bool = True
     expires_on: Optional[str] = None
     notes: str = ""
@@ -491,6 +502,8 @@ class PantryItemUpdate(BaseModel):
     sugar_g: Optional[float] = None
     sodium_mg: Optional[float] = None
     nutrition_source: Optional[str] = None
+    canonical_ingredient: Optional[str] = None
+    is_cooking_ingredient: Optional[bool] = None
     expires_on: Optional[str] = None
     notes: Optional[str] = None
 
@@ -513,6 +526,8 @@ class PantryItem(BaseModel):
     sugar_g: Optional[float] = None
     sodium_mg: Optional[float] = None
     nutrition_source: str = ""
+    canonical_ingredient: str = ""
+    is_cooking_ingredient: bool = True
     expires_on: str = ""
     days_until_expiry: Optional[int] = None
     expiry_status: str = "none"
@@ -569,6 +584,8 @@ class BarcodeStockRequest(BaseModel):
     sugar_g: Optional[float] = None
     sodium_mg: Optional[float] = None
     nutrition_source: str = ""
+    canonical_ingredient: Optional[str] = None
+    is_cooking_ingredient: Optional[bool] = None
     expires_on: Optional[str] = None
     notes: str = ""
     remember_barcode: bool = True

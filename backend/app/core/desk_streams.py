@@ -40,6 +40,24 @@ class DeskLiveStreamResolveResponse(BaseModel):
 
 _DESK_STREAM_CACHE: Dict[str, Tuple[float, DeskLiveStreamResolveResponse]] = {}
 _DESK_STREAM_CACHE_TTL_SEC = 900
+_MAX_DESK_STREAM_ENTRIES = 64
+
+
+def _store_desk_stream_cache(
+    cache_key: str,
+    now: float,
+    result: DeskLiveStreamResolveResponse,
+) -> None:
+    expired = [
+        k for k, (ts, _) in _DESK_STREAM_CACHE.items()
+        if (now - ts) >= _DESK_STREAM_CACHE_TTL_SEC
+    ]
+    for k in expired:
+        _DESK_STREAM_CACHE.pop(k, None)
+    while len(_DESK_STREAM_CACHE) >= _MAX_DESK_STREAM_ENTRIES and cache_key not in _DESK_STREAM_CACHE:
+        oldest_key = min(_DESK_STREAM_CACHE, key=lambda k: _DESK_STREAM_CACHE[k][0])
+        _DESK_STREAM_CACHE.pop(oldest_key, None)
+    _DESK_STREAM_CACHE[cache_key] = (now, result)
 _YT_HEADERS = {
     "User-Agent": (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -381,7 +399,7 @@ def resolve_youtube_live_stream(
             is_live=is_live,
             source=source_tag,
         )
-        _DESK_STREAM_CACHE[cache_key] = (now, result)
+        _store_desk_stream_cache(cache_key, now, result)
         return result
 
     if channel_id:
@@ -395,7 +413,7 @@ def resolve_youtube_live_stream(
             is_live=True,
             source=source_tag,
         )
-        _DESK_STREAM_CACHE[cache_key] = (now, result)
+        _store_desk_stream_cache(cache_key, now, result)
         return result
 
     raise HTTPException(

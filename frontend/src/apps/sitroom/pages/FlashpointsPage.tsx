@@ -7,6 +7,7 @@ import {
   ExternalLink,
   FileText,
   Flame,
+  FolderOpen,
   Globe,
   MapPin,
   Plane,
@@ -31,11 +32,14 @@ import {
   sitroomApi,
 } from "../api";
 import { BriefcaseSettingsTab } from "../components/BriefcaseSettingsTab";
+import { ConvergenceAlertsStrip } from "../components/ConvergenceAlertsStrip";
 import { GlobalBriefCard } from "../components/GlobalBriefCard";
 import { MarketImpactStrip } from "../components/MarketImpactStrip";
 import { PredictionMarketsPanel } from "../components/PredictionMarketsPanel";
 import { ThreatCrossCheckPanel } from "../components/ThreatCrossCheckPanel";
+import { DossiersPage } from "./DossiersPage";
 import type {
+  ConvergenceResponse,
   EmergingTheaterCandidate,
   FlashpointsResponse,
   GlobalBriefResponse,
@@ -47,7 +51,7 @@ import type {
 } from "../types";
 import type { SitRoomRefreshHandle } from "../useSitRoomRefresh";
 
-export type DeskSectionTab = "brief" | "threats" | "telemetry" | "settings";
+export type DeskSectionTab = "brief" | "threats" | "dossiers" | "telemetry" | "settings";
 
 interface Props {
   initialTab?: DeskSectionTab;
@@ -80,6 +84,7 @@ export const FlashpointsPage: React.FC<Props> = ({
   const [customBusy, setCustomBusy] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [telemetryPulse, setTelemetryPulse] = useState<TelemetryPulseResponse | null>(null);
+  const [convergence, setConvergence] = useState<ConvergenceResponse | null>(null);
   const [activeTab, setActiveTab] = useState<DeskSectionTab>(initialTab);
   const [expandedTheater, setExpandedTheater] = useState<string | null>(null);
 
@@ -101,7 +106,7 @@ export const FlashpointsPage: React.FC<Props> = ({
 
   const loadData = useCallback(async () => {
     const myReqId = ++reqIdRef.current;
-    const [fp, mk, pm, gb, tr, ccOv, tp] = await Promise.all([
+    const [fp, mk, pm, gb, tr, ccOv, tp, conv] = await Promise.all([
       sitroomApi.getFlashpoints(false),
       sitroomApi.getMarketImpact(false),
       sitroomApi.getPredictionMarkets("all", 14, false).catch(() => null),
@@ -109,6 +114,7 @@ export const FlashpointsPage: React.FC<Props> = ({
       sitroomApi.getLocalTriage().catch(() => ({ triage: null })),
       sitroomApi.getThreatCrossCheckOverview(false).catch(() => null),
       sitroomApi.getTelemetryPulse("global", false).catch(() => null),
+      sitroomApi.getConvergence("global").catch(() => null),
     ]);
     if (myReqId !== reqIdRef.current) return;
     setRadar(fp);
@@ -118,6 +124,7 @@ export const FlashpointsPage: React.FC<Props> = ({
     setHasGeminiKey(Boolean(gb.has_gemini_key));
     setEmerging(tr?.triage?.emerging_theaters ?? []);
     if (tp) setTelemetryPulse(tp);
+    if (conv) setConvergence(conv);
     if (ccOv) {
       setGlobalCrossCheck(ccOv.global_check);
       const map: Record<string, TheaterCrossCheckCompact> = {};
@@ -291,6 +298,11 @@ export const FlashpointsPage: React.FC<Props> = ({
             ),
           },
           {
+            id: "dossiers",
+            label: "Dossiers",
+            icon: <FolderOpen className="w-3.5 h-3.5" />,
+          },
+          {
             id: "telemetry",
             label: "Physical & Filings",
             badge: (
@@ -342,6 +354,11 @@ export const FlashpointsPage: React.FC<Props> = ({
 
       {activeTab === "brief" && (
         <div className="relative isolate z-0 space-y-4">
+          <ConvergenceAlertsStrip
+            alerts={convergence?.alerts ?? []}
+            baselinesTracked={convergence?.baselines_tracked ?? 0}
+            onLocateTheater={onLocateOnMap}
+          />
           {/* 4-Cell Command HUD */}
           <div className="bg-[#0d1424] border border-slate-800 rounded-xl overflow-hidden">
             <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 divide-y sm:divide-y-0 xl:divide-x divide-slate-800/80">
@@ -1055,6 +1072,12 @@ export const FlashpointsPage: React.FC<Props> = ({
               </div>
             </div>
           </div>
+        </div>
+      )}
+
+      {activeTab === "dossiers" && (
+        <div className="relative isolate z-0">
+          <DossiersPage onLocateOnMap={onLocateOnMap} />
         </div>
       )}
 

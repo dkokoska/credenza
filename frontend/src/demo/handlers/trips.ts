@@ -1119,5 +1119,22 @@ export function handleTripsDemoRequest(req: DemoParsedRequest): unknown | undefi
     }
   }
 
+  if (path === "/api/trips/footprint" && method === "GET") {
+    return {
+      stats: { us_states_visited: 6, us_states_total: 50, countries_visited: 1, total_places: 4, total_gps_photos: 214, est_miles_traveled: 1840 },
+      us_states: [
+        { code: "MA", name: "Massachusetts", lat: 42.23, lon: -71.53, visited: true, sources: ["trip", "photo"], is_manual: false, years: [2025] },
+        { code: "FL", name: "Florida", lat: 27.77, lon: -81.69, visited: true, sources: ["photo"], is_manual: false, years: [2024] },
+        { code: "CA", name: "California", lat: 36.12, lon: -119.68, visited: true, sources: ["manual"], is_manual: true, years: [2023] },
+      ],
+      countries: [{ code: "BS", name: "Bahamas", sources: ["photo"], photo_count: 28, trip_count: 0, is_manual: false }],
+      places: [{ id: "geo:42.25:-71.00", label: "Boston, MA", lat: 42.36, lon: -71.06, region_code: "MA", photo_count: 64, trip_ids: [], trip_titles: [], years: [2025], sample_thumbs: [], sources: ["photo"] }],
+      by_year: [{ year: 2025, photos: 64, trips: 1, states_count: 1, states: ["MA"] }],
+    };
+  }
+  if (path.startsWith("/api/trips/footprint/manual")) {
+    return { ok: true, code: "CA", kind: "us_state", name: "California" };
+  }
+
   return { ok: true };
 }

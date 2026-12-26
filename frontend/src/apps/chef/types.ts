@@ -63,6 +63,8 @@ export interface RecipeItem {
   rating?: number | null;
   cook_count: number;
   last_cooked_at?: string | null;
+  pantry_match_pct?: number | null;
+  pantry_missing_count?: number | null;
   created_at: string;
   updated_at: string;
   logs?: CookLogItem[];
@@ -199,6 +201,8 @@ export interface PantryItem {
   sugar_g?: number | null;
   sodium_mg?: number | null;
   nutrition_source?: string;
+  canonical_ingredient?: string;
+  is_cooking_ingredient?: boolean;
   expires_on: string;
   days_until_expiry?: number | null;
   expiry_status: "expired" | "soon" | "fresh" | "none" | string;
@@ -213,8 +217,50 @@ export interface TonightVaultMatch {
   matched_count: number;
   matched_ingredients: string[];
   pantry_matched?: string[];
+  staple_matched?: string[];
+  expiring_matched?: string[];
   missing_ingredients: string[];
   missing_count?: number;
+}
+
+export interface SimilarRecipeMatch {
+  recipe: RecipeItem;
+  similarity_score: number;
+  shared_ingredients: string[];
+  reason: string;
+  match_pct: number;
+  missing_count: number;
+  missing_ingredients: string[];
+}
+
+export interface SimilarRecipesResponse {
+  source_recipe_id: number;
+  source_title: string;
+  similar: SimilarRecipeMatch[];
+}
+
+export interface RecipePantryCheckIngredient {
+  item: string;
+  optional: boolean;
+  status: "pantry" | "staple" | "missing" | string;
+  matched_pantry_id?: number | null;
+  matched_item_name: string;
+  matched_canonical: string;
+  matched_location: string;
+  expiry_status: string;
+}
+
+export interface RecipePantryCheckResponse {
+  recipe_id: number;
+  total_required: number;
+  have_count: number;
+  missing_count: number;
+  match_pct: number;
+  pantry_matched: string[];
+  staple_matched: string[];
+  expiring_matched: string[];
+  missing_ingredients: string[];
+  ingredients: RecipePantryCheckIngredient[];
 }
 
 export interface TonightAiSuggestion {

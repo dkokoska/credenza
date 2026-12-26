@@ -47,10 +47,37 @@ _JOB_EXEC_LOCKS: Dict[str, threading.Lock] = {}
 _HYDRATED_DB_KEY: Optional[str] = None
 
 # Dedicated lane executors keep fast-lane polling isolated from long Batch/GPU work
-_FAST_LANE_EXECUTOR = ThreadPoolExecutor(max_workers=4, thread_name_prefix="credenza-fast")
-_BATCH_GPU_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="credenza-batch-gpu")
+_EXECUTOR_LOCK = threading.Lock()
+_FAST_LANE_EXECUTOR: Optional[ThreadPoolExecutor] = None
+_BATCH_GPU_EXECUTOR: Optional[ThreadPoolExecutor] = None
 _BATCH_GPU_SERIAL_LOCK = threading.Lock()
 _ACTIVE_BATCH_GPU_JOB: Optional[str] = None
+
+
+def _get_lane_executor(lane: str) -> ThreadPoolExecutor:
+    global _FAST_LANE_EXECUTOR, _BATCH_GPU_EXECUTOR
+    with _EXECUTOR_LOCK:
+        if lane == "batch_gpu":
+            if _BATCH_GPU_EXECUTOR is None:
+                _BATCH_GPU_EXECUTOR = ThreadPoolExecutor(
+                    max_workers=1, thread_name_prefix="credenza-batch-gpu"
+                )
+            return _BATCH_GPU_EXECUTOR
+        if _FAST_LANE_EXECUTOR is None:
+            _FAST_LANE_EXECUTOR = ThreadPoolExecutor(
+                max_workers=4, thread_name_prefix="credenza-fast"
+            )
+        return _FAST_LANE_EXECUTOR
+
+
+def _shutdown_lane_executors() -> None:
+    global _FAST_LANE_EXECUTOR, _BATCH_GPU_EXECUTOR
+    with _EXECUTOR_LOCK:
+        executors = [ex for ex in (_FAST_LANE_EXECUTOR, _BATCH_GPU_EXECUTOR) if ex is not None]
+        _FAST_LANE_EXECUTOR = None
+        _BATCH_GPU_EXECUTOR = None
+    for ex in executors:
+        ex.shutdown(wait=False, cancel_futures=True)
 
 _WAKEUP_LOCK = threading.Lock()
 _WAKEUP_SUBSCRIBERS: List[Tuple[asyncio.AbstractEventLoop, asyncio.Event]] = []
@@ -81,9 +108,9 @@ def _active_credenza_alpha_lease() -> Optional[Dict[str, Any]]:
 
 def _touch_credenza_alpha_lease_safe() -> None:
     try:
-        from .runtime_scope import is_alpha_standalone
+        from .runtime_scope import is_alpha_standalone, is_briefcase_standalone
 
-        if is_alpha_standalone():
+        if is_alpha_standalone() or is_briefcase_standalone():
             return
         from ..apps.stocks import db as stocks_db
 
@@ -94,9 +121,9 @@ def _touch_credenza_alpha_lease_safe() -> None:
 
 def _release_credenza_alpha_lease_safe() -> None:
     try:
-        from .runtime_scope import is_alpha_standalone
+        from .runtime_scope import is_alpha_standalone, is_briefcase_standalone
 
-        if is_alpha_standalone():
+        if is_alpha_standalone() or is_briefcase_standalone():
             return
         from ..apps.stocks import db as stocks_db
 
@@ -807,10 +834,17 @@ def execute_job_sync(
 ) -> Dict[str, Any]:
     """Run a single background job synchronously with telemetry and contention checks."""
     global _ACTIVE_BATCH_GPU_JOB
-    from .runtime_scope import ALPHA_ALLOWED_JOB_IDS, is_alpha_standalone
+    from .runtime_scope import (
+        ALPHA_ALLOWED_JOB_IDS,
+        BRIEFCASE_ALLOWED_JOB_IDS,
+        is_alpha_standalone,
+        is_briefcase_standalone,
+    )
 
     if is_alpha_standalone() and job_id not in ALPHA_ALLOWED_JOB_IDS:
         raise ValueError(f"Background job '{job_id}' is not available in Standalone Alpha.")
+    if is_briefcase_standalone() and job_id not in BRIEFCASE_ALLOWED_JOB_IDS:
+        raise ValueError(f"Background job '{job_id}' is not available in Standalone Briefcase.")
     job_def = get_registered_job(job_id)
     if job_def is None:
         raise KeyError(f"Unknown background job '{job_id}'.")
@@ -1103,7 +1137,7 @@ async def _job_loop(job_id: str) -> None:
             is_startup = False
             _update_telemetry(job_id, next_run_at=None)
             job_def = get_registered_job(job_id)
-            executor = _BATCH_GPU_EXECUTOR if (job_def and job_def.lane == "batch_gpu") else _FAST_LANE_EXECUTOR
+            executor = _get_lane_executor(job_def.lane if job_def else "fast")
             result = await loop.run_in_executor(executor, lambda: execute_job_sync(job_id, manual=False))
             status_val = result.get("status")
             if status_val == "deferred":
@@ -1137,10 +1171,10 @@ def start_background_scheduler() -> List[asyncio.Task]:
     except Exception:
         logger.exception("Failed initial job telemetry hydration")
     tasks = [asyncio.create_task(_job_loop(job.id)) for job in list_registered_jobs()]
-    from .runtime_scope import is_alpha_standalone
+    from .runtime_scope import is_alpha_standalone, is_briefcase_standalone
 
     testing_mode = os.environ.get("CREDENZA_TESTING", "").strip().lower() in ("1", "true", "yes")
-    if not is_alpha_standalone() and not testing_mode:
+    if not is_alpha_standalone() and not is_briefcase_standalone() and not testing_mode:
         tasks.append(asyncio.create_task(_credenza_alpha_lease_loop()))
     return tasks
 
@@ -1155,3 +1189,4 @@ async def stop_background_scheduler(tasks: List[asyncio.Task]) -> None:
         except asyncio.CancelledError:
             pass
     _release_credenza_alpha_lease_safe()
+    _shutdown_lane_executors()

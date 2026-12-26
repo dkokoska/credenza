@@ -248,6 +248,14 @@ export const api = {
     request<StockMemoResponse | null>(
       `/api/ai/memo/${encodeURIComponent(symbol)}?lens=${encodeURIComponent(lens)}`
     ),
+  getStockMemoStatus: (symbol: string, lens: string = "balanced") =>
+    request<{
+      symbol: string;
+      lens: string;
+      running: boolean;
+      started_at: string | null;
+      elapsed_sec: number | null;
+    }>(`/api/ai/memo/${encodeURIComponent(symbol)}/status?lens=${encodeURIComponent(lens)}`),
   generateStockMemo: (symbol: string, force_refresh = false, lens: string = "balanced") =>
     request<StockMemoResponse>(`/api/ai/memo/${encodeURIComponent(symbol)}`, {
       method: "POST",
@@ -412,6 +420,8 @@ export const api = {
     request<PortfolioHistoryResponse>(
       `/api/portfolio/history?period=${encodeURIComponent(period)}&mode=${encodeURIComponent(mode)}`
     ),
+  getPortfolioXray: () =>
+    request<import("./types").PortfolioXrayResponse>("/api/portfolio/xray"),
   importPortfolioCsv: (payload: {
     csv_text: string;
     mode?: "upsert" | "replace";

@@ -291,6 +291,24 @@ export const DailyBriefingPage: React.FC<Props> = ({ onNavigateHash }) => {
   const toolsPopoverRef = useRef<HTMLDivElement | null>(null);
   const [quickTaskTitle, setQuickTaskTitle] = useState("");
   const [creatingTask, setCreatingTask] = useState(false);
+  const [familyMode, setFamilyMode] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem("credenza_frontpage_family_mode") === "1";
+    } catch {
+      return false;
+    }
+  });
+  const toggleFamilyMode = () => {
+    setFamilyMode((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem("credenza_frontpage_family_mode", next ? "1" : "0");
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
 
   // Spoken briefing player state
   const [audioOpen, setAudioOpen] = useState(false);
@@ -934,7 +952,9 @@ export const DailyBriefingPage: React.FC<Props> = ({ onNavigateHash }) => {
       <header className="space-y-1.5">
         <div className="broadsheet-double-rule grid grid-cols-1 lg:grid-cols-12 items-end gap-2.5 pb-2.5">
           <div className="lg:col-span-3 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] uppercase tracking-[0.14em] text-slate-400">
-            <span className="font-semibold text-amber-300/90">{editionLabel}</span>
+            <span className="font-semibold text-amber-300/90">
+              {familyMode ? "Family Edition" : editionLabel}
+            </span>
             <span className="text-slate-600">·</span>
             <span className="text-slate-200 font-medium normal-case tracking-normal">
               {meta?.date_label || "Today"}
@@ -966,12 +986,30 @@ export const DailyBriefingPage: React.FC<Props> = ({ onNavigateHash }) => {
               </h1>
             </div>
             <p className="font-broadsheet-body text-[11px] italic text-slate-400">
-              “All the Signal Fit to Command” · Personal Broadsheet
+              {familyMode
+                ? "Home & Family Broadsheet · Photos, Kitchen, Games, Sports & Trips"
+                : "“All the Signal Fit to Command” · Personal Broadsheet"}
             </p>
           </div>
 
           <div className="lg:col-span-3 flex flex-wrap items-center lg:justify-end gap-1.5 no-print">
-            {meta?.alpha_locked && (
+            <button
+              type="button"
+              onClick={toggleFamilyMode}
+              title={
+                familyMode
+                  ? "Showing Family Edition (hides Markets, Alpha & OSINT Wire) — click for Full Edition"
+                  : "Switch to Family Edition (Photos, Kitchen, Games, Sports & Trips)"
+              }
+              className={`inline-flex items-center gap-1 border px-2 py-1 text-[11px] font-semibold transition ${
+                familyMode
+                  ? "border-emerald-400/60 bg-emerald-500/20 text-emerald-200"
+                  : "border-slate-700/80 bg-[#0d1424] text-slate-300 hover:border-emerald-500/50 hover:text-emerald-200"
+              }`}
+            >
+              <span>{familyMode ? "Family" : "Full"}</span>
+            </button>
+            {!familyMode && meta?.alpha_locked && (
               <button
                 type="button"
                 onClick={() => onNavigateHash("#/home")}
@@ -1063,7 +1101,7 @@ export const DailyBriefingPage: React.FC<Props> = ({ onNavigateHash }) => {
                       Metis Quick-Bar
                     </span>
                     <kbd className="font-mono text-[9.5px] px-1 bg-slate-900 border border-slate-700 text-slate-400">
-                      Ctrl+K
+                      Ctrl+Shift+K
                     </kbd>
                   </button>
                   <button
@@ -1088,6 +1126,7 @@ export const DailyBriefingPage: React.FC<Props> = ({ onNavigateHash }) => {
       </header>
 
       {/* 2. Unified Market Tape & Desk Status Rule */}
+      {!familyMode && (
       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 border-b border-slate-800/90 pb-2 text-[11px]">
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
           {alpha?.locked ? (
@@ -1208,6 +1247,7 @@ export const DailyBriefingPage: React.FC<Props> = ({ onNavigateHash }) => {
           </button>
         </div>
       </div>
+      )}
 
       {statusMsg && (
         <div className="border-l-2 border-emerald-400 bg-emerald-950/30 px-3.5 py-2 text-xs text-emerald-200">
@@ -1468,7 +1508,12 @@ export const DailyBriefingPage: React.FC<Props> = ({ onNavigateHash }) => {
                 <div className="space-y-2">
                   <button
                     type="button"
-                    onClick={() => onNavigateHash("#/photos/timeline")}
+                    onClick={() => {
+                      const ym = (photos.featured?.captured_date || "").slice(0, 7);
+                      const params = new URLSearchParams({ id: String(photos.featured!.id) });
+                      if (/^\d{4}-\d{2}$/.test(ym)) params.set("ym", ym);
+                      onNavigateHash(`#/photos/timeline?${params.toString()}`);
+                    }}
                     className="w-full block text-left group p-1.5 border border-slate-600/80 bg-[#0f172a] ring-1 ring-inset ring-amber-400/20 shadow-[0_8px_24px_rgba(0,0,0,0.45)] hover:border-amber-400/55 transition-colors overflow-hidden"
                   >
                     {!photoImgFailed ? (
@@ -1809,8 +1854,9 @@ export const DailyBriefingPage: React.FC<Props> = ({ onNavigateHash }) => {
           </section>
 
           {/* Spread 3: Sub-Grid Dispatches (World Wire + Theater Ledger | What's News · Metis) */}
-          <div className="border-t border-slate-700 pt-5 grid grid-cols-1 md:grid-cols-2 gap-6 md:divide-x md:divide-slate-800/90">
+          <div className={`border-t border-slate-700 pt-5 grid grid-cols-1 gap-6 ${familyMode ? "" : "md:grid-cols-2 md:divide-x md:divide-slate-800/90"}`}>
             {/* World & OSINT Wire + Theater Ledger */}
+            {!familyMode && (
             <section className="space-y-4">
               <div className="space-y-3">
                 <div className="flex items-center justify-between border-b border-slate-800 pb-1.5">
@@ -1930,9 +1976,10 @@ export const DailyBriefingPage: React.FC<Props> = ({ onNavigateHash }) => {
                 )}
               </div>
             </section>
+            )}
 
             {/* What's News (Metis Nudges + Reminders & To-Dos) */}
-            <section className="md:pl-6 space-y-4">
+            <section className={`${familyMode ? "" : "md:pl-6"} space-y-4`}>
               <div className="space-y-3">
                 <div className="flex items-center justify-between border-b border-slate-800 pb-1.5">
                   <div className="flex items-center gap-1.5 text-[10.5px] font-bold uppercase tracking-[0.16em] text-indigo-300">
@@ -2094,6 +2141,7 @@ export const DailyBriefingPage: React.FC<Props> = ({ onNavigateHash }) => {
         {/* RIGHT OPINION, MARKETS & LIFESTYLE RAIL (4 cols) */}
         <div className="lg:col-span-4 lg:pl-6 space-y-6">
           {/* Markets & Portfolio (Hairline Financial Ledger) */}
+          {!familyMode && (
           <section className="space-y-3">
             <div className="flex items-center justify-between border-b border-slate-700 pb-1.5">
               <div className="flex items-center gap-1.5 text-[10.5px] font-bold uppercase tracking-[0.16em] text-cyan-300">
@@ -2298,9 +2346,10 @@ export const DailyBriefingPage: React.FC<Props> = ({ onNavigateHash }) => {
               </div>
             )}
           </section>
+          )}
 
           {/* The Parlor · NYT Games-Style Daily Diversions */}
-          <section className="space-y-2.5 pt-4 border-t border-slate-800">
+          <section className={`space-y-2.5 ${familyMode ? "" : "pt-4 border-t border-slate-800"}`}>
             <div className="flex items-center justify-between border-b border-slate-700 pb-1.5">
               <div className="flex items-center gap-1.5 text-[10.5px] font-bold uppercase tracking-[0.16em] text-emerald-300">
                 <Gamepad2 className="h-3.5 w-3.5" />

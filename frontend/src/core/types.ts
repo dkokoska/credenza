@@ -1083,3 +1083,132 @@ export interface SystemVitalsResponse {
   network: SystemNetworkVitals | null;
   ollama: SystemOllamaNodeVitals | null;
 }
+
+export interface OmnisearchResultItem {
+  id: string;
+  kind: string;
+  app_id: string;
+  title: string;
+  subtitle: string;
+  badge: string;
+  hash: string;
+  action?: string;
+  meta?: Record<string, unknown>;
+}
+
+export interface OmnisearchResponse {
+  query: string;
+  alpha_unlocked: boolean;
+  results: OmnisearchResultItem[];
+  counts: Record<string, number>;
+}
+
+export interface QuickActionResponse {
+  ok: boolean;
+  action: string;
+  message: string;
+  [key: string]: unknown;
+}
+
+export interface ClipItem {
+  id: number;
+  url: string;
+  domain: string;
+  title: string;
+  excerpt: string;
+  image_url: string;
+  note: string;
+  clip_type: string;
+  suggested_app: string;
+  tags: string[];
+  routed_to: string;
+  routed_ref: string;
+  archived: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ClipRouteResponse {
+  clip: ClipItem;
+  navigate_hash: string;
+  prefill_url?: string;
+  prefill_query?: string;
+  message: string;
+}
+
+export interface BackupVaultConfig {
+  enabled: boolean;
+  backup_dir: string;
+  daily_keep: number;
+  weekly_keep: number;
+  include_catalogs: boolean;
+  rsync_target: string;
+  interval_hours: number;
+  last_run_at: string;
+  last_status: string;
+  last_error: string;
+  last_snapshot_id: string;
+  last_rsync_status: string;
+}
+
+export interface BackupDatabaseInfo {
+  name: string;
+  path: string;
+  size_bytes: number;
+  tier: "active" | "catalog" | string;
+}
+
+export interface BackupSnapshotFile {
+  name: string;
+  tier: string;
+  raw_bytes: number;
+  gz_bytes: number;
+  sha256: string;
+  integrity: string;
+}
+
+export interface BackupSnapshotSummary {
+  snapshot_id: string;
+  created_at: string;
+  include_catalogs: boolean;
+  total_raw_bytes: number;
+  total_gz_bytes: number;
+  integrity_ok: boolean;
+  files: BackupSnapshotFile[];
+  pruned?: string[];
+  rsync_status?: string;
+}
+
+export interface BackupVaultStatusResponse {
+  config: BackupVaultConfig;
+  databases: BackupDatabaseInfo[];
+  active_db_bytes: number;
+  catalog_db_bytes: number;
+  snapshots: BackupSnapshotSummary[];
+  external_atlas_timer_active?: boolean;
+}
+
+export interface AtlasScraperHealthResponse {
+  configured: boolean;
+  url: string;
+  reachable: boolean;
+  chrome_available: boolean;
+  searxng_reachable: boolean;
+  rsshub_reachable: boolean;
+}
+
+export interface BackupVerifyResponse {
+  snapshot_id: string;
+  ok: boolean;
+  checked_at: string;
+  files: Array<{ name: string; ok: boolean; integrity?: string; sha256_ok?: boolean; error?: string }>;
+}
+
+export interface McpConfigResponse {
+  python_path: string;
+  script_path: string;
+  read_only_config: Record<string, unknown>;
+  read_write_config: Record<string, unknown>;
+  read_only_tools: string[];
+  write_tools: string[];
+}

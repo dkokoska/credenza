@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
-import type { AcledMapPoint, ConflictEvent, MilAirAircraft, PhysicalHazardItem, StrategicSite, TacticalOverlay } from "../types";
+import type { AcledMapPoint, ConflictEvent, GpsJammingZone, MilAirAircraft, PhysicalHazardItem, StrategicSite, TacticalOverlay } from "../types";
 
 type BasemapMode = "tactical" | "canvas" | "satellite";
 
@@ -14,12 +14,14 @@ interface Props {
   overlays?: TacticalOverlay[];
   acledPoints?: AcledMapPoint[];
   milAir?: MilAirAircraft[];
+  gpsJammingZones?: GpsJammingZone[];
   hazards?: PhysicalHazardItem[];
   showIncidents: boolean;
   showSites: boolean;
   showOverlays?: boolean;
   showAcled?: boolean;
   showMilAir?: boolean;
+  showGpsJamming?: boolean;
   showHazards?: boolean;
   selectedId: string | null;
   selectedClusterKey?: string | null;
@@ -78,12 +80,14 @@ export const TacticalMap: React.FC<Props> = ({
   overlays = [],
   acledPoints = [],
   milAir = [],
+  gpsJammingZones = [],
   hazards = [],
   showIncidents,
   showSites,
   showOverlays = true,
   showAcled = true,
   showMilAir = false,
+  showGpsJamming = false,
   showHazards = false,
   selectedId,
   selectedClusterKey = null,
@@ -102,6 +106,7 @@ export const TacticalMap: React.FC<Props> = ({
   const overlaysLayerRef = useRef<L.LayerGroup | null>(null);
   const acledLayerRef = useRef<L.LayerGroup | null>(null);
   const hazardsLayerRef = useRef<L.LayerGroup | null>(null);
+  const gpsJamLayerRef = useRef<L.LayerGroup | null>(null);
   const milAirLayerRef = useRef<L.LayerGroup | null>(null);
   const incidentsLayerRef = useRef<L.LayerGroup | null>(null);
   const sitesLayerRef = useRef<L.LayerGroup | null>(null);
@@ -122,6 +127,7 @@ export const TacticalMap: React.FC<Props> = ({
     const overlaysLayer = L.layerGroup().addTo(map);
     const acledLayer = L.layerGroup().addTo(map);
     const hazardsLayer = L.layerGroup().addTo(map);
+    const gpsJamLayer = L.layerGroup().addTo(map);
     const incidentsLayer = L.layerGroup().addTo(map);
     const sitesLayer = L.layerGroup().addTo(map);
     const milAirLayer = L.layerGroup().addTo(map);
@@ -131,6 +137,7 @@ export const TacticalMap: React.FC<Props> = ({
     overlaysLayerRef.current = overlaysLayer;
     acledLayerRef.current = acledLayer;
     hazardsLayerRef.current = hazardsLayer;
+    gpsJamLayerRef.current = gpsJamLayer;
     milAirLayerRef.current = milAirLayer;
     incidentsLayerRef.current = incidentsLayer;
     sitesLayerRef.current = sitesLayer;
@@ -159,6 +166,9 @@ export const TacticalMap: React.FC<Props> = ({
       tileGroupRef.current = null;
       overlaysLayerRef.current = null;
       acledLayerRef.current = null;
+      hazardsLayerRef.current = null;
+      gpsJamLayerRef.current = null;
+      milAirLayerRef.current = null;
       incidentsLayerRef.current = null;
       sitesLayerRef.current = null;
     };
@@ -501,14 +511,17 @@ export const TacticalMap: React.FC<Props> = ({
     };
 
     for (const ac of milAir) {
-      const color = roleColor(ac.role);
+      const color = ac.gps_degraded ? "#f59e0b" : roleColor(ac.role);
       const deg = ac.heading ?? 0;
       const opacity = ac.on_ground ? "0.55" : "0.95";
+      const halo = ac.gps_degraded
+        ? "border-radius:9999px;box-shadow:0 0 0 2px #f59e0b88,0 0 10px #f59e0b99;"
+        : "";
       const icon = L.divIcon({
         className: "",
         iconSize: [18, 18],
         iconAnchor: [9, 9],
-        html: `<div style="width:18px;height:18px;display:flex;align-items:center;justify-content:center;opacity:${opacity};transform:rotate(${deg}deg);">
+        html: `<div style="width:18px;height:18px;display:flex;align-items:center;justify-content:center;opacity:${opacity};transform:rotate(${deg}deg);${halo}">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="${color}" stroke="#090d16" stroke-width="1.5">
             <polygon points="12,2 20,21 12,16 4,21"/>
           </svg>
@@ -517,6 +530,9 @@ export const TacticalMap: React.FC<Props> = ({
       const marker = L.marker([ac.lat, ac.lon], { icon });
       const altTxt = ac.on_ground ? "Ground" : ac.alt_ft != null ? `${ac.alt_ft.toLocaleString()} ft` : "Alt —";
       const spdTxt = ac.speed_kt != null ? `${Math.round(ac.speed_kt)} kt` : "";
+      const ewTxt = ac.gps_degraded
+        ? `<div style="color:#fbbf24;font-size:10px;font-weight:700;margin-top:2px;">⚠ GPS Degraded (NACp ${ac.nac_p ?? "?"} / NIC ${ac.nic ?? "?"})</div>`
+        : "";
       marker.bindTooltip(
         `<div style="max-width:230px;">
           <div style="font-weight:700;color:${color};font-size:10px;text-transform:uppercase;">
@@ -524,12 +540,48 @@ export const TacticalMap: React.FC<Props> = ({
           </div>
           <div style="font-weight:600;margin-top:1px;">${escHtml(ac.callsign)}${ac.reg ? ` · ${escHtml(ac.reg)}` : ""}</div>
           <div style="color:#94a3b8;font-size:10px;margin-top:2px;">${escHtml(altTxt)}${spdTxt ? ` · ${escHtml(spdTxt)}` : ""}</div>
+          ${ewTxt}
         </div>`,
         { direction: "top", opacity: 0.96, className: "sitroom-tooltip" }
       );
       marker.addTo(layer);
     }
   }, [milAir, showMilAir]);
+
+  useEffect(() => {
+    const layer = gpsJamLayerRef.current;
+    if (!layer) return;
+    layer.clearLayers();
+    if (!showGpsJamming || gpsJammingZones.length === 0) return;
+
+    for (const z of gpsJammingZones) {
+      const color = z.severity === "high" ? "#fb7185" : "#f59e0b";
+      const circle = L.circle([z.lat, z.lon], {
+        radius: z.radius_km * 1000,
+        color,
+        weight: 1.5,
+        dashArray: "5 4",
+        fillColor: color,
+        fillOpacity: z.severity === "high" ? 0.2 : 0.14,
+      });
+      const callsigns = z.sample_callsigns?.length
+        ? `<div style="color:#94a3b8;font-size:10px;margin-top:2px;">Samples: ${escHtml(z.sample_callsigns.join(", "))}</div>`
+        : "";
+      circle.bindTooltip(
+        `<div style="max-width:240px;">
+          <div style="font-weight:700;color:${color};font-size:10px;text-transform:uppercase;">
+            GPS / EW DEGRADATION · ${escHtml(z.severity)}
+          </div>
+          <div style="font-size:11px;margin-top:2px;">
+            <strong>${z.degraded_count}/${z.total_count}</strong> airborne ADS-B degraded (${z.degraded_pct.toFixed(0)}%)
+          </div>
+          ${callsigns}
+        </div>`,
+        { direction: "top", opacity: 0.96, className: "sitroom-tooltip" }
+      );
+      circle.addTo(layer);
+    }
+  }, [gpsJammingZones, showGpsJamming]);
 
   return (
     <div
@@ -617,6 +669,11 @@ export const TacticalMap: React.FC<Props> = ({
         {showMilAir && milAir.length > 0 && (
           <span className="inline-flex items-center gap-1.5">
             <span className="w-2.5 h-2.5 rounded-sm bg-sky-400 inline-block" /> Mil Air ({milAir.length})
+          </span>
+        )}
+        {showGpsJamming && gpsJammingZones.length > 0 && (
+          <span className="inline-flex items-center gap-1.5">
+            <span className="w-2.5 h-2.5 rounded-full border border-dashed border-amber-400 bg-amber-500/20 inline-block" /> GPS Jam ({gpsJammingZones.length})
           </span>
         )}
         {showHazards && hazards.length > 0 && (

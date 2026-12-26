@@ -48,6 +48,7 @@ interface Props {
 
 const PERIODS = ["1W", "1M", "3M", "6M", "1Y", "3Y", "ALL"];
 const SPY_CACHE_TTL_MS = 15 * 60_000;
+const MAX_SPY_CACHE_ENTRIES = 16;
 const spyCandlesCache = new Map<string, { ts: number; data: CandlePoint[] }>();
 const CHART_PREFS_KEY = "alpha_chart_prefs_v1";
 
@@ -458,7 +459,17 @@ export const CandlestickChart: React.FC<Props> = ({
       .then((res) => {
         if (!active) return;
         const candles = res.chart?.candles ?? [];
-        spyCandlesCache.set(pKey, { ts: Date.now(), data: candles });
+        const now = Date.now();
+        for (const [k, v] of spyCandlesCache.entries()) {
+          if (now - v.ts >= SPY_CACHE_TTL_MS) {
+            spyCandlesCache.delete(k);
+          }
+        }
+        if (spyCandlesCache.size >= MAX_SPY_CACHE_ENTRIES && !spyCandlesCache.has(pKey)) {
+          const oldestKey = spyCandlesCache.keys().next().value;
+          if (oldestKey !== undefined) spyCandlesCache.delete(oldestKey);
+        }
+        spyCandlesCache.set(pKey, { ts: now, data: candles });
         setSpyCandles(candles);
       })
       .catch(() => {

@@ -4856,6 +4856,110 @@ def test_scoring_settings_overview_and_change_history(temp_db):
         assert sum(h0["tier_counts"].values()) == d1["current"]["scored_count"]
 
 
+def test_stock_memo_inflight_status_and_deduplication(tmp_path, monkeypatch):
+    import threading
+    import time
+    from fastapi.testclient import TestClient
+    from app import main
+    from app.apps.stocks import ai as stocks_ai
+    from app.apps.stocks import db as stocks_db
+    from app.apps.stocks import schema as stocks_schema
+    from app.core import database as core_db
+
+    core_file = tmp_path / "core_memo.db"
+    alpha_file = tmp_path / "alpha_memo.db"
+    monkeypatch.setattr(core_db, "DB_PATH", core_file)
+    monkeypatch.setattr(stocks_db, "ALPHA_DB_PATH", alpha_file)
+    core_db.init_db(core_file)
+    stocks_db.init_alpha_db(alpha_file)
+
+    conn = stocks_db.get_alpha_connection(alpha_file)
+    conn.execute(
+        "INSERT OR REPLACE INTO stocks (symbol, name, sector, price, composite_score, signal_tier, in_watchlist, is_benchmark) "
+        "VALUES (?, ?, ?, ?, ?, ?, 1, 0)",
+        ("HBAN", "Huntington Bancshares", "Financials", 14.5, 72.0, "Buy"),
+    )
+    conn.commit()
+    conn.close()
+
+    cconn = core_db.get_connection(core_file)
+    core_db.save_core_settings(cconn, {"gemini_api_key": "fake-key-for-test"})
+    cconn.close()
+
+    started = threading.Event()
+    release = threading.Event()
+    call_count = {"n": 0}
+    count_lock = threading.Lock()
+
+    def _fake_impl(c, sym, *, eff_lens, cache_key, local_only=False):
+        with count_lock:
+            call_count["n"] += 1
+        started.set()
+        release.wait(timeout=5.0)
+        return {
+            "symbol": sym,
+            "verdict": "Buy",
+            "conviction": "Medium",
+            "lens": eff_lens,
+            "executive_summary": "Steady regional bank.",
+            "bull_case": ["Solid deposit base"],
+            "bear_case": ["NIM pressure"],
+            "catalyst_watch": ["Earnings"],
+            "entry_timing": "Scale in",
+            "conflict_reconciliation": "Broadly aligned.",
+            "signal_conflicts": None,
+            "model_used": "fake-model",
+            "generated_at": "2026-12-24T15:00:00+00:00",
+        }
+
+    monkeypatch.setattr(stocks_ai, "_generate_stock_memo_impl", _fake_impl)
+
+    results = []
+    errors = []
+
+    def _run_gen():
+        c = stocks_db.get_alpha_connection(alpha_file)
+        try:
+            results.append(stocks_ai.generate_stock_memo(c, "HBAN", force_refresh=True, lens="balanced"))
+        except Exception as exc:
+            errors.append(exc)
+        finally:
+            c.close()
+
+    t1 = threading.Thread(target=_run_gen)
+    t2 = threading.Thread(target=_run_gen)
+    t1.start()
+    assert started.wait(timeout=3.0)
+
+    client = TestClient(main.app)
+    st_running = client.get("/api/ai/memo/HBAN/status?lens=balanced")
+    assert st_running.status_code == 200
+    assert st_running.json()["running"] is True
+    assert st_running.json()["elapsed_sec"] is not None
+
+    # Other lens stays independent
+    st_other = client.get("/api/ai/memo/HBAN/status?lens=tactical_swing")
+    assert st_other.status_code == 200
+    assert st_other.json()["running"] is False
+
+    # Second concurrent call joins the first instead of firing a duplicate LLM request
+    t2.start()
+    time.sleep(0.08)
+    release.set()
+    t1.join(timeout=5.0)
+    t2.join(timeout=5.0)
+
+    assert not errors
+    assert len(results) == 2
+    assert call_count["n"] == 1
+    assert results[0]["symbol"] == "HBAN"
+    assert results[1]["executive_summary"] == "Steady regional bank."
+
+    st_done = client.get("/api/ai/memo/HBAN/status?lens=balanced")
+    assert st_done.status_code == 200
+    assert st_done.json()["running"] is False
+
+
 
 
 

@@ -12,6 +12,7 @@ import { useSitRoomRefresh } from "./useSitRoomRefresh";
 const SETTINGS_TAB_PARAMS = new Set(["settings", "config"]);
 const TELEMETRY_TAB_PARAMS = new Set(["telemetry", "physical"]);
 const THREATS_TAB_PARAMS = new Set(["threats", "signals", "radar", "crosscheck", "odds"]);
+const DOSSIERS_TAB_PARAMS = new Set(["dossiers", "cases"]);
 
 function parseDeskTabFromHash(rawHash: string): DeskSectionTab {
   const [pathPart, qPart] = rawHash.split("?");
@@ -21,6 +22,10 @@ function parseDeskTabFromHash(rawHash: string): DeskSectionTab {
     if (SETTINGS_TAB_PARAMS.has(tab)) return "settings";
     if (TELEMETRY_TAB_PARAMS.has(tab)) return "telemetry";
     if (THREATS_TAB_PARAMS.has(tab)) return "threats";
+    if (DOSSIERS_TAB_PARAMS.has(tab)) return "dossiers";
+  }
+  if (clean === "#/sitroom/dossiers" || clean === "#/sitroom/cases") {
+    return "dossiers";
   }
   if (clean === "#/sitroom/radar" || clean === "#/sitroom/flashpoints") {
     return "threats";

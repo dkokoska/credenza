@@ -906,6 +906,24 @@ class MilAirAircraft(BaseModel):
     squawk: str = ""
     on_ground: bool = False
     theater: str = "global"
+    nac_p: Optional[int] = None
+    nic: Optional[int] = None
+    sil: Optional[int] = None
+    adsb_type: str = ""
+    gps_degraded: bool = False
+
+
+class GpsJammingZone(BaseModel):
+    zone_id: str
+    lat: float
+    lon: float
+    radius_km: int = 120
+    degraded_count: int = 0
+    total_count: int = 0
+    degraded_pct: float = 0.0
+    severity: str = "elevated"
+    theater: str = "global"
+    sample_callsigns: List[str] = Field(default_factory=list)
 
 
 class MilAirResponse(BaseModel):
@@ -913,6 +931,8 @@ class MilAirResponse(BaseModel):
     total: int = 0
     by_theater: Dict[str, int] = Field(default_factory=dict)
     by_role: Dict[str, int] = Field(default_factory=dict)
+    gps_jamming_zones: List[GpsJammingZone] = Field(default_factory=list)
+    gps_degraded_count: int = 0
     degraded: bool = False
     rate_limited: bool = False
     updated_at: str
@@ -996,3 +1016,148 @@ class TelemetryPulseResponse(BaseModel):
     mil_air_total: Optional[int] = None
     mil_air_by_theater: Dict[str, int] = Field(default_factory=dict)
     updated_at: str
+
+
+class ConvergenceSignal(BaseModel):
+    stream: str
+    label: str
+    current: float = 0.0
+    baseline_mean: float = 0.0
+    baseline_samples: int = 0
+    z_score: Optional[float] = None
+    is_cold_start: bool = True
+    detail: str = ""
+
+
+class ConvergenceAlert(BaseModel):
+    theater: str
+    theater_name: str
+    level: str = "ELEVATED"
+    stream_count: int = 0
+    score: int = 0
+    headline: str
+    signals: List[ConvergenceSignal] = Field(default_factory=list)
+    detected_at: str
+
+
+class ConvergenceResponse(BaseModel):
+    alerts: List[ConvergenceAlert] = Field(default_factory=list)
+    baselines_tracked: int = 0
+    streams_evaluated: int = 0
+    updated_at: str
+
+
+class ClusterBriefArticleInput(BaseModel):
+    title: str
+    publisher: str = ""
+    summary: str = ""
+    published_at: str = ""
+    url: str = ""
+    severity: str = "moderate"
+
+
+class ClusterBriefRequest(BaseModel):
+    cluster_key: str = ""
+    theater: str = "global"
+    articles: List[ClusterBriefArticleInput] = Field(default_factory=list)
+    force: bool = False
+
+
+class ClusterBriefResponse(BaseModel):
+    cluster_key: str
+    headline: str
+    corroboration_grade: str = "LOW"
+    source_count: int = 1
+    what_happened: str
+    confirmed_points: List[str] = Field(default_factory=list)
+    disputed_or_unclear: List[str] = Field(default_factory=list)
+    market_angle: str = ""
+    model_used: str = ""
+    cached: bool = False
+    generated_at: str
+
+
+class CaseItemCreate(BaseModel):
+    item_type: str = "article"
+    title: str
+    subtitle: str = ""
+    url: str = ""
+    source: str = ""
+    theater: str = "global"
+    severity: str = "moderate"
+    occurred_at: str = ""
+    metadata: Dict[str, Any] = Field(default_factory=dict)
+    analyst_note: str = ""
+
+
+class CaseItemUpdate(BaseModel):
+    analyst_note: str = ""
+
+
+class CaseItemRecord(BaseModel):
+    id: int
+    case_id: int
+    item_type: str = "article"
+    title: str
+    subtitle: str = ""
+    url: str = ""
+    source: str = ""
+    theater: str = "global"
+    severity: str = "moderate"
+    occurred_at: str = ""
+    metadata: Dict[str, Any] = Field(default_factory=dict)
+    analyst_note: str = ""
+    created_at: str
+
+
+class CaseCreate(BaseModel):
+    title: str
+    theater: str = "global"
+    summary: str = ""
+    notes: str = ""
+
+
+class CaseUpdate(BaseModel):
+    title: Optional[str] = None
+    theater: Optional[str] = None
+    status: Optional[str] = None
+    summary: Optional[str] = None
+    notes: Optional[str] = None
+
+
+class CaseSummary(BaseModel):
+    id: int
+    title: str
+    theater: str = "global"
+    status: str = "active"
+    summary: str = ""
+    notes: str = ""
+    item_count: int = 0
+    has_ai_brief: bool = False
+    ai_model: str = ""
+    ai_generated_at: str = ""
+    latest_item_at: str = ""
+    created_at: str
+    updated_at: str
+
+
+class CaseAiBrief(BaseModel):
+    executive_assessment: str = ""
+    key_findings: List[str] = Field(default_factory=list)
+    corroboration_gaps: List[str] = Field(default_factory=list)
+    timeline: List[str] = Field(default_factory=list)
+    market_implications: List[str] = Field(default_factory=list)
+    next_questions: List[str] = Field(default_factory=list)
+    model_used: str = ""
+    generated_at: str = ""
+    cached: bool = False
+
+
+class CaseDetailResponse(BaseModel):
+    case: CaseSummary
+    items: List[CaseItemRecord] = Field(default_factory=list)
+    ai_brief: Optional[CaseAiBrief] = None
+
+
+class CaseSynthesizeRequest(BaseModel):
+    force: bool = False

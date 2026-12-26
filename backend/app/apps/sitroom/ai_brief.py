@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta, timezone
+import hashlib
 import json
 import os
 import re
@@ -1276,3 +1277,153 @@ def run_local_triage_and_sitreps(conn: sqlite3.Connection, force: bool = True) -
         "global_brief_refreshed": global_brief_refreshed,
         "errors": errors,
     }
+
+
+def synthesize_story_cluster(
+    conn: sqlite3.Connection,
+    *,
+    cluster_key: str = "",
+    theater: str = "global",
+    articles: List[Dict[str, Any]],
+    force: bool = False,
+) -> Dict[str, Any]:
+    """On-demand cached multi-source synthesis for a clustered OSINT story."""
+    clean_articles = [a for a in (articles or []) if str(a.get("title") or "").strip()]
+    if not clean_articles:
+        raise ValueError("At least one article is required to synthesize a cluster brief.")
+
+    if not cluster_key.strip():
+        sig_parts = sorted(
+            f"{str(a.get('url') or '').strip()}|{str(a.get('title') or '').strip().lower()}"
+            for a in clean_articles
+        )
+        cluster_key = hashlib.sha256("\n".join(sig_parts).encode("utf-8")).hexdigest()[:16]
+    cache_key = f"cluster_brief:{cluster_key[:40]}"
+
+    if not force:
+        row = conn.execute(
+            "SELECT payload_json, updated_at FROM sitroom_snapshot_cache WHERE cache_key = ?",
+            (cache_key,),
+        ).fetchone()
+        if row and row["payload_json"]:
+            try:
+                cached = json.loads(row["payload_json"])
+                if isinstance(cached, dict):
+                    cached["cached"] = True
+                    return cached
+            except Exception:
+                pass
+
+    publishers = sorted(
+        {str(a.get("publisher") or "").strip() for a in clean_articles if str(a.get("publisher") or "").strip()}
+    )
+    src_count = max(1, len(publishers) if publishers else len(clean_articles))
+    corroboration_grade = "HIGH" if src_count >= 4 else ("MODERATE" if src_count >= 2 else "LOW")
+    now = datetime.now(timezone.utc).isoformat()
+
+    bullet_lines = []
+    for art in clean_articles[:12]:
+        pub = str(art.get("publisher") or "Unknown").strip()
+        sev = str(art.get("severity") or "moderate").upper()
+        pub_at = str(art.get("published_at") or "")[:16]
+        summ = str(art.get("summary") or "").strip()[:240]
+        bullet_lines.append(
+            f"- [{sev} | {pub} | {pub_at}] {str(art.get('title') or '').strip()}"
+            + (f" — {summ}" if summ else "")
+        )
+
+    prompt = (
+        "You are an OSINT desk editor synthesizing a multi-source story cluster.\n"
+        f"Theater: {theater}\n"
+        f"Distinct publishers: {src_count} ({', '.join(publishers) or 'unlabeled'})\n\n"
+        "Reports in this cluster:\n"
+        + "\n".join(bullet_lines)
+        + "\n\nReturn strict JSON with keys:\n"
+        '- "headline": crisp unified 8-14 word headline\n'
+        '- "what_happened": 2 concise factual sentences strictly grounded in the reports\n'
+        '- "confirmed_points": array of 2-4 facts reported consistently across sources\n'
+        '- "disputed_or_unclear": array of 1-3 unconfirmed, single-source, or conflicting claims\n'
+        '- "market_angle": 1 concise sentence on energy, shipping, defense, or macro relevance (or empty string if none)\n'
+    )
+
+    parsed: Optional[Dict[str, Any]] = None
+    model_used = "deterministic-fallback"
+    try:
+        local_res, local_model = call_local_loaded_json(conn, prompt, timeout=45)
+        if isinstance(local_res, dict) and local_res.get("what_happened"):
+            parsed = local_res
+            model_used = local_model or get_last_llm_model_used() or "local-llm"
+    except Exception:
+        parsed = None
+
+    if parsed is None:
+        try:
+            api_key = require_gemini_key(conn)
+            if api_key:
+                gem_res = call_gemini_json(api_key, prompt, timeout=35)
+                if isinstance(gem_res, dict) and gem_res.get("what_happened"):
+                    parsed = gem_res
+                    model_used = get_last_llm_model_used() or "gemini"
+        except Exception:
+            parsed = None
+
+    if parsed is None:
+        lead_title = str(clean_articles[0].get("title") or "").strip()
+        pub_label = ", ".join(publishers[:4]) if publishers else "multiple feeds"
+        what_happened = (
+            f"{src_count} source(s) ({pub_label}) are covering: {lead_title}. "
+            + (
+                "Multiple outlets independently align on the core headline."
+                if src_count >= 2
+                else "Single-source reporting; await independent corroboration."
+            )
+        )
+        confirmed = [
+            f"{str(a.get('publisher') or 'Source')}: {str(a.get('title') or '').strip()}"
+            for a in clean_articles[:3]
+        ]
+        disputed = (
+            ["Specific casualty, damage, or attribution details may differ across outlets."]
+            if src_count >= 2
+            else ["Single-source report — not yet independently corroborated."]
+        )
+        payload = {
+            "cluster_key": cluster_key,
+            "headline": lead_title,
+            "corroboration_grade": corroboration_grade,
+            "source_count": src_count,
+            "what_happened": what_happened,
+            "confirmed_points": confirmed,
+            "disputed_or_unclear": disputed,
+            "market_angle": "",
+            "model_used": model_used,
+            "cached": False,
+            "generated_at": now,
+        }
+    else:
+        payload = {
+            "cluster_key": cluster_key,
+            "headline": str(parsed.get("headline") or clean_articles[0].get("title") or "").strip(),
+            "corroboration_grade": corroboration_grade,
+            "source_count": src_count,
+            "what_happened": str(parsed.get("what_happened") or "").strip(),
+            "confirmed_points": _str_list(parsed.get("confirmed_points"), 5),
+            "disputed_or_unclear": _str_list(parsed.get("disputed_or_unclear"), 4),
+            "market_angle": str(parsed.get("market_angle") or "").strip(),
+            "model_used": model_used,
+            "cached": False,
+            "generated_at": now,
+        }
+
+    conn.execute(
+        """
+        INSERT INTO sitroom_snapshot_cache (cache_key, payload_json, updated_at)
+        VALUES (?, ?, ?)
+        ON CONFLICT(cache_key) DO UPDATE SET
+            payload_json = excluded.payload_json,
+            updated_at = excluded.updated_at
+        """,
+        (cache_key, json.dumps(payload), now),
+    )
+    conn.commit()
+    return payload

@@ -1,6 +1,11 @@
 import type {
   AcledConfigResponse,
   AcledMapPointsResponse,
+  CaseAiBrief,
+  CaseItemRecord,
+  CaseSummary,
+  ClusterBriefResponse,
+  ConvergenceResponse,
   DirectiveDossierResponse,
   DomesticOverviewResponse,
   FederalRegisterResponse,
@@ -45,6 +50,9 @@ interface SitRoomDemoState {
   global_brief: GlobalBriefResponse;
   watch_rules: WatchAlertsResponse["rules"];
   rss_feeds?: RssFeedItem[];
+  cases?: CaseSummary[];
+  case_items?: CaseItemRecord[];
+  case_briefs?: Record<number, CaseAiBrief>;
   local_config: LocalSafetyWatchConfig;
   brief_updates: NonNullable<GlobalBriefResponse["updates"]>;
 }
@@ -582,7 +590,188 @@ export function handleSitroomDemoRequest(req: DemoParsedRequest): unknown | unde
   if (path === "/api/sitroom/telemetry/hazards" || path === "/api/sitroom/physical-hazards") return { hazards: [], total: 0, earthquake_count: 0, eonet_count: 0, fab_zone_alerts: [], degraded: false, updated_at: nowIso() } as PhysicalHazardsResponse;
   if (path === "/api/sitroom/telemetry/outages" || path === "/api/sitroom/outages") return { alerts: [], total_active: 0, by_theater: {}, degraded: false, updated_at: nowIso() } as InternetOutagesResponse;
   if (path === "/api/sitroom/telemetry/federal-register" || path === "/api/sitroom/federal-register") return { documents: [], total: 0, degraded: false, updated_at: nowIso() } as FederalRegisterResponse;
-  if (path === "/api/sitroom/telemetry/mil-air" || path === "/api/sitroom/mil-air") return { aircraft: [], total: 0, by_theater: {}, by_role: {}, degraded: false, rate_limited: false, updated_at: nowIso() } as MilAirResponse;
+  if (path === "/api/sitroom/telemetry/mil-air" || path === "/api/sitroom/mil-air") {
+    return {
+      aircraft: [],
+      total: 0,
+      by_theater: {},
+      by_role: {},
+      gps_jamming_zones: [
+        { zone_id: "gpsjam_34_36", lat: 34.4, lon: 35.8, radius_km: 145, degraded_count: 3, total_count: 4, degraded_pct: 75, severity: "high", theater: "iran_me", sample_callsigns: ["DEMO01", "DEMO02"] },
+      ],
+      gps_degraded_count: 3,
+      degraded: false,
+      rate_limited: false,
+      updated_at: nowIso(),
+    } as MilAirResponse;
+  }
+  if (path === "/api/sitroom/convergence") {
+    return {
+      alerts: [
+        {
+          theater: "redsea",
+          theater_name: "Red Sea & Bab el-Mandeb",
+          level: "HIGH",
+          stream_count: 3,
+          score: 76,
+          headline: "Red Sea & Bab el-Mandeb: 3 converging streams (RSS High/Crit, GPS Jamming, Mil Air)",
+          signals: [
+            { stream: "rss_high_crit", label: "RSS High/Crit", current: 6, baseline_mean: 2.2, baseline_samples: 12, z_score: 2.4, is_cold_start: false, detail: "6 (+2.4σ)" },
+            { stream: "gps_jamming", label: "GPS Jamming", current: 3, baseline_mean: 0.6, baseline_samples: 12, z_score: 2.1, is_cold_start: false, detail: "3 (+2.1σ)" },
+            { stream: "mil_air", label: "Mil Air", current: 7, baseline_mean: 3.1, baseline_samples: 12, z_score: 1.9, is_cold_start: false, detail: "7 (+1.9σ)" },
+          ],
+          detected_at: nowIso(),
+        },
+      ],
+      baselines_tracked: 24,
+      streams_evaluated: 32,
+      updated_at: nowIso(),
+    } as ConvergenceResponse;
+  }
+  if (path === "/api/sitroom/news/cluster-brief" && method === "POST") {
+    const p = (body || {}) as { cluster_key?: string; articles?: Array<{ title: string; publisher?: string }> };
+    const arts = p.articles || [];
+    const pubs = Array.from(new Set(arts.map((a) => a.publisher || "").filter(Boolean)));
+    const cnt = Math.max(1, pubs.length || arts.length);
+    return {
+      cluster_key: p.cluster_key || "demo-cluster",
+      headline: arts[0]?.title || "Corroborated Dispatch Summary",
+      corroboration_grade: cnt >= 4 ? "HIGH" : cnt >= 2 ? "MODERATE" : "LOW",
+      source_count: cnt,
+      what_happened: `${cnt} source(s) (${pubs.join(", ") || "demo feeds"}) report overlapping details on this event.`,
+      confirmed_points: arts.slice(0, 3).map((a) => `${a.publisher || "Source"}: ${a.title}`),
+      disputed_or_unclear: ["Operational specifics await independent satellite confirmation."],
+      market_angle: "Watch maritime freight rates and Brent crude spreads for spillover.",
+      model_used: "credenza-demo",
+      cached: false,
+      generated_at: nowIso(),
+    } as ClusterBriefResponse;
+  }
+  if (path === "/api/sitroom/cases") {
+    const cases = st.cases || [];
+    const items = st.case_items || [];
+    const briefs = st.case_briefs || {};
+    if (method === "POST") {
+      const p = (body || {}) as { title?: string; theater?: string; summary?: string; notes?: string };
+      const ts = nowIso();
+      const created: CaseSummary = {
+        id: nextNumericId(cases, 1),
+        title: (p.title || "Untitled Case").trim(),
+        theater: p.theater || "global",
+        status: "active",
+        summary: p.summary || "",
+        notes: p.notes || "",
+        item_count: 0,
+        has_ai_brief: false,
+        ai_model: "",
+        ai_generated_at: "",
+        latest_item_at: "",
+        created_at: ts,
+        updated_at: ts,
+      };
+      st.cases = [created, ...cases];
+      saveSlice("sitroom", st);
+      return created;
+    }
+    const statusFilter = query.get("status");
+    return cases
+      .filter((c) => (!statusFilter || statusFilter === "all" ? true : c.status === statusFilter))
+      .map((c) => {
+        const cItems = items.filter((i) => i.case_id === c.id);
+        return {
+          ...c,
+          item_count: cItems.length,
+          has_ai_brief: Boolean(briefs[c.id]),
+          latest_item_at: cItems[0]?.created_at || "",
+        };
+      });
+  }
+  const caseSynthMatch = path.match(/^\/api\/sitroom\/cases\/(\d+)\/synthesize$/);
+  if (caseSynthMatch && method === "POST") {
+    const cid = Number(caseSynthMatch[1]);
+    const c = (st.cases || []).find((x) => x.id === cid);
+    const cItems = (st.case_items || []).filter((x) => x.case_id === cid);
+    const brief: CaseAiBrief = {
+      executive_assessment: `Demo synthesis for "${c?.title || `Case #${cid}`}" covering ${cItems.length} pinned item(s).`,
+      key_findings: cItems.slice(0, 4).map((it) => `${it.source || it.item_type}: ${it.title}`),
+      corroboration_gaps: ["Demo mode — attach additional primary sources for deeper cross-checking."],
+      timeline: cItems.slice(0, 5).map((it) => `${(it.occurred_at || it.created_at).slice(0, 10)} — ${it.title}`),
+      market_implications: ["Monitor exposed energy, shipping, and semiconductor channels."],
+      next_questions: ["Do independent telemetry feeds confirm the latest developments?"],
+      model_used: "credenza-demo",
+      generated_at: nowIso(),
+      cached: false,
+    };
+    st.case_briefs = { ...(st.case_briefs || {}), [cid]: brief };
+    saveSlice("sitroom", st);
+    return brief;
+  }
+  const caseItemIdMatch = path.match(/^\/api\/sitroom\/cases\/(\d+)\/items\/(\d+)$/);
+  if (caseItemIdMatch) {
+    const cid = Number(caseItemIdMatch[1]);
+    const iid = Number(caseItemIdMatch[2]);
+    const items = st.case_items || [];
+    if (method === "DELETE") {
+      st.case_items = items.filter((i) => !(i.case_id === cid && i.id === iid));
+      saveSlice("sitroom", st);
+      return { deleted: iid };
+    }
+    if (method === "PATCH") {
+      const target = items.find((i) => i.case_id === cid && i.id === iid);
+      if (target) {
+        target.analyst_note = ((body || {}) as { analyst_note?: string }).analyst_note || "";
+        saveSlice("sitroom", st);
+      }
+      return target;
+    }
+  }
+  const caseItemsMatch = path.match(/^\/api\/sitroom\/cases\/(\d+)\/items$/);
+  if (caseItemsMatch && method === "POST") {
+    const cid = Number(caseItemsMatch[1]);
+    const p = (body || {}) as Partial<CaseItemRecord>;
+    const items = st.case_items || [];
+    const created: CaseItemRecord = {
+      id: nextNumericId(items, 1),
+      case_id: cid,
+      item_type: p.item_type || "article",
+      title: p.title || "Pinned Evidence",
+      subtitle: p.subtitle || "",
+      url: p.url || "",
+      source: p.source || "",
+      theater: p.theater || "global",
+      severity: p.severity || "moderate",
+      occurred_at: p.occurred_at || nowIso(),
+      metadata: p.metadata || {},
+      analyst_note: p.analyst_note || "",
+      created_at: nowIso(),
+    };
+    st.case_items = [created, ...items];
+    saveSlice("sitroom", st);
+    return created;
+  }
+  const caseIdMatch = path.match(/^\/api\/sitroom\/cases\/(\d+)$/);
+  if (caseIdMatch) {
+    const cid = Number(caseIdMatch[1]);
+    const cases = st.cases || [];
+    const items = st.case_items || [];
+    const briefs = st.case_briefs || {};
+    if (method === "DELETE") {
+      st.cases = cases.filter((c) => c.id !== cid);
+      st.case_items = items.filter((i) => i.case_id !== cid);
+      saveSlice("sitroom", st);
+      return { deleted: cid };
+    }
+    const found = cases.find((c) => c.id === cid);
+    if (method === "PATCH" && found) {
+      Object.assign(found, body || {}, { updated_at: nowIso() });
+      saveSlice("sitroom", st);
+      return found;
+    }
+    if (found) {
+      const cItems = items.filter((i) => i.case_id === cid);
+      return { case: { ...found, item_count: cItems.length, has_ai_brief: Boolean(briefs[cid]) }, items: cItems, ai_brief: briefs[cid] || null };
+    }
+  }
   if (path === "/api/sitroom/domestic/acled-config" || path === "/api/sitroom/acled/status" || path === "/api/sitroom/acled/config") return { configured: false, auth_mode: "none", email_masked: "", has_password: false, has_api_key: false, regions: [], auto_sync_enabled: false, row_count: 0, region_counts: {}, available_regions: [] } as AcledConfigResponse;
   if (path === "/api/sitroom/acled/map-points" || path === "/api/sitroom/acled/points") return { theater: query.get("theater") || "global", weeks: Number(query.get("weeks") || 4), total_events: 0, total_fatalities: 0, points: [] } as AcledMapPointsResponse;
   if (path === "/api/sitroom/travel-advisory") return { destination: query.get("destination") || "", matched: false, gdacs_alerts: [], severity: "normal" } as TravelAdvisoryResponse;

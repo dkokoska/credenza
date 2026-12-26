@@ -26,6 +26,18 @@ _OODLE_DLL: Any = None
 _OODLE_SEARCHED = False
 
 _BELLWRIGHT_POS_CACHE: Dict[str, Tuple[int, Optional[Dict[str, Any]]]] = {}
+_MAX_BELLWRIGHT_POS_ENTRIES = 16
+
+
+def _store_bellwright_pos_cache(
+    cache_key: str,
+    mtime_ns: int,
+    value: Optional[Dict[str, Any]],
+) -> None:
+    while len(_BELLWRIGHT_POS_CACHE) >= _MAX_BELLWRIGHT_POS_ENTRIES and cache_key not in _BELLWRIGHT_POS_CACHE:
+        oldest_key = next(iter(_BELLWRIGHT_POS_CACHE))
+        _BELLWRIGHT_POS_CACHE.pop(oldest_key, None)
+    _BELLWRIGHT_POS_CACHE[cache_key] = (mtime_ns, value)
 
 _PUSH_LOCK = threading.Lock()
 _PUSHED_POSITIONS: Dict[str, Dict[str, Any]] = {}
@@ -380,12 +392,12 @@ def parse_bellwright_player_position(
     raw_bytes = target.read_bytes()
     chunk0 = _decompress_ue_chunk0(raw_bytes)
     if not chunk0:
-        _BELLWRIGHT_POS_CACHE[cache_key] = (stat.st_mtime_ns, None)
+        _store_bellwright_pos_cache(cache_key, stat.st_mtime_ns, None)
         return None
 
     parsed = parse_bellwright_chunk0_protobuf(chunk0)
     if not parsed:
-        _BELLWRIGHT_POS_CACHE[cache_key] = (stat.st_mtime_ns, None)
+        _store_bellwright_pos_cache(cache_key, stat.st_mtime_ns, None)
         return None
 
     save_name = parsed.pop("save_name", "") or target.stem
@@ -397,7 +409,7 @@ def parse_bellwright_player_position(
         "modified_at": datetime.fromtimestamp(stat.st_mtime, tz=timezone.utc).isoformat(),
         "source": "save_file",
     }
-    _BELLWRIGHT_POS_CACHE[cache_key] = (stat.st_mtime_ns, result)
+    _store_bellwright_pos_cache(cache_key, stat.st_mtime_ns, result)
     return result
 
 

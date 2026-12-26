@@ -170,10 +170,14 @@ def register_schema_initializer(fn: Callable[[sqlite3.Connection], None]) -> Cal
 
 
 def _ensure_builtin_app_schemas_registered() -> None:
-    from .runtime_scope import is_alpha_standalone
+    from .runtime_scope import is_alpha_standalone, is_briefcase_standalone
 
     mods = ["app.core.metis_db"]
-    if not is_alpha_standalone():
+    if is_alpha_standalone():
+        mods.append("app.apps.stocks.schema")
+    elif is_briefcase_standalone():
+        mods.append("app.apps.sitroom.schema")
+    else:
         mods.extend(
             [
                 "app.apps.stocks.schema",
@@ -182,8 +186,6 @@ def _ensure_builtin_app_schemas_registered() -> None:
                 "app.apps.watchroom.schema",
             ]
         )
-    else:
-        mods.append("app.apps.stocks.schema")
     for mod_name in mods:
         importlib.import_module(mod_name)
 
@@ -333,6 +335,31 @@ def init_db(db_path: Path | None = None) -> None:
                 fetched_at TEXT NOT NULL
             )
             """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS core_clips (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                url TEXT NOT NULL DEFAULT '',
+                domain TEXT NOT NULL DEFAULT '',
+                title TEXT NOT NULL DEFAULT '',
+                excerpt TEXT NOT NULL DEFAULT '',
+                image_url TEXT NOT NULL DEFAULT '',
+                note TEXT NOT NULL DEFAULT '',
+                clip_type TEXT NOT NULL DEFAULT 'note',
+                suggested_app TEXT NOT NULL DEFAULT 'metis',
+                tags_json TEXT NOT NULL DEFAULT '[]',
+                routed_to TEXT NOT NULL DEFAULT '',
+                routed_ref TEXT NOT NULL DEFAULT '',
+                archived INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_core_clips_archived_created "
+            "ON core_clips(archived, created_at DESC)"
         )
 
         target_db = Path(db_path or DB_PATH).resolve()

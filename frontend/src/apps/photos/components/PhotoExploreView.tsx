@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Calendar,
+  Camera,
   Check,
   Eye,
   EyeOff,
@@ -32,6 +33,7 @@ import type {
   FaceAutoTagBatchInfo,
   FaceAutoTagResponse,
   FaceScanProgressStatus,
+  PersonFaceOption,
   PhotoFacetsResponse,
   PhotoPeopleResponse,
   PhotoPerson,
@@ -99,6 +101,14 @@ export const PhotoExploreView: React.FC<Props> = ({
   const [autoTagBusy, setAutoTagBusy] = useState(false);
   const [savingDrafts, setSavingDrafts] = useState(false);
   const [consolidatingNames, setConsolidatingNames] = useState(false);
+
+  // Cover photo picker modal state
+  const [coverPickerPerson, setCoverPickerPerson] = useState<PhotoPerson | null>(null);
+  const [coverFaces, setCoverFaces] = useState<PersonFaceOption[]>([]);
+  const [coverFacesTotal, setCoverFacesTotal] = useState(0);
+  const [coverFacesHasMore, setCoverFacesHasMore] = useState(false);
+  const [coverFacesLoading, setCoverFacesLoading] = useState(false);
+  const [savingCoverFaceId, setSavingCoverFaceId] = useState<number | null>(null);
 
   // Places & Trips state
   const [placesData, setPlacesData] = useState<PlacesExploreResponse | null>(null);
@@ -792,19 +802,46 @@ export const PhotoExploreView: React.FC<Props> = ({
                         </button>
 
                         {!mergeMode && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              onCastPreset(
-                                { person_id: person.id, person_name: person.name },
-                                `Person: ${person.name}`
-                              )
-                            }
-                            title={`Cast ${person.name} to TV`}
-                            className="opacity-0 group-hover:opacity-100 absolute -right-1 bottom-0 p-1.5 rounded-full bg-slate-950/90 border border-cyan-500/50 text-cyan-300 hover:bg-cyan-500 hover:text-slate-950 transition shadow-lg"
-                          >
-                            <Tv className="w-3 h-3" />
-                          </button>
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setCoverPickerPerson(person);
+                                setCoverFaces([]);
+                                setCoverFacesTotal(0);
+                                setCoverFacesHasMore(false);
+                                setCoverFacesLoading(true);
+                                photosApi
+                                  .listPersonFaces(person.id, 48, 0)
+                                  .then((res) => {
+                                    setCoverFaces(res.faces || []);
+                                    setCoverFacesTotal(res.total || 0);
+                                    setCoverFacesHasMore(Boolean(res.has_more));
+                                  })
+                                  .catch((err) =>
+                                    setNotice(err instanceof Error ? err.message : "Could not load faces")
+                                  )
+                                  .finally(() => setCoverFacesLoading(false));
+                              }}
+                              title={`Change cover photo for ${person.name}`}
+                              className="opacity-0 group-hover:opacity-100 absolute -left-1 bottom-0 p-1.5 rounded-full bg-slate-950/90 border border-amber-500/50 text-amber-300 hover:bg-amber-500 hover:text-slate-950 transition shadow-lg"
+                            >
+                              <Camera className="w-3 h-3" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onCastPreset(
+                                  { person_id: person.id, person_name: person.name },
+                                  `Person: ${person.name}`
+                                )
+                              }
+                              title={`Cast ${person.name} to TV`}
+                              className="opacity-0 group-hover:opacity-100 absolute -right-1 bottom-0 p-1.5 rounded-full bg-slate-950/90 border border-cyan-500/50 text-cyan-300 hover:bg-cyan-500 hover:text-slate-950 transition shadow-lg"
+                            >
+                              <Tv className="w-3 h-3" />
+                            </button>
+                          </>
                         )}
                       </div>
 
@@ -1493,6 +1530,151 @@ export const PhotoExploreView: React.FC<Props> = ({
               </div>
             </section>
           )}
+        </div>
+      )}
+
+      {/* Choose Cover Photo Modal */}
+      {coverPickerPerson && (
+        <div
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setCoverPickerPerson(null)}
+        >
+          <div
+            className="bg-[#0d1424] border border-slate-700 rounded-2xl max-w-3xl w-full max-h-[85vh] flex flex-col shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm sm:text-base font-bold text-slate-100">
+                  Choose Cover Photo — {coverPickerPerson.name || `Person #${coverPickerPerson.id}`}
+                </h3>
+                <p className="text-[11px] text-slate-400">
+                  Most recent camera-dated photos first · {coverFacesTotal.toLocaleString()} face(s)
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCoverPickerPerson(null)}
+                className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 overflow-y-auto space-y-4">
+              {coverFacesLoading && coverFaces.length === 0 ? (
+                <div className="py-12 text-center text-xs text-slate-400 inline-flex items-center justify-center gap-2 w-full">
+                  <Loader2 className="w-4 h-4 animate-spin text-amber-400" /> Loading faces...
+                </div>
+              ) : coverFaces.length === 0 ? (
+                <div className="py-10 text-center text-xs text-slate-500">
+                  No face thumbnails found for this person.
+                </div>
+              ) : (
+                <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 gap-3">
+                  {coverFaces.map((f) => {
+                    const isCurrent = coverPickerPerson.cover_face_id === f.face_id;
+                    const isSaving = savingCoverFaceId === f.face_id;
+                    const dateLabel = f.captured_at
+                      ? new Date(f.captured_at).toLocaleDateString(undefined, {
+                          month: "short",
+                          year: "numeric",
+                        })
+                      : "";
+                    return (
+                      <button
+                        key={f.face_id}
+                        type="button"
+                        disabled={savingCoverFaceId !== null}
+                        onClick={async () => {
+                          setSavingCoverFaceId(f.face_id);
+                          try {
+                            const updated = await photosApi.updatePerson(coverPickerPerson.id, {
+                              cover_face_id: f.face_id,
+                            });
+                            setPeopleData((prev) =>
+                              prev
+                                ? {
+                                    ...prev,
+                                    people: prev.people.map((p) =>
+                                      p.id === updated.id ? updated : p
+                                    ),
+                                  }
+                                : prev
+                            );
+                            setBrokenAvatars((prev) => {
+                              const next = new Set(prev);
+                              next.delete(f.face_id);
+                              return next;
+                            });
+                            setNotice(`Updated cover photo for ${updated.name || coverPickerPerson.name}.`);
+                            setCoverPickerPerson(null);
+                          } catch (err) {
+                            setNotice(
+                              err instanceof Error ? err.message : "Failed to update cover photo"
+                            );
+                          } finally {
+                            setSavingCoverFaceId(null);
+                          }
+                        }}
+                        className="flex flex-col items-center gap-1.5 group disabled:opacity-50"
+                      >
+                        <div
+                          className={`relative w-20 h-20 rounded-full overflow-hidden border-2 transition ${
+                            isCurrent
+                              ? "border-amber-400 ring-2 ring-amber-400/40"
+                              : "border-slate-700 group-hover:border-amber-300"
+                          }`}
+                        >
+                          <img
+                            src={faceThumbUrl(f.face_id)}
+                            alt={`${coverPickerPerson.name} ${dateLabel}`}
+                            className="w-full h-full object-cover"
+                          />
+                          {isSaving && (
+                            <div className="absolute inset-0 bg-slate-950/70 flex items-center justify-center">
+                              <Loader2 className="w-4 h-4 animate-spin text-amber-300" />
+                            </div>
+                          )}
+                          {isCurrent && !isSaving && (
+                            <div className="absolute bottom-0 inset-x-0 bg-amber-500/90 text-slate-950 text-[9px] font-bold text-center">
+                              Current
+                            </div>
+                          )}
+                        </div>
+                        <span className="text-[10px] text-slate-400 truncate max-w-full">
+                          {dateLabel || "Undated"}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {coverFacesHasMore && (
+                <div className="flex justify-center pt-1">
+                  <button
+                    type="button"
+                    disabled={coverFacesLoading}
+                    onClick={() => {
+                      setCoverFacesLoading(true);
+                      photosApi
+                        .listPersonFaces(coverPickerPerson.id, 48, coverFaces.length)
+                        .then((res) => {
+                          setCoverFaces((prev) => [...prev, ...(res.faces || [])]);
+                          setCoverFacesHasMore(Boolean(res.has_more));
+                        })
+                        .catch(() => {})
+                        .finally(() => setCoverFacesLoading(false));
+                    }}
+                    className="px-4 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-slate-200"
+                  >
+                    {coverFacesLoading ? "Loading..." : "Load More Faces"}
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
         </div>
       )}
     </div>

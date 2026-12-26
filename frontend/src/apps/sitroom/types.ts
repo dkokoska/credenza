@@ -842,6 +842,24 @@ export interface MilAirAircraft {
   squawk: string;
   on_ground: boolean;
   theater: string;
+  nac_p?: number | null;
+  nic?: number | null;
+  sil?: number | null;
+  adsb_type?: string;
+  gps_degraded?: boolean;
+}
+
+export interface GpsJammingZone {
+  zone_id: string;
+  lat: number;
+  lon: number;
+  radius_km: number;
+  degraded_count: number;
+  total_count: number;
+  degraded_pct: number;
+  severity: "high" | "elevated" | string;
+  theater: string;
+  sample_callsigns: string[];
 }
 
 export interface MilAirResponse {
@@ -849,6 +867,8 @@ export interface MilAirResponse {
   total: number;
   by_theater: Record<string, number>;
   by_role: Record<string, number>;
+  gps_jamming_zones?: GpsJammingZone[];
+  gps_degraded_count?: number;
   degraded: boolean;
   rate_limited: boolean;
   updated_at: string;
@@ -949,4 +969,113 @@ export interface TelemetryPulseResponse {
   mil_air_total?: number | null;
   mil_air_by_theater: Record<string, number>;
   updated_at: string;
+}
+
+export interface ConvergenceSignal {
+  stream: string;
+  label: string;
+  current: number;
+  baseline_mean: number;
+  baseline_samples: number;
+  z_score?: number | null;
+  is_cold_start: boolean;
+  detail: string;
+}
+
+export interface ConvergenceAlert {
+  theater: string;
+  theater_name: string;
+  level: "CRITICAL" | "HIGH" | "ELEVATED" | string;
+  stream_count: number;
+  score: number;
+  headline: string;
+  signals: ConvergenceSignal[];
+  detected_at: string;
+}
+
+export interface ConvergenceResponse {
+  alerts: ConvergenceAlert[];
+  baselines_tracked: number;
+  streams_evaluated: number;
+  updated_at: string;
+}
+
+export interface ClusterBriefArticleInput {
+  title: string;
+  publisher?: string;
+  summary?: string;
+  published_at?: string;
+  url?: string;
+  severity?: string;
+}
+
+export interface ClusterBriefRequest {
+  cluster_key?: string;
+  theater: string;
+  articles: ClusterBriefArticleInput[];
+  force?: boolean;
+}
+
+export interface ClusterBriefResponse {
+  cluster_key: string;
+  headline: string;
+  corroboration_grade: "HIGH" | "MODERATE" | "LOW" | string;
+  source_count: number;
+  what_happened: string;
+  confirmed_points: string[];
+  disputed_or_unclear: string[];
+  market_angle: string;
+  model_used: string;
+  cached: boolean;
+  generated_at: string;
+}
+
+export interface CaseItemRecord {
+  id: number;
+  case_id: number;
+  item_type: string;
+  title: string;
+  subtitle: string;
+  url: string;
+  source: string;
+  theater: string;
+  severity: string;
+  occurred_at: string;
+  metadata: Record<string, unknown>;
+  analyst_note: string;
+  created_at: string;
+}
+
+export interface CaseSummary {
+  id: number;
+  title: string;
+  theater: string;
+  status: "active" | "monitoring" | "closed" | string;
+  summary: string;
+  notes: string;
+  item_count: number;
+  has_ai_brief: boolean;
+  ai_model: string;
+  ai_generated_at: string;
+  latest_item_at: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CaseAiBrief {
+  executive_assessment: string;
+  key_findings: string[];
+  corroboration_gaps: string[];
+  timeline: string[];
+  market_implications: string[];
+  next_questions: string[];
+  model_used: string;
+  generated_at: string;
+  cached: boolean;
+}
+
+export interface CaseDetailResponse {
+  case: CaseSummary;
+  items: CaseItemRecord[];
+  ai_brief?: CaseAiBrief | null;
 }

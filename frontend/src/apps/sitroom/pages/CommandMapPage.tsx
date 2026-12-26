@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Activity, Database, ExternalLink, Layers, Plane, Radio, Route, ShieldAlert, X } from "lucide-react";
+import { Activity, Database, ExternalLink, Layers, Pause, Plane, Play, Radio, RotateCcw, Route, ShieldAlert, WifiOff, X } from "lucide-react";
 import {
   CATEGORY_LABELS,
   THEATER_LABELS,
@@ -8,10 +8,13 @@ import {
   severityBadgeStyle,
   sitroomApi,
 } from "../api";
+import { ConvergenceAlertsStrip } from "../components/ConvergenceAlertsStrip";
+import { PinToCaseButton } from "../components/PinToCaseButton";
 import { TacticalMap } from "../components/TacticalMap";
 import type {
   AcledMapPointsResponse,
   ConflictEvent,
+  ConvergenceResponse,
   MapResponse,
   MilAirResponse,
   PhysicalHazardsResponse,
@@ -57,18 +60,23 @@ export const CommandMapPage: React.FC<Props> = ({
   onNavigateHash,
   refresh,
 }) => {
-  const [windowSpan, setWindowSpan] = useState<"24h" | "72h" | "7d">("72h");
+  const [windowSpan, setWindowSpan] = useState<"24h" | "72h" | "7d" | "30d">("72h");
   const [sevFilter, setSevFilter] = useState<"all" | "high_crit" | "critical">("all");
   const [showIncidents, setShowIncidents] = useState(true);
   const [showSites, setShowSites] = useState(true);
   const [showOverlays, setShowOverlays] = useState(true);
   const [showAcled, setShowAcled] = useState(true);
   const [showMilAir, setShowMilAir] = useState(false);
+  const [showGpsJamming, setShowGpsJamming] = useState(false);
   const [showHazards, setShowHazards] = useState(false);
   const [mapData, setMapData] = useState<MapResponse | null>(null);
   const [acledData, setAcledData] = useState<AcledMapPointsResponse | null>(null);
   const [milAirData, setMilAirData] = useState<MilAirResponse | null>(null);
   const [hazardsData, setHazardsData] = useState<PhysicalHazardsResponse | null>(null);
+  const [convergenceData, setConvergenceData] = useState<ConvergenceResponse | null>(null);
+  const [scrubPct, setScrubPct] = useState<number>(100);
+  const [scrubPlaying, setScrubPlaying] = useState(false);
+  const [scrubSpeed, setScrubSpeed] = useState<1 | 2>(1);
   const [theaterCrossMap, setTheaterCrossMap] = useState<Record<string, TheaterCrossCheckCompact>>({});
   const [selectedEvent, setSelectedEvent] = useState<ConflictEvent | null>(null);
   const [selectedSite, setSelectedSite] = useState<StrategicSite | null>(null);
@@ -83,14 +91,16 @@ export const CommandMapPage: React.FC<Props> = ({
   const loadData = useCallback(
     async () => {
       const myReqId = ++reqIdRef.current;
-      const [mRes, ccRes, acledRes] = await Promise.all([
+      const [mRes, ccRes, acledRes, convRes] = await Promise.all([
         sitroomApi.getMap(theater, windowSpan, false),
         sitroomApi.getThreatCrossCheckOverview(false).catch(() => null),
-        sitroomApi.getAcledMapPoints(theater, 4).catch(() => null),
+        sitroomApi.getAcledMapPoints(theater, windowSpan === "30d" ? 5 : 4).catch(() => null),
+        sitroomApi.getConvergence(theater).catch(() => null),
       ]);
       if (myReqId !== reqIdRef.current) return;
       setMapData(mRes);
       if (acledRes) setAcledData(acledRes);
+      if (convRes) setConvergenceData(convRes);
       if (ccRes?.theaters) {
         const mapped: Record<string, TheaterCrossCheckCompact> = {};
         for (const item of ccRes.theaters) mapped[item.theater] = item;
@@ -117,7 +127,7 @@ export const CommandMapPage: React.FC<Props> = ({
   }, [refresh.revision, loadData]);
 
   useEffect(() => {
-    if (!showMilAir) return;
+    if (!showMilAir && !showGpsJamming) return;
     let cancelled = false;
     void sitroomApi
       .getMilAir(theater, false)
@@ -128,7 +138,27 @@ export const CommandMapPage: React.FC<Props> = ({
     return () => {
       cancelled = true;
     };
-  }, [showMilAir, theater, refresh.revision]);
+  }, [showMilAir, showGpsJamming, theater, refresh.revision]);
+
+  useEffect(() => {
+    setScrubPlaying(false);
+    setScrubPct(100);
+  }, [windowSpan, theater]);
+
+  useEffect(() => {
+    if (!scrubPlaying) return;
+    const id = window.setInterval(() => {
+      setScrubPct((prev) => {
+        const next = prev + scrubSpeed * 2;
+        if (next >= 100) {
+          setScrubPlaying(false);
+          return 100;
+        }
+        return next;
+      });
+    }, 350);
+    return () => window.clearInterval(id);
+  }, [scrubPlaying, scrubSpeed]);
 
   useEffect(() => {
     if (!showHazards) return;
@@ -144,8 +174,39 @@ export const CommandMapPage: React.FC<Props> = ({
     };
   }, [showHazards, theater, refresh.revision]);
 
+  const windowMs = useMemo(() => {
+    if (windowSpan === "24h") return 24 * 3600_000;
+    if (windowSpan === "7d") return 7 * 24 * 3600_000;
+    if (windowSpan === "30d") return 30 * 24 * 3600_000;
+    return 72 * 3600_000;
+  }, [windowSpan]);
+
+  const scrubCutoffMs = useMemo(() => {
+    if (scrubPct >= 100) return null;
+    const endMs = mapData?.updated_at ? Date.parse(mapData.updated_at) || Date.now() : Date.now();
+    const startMs = endMs - windowMs;
+    return startMs + (scrubPct / 100) * windowMs;
+  }, [scrubPct, mapData?.updated_at, windowMs]);
+
+  const scrubLabel = useMemo(() => {
+    if (scrubCutoffMs == null) return "LIVE";
+    return new Date(scrubCutoffMs).toLocaleString([], {
+      month: "short",
+      day: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+  }, [scrubCutoffMs]);
+
   const visibleEvents = useMemo(() => {
-    const raw = mapData?.events ?? [];
+    let raw = mapData?.events ?? [];
+    if (scrubCutoffMs != null) {
+      raw = raw.filter((e) => {
+        if (!e.published_at) return true;
+        const ts = Date.parse(e.published_at);
+        return Number.isNaN(ts) || ts <= scrubCutoffMs;
+      });
+    }
     if (sevFilter === "critical") {
       return raw.filter((e) => e.severity === "critical");
     }
@@ -153,7 +214,27 @@ export const CommandMapPage: React.FC<Props> = ({
       return raw.filter((e) => e.severity === "critical" || e.severity === "high");
     }
     return raw;
-  }, [mapData, sevFilter]);
+  }, [mapData, sevFilter, scrubCutoffMs]);
+
+  const visibleHazards = useMemo(() => {
+    const raw = hazardsData?.hazards ?? [];
+    if (scrubCutoffMs == null) return raw;
+    return raw.filter((h) => {
+      if (!h.occurred_at) return true;
+      const ts = Date.parse(h.occurred_at);
+      return Number.isNaN(ts) || ts <= scrubCutoffMs;
+    });
+  }, [hazardsData?.hazards, scrubCutoffMs]);
+
+  const visibleAcled = useMemo(() => {
+    const raw = acledData?.points ?? [];
+    if (scrubCutoffMs == null) return raw;
+    return raw.filter((p) => {
+      if (!p.latest_week) return true;
+      const ts = Date.parse(p.latest_week);
+      return Number.isNaN(ts) || ts <= scrubCutoffMs;
+    });
+  }, [acledData?.points, scrubCutoffMs]);
 
   const handleSelectEvent = useCallback((ev: ConflictEvent) => {
     setSelectedSite(null);
@@ -257,6 +338,23 @@ export const CommandMapPage: React.FC<Props> = ({
         <span>Mil Air</span>
         {showMilAir && (milAirData?.aircraft.length ?? 0) > 0 && (
           <span className="text-[10px] opacity-85 tabular-nums">({milAirData?.aircraft.length})</span>
+        )}
+      </button>
+
+      <button
+        type="button"
+        onClick={() => setShowGpsJamming((v) => !v)}
+        title="Toggle GPS Jamming / EW zones computed from live ADS-B nac_p/nic degradation (zero extra APIs)"
+        className={`inline-flex items-center gap-1 px-2 py-1 rounded-md border transition ${
+          showGpsJamming
+            ? "bg-amber-500/20 border-amber-500/45 text-amber-200"
+            : "bg-transparent border-transparent text-slate-400 hover:text-slate-200"
+        }`}
+      >
+        <WifiOff className="w-3 h-3" />
+        <span>GPS Jam</span>
+        {showGpsJamming && (milAirData?.gps_jamming_zones?.length ?? 0) > 0 && (
+          <span className="text-[10px] opacity-85 tabular-nums">({milAirData?.gps_jamming_zones?.length})</span>
         )}
       </button>
 
@@ -413,14 +511,28 @@ export const CommandMapPage: React.FC<Props> = ({
                 </span>
               ))}
             </div>
-            <button
-              type="button"
-              onClick={() => onOpenSitRep(selectedSite.theater)}
-              className="inline-flex items-center gap-1 text-[11px] text-rose-300 hover:text-rose-200 font-semibold"
-            >
-              <ShieldAlert className="w-3.5 h-3.5" />
-              Theater SitRep
-            </button>
+            <div className="flex items-center gap-1.5">
+              <PinToCaseButton
+                compact
+                item={{
+                  item_type: "site",
+                  title: selectedSite.name,
+                  subtitle: selectedSite.summary,
+                  source: "Strategic Site",
+                  theater: selectedSite.theater,
+                  severity: "elevated",
+                  metadata: { lat: selectedSite.lat, lng: selectedSite.lng, site_type: selectedSite.site_type },
+                }}
+              />
+              <button
+                type="button"
+                onClick={() => onOpenSitRep(selectedSite.theater)}
+                className="inline-flex items-center gap-1 text-[11px] text-rose-300 hover:text-rose-200 font-semibold"
+              >
+                <ShieldAlert className="w-3.5 h-3.5" />
+                Theater SitRep
+              </button>
+            </div>
           </div>
           {renderOsintLinks(selectedSite.lat, selectedSite.lng)}
         </>
@@ -445,17 +557,33 @@ export const CommandMapPage: React.FC<Props> = ({
               <ShieldAlert className="w-3.5 h-3.5" />
               Theater SitRep
             </button>
-            {selectedEvent.url && (
-              <a
-                href={selectedEvent.url}
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex items-center gap-1 text-[11px] text-cyan-300 hover:text-cyan-200 font-medium"
-              >
-                Source Report
-                <ExternalLink className="w-3 h-3" />
-              </a>
-            )}
+            <div className="flex items-center gap-1.5">
+              <PinToCaseButton
+                compact
+                item={{
+                  item_type: "map_event",
+                  title: selectedEvent.title,
+                  subtitle: selectedEvent.summary || `${selectedEvent.location_name}`,
+                  url: selectedEvent.url || "",
+                  source: selectedEvent.source,
+                  theater: selectedEvent.theater,
+                  severity: selectedEvent.severity,
+                  occurred_at: selectedEvent.published_at || "",
+                  metadata: { lat: selectedEvent.lat, lng: selectedEvent.lng, location: selectedEvent.location_name },
+                }}
+              />
+              {selectedEvent.url && (
+                <a
+                  href={selectedEvent.url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 text-[11px] text-cyan-300 hover:text-cyan-200 font-medium"
+                >
+                  Source Report
+                  <ExternalLink className="w-3 h-3" />
+                </a>
+              )}
+            </div>
           </div>
           {renderOsintLinks(selectedEvent.lat, selectedEvent.lng, false)}
         </>
@@ -531,7 +659,7 @@ export const CommandMapPage: React.FC<Props> = ({
 
           <div className="flex flex-wrap items-center gap-2 text-xs shrink-0">
             <div className="inline-flex rounded-lg border border-slate-800 bg-slate-900/80 p-0.5">
-              {(["24h", "72h", "7d"] as const).map((w) => (
+              {(["24h", "72h", "7d", "30d"] as const).map((w) => (
                 <button
                   key={w}
                   type="button"
@@ -558,6 +686,13 @@ export const CommandMapPage: React.FC<Props> = ({
         </div>
       </div>
 
+      {/* Cross-Stream Convergence Strip */}
+      <ConvergenceAlertsStrip
+        alerts={convergenceData?.alerts ?? []}
+        baselinesTracked={convergenceData?.baselines_tracked ?? 0}
+        onLocateTheater={(tid) => onChangeTheater(tid)}
+      />
+
       {/* Full-Width Tactical Map */}
       <TacticalMap
         centerLat={mapData?.center_lat ?? 24.0}
@@ -566,14 +701,16 @@ export const CommandMapPage: React.FC<Props> = ({
         events={visibleEvents}
         sites={mapData?.sites ?? []}
         overlays={mapData?.overlays ?? []}
-        acledPoints={acledData?.points ?? []}
+        acledPoints={visibleAcled}
         milAir={milAirData?.aircraft ?? []}
-        hazards={hazardsData?.hazards ?? []}
+        gpsJammingZones={milAirData?.gps_jamming_zones ?? []}
+        hazards={visibleHazards}
         showIncidents={showIncidents}
         showSites={showSites}
         showOverlays={showOverlays}
         showAcled={showAcled}
         showMilAir={showMilAir}
+        showGpsJamming={showGpsJamming}
         showHazards={showHazards}
         selectedId={selectedId}
         selectedClusterKey={selectedCluster?.key ?? null}
@@ -585,6 +722,72 @@ export const CommandMapPage: React.FC<Props> = ({
         onSelectCluster={handleSelectCluster}
         onSelectSite={handleSelectSite}
       />
+
+      {/* Replay Timeline Scrubber */}
+      <div className="bg-[#0d1424] border border-slate-800 rounded-xl px-3.5 py-2 flex flex-wrap items-center gap-3 text-xs">
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => {
+              if (scrubPct >= 100) setScrubPct(0);
+              setScrubPlaying((v) => !v);
+            }}
+            className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-cyan-300"
+            title={scrubPlaying ? "Pause replay" : "Replay timeline"}
+          >
+            {scrubPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+          </button>
+          <button
+            type="button"
+            onClick={() => setScrubSpeed((s) => (s === 1 ? 2 : 1))}
+            className="px-1.5 py-1 rounded bg-slate-900 border border-slate-800 font-mono text-[10px] text-slate-300"
+          >
+            {scrubSpeed}×
+          </button>
+          <span className="text-[11px] font-semibold text-slate-400">Replay ({windowSpan})</span>
+        </div>
+
+        <input
+          type="range"
+          min={0}
+          max={100}
+          step={1}
+          value={scrubPct}
+          onChange={(e) => {
+            setScrubPlaying(false);
+            setScrubPct(Number(e.target.value));
+          }}
+          aria-label="Map timeline replay scrubber"
+          className="flex-1 min-w-[160px] accent-rose-400 cursor-pointer"
+        />
+
+        <div className="flex items-center gap-2 shrink-0 text-[11px]">
+          <span
+            className={`px-2 py-0.5 rounded font-mono font-bold ${
+              scrubPct >= 100
+                ? "bg-emerald-500/15 border border-emerald-500/35 text-emerald-300"
+                : "bg-amber-500/15 border border-amber-500/35 text-amber-200"
+            }`}
+          >
+            {scrubLabel}
+          </span>
+          <span className="text-slate-400 tabular-nums">
+            {visibleEvents.length} ev{showHazards ? ` · ${visibleHazards.length} hz` : ""}
+          </span>
+          {scrubPct < 100 && (
+            <button
+              type="button"
+              onClick={() => {
+                setScrubPlaying(false);
+                setScrubPct(100);
+              }}
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 text-[10px]"
+            >
+              <RotateCcw className="w-3 h-3" /> Live
+            </button>
+          )}
+        </div>
+      </div>
 
       {/* Full-Width Live Dispatches Below Map */}
       <div className="bg-[#0d1424] border border-slate-800 rounded-xl flex flex-col overflow-hidden max-h-[300px]">

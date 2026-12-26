@@ -1,4 +1,4 @@
-"""Runtime deployment scope helpers (Credenza suite vs. Standalone Alpha)."""
+"""Runtime deployment scope helpers (Credenza suite vs. Standalone Alpha / Briefcase)."""
 
 from __future__ import annotations
 
@@ -50,6 +50,48 @@ ALPHA_METIS_DISALLOWED_TOOLS: frozenset[str] = frozenset(
     }
 )
 
+# Metis tools permitted when running Standalone Briefcase (zero Alpha/family/other apps)
+BRIEFCASE_METIS_ALLOWED_TOOLS: frozenset[str] = frozenset(
+    {
+        # Core Metis mentor, memory, tasks, comms & web tools
+        "remember_mentor_fact",
+        "manage_mentor_memory",
+        "recall_mentor_memories",
+        "navigate_credenza_ui",
+        "control_desk_timer",
+        "manage_desk_pad",
+        "manage_tasks",
+        "manage_metis_nudges",
+        "confirm_or_reject_pending_action",
+        "deliver_proactive_briefing",
+        "check_gmail_inbox",
+        "send_email_via_metis",
+        "send_telegram_note",
+        "search_web",
+        "scrape_web_page",
+        # Briefcase / Whisper OSINT toolkit tools
+        "get_active_theaters_and_flashpoints",
+        "inspect_theater_detail",
+        "get_osint_wire",
+        "get_polymarket_odds",
+        "get_geopolitical_market_and_portfolio_impact",
+        "get_watch_rules_and_metrics",
+        "get_video_briefing_summaries",
+    }
+)
+
+BRIEFCASE_METIS_DISALLOWED_TOOLS: frozenset[str] = frozenset(
+    {
+        "query_suite_app",
+        "query_alpha_and_endgame",
+        "socratic_stress_test",
+        "stage_guarded_financial_action",
+        "sidequest_gaming_copilot",
+        "play_interactive_game",
+        "manage_chef_kitchen",
+    }
+)
+
 # Screen navigation keys allowed inside Standalone Alpha
 ALPHA_ALLOWED_SCREEN_KEYS: frozenset[str] = frozenset(
     {
@@ -80,6 +122,35 @@ ALPHA_ALLOWED_SCREEN_KEYS: frozenset[str] = frozenset(
     }
 )
 
+# Screen navigation keys allowed inside Standalone Briefcase
+BRIEFCASE_ALLOWED_SCREEN_KEYS: frozenset[str] = frozenset(
+    {
+        "sitroom",
+        "briefcase",
+        "sitroom_desk",
+        "situation_desk",
+        "sitroom_radar",
+        "radar",
+        "sitroom_map",
+        "sitroom_theaters",
+        "active_theaters",
+        "theaters",
+        "sitroom_domestic",
+        "homeland",
+        "homeland_security",
+        "domestic",
+        "sitroom_flashpoints",
+        "flashpoints",
+        "sitroom_news",
+        "osint",
+        "sitroom_video",
+        "sitroom_agent",
+        "whisper",
+        "system",
+        "settings",
+    }
+)
+
 # Background job IDs permitted when running Standalone Alpha
 ALPHA_ALLOWED_JOB_IDS: frozenset[str] = frozenset(
     {
@@ -87,6 +158,16 @@ ALPHA_ALLOWED_JOB_IDS: frozenset[str] = frozenset(
         "stocks_watchlist_refresh",
         "stocks_local_digest",
         "stocks_local_filings",
+        "metis_proactive_pulse",
+    }
+)
+
+# Background job IDs permitted when running Standalone Briefcase
+BRIEFCASE_ALLOWED_JOB_IDS: frozenset[str] = frozenset(
+    {
+        "sitroom_intel_refresh",
+        "sitroom_local_triage",
+        "sitroom_video_summaries",
         "metis_proactive_pulse",
     }
 )
@@ -99,15 +180,24 @@ def set_app_scope_override(scope: Optional[str]) -> None:
 
 
 def get_active_app_scope() -> Optional[str]:
-    """Return 'stocks' when running Standalone Alpha, or None for full Credenza."""
+    """Return 'stocks' (Alpha), 'sitroom' (Briefcase), or None for full Credenza."""
     if _SCOPE_OVERRIDE is not None:
-        return "stocks" if _SCOPE_OVERRIDE in ("stocks", "alpha") else None
-    flag = os.environ.get("ALPHA_STANDALONE", "").strip().lower()
-    if flag in ("1", "true", "yes"):
+        if _SCOPE_OVERRIDE in ("stocks", "alpha"):
+            return "stocks"
+        if _SCOPE_OVERRIDE in ("sitroom", "briefcase"):
+            return "sitroom"
+        return None
+    flag_alpha = os.environ.get("ALPHA_STANDALONE", "").strip().lower()
+    if flag_alpha in ("1", "true", "yes"):
         return "stocks"
+    flag_briefcase = os.environ.get("BRIEFCASE_STANDALONE", "").strip().lower()
+    if flag_briefcase in ("1", "true", "yes"):
+        return "sitroom"
     env_scope = os.environ.get("CREDENZA_APP_SCOPE", "").strip().lower()
     if env_scope in ("stocks", "alpha"):
         return "stocks"
+    if env_scope in ("sitroom", "briefcase"):
+        return "sitroom"
     return None
 
 
@@ -116,18 +206,27 @@ def is_alpha_standalone() -> bool:
     return get_active_app_scope() == "stocks"
 
 
+def is_briefcase_standalone() -> bool:
+    """Return True when the backend is running as Standalone Briefcase."""
+    return get_active_app_scope() == "sitroom"
+
+
 def get_suite_display_name() -> str:
-    return "Alpha" if is_alpha_standalone() else "Credenza"
+    if is_alpha_standalone():
+        return "Alpha"
+    if is_briefcase_standalone():
+        return "Briefcase"
+    return "Credenza"
 
 
 def is_metis_tool_allowed_in_scope(tool_name: str) -> bool:
-    if not is_alpha_standalone():
-        return True
     name = (tool_name or "").strip()
-    if not name:
-        return False
-    if name in ALPHA_METIS_DISALLOWED_TOOLS:
-        return False
-    if name in ALPHA_METIS_ALLOWED_TOOLS:
-        return True
-    return False
+    if is_alpha_standalone():
+        if not name or name in ALPHA_METIS_DISALLOWED_TOOLS:
+            return False
+        return name in ALPHA_METIS_ALLOWED_TOOLS
+    if is_briefcase_standalone():
+        if not name or name in BRIEFCASE_METIS_DISALLOWED_TOOLS:
+            return False
+        return name in BRIEFCASE_METIS_ALLOWED_TOOLS
+    return True

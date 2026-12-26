@@ -454,4 +454,24 @@ export const tripsApi = {
       body: JSON.stringify(payload ?? {}),
       timeoutMs: 120_000,
     }),
+
+  getTravelFootprint: () =>
+    request<import("./components/TravelFootprintView").TravelFootprintResponse>("/api/trips/footprint"),
+
+  saveManualVisitedPlace: (payload: {
+    code: string;
+    kind?: "us_state" | "country";
+    name?: string;
+    visited_year?: number | null;
+    notes?: string;
+  }) =>
+    request<{ code: string; kind: string; name: string }>("/api/trips/footprint/manual", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  deleteManualVisitedPlace: (code: string) =>
+    request<{ ok: boolean; code: string }>(`/api/trips/footprint/manual/${encodeURIComponent(code)}`, {
+      method: "DELETE",
+    }),
 };

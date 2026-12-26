@@ -4,6 +4,8 @@ import { coreApi } from "./core/api";
 import { Sidebar } from "./core/components/Sidebar";
 import { MobileBottomNav } from "./core/components/MobileBottomNav";
 import { MetisGlobalWidget } from "./core/components/MetisGlobalWidget";
+import { CommandPalette } from "./core/components/CommandPalette";
+import { ClipInboxDrawer } from "./core/components/ClipInboxDrawer";
 import { SurfaceZoomHud, useSurfaceZoom } from "./core/hooks/useSurfaceZoom";
 import { SystemSettingsPage, type SystemSettingsPageHandle } from "./core/pages/SystemSettingsPage";
 import { OPTIONAL_APP_PLUGINS } from "./core/plugins";
@@ -22,6 +24,9 @@ const CredenzaCompanionDeck = React.lazy(() =>
 );
 const PhoneWifiDropPage = React.lazy(() =>
   import("./apps/photos/pages/PhoneWifiDropPage").then((m) => ({ default: m.PhoneWifiDropPage }))
+);
+const SharedAlbumPage = React.lazy(() =>
+  import("./apps/photos/pages/SharedAlbumPage").then((m) => ({ default: m.SharedAlbumPage }))
 );
 const PhotoTvAmbientPage = React.lazy(() =>
   import("./apps/photos/pages/PhotoTvAmbientPage").then((m) => ({ default: m.PhotoTvAmbientPage }))
@@ -77,6 +82,8 @@ export function App() {
   const [uiTheme, setUiTheme] = useState<CredenzaThemeId>(() => readStoredCredenzaTheme());
   const [previewTheme, setPreviewTheme] = useState<CredenzaThemeId | null>(null);
   const [alphaLock, setAlphaLock] = useState<AlphaLockStatus | null>(null);
+  const [clipInboxOpen, setClipInboxOpen] = useState(false);
+  const [clipInitialUrl, setClipInitialUrl] = useState("");
   const [lastAppId, setLastAppId] = useState<AppId>(() => {
     const initial = resolveRoute(window.location.hash || "");
     return initial.appId ?? APP_REGISTRY[0].id;
@@ -135,7 +142,28 @@ export function App() {
       }
     }
 
+    const onOpenClipInbox = () => setClipInboxOpen(true);
+    const checkClipHash = () => {
+      const rawHash = window.location.hash || "";
+      const match = rawHash.match(/[?&]clip=([^&]+)/);
+      if (match && match[1]) {
+        try {
+          setClipInitialUrl(decodeURIComponent(match[1]));
+        } catch {
+          setClipInitialUrl(match[1]);
+        }
+        setClipInboxOpen(true);
+        window.history.replaceState(null, "", "#/");
+        setHash("#/");
+      }
+    };
+    checkClipHash();
+    window.addEventListener("credenza:open-clip-inbox", onOpenClipInbox);
+    window.addEventListener("hashchange", checkClipHash);
+
     return () => {
+      window.removeEventListener("credenza:open-clip-inbox", onOpenClipInbox);
+      window.removeEventListener("hashchange", checkClipHash);
       window.removeEventListener("alpha:lock-changed", onLockChanged);
       ch?.close();
     };
@@ -370,6 +398,15 @@ export function App() {
   const cleanStandaloneHash = hash.trim().toLowerCase().split("?")[0];
   const surfaceZoom = useSurfaceZoom(route.isCompanion ? "dock" : "main");
 
+  const sharedAlbumMatch = hash.trim().split("?")[0].match(/^#\/shared\/album\/([A-Za-z0-9_-]+)$/i);
+  if (sharedAlbumMatch) {
+    return (
+      <Suspense fallback={<div className="py-16 text-center text-sm text-slate-400">Loading Shared Album...</div>}>
+        <SharedAlbumPage token={sharedAlbumMatch[1]} />
+      </Suspense>
+    );
+  }
+
   if (cleanStandaloneHash === "#/photos/upload") {
     return (
       <Suspense fallback={<div className="py-16 text-center text-sm text-slate-400">Loading Darkroom Drop...</div>}>
@@ -557,6 +594,19 @@ export function App() {
         activeAppId={routeManifest.id}
         activeTab={route.tab}
         hash={hash}
+        onNavigateHash={navigateHash}
+      />
+      <CommandPalette
+        apps={enabledApps}
+        alphaLocked={isAlphaLocked}
+        onNavigateHash={navigateHash}
+        onOpenClipInbox={() => setClipInboxOpen(true)}
+      />
+      <ClipInboxDrawer
+        open={clipInboxOpen}
+        initialUrl={clipInitialUrl}
+        onClose={() => setClipInboxOpen(false)}
+        onClearInitialUrl={() => setClipInitialUrl("")}
         onNavigateHash={navigateHash}
       />
       <SurfaceZoomHud {...surfaceZoom} />

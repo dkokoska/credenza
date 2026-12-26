@@ -38,7 +38,7 @@ import {
 import { coreApi } from "../../core/api";
 import { StandardAgentWorkspace } from "../../core/components/StandardAgentWorkspace";
 import type { AppShellProps, BackgroundJobRuntimeStatus } from "../../core/types";
-import { photosApi } from "./api";
+import { photosApi, photoThumbUrl } from "./api";
 import { PhotoAlbumsFoldersView } from "./components/PhotoAlbumsFoldersView";
 import { PhotoCastModal } from "./components/PhotoCastModal";
 import { PhotoCullDuplicatesView, type CleanupSubTab } from "./components/PhotoCullDuplicatesView";
@@ -239,6 +239,28 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
     photoIds: [],
   });
   const [castSession, setCastSession] = useState<TvCastSessionState | null>(null);
+  const [semanticMode, setSemanticMode] = useState(false);
+  const [semanticBusy, setSemanticBusy] = useState(false);
+  const [semanticResults, setSemanticResults] = useState<Array<{ item: PhotoItem; match_pct: number; reasons: string[] }> | null>(null);
+  const [semanticMeta, setSemanticMeta] = useState<{ visual_ready: boolean; indexed: number; total: number } | null>(null);
+
+  const runSemanticSearch = async (rawQuery?: string) => {
+    const q = (rawQuery ?? searchQ).trim();
+    if (!q) {
+      setSemanticResults(null);
+      return;
+    }
+    setSemanticBusy(true);
+    try {
+      const res = await photosApi.semanticSearch(q, 48);
+      setSemanticResults(res.results || []);
+      setSemanticMeta({ visual_ready: res.visual_ready, indexed: res.indexed, total: res.total });
+    } catch {
+      setSemanticResults([]);
+    } finally {
+      setSemanticBusy(false);
+    }
+  };
 
   useEffect(() => {
     let active = true;
@@ -300,6 +322,7 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
 
   // Sync URL query params and legacy hash shortcuts (#/photos/map, #/photos/import, #/photos/studio, #/photos/ai-lab)
   useEffect(() => {
+    let cancelled = false;
     const clean = (hash || "").split("?")[0].trim().toLowerCase().replace(/\/+$/, "");
     if (clean === "#/photos/map") {
       setExploreNav({ subTab: "places", placesMode: "map" });
@@ -316,11 +339,57 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
     const sp = new URLSearchParams(hash.slice(qIdx + 1));
     if (sp.get("on_this_day") === "1") setOnThisDay(true);
     const openId = Number(sp.get("id") || 0);
-    if (openId > 0) setLightboxId(openId);
+    const ymParam = (sp.get("ym") || "").trim();
+    if (openId > 0) {
+      skipNextRandomJumpRef.current = true;
+      setSearchQ("");
+      setAlbumId(null);
+      setPersonId(null);
+      setPersonName("");
+      setFolderFilter(null);
+      setFavoritesOnly(false);
+      setMediaFilter("");
+      setHasEditsOnly(false);
+      setCreationsOnly(false);
+      setMinRating(0);
+      setFlagFilter("");
+      setLocationFilter("");
+      setCameraFilter("");
+      setSortBy("captured_at");
+      if (sp.get("on_this_day") !== "1") setOnThisDay(false);
+      if (/^\d{4}-\d{2}$/.test(ymParam)) {
+        setJumpYearMonth(ymParam);
+        setVisibleYearMonth(ymParam);
+        setScrollResetToken((t) => t + 1);
+      }
+      setLightboxId(openId);
+      photosApi
+        .getItem(openId)
+        .then((fetched) => {
+          if (cancelled) return;
+          setAdHocLightboxItem(fetched);
+          const itemYm = (fetched.captured_at || "").slice(0, 7);
+          if (/^\d{4}-\d{2}$/.test(itemYm) && itemYm !== ymParam) {
+            setJumpYearMonth(itemYm);
+            setVisibleYearMonth(itemYm);
+            setScrollResetToken((t) => t + 1);
+          }
+        })
+        .catch(() => {});
+    } else if (/^\d{4}-\d{2}$/.test(ymParam)) {
+      skipNextRandomJumpRef.current = true;
+      setSortBy("captured_at");
+      setJumpYearMonth(ymParam);
+      setVisibleYearMonth(ymParam);
+      setScrollResetToken((t) => t + 1);
+    }
     const sub = sp.get("sub");
     if (clean === "#/photos/cull" && (sub === "bursts" || sub === "blurry" || sub === "docs" || sub === "trash")) {
       setCleanupSubTab(sub);
     }
+    return () => {
+      cancelled = true;
+    };
   }, [hash]);
 
   const loadSyncStatus = useCallback(() => {
@@ -501,7 +570,7 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
     const qIdx = (hash || "").indexOf("?");
     if (qIdx < 0) return false;
     const sp = new URLSearchParams(hash.slice(qIdx + 1));
-    return Boolean(sp.get("id") || sp.get("on_this_day") === "1");
+    return Boolean(sp.get("id") || sp.get("ym") || sp.get("on_this_day") === "1");
   }, [hash]);
 
   const pickRandomTimelineMonth = useCallback(
@@ -1063,11 +1132,31 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
               if (tab !== "photos_timeline") onNavigateHash("#/photos/timeline");
             }}
             onKeyDown={(e) => {
-              if (e.key === "Enter") setSearchFocused(false);
+              if (e.key === "Enter") {
+                setSearchFocused(false);
+                if (semanticMode) void runSemanticSearch();
+              }
             }}
-            placeholder="Search people, places, cameras, scenes, OCR..."
-            className="w-full pl-8 pr-7 py-1.5 rounded-lg bg-slate-950/90 border border-slate-700/90 text-slate-100 focus:outline-none focus:border-amber-400"
+            placeholder={semanticMode ? 'Visual AI: "sunset at beach", "birthday cake"...' : "Search people, places, cameras, scenes, OCR..."}
+            className="w-full pl-8 pr-24 py-1.5 rounded-lg bg-slate-950/90 border border-slate-700/90 text-slate-100 focus:outline-none focus:border-amber-400"
           />
+          <button
+            type="button"
+            onClick={() => {
+              const next = !semanticMode;
+              setSemanticMode(next);
+              if (!next) setSemanticResults(null);
+              else if (searchQ.trim()) void runSemanticSearch(searchQ);
+            }}
+            title="Toggle local SigLIP Visual AI search (0 VRAM CPU text search)"
+            className={`absolute right-7 top-1/2 -translate-y-1/2 px-1.5 py-0.5 rounded text-[9.5px] font-bold uppercase border transition ${
+              semanticMode
+                ? "bg-violet-500/25 border-violet-400/50 text-violet-200"
+                : "bg-slate-900 border-slate-700 text-slate-400 hover:text-slate-200"
+            }`}
+          >
+            {semanticMode ? "AI" : "Txt"}
+          </button>
           {searchQ && (
             <button
               type="button"
@@ -1287,6 +1376,63 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
           </div>
         </div>
       </header>
+
+      {/* Visual AI Semantic Search Results Strip */}
+      {semanticMode && (semanticBusy || semanticResults !== null) && (
+        <div className="rounded-xl border border-violet-500/35 bg-[#0d1424] p-3 space-y-2 shrink-0 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Sparkles className="w-3.5 h-3.5 text-violet-300" />
+              <span className="font-bold text-slate-100">
+                Visual AI Results {semanticResults ? `(${semanticResults.length})` : ""}
+              </span>
+              {semanticMeta && !semanticMeta.visual_ready && (
+                <button
+                  type="button"
+                  onClick={() => void photosApi.startVisualIndex({ limit: 5000, background: true })}
+                  className="px-2 py-0.5 rounded bg-violet-500/20 hover:bg-violet-500/30 border border-violet-400/40 text-violet-200 text-[10px] font-semibold"
+                >
+                  Index SigLIP ({semanticMeta.indexed}/{semanticMeta.total}) for full visual search
+                </button>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => setSemanticResults(null)}
+              className="text-slate-400 hover:text-slate-100 text-[11px]"
+            >
+              Dismiss
+            </button>
+          </div>
+          {semanticBusy ? (
+            <div className="py-4 text-center text-slate-400">Searching with local SigLIP text encoder…</div>
+          ) : semanticResults && semanticResults.length === 0 ? (
+            <div className="py-3 text-slate-500">No matches found. Try broader words or index visual embeddings.</div>
+          ) : (
+            <div className="flex gap-2 overflow-x-auto pb-1">
+              {(semanticResults || []).slice(0, 24).map((hit) => (
+                <button
+                  key={hit.item.id}
+                  type="button"
+                  onClick={() => setSelectedIds(new Set([hit.item.id]))}
+                  className="group relative w-24 h-24 rounded-lg overflow-hidden border border-slate-700 hover:border-violet-400 shrink-0 bg-slate-900"
+                  title={`${hit.item.filename} (${hit.reasons.join(", ")})`}
+                >
+                  <img
+                    src={photoThumbUrl(hit.item.id, "sm", hit.item.thumb_version || 1)}
+                    alt={hit.item.filename}
+                    loading="lazy"
+                    className="w-full h-full object-cover"
+                  />
+                  <span className="absolute bottom-1 right-1 px-1 py-0.5 rounded bg-black/80 text-[9px] font-mono text-violet-200">
+                    {hit.match_pct}%
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Active TV Cast Control Mini-Bar */}
       {castSession?.active && (
@@ -2137,6 +2283,10 @@ export const PhotosApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigate
           onClose={() => {
             setLightboxId(null);
             setAdHocLightboxItem(null);
+            const curHash = hash || window.location.hash || "";
+            if (curHash.startsWith("#/photos/timeline") && curHash.includes("id=")) {
+              window.history.replaceState(null, "", "#/photos/timeline");
+            }
           }}
           onPrev={() => setLightboxId(items[lightboxIndex - 1].id)}
           onNext={() => setLightboxId(items[lightboxIndex + 1].id)}

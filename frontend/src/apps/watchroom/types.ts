@@ -3,9 +3,34 @@ export interface SubscriptionItem {
   name: string;
   short_name: string;
   enabled: boolean;
+  monthly_cost?: number;
   accent: string;
   web_url: string;
   firetv_package: string;
+}
+
+export interface WatchWrappedResponse {
+  total_titles: number;
+  watched_count: number;
+  watching_count: number;
+  want_count: number;
+  movies_count: number;
+  series_count: number;
+  total_episodes_watched: number;
+  avg_user_rating: number | null;
+  total_monthly_spend: number;
+  by_service: Array<{
+    service_id: string;
+    name: string;
+    enabled: boolean;
+    monthly_cost: number;
+    watched_count: number;
+    active_count: number;
+    want_count: number;
+    cost_per_watched: number | null;
+    underused: boolean;
+  }>;
+  top_rated: Array<{ id: number; title: string; media_type: string; rating: number; year?: string | null }>;
 }
 
 export interface TitleSummary {

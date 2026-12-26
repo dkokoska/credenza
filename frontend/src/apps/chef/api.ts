@@ -27,6 +27,8 @@ import type {
   PolishRecipeDraft,
   RecipeDraft,
   RecipeItem,
+  RecipePantryCheckResponse,
+  SimilarRecipesResponse,
   TonightMatchResponse,
   ZeroWastePlanResponse,
 } from "./types";
@@ -54,6 +56,8 @@ export const chefApi = {
     max_minutes?: number | null;
     max_calories?: number | null;
     min_protein?: number | null;
+    pantry_ready?: boolean;
+    max_missing?: number | null;
     tag?: string;
     limit?: number;
     offset?: number;
@@ -70,6 +74,8 @@ export const chefApi = {
     if (params?.max_minutes) qs.set("max_minutes", String(params.max_minutes));
     if (params?.max_calories) qs.set("max_calories", String(params.max_calories));
     if (params?.min_protein) qs.set("min_protein", String(params.min_protein));
+    if (params?.pantry_ready) qs.set("pantry_ready", "true");
+    if (params?.max_missing != null) qs.set("max_missing", String(params.max_missing));
     if (params?.tag) qs.set("tag", params.tag);
     if (params?.limit) qs.set("limit", String(params.limit));
     if (params?.offset) qs.set("offset", String(params.offset));
@@ -164,6 +170,16 @@ export const chefApi = {
     request<{ collection_ids: number[] }>(`/api/chef/recipes/${recipeId}/collections`),
 
   getRecipe: (id: number) => request<RecipeItem>(`/api/chef/recipes/${id}`),
+
+  getSimilarRecipes: (id: number, limit = 8, includeStaples = true) =>
+    request<SimilarRecipesResponse>(
+      `/api/chef/recipes/${id}/similar?limit=${limit}${includeStaples ? "" : "&include_staples=false"}`
+    ),
+
+  getRecipePantryCheck: (id: number, includeStaples = true) =>
+    request<RecipePantryCheckResponse>(
+      `/api/chef/recipes/${id}/pantry-check${includeStaples ? "" : "?include_staples=false"}`
+    ),
 
   createRecipe: (payload: RecipeDraft) =>
     request<RecipeItem>("/api/chef/recipes", {
@@ -317,9 +333,15 @@ export const chefApi = {
     scope?: string;
     favorite_only?: boolean;
     use_pantry?: boolean;
+    include_staples?: boolean;
+    pantry_first?: boolean;
+    max_missing?: number | null;
+    prioritize_expiring?: boolean;
     include_ai?: boolean;
     skip_vault?: boolean;
     include_curated_lists?: boolean;
+    dinners_only?: boolean;
+    shuffle?: boolean;
   }) =>
     request<TonightMatchResponse>("/api/chef/tonight", {
       method: "POST",
@@ -488,12 +510,19 @@ export const chefApi = {
   deleteGroceryItem: (itemId: number) =>
     request<{ deleted: number }>(`/api/chef/groceries/${itemId}`, { method: "DELETE" }),
 
-  addRecipeToGroceries: (recipeId: number, servings?: number) =>
-    request<{ added_count: number; items: GroceryItem[] }>(
+  addRecipeToGroceries: (
+    recipeId: number,
+    servings?: number,
+    options?: { missing_only?: boolean }
+  ) =>
+    request<{ added_count: number; skipped_pantry_count?: number; items: GroceryItem[] }>(
       `/api/chef/groceries/from-recipe/${recipeId}`,
       {
         method: "POST",
-        body: JSON.stringify({ servings: servings ?? null }),
+        body: JSON.stringify({
+          servings: servings ?? null,
+          missing_only: Boolean(options?.missing_only),
+        }),
       }
     ),
 
@@ -666,6 +695,8 @@ export const chefApi = {
     sugar_g?: number | null;
     sodium_mg?: number | null;
     nutrition_source?: string;
+    canonical_ingredient?: string;
+    is_cooking_ingredient?: boolean;
     auto_nutrition?: boolean;
     expires_on?: string | null;
     notes?: string;
@@ -694,6 +725,8 @@ export const chefApi = {
       sugar_g: number | null;
       sodium_mg: number | null;
       nutrition_source: string;
+      canonical_ingredient: string;
+      is_cooking_ingredient: boolean;
       expires_on: string;
       notes: string;
     }>
@@ -702,6 +735,15 @@ export const chefApi = {
       method: "PUT",
       body: JSON.stringify(payload),
     }),
+
+  normalizePantry: (force = false) =>
+    request<{
+      processed: number;
+      updated: number;
+      cooking_count: number;
+      excluded_count: number;
+      items: PantryItem[];
+    }>(`/api/chef/pantry/normalize${force ? "?force=true" : ""}`, { method: "POST" }),
 
   deletePantryItem: (itemId: number) =>
     request<{ deleted: number }>(`/api/chef/pantry/${itemId}`, { method: "DELETE" }),

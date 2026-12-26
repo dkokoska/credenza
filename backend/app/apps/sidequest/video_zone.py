@@ -102,6 +102,7 @@ _TWITCH_GAMES_CACHE: Dict[str, Tuple[str, float]] = {}
 _TWITCH_FEED_CACHE: Dict[str, Any] = {"sig": None, "ts": 0.0, "streams": [], "clips": []}
 _YT_TTL_SEC = 900.0
 _TWITCH_GAMES_TTL_SEC = 86400.0
+_MAX_TWITCH_GAMES_ENTRIES = 512
 _TWITCH_STREAM_TTL_SEC = 300.0
 
 
@@ -868,11 +869,23 @@ def _resolve_twitch_game_ids(
                 rows = (resp.json() or {}).get("data") or []
                 found_map = {str(g.get("name") or "").lower(): (str(g.get("id") or ""), str(g.get("name") or "")) for g in rows if g.get("id")}
                 with _FEED_LOCK:
+                    expired = [
+                        k for k, (_, ts) in _TWITCH_GAMES_CACHE.items()
+                        if (now_mono - ts) >= _TWITCH_GAMES_TTL_SEC
+                    ]
+                    for k in expired:
+                        _TWITCH_GAMES_CACHE.pop(k, None)
                     for t in missing:
                         hit = found_map.get(t.lower())
                         _TWITCH_GAMES_CACHE[t.lower()] = (hit[0] if hit else "", now_mono)
                         if hit:
                             resolved[t.lower()] = hit
+                    if len(_TWITCH_GAMES_CACHE) > _MAX_TWITCH_GAMES_ENTRIES:
+                        overflow = len(_TWITCH_GAMES_CACHE) - _MAX_TWITCH_GAMES_ENTRIES
+                        for oldest_key in sorted(
+                            _TWITCH_GAMES_CACHE, key=lambda k: _TWITCH_GAMES_CACHE[k][1]
+                        )[:overflow]:
+                            _TWITCH_GAMES_CACHE.pop(oldest_key, None)
         except Exception:
             pass
     return resolved, client_id, access_token

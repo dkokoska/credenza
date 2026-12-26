@@ -1297,6 +1297,9 @@ class PortfolioHistoryResponse(BaseModel):
     spy_return_pct: Optional[float] = None
     alpha_vs_spy_pct: Optional[float] = None
     max_drawdown_pct: Optional[float] = None
+    twr_pct: Optional[float] = None
+    mwr_irr_pct: Optional[float] = None
+    net_external_cash_flow: Optional[float] = None
     snapshot_count: int = 0
     updated_at: str
 

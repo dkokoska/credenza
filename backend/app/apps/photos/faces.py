@@ -1057,6 +1057,12 @@ def update_person(
         params.append(1 if hidden else 0)
         fts_dirty = True
     if cover_face_id is not None:
+        face_row = pconn.execute(
+            "SELECT id FROM photo_faces WHERE id = ? AND person_id = ?",
+            (int(cover_face_id), int(person_id)),
+        ).fetchone()
+        if face_row is None:
+            raise LookupError("Selected face does not belong to this person.")
         updates.append("cover_face_id = ?")
         params.append(int(cover_face_id))
 
@@ -1079,6 +1085,71 @@ def update_person(
         pconn.commit()
 
     return _fetch_single_person(pconn, int(person_id))
+
+
+def list_person_faces(
+    pconn: sqlite3.Connection,
+    person_id: int,
+    *,
+    limit: int = 48,
+    offset: int = 0,
+) -> Dict[str, Any]:
+    person = pconn.execute("SELECT id, name, cover_face_id FROM photo_people WHERE id = ?", (int(person_id),)).fetchone()
+    if person is None:
+        raise LookupError("Person cluster not found.")
+
+    safe_limit = max(1, min(120, int(limit)))
+    safe_offset = max(0, int(offset))
+    total = int(
+        pconn.execute(
+            """
+            SELECT COUNT(*) FROM photo_faces f
+            JOIN photos p ON p.id = f.photo_id
+            WHERE f.person_id = ? AND p.trashed = 0
+            """,
+            (int(person_id),),
+        ).fetchone()[0]
+    )
+    rows = pconn.execute(
+        """
+        SELECT f.id AS face_id,
+               f.photo_id,
+               f.confidence,
+               p.captured_at,
+               p.favorite,
+               p.camera_model,
+               p.rel_path
+        FROM photo_faces f
+        JOIN photos p ON p.id = f.photo_id
+        WHERE f.person_id = ? AND p.trashed = 0
+        ORDER BY CASE WHEN LENGTH(COALESCE(p.camera_model, '')) > 0 THEN 0 ELSE 1 END,
+                 p.captured_at DESC,
+                 p.favorite DESC,
+                 f.confidence DESC
+        LIMIT ? OFFSET ?
+        """,
+        (int(person_id), safe_limit, safe_offset),
+    ).fetchall()
+    faces = [
+        {
+            "face_id": int(r["face_id"]),
+            "photo_id": int(r["photo_id"]),
+            "captured_at": str(r["captured_at"] or ""),
+            "confidence": round(float(r["confidence"] or 0.0), 4),
+            "favorite": bool(r["favorite"]),
+            "camera_model": str(r["camera_model"] or ""),
+            "rel_path": str(r["rel_path"] or ""),
+        }
+        for r in rows
+    ]
+    return {
+        "person_id": int(person["id"]),
+        "name": str(person["name"] or ""),
+        "cover_face_id": int(person["cover_face_id"]) if person["cover_face_id"] is not None else None,
+        "total": total,
+        "has_more": (safe_offset + len(faces)) < total,
+        "faces": faces,
+    }
 
 
 def merge_people(

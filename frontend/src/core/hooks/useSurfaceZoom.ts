@@ -1,11 +1,12 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 
-export type SurfaceZoomSurface = "main" | "dock" | "alpha";
+export type SurfaceZoomSurface = "main" | "dock" | "alpha" | "briefcase";
 
 const STORAGE_KEYS: Record<SurfaceZoomSurface, string> = {
   main: "credenza_surface_zoom_main",
   dock: "credenza_surface_zoom_dock",
   alpha: "alpha_standalone_surface_zoom",
+  briefcase: "briefcase_standalone_surface_zoom",
 };
 
 const MIN_ZOOM = 0.65;

@@ -2,29 +2,23 @@ from datetime import datetime, timezone
 import sqlite3
 from typing import Any, Dict, List, Tuple
 
-from ..apps.stocks.catalysts import fetch_stock_catalysts
-from ..apps.stocks.insider import get_insider_feed, get_insider_for_stock
-from ..apps.stocks.markets import get_cached_markets_state, get_markets_overview
-from ..apps.stocks.portfolio import get_portfolio_summary
-from ..apps.stocks.prebuy import get_prebuy_summary, upsert_prebuy_item
-from ..apps.stocks.tactical import (
-    compute_tactical_horizon,
-    evaluate_symbol_entry_guard,
-    scan_bargain_radar,
-)
 from .agent_runtime import AppAgentSpec, SamplePromptSpec, add_action_card, register_app_agent
 from .plugins import discover_app_plugins
-from .runtime_scope import is_alpha_standalone
+from .runtime_scope import is_alpha_standalone, is_briefcase_standalone
+
+if not is_briefcase_standalone():
+    from ..apps.stocks.catalysts import fetch_stock_catalysts
+    from ..apps.stocks.insider import get_insider_feed, get_insider_for_stock
+    from ..apps.stocks.markets import get_cached_markets_state, get_markets_overview
+    from ..apps.stocks.portfolio import get_portfolio_summary
+    from ..apps.stocks.prebuy import get_prebuy_summary, upsert_prebuy_item
+    from ..apps.stocks.tactical import (
+        compute_tactical_horizon,
+        evaluate_symbol_entry_guard,
+        scan_bargain_radar,
+    )
 
 if not is_alpha_standalone():
-    from ..apps.baseball.valuation import (
-        compute_breakout_radar,
-        compute_consensus_summary,
-        compute_draft_board,
-        compute_portfolio_exposure,
-        compute_roto_valuations,
-        compute_scratchpad,
-    )
     from ..apps.sitroom.ai_brief import get_recent_video_summaries
     from ..apps.sitroom.intel import (
         fetch_osint_news,
@@ -35,6 +29,16 @@ if not is_alpha_standalone():
     )
     from ..apps.sitroom.polymarket import get_polymarket_payload
     from ..apps.sitroom.watches import get_local_daily_timeline, list_watch_rules
+
+if not is_alpha_standalone() and not is_briefcase_standalone():
+    from ..apps.baseball.valuation import (
+        compute_breakout_radar,
+        compute_consensus_summary,
+        compute_draft_board,
+        compute_portfolio_exposure,
+        compute_roto_valuations,
+        compute_scratchpad,
+    )
     from .toolkits import (
         CHEF_PROMPTS,
         CHEF_TOOLS,
@@ -822,6 +826,12 @@ def _exec_sitroom_tool(
 
     if fn == "get_geopolitical_market_and_portfolio_impact":
         mkt = get_market_impact(conn, force=False)
+        if is_briefcase_standalone():
+            return {
+                "market_impact": mkt,
+                "portfolio_holdings": [],
+                "portfolio_cash": 0.0,
+            }, "Loaded geopolitical market proxies (standalone mode)"
         port = get_portfolio_summary(conn)
         return {
             "market_impact": mkt,
@@ -878,6 +888,29 @@ def register_builtin_app_agents() -> None:
     if _INITIALIZED:
         return
     _INITIALIZED = True
+
+    if is_briefcase_standalone():
+        register_app_agent(
+            AppAgentSpec(
+                app_id="sitroom",
+                title="Briefcase OSINT & Geopolitical Intel Agent",
+                subtitle="Tool-grounded across Active Theaters, GDELT Flashpoints, OSINT Wire, Polymarket Odds & Market Proxies",
+                accent="rose",
+                system_instruction=(
+                    "You are Briefcase's Senior Intelligence & Geopolitical Risk Analyst.\n"
+                    "Always query active theaters, OSINT wire dispatches, Polymarket contracts, and market proxies rather than guessing events. "
+                    "Distinguish verified developments from speculation and tie escalation risks cleanly to energy, defense, and shipping proxies."
+                ),
+                tools=SITROOM_TOOLS,
+                mutating_tools=set(),
+                sample_prompts=SITROOM_PROMPTS,
+                execute_tool=_exec_sitroom_tool,
+            )
+        )
+        from .metis_agent import register_metis_agent
+
+        register_metis_agent()
+        return
 
     register_app_agent(
         AppAgentSpec(

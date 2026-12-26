@@ -263,6 +263,24 @@ export function handleWatchroomDemoRequest(req: DemoParsedRequest): unknown | un
   if (path === "/api/watchroom/trailers") return { trailers: [], channels: [], updated_at: nowIso() } as TrailersResponse;
   if (path === "/api/watchroom/news") return { articles: [], feeds: [], total: 0, updated_at: nowIso() } as EntertainmentNewsResponse;
   if (path === "/api/watchroom/tv/devices") return [];
+  if (path === "/api/watchroom/stats/wrapped") {
+    return {
+      total_titles: 6,
+      watched_count: 3,
+      watching_count: 2,
+      want_count: 1,
+      movies_count: 2,
+      series_count: 4,
+      total_episodes_watched: 24,
+      avg_user_rating: 8.7,
+      total_monthly_spend: 32.98,
+      by_service: [
+        { service_id: "appletv", name: "Apple TV+", enabled: true, monthly_cost: 9.99, watched_count: 2, active_count: 1, want_count: 0, cost_per_watched: 5.0, underused: false },
+        { service_id: "netflix", name: "Netflix", enabled: true, monthly_cost: 22.99, watched_count: 1, active_count: 1, want_count: 1, cost_per_watched: 22.99, underused: false },
+      ],
+      top_rated: [{ id: 1, title: "Severance", media_type: "tv", rating: 9.2, year: "2025" }],
+    };
+  }
 
   return { ok: true };
 }

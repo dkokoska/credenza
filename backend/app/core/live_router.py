@@ -20,7 +20,11 @@ from .alpha_lock import (
 )
 from .database import get_connection
 from .llm import get_active_gemini_live_model, require_gemini_key
-from .runtime_scope import is_alpha_standalone, is_metis_tool_allowed_in_scope
+from .runtime_scope import (
+    is_alpha_standalone,
+    is_briefcase_standalone,
+    is_metis_tool_allowed_in_scope,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -61,10 +65,14 @@ def _build_live_session_spec(
     *,
     alpha_unlocked: bool = True,
 ) -> Tuple[str, List[Dict[str, Any]], Callable[[str, Dict[str, Any]], Tuple[Dict[str, Any], str, bool, Dict[str, Any]]]]:
-    clean_app = (app_id or ("metis" if is_alpha_standalone() else "trips")).strip().lower()
+    clean_app = (
+        app_id or ("metis" if (is_alpha_standalone() or is_briefcase_standalone()) else "trips")
+    ).strip().lower()
 
     if is_alpha_standalone() and clean_app not in ("metis", "stocks"):
         raise ValueError(f"Live voice for app '{clean_app}' is not available in Standalone Alpha.")
+    if is_briefcase_standalone() and clean_app not in ("metis", "sitroom"):
+        raise ValueError(f"Live voice for app '{clean_app}' is not available in Standalone Briefcase.")
 
     if clean_app == "trips":
         from ..apps.trips.agent import (
@@ -143,7 +151,7 @@ def _build_live_session_spec(
         )
         if not alpha_unlocked:
             live_tools = [t for t in live_tools if t.get("name") not in ALPHA_LOCKED_METIS_TOOLS]
-        if is_alpha_standalone():
+        if is_alpha_standalone() or is_briefcase_standalone():
             live_tools = [t for t in live_tools if is_metis_tool_allowed_in_scope(str(t.get("name") or ""))]
         decls = _as_non_blocking_declarations(live_tools)
 
@@ -531,8 +539,8 @@ def save_live_transcript(payload: SaveLiveTranscriptRequest):
         last_asst_idx = asst_indices[-1]
 
     if clean_app == "trips":
-        if is_alpha_standalone():
-            raise HTTPException(status_code=404, detail="Wayfinder is not available in Standalone Alpha.")
+        if is_alpha_standalone() or is_briefcase_standalone():
+            raise HTTPException(status_code=404, detail="Wayfinder is not available in standalone mode.")
         from ..apps.trips.agent import MAX_SUGGESTED_STOPS
         from ..apps.trips.db import get_trips_connection
 

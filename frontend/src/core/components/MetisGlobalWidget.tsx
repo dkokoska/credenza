@@ -137,22 +137,33 @@ export const MetisGlobalWidget: React.FC<Props> = ({
       setQuickBarOpen(true);
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k" && !e.shiftKey && !e.altKey) {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k" && e.shiftKey && !e.altKey) {
         e.preventDefault();
         setQuickBarOpen((v) => !v);
+      }
+    };
+    const onAskMetis = (ev: Event) => {
+      const prompt = String((ev as CustomEvent<{ prompt?: string }>).detail?.prompt || "").trim();
+      setQuickBarOpen(false);
+      setRequestedTab((prev) => ({ tab: "chat", seq: (prev?.seq ?? 0) + 1 }));
+      setOpen(true);
+      if (prompt) {
+        void controller.sendChat(prompt);
       }
     };
     window.addEventListener("metis:toggle-drawer", onToggle);
     window.addEventListener("metis:open-drawer", onOpenDrawer);
     window.addEventListener("metis:open-quickbar", onOpenQuickBar);
+    window.addEventListener("credenza:ask-metis", onAskMetis);
     window.addEventListener("keydown", onKeyDown);
     return () => {
       window.removeEventListener("metis:toggle-drawer", onToggle);
       window.removeEventListener("metis:open-drawer", onOpenDrawer);
       window.removeEventListener("metis:open-quickbar", onOpenQuickBar);
+      window.removeEventListener("credenza:ask-metis", onAskMetis);
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, []);
+  }, [controller.sendChat]);
 
   // Broadcast unread nudge count / duty status for Sidebar indicator
   useEffect(() => {

@@ -34,12 +34,10 @@ import { PromoteToPortfolioModal } from "../components/PromoteToPortfolioModal";
 import { SignalBacktestPanel } from "../components/SignalBacktestPanel";
 import type { SwapSimulatorSeed } from "../components/SwapSimulatorModal";
 import {
-  INCLUDE_PORTFOLIO_STORAGE_KEY,
   PREBUY_RANKER_EVENT,
   RankerDeltaBadges,
   RankerFreshnessBadges,
   rankerActionBadgeCls,
-  readIncludePortfolioPref,
 } from "../components/RankerBadges";
 import { BargainRadarPanel } from "../components/TacticalSignalsPanel";
 import type {
@@ -210,7 +208,6 @@ export const PreBuyPage: React.FC<Props> = ({
   const [promoteItem, setPromoteItem] = useState<PreBuyItem | null>(null);
 
   // AI Pre-Buy Ranker & Automation
-  const [includePortfolio, setIncludePortfolio] = useState<boolean>(() => readIncludePortfolioPref());
   const [rankerLocalOnly, setRankerLocalOnly] = useState(false);
   const [ranker, setRanker] = useState<PreBuyAiRankResponse | null>(null);
   const [rankerLoading, setRankerLoading] = useState(false);
@@ -224,15 +221,6 @@ export const PreBuyPage: React.FC<Props> = ({
   const [tacticalSignals, setTacticalSignals] = useState<TacticalSignalsResponse | null>(null);
   const scorecardLoadedRef = useRef(false);
   const extLoadedKeyRef = useRef<string>("");
-  const prevIncludePortfolioRef = useRef<boolean>(includePortfolio);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(INCLUDE_PORTFOLIO_STORAGE_KEY, includePortfolio ? "true" : "false");
-    } catch {
-      // non-fatal
-    }
-  }, [includePortfolio]);
 
   useEffect(() => {
     if (initialTabSeed?.tab) {
@@ -244,7 +232,7 @@ export const PreBuyPage: React.FC<Props> = ({
     const onRankerEvent = (ev: Event) => {
       const detail = (ev as CustomEvent<PreBuyAiRankResponse | null>).detail;
       if (detail && typeof detail === "object" && "ranked_picks" in detail) {
-        if (Boolean(detail.include_portfolio ?? true) === includePortfolio) {
+        if (Boolean(detail.include_portfolio ?? true)) {
           setRanker(detail);
           setRankerError(null);
         }
@@ -252,20 +240,16 @@ export const PreBuyPage: React.FC<Props> = ({
     };
     window.addEventListener(PREBUY_RANKER_EVENT, onRankerEvent);
     return () => window.removeEventListener(PREBUY_RANKER_EVENT, onRankerEvent);
-  }, [includePortfolio]);
+  }, []);
 
   useEffect(() => {
     if (!prebuy) return;
-    const includeChanged = prevIncludePortfolioRef.current !== includePortfolio;
-    prevIncludePortfolioRef.current = includePortfolio;
     let active = true;
     api
-      .getCachedPreBuyRanker(includePortfolio)
+      .getCachedPreBuyRanker(true)
       .then((res) => {
         if (!active) return;
-        if (res || includeChanged) {
-          setRanker(res ?? null);
-        }
+        setRanker(res ?? null);
       })
       .catch(() => {
         // non-fatal
@@ -273,7 +257,7 @@ export const PreBuyPage: React.FC<Props> = ({
     return () => {
       active = false;
     };
-  }, [prebuy?.total_count, includePortfolio]);
+  }, [prebuy?.total_count]);
 
   useEffect(() => {
     if (!prebuy || prebuy.total_count === 0) return;
@@ -437,7 +421,7 @@ export const PreBuyPage: React.FC<Props> = ({
     setRankerLoading(true);
     setRankerError(null);
     try {
-      const res = await api.generatePreBuyRanker(force, localOnly, includePortfolio);
+      const res = await api.generatePreBuyRanker(force, localOnly, true);
       setRanker(res);
       window.dispatchEvent(new CustomEvent(PREBUY_RANKER_EVENT, { detail: res }));
     } catch (err) {
@@ -608,7 +592,7 @@ export const PreBuyPage: React.FC<Props> = ({
     for (const it of prebuy?.items ?? []) out[it.symbol] = it;
     return out;
   }, [prebuyMapProp, prebuy?.items]);
-  const canRunRanker = (prebuy?.total_count ?? 0) > 0 || (includePortfolio && holdingsCount > 0);
+  const canRunRanker = (prebuy?.total_count ?? 0) > 0 || holdingsCount > 0;
   const discoveryCount =
     tacticalSignals?.summary?.unstaged_count ?? prebuy?.discovery_candidates?.length ?? 0;
   const queueTotal = prebuy?.total_count ?? 0;
@@ -2003,26 +1987,12 @@ export const PreBuyPage: React.FC<Props> = ({
                   {ranker && <RankerFreshnessBadges ranker={ranker} />}
                 </div>
                 <p className="text-[11px] text-slate-400">
-                  {includePortfolio
-                    ? "Comprehensive ranking of Pre-Buy ideas + current Portfolio holdings by opportunity cost, weight, cash, R:R, and Desk Brief posture"
-                    : "Ranks your staged queue against live Portfolio holdings, sector exposure, available cash, R:R, and Desk Brief posture"}
+                  Always ranks Antechamber ideas + current Portfolio holdings by opportunity cost, weight, cash, R:R, and Desk Brief posture
                 </p>
               </div>
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => setIncludePortfolio((v) => !v)}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold transition ${
-                  includePortfolio
-                    ? "bg-indigo-500/20 hover:bg-indigo-500/30 border-indigo-500/45 text-indigo-200"
-                    : "bg-slate-950 hover:bg-slate-900 border-slate-700 text-slate-400"
-                }`}
-                title="Include current Portfolio holdings alongside staged Pre-Buy stocks (shared with Home Brief + Rank)"
-              >
-                Include Holdings ({holdingsCount})
-              </button>
               <button
                 type="button"
                 onClick={() => setRankerLocalOnly((v) => !v)}
@@ -2176,9 +2146,7 @@ export const PreBuyPage: React.FC<Props> = ({
             </div>
           ) : (
             <div className="text-xs text-slate-500">
-              {includePortfolio
-                ? "Stage Pre-Buy candidates or hold positions in your Portfolio and click \u201cRun Ranker\u201d to prioritize new buys alongside portfolio add-ons."
-                : "Stage one or more candidates and click \u201cRun Ranker\u201d to prioritize entries against your portfolio cash and sector exposure."}
+              Stage Antechamber candidates or hold positions in your Portfolio and click &ldquo;Run Ranker&rdquo; to prioritize new buys alongside portfolio add-ons.
             </div>
           )}
         </div>

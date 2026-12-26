@@ -56,10 +56,14 @@ def init_watchroom_schema(conn: sqlite3.Connection) -> None:
             service_id TEXT PRIMARY KEY,
             name TEXT NOT NULL,
             enabled INTEGER NOT NULL DEFAULT 1,
+            monthly_cost REAL NOT NULL DEFAULT 0,
             updated_at TEXT NOT NULL
         )
         """
     )
+    sub_cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(watchroom_subscriptions)").fetchall()}
+    if "monthly_cost" not in sub_cols:
+        conn.execute("ALTER TABLE watchroom_subscriptions ADD COLUMN monthly_cost REAL NOT NULL DEFAULT 0")
 
     conn.execute(
         """

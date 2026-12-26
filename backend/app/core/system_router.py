@@ -56,7 +56,12 @@ from .llm import (
     probe_local_llm,
 )
 from .registry import list_active_app_definitions, list_registered_jobs
-from .runtime_scope import get_active_app_scope, get_suite_display_name, is_alpha_standalone
+from .runtime_scope import (
+    get_active_app_scope,
+    get_suite_display_name,
+    is_alpha_standalone,
+    is_briefcase_standalone,
+)
 from .scheduler import execute_job_sync, get_jobs_status_snapshot, notify_scheduler_wakeup
 from .server_control import (
     control_background_engine,
@@ -283,8 +288,11 @@ class SystemSettingsUpdate(BaseModel):
 router = APIRouter(prefix="/api/system", tags=["system"])
 
 def _require_suite_briefing():
-    if is_alpha_standalone():
-        raise HTTPException(status_code=404, detail="Daily Briefing is not available in Standalone Alpha.")
+    if is_alpha_standalone() or is_briefcase_standalone():
+        raise HTTPException(
+            status_code=404,
+            detail="Daily Briefing is not available in standalone mode.",
+        )
     from . import daily_briefing as _db_mod
     from . import great_reads as _gr_mod
 
@@ -1184,4 +1192,299 @@ def get_system_vitals_endpoint(include_ollama: bool = Query(default=True)):
     from .system_vitals import collect_system_vitals
 
     return collect_system_vitals(include_ollama=include_ollama)
+
+
+# ── Omnisearch & Quick Actions ──────────────────────────────────────────────
+
+class QuickActionRequest(BaseModel):
+    action: str
+    payload: Dict[str, Any] = {}
+
+
+@router.get("/search")
+def system_omnisearch_endpoint(
+    q: str = Query(default=""),
+    limit: int = Query(default=24, ge=1, le=60),
+):
+    from .alpha_lock import is_alpha_unlocked_in_context
+    from .omnisearch import search_suite
+
+    conn = get_connection()
+    try:
+        return search_suite(
+            conn,
+            q,
+            alpha_unlocked=is_alpha_unlocked_in_context(),
+            limit=limit,
+        )
+    finally:
+        conn.close()
+
+
+@router.post("/quick-action")
+def system_quick_action_endpoint(body: QuickActionRequest):
+    from .alpha_lock import is_alpha_unlocked_in_context
+    from .omnisearch import execute_quick_action
+
+    conn = get_connection()
+    try:
+        return execute_quick_action(
+            conn,
+            body.action,
+            body.payload,
+            alpha_unlocked=is_alpha_unlocked_in_context(),
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+# ── Clip Stash Inbox ────────────────────────────────────────────────────────
+
+class ClipCreateRequest(BaseModel):
+    url: str = ""
+    note: str = ""
+    title: str = ""
+    tags: List[str] = []
+
+
+class ClipUpdateRequest(BaseModel):
+    note: Optional[str] = None
+    title: Optional[str] = None
+    tags: Optional[List[str]] = None
+    archived: Optional[bool] = None
+
+
+class ClipRouteRequest(BaseModel):
+    target_app: str
+    dossier_id: Optional[int] = None
+
+
+@router.get("/clips")
+def list_clips_endpoint(
+    q: str = Query(default=""),
+    app: str = Query(default=""),
+    archived: bool = Query(default=False),
+    limit: int = Query(default=50, ge=1, le=200),
+):
+    from .clips import list_clips
+
+    conn = get_connection()
+    try:
+        items = list_clips(conn, query=q, app=app, archived=archived, limit=limit)
+        return {"clips": items, "count": len(items)}
+    finally:
+        conn.close()
+
+
+@router.post("/clips")
+def create_clip_endpoint(body: ClipCreateRequest):
+    from .clips import create_clip
+
+    conn = get_connection()
+    try:
+        return create_clip(conn, url=body.url, note=body.note, title=body.title, tags=body.tags)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.post("/clips/{clip_id}/route")
+def route_clip_endpoint(clip_id: int, body: ClipRouteRequest):
+    from .clips import route_clip_to_app
+
+    conn = get_connection()
+    try:
+        return route_clip_to_app(conn, clip_id, body.target_app, dossier_id=body.dossier_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.patch("/clips/{clip_id}")
+def update_clip_endpoint(clip_id: int, body: ClipUpdateRequest):
+    from .clips import update_clip
+
+    conn = get_connection()
+    try:
+        updated = update_clip(
+            conn,
+            clip_id,
+            note=body.note,
+            title=body.title,
+            tags=body.tags,
+            archived=body.archived,
+        )
+        if updated is None:
+            raise HTTPException(status_code=404, detail="Clip not found.")
+        return updated
+    finally:
+        conn.close()
+
+
+@router.delete("/clips/{clip_id}")
+def delete_clip_endpoint(clip_id: int):
+    from .clips import delete_clip
+
+    conn = get_connection()
+    try:
+        ok = delete_clip(conn, clip_id)
+        if not ok:
+            raise HTTPException(status_code=404, detail="Clip not found.")
+        return {"ok": True, "id": clip_id}
+    finally:
+        conn.close()
+
+
+# ── SQLite Backup Vault ─────────────────────────────────────────────────────
+
+class BackupRunRequest(BaseModel):
+    include_catalogs: Optional[bool] = None
+    run_rsync: bool = True
+
+
+class BackupConfigUpdateRequest(BaseModel):
+    enabled: Optional[bool] = None
+    backup_dir: Optional[str] = None
+    daily_keep: Optional[int] = None
+    weekly_keep: Optional[int] = None
+    include_catalogs: Optional[bool] = None
+    rsync_target: Optional[str] = None
+    interval_hours: Optional[int] = None
+
+
+@router.get("/backups")
+def get_backups_status_endpoint():
+    from .backup_vault import get_backup_status_payload
+
+    conn = get_connection()
+    try:
+        return get_backup_status_payload(conn)
+    finally:
+        conn.close()
+
+
+@router.post("/backups/run")
+def run_backup_endpoint(body: BackupRunRequest):
+    from .backup_vault import run_backup_snapshot
+
+    conn = get_connection()
+    try:
+        return run_backup_snapshot(
+            conn,
+            include_catalogs=body.include_catalogs,
+            run_rsync=body.run_rsync,
+        )
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.post("/backups/verify/{snapshot_id}")
+def verify_backup_endpoint(snapshot_id: str):
+    from pathlib import Path
+    from .backup_vault import get_backup_config, verify_backup_snapshot
+
+    conn = get_connection()
+    try:
+        cfg = get_backup_config(conn)
+        return verify_backup_snapshot(Path(cfg["backup_dir"]).expanduser(), snapshot_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.put("/backups/config")
+def update_backup_config_endpoint(body: BackupConfigUpdateRequest):
+    from .backup_vault import save_backup_config
+
+    conn = get_connection()
+    try:
+        return save_backup_config(conn, body.model_dump(exclude_none=True))
+    finally:
+        conn.close()
+
+
+@router.delete("/backups/{snapshot_id}")
+def delete_backup_endpoint(snapshot_id: str):
+    from pathlib import Path
+    from .backup_vault import delete_backup_snapshot, get_backup_config
+
+    conn = get_connection()
+    try:
+        cfg = get_backup_config(conn)
+        ok = delete_backup_snapshot(Path(cfg["backup_dir"]).expanduser(), snapshot_id)
+        if not ok:
+            raise HTTPException(status_code=404, detail="Snapshot not found.")
+        return {"ok": True, "snapshot_id": snapshot_id}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+# ── Local MCP Server Config ─────────────────────────────────────────────────
+
+@router.get("/mcp-config")
+def get_mcp_config_endpoint():
+    from pathlib import Path
+    import sys
+
+    backend_dir = Path(__file__).resolve().parent.parent.parent
+    script_path = str((backend_dir / "credenza_mcp.py").resolve())
+    python_path = str(Path(sys.executable).resolve())
+    return {
+        "python_path": python_path,
+        "script_path": script_path,
+        "read_only_config": {
+            "mcpServers": {
+                "credenza": {
+                    "command": python_path,
+                    "args": [script_path],
+                }
+            }
+        },
+        "read_write_config": {
+            "mcpServers": {
+                "credenza": {
+                    "command": python_path,
+                    "args": [script_path, "--allow-writes"],
+                }
+            }
+        },
+        "read_only_tools": [
+            "credenza_search",
+            "alpha_portfolio_summary",
+            "alpha_screen_stocks",
+            "chef_pantry_and_expiring",
+            "chef_search_recipes",
+            "briefcase_status",
+            "darkroom_summary",
+            "metis_reminders_and_memories",
+            "clips_list",
+            "system_backup_status",
+        ],
+        "write_tools": [
+            "metis_add_reminder",
+            "chef_add_grocery_item",
+            "clips_save_clip",
+            "briefcase_add_dossier_note",
+        ],
+    }
+
+
+@router.get("/atlas-scraper/status")
+def get_atlas_scraper_status_endpoint():
+    from .atlas_scraper import get_atlas_scraper_health
+
+    return get_atlas_scraper_health()
 

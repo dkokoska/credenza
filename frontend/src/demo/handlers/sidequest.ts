@@ -1038,5 +1038,26 @@ export function handleSidequestDemoRequest(req: DemoParsedRequest): unknown | un
     if (tail === "/compendium") return { game_id: game.id, game_name: game.name, pals: [], breeding_specials: [], habitats: {}, item_sources: {}, pal_captures: {}, saved_inventory: {}, entries: [] };
   }
 
+  if (path === "/api/sidequest/library/import-external" && method === "POST") {
+    return { platform: "epic", imported: 2, updated: 0, duplicates_found: [], wishlist_overlaps: [] };
+  }
+  if (path === "/api/sidequest/library/wrapped" && method === "GET") {
+    return {
+      total_games: st.library.length,
+      total_hours: 184.5,
+      played_games_count: Math.max(1, st.library.length - 1),
+      median_played_hours: 18.0,
+      completion_rate_pct: 42.0,
+      by_platform: { steam: st.library.length },
+      by_status: { playing: 1, completed: 2, backlog: Math.max(0, st.library.length - 3) },
+      top_genres: [{ genre: "RPG", hours: 92.0 }, { genre: "Tactics", hours: 54.0 }],
+      top_played: st.library.slice(0, 3).map((g) => ({ id: g.id, title: g.title, platform: g.platform, hours: Math.round((g.playtime_forever_min || 0) / 60), status: g.status })),
+      achievement_leaders: [],
+      hidden_gems: [],
+      cross_store_duplicates: [],
+      wishlist_overlaps: [],
+    };
+  }
+
   return { ok: true };
 }

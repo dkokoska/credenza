@@ -13,6 +13,7 @@ from ..ai import (
     get_cached_morning_brief,
     get_cached_peer_comparison,
     get_cached_stock_memo,
+    get_stock_memo_status,
 )
 from ..db import get_alpha_connection as get_connection
 from ..models import (
@@ -92,6 +93,11 @@ def update_morning_brief_intraday(payload: AiBriefRequest = AiBriefRequest()):
         raise HTTPException(status_code=400, detail=str(exc))
     finally:
         conn.close()
+
+
+@router.get("/memo/{symbol}/status")
+def read_stock_memo_status(symbol: str, lens: str = Query(default="balanced")):
+    return get_stock_memo_status(symbol, lens=lens)
 
 
 @router.get("/memo/{symbol}", response_model=Optional[StockMemoResponse])

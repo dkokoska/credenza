@@ -43,6 +43,7 @@ dist/
 dist-demo/
 dist-alpha/
 dist-alpha-demo/
+dist-briefcase/
 .vite/
 *.tsbuildinfo
 

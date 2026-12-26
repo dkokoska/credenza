@@ -7,13 +7,15 @@ class SubscriptionItem(BaseModel):
     name: str
     short_name: str
     enabled: bool
+    monthly_cost: float = 0.0
     accent: str
     web_url: str
     firetv_package: str
 
 
 class SubscriptionToggle(BaseModel):
-    enabled: bool
+    enabled: Optional[bool] = None
+    monthly_cost: Optional[float] = None
 
 
 class TitleSummary(BaseModel):

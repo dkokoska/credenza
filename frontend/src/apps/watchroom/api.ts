@@ -28,11 +28,16 @@ import type {
 export const watchroomApi = {
   getSubscriptions: () => request<SubscriptionItem[]>("/api/watchroom/subscriptions"),
 
-  toggleSubscription: (serviceId: string, enabled: boolean) =>
+  toggleSubscription: (serviceId: string, enabled?: boolean, monthly_cost?: number) =>
     request<SubscriptionItem>(`/api/watchroom/subscriptions/${encodeURIComponent(serviceId)}`, {
       method: "PATCH",
-      body: JSON.stringify({ enabled }),
+      body: JSON.stringify({
+        ...(typeof enabled === "boolean" ? { enabled } : {}),
+        ...(typeof monthly_cost === "number" ? { monthly_cost } : {}),
+      }),
     }),
+  getWatchWrapped: () =>
+    request<import("./types").WatchWrappedResponse>("/api/watchroom/stats/wrapped"),
 
   discover: (params: {
     media_type?: string;

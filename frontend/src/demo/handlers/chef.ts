@@ -16,6 +16,7 @@ import type {
   PantryItem,
   RecipeDraft,
   RecipeItem,
+  SimilarRecipesResponse,
   TonightMatchResponse,
   ZeroWastePlanResponse,
 } from "../../apps/chef/types";
@@ -310,6 +311,8 @@ export function handleChefDemoRequest(req: DemoParsedRequest): unknown | undefin
     const maxMin = query.get("max_minutes") ? Number(query.get("max_minutes")) : null;
     const maxCal = query.get("max_calories") ? Number(query.get("max_calories")) : null;
     const minProt = query.get("min_protein") ? Number(query.get("min_protein")) : null;
+    const pantryReady = query.get("pantry_ready") === "true";
+    const maxMissing = query.get("max_missing") != null ? Number(query.get("max_missing")) : 2;
     const list = st.recipes.filter((r) => {
       if (fav && !r.favorite) return false;
       if (category && category !== "all" && r.category !== category) return false;
@@ -320,6 +323,32 @@ export function handleChefDemoRequest(req: DemoParsedRequest): unknown | undefin
       if (q && !r.title.toLowerCase().includes(q) && !r.cuisine.toLowerCase().includes(q)) return false;
       return true;
     });
+    if (pantryReady) {
+      const staples = (st.settings.pantry_staples || []).map((s) => s.toLowerCase());
+      const cooking = st.pantry.filter((p) => p.is_cooking_ingredient !== false);
+      return list
+        .map((r) => {
+          const req = r.ingredients.filter((i) => !i.optional);
+          let have = 0;
+          for (const ing of req) {
+            const low = ing.item.toLowerCase();
+            if (
+              cooking.some((p) => {
+                const c = (p.canonical_ingredient || p.item_name).toLowerCase();
+                return c && (low.includes(c) || c.includes(low));
+              }) ||
+              staples.some((s) => s && low.includes(s))
+            ) {
+              have += 1;
+            }
+          }
+          const missing = Math.max(0, req.length - have);
+          const pct = req.length > 0 ? Math.round((have / req.length) * 100) : 0;
+          return { ...r, pantry_match_pct: pct, pantry_missing_count: missing };
+        })
+        .filter((r) => (r.pantry_missing_count ?? 0) <= maxMissing)
+        .sort((a, b) => (a.pantry_missing_count ?? 99) - (b.pantry_missing_count ?? 99));
+    }
     return list;
   }
 
@@ -402,6 +431,127 @@ export function handleChefDemoRequest(req: DemoParsedRequest): unknown | undefin
     return { collection_ids: [1] };
   }
 
+  const similarMatch = path.match(/^\/api\/chef\/recipes\/(\d+)\/similar$/);
+  if (similarMatch && method === "GET") {
+    const rid = Number(similarMatch[1]);
+    const limit = Math.max(1, Math.min(24, Number(query.get("limit") || 8)));
+    const source = st.recipes.find((x) => x.id === rid) ?? st.recipes[0];
+    if (!source) return { source_recipe_id: rid, source_title: "", similar: [] } as SimilarRecipesResponse;
+    const srcCuisine = (source.cuisine || "").toLowerCase();
+    const srcIngs = new Set(
+      source.ingredients.map((i) => i.item.toLowerCase().trim()).filter(Boolean)
+    );
+    const staples = (st.settings.pantry_staples || []).map((s) => s.toLowerCase());
+    const cooking = st.pantry.filter((p) => p.is_cooking_ingredient !== false);
+    const similar = st.recipes
+      .filter((r) => r.id !== source.id)
+      .map((r) => {
+        const shared = r.ingredients
+          .map((i) => i.item.toLowerCase().trim())
+          .filter((nm) => srcIngs.has(nm));
+        const sameCuisine = Boolean(srcCuisine && r.cuisine.toLowerCase() === srcCuisine);
+        const sameCategory = r.category === source.category;
+        const req = r.ingredients.filter((i) => !i.optional);
+        let have = 0;
+        const missing: string[] = [];
+        for (const ing of req) {
+          const low = ing.item.toLowerCase();
+          if (
+            cooking.some((p) => {
+              const c = (p.canonical_ingredient || p.item_name).toLowerCase();
+              return c && (low.includes(c) || c.includes(low));
+            }) ||
+            staples.some((s) => s && low.includes(s))
+          ) {
+            have += 1;
+          } else {
+            missing.push(ing.item);
+          }
+        }
+        const matchPct = req.length > 0 ? Math.round((have / req.length) * 100) : 0;
+        const parts: string[] = [];
+        if (sameCuisine && r.cuisine) parts.push(r.cuisine);
+        if (shared.length > 0) parts.push(`shares ${shared.slice(0, 3).join(", ")}`);
+        else if (sameCategory) parts.push(`${r.category} pairing`);
+        return {
+          recipe: r,
+          similarity_score: shared.length * 3 + (sameCuisine ? 3.5 : 0) + (sameCategory ? 2 : 0),
+          shared_ingredients: shared.slice(0, 4),
+          reason: parts.join(" · ") || "Similar flavor profile",
+          match_pct: matchPct,
+          missing_count: missing.length,
+          missing_ingredients: missing.slice(0, 6),
+        };
+      })
+      .sort((a, b) => b.similarity_score - a.similarity_score)
+      .slice(0, limit);
+    return {
+      source_recipe_id: source.id,
+      source_title: source.title,
+      similar,
+    } as SimilarRecipesResponse;
+  }
+
+  const pantryCheckMatch = path.match(/^\/api\/chef\/recipes\/(\d+)\/pantry-check$/);
+  if (pantryCheckMatch && method === "GET") {
+    const rid = Number(pantryCheckMatch[1]);
+    const rec = st.recipes.find((x) => x.id === rid) ?? st.recipes[0];
+    const includeStaples = query.get("include_staples") !== "false";
+    const staples = includeStaples ? (st.settings.pantry_staples || []).map((s) => s.toLowerCase()) : [];
+    const cooking = st.pantry.filter((p) => p.is_cooking_ingredient !== false);
+    const pantryMatched: string[] = [];
+    const stapleMatched: string[] = [];
+    const expiringMatched: string[] = [];
+    const missingIngredients: string[] = [];
+    let haveReq = 0;
+    let totalReq = 0;
+    const ingredients = (rec?.ingredients || []).map((ing) => {
+      const low = ing.item.toLowerCase();
+      const pHit = cooking.find((p) => {
+        const c = (p.canonical_ingredient || p.item_name).toLowerCase();
+        return c && (low.includes(c) || c.includes(low));
+      });
+      const sHit = !pHit ? staples.find((s) => s && low.includes(s)) : undefined;
+      const status = pHit ? "pantry" : sHit ? "staple" : "missing";
+      if (!ing.optional) {
+        totalReq += 1;
+        if (status !== "missing") haveReq += 1;
+        else missingIngredients.push(ing.item);
+      }
+      if (status === "pantry" && pHit) {
+        pantryMatched.push(ing.item);
+        if ((pHit.expiry_status === "soon" || pHit.expiry_status === "expired") && !expiringMatched.includes(pHit.item_name)) {
+          expiringMatched.push(pHit.item_name);
+        }
+      } else if (status === "staple") {
+        stapleMatched.push(ing.item);
+      }
+      return {
+        item: ing.item,
+        optional: Boolean(ing.optional),
+        status,
+        matched_pantry_id: pHit ? pHit.id : null,
+        matched_item_name: pHit ? pHit.item_name : sHit || "",
+        matched_canonical: pHit ? pHit.canonical_ingredient || pHit.item_name : sHit || "",
+        matched_location: pHit ? pHit.location : status === "staple" ? "Staple" : "",
+        expiry_status: pHit ? pHit.expiry_status : "none",
+      };
+    });
+    const missingCount = Math.max(0, totalReq - haveReq);
+    return {
+      recipe_id: rec?.id ?? rid,
+      total_required: totalReq,
+      have_count: haveReq,
+      missing_count: missingCount,
+      match_pct: totalReq > 0 ? Math.round((haveReq / totalReq) * 100) : 0,
+      pantry_matched: pantryMatched,
+      staple_matched: stapleMatched,
+      expiring_matched: expiringMatched,
+      missing_ingredients: missingIngredients,
+      ingredients,
+    };
+  }
+
   const recMatch = path.match(/^\/api\/chef\/recipes\/(\d+)$/);
   if (recMatch) {
     const rid = Number(recMatch[1]);
@@ -448,18 +598,75 @@ export function handleChefDemoRequest(req: DemoParsedRequest): unknown | undefin
   }
 
   if (path === "/api/chef/tonight") {
+    const req = (body || {}) as {
+      ingredients?: string[];
+      use_pantry?: boolean;
+      include_staples?: boolean;
+      max_missing?: number | null;
+      prioritize_expiring?: boolean;
+      dinners_only?: boolean;
+      shuffle?: boolean;
+    };
+    const usePantry = req.use_pantry !== false;
+    const includeStaples = req.include_staples !== false;
+    const userIngs = (req.ingredients || []).map((x) => x.trim().toLowerCase()).filter(Boolean);
+    const staples = includeStaples ? (st.settings.pantry_staples || []).map((s) => s.toLowerCase()) : [];
+    const cooking = usePantry ? st.pantry.filter((p) => p.is_cooking_ingredient !== false) : [];
+    const baseRecipes = req.dinners_only !== false ? st.recipes.filter((r) => r.category === "Dinner") : st.recipes;
+    let vaultMatches = baseRecipes
+      .map((recipe) => {
+        const matched: string[] = [];
+        const pMatched: string[] = [];
+        const sMatched: string[] = [];
+        const eMatched: string[] = [];
+        const missing: string[] = [];
+        for (const ing of recipe.ingredients) {
+          if (ing.optional) continue;
+          const low = ing.item.toLowerCase();
+          if (userIngs.some((u) => low.includes(u) || u.includes(low))) {
+            matched.push(ing.item);
+            continue;
+          }
+          const pHit = cooking.find((p) => {
+            const c = (p.canonical_ingredient || p.item_name).toLowerCase();
+            return c && (low.includes(c) || c.includes(low));
+          });
+          if (pHit) {
+            pMatched.push(ing.item);
+            if ((pHit.expiry_status === "soon" || pHit.expiry_status === "expired") && !eMatched.includes(pHit.item_name)) {
+              eMatched.push(pHit.item_name);
+            }
+            continue;
+          }
+          if (staples.some((s) => s && low.includes(s))) {
+            sMatched.push(ing.item);
+            continue;
+          }
+          missing.push(ing.item);
+        }
+        const total = Math.max(1, matched.length + pMatched.length + sMatched.length + missing.length);
+        const pct = Math.round(((matched.length + pMatched.length + sMatched.length) / total) * 100);
+        return {
+          recipe,
+          match_pct: pct,
+          matched_count: matched.length,
+          matched_ingredients: matched,
+          pantry_matched: pMatched,
+          staple_matched: sMatched,
+          expiring_matched: eMatched,
+          missing_ingredients: missing,
+          missing_count: missing.length,
+        };
+      })
+      .filter((m) => (req.max_missing != null ? (m.missing_count ?? 0) <= req.max_missing : true))
+      .sort((a, b) => (a.missing_count ?? 99) - (b.missing_count ?? 99));
+    if (req.shuffle) {
+      vaultMatches = [...vaultMatches].sort(() => Math.random() - 0.5);
+    }
     return {
-      vault_matches: st.recipes.slice(0, 3).map((recipe, idx) => ({
-        recipe,
-        match_pct: 92 - idx * 14,
-        matched_count: 3,
-        matched_ingredients: recipe.ingredients.slice(0, 3).map((i) => i.item),
-        pantry_matched: ["salmon fillets"],
-        missing_ingredients: recipe.ingredients.slice(3).map((i) => i.item),
-        missing_count: Math.max(0, recipe.ingredients.length - 3),
-      })),
+      vault_matches: vaultMatches.slice(0, 8),
       searched_count: st.recipes.length,
-      pantry_used: true,
+      pantry_used: usePantry,
       ai_suggestions: [
         { title: "Miso Glazed Salmon Rice Bowl", tagline: "Uses salmon & scallions expiring soon in fridge", cuisine: "Japanese-American", est_minutes: 20, est_calories: 520, gear_used: ["Cast Iron Skillet"], missing_ingredients: [], why_it_works: "Clears your most urgent fridge protein cleanly." },
       ],
@@ -722,9 +929,25 @@ export function handleChefDemoRequest(req: DemoParsedRequest): unknown | undefin
   if (grocFromRec && method === "POST") {
     const rid = Number(grocFromRec[1]);
     const rec = st.recipes.find((r) => r.id === rid) ?? st.recipes[0];
+    const missingOnly = Boolean((body as { missing_only?: boolean })?.missing_only);
+    const staples = (st.settings.pantry_staples || []).map((s) => s.toLowerCase());
+    const cooking = st.pantry.filter((p) => p.is_cooking_ingredient !== false);
     let added = 0;
+    let skippedPantry = 0;
     if (rec) {
       for (const ing of rec.ingredients) {
+        if (missingOnly) {
+          const low = ing.item.toLowerCase();
+          const owned =
+            cooking.some((p) => {
+              const c = (p.canonical_ingredient || p.item_name).toLowerCase();
+              return c && (low.includes(c) || c.includes(low));
+            }) || staples.some((s) => s && low.includes(s));
+          if (owned) {
+            skippedPantry += 1;
+            continue;
+          }
+        }
         if (!st.groceries.some((g) => g.item_name.toLowerCase() === ing.item.toLowerCase())) {
           st.groceries.push({
             id: nextNumericId(st.groceries, 1),
@@ -743,7 +966,7 @@ export function handleChefDemoRequest(req: DemoParsedRequest): unknown | undefin
       }
       saveChefState(st);
     }
-    return { added_count: added, items: st.groceries };
+    return { added_count: added, skipped_pantry_count: skippedPantry, items: st.groceries };
   }
   const grocMatch = path.match(/^\/api\/chef\/groceries\/(\d+)$/);
   if (grocMatch) {
@@ -850,6 +1073,22 @@ export function handleChefDemoRequest(req: DemoParsedRequest): unknown | undefin
     } as BarcodeLookupResult;
   }
 
+  if (path === "/api/chef/pantry/normalize" && method === "POST") {
+    for (const p of st.pantry) {
+      if (!p.canonical_ingredient) p.canonical_ingredient = p.item_name.toLowerCase();
+      if (p.is_cooking_ingredient == null) p.is_cooking_ingredient = true;
+    }
+    saveChefState(st);
+    const cookingCount = st.pantry.filter((p) => p.is_cooking_ingredient !== false).length;
+    return {
+      processed: st.pantry.length,
+      updated: 0,
+      cooking_count: cookingCount,
+      excluded_count: st.pantry.length - cookingCount,
+      items: st.pantry,
+    };
+  }
+
   if (path === "/api/chef/pantry/nutrition/backfill" && method === "POST") {
     return { processed: 0, updated: 0, skipped: 0, items: [] };
   }
@@ -891,6 +1130,8 @@ export function handleChefDemoRequest(req: DemoParsedRequest): unknown | undefin
         sugar_g: p.sugar_g ?? 3,
         sodium_mg: p.sodium_mg ?? 180,
         nutrition_source: p.nutrition_source || "credenza-demo",
+        canonical_ingredient: p.canonical_ingredient || (p.item_name || "item").toLowerCase(),
+        is_cooking_ingredient: p.is_cooking_ingredient !== false,
         expires_on: p.expires_on || "",
         days_until_expiry: 14,
         expiry_status: "fresh",

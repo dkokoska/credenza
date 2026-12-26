@@ -2155,7 +2155,74 @@ def test_incremental_scan_newly_added_ids_and_scoped_face_scan(photos_env):
     # Verify face is attached only to id_c via API
     r_faces = client.get(f"/api/photos/items/{id_c}/faces")
     assert r_faces.status_code == 200
-    assert len(r_faces.json()["faces"]) == 1
+    face_list = r_faces.json()["faces"]
+    assert len(face_list) == 1
+
+    # Naming the person surfaces people_names on both /items/{id} and /items
+    person_id = face_list[0]["person_id"]
+    r_name = client.patch(f"/api/photos/people/{person_id}", json={"name": "Ella"})
+    assert r_name.status_code == 200
+
+    r_single = client.get(f"/api/photos/items/{id_c}")
+    assert r_single.status_code == 200
+    assert r_single.json()["people_names"] == ["Ella"]
+
+    r_list = client.get("/api/photos/items?limit=20")
+    assert r_list.status_code == 200
+    item_c = next(x for x in r_list.json()["items"] if x["id"] == id_c)
+    assert item_c["people_names"] == ["Ella"]
+
+
+def test_list_person_faces_ordering_and_cover_update(photos_env):
+    vault: Path = photos_env["vault_root"]
+    client: TestClient = photos_env["client"]
+
+    (vault / "old_cam.jpg").write_bytes(_make_jpeg_bytes(color=(120, 80, 60), dt_str="2021:04:01 10:00:00"))
+    (vault / "new_cam.jpg").write_bytes(_make_jpeg_bytes(color=(60, 120, 180), dt_str="2026:05:22 14:00:00"))
+    (vault / "no_cam_migrated.jpg").write_bytes(_make_jpeg_bytes(color=(90, 90, 90), dt_str="2026:12:23 20:00:00"))
+    assert client.post("/api/photos/scan").status_code == 200
+
+    items = client.get("/api/photos/items", params={"limit": 20}).json()["items"]
+    by_name = {it["filename"]: it["id"] for it in items}
+
+    pconn = photos_db.get_photos_connection(vault)
+    try:
+        pconn.execute("UPDATE photos SET camera_model = 'Pixel' WHERE id IN (?, ?)", (by_name["old_cam.jpg"], by_name["new_cam.jpg"]))
+        pconn.execute("UPDATE photos SET camera_model = '' WHERE id = ?", (by_name["no_cam_migrated.jpg"],))
+        now_iso = "2026-12-26T20:00:00+00:00"
+        cur_p = pconn.execute("INSERT INTO photo_people (name, hidden, created_at, updated_at) VALUES ('Jack', 0, ?, ?)", (now_iso, now_iso))
+        jack_id = int(cur_p.lastrowid)
+        other_p = pconn.execute("INSERT INTO photo_people (name, hidden, created_at, updated_at) VALUES ('Other', 0, ?, ?)", (now_iso, now_iso))
+        other_id = int(other_p.lastrowid)
+
+        fid_old = int(pconn.execute("INSERT INTO photo_faces (photo_id, person_id, bbox_json, confidence, created_at) VALUES (?, ?, '[0.1,0.1,0.4,0.4]', 0.99, ?)", (by_name["old_cam.jpg"], jack_id, now_iso)).lastrowid)
+        fid_new = int(pconn.execute("INSERT INTO photo_faces (photo_id, person_id, bbox_json, confidence, created_at) VALUES (?, ?, '[0.1,0.1,0.4,0.4]', 0.99, ?)", (by_name["new_cam.jpg"], jack_id, now_iso)).lastrowid)
+        fid_nocam = int(pconn.execute("INSERT INTO photo_faces (photo_id, person_id, bbox_json, confidence, created_at) VALUES (?, ?, '[0.1,0.1,0.4,0.4]', 0.99, ?)", (by_name["no_cam_migrated.jpg"], jack_id, now_iso)).lastrowid)
+        fid_other = int(pconn.execute("INSERT INTO photo_faces (photo_id, person_id, bbox_json, confidence, created_at) VALUES (?, ?, '[0.1,0.1,0.4,0.4]', 0.99, ?)", (by_name["old_cam.jpg"], other_id, now_iso)).lastrowid)
+        pconn.execute("UPDATE photo_people SET cover_face_id = ? WHERE id = ?", (fid_old, jack_id))
+        pconn.commit()
+    finally:
+        pconn.close()
+
+    # Camera-dated newer photo ranks first, ahead of undated/no-camera migrated file
+    res = client.get(f"/api/photos/people/{jack_id}/faces?limit=10&offset=0")
+    assert res.status_code == 200
+    body = res.json()
+    assert body["total"] == 3
+    assert [f["face_id"] for f in body["faces"]] == [fid_new, fid_old, fid_nocam]
+
+    # Setting a valid cover face updates it
+    p_ok = client.patch(f"/api/photos/people/{jack_id}", json={"cover_face_id": fid_new})
+    assert p_ok.status_code == 200
+    assert p_ok.json()["cover_face_id"] == fid_new
+
+    # Setting a face belonging to a different person returns 404
+    p_bad = client.patch(f"/api/photos/people/{jack_id}", json={"cover_face_id": fid_other})
+    assert p_bad.status_code == 404
+
+    # Non-existent person returns 404
+    assert client.get("/api/photos/people/999999/faces").status_code == 404
+
 
 
 

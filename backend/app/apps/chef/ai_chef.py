@@ -249,9 +249,15 @@ def match_and_suggest_tonight(
     scope: str = "all",
     favorite_only: bool = False,
     use_pantry: bool = True,
+    include_staples: bool = True,
+    pantry_first: bool = False,
+    max_missing: Optional[int] = None,
+    prioritize_expiring: bool = False,
     include_ai: bool = True,
     skip_vault: bool = False,
     include_curated_lists: bool = True,
+    dinners_only: bool = True,
+    shuffle: bool = False,
 ) -> Dict[str, Any]:
     from .search_engine import match_vault_recipes_indexed
 
@@ -270,6 +276,12 @@ def match_and_suggest_tonight(
             scope=scope,
             favorite_only=favorite_only,
             use_pantry=use_pantry,
+            include_staples=include_staples,
+            pantry_first=pantry_first,
+            max_missing=max_missing,
+            prioritize_expiring=prioritize_expiring,
+            dinners_only=dinners_only,
+            shuffle=shuffle,
             limit=12,
         )
     vault_matches = indexed_res["matches"]
@@ -284,12 +296,61 @@ def match_and_suggest_tonight(
             if include_curated_lists
             else ""
         )
+        pantry_lines: List[str] = []
+        if use_pantry:
+            try:
+                live_pantry = chef_db.list_pantry_items(chef_conn)
+                cooking = [it for it in live_pantry if it.get("is_cooking_ingredient", True)]
+                expiring = [
+                    str(it.get("canonical_ingredient") or it.get("item_name") or "").strip()
+                    for it in cooking
+                    if it.get("expiry_status") in ("soon", "expired")
+                ][:10]
+                fridge = [
+                    str(it.get("canonical_ingredient") or it.get("item_name") or "").strip()
+                    for it in cooking
+                    if str(it.get("location") or "").lower() == "fridge"
+                ][:18]
+                pantry_dry = [
+                    str(it.get("canonical_ingredient") or it.get("item_name") or "").strip()
+                    for it in cooking
+                    if str(it.get("location") or "").lower() in ("pantry", "spice rack", "freezer")
+                ][:20]
+                exp_clean = [x for x in dict.fromkeys(expiring) if x]
+                fr_clean = [x for x in dict.fromkeys(fridge) if x]
+                pd_clean = [x for x in dict.fromkeys(pantry_dry) if x]
+                if exp_clean:
+                    pantry_lines.append(f"Expiring soon — prioritize using: {', '.join(exp_clean)}.")
+                if fr_clean:
+                    pantry_lines.append(f"In Fridge: {', '.join(fr_clean)}.")
+                if pd_clean:
+                    pantry_lines.append(f"In Pantry/Spice Rack: {', '.join(pd_clean)}.")
+            except Exception:
+                pass
+
+        if ingredients:
+            ing_line = f"Anchor ingredients requested tonight: {', '.join(ingredients)}.\n"
+        elif pantry_lines:
+            ing_line = "No specific anchor ingredient requested — build dinners from the Fridge & Pantry below.\n"
+        else:
+            ing_line = "Ingredients on hand: Flexible pantry & fridge staples.\n"
+
+        pantry_block = ("\n".join(pantry_lines) + "\n") if pantry_lines else ""
+        staples_list = [str(s).strip() for s in (settings.get("pantry_staples") or []) if str(s).strip()]
+        staples_line = (
+            f"Always-on household staples & proteins (assume on hand): {', '.join(staples_list[:35])}.\n"
+            if include_staples and staples_list
+            else ""
+        )
+
         prompt = (
             "You are a private chef helping plan tonight's dinner.\n"
             f"Household servings: {settings['default_servings']}.\n"
             f"Available high-end kitchen equipment: {', '.join(settings['equipment'])}.\n"
             + (f"Dietary notes: {settings['dietary_notes']}.\n" if settings["dietary_notes"] else "")
-            + f"Ingredients on hand: {', '.join(ingredients) if ingredients else 'Flexible pantry & fridge staples'}.\n"
+            + ing_line
+            + pantry_block
+            + staples_line
             + (f"Craving / mood: {mood}.\n" if mood.strip() else "")
             + (f"Time limit: max {max_minutes} total minutes.\n" if max_minutes else "")
             + (f"Calorie ceiling: max {max_calories} kcal/serving.\n" if max_calories else "")
@@ -666,13 +727,13 @@ def generate_recipe_dish_photo(
 
     prov = (provider or "auto").strip().lower()
     if prov == "local":
-        return generate_dish_photo_local_flux(chef_conn, recipe_id, unload_after=False)
+        return generate_dish_photo_local_flux(chef_conn, recipe_id, unload_after=True)
 
     if prov == "auto":
         flux_info = is_local_flux_available()
         if flux_info.get("ready"):
             try:
-                return generate_dish_photo_local_flux(chef_conn, recipe_id, unload_after=False)
+                return generate_dish_photo_local_flux(chef_conn, recipe_id, unload_after=True)
             except Exception:
                 pass
 
@@ -680,7 +741,7 @@ def generate_recipe_dish_photo(
         api_key = require_gemini_key(core_conn, app_id="chef")
     except ValueError as exc:
         if prov == "auto":
-            return generate_dish_photo_local_flux(chef_conn, recipe_id, unload_after=False)
+            return generate_dish_photo_local_flux(chef_conn, recipe_id, unload_after=True)
         raise ValueError("Gemini API key is required for AI Dish Photo generation.") from exc
 
     cuisine_or_cat = rec.get("cuisine") or rec.get("category") or "artisan home-cooked"

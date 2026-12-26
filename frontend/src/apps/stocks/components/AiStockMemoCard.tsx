@@ -15,6 +15,7 @@ const LENS_OPTIONS: { id: MemoLens; label: string; hint: string }[] = [
   { id: "core_compounder", label: "Core Compounder", hint: "ROIC, moat durability, multi-year FCF & mid-cycle valuation" },
   { id: "tactical_swing", label: "Tactical Swing", hint: "Trend stack, S/R confluence, RSI-2/ATR & tight stop/target R:R" },
   { id: "event_catalyst", label: "Event / Catalyst", hint: "Earnings, EPS revisions, Form 4s, SEC diffs & direct news" },
+  { id: "committee", label: "3-Voice Committee", hint: "Buffett vs. Graham vs. Short-Seller debate & vote" },
 ];
 
 function pillarCls(stance: string): string {
@@ -29,6 +30,65 @@ function alignmentCls(alignment: string): string {
   return "bg-emerald-500/15 border-emerald-500/40 text-emerald-300";
 }
 
+interface InFlightMemoEntry {
+  startedAt: number;
+  promise: Promise<StockMemoResponse>;
+  result?: StockMemoResponse;
+  error?: string;
+  settled: boolean;
+  listeners: Set<() => void>;
+}
+
+const IN_FLIGHT_MEMOS = new Map<string, InFlightMemoEntry>();
+const LAST_MEMO_ERRORS = new Map<string, string>();
+const MAX_MEMO_ERROR_ENTRIES = 50;
+
+function memoKey(symbol: string, lens: MemoLens): string {
+  return `${symbol.trim().toUpperCase()}:${lens}`;
+}
+
+function startOrJoinMemoSynthesis(
+  symbol: string,
+  lens: MemoLens,
+  forceRefresh: boolean
+): InFlightMemoEntry {
+  const key = memoKey(symbol, lens);
+  const existing = IN_FLIGHT_MEMOS.get(key);
+  if (existing && !existing.settled) {
+    return existing;
+  }
+  LAST_MEMO_ERRORS.delete(key);
+  const entry: InFlightMemoEntry = {
+    startedAt: Date.now(),
+    promise: api.generateStockMemo(symbol, forceRefresh, lens),
+    settled: false,
+    listeners: new Set(),
+  };
+  IN_FLIGHT_MEMOS.set(key, entry);
+  entry.promise
+    .then((res) => {
+      entry.result = res;
+    })
+    .catch((err) => {
+      const msg = err instanceof Error ? err.message : "Failed to generate AI thesis";
+      entry.error = msg;
+      if (LAST_MEMO_ERRORS.size >= MAX_MEMO_ERROR_ENTRIES && !LAST_MEMO_ERRORS.has(key)) {
+        const oldestKey = LAST_MEMO_ERRORS.keys().next().value;
+        if (oldestKey !== undefined) LAST_MEMO_ERRORS.delete(oldestKey);
+      }
+      LAST_MEMO_ERRORS.set(key, msg);
+    })
+    .finally(() => {
+      entry.settled = true;
+      if (IN_FLIGHT_MEMOS.get(key) === entry) {
+        IN_FLIGHT_MEMOS.delete(key);
+      }
+      entry.listeners.forEach((fn) => fn());
+      entry.listeners.clear();
+    });
+  return entry;
+}
+
 export const AiStockMemoCard: React.FC<Props> = ({
   symbol,
   onMemoLoaded,
@@ -39,10 +99,22 @@ export const AiStockMemoCard: React.FC<Props> = ({
   symbolRef.current = symbol;
 
   const [lens, setLens] = useState<MemoLens>("balanced");
+  const lensRef = useRef<MemoLens>(lens);
+  lensRef.current = lens;
   const [memo, setMemo] = useState<StockMemoResponse | null>(null);
   const [conflicts, setConflicts] = useState<StockSignalConflictsResponse | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState<boolean>(() =>
+    IN_FLIGHT_MEMOS.has(memoKey(symbol, "balanced"))
+  );
+  const [startedAtMs, setStartedAtMs] = useState<number | null>(
+    () => IN_FLIGHT_MEMOS.get(memoKey(symbol, "balanced"))?.startedAt ?? null
+  );
+  const [elapsedSec, setElapsedSec] = useState<number>(0);
   const [error, setError] = useState<string | null>(null);
+  const onMemoLoadedRef = useRef(onMemoLoaded);
+  onMemoLoadedRef.current = onMemoLoaded;
+  const onMemoGeneratedRef = useRef(onMemoGenerated);
+  onMemoGeneratedRef.current = onMemoGenerated;
 
   useEffect(() => {
     mountedRef.current = true;
@@ -50,6 +122,19 @@ export const AiStockMemoCard: React.FC<Props> = ({
       mountedRef.current = false;
     };
   }, []);
+
+  useEffect(() => {
+    if (!loading || startedAtMs == null) {
+      setElapsedSec(0);
+      return;
+    }
+    const tick = () => {
+      setElapsedSec(Math.max(0, Math.floor((Date.now() - startedAtMs) / 1000)));
+    };
+    tick();
+    const id = window.setInterval(tick, 1000);
+    return () => window.clearInterval(id);
+  }, [loading, startedAtMs]);
 
   useEffect(() => {
     let active = true;
@@ -67,43 +152,142 @@ export const AiStockMemoCard: React.FC<Props> = ({
 
   useEffect(() => {
     let active = true;
+    let pollTimer: number | null = null;
+    let unsubInFlight: (() => void) | null = null;
+    const key = memoKey(symbol, lens);
+    const reqSymbol = symbol;
+    const reqLens = lens;
+
     setMemo(null);
-    setError(null);
+    setError(LAST_MEMO_ERRORS.get(key) ?? null);
+
+    const attachInFlight = (entry: InFlightMemoEntry) => {
+      setLoading(true);
+      setStartedAtMs(entry.startedAt);
+      const onSettled = () => {
+        if (!active || !mountedRef.current) return;
+        if (symbolRef.current !== reqSymbol || lensRef.current !== reqLens) return;
+        setLoading(false);
+        setStartedAtMs(null);
+        if (entry.result) {
+          setError(null);
+          setMemo(entry.result);
+          if (entry.result.signal_conflicts) setConflicts(entry.result.signal_conflicts);
+          if (reqLens === "balanced") {
+            onMemoLoadedRef.current?.(entry.result);
+            onMemoGeneratedRef.current?.(entry.result);
+          }
+        } else if (entry.error) {
+          setError(entry.error);
+        }
+      };
+      if (entry.settled) {
+        onSettled();
+        return;
+      }
+      entry.listeners.add(onSettled);
+      unsubInFlight = () => {
+        entry.listeners.delete(onSettled);
+      };
+    };
+
+    const existing = IN_FLIGHT_MEMOS.get(key);
+    if (existing && !existing.settled) {
+      attachInFlight(existing);
+    } else {
+      setLoading(false);
+      setStartedAtMs(null);
+      api
+        .getStockMemoStatus(reqSymbol, reqLens)
+        .then((st) => {
+          if (!active || !mountedRef.current) return;
+          if (symbolRef.current !== reqSymbol || lensRef.current !== reqLens) return;
+          if (!st?.running) return;
+          setLoading(true);
+          setStartedAtMs(Date.now() - Math.max(0, st.elapsed_sec ?? 0) * 1000);
+          const poll = () => {
+            pollTimer = window.setTimeout(() => {
+              api
+                .getStockMemoStatus(reqSymbol, reqLens)
+                .then((nextSt) => {
+                  if (!active || !mountedRef.current) return;
+                  if (symbolRef.current !== reqSymbol || lensRef.current !== reqLens) return;
+                  if (nextSt?.running) {
+                    poll();
+                    return;
+                  }
+                  setLoading(false);
+                  setStartedAtMs(null);
+                  api
+                    .getCachedStockMemo(reqSymbol, reqLens)
+                    .then((fresh) => {
+                      if (!active || !mountedRef.current) return;
+                      if (symbolRef.current !== reqSymbol || lensRef.current !== reqLens) return;
+                      if (fresh) {
+                        setMemo(fresh);
+                        if (fresh.signal_conflicts) setConflicts(fresh.signal_conflicts);
+                        if (reqLens === "balanced") {
+                          onMemoLoadedRef.current?.(fresh);
+                          onMemoGeneratedRef.current?.(fresh);
+                        }
+                      }
+                    })
+                    .catch(() => {});
+                })
+                .catch(() => {
+                  if (active && mountedRef.current) poll();
+                });
+            }, 2500);
+          };
+          poll();
+        })
+        .catch(() => {});
+    }
+
     api
-      .getCachedStockMemo(symbol, lens)
+      .getCachedStockMemo(reqSymbol, reqLens)
       .then((res) => {
-        if (active && mountedRef.current) {
-          if (res) setMemo(res);
-          if (lens === "balanced") onMemoLoaded?.(res ?? null);
+        if (active && mountedRef.current && symbolRef.current === reqSymbol && lensRef.current === reqLens) {
+          if (res) setMemo((prev) => prev ?? res);
+          if (reqLens === "balanced") onMemoLoadedRef.current?.(res ?? null);
         }
       })
       .catch(() => {});
+
     return () => {
       active = false;
+      if (unsubInFlight) unsubInFlight();
+      if (pollTimer !== null) window.clearTimeout(pollTimer);
     };
   }, [symbol, lens]);
 
-  const handleGenerate = async (forceRefresh = false) => {
+  const handleGenerate = (forceRefresh = false) => {
     const reqSymbol = symbol;
     const reqLens = lens;
-    setLoading(true);
+    const entry = startOrJoinMemoSynthesis(reqSymbol, reqLens, forceRefresh);
     setError(null);
-    try {
-      const res = await api.generateStockMemo(reqSymbol, forceRefresh, reqLens);
-      if (!mountedRef.current || symbolRef.current !== reqSymbol) return;
-      setMemo(res);
-      if (res.signal_conflicts) setConflicts(res.signal_conflicts);
-      if (reqLens === "balanced") {
-        onMemoLoaded?.(res);
-        onMemoGenerated?.(res);
+    setLoading(true);
+    setStartedAtMs(entry.startedAt);
+    const onSettled = () => {
+      if (!mountedRef.current) return;
+      if (symbolRef.current !== reqSymbol || lensRef.current !== reqLens) return;
+      setLoading(false);
+      setStartedAtMs(null);
+      if (entry.result) {
+        setMemo(entry.result);
+        if (entry.result.signal_conflicts) setConflicts(entry.result.signal_conflicts);
+        if (reqLens === "balanced") {
+          onMemoLoadedRef.current?.(entry.result);
+          onMemoGeneratedRef.current?.(entry.result);
+        }
+      } else if (entry.error) {
+        setError(entry.error);
       }
-    } catch (err) {
-      if (!mountedRef.current || symbolRef.current !== reqSymbol) return;
-      setError(err instanceof Error ? err.message : "Failed to generate AI thesis");
-    } finally {
-      if (mountedRef.current && symbolRef.current === reqSymbol) {
-        setLoading(false);
-      }
+    };
+    if (entry.settled) {
+      onSettled();
+    } else {
+      entry.listeners.add(onSettled);
     }
   };
 
@@ -186,14 +370,21 @@ export const AiStockMemoCard: React.FC<Props> = ({
 
           <div className="flex items-center gap-2.5 shrink-0">
             {error && <span className="text-xs text-rose-400">{error}</span>}
+            {loading && (
+              <span className="text-[10.5px] text-cyan-300/80 hidden sm:inline">
+                Runs in background — safe to navigate away
+              </span>
+            )}
             <button
               type="button"
               onClick={() => handleGenerate(false)}
               disabled={loading}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-cyan-300 text-xs font-semibold disabled:opacity-50 transition"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-cyan-300 text-xs font-semibold disabled:opacity-50 transition tabular-nums"
             >
               <Sparkles className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
-              {loading ? "Synthesizing..." : `Generate ${LENS_OPTIONS.find((l) => l.id === lens)?.label} Memo`}
+              {loading
+                ? `Synthesizing...${elapsedSec > 0 ? ` ${elapsedSec}s` : ""}`
+                : `Generate ${LENS_OPTIONS.find((l) => l.id === lens)?.label} Memo`}
             </button>
           </div>
         </div>
@@ -225,14 +416,19 @@ export const AiStockMemoCard: React.FC<Props> = ({
 
         <div className="flex items-center gap-2">
           {error && <span className="text-xs text-rose-400">{error}</span>}
+          {loading && (
+            <span className="text-[10.5px] text-cyan-300/80 hidden sm:inline">
+              Safe to navigate away
+            </span>
+          )}
           <button
             type="button"
             onClick={() => handleGenerate(true)}
             disabled={loading}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] text-slate-200 disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] text-slate-200 disabled:opacity-50 tabular-nums"
           >
             <RefreshCw className={`w-3 h-3 ${loading ? "animate-spin" : ""}`} />
-            {loading ? "Refreshing..." : "Regenerate"}
+            {loading ? `Refreshing...${elapsedSec > 0 ? ` ${elapsedSec}s` : ""}` : "Regenerate"}
           </button>
         </div>
       </div>

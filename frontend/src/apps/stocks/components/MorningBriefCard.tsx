@@ -14,13 +14,11 @@ import {
 } from "lucide-react";
 import { api } from "../api";
 import {
-  INCLUDE_PORTFOLIO_STORAGE_KEY,
   isLocalModelName,
   PREBUY_RANKER_EVENT,
   RankerDeltaBadges,
   RankerFreshnessBadges,
   rankerActionBadgeCls,
-  readIncludePortfolioPref,
   shortRankerAction,
 } from "./RankerBadges";
 import type {
@@ -233,7 +231,6 @@ export const MorningBriefCard: React.FC<Props> = ({
   const [activeDeckTab, setActiveDeckTab] = useState<DeckTab>("brief");
   const [brief, setBrief] = useState<MorningBriefResponse | null>(null);
   const [ranker, setRanker] = useState<PreBuyAiRankResponse | null>(null);
-  const [includePortfolio, setIncludePortfolio] = useState<boolean>(() => readIncludePortfolioPref());
   const [busyAction, setBusyAction] = useState<
     "generate" | "update" | "rebuild" | "rank_only" | "chain_brief" | "chain_rank" | null
   >(null);
@@ -255,20 +252,9 @@ export const MorningBriefCard: React.FC<Props> = ({
     }
   };
 
-  useEffect(() => {
+  const loadCachedRanker = useCallback(async () => {
     try {
-      localStorage.setItem(INCLUDE_PORTFOLIO_STORAGE_KEY, includePortfolio ? "true" : "false");
-    } catch {
-      // non-fatal
-    }
-  }, [includePortfolio]);
-
-  const loadCachedRanker = useCallback(async (incPort: boolean) => {
-    try {
-      let res = await api.getCachedPreBuyRanker(incPort);
-      if (!res && incPort) {
-        res = await api.getCachedPreBuyRanker(false);
-      }
+      const res = await api.getCachedPreBuyRanker(true);
       setRanker(res ?? null);
     } catch {
       // non-fatal
@@ -285,8 +271,8 @@ export const MorningBriefCard: React.FC<Props> = ({
   }, []);
 
   useEffect(() => {
-    void loadCachedRanker(includePortfolio);
-  }, [includePortfolio, loadCachedRanker]);
+    void loadCachedRanker();
+  }, [loadCachedRanker]);
 
   useEffect(() => {
     const onRankerEvent = (ev: Event) => {
@@ -295,12 +281,12 @@ export const MorningBriefCard: React.FC<Props> = ({
         setRanker(detail);
         setRankerError(null);
       } else {
-        void loadCachedRanker(includePortfolio);
+        void loadCachedRanker();
       }
     };
     window.addEventListener(PREBUY_RANKER_EVENT, onRankerEvent);
     return () => window.removeEventListener(PREBUY_RANKER_EVENT, onRankerEvent);
-  }, [includePortfolio, loadCachedRanker]);
+  }, [loadCachedRanker]);
 
   const handleGenerate = async (forceRefresh = false) => {
     setBusyAction(forceRefresh ? "rebuild" : "generate");
@@ -339,7 +325,7 @@ export const MorningBriefCard: React.FC<Props> = ({
     setBusyAction("rank_only");
     setRankerError(null);
     try {
-      const rankRes = await api.generatePreBuyRanker(true, localOnly, includePortfolio);
+      const rankRes = await api.generatePreBuyRanker(true, localOnly, true);
       setRanker(rankRes);
       window.dispatchEvent(new CustomEvent(PREBUY_RANKER_EVENT, { detail: rankRes }));
       setActiveDeckTab("ranker");
@@ -372,7 +358,7 @@ export const MorningBriefCard: React.FC<Props> = ({
 
     setBusyAction("chain_rank");
     try {
-      const rankRes = await api.generatePreBuyRanker(true, localOnly, includePortfolio);
+      const rankRes = await api.generatePreBuyRanker(true, localOnly, true);
       setRanker(rankRes);
       window.dispatchEvent(new CustomEvent(PREBUY_RANKER_EVENT, { detail: rankRes }));
     } catch (err) {
@@ -661,15 +647,6 @@ export const MorningBriefCard: React.FC<Props> = ({
 
           {activeDeckTab === "ranker" && (
             <>
-              <label className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg bg-slate-900 border border-slate-800 text-[11px] text-slate-300 cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={includePortfolio}
-                  onChange={(e) => setIncludePortfolio(e.target.checked)}
-                  className="rounded border-slate-600 bg-slate-950 text-cyan-500"
-                />
-                <span>Incl. Portfolio</span>
-              </label>
               {modelToggleButton}
               <button
                 type="button"

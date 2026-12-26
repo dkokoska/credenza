@@ -63,6 +63,7 @@ export interface PhotoItem {
   flag: "unflagged" | "pick" | "reject" | string;
   favorite: boolean;
   user_tags: string[];
+  people_names?: string[];
   notes: string;
   ai_caption: string;
   ai_tags: string[];
@@ -329,6 +330,25 @@ export interface PhotoPerson {
   cover_photo_id?: number | null;
   created_at: string;
   updated_at: string;
+}
+
+export interface PersonFaceOption {
+  face_id: number;
+  photo_id: number;
+  captured_at: string;
+  confidence: number;
+  favorite: boolean;
+  camera_model: string;
+  rel_path?: string;
+}
+
+export interface PersonFacesResponse {
+  person_id: number;
+  name: string;
+  cover_face_id?: number | null;
+  total: number;
+  has_more: boolean;
+  faces: PersonFaceOption[];
 }
 
 export interface PhotoPeopleResponse {

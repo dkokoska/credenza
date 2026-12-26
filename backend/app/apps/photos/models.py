@@ -62,6 +62,7 @@ class PhotoItem(BaseModel):
     flag: str = "unflagged"  # "unflagged" | "pick" | "reject"
     favorite: bool = False
     user_tags: List[str] = Field(default_factory=list)
+    people_names: List[str] = Field(default_factory=list)
     notes: str = ""
     ai_caption: str = ""
     ai_tags: List[str] = Field(default_factory=list)

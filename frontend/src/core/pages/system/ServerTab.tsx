@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { coreApi, waitForServerReboot } from "../../api";
 import type { ServerLogsResponse, ServerStatusResponse } from "../../types";
+import { BackupVaultCard, McpConfigCard } from "./BackupVaultCard";
 
 function formatUptime(sec: number): string {
   const s = Math.max(0, Math.floor(sec));
@@ -392,6 +393,14 @@ export const ServerTab: React.FC<ServerTabProps> = ({ standaloneAlpha = false })
           {activeLines.length > 0 ? activeLines.join("\n") : "No log output captured yet."}
         </pre>
       </div>
+
+      {/* SQLite Backup Vault & Local MCP Server */}
+      {!isAlphaOnly && (
+        <>
+          <BackupVaultCard />
+          <McpConfigCard />
+        </>
+      )}
     </div>
   );
 };

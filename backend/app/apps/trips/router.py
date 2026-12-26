@@ -1316,3 +1316,61 @@ def export_trip_ics(trip_id: int):
         )
     finally:
         conn.close()
+
+
+# ── Travel Footprint (Wayfinder x Darkroom) ─────────────────────────────────
+
+from pydantic import BaseModel as _TripBaseModel
+
+
+class ManualVisitedPlaceRequest(_TripBaseModel):
+    code: str
+    kind: str = "us_state"
+    name: str = ""
+    visited_year: Optional[int] = None
+    notes: str = ""
+
+
+@router.get("/footprint")
+def read_travel_footprint():
+    from .footprint import build_travel_footprint
+
+    tconn = get_trips_connection()
+    try:
+        return build_travel_footprint(tconn)
+    finally:
+        tconn.close()
+
+
+@router.post("/footprint/manual")
+def save_manual_visited_place(payload: ManualVisitedPlaceRequest):
+    from .footprint import upsert_manual_visited_place
+
+    tconn = get_trips_connection()
+    try:
+        return upsert_manual_visited_place(
+            tconn,
+            code=payload.code,
+            kind=payload.kind,
+            name=payload.name,
+            visited_year=payload.visited_year,
+            notes=payload.notes,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        tconn.close()
+
+
+@router.delete("/footprint/manual/{code}")
+def remove_manual_visited_place(code: str):
+    from .footprint import delete_manual_visited_place
+
+    tconn = get_trips_connection()
+    try:
+        ok = delete_manual_visited_place(tconn, code)
+        if not ok:
+            raise HTTPException(status_code=404, detail="Manual visited place not found.")
+        return {"ok": True, "code": code.upper()}
+    finally:
+        tconn.close()

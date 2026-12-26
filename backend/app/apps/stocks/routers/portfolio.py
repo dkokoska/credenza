@@ -44,6 +44,7 @@ from ..portfolio import (
     get_portfolio_correlation,
     get_portfolio_history,
     get_portfolio_summary,
+    get_portfolio_xray,
     import_portfolio_csv,
     list_transactions,
     simulate_portfolio_swap,
@@ -343,6 +344,15 @@ def read_portfolio_history(
     conn = get_connection()
     try:
         return get_portfolio_history(conn, period=period, mode=mode)
+    finally:
+        conn.close()
+
+
+@router.get("/xray")
+def read_portfolio_xray():
+    conn = get_connection()
+    try:
+        return get_portfolio_xray(conn)
     finally:
         conn.close()
 

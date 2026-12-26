@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { Check, ChevronDown, ChevronRight, ChevronsUpDown, Lock, Menu, Monitor, PanelLeftClose, PanelLeftOpen, Plus, Power, Sparkles, Tv, Wrench, X } from "lucide-react";
+import { Bookmark, Check, ChevronDown, ChevronRight, ChevronsUpDown, Lock, Menu, Monitor, PanelLeftClose, PanelLeftOpen, Plus, Power, Search, Sparkles, Tv, Wrench, X } from "lucide-react";
 import { CredenzaLogo } from "./CredenzaLogo";
 
 interface MetisSidebarStatus {
@@ -578,14 +578,32 @@ export const Sidebar: React.FC<Props> = ({
             </div>
           </div>
         </div>
-        <button
-          type="button"
-          onClick={() => setMobileOpen((o) => !o)}
-          aria-label={mobileOpen ? "Close menu" : "Open menu"}
-          className="p-2 rounded-lg bg-slate-900 border border-slate-700 text-slate-200 hover:bg-slate-800 transition"
-        >
-          {mobileOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
-        </button>
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => window.dispatchEvent(new CustomEvent("credenza:open-command-palette"))}
+            aria-label="Search Credenza"
+            className="p-2 rounded-lg bg-slate-900 border border-slate-700 text-slate-300 hover:text-cyan-300 hover:bg-slate-800 transition"
+          >
+            <Search className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            onClick={() => window.dispatchEvent(new CustomEvent("credenza:open-clip-inbox"))}
+            aria-label="Open Clip Stash"
+            className="p-2 rounded-lg bg-slate-900 border border-slate-700 text-slate-300 hover:text-amber-300 hover:bg-slate-800 transition"
+          >
+            <Bookmark className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setMobileOpen((o) => !o)}
+            aria-label={mobileOpen ? "Close menu" : "Open menu"}
+            className="p-2 rounded-lg bg-slate-900 border border-slate-700 text-slate-200 hover:bg-slate-800 transition"
+          >
+            {mobileOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
+          </button>
+        </div>
       </header>
 
       {/* Mobile active-app horizontal quick sub-tab strip */}
@@ -848,6 +866,31 @@ export const Sidebar: React.FC<Props> = ({
             className="p-2 rounded-lg text-slate-400 hover:text-slate-100 hover:bg-slate-800/70 transition shrink-0"
           >
             <PanelLeftClose className="w-4 h-4" />
+          </button>
+        </div>
+
+        {/* Quick Search & Clip Stash Row */}
+        <div className="border-b border-slate-800 px-2 py-1.5 flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => window.dispatchEvent(new CustomEvent("credenza:open-command-palette"))}
+            title="Universal Search & Actions (Ctrl+K)"
+            className="flex-1 min-w-0 h-7 px-2 rounded-md bg-slate-900/90 hover:bg-slate-800 border border-slate-700/80 text-slate-400 hover:text-slate-100 flex items-center justify-between gap-1.5 text-[11px] transition"
+          >
+            <span className="flex items-center gap-1.5 min-w-0">
+              <Search className="w-3 h-3 shrink-0" />
+              <span className="truncate">Search…</span>
+            </span>
+            <kbd className="font-mono text-[9.5px] px-1 rounded bg-slate-800 text-slate-400 shrink-0">⌘K</kbd>
+          </button>
+          <button
+            type="button"
+            onClick={() => window.dispatchEvent(new CustomEvent("credenza:open-clip-inbox"))}
+            title="Open Clip Stash Inbox"
+            aria-label="Open Clip Stash Inbox"
+            className="h-7 w-7 rounded-md bg-slate-900/90 hover:bg-slate-800 border border-slate-700/80 text-slate-400 hover:text-amber-300 flex items-center justify-center shrink-0 transition"
+          >
+            <Bookmark className="w-3.5 h-3.5" />
           </button>
         </div>
 

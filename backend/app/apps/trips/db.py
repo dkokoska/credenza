@@ -203,6 +203,19 @@ def init_trips_db(db_path: Optional[Path] = None) -> None:
                 """
             )
 
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS trip_visited_places (
+                    code TEXT PRIMARY KEY,
+                    kind TEXT NOT NULL DEFAULT 'us_state',
+                    name TEXT NOT NULL,
+                    visited_year INTEGER,
+                    notes TEXT NOT NULL DEFAULT '',
+                    updated_at TEXT NOT NULL
+                )
+                """
+            )
+
             _ensure_column_migrations(conn)
 
             cnt_row = conn.execute("SELECT COUNT(*) AS cnt FROM trips").fetchone()

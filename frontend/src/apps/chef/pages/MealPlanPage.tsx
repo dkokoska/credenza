@@ -26,6 +26,7 @@ import {
   X,
 } from "lucide-react";
 import { chefApi } from "../api";
+import { PostCookPantryModal } from "../components/PostCookPantryModal";
 import { RecipeVisualHeader } from "../components/RecipeVisualHeader";
 import type {
   DinnerHopperResponse,
@@ -81,6 +82,11 @@ export const MealPlanPage: React.FC<Props> = ({ onOpenCook, onNavigateHash }) =>
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [postCookTarget, setPostCookTarget] = useState<{
+    recipeId: number;
+    title: string;
+    servings: number;
+  } | null>(null);
 
   // Tools popover & AI / Zero-Waste fill drawer
   const [toolsOpen, setToolsOpen] = useState(false);
@@ -264,6 +270,13 @@ export const MealPlanPage: React.FC<Props> = ({ onOpenCook, onNavigateHash }) =>
     try {
       await chefApi.markHopperCooked(entry.id, true);
       setNotice(`Marked "${title}" cooked and moved it to Cooked Recently.`);
+      if (entry.recipe_id) {
+        setPostCookTarget({
+          recipeId: entry.recipe_id,
+          title,
+          servings: entry.servings || 4,
+        });
+      }
       await loadData();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed marking dinner cooked");
@@ -1519,6 +1532,15 @@ export const MealPlanPage: React.FC<Props> = ({ onOpenCook, onNavigateHash }) =>
           </form>
         </div>
       )}
+
+      <PostCookPantryModal
+        open={Boolean(postCookTarget)}
+        recipeId={postCookTarget?.recipeId ?? null}
+        recipeTitle={postCookTarget?.title ?? ""}
+        servings={postCookTarget?.servings}
+        onClose={() => setPostCookTarget(null)}
+        onCompleted={(summary) => setNotice(summary)}
+      />
     </div>
   );
 };

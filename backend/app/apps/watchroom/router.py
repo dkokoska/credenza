@@ -118,10 +118,26 @@ def read_subscriptions():
 def patch_subscription(service_id: str, payload: SubscriptionToggle):
     conn = get_connection()
     try:
-        updated = toggle_subscription(conn, service_id, payload.enabled)
+        updated = toggle_subscription(
+            conn,
+            service_id,
+            enabled=payload.enabled,
+            monthly_cost=payload.monthly_cost,
+        )
         if not updated:
             raise HTTPException(status_code=404, detail=f"Service '{service_id}' not found.")
         return updated
+    finally:
+        conn.close()
+
+
+@router.get("/stats/wrapped")
+def read_watch_wrapped():
+    from .catalog import compute_watch_wrapped
+
+    conn = get_connection()
+    try:
+        return compute_watch_wrapped(conn)
     finally:
         conn.close()
 

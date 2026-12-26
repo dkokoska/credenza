@@ -22,10 +22,15 @@ from .db import (
     row_to_photo_item,
 )
 
-VISUAL_MODEL_NAME = "resnet50_imagenet"
+VISUAL_MODEL_NAME = "siglip_base_patch16_224"
+HF_SIGLIP_MODEL_ID = "google/siglip-base-patch16-224"
+_RESNET_FALLBACK_MODEL_NAME = "resnet50_imagenet"
 
 _VISUAL_MODEL_LOCK = threading.Lock()
-_VISUAL_MODEL_BUNDLE: Optional[Tuple[Any, Any, str]] = None
+_VISUAL_MODEL_BUNDLE: Optional[Tuple[Any, Any, str, str]] = None
+
+_TEXT_MODEL_LOCK = threading.Lock()
+_TEXT_MODEL_BUNDLE: Optional[Tuple[Any, Any]] = None
 
 _VIS_STATE_LOCK = threading.Lock()
 _VIS_EXEC_LOCK = threading.Lock()
@@ -97,15 +102,34 @@ def _is_gpu_contended() -> bool:
         return False
 
 
-def _get_visual_model() -> Tuple[Any, Any, str]:
+def is_semantic_text_available() -> bool:
+    return (
+        importlib.util.find_spec("torch") is not None
+        and importlib.util.find_spec("transformers") is not None
+    )
+
+
+def _get_visual_model() -> Tuple[Any, Any, str, str]:
     global _VISUAL_MODEL_BUNDLE
     with _VISUAL_MODEL_LOCK:
         if _VISUAL_MODEL_BUNDLE is not None:
             return _VISUAL_MODEL_BUNDLE
         import torch
-        from torchvision import models, transforms
 
         device = "cuda" if torch.cuda.is_available() else "cpu"
+        if is_semantic_text_available():
+            try:
+                from transformers import AutoModel, AutoProcessor
+
+                processor = AutoProcessor.from_pretrained(HF_SIGLIP_MODEL_ID)
+                model = AutoModel.from_pretrained(HF_SIGLIP_MODEL_ID).eval().to(device)
+                _VISUAL_MODEL_BUNDLE = (model, processor, device, "siglip")
+                return _VISUAL_MODEL_BUNDLE
+            except Exception:
+                pass
+
+        from torchvision import models, transforms
+
         try:
             weights = models.ResNet50_Weights.DEFAULT
             model = models.resnet50(weights=weights)
@@ -125,8 +149,68 @@ def _get_visual_model() -> Tuple[Any, Any, str]:
             )
         model.fc = torch.nn.Identity()
         model = model.eval().to(device)
-        _VISUAL_MODEL_BUNDLE = (model, transform, device)
+        _VISUAL_MODEL_BUNDLE = (model, transform, device, "resnet")
         return _VISUAL_MODEL_BUNDLE
+
+
+def _get_text_model() -> Tuple[Any, Any]:
+    global _TEXT_MODEL_BUNDLE
+    with _TEXT_MODEL_LOCK:
+        if _TEXT_MODEL_BUNDLE is not None:
+            return _TEXT_MODEL_BUNDLE
+        from transformers import AutoModel, AutoProcessor
+
+        processor = AutoProcessor.from_pretrained(HF_SIGLIP_MODEL_ID)
+        model = AutoModel.from_pretrained(HF_SIGLIP_MODEL_ID).eval().to("cpu")
+        _TEXT_MODEL_BUNDLE = (model, processor)
+        return _TEXT_MODEL_BUNDLE
+
+
+def unload_text_model() -> None:
+    global _TEXT_MODEL_BUNDLE
+    with _TEXT_MODEL_LOCK:
+        if _TEXT_MODEL_BUNDLE is None:
+            return
+        _TEXT_MODEL_BUNDLE = None
+    gc.collect()
+
+
+def encode_text_query(query: str) -> np.ndarray:
+    """Encode a natural-language query on CPU (0 VRAM) into a normalized SigLIP vector."""
+    clean = (query or "").strip()
+    if not clean:
+        raise ValueError("Search query cannot be empty.")
+    import torch
+
+    model, processor = _get_text_model()
+    inputs = processor(text=[clean], padding="max_length", truncation=True, return_tensors="pt")
+    with torch.inference_mode():
+        out = model.get_text_features(**inputs)
+        if hasattr(out, "pooler_output"):
+            out = out.pooler_output
+        vec = out.detach().cpu().numpy().astype(np.float32)[0]
+    norm = float(np.linalg.norm(vec))
+    return (vec / max(norm, 1e-8)).astype(np.float32)
+
+
+def _encode_image_pil_batch(model: Any, processor: Any, device: str, kind: str, imgs: List[Image.Image]) -> np.ndarray:
+    import torch
+
+    if kind == "siglip":
+        inputs = processor(images=imgs, return_tensors="pt")
+        pixel_values = inputs["pixel_values"].to(device)
+        with torch.inference_mode():
+            out = model.get_image_features(pixel_values=pixel_values)
+            if hasattr(out, "pooler_output"):
+                out = out.pooler_output
+            feats = out.detach().cpu().numpy().astype(np.float32)
+    else:
+        tensors = [processor(im) for im in imgs]
+        batch_t = torch.stack(tensors, dim=0).to(device)
+        with torch.inference_mode():
+            feats = model(batch_t).detach().cpu().numpy().astype(np.float32)
+    norms = np.maximum(np.linalg.norm(feats, axis=1, keepdims=True), 1e-8)
+    return (feats / norms).astype(np.float32)
 
 
 def unload_visual_model() -> None:
@@ -228,7 +312,8 @@ def index_visual_embeddings_batch(
 
         import torch
 
-        model, transform, device = _get_visual_model()
+        model, transform, device, kind = _get_visual_model()
+        stored_model = VISUAL_MODEL_NAME if kind == "siglip" else _RESNET_FALLBACK_MODEL_NAME
         batch_size = 64 if device == "cuda" else 16
         processed = 0
         indexed = 0
@@ -238,31 +323,23 @@ def index_visual_embeddings_batch(
         try:
             for offset in range(0, total, batch_size):
                 chunk = rows[offset : offset + batch_size]
-                tensors: List[Any] = []
+                imgs: List[Image.Image] = []
                 chunk_ids: List[int] = []
                 for r in chunk:
                     img = _load_preview_rgb(root, r)
                     processed += 1
                     if img is None:
                         continue
-                    try:
-                        tensors.append(transform(img))
-                        chunk_ids.append(int(r["id"]))
-                    except Exception:
-                        continue
+                    imgs.append(img)
+                    chunk_ids.append(int(r["id"]))
 
-                if tensors:
-                    batch_t = torch.stack(tensors, dim=0).to(device)
-                    with torch.inference_mode():
-                        feats = model(batch_t).detach().cpu().numpy().astype(np.float32)
-                    norms = np.linalg.norm(feats, axis=1, keepdims=True)
-                    norms = np.maximum(norms, 1e-8)
-                    unit = feats / norms
+                if imgs:
+                    unit = _encode_image_pil_batch(model, transform, device, kind, imgs)
                     now_iso = datetime.now(timezone.utc).isoformat()
                     up_rows = [
                         (
                             pid,
-                            VISUAL_MODEL_NAME,
+                            stored_model,
                             int(unit.shape[1]),
                             unit[idx].astype(np.float16).tobytes(),
                             now_iso,
@@ -351,36 +428,30 @@ def index_visual_embeddings_for_ids(
 
         import torch
 
-        model, transform, device = _get_visual_model()
+        model, transform, device, kind = _get_visual_model()
+        stored_model = VISUAL_MODEL_NAME if kind == "siglip" else _RESNET_FALLBACK_MODEL_NAME
         batch_size = 64 if device == "cuda" else 16
         indexed = 0
         pconn_w = get_photos_connection(root)
         try:
             for offset in range(0, len(rows), batch_size):
                 chunk = rows[offset : offset + batch_size]
-                tensors: List[Any] = []
+                imgs: List[Image.Image] = []
                 chunk_ids: List[int] = []
                 for r in chunk:
                     img = _load_preview_rgb(root, r)
                     if img is None:
                         continue
-                    try:
-                        tensors.append(transform(img))
-                        chunk_ids.append(int(r["id"]))
-                    except Exception:
-                        continue
-                if not tensors:
+                    imgs.append(img)
+                    chunk_ids.append(int(r["id"]))
+                if not imgs:
                     continue
-                batch_t = torch.stack(tensors, dim=0).to(device)
-                with torch.inference_mode():
-                    feats = model(batch_t).detach().cpu().numpy().astype(np.float32)
-                norms = np.maximum(np.linalg.norm(feats, axis=1, keepdims=True), 1e-8)
-                unit = feats / norms
+                unit = _encode_image_pil_batch(model, transform, device, kind, imgs)
                 now_iso = datetime.now(timezone.utc).isoformat()
                 up_rows = [
                     (
                         pid,
-                        VISUAL_MODEL_NAME,
+                        stored_model,
                         int(unit.shape[1]),
                         unit[idx].astype(np.float16).tobytes(),
                         now_iso,
@@ -662,5 +733,121 @@ def find_similar_photos(
         "anchor": anchor_item,
         "mode": clean_mode,
         "visual_index": vis_status,
+        "results": results,
+    }
+
+
+def semantic_text_search(
+    pconn: sqlite3.Connection,
+    query: str,
+    *,
+    limit: int = 48,
+    min_score: float = 0.05,
+) -> Dict[str, Any]:
+    """Natural-language photo search using CPU SigLIP text embeddings (0 VRAM) + caption/tag boost."""
+    clean_q = (query or "").strip()
+    cap = max(1, min(120, int(limit)))
+    total_row = pconn.execute("SELECT COUNT(*) FROM photos WHERE trashed = 0").fetchone()
+    total_photos = int(total_row[0] if total_row else 0)
+    ve_rows = pconn.execute(
+        """
+        SELECT ve.photo_id, ve.dim, ve.embedding_blob
+        FROM photo_visual_embeddings ve
+        JOIN photos p ON p.id = ve.photo_id
+        WHERE p.trashed = 0 AND ve.model = ?
+        """,
+        (VISUAL_MODEL_NAME,),
+    ).fetchall()
+    indexed = len(ve_rows)
+
+    if not clean_q:
+        return {
+            "query": clean_q,
+            "model": VISUAL_MODEL_NAME,
+            "visual_ready": indexed > 0,
+            "indexed": indexed,
+            "total": total_photos,
+            "results": [],
+        }
+
+    q_tokens = _token_set("[]", "[]", clean_q)
+    q_lower = clean_q.lower()
+    visual_ready = False
+    vis_scores: Dict[int, float] = {}
+
+    if indexed > 0:
+        try:
+            q_vec = encode_text_query(clean_q)
+            mat_ids: List[int] = []
+            mat_rows: List[np.ndarray] = []
+            for vr in ve_rows:
+                blob = vr["embedding_blob"]
+                if not blob:
+                    continue
+                arr = np.frombuffer(blob, dtype=np.float16).astype(np.float32)
+                if arr.shape == q_vec.shape and arr.size > 0:
+                    mat_ids.append(int(vr["photo_id"]))
+                    mat_rows.append(arr)
+            if mat_rows:
+                mat = np.stack(mat_rows, axis=0)
+                dots = mat @ q_vec
+                # SigLIP cosine similarities typically fall in [-0.05..0.28]; stretch gently for intuitive display
+                for idx_m, pid_k in enumerate(mat_ids):
+                    raw_d = float(dots[idx_m])
+                    vis_scores[pid_k] = max(0.0, min(1.0, (raw_d + 0.02) / 0.24))
+                visual_ready = True
+        except Exception:
+            visual_ready = False
+
+    cand_rows = pconn.execute("SELECT * FROM photos WHERE trashed = 0").fetchall()
+    scored: List[Tuple[float, sqlite3.Row, List[str]]] = []
+    for row in cand_rows:
+        pid = int(row["id"])
+        caption = str(row["ai_caption"] or "")
+        scene = str(row["ai_scene"] or "")
+        loc = str(row["location_label"] or "")
+        tags_raw = f"{row['ai_tags_json'] or ''} {row['user_tags_json'] or ''} {caption} {scene} {loc}"
+        haystack = tags_raw.lower()
+        p_tokens = _token_set(str(row["ai_tags_json"] or "[]"), str(row["user_tags_json"] or "[]"), f"{caption} {scene} {loc}")
+        tok_overlap = (len(q_tokens & p_tokens) / max(1, len(q_tokens))) if q_tokens else 0.0
+        exact_hit = 1.0 if q_lower in haystack else 0.0
+        kw_score = min(1.0, 0.55 * exact_hit + 0.65 * tok_overlap)
+
+        v_sim = vis_scores.get(pid) if visual_ready else None
+        if v_sim is not None:
+            score = min(0.99, 0.80 * v_sim + 0.20 * kw_score)
+        else:
+            score = kw_score
+
+        if score < min_score:
+            continue
+
+        reasons: List[str] = []
+        if v_sim is not None and v_sim >= 0.25:
+            reasons.append(f"Visual {int(round(v_sim * 100))}%")
+        if exact_hit > 0:
+            reasons.append("Exact text match")
+        elif tok_overlap > 0:
+            reasons.append("Matching tags/caption")
+        if not reasons:
+            reasons.append("Semantic match")
+        scored.append((float(score), row, reasons[:3]))
+
+    scored.sort(key=lambda t: (-t[0], -int(t[1]["favorite"] or 0), -int(t[1]["id"])))
+    results = [
+        {
+            "item": row_to_photo_item(row),
+            "score": round(sc, 4),
+            "match_pct": int(round(sc * 100)),
+            "reasons": reasons,
+        }
+        for sc, row, reasons in scored[:cap]
+    ]
+    return {
+        "query": clean_q,
+        "model": VISUAL_MODEL_NAME,
+        "visual_ready": visual_ready,
+        "indexed": indexed,
+        "total": total_photos,
         "results": results,
     }

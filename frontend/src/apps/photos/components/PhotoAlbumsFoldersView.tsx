@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { Calendar, Folder, Gamepad2, Heart, Image as ImageIcon, Plus, Sliders, Sparkles, Trash2, Tv } from "lucide-react";
+import { Calendar, Check, Copy, Folder, Gamepad2, Heart, Image as ImageIcon, Plus, Share2, Sliders, Sparkles, Trash2, Tv, X } from "lucide-react";
 import { photoThumbUrl, photosApi } from "../api";
 import type { PhotoAlbum, PhotoFolderNode, PhotoLibraryStats } from "../types";
 
@@ -35,6 +35,31 @@ export const PhotoAlbumsFoldersView: React.FC<Props> = ({
   const [newName, setNewName] = useState("");
   const [newDesc, setNewDesc] = useState("");
   const [creating, setCreating] = useState(false);
+  const [shareAlbum, setShareAlbum] = useState<PhotoAlbum | null>(null);
+  const [shares, setShares] = useState<Array<{ token: string; label: string; expires_at: string; share_hash: string }>>([]);
+  const [copiedToken, setCopiedToken] = useState<string | null>(null);
+
+  const openShareModal = async (alb: PhotoAlbum) => {
+    setShareAlbum(alb);
+    try {
+      const res = await photosApi.listAlbumShares(alb.id);
+      setShares(res.shares || []);
+    } catch {
+      setShares([]);
+    }
+  };
+
+  const handleCreateShare = async () => {
+    if (!shareAlbum) return;
+    const created = await photosApi.createAlbumShare(shareAlbum.id, { label: shareAlbum.name, expires_in_days: 30 });
+    setShares((prev) => [created, ...prev]);
+  };
+
+  const handleRevokeShare = async (token: string) => {
+    if (!shareAlbum) return;
+    await photosApi.revokeAlbumShare(shareAlbum.id, token);
+    setShares((prev) => prev.filter((s) => s.token !== token));
+  };
 
   // Parlor Couch Game Pack modal state
   const [packTitle, setPackTitle] = useState("Family Photo Pack");
@@ -192,6 +217,17 @@ export const PhotoAlbumsFoldersView: React.FC<Props> = ({
                     type="button"
                     onClick={(e) => {
                       e.stopPropagation();
+                      void openShareModal(alb);
+                    }}
+                    title="Share read-only LAN link"
+                    className="p-1 rounded bg-slate-950/85 border border-emerald-500/40 text-emerald-300 hover:bg-emerald-500 hover:text-slate-950"
+                  >
+                    <Share2 className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
                       onCastAlbum(alb);
                     }}
                     title="Cast album to TV"
@@ -222,6 +258,74 @@ export const PhotoAlbumsFoldersView: React.FC<Props> = ({
           ))}
         </div>
       </section>
+
+      {shareAlbum && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-3"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) setShareAlbum(null);
+          }}
+        >
+          <div className="w-full max-w-md rounded-2xl border border-slate-700 bg-[#0b1120] p-4 space-y-3 text-xs shadow-2xl">
+            <div className="flex items-center justify-between border-b border-slate-800 pb-2">
+              <div className="font-bold text-slate-100 flex items-center gap-1.5">
+                <Share2 className="w-4 h-4 text-emerald-400" />
+                Share &quot;{shareAlbum.name}&quot; (LAN Read-Only)
+              </div>
+              <button type="button" onClick={() => setShareAlbum(null)} className="text-slate-400 hover:text-slate-100">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={() => void handleCreateShare()}
+              className="w-full py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold"
+            >
+              + Create 30-Day Share Link
+            </button>
+            <div className="space-y-2 max-h-56 overflow-y-auto">
+              {shares.length === 0 ? (
+                <div className="text-slate-500 text-center py-4">No active share links.</div>
+              ) : (
+                shares.map((sh) => {
+                  const fullUrl = `${window.location.origin}/${sh.share_hash}`;
+                  return (
+                    <div key={sh.token} className="rounded-lg border border-slate-800 bg-slate-950/70 p-2.5 flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="font-mono text-[10.5px] text-cyan-300 truncate">{fullUrl}</div>
+                        <div className="text-[10px] text-slate-500">
+                          {sh.expires_at ? `Expires ${sh.expires_at.slice(0, 10)}` : "No expiry"}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void navigator.clipboard.writeText(fullUrl);
+                            setCopiedToken(sh.token);
+                            window.setTimeout(() => setCopiedToken(null), 1500);
+                          }}
+                          className="p-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200"
+                        >
+                          {copiedToken === sh.token ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleRevokeShare(sh.token)}
+                          title="Revoke link"
+                          className="p-1.5 rounded bg-slate-800 hover:bg-rose-900/60 text-slate-400 hover:text-rose-300"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Parlor Couch Game Pack Builder */}
       <form

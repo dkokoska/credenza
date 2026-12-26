@@ -466,6 +466,18 @@ export function handlePhotosDemoRequest(req: DemoParsedRequest): unknown | undef
     return { memories } as PhotoMemoriesResponse;
   }
 
+  const personFacesMatch = path.match(/^\/api\/photos\/people\/(\d+)\/faces$/);
+  if (personFacesMatch) {
+    return {
+      person_id: Number(personFacesMatch[1]),
+      name: "",
+      cover_face_id: null,
+      total: 0,
+      has_more: false,
+      faces: [],
+    };
+  }
+
   if (path === "/api/photos/people") {
     return { people: [], scanned_photos: st.items.length, unscanned_photos: 0, total_faces: 0, named_people: 0, unnamed_clusters: 0, engine_available: false } as PhotoPeopleResponse;
   }
@@ -510,6 +522,18 @@ export function handlePhotosDemoRequest(req: DemoParsedRequest): unknown | undef
     return { devices: [], chromecast_available: false, airplay_available: false };
   }
   if (path === "/api/photos/tv/session") return { active: false, session_id: "", device_name: "", device_type: "", source: "", total_items: 0, current_index: 0, playing: false, interval_sec: 10, tv_url: "", qr_svg: "", last_error: "", items: [] };
+  if (path === "/api/photos/semantic-search") {
+    return { query: query.get("q") || "", model: "siglip_base_patch16_224", visual_ready: true, indexed: 120, total: 120, results: [] };
+  }
+  if (/^\/api\/photos\/albums\/\d+\/shares$/.test(path)) {
+    if (method === "POST") {
+      return { token: "demo-share-token", album_id: 1, label: "Demo Album", expires_at: "", created_at: nowIso(), revoked: false, share_hash: "#/shared/album/demo-share-token" };
+    }
+    return { shares: [] };
+  }
+  if (path.startsWith("/api/photos/shared/")) {
+    return { album: { id: 1, name: "Demo Shared Album", description: "Read-only LAN demo preview", label: "Demo", photo_count: 0, expires_at: "" }, photos: [] };
+  }
 
   return { ok: true };
 }

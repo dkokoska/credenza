@@ -351,6 +351,7 @@ def process_telegram_update(conn: sqlite3.Connection, upd: Dict[str, Any]) -> Op
             "Shortcuts:\n"
             "- `/web <query>` — Fast Web direct live search\n"
             "- `/deep <query>` — Full multi-tool Deep reasoning\n"
+            "- `/clip <url or note>` — Save to Credenza Clip Stash\n"
             "- `/new` — Start a fresh thread"
         )
         send_telegram_push(conn, help_txt, silent=False)
@@ -361,6 +362,26 @@ def process_telegram_update(conn: sqlite3.Connection, upd: Dict[str, Any]) -> Op
         reset_msg = "Started a fresh Metis conversation thread!"
         send_telegram_push(conn, reset_msg, silent=False)
         return {"status": "reset", "reply": reset_msg}
+
+    m_clip = re.match(r"^/clip(?:@\w+)?(?:\s+(.*))?$", text, flags=re.IGNORECASE | re.DOTALL)
+    if m_clip:
+        raw_clip = str(m_clip.group(1) or "").strip()
+        if not raw_clip:
+            usage_msg = "Usage: `/clip <url or note>`"
+            send_telegram_push(conn, usage_msg, silent=False)
+            return {"status": "replied", "reply": usage_msg}
+        from .clips import create_clip
+
+        url_match = re.search(r"(https?://\S+)", raw_clip)
+        clip_url = url_match.group(1).rstrip(".,);]") if url_match else ""
+        clip_note = raw_clip.replace(url_match.group(1), "").strip() if url_match else raw_clip
+        clip = create_clip(conn, url=clip_url, note=clip_note)
+        reply_clip = (
+            f"📎 Clipped #{clip['id']}: {clip['title']} "
+            f"(suggested: {clip['suggested_app']})"
+        )
+        send_telegram_push(conn, reply_clip, silent=False)
+        return {"status": "clipped", "reply": reply_clip, "clip_id": clip["id"]}
 
     tg_speed_mode = "fast"
     clean_query = text

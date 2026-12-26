@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ArrowUp, Check, CheckSquare, Film, Heart, Sliders, Sparkles, Star } from "lucide-react";
+import { ArrowUp, Check, CheckSquare, Film, Heart, Sliders, Sparkles, Star, Users } from "lucide-react";
 import { photoThumbUrl } from "../api";
 import type { PhotoAspectMode, PhotoGroupBy, PhotoItem, TimelineBucket } from "../types";
 
@@ -534,6 +534,26 @@ export const VirtualizedPhotoGrid: React.FC<Props> = ({
                             />
                           )}
 
+                          {/* Persistent Family Name Pill (when captions are hover-only) */}
+                          {captionMode === "hover" &&
+                            cols <= 8 &&
+                            item.people_names &&
+                            item.people_names.length > 0 && (
+                              <span
+                                title={item.people_names.join(", ")}
+                                className="pointer-events-none absolute bottom-2 left-2 max-w-[calc(100%-2.75rem)] inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-slate-950/75 border border-emerald-400/35 backdrop-blur-[2px] text-[10px] font-semibold text-emerald-200 truncate group-hover:opacity-0 transition-opacity"
+                              >
+                                <Users className="w-2.5 h-2.5 text-emerald-300 shrink-0" />
+                                <span className="truncate">
+                                  {item.people_names.length <= 2
+                                    ? item.people_names.join(", ")
+                                    : `${item.people_names.slice(0, 2).join(", ")} +${
+                                        item.people_names.length - 2
+                                      }`}
+                                </span>
+                              </span>
+                            )}
+
                           {/* Persistent Favorite Corner Indicator (when captions are hover-only) */}
                           {captionMode === "hover" && item.favorite && (
                             <span
@@ -607,6 +627,12 @@ export const VirtualizedPhotoGrid: React.FC<Props> = ({
                               }`}
                             >
                               <div className="min-w-0">
+                                {item.people_names && item.people_names.length > 0 && (
+                                  <div className="flex items-center gap-1 text-[10px] font-semibold text-emerald-300 truncate">
+                                    <Users className="w-2.5 h-2.5 shrink-0" />
+                                    <span className="truncate">{item.people_names.join(", ")}</span>
+                                  </div>
+                                )}
                                 <div className="font-semibold text-slate-100 truncate">
                                   {item.location_label || item.filename}
                                 </div>

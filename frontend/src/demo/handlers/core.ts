@@ -1562,5 +1562,211 @@ export function handleCoreDemoRequest(req: DemoParsedRequest): unknown | undefin
     }
   }
 
+  // Wave 1 Platform Handlers: Omnisearch, Quick Actions, Clip Stash, Backup Vault & MCP Config
+  if (path === "/api/system/search" && method === "GET") {
+    const q = (query.get("q") || "").trim().toLowerCase();
+    const allDemo = [
+      { id: "stock:NVDA", kind: "stock", app_id: "stocks", title: "NVDA", subtitle: "NVIDIA Corporation", badge: "Held", hash: "#/detail/NVDA" },
+      { id: "stock:MSFT", kind: "stock", app_id: "stocks", title: "MSFT", subtitle: "Microsoft Corporation", badge: "Antechamber", hash: "#/detail/MSFT" },
+      { id: "recipe:1", kind: "recipe", app_id: "chef", title: "Miso Butter Seared Salmon", subtitle: "Japanese · Dinner", badge: "Chef", hash: "#/chef/vault?recipe=1" },
+      { id: "recipe:2", kind: "recipe", app_id: "chef", title: "Rigatoni alla Vodka", subtitle: "Italian · Dinner", badge: "Chef", hash: "#/chef/vault?recipe=2" },
+      { id: "person:1", kind: "person", app_id: "photos", title: "Sample Family", subtitle: "Darkroom Person", badge: "Person", hash: "#/photos/explore" },
+      { id: "game:1", kind: "game", app_id: "sidequest", title: "Chronicles of Starfall", subtitle: "Interactive Atlas", badge: "Atlas", hash: "#/sidequest/atlas" },
+      { id: "media:1", kind: "media", app_id: "watchroom", title: "Andor (2025)", subtitle: "Tube · Series", badge: "queued", hash: "#/watchroom/queue" },
+      { id: "trip:1", kind: "trip", app_id: "trips", title: "Boston Fall Weekend", subtitle: "Boston, MA", badge: "planned", hash: "#/trips/itinerary" },
+      { id: "dossier:1", kind: "dossier", app_id: "sitroom", title: "Red Sea Maritime Watch", subtitle: "Briefcase Dossier · global", badge: "active", hash: "#/sitroom/desk" },
+    ];
+    const results = q
+      ? allDemo.filter(
+          (item) =>
+            item.title.toLowerCase().includes(q) ||
+            item.subtitle.toLowerCase().includes(q) ||
+            item.app_id.toLowerCase().includes(q)
+        )
+      : allDemo.slice(0, 4);
+    return { query: q, alpha_unlocked: true, results, counts: { demo: results.length } };
+  }
+
+  if (path === "/api/system/quick-action" && method === "POST") {
+    const p = body as { action?: string; payload?: Record<string, unknown> };
+    return { ok: true, action: p.action || "demo", message: `Demo simulated: ${p.action || "action"}` };
+  }
+
+  if (path === "/api/system/clips" && method === "GET") {
+    const demoClips = [
+      {
+        id: 1,
+        url: "https://www.seriouseats.com/classic-chicken-piccata",
+        domain: "seriouseats.com",
+        title: "Classic Chicken Piccata Recipe",
+        excerpt: "Bright lemon-caper pan sauce in 25 minutes.",
+        image_url: "",
+        note: "Try this Friday night",
+        clip_type: "recipe",
+        suggested_app: "chef",
+        tags: ["recipe"],
+        routed_to: "",
+        routed_ref: "",
+        archived: false,
+        created_at: nowIso(),
+        updated_at: nowIso(),
+      },
+      {
+        id: 2,
+        url: "https://www.reuters.com/world/maritime-watch",
+        domain: "reuters.com",
+        title: "Maritime Freight Spreads Update",
+        excerpt: "Sample OSINT clipping in Demo Mode.",
+        image_url: "",
+        note: "",
+        clip_type: "osint",
+        suggested_app: "sitroom",
+        tags: ["osint"],
+        routed_to: "",
+        routed_ref: "",
+        archived: false,
+        created_at: nowIso(),
+        updated_at: nowIso(),
+      },
+    ];
+    return { clips: query.get("archived") === "true" ? [] : demoClips, count: query.get("archived") === "true" ? 0 : demoClips.length };
+  }
+
+  if (path === "/api/system/clips" && method === "POST") {
+    const p = body as { url?: string; note?: string; title?: string };
+    return {
+      id: Date.now() % 100000,
+      url: p.url || "",
+      domain: p.url ? "example.com" : "",
+      title: p.title || p.note || p.url || "Demo Clip",
+      excerpt: "Saved in Demo Mode.",
+      image_url: "",
+      note: p.note || "",
+      clip_type: p.url ? "article" : "note",
+      suggested_app: "metis",
+      tags: ["demo"],
+      routed_to: "",
+      routed_ref: "",
+      archived: false,
+      created_at: nowIso(),
+      updated_at: nowIso(),
+    };
+  }
+
+  if (/^\/api\/system\/clips\/\d+\/route$/.test(path) && method === "POST") {
+    const p = body as { target_app?: string };
+    const dest = p.target_app || "metis";
+    const hashMap: Record<string, string> = {
+      metis: "#/",
+      chef: "#/chef/import",
+      stocks: "#/news",
+      sitroom: "#/sitroom/desk",
+      watchroom: "#/watchroom/discover",
+      sidequest: "#/sidequest/hub",
+      trips: "#/trips/discover",
+    };
+    return {
+      clip: { id: 1, routed_to: dest },
+      navigate_hash: hashMap[dest] || "#/",
+      message: `Sent to ${dest} (Demo Mode).`,
+    };
+  }
+
+  if (/^\/api\/system\/clips\/\d+$/.test(path) && (method === "PATCH" || method === "DELETE")) {
+    return { ok: true };
+  }
+
+  if (path === "/api/system/backups" && method === "GET") {
+    return {
+      config: {
+        enabled: true,
+        backup_dir: "~/.credenza-backups",
+        daily_keep: 7,
+        weekly_keep: 4,
+        include_catalogs: false,
+        rsync_target: "",
+        interval_hours: 24,
+        last_run_at: nowIso(),
+        last_status: "ok",
+        last_error: "",
+        last_snapshot_id: "snap-demo-001",
+        last_rsync_status: "",
+      },
+      databases: [
+        { name: "stockpicker.db", path: "backend/stockpicker.db", size_bytes: 60_000_000, tier: "active" },
+        { name: "chef.db", path: "backend/chef.db", size_bytes: 463_000_000, tier: "active" },
+        { name: "photos.db", path: ".credenza/photos.db", size_bytes: 35_000_000, tier: "active" },
+      ],
+      active_db_bytes: 558_000_000,
+      catalog_db_bytes: 0,
+      external_atlas_timer_active: false,
+      snapshots: [
+        {
+          snapshot_id: "snap-demo-001",
+          created_at: nowIso(),
+          include_catalogs: false,
+          total_raw_bytes: 558_000_000,
+          total_gz_bytes: 162_000_000,
+          integrity_ok: true,
+          files: [
+            { name: "stockpicker.db", tier: "active", raw_bytes: 60_000_000, gz_bytes: 14_000_000, sha256: "demo", integrity: "ok" },
+          ],
+        },
+      ],
+    };
+  }
+
+  if (path === "/api/system/backups/run" && method === "POST") {
+    return {
+      snapshot_id: `snap-demo-${Date.now() % 1000}`,
+      created_at: nowIso(),
+      include_catalogs: false,
+      total_raw_bytes: 558_000_000,
+      total_gz_bytes: 162_000_000,
+      integrity_ok: true,
+      files: [],
+      pruned: [],
+      rsync_status: "",
+    };
+  }
+
+  if (path.startsWith("/api/system/backups/verify/") && method === "POST") {
+    return { snapshot_id: path.split("/").pop() || "snap-demo-001", ok: true, checked_at: nowIso(), files: [] };
+  }
+
+  if (path === "/api/system/backups/config" && method === "PUT") {
+    return { ...(body as Record<string, unknown>) };
+  }
+
+  if (path.startsWith("/api/system/backups/") && method === "DELETE") {
+    return { ok: true, snapshot_id: path.split("/").pop() || "" };
+  }
+
+  if (path === "/api/system/mcp-config" && method === "GET") {
+    return {
+      python_path: "/path/to/backend/.venv/bin/python",
+      script_path: "/path/to/backend/credenza_mcp.py",
+      read_only_config: {
+        mcpServers: { credenza: { command: "python", args: ["backend/credenza_mcp.py"] } },
+      },
+      read_write_config: {
+        mcpServers: { credenza: { command: "python", args: ["backend/credenza_mcp.py", "--allow-writes"] } },
+      },
+      read_only_tools: ["credenza_search", "alpha_portfolio_summary", "chef_pantry_and_expiring", "briefcase_status", "darkroom_summary"],
+      write_tools: ["metis_add_reminder", "chef_add_grocery_item", "clips_save_clip", "briefcase_add_dossier_note"],
+    };
+  }
+
+  if (path === "/api/system/atlas-scraper/status" && method === "GET") {
+    return {
+      configured: false,
+      url: "",
+      reachable: false,
+      chrome_available: false,
+      searxng_reachable: false,
+      rsshub_reachable: false,
+    };
+  }
+
   return undefined;
 }

@@ -196,14 +196,16 @@ def _save_snapshot(conn: sqlite3.Connection, key: str, data: Any, ts: datetime) 
 
 
 def list_subscriptions(conn: sqlite3.Connection) -> List[Dict[str, Any]]:
-    rows = conn.execute("SELECT service_id, enabled FROM watchroom_subscriptions").fetchall()
+    rows = conn.execute("SELECT service_id, enabled, monthly_cost FROM watchroom_subscriptions").fetchall()
     enabled_map = {str(r["service_id"]): bool(r["enabled"]) for r in rows}
+    cost_map = {str(r["service_id"]): round(float(r["monthly_cost"] or 0.0), 2) for r in rows}
     return [
         {
             "service_id": s["id"],
             "name": s["name"],
             "short_name": s["short_name"],
             "enabled": enabled_map.get(s["id"], True),
+            "monthly_cost": cost_map.get(s["id"], 0.0),
             "accent": s["accent"],
             "web_url": s["web_url"],
             "firetv_package": s["firetv_package"],
@@ -212,23 +214,143 @@ def list_subscriptions(conn: sqlite3.Connection) -> List[Dict[str, Any]]:
     ]
 
 
-def toggle_subscription(conn: sqlite3.Connection, service_id: str, enabled: bool) -> Optional[Dict[str, Any]]:
+def toggle_subscription(
+    conn: sqlite3.Connection,
+    service_id: str,
+    enabled: Optional[bool] = None,
+    monthly_cost: Optional[float] = None,
+) -> Optional[Dict[str, Any]]:
     if service_id not in SERVICE_BY_ID:
         return None
+    existing = conn.execute(
+        "SELECT enabled, monthly_cost FROM watchroom_subscriptions WHERE service_id = ?",
+        (service_id,),
+    ).fetchone()
+    next_enabled = (1 if enabled else 0) if enabled is not None else (int(existing["enabled"]) if existing else 1)
+    next_cost = (
+        max(0.0, min(500.0, round(float(monthly_cost), 2)))
+        if monthly_cost is not None
+        else (round(float(existing["monthly_cost"] or 0.0), 2) if existing else 0.0)
+    )
     now = datetime.now(timezone.utc).isoformat()
     conn.execute(
         """
-        INSERT INTO watchroom_subscriptions (service_id, name, enabled, updated_at)
-        VALUES (?, ?, ?, ?)
+        INSERT INTO watchroom_subscriptions (service_id, name, enabled, monthly_cost, updated_at)
+        VALUES (?, ?, ?, ?, ?)
         ON CONFLICT(service_id) DO UPDATE SET
             enabled = excluded.enabled,
+            monthly_cost = excluded.monthly_cost,
             updated_at = excluded.updated_at
         """,
-        (service_id, SERVICE_BY_ID[service_id]["name"], 1 if enabled else 0, now),
+        (service_id, SERVICE_BY_ID[service_id]["name"], next_enabled, next_cost, now),
     )
     conn.commit()
     invalidate_watchroom_catalog_caches()
     return next((s for s in list_subscriptions(conn) if s["service_id"] == service_id), None)
+
+
+def compute_watch_wrapped(conn: sqlite3.Connection) -> Dict[str, Any]:
+    subs = list_subscriptions(conn)
+    qrows = conn.execute(
+        "SELECT id, title, media_type, status, user_rating, services_json, watched_episodes_json, year FROM watchroom_queue"
+    ).fetchall()
+
+    watched_count = 0
+    watching_count = 0
+    want_count = 0
+    movies_count = 0
+    series_count = 0
+    total_episodes = 0
+    ratings: List[float] = []
+    service_stats: Dict[str, Dict[str, Any]] = {
+        s["service_id"]: {
+            "service_id": s["service_id"],
+            "name": s["name"],
+            "enabled": s["enabled"],
+            "monthly_cost": s["monthly_cost"],
+            "watched_count": 0,
+            "active_count": 0,
+            "want_count": 0,
+        }
+        for s in subs
+    }
+    top_rated: List[Dict[str, Any]] = []
+    sub_name_to_id = {s["name"].lower(): s["service_id"] for s in subs}
+    sub_short_to_id = {s["short_name"].lower(): s["service_id"] for s in subs}
+
+    for r in qrows:
+        st = str(r["status"] or "want").lower()
+        mt = str(r["media_type"] or "tv").lower()
+        if st == "watched":
+            watched_count += 1
+        elif st == "watching":
+            watching_count += 1
+        else:
+            want_count += 1
+        if mt == "movie":
+            movies_count += 1
+        else:
+            series_count += 1
+        try:
+            eps = json.loads(r["watched_episodes_json"] or "[]")
+            if isinstance(eps, list):
+                total_episodes += len(eps)
+        except Exception:
+            pass
+        if r["user_rating"] is not None:
+            rt = float(r["user_rating"])
+            ratings.append(rt)
+            top_rated.append(
+                {
+                    "id": int(r["id"]),
+                    "title": str(r["title"] or ""),
+                    "media_type": mt,
+                    "rating": rt,
+                    "year": r["year"],
+                }
+            )
+        try:
+            svcs = json.loads(r["services_json"] or "[]")
+            if isinstance(svcs, list):
+                for sv in svcs:
+                    key = str(sv or "").strip().lower()
+                    sid = key if key in service_stats else (sub_name_to_id.get(key) or sub_short_to_id.get(key))
+                    if sid and sid in service_stats:
+                        if st == "watched":
+                            service_stats[sid]["watched_count"] += 1
+                        elif st == "watching":
+                            service_stats[sid]["active_count"] += 1
+                        else:
+                            service_stats[sid]["want_count"] += 1
+        except Exception:
+            pass
+
+    by_service = []
+    total_spend = 0.0
+    for s in service_stats.values():
+        cost = float(s["monthly_cost"] or 0.0)
+        if s["enabled"]:
+            total_spend += cost
+        w_cnt = int(s["watched_count"])
+        cpw = round(cost / w_cnt, 2) if (cost > 0 and w_cnt > 0) else None
+        underused = bool(s["enabled"] and cost > 0 and w_cnt == 0 and int(s["active_count"]) == 0)
+        by_service.append({**s, "cost_per_watched": cpw, "underused": underused})
+
+    by_service.sort(key=lambda x: (-x["monthly_cost"], -x["watched_count"], x["name"]))
+    top_rated.sort(key=lambda x: (-x["rating"], x["title"]))
+    return {
+        "total_titles": len(qrows),
+        "watched_count": watched_count,
+        "watching_count": watching_count,
+        "want_count": want_count,
+        "movies_count": movies_count,
+        "series_count": series_count,
+        "total_episodes_watched": total_episodes,
+        "avg_user_rating": round(sum(ratings) / len(ratings), 2) if ratings else None,
+        "total_monthly_spend": round(total_spend, 2),
+        "by_service": by_service,
+        "top_rated": top_rated[:8],
+    }
 
 
 def _enabled_service_ids(conn: sqlite3.Connection) -> List[str]:

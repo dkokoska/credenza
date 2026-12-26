@@ -718,7 +718,7 @@ def run_local_player_badge_tagger(
         '"severity": "high|medium|positive", "note": "concise 1-sentence reason", "source_title": "headline"}\n'
     )
 
-    parsed, model_used = call_local_loaded_json(conn, prompt, temperature=0.15, timeout=75)
+    parsed, model_used = call_local_loaded_json(conn, prompt, temperature=0.15, timeout=180)
 
     badges: List[Dict[str, Any]] = []
     seen_names: set[str] = set()

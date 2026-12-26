@@ -313,8 +313,29 @@ def scrape_recipe_from_url(
         stripped = _HTML_NOISE_RE.sub(" ", html_text)
         plain = _WS_RE.sub(" ", html.unescape(_HTML_TAG_RE.sub(" ", stripped))).strip()
 
-    # 1b. Fallback to Firecrawl when free fetch failed, returned sparse HTML, or hit a bot wall
+    # 1b. Fallback to local Atlas Scraper gateway first (free Chrome / curl_cffi), then Firecrawl
     needs_firecrawl = not recipe_ld and (not html_text or _looks_like_bot_interstitial(plain))
+    if needs_firecrawl:
+        from ...core.atlas_scraper import fetch_via_atlas_scraper, get_atlas_scraper_url
+
+        if get_atlas_scraper_url():
+            as_res = fetch_via_atlas_scraper(safe_url, include_html=True, only_main_content=False)
+            if as_res:
+                as_html = str(as_res.get("html") or "")
+                as_md = str(as_res.get("markdown") or "").strip()
+                as_title = str(as_res.get("title") or "").strip()
+                if as_html:
+                    found_ld = _extract_recipe_jsonld_from_html(as_html)
+                    if found_ld or not html_text:
+                        recipe_ld = found_ld
+                        html_text = as_html
+                if as_md and not fc_markdown:
+                    fc_markdown = as_md
+                if as_title and not fc_title:
+                    fc_title = as_title
+                used_firecrawl = bool(recipe_ld or fc_markdown)
+                needs_firecrawl = not recipe_ld and not fc_markdown
+
     if needs_firecrawl:
         if resolve_firecrawl_api_key(core_conn):
             try:
@@ -543,13 +564,15 @@ def _image_bytes_to_jpeg(raw_bytes: bytes, max_dim: int = 1600) -> bytes:
     if not raw_bytes:
         raise ValueError("Uploaded image file is empty.")
     try:
-        img = Image.open(io.BytesIO(raw_bytes))
+        with Image.open(io.BytesIO(raw_bytes)) as src_img:
+            if src_img.mode not in ("RGB", "L"):
+                img = src_img.convert("RGB")
+            elif src_img.mode == "L":
+                img = src_img.convert("RGB")
+            else:
+                img = src_img.copy()
     except Exception as exc:
         raise ValueError(f"Unsupported or corrupted image file: {exc}") from exc
-    if img.mode not in ("RGB", "L"):
-        img = img.convert("RGB")
-    elif img.mode == "L":
-        img = img.convert("RGB")
     w, h = img.size
     if max(w, h) > max_dim:
         scale = max_dim / float(max(w, h))

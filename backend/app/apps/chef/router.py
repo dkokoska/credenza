@@ -61,6 +61,7 @@ from .db import (
     list_recipes,
     mark_hopper_entry_cooked,
     move_checked_groceries_to_pantry,
+    normalize_all_pantry_items,
     prune_orphan_chef_media,
     readd_hopper_entry,
     remove_recipe_from_collection,
@@ -151,11 +152,14 @@ from .school import (
     update_guide,
     validate_youtube_video_url,
 )
+from .pantry_matching import evaluate_recipe_pantry
 from .search_engine import (
     build_zero_waste_week_plan,
+    find_similar_recipes,
     get_discovery_shelves,
     get_library_stats,
     search_recipes_indexed,
+    search_recipes_pantry_ready,
     spin_recipe_roulette,
 )
 
@@ -361,12 +365,28 @@ def read_recipes(
     max_minutes: Optional[int] = Query(default=None, ge=1),
     max_calories: Optional[int] = Query(default=None, ge=1),
     min_protein: Optional[int] = Query(default=None, ge=0),
+    pantry_ready: bool = Query(default=False),
+    max_missing: Optional[int] = Query(default=None, ge=0, le=20),
     tag: str = Query(default=""),
     limit: int = Query(default=500, ge=1, le=5000),
     offset: int = Query(default=0, ge=0),
 ):
     conn = get_chef_connection()
     try:
+        if pantry_ready:
+            return search_recipes_pantry_ready(
+                conn,
+                q=q,
+                scope=scope,
+                category=category,
+                cuisine=cuisine,
+                favorite_only=favorite_only,
+                max_minutes=max_minutes,
+                max_calories=max_calories,
+                min_protein=min_protein,
+                max_missing=max_missing if max_missing is not None else 2,
+                limit=min(limit, 60),
+            )
         return search_recipes_indexed(
             conn,
             q=q,
@@ -409,6 +429,43 @@ def read_recipe_detail(recipe_id: int):
         if rec is None:
             raise HTTPException(status_code=404, detail=f"Recipe #{recipe_id} not found")
         return rec
+    finally:
+        conn.close()
+
+
+@router.get("/recipes/{recipe_id}/pantry-check")
+def read_recipe_pantry_check(
+    recipe_id: int,
+    include_staples: bool = Query(default=True),
+):
+    conn = get_chef_connection()
+    try:
+        rec = get_recipe(conn, recipe_id)
+        if rec is None:
+            raise HTTPException(status_code=404, detail=f"Recipe #{recipe_id} not found")
+        return evaluate_recipe_pantry(conn, rec, include_pantry=True, include_staples=include_staples)
+    finally:
+        conn.close()
+
+
+@router.get("/recipes/{recipe_id}/similar")
+def read_similar_recipes(
+    recipe_id: int,
+    limit: int = Query(default=8, ge=1, le=24),
+    include_staples: bool = Query(default=True),
+):
+    conn = get_chef_connection()
+    try:
+        res = find_similar_recipes(
+            conn,
+            recipe_id,
+            limit=limit,
+            use_pantry=True,
+            include_staples=include_staples,
+        )
+        if res is None:
+            raise HTTPException(status_code=404, detail=f"Recipe #{recipe_id} not found")
+        return res
     finally:
         conn.close()
 
@@ -850,9 +907,15 @@ def tonight_match_endpoint(payload: TonightMatchRequest):
             scope=payload.scope,
             favorite_only=payload.favorite_only,
             use_pantry=payload.use_pantry,
+            include_staples=payload.include_staples,
+            pantry_first=payload.pantry_first,
+            max_missing=payload.max_missing,
+            prioritize_expiring=payload.prioritize_expiring,
             include_ai=payload.include_ai,
             skip_vault=payload.skip_vault,
             include_curated_lists=payload.include_curated_lists,
+            dinners_only=payload.dinners_only,
+            shuffle=payload.shuffle,
         )
     finally:
         chef_conn.close()
@@ -1100,7 +1163,12 @@ def add_recipe_groceries_endpoint(
 ):
     conn = get_chef_connection()
     try:
-        return add_recipe_to_grocery_list(conn, recipe_id, target_servings=payload.servings)
+        return add_recipe_to_grocery_list(
+            conn,
+            recipe_id,
+            target_servings=payload.servings,
+            missing_only=payload.missing_only,
+        )
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
     finally:
@@ -1407,6 +1475,8 @@ def create_pantry_item_endpoint(payload: PantryItemCreate):
             sugar_g=nut.get("sugar_g"),
             sodium_mg=nut.get("sodium_mg"),
             nutrition_source=str(nut.get("nutrition_source") or ""),
+            canonical_ingredient=payload.canonical_ingredient,
+            is_cooking_ingredient=payload.is_cooking_ingredient,
             expires_on=payload.expires_on,
             notes=payload.notes,
         )
@@ -1506,12 +1576,23 @@ def stock_pantry_barcode_endpoint(payload: BarcodeStockRequest):
             sugar_g=nut.get("sugar_g"),
             sodium_mg=nut.get("sodium_mg"),
             nutrition_source=str(nut.get("nutrition_source") or ""),
+            canonical_ingredient=payload.canonical_ingredient,
+            is_cooking_ingredient=payload.is_cooking_ingredient,
             expires_on=payload.expires_on,
             notes=payload.notes,
         )
         return {"pantry_item": item, "cached": cached}
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.post("/pantry/normalize")
+def normalize_pantry_endpoint(force: bool = Query(default=False)):
+    conn = get_chef_connection()
+    try:
+        return normalize_all_pantry_items(conn, force=force)
     finally:
         conn.close()
 

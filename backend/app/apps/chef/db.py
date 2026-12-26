@@ -48,26 +48,60 @@ DEFAULT_EQUIPMENT: List[str] = [
 ]
 
 DEFAULT_PANTRY_STAPLES: List[str] = [
+    "chicken breast",
+    "chicken thighs",
+    "ground beef",
+    "eggs",
+    "milk",
+    "butter",
+    "unsalted butter",
+    "heavy cream",
+    "sour cream",
+    "cream cheese",
+    "parmesan",
+    "parmigiano-reggiano",
+    "cheddar cheese",
+    "mozzarella",
+    "olive oil",
+    "vegetable oil",
     "kosher salt",
     "salt",
     "black pepper",
-    "olive oil",
-    "vegetable oil",
-    "unsalted butter",
-    "butter",
     "garlic",
     "yellow onion",
+    "onion",
+    "lemon",
     "all-purpose flour",
     "sugar",
+    "brown sugar",
+    "cornstarch",
+    "baking powder",
+    "baking soda",
+    "bread crumbs",
+    "pasta",
+    "white rice",
+    "canned tomatoes",
+    "tomato paste",
+    "chicken stock",
+    "beef stock",
     "soy sauce",
     "dijon mustard",
-    "chicken stock",
-    "parmigiano-reggiano",
-    "eggs",
-    "lemon",
-    "red pepper flakes",
-    "dried oregano",
+    "worcestershire sauce",
+    "honey",
+    "balsamic vinegar",
+    "apple cider vinegar",
+    "white vinegar",
+    "mayonnaise",
+    "ketchup",
     "paprika",
+    "cumin",
+    "chili powder",
+    "dried oregano",
+    "dried thyme",
+    "italian seasoning",
+    "garlic powder",
+    "onion powder",
+    "red pepper flakes",
 ]
 
 DEFAULT_QUICK_ADD_INGREDIENTS: List[str] = [
@@ -647,6 +681,8 @@ def init_chef_db(db_path: Optional[Path] = None) -> None:
                 ("sugar_g", "REAL"),
                 ("sodium_mg", "REAL"),
                 ("nutrition_source", "TEXT NOT NULL DEFAULT ''"),
+                ("canonical_ingredient", "TEXT NOT NULL DEFAULT ''"),
+                ("is_cooking_ingredient", "INTEGER NOT NULL DEFAULT 1"),
             ):
                 if col_name not in pantry_cols:
                     conn.execute(f"ALTER TABLE chef_pantry_items ADD COLUMN {col_name} {col_def}")
@@ -674,6 +710,23 @@ def init_chef_db(db_path: Optional[Path] = None) -> None:
             for ur in uncat_rows:
                 cat = classify_pantry_category(str(ur["item_name"] or ""), aisle=str(ur["aisle"] or ""))
                 conn.execute("UPDATE chef_pantry_items SET category = ? WHERE id = ?", (cat, int(ur["id"])))
+
+            # Idempotent backfill for existing pantry rows missing canonical_ingredient
+            unnorm_rows = conn.execute(
+                "SELECT id, item_name, category FROM chef_pantry_items WHERE canonical_ingredient IS NULL OR canonical_ingredient = ''"
+            ).fetchall()
+            if unnorm_rows:
+                from .pantry_matching import normalize_pantry_item
+
+                for ur in unnorm_rows:
+                    canon, is_cook = normalize_pantry_item(
+                        str(ur["item_name"] or ""),
+                        str(ur["category"] or ""),
+                    )
+                    conn.execute(
+                        "UPDATE chef_pantry_items SET canonical_ingredient = ?, is_cooking_ingredient = ? WHERE id = ?",
+                        (canon, 1 if is_cook else 0, int(ur["id"])),
+                    )
 
             conn.executescript(
                 """
@@ -2414,6 +2467,7 @@ def add_recipe_to_grocery_list(
     recipe_id: int,
     *,
     target_servings: Optional[int] = None,
+    missing_only: bool = False,
 ) -> Dict[str, Any]:
     rec = get_recipe(conn, recipe_id)
     if rec is None:
@@ -2422,8 +2476,27 @@ def add_recipe_to_grocery_list(
     desired = max(1, int(target_servings or base_servings))
     scale = desired / base_servings
 
+    statuses: List[Optional[str]] = [None] * len(rec["ingredients"])
+    if missing_only:
+        from .pantry_matching import evaluate_recipe_pantry
+
+        check = evaluate_recipe_pantry(conn, rec, include_pantry=True, include_staples=True)
+        # Map check entries in order (skipping empty-item rows in same way)
+        check_idx = 0
+        for i, ing in enumerate(rec["ingredients"]):
+            item_text = str(ing.get("item") or "").strip()
+            if not item_text:
+                continue
+            if check_idx < len(check["ingredients"]):
+                statuses[i] = str(check["ingredients"][check_idx].get("status") or "missing")
+                check_idx += 1
+
     added = 0
-    for ing in rec["ingredients"]:
+    skipped_pantry = 0
+    for i, ing in enumerate(rec["ingredients"]):
+        if missing_only and statuses[i] in ("pantry", "staple"):
+            skipped_pantry += 1
+            continue
         amt = ing.get("amount")
         scaled_amt = round(float(amt) * scale, 2) if amt is not None else None
         add_or_merge_grocery_item(
@@ -2437,6 +2510,7 @@ def add_recipe_to_grocery_list(
         added += 1
     return {
         "added_count": added,
+        "skipped_pantry_count": skipped_pantry,
         "recipe_id": recipe_id,
         "recipe_title": rec["title"],
         "servings": desired,
@@ -2967,6 +3041,8 @@ def _row_to_pantry_item(row: sqlite3.Row) -> Dict[str, Any]:
         "sugar_g": _opt_float(row["sugar_g"]) if "sugar_g" in keys else None,
         "sodium_mg": _opt_float(row["sodium_mg"]) if "sodium_mg" in keys else None,
         "nutrition_source": str(row["nutrition_source"] or "") if "nutrition_source" in keys else "",
+        "canonical_ingredient": str(row["canonical_ingredient"] or "") if "canonical_ingredient" in keys else "",
+        "is_cooking_ingredient": bool(row["is_cooking_ingredient"]) if ("is_cooking_ingredient" in keys and row["is_cooking_ingredient"] is not None) else True,
         "expires_on": exp_str,
         "days_until_expiry": days_left,
         "expiry_status": exp_status,
@@ -3028,15 +3104,26 @@ def add_or_merge_pantry_item(
     sugar_g: Optional[float] = None,
     sodium_mg: Optional[float] = None,
     nutrition_source: str = "",
+    canonical_ingredient: Optional[str] = None,
+    is_cooking_ingredient: Optional[bool] = None,
     expires_on: Optional[str] = None,
     notes: str = "",
 ) -> Dict[str, Any]:
+    from .pantry_matching import normalize_pantry_item
+
     clean_name = re.sub(r"\s+", " ", (item_name or "").strip())
     if not clean_name:
         raise ValueError("Pantry item name is required.")
     norm_name, norm_unit = _normalize_item_key(clean_name, unit)
     target_aisle = classify_aisle(clean_name, aisle)
     target_cat = classify_pantry_category(clean_name, explicit_category=category, aisle=target_aisle)
+    auto_canon, auto_is_cook = normalize_pantry_item(clean_name, target_cat)
+    final_canon = (
+        canonical_ingredient.strip().lower()
+        if canonical_ingredient is not None and canonical_ingredient.strip()
+        else auto_canon
+    )
+    final_is_cook = bool(is_cooking_ingredient) if is_cooking_ingredient is not None else bool(auto_is_cook)
     target_loc = (
         location.strip()
         if location and location.strip() in VALID_PANTRY_LOCATIONS
@@ -3079,12 +3166,23 @@ def add_or_merge_pantry_item(
             next_sug = _opt_float(sugar_g) if sugar_g is not None else _opt_float(row["sugar_g"])
             next_sod = _opt_float(sodium_mg) if sodium_mg is not None else _opt_float(row["sodium_mg"])
             next_nsrc = (nutrition_source or "").strip() or str(row["nutrition_source"] or "")
+            next_canon = (
+                canonical_ingredient.strip().lower()
+                if canonical_ingredient is not None and canonical_ingredient.strip()
+                else (str(row["canonical_ingredient"] or "").strip() or final_canon)
+            )
+            next_is_cook = (
+                1 if bool(is_cooking_ingredient) else 0
+                if is_cooking_ingredient is not None
+                else (int(row["is_cooking_ingredient"]) if row["is_cooking_ingredient"] is not None else (1 if final_is_cook else 0))
+            )
             conn.execute(
                 """
                 UPDATE chef_pantry_items
                 SET amount = ?, expires_on = ?, notes = ?, category = ?, barcode = ?,
                     serving_size = ?, calories = ?, protein_g = ?, carbs_g = ?, fat_g = ?,
-                    fiber_g = ?, sugar_g = ?, sodium_mg = ?, nutrition_source = ?, updated_at = ?
+                    fiber_g = ?, sugar_g = ?, sodium_mg = ?, nutrition_source = ?,
+                    canonical_ingredient = ?, is_cooking_ingredient = ?, updated_at = ?
                 WHERE id = ?
                 """,
                 (
@@ -3102,6 +3200,8 @@ def add_or_merge_pantry_item(
                     next_sug,
                     next_sod,
                     next_nsrc,
+                    next_canon,
+                    next_is_cook,
                     now_iso,
                     row["id"],
                 ),
@@ -3118,8 +3218,9 @@ def add_or_merge_pantry_item(
         INSERT INTO chef_pantry_items (
             item_name, amount, unit, location, aisle, category, barcode,
             serving_size, calories, protein_g, carbs_g, fat_g, fiber_g, sugar_g, sodium_mg, nutrition_source,
+            canonical_ingredient, is_cooking_ingredient,
             expires_on, notes, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             clean_name,
@@ -3138,6 +3239,8 @@ def add_or_merge_pantry_item(
             _opt_float(sugar_g),
             _opt_float(sodium_mg),
             (nutrition_source or "").strip(),
+            final_canon,
+            1 if final_is_cook else 0,
             exp_val,
             notes.strip(),
             now_iso,
@@ -3179,12 +3282,31 @@ def update_pantry_item(
     target_loc = raw_loc if raw_loc in VALID_PANTRY_LOCATIONS else infer_pantry_location(clean_name, target_aisle)
     if macro_edited and "nutrition_source" not in updates:
         merged["nutrition_source"] = "manual"
+    from .pantry_matching import normalize_pantry_item
+
+    auto_canon, auto_is_cook = normalize_pantry_item(clean_name, target_cat)
+    if "canonical_ingredient" in updates and updates["canonical_ingredient"] is not None:
+        final_canon = str(updates["canonical_ingredient"]).strip().lower()
+    elif "item_name" in updates and clean_name != str(row["item_name"]):
+        final_canon = auto_canon
+    else:
+        final_canon = str(merged.get("canonical_ingredient") or "").strip().lower() or auto_canon
+
+    if "is_cooking_ingredient" in updates and updates["is_cooking_ingredient"] is not None:
+        final_is_cook = 1 if bool(updates["is_cooking_ingredient"]) else 0
+    elif "item_name" in updates and clean_name != str(row["item_name"]):
+        final_is_cook = 1 if auto_is_cook else 0
+    else:
+        raw_ic = merged.get("is_cooking_ingredient")
+        final_is_cook = (1 if bool(raw_ic) else 0) if raw_ic is not None else (1 if auto_is_cook else 0)
+
     conn.execute(
         """
         UPDATE chef_pantry_items
         SET item_name = ?, amount = ?, unit = ?, location = ?, aisle = ?, category = ?, barcode = ?,
             serving_size = ?, calories = ?, protein_g = ?, carbs_g = ?, fat_g = ?,
             fiber_g = ?, sugar_g = ?, sodium_mg = ?, nutrition_source = ?,
+            canonical_ingredient = ?, is_cooking_ingredient = ?,
             expires_on = ?, notes = ?, updated_at = ?
         WHERE id = ?
         """,
@@ -3205,6 +3327,8 @@ def update_pantry_item(
             _opt_float(merged.get("sugar_g")),
             _opt_float(merged.get("sodium_mg")),
             str(merged.get("nutrition_source") or "").strip(),
+            final_canon,
+            final_is_cook,
             str(merged.get("expires_on") or "").strip(),
             str(merged.get("notes") or "").strip(),
             now_iso,
@@ -3214,6 +3338,45 @@ def update_pantry_item(
     conn.commit()
     updated = conn.execute("SELECT * FROM chef_pantry_items WHERE id = ?", (item_id,)).fetchone()
     return _row_to_pantry_item(updated)  # type: ignore[arg-type]
+
+
+def normalize_all_pantry_items(conn: sqlite3.Connection, *, force: bool = False) -> Dict[str, Any]:
+    """Normalize pantry items to canonical cooking ingredient names and ready-to-eat flags."""
+    from .pantry_matching import normalize_pantry_item
+
+    rows = conn.execute(
+        "SELECT id, item_name, category, canonical_ingredient, is_cooking_ingredient FROM chef_pantry_items"
+    ).fetchall()
+    processed = 0
+    updated = 0
+    now_iso = datetime.now(timezone.utc).isoformat()
+    for row in rows:
+        processed += 1
+        cur_canon = str(row["canonical_ingredient"] or "").strip()
+        if cur_canon and not force:
+            continue
+        new_canon, new_is_cook = normalize_pantry_item(
+            str(row["item_name"] or ""),
+            str(row["category"] or ""),
+        )
+        new_ic_int = 1 if new_is_cook else 0
+        if new_canon != cur_canon or new_ic_int != int(row["is_cooking_ingredient"] if row["is_cooking_ingredient"] is not None else 1):
+            conn.execute(
+                "UPDATE chef_pantry_items SET canonical_ingredient = ?, is_cooking_ingredient = ?, updated_at = ? WHERE id = ?",
+                (new_canon, new_ic_int, now_iso, int(row["id"])),
+            )
+            updated += 1
+    conn.commit()
+    items = list_pantry_items(conn)
+    cooking_count = sum(1 for it in items if it.get("is_cooking_ingredient", True))
+    excluded_count = len(items) - cooking_count
+    return {
+        "processed": processed,
+        "updated": updated,
+        "cooking_count": cooking_count,
+        "excluded_count": excluded_count,
+        "items": items,
+    }
 
 
 def delete_pantry_item(conn: sqlite3.Connection, item_id: int) -> bool:
@@ -3295,7 +3458,9 @@ def deduct_recipe_from_pantry(
     target_servings = max(1, int(servings or base_servings))
     scale = target_servings / float(base_servings)
 
-    pantry_rows = list_pantry_items(conn)
+    from .pantry_matching import is_micro_deduct_staple, match_ingredient_against_pantry
+
+    pantry_rows = [p for p in list_pantry_items(conn) if p.get("is_cooking_ingredient", True)]
     updated_items: List[Dict[str, Any]] = []
     removed_items: List[Dict[str, Any]] = []
     matched_count = 0
@@ -3310,27 +3475,17 @@ def deduct_recipe_from_pantry(
         if not ing_raw:
             continue
         norm_ing, norm_ing_unit = _normalize_item_key(ing_raw, str(ing.get("unit") or ""))
-        if norm_ing in _MICRO_STAPLES:
+        if norm_ing in _MICRO_STAPLES or is_micro_deduct_staple(ing_raw):
             continue
-        ing_tokens = set(_clean_ingredient_tokens(ing_raw))
 
-        # Find best unconsumed pantry match
-        best_p: Optional[Dict[str, Any]] = None
-        for p in pantry_rows:
-            pid = int(p["id"])
-            if pid in consumed_pantry_ids:
-                continue
-            p_raw = str(p.get("item_name") or "").strip()
-            norm_p, _ = _normalize_item_key(p_raw, str(p.get("unit") or ""))
-            if norm_p == norm_ing:
-                best_p = p
-                break
-            p_tokens = set(_clean_ingredient_tokens(p_raw))
-            if ing_tokens and p_tokens and (p_tokens.issubset(ing_tokens) or ing_tokens.issubset(p_tokens)):
-                best_p = p
-                break
-
-        if best_p is None:
+        available = [p for p in pantry_rows if int(p["id"]) not in consumed_pantry_ids]
+        status, best_p = match_ingredient_against_pantry(
+            ing_raw,
+            pantry_entries=available,
+            use_pantry=True,
+            include_staples=False,
+        )
+        if status != "pantry" or best_p is None:
             unmatched_count += 1
             continue
 

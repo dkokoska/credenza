@@ -28,6 +28,8 @@ from .youtube import _fetch_transcript_text, extract_video_id
 
 _CIK_TTL_SECONDS = 86400
 _FILINGS_TTL_SECONDS = 1800
+_MAX_SUBMISSIONS_ENTRIES = 32
+_SUBMISSIONS_LOCK = threading.Lock()
 _CIK_CACHE: Dict[str, Any] = {"ts": None, "map": {}}
 _SUBMISSIONS_CACHE: Dict[str, Tuple[datetime, Dict[str, Any]]] = {}
 
@@ -140,17 +142,31 @@ def _get_cik_for_symbol(symbol: str) -> Optional[str]:
 
 def _get_submissions_json(cik: str, force_refresh: bool = False) -> Dict[str, Any]:
     now = datetime.now(timezone.utc)
-    if not force_refresh and cik in _SUBMISSIONS_CACHE:
-        ts, data = _SUBMISSIONS_CACHE[cik]
-        if (now - ts).total_seconds() < _FILINGS_TTL_SECONDS:
-            return data
+    if not force_refresh:
+        with _SUBMISSIONS_LOCK:
+            cached = _SUBMISSIONS_CACHE.get(cik)
+            if cached is not None:
+                ts, data = cached
+                if (now - ts).total_seconds() < _FILINGS_TTL_SECONDS:
+                    return data
+                _SUBMISSIONS_CACHE.pop(cik, None)
 
     url = f"https://data.sec.gov/submissions/CIK{cik}.json"
     resp = requests.get(url, headers=SEC_HEADERS, timeout=12)
     if resp.status_code != 200:
         raise ValueError(f"SEC submissions lookup failed (HTTP {resp.status_code}).")
     data = resp.json()
-    _SUBMISSIONS_CACHE[cik] = (now, data)
+    with _SUBMISSIONS_LOCK:
+        expired = [
+            k for k, (ts, _) in _SUBMISSIONS_CACHE.items()
+            if (now - ts).total_seconds() >= _FILINGS_TTL_SECONDS
+        ]
+        for k in expired:
+            _SUBMISSIONS_CACHE.pop(k, None)
+        while len(_SUBMISSIONS_CACHE) >= _MAX_SUBMISSIONS_ENTRIES and cik not in _SUBMISSIONS_CACHE:
+            oldest_key = min(_SUBMISSIONS_CACHE, key=lambda k: _SUBMISSIONS_CACHE[k][0])
+            _SUBMISSIONS_CACHE.pop(oldest_key, None)
+        _SUBMISSIONS_CACHE[cik] = (now, data)
     return data
 
 

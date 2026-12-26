@@ -1940,3 +1940,45 @@ def run_sidequest_taste_discover(payload: SidequestTasteDiscoverRequest) -> Dict
         )
     finally:
         conn.close()
+
+
+# ── Cross-Store Import & Gaming Wrapped ─────────────────────────────────────
+
+from pydantic import BaseModel
+
+
+class ExternalLibraryImportRequest(BaseModel):
+    platform: str = "other"
+    format: str = "auto"
+    content: str = ""
+    items: Optional[List[Dict[str, Any]]] = None
+
+
+@router.post("/library/import-external")
+def import_external_library_endpoint(payload: ExternalLibraryImportRequest) -> Dict[str, Any]:
+    from .library_extras import import_external_library
+
+    conn = get_sidequest_connection()
+    try:
+        return import_external_library(
+            conn,
+            platform=payload.platform,
+            fmt=payload.format,
+            content=payload.content,
+            items=payload.items,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.get("/library/wrapped")
+def read_sidequest_wrapped_endpoint() -> Dict[str, Any]:
+    from .library_extras import compute_sidequest_wrapped
+
+    conn = get_sidequest_connection()
+    try:
+        return compute_sidequest_wrapped(conn)
+    finally:
+        conn.close()

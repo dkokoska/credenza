@@ -33,6 +33,7 @@ class SuiteAppPlugin:
     format_briefing_spoken: Optional[Callable[[Dict[str, Any]], Optional[str]]] = None
     format_briefing_editorial_ctx: Optional[Callable[[Dict[str, Any]], Any]] = None
     format_briefing_telegram: Optional[Callable[[Dict[str, Any]], Optional[str]]] = None
+    backup_db_paths: Optional[Callable[[], List[Tuple[str, Path, bool]]]] = None
     isolate_test_state: Optional[Callable[[Path, Any], None]] = None
 
 

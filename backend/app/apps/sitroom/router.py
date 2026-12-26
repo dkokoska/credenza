@@ -19,6 +19,19 @@ from .ai_brief import (
     get_cached_osint_triage,
     get_cached_sitrep,
     run_local_osint_triage,
+    synthesize_story_cluster,
+)
+from .convergence import compute_convergence_alerts
+from .dossiers import (
+    add_case_item,
+    create_case,
+    delete_case,
+    delete_case_item,
+    get_case_detail,
+    list_cases,
+    synthesize_case_dossier,
+    update_case,
+    update_case_item,
 )
 from .watches import (
     add_watch_rule,
@@ -69,6 +82,18 @@ from .models import (
     AcledSyncRequest,
     AcledSyncResponse,
     AcledUploadResponse,
+    CaseAiBrief,
+    CaseCreate,
+    CaseDetailResponse,
+    CaseItemCreate,
+    CaseItemRecord,
+    CaseItemUpdate,
+    CaseSummary,
+    CaseSynthesizeRequest,
+    CaseUpdate,
+    ClusterBriefRequest,
+    ClusterBriefResponse,
+    ConvergenceResponse,
     CustomTheaterCreate,
     CustomTheaterItem,
     DirectiveAnalyzeRequest,
@@ -759,5 +784,144 @@ def read_telemetry_pulse(
     conn = get_connection()
     try:
         return get_telemetry_pulse(conn, theater=theater, force=force)
+    finally:
+        conn.close()
+
+
+@router.get("/convergence", response_model=ConvergenceResponse)
+def read_convergence_alerts(
+    theater: str = Query("global"),
+):
+    conn = get_connection()
+    try:
+        return compute_convergence_alerts(conn, theater=theater, update_baselines=True)
+    finally:
+        conn.close()
+
+
+@router.post("/news/cluster-brief", response_model=ClusterBriefResponse)
+def create_cluster_brief_endpoint(payload: ClusterBriefRequest):
+    conn = get_connection()
+    try:
+        return synthesize_story_cluster(
+            conn,
+            cluster_key=payload.cluster_key,
+            theater=payload.theater,
+            articles=[a.model_dump() for a in payload.articles],
+            force=payload.force,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    finally:
+        conn.close()
+
+
+@router.get("/cases", response_model=List[CaseSummary])
+def read_cases(status: Optional[str] = Query(default=None)):
+    conn = get_connection()
+    try:
+        return list_cases(conn, status=status)
+    finally:
+        conn.close()
+
+
+@router.post("/cases", response_model=CaseSummary)
+def create_case_endpoint(payload: CaseCreate):
+    conn = get_connection()
+    try:
+        return create_case(
+            conn,
+            title=payload.title,
+            theater=payload.theater,
+            summary=payload.summary,
+            notes=payload.notes,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    finally:
+        conn.close()
+
+
+@router.get("/cases/{case_id}", response_model=CaseDetailResponse)
+def read_case_detail(case_id: int):
+    conn = get_connection()
+    try:
+        detail = get_case_detail(conn, case_id)
+        if detail is None:
+            raise HTTPException(status_code=404, detail=f"Case #{case_id} not found")
+        return detail
+    finally:
+        conn.close()
+
+
+@router.patch("/cases/{case_id}", response_model=CaseSummary)
+def update_case_endpoint(case_id: int, payload: CaseUpdate):
+    conn = get_connection()
+    try:
+        updated = update_case(conn, case_id, payload.model_dump(exclude_unset=True))
+        if updated is None:
+            raise HTTPException(status_code=404, detail=f"Case #{case_id} not found")
+        return updated
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    finally:
+        conn.close()
+
+
+@router.delete("/cases/{case_id}")
+def delete_case_endpoint(case_id: int):
+    conn = get_connection()
+    try:
+        if not delete_case(conn, case_id):
+            raise HTTPException(status_code=404, detail=f"Case #{case_id} not found")
+        return {"deleted": case_id}
+    finally:
+        conn.close()
+
+
+@router.post("/cases/{case_id}/items", response_model=CaseItemRecord)
+def add_case_item_endpoint(case_id: int, payload: CaseItemCreate):
+    conn = get_connection()
+    try:
+        return add_case_item(conn, case_id, payload.model_dump())
+    except ValueError as exc:
+        msg = str(exc)
+        code = 404 if "not found" in msg.lower() else 400
+        raise HTTPException(status_code=code, detail=msg) from exc
+    finally:
+        conn.close()
+
+
+@router.patch("/cases/{case_id}/items/{item_id}", response_model=CaseItemRecord)
+def update_case_item_endpoint(case_id: int, item_id: int, payload: CaseItemUpdate):
+    conn = get_connection()
+    try:
+        updated = update_case_item(conn, case_id, item_id, payload.analyst_note)
+        if updated is None:
+            raise HTTPException(status_code=404, detail=f"Case item #{item_id} not found")
+        return updated
+    finally:
+        conn.close()
+
+
+@router.delete("/cases/{case_id}/items/{item_id}")
+def delete_case_item_endpoint(case_id: int, item_id: int):
+    conn = get_connection()
+    try:
+        if not delete_case_item(conn, case_id, item_id):
+            raise HTTPException(status_code=404, detail=f"Case item #{item_id} not found")
+        return {"deleted": item_id}
+    finally:
+        conn.close()
+
+
+@router.post("/cases/{case_id}/synthesize", response_model=CaseAiBrief)
+def synthesize_case_endpoint(case_id: int, payload: CaseSynthesizeRequest = CaseSynthesizeRequest()):
+    conn = get_connection()
+    try:
+        brief = synthesize_case_dossier(conn, case_id, force=payload.force)
+        if brief is None:
+            raise HTTPException(status_code=404, detail=f"Case #{case_id} not found")
+        return brief
     finally:
         conn.close()

@@ -237,7 +237,7 @@ def fetch_gdelt_geo_events(
     theater_map = get_theater_map(conn)
     custom_theaters = list_custom_theaters(conn)
     th_id = theater_id if theater_id in theater_map else "global"
-    win = timespan if timespan in ("24h", "72h", "7d") else "72h"
+    win = timespan if timespan in ("24h", "72h", "7d", "30d") else "72h"
     now = datetime.now(timezone.utc)
     snap_key = f"gdelt_geo:{th_id}:{win}"
 
@@ -601,12 +601,34 @@ def _fetch_single_rss_feed(
     theater_map: Optional[Dict[str, Dict[str, Any]]] = None,
 ) -> Tuple[List[Dict[str, Any]], bool]:
     feed_id = feed.get("id")
+    xml_text = ""
+    fetch_err = ""
     try:
         resp = requests.get(feed["url"], headers=_HEADERS, timeout=RSS_FETCH_TIMEOUT_SECONDS)
-        if resp.status_code != 200 or not resp.text:
-            _record_feed_health(feed_id, "error", 0, f"HTTP {resp.status_code}" if resp.status_code != 200 else "Empty response")
-            return [], True
-        raw_items = parse_feed_xml(resp.text, feed["name"], feed["category"])
+        resp.encoding = "utf-8"
+        if resp.status_code == 200 and resp.text:
+            xml_text = resp.text
+        else:
+            fetch_err = f"HTTP {resp.status_code}" if resp.status_code != 200 else "Empty response"
+    except Exception as exc:
+        fetch_err = str(exc)
+
+    if not xml_text:
+        try:
+            from ...core.atlas_scraper import fetch_via_atlas_scraper
+
+            as_res = fetch_via_atlas_scraper(feed["url"], include_html=True, only_main_content=False, timeout=15)
+            if as_res:
+                xml_text = str(as_res.get("html") or as_res.get("markdown") or "").strip()
+        except Exception:
+            pass
+
+    if not xml_text:
+        _record_feed_health(feed_id, "error", 0, fetch_err or "Empty response")
+        return [], True
+
+    try:
+        raw_items = parse_feed_xml(xml_text, feed["name"], feed["category"])
         cutoff = datetime.now(timezone.utc) - timedelta(days=MAX_ARTICLE_AGE_DAYS)
         out: List[Dict[str, Any]] = []
         for item in raw_items:
@@ -1019,7 +1041,7 @@ def get_map_payload(
 ) -> Dict[str, Any]:
     theater_map = get_theater_map(conn)
     th_id = theater if theater in theater_map else "global"
-    win = window if window in ("24h", "72h", "7d") else "72h"
+    win = window if window in ("24h", "72h", "7d", "30d") else "72h"
     th = theater_map[th_id]
     now = datetime.now(timezone.utc)
 
@@ -1031,6 +1053,10 @@ def get_map_payload(
         force=force,
     )
     gdelt_events, gdelt_degraded, _ = _peek_gdelt_geo_cache(conn, th_id, win, now, allow_stale=True)
+    if win == "30d" and not gdelt_events:
+        gdelt_events, gdelt_degraded, _ = _peek_gdelt_geo_cache(conn, th_id, "7d", now, allow_stale=True)
+        if not gdelt_events:
+            gdelt_events, gdelt_degraded, _ = _peek_gdelt_geo_cache(conn, th_id, "72h", now, allow_stale=True)
 
     osint_events = _events_from_rss(articles)
 

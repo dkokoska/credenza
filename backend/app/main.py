@@ -31,6 +31,7 @@ from .apps.stocks.db import ensure_alpha_seeded, init_alpha_db
 from .apps.stocks.routers import academy, ai, endgame, insider, markets, news, portfolio, prebuy, pt_builder, settings, stocks, youtube
 from .core import agent_router, alpha_lock, curated_lists_router, metis_router, spotify_router, system_router, twitch_relay
 from .core.agent_toolkits import register_builtin_app_agents
+from .core.backup_vault import start_backup_scheduler, stop_backup_scheduler
 from .core.database import get_connection, get_core_settings, init_db
 from .core.llm import reset_active_llm_app, set_active_llm_app
 from .core.live_router import router as live_router
@@ -102,11 +103,13 @@ async def lifespan(app: FastAPI):
     testing_mode = os.environ.get("CREDENZA_TESTING", "").strip().lower() in ("1", "true", "yes")
     scheduler_tasks = [] if testing_mode else start_background_scheduler()
     telegram_task = None if testing_mode else start_telegram_poller()
+    backup_task = None if testing_mode else start_backup_scheduler()
     register_runtime_handles(scheduler_tasks, telegram_task, running=not testing_mode)
     try:
         yield
     finally:
         clear_runtime_handles()
+        await stop_backup_scheduler(backup_task)
         await stop_telegram_poller(telegram_task)
         await stop_background_scheduler(scheduler_tasks)
         clear_firetv_sessions()

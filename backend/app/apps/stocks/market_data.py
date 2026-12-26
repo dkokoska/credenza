@@ -38,6 +38,7 @@ YF_DOWNLOAD_MAX_THREADS = 8
 _EXT_QUOTE_CACHE: Dict[str, Tuple[float, Dict[str, Any]]] = {}
 _EXT_QUOTE_LOCK = threading.Lock()
 _EXT_QUOTE_TTL_SECONDS = 60.0
+_MAX_EXT_QUOTE_ENTRIES = 512
 
 UNIVERSE_PULSE_INTERVAL_SEC = 300.0
 PORTFOLIO_SNAPSHOT_INTERVAL_SEC = 300.0
@@ -1678,8 +1679,20 @@ def fetch_extended_quotes(
 
         store_ts = time.monotonic()
         with _EXT_QUOTE_LOCK:
+            expired = [
+                k for k, (ts, _) in _EXT_QUOTE_CACHE.items()
+                if (store_ts - ts) >= _EXT_QUOTE_TTL_SECONDS
+            ]
+            for k in expired:
+                _EXT_QUOTE_CACHE.pop(k, None)
             for sym, data in fetched.items():
                 _EXT_QUOTE_CACHE[sym] = (store_ts, dict(data))
                 out[sym] = data
+            if len(_EXT_QUOTE_CACHE) > _MAX_EXT_QUOTE_ENTRIES:
+                overflow = len(_EXT_QUOTE_CACHE) - _MAX_EXT_QUOTE_ENTRIES
+                for oldest_key in sorted(
+                    _EXT_QUOTE_CACHE, key=lambda k: _EXT_QUOTE_CACHE[k][0]
+                )[:overflow]:
+                    _EXT_QUOTE_CACHE.pop(oldest_key, None)
 
     return out

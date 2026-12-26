@@ -268,10 +268,12 @@ for _plugin in _discover_app_plugins():
 
 
 def list_active_app_definitions() -> List[AppDefinition]:
-    from .runtime_scope import is_alpha_standalone
+    from .runtime_scope import is_alpha_standalone, is_briefcase_standalone
 
     if is_alpha_standalone():
         return [app_def for app_def in APP_DEFINITIONS if app_def.id == "stocks"]
+    if is_briefcase_standalone():
+        return [app_def for app_def in APP_DEFINITIONS if app_def.id == "sitroom"]
     return list(APP_DEFINITIONS)
 
 
@@ -303,7 +305,12 @@ def get_default_background_jobs() -> Dict[str, bool]:
 
 
 def list_registered_jobs() -> List[BackgroundJobDefinition]:
-    from .runtime_scope import ALPHA_ALLOWED_JOB_IDS, is_alpha_standalone
+    from .runtime_scope import (
+        ALPHA_ALLOWED_JOB_IDS,
+        BRIEFCASE_ALLOWED_JOB_IDS,
+        is_alpha_standalone,
+        is_briefcase_standalone,
+    )
 
     jobs: List[BackgroundJobDefinition] = []
     for app_def in list_active_app_definitions():
@@ -311,6 +318,8 @@ def list_registered_jobs() -> List[BackgroundJobDefinition]:
     jobs.extend(SUITE_BACKGROUND_JOBS)
     if is_alpha_standalone():
         return [j for j in jobs if j.id in ALPHA_ALLOWED_JOB_IDS]
+    if is_briefcase_standalone():
+        return [j for j in jobs if j.id in BRIEFCASE_ALLOWED_JOB_IDS]
     return jobs
 
 

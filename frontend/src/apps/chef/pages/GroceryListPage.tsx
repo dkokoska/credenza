@@ -14,6 +14,7 @@ import {
   RefreshCw,
   Save,
   ScanBarcode,
+  Search,
   Send,
   ShoppingCart,
   Sparkles,
@@ -48,6 +49,8 @@ function fmtNum(val?: number | null, suffix = ""): string {
 interface PantryEditDraft {
   category: string;
   location: string;
+  canonical_ingredient: string;
+  is_cooking_ingredient: boolean;
   serving_size: string;
   calories: string;
   protein_g: string;
@@ -62,6 +65,8 @@ function buildEditDraft(it: PantryItem): PantryEditDraft {
   return {
     category: it.category || "Other",
     location: it.location || "Pantry",
+    canonical_ingredient: it.canonical_ingredient || "",
+    is_cooking_ingredient: it.is_cooking_ingredient !== false,
     serving_size: it.serving_size || "",
     calories: it.calories != null ? String(it.calories) : "",
     protein_g: it.protein_g != null ? String(it.protein_g) : "",
@@ -128,6 +133,9 @@ export const GroceryListPage: React.FC<Props> = ({ hash, onNavigateHash }) => {
   const [pantryItems, setPantryItems] = useState<PantryItem[]>([]);
   const [pantryLocFilter, setPantryLocFilter] = useState("all");
   const [pantryCatFilter, setPantryCatFilter] = useState("all");
+  const [pantrySearch, setPantrySearch] = useState("");
+  const [pantryCookingOnly, setPantryCookingOnly] = useState(false);
+  const [selectedPantryIds, setSelectedPantryIds] = useState<Set<number>>(new Set());
   const [pantryGroupBy, setPantryGroupBy] = useState<"location" | "category">("location");
   const [pName, setPName] = useState("");
   const [pAmount, setPAmount] = useState("");
@@ -330,6 +338,8 @@ export const GroceryListPage: React.FC<Props> = ({ hash, onNavigateHash }) => {
       const updated = await chefApi.updatePantryItem(item.id, {
         category: editDraft.category,
         location: editDraft.location,
+        canonical_ingredient: editDraft.canonical_ingredient.trim().toLowerCase(),
+        is_cooking_ingredient: editDraft.is_cooking_ingredient,
         serving_size: editDraft.serving_size.trim(),
         calories: parseDraftNum(editDraft.calories),
         protein_g: parseDraftNum(editDraft.protein_g),
@@ -417,8 +427,51 @@ export const GroceryListPage: React.FC<Props> = ({ hash, onNavigateHash }) => {
     [pantryItems]
   );
 
+  const cookingPantryCount = useMemo(
+    () => pantryItems.filter((it) => it.is_cooking_ingredient !== false).length,
+    [pantryItems]
+  );
+
+  const toggleSelectPantry = (id: number) => {
+    setSelectedPantryIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const handleLowToCart = async (item: PantryItem) => {
+    const label = (item.canonical_ingredient || item.item_name).trim();
+    try {
+      await chefApi.addGroceryItem({ item_name: label });
+      const nextG = await chefApi.listGroceries();
+      setItems(nextG);
+      setNotice(`Added "${label}" to Shopping List.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed adding item to Shopping List");
+    }
+  };
+
+  const handleFindWithSelected = () => {
+    const terms = Array.from(
+      new Set(
+        pantryItems
+          .filter((it) => selectedPantryIds.has(it.id))
+          .map((it) => (it.canonical_ingredient || it.item_name).trim().toLowerCase())
+          .filter(Boolean)
+      )
+    );
+    if (terms.length === 0) return;
+    onNavigateHash?.(`#/chef/tonight?ingredients=${encodeURIComponent(terms.join(","))}`);
+  };
+
   const filteredPantry = useMemo(() => {
+    const needle = pantrySearch.trim().toLowerCase();
     return pantryItems.filter((it) => {
+      if (pantryCookingOnly && it.is_cooking_ingredient === false) {
+        return false;
+      }
       if (
         pantryLocFilter !== "all" &&
         it.location.toLowerCase() !== pantryLocFilter.toLowerCase()
@@ -431,9 +484,13 @@ export const GroceryListPage: React.FC<Props> = ({ hash, onNavigateHash }) => {
       ) {
         return false;
       }
+      if (needle) {
+        const hay = `${it.item_name} ${it.canonical_ingredient || ""} ${it.category || ""} ${it.location || ""}`.toLowerCase();
+        if (!hay.includes(needle)) return false;
+      }
       return true;
     });
-  }, [pantryItems, pantryLocFilter, pantryCatFilter]);
+  }, [pantryItems, pantryLocFilter, pantryCatFilter, pantryCookingOnly, pantrySearch]);
 
   const groupedPantry = useMemo(() => {
     const map: Record<string, PantryItem[]> = {};
@@ -769,7 +826,33 @@ export const GroceryListPage: React.FC<Props> = ({ hash, onNavigateHash }) => {
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[240px]">
+                <div className="relative flex-1 min-w-[180px] max-w-xs">
+                  <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    placeholder="Search pantry items..."
+                    value={pantrySearch}
+                    onChange={(e) => setPantrySearch(e.target.value)}
+                    className="w-full pl-8 pr-2.5 py-1.5 rounded-xl bg-slate-900 border border-slate-800 text-xs text-slate-100 placeholder-slate-500"
+                  />
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setPantryCookingOnly((v) => !v)}
+                  className={`px-2.5 py-1.5 rounded-xl border text-xs font-semibold transition ${
+                    pantryCookingOnly
+                      ? "bg-orange-500/20 border-orange-500/45 text-orange-200"
+                      : "bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200"
+                  }`}
+                  title="Hide ready-to-eat meals and snacks from recipe matching"
+                >
+                  {pantryCookingOnly
+                    ? `Cooking Only (${cookingPantryCount})`
+                    : `All (${pantryItems.length})`}
+                </button>
+
                 <select
                   value={pantryCatFilter}
                   onChange={(e) => setPantryCatFilter(e.target.value)}
@@ -890,6 +973,31 @@ export const GroceryListPage: React.FC<Props> = ({ hash, onNavigateHash }) => {
             </button>
           </form>
 
+          {selectedPantryIds.size > 0 && (
+            <div className="sticky top-2 z-10 px-4 py-2.5 rounded-xl bg-orange-950/95 border border-orange-500/50 backdrop-blur flex flex-wrap items-center justify-between gap-2 shadow-lg">
+              <span className="text-xs font-semibold text-orange-200">
+                {selectedPantryIds.size} item(s) selected
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setSelectedPantryIds(new Set())}
+                  className="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-xs text-slate-300"
+                >
+                  Clear
+                </button>
+                <button
+                  type="button"
+                  onClick={handleFindWithSelected}
+                  className="px-3.5 py-1.5 rounded-lg bg-orange-500 hover:bg-orange-400 text-slate-950 font-bold text-xs flex items-center gap-1.5"
+                >
+                  <ChefHat className="w-3.5 h-3.5" />
+                  Find Recipes With Selected ({selectedPantryIds.size}) →
+                </button>
+              </div>
+            </div>
+          )}
+
           {filteredPantry.length === 0 ? (
             <div className="bg-[#0d1424] border border-slate-800 rounded-2xl p-8 text-center text-sm text-slate-400">
               No items logged matching these filters. Check off groceries, scan a barcode, or add an item above!
@@ -917,6 +1025,13 @@ export const GroceryListPage: React.FC<Props> = ({ hash, onNavigateHash }) => {
                         return (
                           <div key={it.id} className="hover:bg-slate-900/35">
                             <div className="px-4 py-3 flex flex-wrap items-center justify-between gap-2">
+                              <input
+                                type="checkbox"
+                                checked={selectedPantryIds.has(it.id)}
+                                onChange={() => toggleSelectPantry(it.id)}
+                                aria-label={`Select ${it.item_name}`}
+                                className="rounded border-slate-600 bg-slate-900 text-orange-500 shrink-0"
+                              />
                               <button
                                 type="button"
                                 onClick={() => toggleExpandPantry(it)}
@@ -930,6 +1045,19 @@ export const GroceryListPage: React.FC<Props> = ({ hash, onNavigateHash }) => {
                                   )}
                                   {it.item_name}
                                 </span>
+                                {it.is_cooking_ingredient === false ? (
+                                  <span className="px-2 py-0.5 rounded-full bg-slate-800 border border-slate-700 text-[10px] text-slate-400">
+                                    Ready-to-eat
+                                  </span>
+                                ) : it.canonical_ingredient &&
+                                  it.canonical_ingredient.toLowerCase() !== it.item_name.trim().toLowerCase() ? (
+                                  <span
+                                    className="px-2 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/25 text-[10px] text-emerald-300"
+                                    title="Canonical name used for recipe matching"
+                                  >
+                                    → {it.canonical_ingredient}
+                                  </span>
+                                ) : null}
                                 <span className="px-2 py-0.5 rounded-full bg-violet-500/15 border border-violet-500/30 text-[10px] font-semibold text-violet-200">
                                   {it.category || "Other"}
                                 </span>
@@ -973,6 +1101,31 @@ export const GroceryListPage: React.FC<Props> = ({ hash, onNavigateHash }) => {
                                   title="Extend freshness +3 days"
                                 >
                                   +3d
+                                </button>
+                                {it.is_cooking_ingredient !== false && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      onNavigateHash?.(
+                                        `#/chef/tonight?ingredients=${encodeURIComponent(
+                                          (it.canonical_ingredient || it.item_name).trim().toLowerCase()
+                                        )}`
+                                      )
+                                    }
+                                    className="px-2 py-1 rounded-lg bg-orange-500/15 hover:bg-orange-500/25 border border-orange-500/30 text-[11px] text-orange-200 inline-flex items-center gap-1"
+                                    title="Find recipes using this item"
+                                  >
+                                    <ChefHat className="w-3 h-3" />
+                                    Cook
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => void handleLowToCart(it)}
+                                  className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-amber-500/20 text-[11px] text-slate-300 hover:text-amber-200"
+                                  title="Running low — add to Shopping List"
+                                >
+                                  Low → Cart
                                 </button>
                                 <button
                                   type="button"
@@ -1081,6 +1234,38 @@ export const GroceryListPage: React.FC<Props> = ({ hash, onNavigateHash }) => {
                                       }
                                       className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs text-slate-100"
                                     />
+                                  </label>
+                                </div>
+
+                                <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end">
+                                  <label className="space-y-1 sm:col-span-7">
+                                    <span className="text-[10px] text-slate-500 uppercase">
+                                      Recipe Match Name (Canonical)
+                                    </span>
+                                    <input
+                                      type="text"
+                                      placeholder="e.g. balsamic vinegar, marinara sauce"
+                                      value={editDraft.canonical_ingredient}
+                                      onChange={(e) =>
+                                        setEditDraft((prev) =>
+                                          prev ? { ...prev, canonical_ingredient: e.target.value } : prev
+                                        )
+                                      }
+                                      className="w-full px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs text-slate-100"
+                                    />
+                                  </label>
+                                  <label className="sm:col-span-5 inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs text-slate-200 cursor-pointer">
+                                    <input
+                                      type="checkbox"
+                                      checked={editDraft.is_cooking_ingredient}
+                                      onChange={(e) =>
+                                        setEditDraft((prev) =>
+                                          prev ? { ...prev, is_cooking_ingredient: e.target.checked } : prev
+                                        )
+                                      }
+                                      className="rounded border-slate-600 bg-slate-950 text-emerald-500"
+                                    />
+                                    <span>Include in Recipe Matching</span>
                                   </label>
                                 </div>
 

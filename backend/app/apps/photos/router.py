@@ -31,6 +31,7 @@ from .db import (
     resolve_photos_root,
     restore_photo_by_id,
     row_to_photo_item,
+    attach_people_names,
     sync_photo_fts,
     trash_photo_by_id,
 )
@@ -49,6 +50,7 @@ from .faces import (
     get_last_face_autotag_batch,
     get_photo_faces,
     list_people,
+    list_person_faces,
     merge_people,
     reassign_face,
     scan_faces_batch,
@@ -675,7 +677,7 @@ def list_photos_items(
             eligible_rows = [r for r in candidate_rows if evaluate_photo_showcase_quality(r)[0]]
             eligible_total = len(eligible_rows)
             paged_rows = eligible_rows[int(offset) : int(offset) + limit]
-            items = [row_to_photo_item(r) for r in paged_rows]
+            items = attach_people_names(conn, [row_to_photo_item(r) for r in paged_rows])
             return PhotoListResponse(
                 items=items,
                 total=eligible_total,
@@ -694,7 +696,7 @@ def list_photos_items(
             """,
             [*params, *order_params, limit, effective_offset],
         ).fetchall()
-        items = [row_to_photo_item(r) for r in rows]
+        items = attach_people_names(conn, [row_to_photo_item(r) for r in rows])
         return PhotoListResponse(
             items=items,
             total=total,
@@ -714,7 +716,7 @@ def read_photo_item(photo_id: int):
         row = conn.execute("SELECT * FROM photos WHERE id = ?", (int(photo_id),)).fetchone()
         if row is None:
             raise HTTPException(status_code=404, detail="Photo not found.")
-        return row_to_photo_item(row)
+        return attach_people_names(conn, [row_to_photo_item(row)])[0]
     finally:
         conn.close()
 
@@ -769,7 +771,7 @@ def patch_photo_item(photo_id: int, payload: PhotoItemPatch):
             conn.commit()
 
         fresh = conn.execute("SELECT * FROM photos WHERE id = ?", (int(photo_id),)).fetchone()
-        return row_to_photo_item(fresh)
+        return attach_people_names(conn, [row_to_photo_item(fresh)])[0]
     finally:
         conn.close()
 
@@ -973,7 +975,7 @@ def save_photo_edit_recipe(photo_id: int, payload: PhotoEditRecipe):
         )
         conn.commit()
         fresh = conn.execute("SELECT * FROM photos WHERE id = ?", (int(photo_id),)).fetchone()
-        return row_to_photo_item(fresh)
+        return attach_people_names(conn, [row_to_photo_item(fresh)])[0]
     finally:
         conn.close()
 
@@ -1818,6 +1820,22 @@ def patch_person_endpoint(person_id: int, payload: PersonUpdateRequest):
         pconn.close()
 
 
+@router.get("/people/{person_id}/faces")
+def read_person_faces_endpoint(
+    person_id: int,
+    limit: int = Query(default=48, ge=1, le=120),
+    offset: int = Query(default=0, ge=0),
+):
+    _, active_root, _ = _vault_ctx()
+    pconn = get_photos_connection(active_root)
+    try:
+        return list_person_faces(pconn, person_id, limit=limit, offset=offset)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    finally:
+        pconn.close()
+
+
 @router.post("/people/merge")
 def merge_people_endpoint(payload: PersonMergeRequest):
     _, active_root, _ = _vault_ctx()
@@ -1998,3 +2016,241 @@ def verify_document_clutter_local_endpoint(payload: DocumentLocalVerifyRequest):
     finally:
         pconn.close()
         core_conn.close()
+
+
+# ── SigLIP Semantic Photo Search & LAN Album Share Links ────────────────────
+
+from pydantic import BaseModel, Field
+
+
+class AlbumShareCreateRequest(BaseModel):
+    label: str = ""
+    expires_in_days: Optional[int] = Field(default=None, ge=1, le=365)
+
+
+@router.get("/semantic-search")
+def semantic_photo_search_endpoint(
+    q: str = Query(default=""),
+    limit: int = Query(default=48, ge=1, le=120),
+):
+    from .similarity import semantic_text_search
+
+    _, active_root, _ = _vault_ctx()
+    pconn = get_photos_connection(active_root)
+    try:
+        return semantic_text_search(pconn, q, limit=limit)
+    finally:
+        pconn.close()
+
+
+def _validate_share_token(pconn, token: str) -> Dict[str, Any]:
+    from datetime import datetime, timezone
+
+    clean = (token or "").strip()
+    if not clean:
+        raise HTTPException(status_code=404, detail="Share link not found.")
+    row = pconn.execute(
+        """
+        SELECT s.token, s.album_id, s.label, s.expires_at, s.created_at, s.revoked,
+               a.name AS album_name, a.description AS album_description
+        FROM photo_album_shares s
+        JOIN photo_albums a ON a.id = s.album_id
+        WHERE s.token = ?
+        """,
+        (clean,),
+    ).fetchone()
+    if row is None or int(row["revoked"] or 0) == 1:
+        raise HTTPException(status_code=404, detail="Share link is invalid or revoked.")
+    exp = str(row["expires_at"] or "").strip()
+    if exp:
+        try:
+            exp_dt = datetime.fromisoformat(exp.replace("Z", "+00:00"))
+            if exp_dt.tzinfo is None:
+                exp_dt = exp_dt.replace(tzinfo=timezone.utc)
+            if datetime.now(timezone.utc) > exp_dt:
+                raise HTTPException(status_code=410, detail="Share link has expired.")
+        except HTTPException:
+            raise
+        except Exception:
+            pass
+    return dict(row)
+
+
+@router.get("/albums/{album_id}/shares")
+def list_album_shares_endpoint(album_id: int):
+    _, active_root, _ = _vault_ctx()
+    pconn = get_photos_connection(active_root)
+    try:
+        rows = pconn.execute(
+            """
+            SELECT token, album_id, label, expires_at, created_at, revoked
+            FROM photo_album_shares
+            WHERE album_id = ? AND revoked = 0
+            ORDER BY created_at DESC
+            """,
+            (int(album_id),),
+        ).fetchall()
+        return {
+            "shares": [
+                {
+                    **dict(r),
+                    "revoked": bool(r["revoked"]),
+                    "share_hash": f"#/shared/album/{r['token']}",
+                }
+                for r in rows
+            ]
+        }
+    finally:
+        pconn.close()
+
+
+@router.post("/albums/{album_id}/shares")
+def create_album_share_endpoint(album_id: int, payload: AlbumShareCreateRequest):
+    from datetime import datetime, timedelta, timezone
+    import secrets
+
+    _, active_root, _ = _vault_ctx()
+    pconn = get_photos_connection(active_root)
+    try:
+        album = pconn.execute("SELECT id, name FROM photo_albums WHERE id = ?", (int(album_id),)).fetchone()
+        if album is None:
+            raise HTTPException(status_code=404, detail="Album not found.")
+        token = secrets.token_urlsafe(18)
+        now_dt = datetime.now(timezone.utc)
+        expires_at = (
+            (now_dt + timedelta(days=int(payload.expires_in_days))).isoformat()
+            if payload.expires_in_days
+            else ""
+        )
+        pconn.execute(
+            """
+            INSERT INTO photo_album_shares (token, album_id, label, expires_at, created_at, revoked)
+            VALUES (?, ?, ?, ?, ?, 0)
+            """,
+            (token, int(album_id), (payload.label or "").strip()[:120], expires_at, now_dt.isoformat()),
+        )
+        pconn.commit()
+        return {
+            "token": token,
+            "album_id": int(album_id),
+            "label": (payload.label or "").strip()[:120],
+            "expires_at": expires_at,
+            "created_at": now_dt.isoformat(),
+            "revoked": False,
+            "share_hash": f"#/shared/album/{token}",
+        }
+    finally:
+        pconn.close()
+
+
+@router.delete("/albums/{album_id}/shares/{token}")
+def revoke_album_share_endpoint(album_id: int, token: str):
+    _, active_root, _ = _vault_ctx()
+    pconn = get_photos_connection(active_root)
+    try:
+        cur = pconn.execute(
+            "UPDATE photo_album_shares SET revoked = 1 WHERE album_id = ? AND token = ?",
+            (int(album_id), (token or "").strip()),
+        )
+        pconn.commit()
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Share link not found.")
+        return {"ok": True, "token": token}
+    finally:
+        pconn.close()
+
+
+@router.get("/shared/{token}")
+def read_shared_album_endpoint(token: str):
+    _, active_root, _ = _vault_ctx()
+    pconn = get_photos_connection(active_root)
+    try:
+        share = _validate_share_token(pconn, token)
+        rows = pconn.execute(
+            """
+            SELECT p.*
+            FROM photo_album_items ai
+            JOIN photos p ON p.id = ai.photo_id
+            WHERE ai.album_id = ? AND p.trashed = 0
+            ORDER BY COALESCE(NULLIF(p.captured_at, ''), p.created_at) ASC, p.id ASC
+            """,
+            (int(share["album_id"]),),
+        ).fetchall()
+        items = []
+        for r in rows:
+            it = row_to_photo_item(r)
+            pid = int(it["id"])
+            it["thumb_url"] = f"/api/photos/shared/{share['token']}/thumb/{pid}?size=sm"
+            it["thumb_lg_url"] = f"/api/photos/shared/{share['token']}/thumb/{pid}?size=lg"
+            it["media_url"] = f"/api/photos/shared/{share['token']}/media/{pid}"
+            items.append(it)
+        return {
+            "album": {
+                "id": int(share["album_id"]),
+                "name": str(share["album_name"] or ""),
+                "description": str(share["album_description"] or ""),
+                "label": str(share["label"] or ""),
+                "photo_count": len(items),
+                "expires_at": str(share["expires_at"] or ""),
+            },
+            "photos": items,
+        }
+    finally:
+        pconn.close()
+
+
+@router.get("/shared/{token}/thumb/{photo_id}")
+def read_shared_album_thumb_endpoint(token: str, photo_id: int, size: str = Query(default="sm")):
+    from .imaging import generate_thumbnail
+
+    _, active_root, _ = _vault_ctx()
+    pconn = get_photos_connection(active_root)
+    try:
+        share = _validate_share_token(pconn, token)
+        row = pconn.execute(
+            """
+            SELECT p.* FROM photo_album_items ai
+            JOIN photos p ON p.id = ai.photo_id
+            WHERE ai.album_id = ? AND p.id = ? AND p.trashed = 0
+            """,
+            (int(share["album_id"]), int(photo_id)),
+        ).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="Photo not in shared album.")
+        bucket = "lg" if size == "lg" else "sm"
+        thumb_path = photos_thumbs_dir(active_root) / bucket / f"{int(photo_id)}.webp"
+        if not thumb_path.is_file():
+            src_path = active_root / str(row["rel_path"] or "")
+            if not src_path.is_file():
+                raise HTTPException(status_code=404, detail="Source media missing.")
+            generate_thumbnail(src_path, thumb_path, max_dim=1280 if bucket == "lg" else 480)
+        return FileResponse(path=str(thumb_path), media_type="image/webp")
+    finally:
+        pconn.close()
+
+
+@router.get("/shared/{token}/media/{photo_id}")
+def read_shared_album_media_endpoint(token: str, photo_id: int):
+    import mimetypes
+
+    _, active_root, _ = _vault_ctx()
+    pconn = get_photos_connection(active_root)
+    try:
+        share = _validate_share_token(pconn, token)
+        row = pconn.execute(
+            """
+            SELECT p.* FROM photo_album_items ai
+            JOIN photos p ON p.id = ai.photo_id
+            WHERE ai.album_id = ? AND p.id = ? AND p.trashed = 0
+            """,
+            (int(share["album_id"]), int(photo_id)),
+        ).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="Photo not in shared album.")
+        src_path = (active_root / str(row["rel_path"] or "")).resolve()
+        if not src_path.is_file() or active_root.resolve() not in src_path.parents:
+            raise HTTPException(status_code=404, detail="Source media missing.")
+        mime, _ = mimetypes.guess_type(str(src_path))
+        return FileResponse(path=str(src_path), media_type=mime or "application/octet-stream")
+    finally:
+        pconn.close()

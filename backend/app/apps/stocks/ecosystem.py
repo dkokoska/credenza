@@ -6,6 +6,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import yfinance as yf
 
 _ECOSYSTEM_TTL_SECONDS = 43200
+_MAX_ECOSYSTEM_ENTRIES = 64
 _ECOSYSTEM_LOCK = threading.Lock()
 _ECOSYSTEM_CACHE: Dict[str, Tuple[datetime, Dict[str, Any]]] = {}
 
@@ -258,5 +259,14 @@ def _get_ecosystem_capex(
     }
     if valid_cx:
         with _ECOSYSTEM_LOCK:
+            expired = [
+                k for k, (ts, _) in _ECOSYSTEM_CACHE.items()
+                if (now - ts).total_seconds() >= _ECOSYSTEM_TTL_SECONDS
+            ]
+            for k in expired:
+                _ECOSYSTEM_CACHE.pop(k, None)
+            while len(_ECOSYSTEM_CACHE) >= _MAX_ECOSYSTEM_ENTRIES and eco_id not in _ECOSYSTEM_CACHE:
+                oldest_key = min(_ECOSYSTEM_CACHE, key=lambda k: _ECOSYSTEM_CACHE[k][0])
+                _ECOSYSTEM_CACHE.pop(oldest_key, None)
             _ECOSYSTEM_CACHE[eco_id] = (now, payload)
     return payload

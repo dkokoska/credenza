@@ -858,4 +858,38 @@ export const sidequestApi = {
       body: JSON.stringify(payload),
       timeoutMs: 30_000,
     }),
+
+  importExternalLibrary: (payload: {
+    platform: string;
+    format?: "auto" | "csv" | "json" | "text";
+    content?: string;
+    items?: Array<{ title: string; playtime_hours?: number; status?: string; notes?: string }>;
+  }) =>
+    request<{
+      platform: string;
+      imported: number;
+      updated: number;
+      duplicates_found: Array<{ title: string; imported_on: string; also_on: string[] }>;
+      wishlist_overlaps: Array<{ title: string; owned_on: string; wishlist_title: string; price_formatted: string }>;
+    }>("/api/sidequest/library/import-external", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  getLibraryWrapped: () =>
+    request<{
+      total_games: number;
+      total_hours: number;
+      played_games_count: number;
+      median_played_hours: number;
+      completion_rate_pct: number;
+      by_platform: Record<string, number>;
+      by_status: Record<string, number>;
+      top_genres: Array<{ genre: string; hours: number }>;
+      top_played: Array<{ id: number; title: string; platform: string; hours: number; status: string }>;
+      achievement_leaders: Array<{ id: number; title: string; achievements_pct: number; hours: number }>;
+      hidden_gems: Array<{ id: number; title: string; critic_score: number; platform: string }>;
+      cross_store_duplicates: Array<{ title: string; platforms: string[] }>;
+      wishlist_overlaps: Array<{ title: string; owned_on: string[]; price_formatted: string }>;
+    }>("/api/sidequest/library/wrapped"),
 };

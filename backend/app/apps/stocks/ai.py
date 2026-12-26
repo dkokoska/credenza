@@ -5,7 +5,9 @@ import json
 import re
 import sqlite3
 import statistics
-from typing import Any, Dict, List, Optional
+import threading
+import time
+from typing import Any, Dict, List, Optional, Tuple
 from zoneinfo import ZoneInfo
 
 from ...core.llm import (
@@ -837,7 +839,7 @@ def augment_morning_brief(
     return updated
 
 
-VALID_MEMO_LENSES = ("balanced", "core_compounder", "tactical_swing", "event_catalyst")
+VALID_MEMO_LENSES = ("balanced", "core_compounder", "tactical_swing", "event_catalyst", "committee")
 
 _MEMO_LENS_INSTRUCTIONS: Dict[str, str] = {
     "balanced": (
@@ -855,6 +857,13 @@ _MEMO_LENS_INSTRUCTIONS: Dict[str, str] = {
     "event_catalyst": (
         "Analytical Lens: Event & Catalyst — prioritize upcoming earnings dates, EPS surprise/revision velocity, "
         "Form 4 insider clusters, SEC filing language drift, and Direct company news catalysts."
+    ),
+    "committee": (
+        "Analytical Lens: 3-Voice Investment Committee Debate — inside the memo fields, synthesize three distinct "
+        "investor personas debating this stock: (1) Quality Compounder (Buffett lens — moat, ROIC, durability), "
+        "(2) Deep Value (Graham lens — margin of safety, valuation multiples, balance sheet floor), and "
+        "(3) Skeptical Short-Seller (thesis breakers, accounting/margin risks, crowded positioning). "
+        "Highlight the sharpest disagreement between the three voices and end with a decisive committee vote/verdict."
     ),
 }
 
@@ -1157,6 +1166,32 @@ def get_cached_stock_memo(
     return cached
 
 
+_MEMO_IN_FLIGHT_LOCK = threading.Lock()
+_MEMO_IN_FLIGHT: Dict[Tuple[str, str], Dict[str, Any]] = {}
+
+
+def get_stock_memo_status(symbol: str, lens: str = "balanced") -> Dict[str, Any]:
+    sym = symbol.strip().upper()
+    eff_lens = normalize_memo_lens(lens)
+    with _MEMO_IN_FLIGHT_LOCK:
+        entry = _MEMO_IN_FLIGHT.get((sym, eff_lens))
+        if entry is None:
+            return {
+                "symbol": sym,
+                "lens": eff_lens,
+                "running": False,
+                "started_at": None,
+                "elapsed_sec": None,
+            }
+        return {
+            "symbol": sym,
+            "lens": eff_lens,
+            "running": True,
+            "started_at": entry["started_at"],
+            "elapsed_sec": max(0, int(time.monotonic() - entry["started_mono"])),
+        }
+
+
 def generate_stock_memo(
     conn: sqlite3.Connection,
     symbol: str,
@@ -1173,6 +1208,62 @@ def generate_stock_memo(
             cached.setdefault("lens", eff_lens)
             return cached
 
+    inflight_key = (sym, eff_lens)
+    existing: Optional[Dict[str, Any]] = None
+    entry: Optional[Dict[str, Any]] = None
+    with _MEMO_IN_FLIGHT_LOCK:
+        existing = _MEMO_IN_FLIGHT.get(inflight_key)
+        if existing is None:
+            entry = {
+                "started_at": datetime.now(timezone.utc).isoformat(),
+                "started_mono": time.monotonic(),
+                "event": threading.Event(),
+                "result": None,
+                "error": None,
+            }
+            _MEMO_IN_FLIGHT[inflight_key] = entry
+
+    if existing is not None:
+        existing["event"].wait(timeout=185.0)
+        if existing["error"] is not None:
+            raise existing["error"]
+        if existing["result"] is not None:
+            return dict(existing["result"])
+        cached = _get_cached_ai(conn, cache_key)
+        if cached:
+            cached.setdefault("lens", eff_lens)
+            return cached
+        raise RuntimeError(f"Memo synthesis for {sym} timed out while awaiting active run.")
+
+    assert entry is not None
+    try:
+        result = _generate_stock_memo_impl(
+            conn,
+            sym,
+            eff_lens=eff_lens,
+            cache_key=cache_key,
+            local_only=local_only,
+        )
+        entry["result"] = result
+        return result
+    except Exception as exc:
+        entry["error"] = exc
+        raise
+    finally:
+        with _MEMO_IN_FLIGHT_LOCK:
+            if _MEMO_IN_FLIGHT.get(inflight_key) is entry:
+                _MEMO_IN_FLIGHT.pop(inflight_key, None)
+        entry["event"].set()
+
+
+def _generate_stock_memo_impl(
+    conn: sqlite3.Connection,
+    sym: str,
+    *,
+    eff_lens: str,
+    cache_key: str,
+    local_only: bool = False,
+) -> Dict[str, Any]:
     api_key = "" if local_only else _require_gemini_key(conn)
 
     row = conn.execute("SELECT * FROM stocks WHERE symbol = ?", (sym,)).fetchone()

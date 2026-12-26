@@ -4,6 +4,13 @@ import type {
   AcledMapPointsResponse,
   AcledSyncResponse,
   AcledUploadResponse,
+  CaseAiBrief,
+  CaseDetailResponse,
+  CaseItemRecord,
+  CaseSummary,
+  ClusterBriefRequest,
+  ClusterBriefResponse,
+  ConvergenceResponse,
   CustomTheaterItem,
   DirectiveDossierResponse,
   DomesticOverviewResponse,
@@ -307,6 +314,82 @@ export const sitroomApi = {
     request<TelemetryPulseResponse>(
       `/api/sitroom/telemetry/pulse?theater=${encodeURIComponent(theater)}&force=${force}`
     ),
+
+  getConvergence: (theater = "global") =>
+    request<ConvergenceResponse>(
+      `/api/sitroom/convergence?theater=${encodeURIComponent(theater)}`
+    ),
+
+  synthesizeCluster: (payload: ClusterBriefRequest) =>
+    request<ClusterBriefResponse>("/api/sitroom/news/cluster-brief", {
+      method: "POST",
+      body: JSON.stringify(payload),
+      timeoutMs: 120_000,
+    }),
+
+  listCases: (status?: string) =>
+    request<CaseSummary[]>(
+      `/api/sitroom/cases${status && status !== "all" ? `?status=${encodeURIComponent(status)}` : ""}`
+    ),
+
+  createCase: (payload: { title: string; theater?: string; summary?: string; notes?: string }) =>
+    request<CaseSummary>("/api/sitroom/cases", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  getCase: (caseId: number) =>
+    request<CaseDetailResponse>(`/api/sitroom/cases/${caseId}`),
+
+  updateCase: (
+    caseId: number,
+    payload: { title?: string; theater?: string; status?: string; summary?: string; notes?: string }
+  ) =>
+    request<CaseSummary>(`/api/sitroom/cases/${caseId}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+
+  deleteCase: (caseId: number) =>
+    request<{ deleted: number }>(`/api/sitroom/cases/${caseId}`, { method: "DELETE" }),
+
+  addCaseItem: (
+    caseId: number,
+    payload: {
+      item_type: string;
+      title: string;
+      subtitle?: string;
+      url?: string;
+      source?: string;
+      theater?: string;
+      severity?: string;
+      occurred_at?: string;
+      metadata?: Record<string, unknown>;
+      analyst_note?: string;
+    }
+  ) =>
+    request<CaseItemRecord>(`/api/sitroom/cases/${caseId}/items`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  updateCaseItem: (caseId: number, itemId: number, analyst_note: string) =>
+    request<CaseItemRecord>(`/api/sitroom/cases/${caseId}/items/${itemId}`, {
+      method: "PATCH",
+      body: JSON.stringify({ analyst_note }),
+    }),
+
+  deleteCaseItem: (caseId: number, itemId: number) =>
+    request<{ deleted: number }>(`/api/sitroom/cases/${caseId}/items/${itemId}`, {
+      method: "DELETE",
+    }),
+
+  synthesizeCase: (caseId: number, force = false) =>
+    request<CaseAiBrief>(`/api/sitroom/cases/${caseId}/synthesize`, {
+      method: "POST",
+      body: JSON.stringify({ force }),
+      timeoutMs: 180_000,
+    }),
 };
 
 export function buildOsintLinks(lat: number, lng: number) {

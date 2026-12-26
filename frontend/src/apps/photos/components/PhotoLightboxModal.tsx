@@ -26,6 +26,7 @@ import { faceThumbUrl, photoMediaUrl, photoThumbUrl, photosApi } from "../api";
 import type { PhotoFaceTag, PhotoItem, PhotoPerson } from "../types";
 
 const LIGHTBOX_INFO_KEY = "credenza.darkroom.lightboxInfoOpen";
+const LIGHTBOX_FACES_KEY = "credenza.darkroom.lightboxFacesOpen";
 
 interface Props {
   item: PhotoItem;
@@ -79,10 +80,28 @@ export const PhotoLightboxModal: React.FC<Props> = ({
   });
   const [zoomed, setZoomed] = useState(false);
   const [stageHovered, setStageHovered] = useState(false);
-  const [showFacesOverlay, setShowFacesOverlay] = useState(false);
+  const [showFacesOverlay, setShowFacesOverlay] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(LIGHTBOX_FACES_KEY) !== "0";
+    } catch {
+      return true;
+    }
+  });
   const [activeFaceId, setActiveFaceId] = useState<number | null>(null);
   const [overlayFaceDraft, setOverlayFaceDraft] = useState("");
   const [savingFaceOverlay, setSavingFaceOverlay] = useState(false);
+
+  const toggleFacesOverlay = () => {
+    setShowFacesOverlay((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(LIGHTBOX_FACES_KEY, next ? "1" : "0");
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
 
   const toggleInfoOpen = () => {
     setInfoOpen((prev) => {
@@ -117,6 +136,47 @@ export const PhotoLightboxModal: React.FC<Props> = ({
     }
     return names;
   }, [knownPeople]);
+
+  const headerPeople = useMemo(() => {
+    const out: Array<{ name: string; personId: number | null }> = [];
+    const seen = new Set<string>();
+    for (const f of faces) {
+      const nm = (f.person_name || "").trim();
+      if (!nm) continue;
+      const low = nm.toLowerCase();
+      if (!seen.has(low)) {
+        seen.add(low);
+        out.push({ name: nm, personId: f.person_id ?? null });
+      }
+    }
+    if (out.length === 0 && item.people_names && item.people_names.length > 0) {
+      for (const nm of item.people_names) {
+        const clean = nm.trim();
+        if (!clean) continue;
+        const low = clean.toLowerCase();
+        if (!seen.has(low)) {
+          seen.add(low);
+          out.push({ name: clean, personId: null });
+        }
+      }
+    }
+    return out;
+  }, [faces, item.people_names]);
+
+  const extractUniquePeopleNames = (faceList: PhotoFaceTag[]): string[] => {
+    const seen = new Set<string>();
+    const names: string[] = [];
+    for (const f of faceList) {
+      const nm = (f.person_name || "").trim();
+      if (!nm) continue;
+      const low = nm.toLowerCase();
+      if (!seen.has(low)) {
+        seen.add(low);
+        names.push(nm);
+      }
+    }
+    return names;
+  };
 
   useEffect(() => {
     setNotes(item.notes || "");
@@ -250,7 +310,9 @@ export const PhotoLightboxModal: React.FC<Props> = ({
         photosApi.getPhotoFaces(item.id),
         photosApi.listPeople(false).catch(() => null),
       ]);
-      setFaces(facesRes.faces || []);
+      const nextFaces = facesRes.faces || [];
+      setFaces(nextFaces);
+      onUpdated({ ...item, people_names: extractUniquePeopleNames(nextFaces) });
       if (pplRes) {
         setKnownPeople((pplRes.people || []).filter((p) => Boolean(p.name.trim())));
       }
@@ -266,7 +328,9 @@ export const PhotoLightboxModal: React.FC<Props> = ({
     setSavingFaceOverlay(true);
     try {
       const res = await photosApi.reassignFace(faceId, { unassign: true });
-      setFaces(res.faces || []);
+      const nextFaces = res.faces || [];
+      setFaces(nextFaces);
+      onUpdated({ ...item, people_names: extractUniquePeopleNames(nextFaces) });
       setActiveFaceId(null);
       onFacesChanged?.();
     } finally {
@@ -300,13 +364,40 @@ export const PhotoLightboxModal: React.FC<Props> = ({
                 {item.location_label}
               </span>
             )}
+            {headerPeople.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1">
+                {headerPeople.slice(0, 5).map((hp) => (
+                  <button
+                    key={hp.name}
+                    type="button"
+                    disabled={hp.personId == null || !onFilterByPerson}
+                    onClick={() => {
+                      if (hp.personId != null && onFilterByPerson) {
+                        onFilterByPerson(hp.personId, hp.name);
+                        onClose();
+                      }
+                    }}
+                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-400/40 text-emerald-200 hover:bg-emerald-500/25 disabled:hover:bg-emerald-500/15 text-[10.5px] font-semibold transition"
+                    title={hp.personId != null ? `View all photos of ${hp.name}` : hp.name}
+                  >
+                    <Users className="w-2.5 h-2.5" />
+                    {hp.name}
+                  </button>
+                ))}
+                {headerPeople.length > 5 && (
+                  <span className="text-[10px] text-emerald-300/80">
+                    +{headerPeople.length - 5}
+                  </span>
+                )}
+              </div>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
             {faces.length > 0 && item.media_type !== "video" && (
               <button
                 type="button"
-                onClick={() => setShowFacesOverlay((v) => !v)}
+                onClick={toggleFacesOverlay}
                 className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition ${
                   showFacesOverlay
                     ? "border-amber-400 bg-amber-500/25 text-amber-100"
@@ -463,6 +554,8 @@ export const PhotoLightboxModal: React.FC<Props> = ({
                       const hPct = Math.max(2, (ny2 - ny1) * 100);
                       const isActive = activeFaceId === f.face_id;
                       const isNamed = Boolean(f.person_name);
+                      const showUnnamed = stageHovered || isActive;
+                      if (!isNamed && !showUnnamed) return null;
                       return (
                         <div
                           key={f.face_id}
@@ -490,7 +583,7 @@ export const PhotoLightboxModal: React.FC<Props> = ({
                                 ? "border-amber-300 bg-amber-400/10 ring-2 ring-amber-400/40"
                                 : isNamed
                                 ? "border-emerald-400/75 hover:border-emerald-300"
-                                : "border-amber-400/80 border-dashed hover:border-amber-300"
+                                : "border-amber-400/60 border-dashed opacity-60 hover:opacity-100 hover:border-amber-300"
                             }`}
                             title={f.person_name ? `${f.person_name} — click to edit` : "Click to name face"}
                           >
@@ -821,7 +914,12 @@ export const PhotoLightboxModal: React.FC<Props> = ({
                           void photosApi.updatePerson(f.person_id, { name: clean }).then(() => {
                             setNamingFaceId(null);
                             setFaceNameDraft("");
-                            return photosApi.getPhotoFaces(item.id).then((res) => setFaces(res.faces || []));
+                            return photosApi.getPhotoFaces(item.id).then((res) => {
+                              const nextFaces = res.faces || [];
+                              setFaces(nextFaces);
+                              onUpdated({ ...item, people_names: extractUniquePeopleNames(nextFaces) });
+                              onFacesChanged?.();
+                            });
                           });
                         }}
                       >
@@ -855,7 +953,12 @@ export const PhotoLightboxModal: React.FC<Props> = ({
                           onClick={() => {
                             void photosApi
                               .reassignFace(f.face_id, { unassign: true })
-                              .then((res) => setFaces(res.faces || []));
+                              .then((res) => {
+                                const nextFaces = res.faces || [];
+                                setFaces(nextFaces);
+                                onUpdated({ ...item, people_names: extractUniquePeopleNames(nextFaces) });
+                                onFacesChanged?.();
+                              });
                           }}
                           title="Not this person — split face to unnamed cluster"
                           className="text-slate-500 hover:text-rose-300 pl-0.5"

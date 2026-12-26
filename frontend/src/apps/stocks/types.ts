@@ -916,7 +916,7 @@ export interface MorningBriefResponse {
   last_updated_at?: string | null;
 }
 
-export type MemoLens = "balanced" | "core_compounder" | "tactical_swing" | "event_catalyst";
+export type MemoLens = "balanced" | "core_compounder" | "tactical_swing" | "event_catalyst" | "committee";
 
 export interface SignalConflictPillar {
   pillar: string;
@@ -1103,8 +1103,40 @@ export interface PortfolioHistoryResponse {
   spy_return_pct?: number | null;
   alpha_vs_spy_pct?: number | null;
   max_drawdown_pct?: number | null;
+  twr_pct?: number | null;
+  mwr_irr_pct?: number | null;
+  net_external_cash_flow?: number | null;
   snapshot_count: number;
   updated_at: string;
+}
+
+export interface PortfolioXrayResponse {
+  total_value: number;
+  etfs_analyzed: Array<{
+    symbol: string;
+    name: string;
+    portfolio_weight_pct: number;
+    value_usd: number;
+    lookthrough_coverage_pct: number;
+    top_holdings_count: number;
+  }>;
+  combined_top_stocks: Array<{
+    symbol: string;
+    name: string;
+    sector: string;
+    direct_pct: number;
+    etf_indirect_pct: number;
+    total_pct: number;
+    total_usd: number;
+    sources: string[];
+  }>;
+  combined_sectors: Array<{
+    sector: string;
+    direct_pct: number;
+    etf_indirect_pct: number;
+    total_pct: number;
+  }>;
+  overlap_warnings: Array<{ symbol: string; severity: string; message: string }>;
 }
 
 export interface PortfolioCorrelationPair {

@@ -26,6 +26,31 @@ FLUX_MODEL_ID = "black-forest-labs/FLUX.1-schnell"
 FLUX_IMAGE_WIDTH = 896
 FLUX_IMAGE_HEIGHT = 512
 GPU_PIN_MIN_FREE_VRAM_GB = 26.5
+FLUX_4BIT_MAX_VRAM_GB = 28.0
+
+
+def _get_total_vram_gb() -> float:
+    try:
+        import torch
+
+        if torch.cuda.is_available():
+            _, total_b = torch.cuda.mem_get_info(0)
+            return float(total_b) / (1024 ** 3)
+    except Exception:
+        pass
+    return 0.0
+
+
+def _should_use_flux_4bit() -> bool:
+    override = (os.environ.get("CHEF_FLUX_QUANT") or "").strip().lower()
+    if override in ("bf16", "off", "0", "false", "none"):
+        return False
+    if override in ("4bit", "nf4", "1", "true"):
+        return importlib.util.find_spec("bitsandbytes") is not None
+    if importlib.util.find_spec("bitsandbytes") is None:
+        return False
+    total_gb = _get_total_vram_gb()
+    return 0.0 < total_gb < FLUX_4BIT_MAX_VRAM_GB
 
 
 def get_flux_model_id() -> str:
@@ -138,6 +163,22 @@ def _load_raw_flux_pipeline(*, local_only_if_cached: bool = True) -> Any:
         raise RuntimeError("CUDA GPU is not available for local FLUX.1-schnell inference.")
 
     model_id = get_flux_model_id()
+    use_4bit = _should_use_flux_4bit()
+    kwargs: Dict[str, Any] = {"torch_dtype": torch.bfloat16}
+    if use_4bit:
+        from diffusers import PipelineQuantizationConfig
+
+        kwargs["quantization_config"] = PipelineQuantizationConfig(
+            quant_backend="bitsandbytes_4bit",
+            quant_kwargs={
+                "load_in_4bit": True,
+                "bnb_4bit_quant_type": "nf4",
+                "bnb_4bit_compute_dtype": torch.bfloat16,
+            },
+            components_to_quantize=["transformer", "text_encoder_2"],
+        )
+
+    pipe = None
     if local_only_if_cached:
         cached = False
         try:
@@ -149,12 +190,20 @@ def _load_raw_flux_pipeline(*, local_only_if_cached: bool = True) -> Any:
             cached = False
         if cached:
             try:
-                return FluxPipeline.from_pretrained(
-                    model_id, torch_dtype=torch.bfloat16, local_files_only=True
-                )
+                pipe = FluxPipeline.from_pretrained(model_id, local_files_only=True, **kwargs)
             except Exception:
-                pass
-    return FluxPipeline.from_pretrained(model_id, torch_dtype=torch.bfloat16)
+                pipe = None
+    if pipe is None:
+        pipe = FluxPipeline.from_pretrained(model_id, **kwargs)
+
+    if use_4bit:
+        # Place only tiny unquantized components on CUDA; bitsandbytes manages quantized modules.
+        if getattr(pipe, "text_encoder", None) is not None:
+            pipe.text_encoder.to("cuda")
+        if getattr(pipe, "vae", None) is not None:
+            pipe.vae.to("cuda")
+        setattr(pipe, "_credenza_4bit", True)
+    return pipe
 
 
 def _load_flux_pipeline() -> Any:
@@ -166,7 +215,8 @@ def _load_flux_pipeline() -> Any:
     pipe = _load_raw_flux_pipeline()
     if hasattr(pipe, "set_progress_bar_config"):
         pipe.set_progress_bar_config(disable=True)
-    pipe.enable_model_cpu_offload()
+    if not bool(getattr(pipe, "_credenza_4bit", False)):
+        pipe.enable_model_cpu_offload()
     _FLUX_PIPE = pipe
     return _FLUX_PIPE
 
@@ -249,22 +299,26 @@ def generate_dish_photo_local_flux(
     chef_conn: sqlite3.Connection,
     recipe_id: int,
     *,
-    unload_after: bool = False,
+    unload_after: bool = True,
 ) -> Dict[str, Any]:
     rec = get_recipe(chef_conn, recipe_id)
     if rec is None:
         raise ValueError(f"Recipe #{recipe_id} not found.")
 
     prompt = build_food_photo_prompt(rec)
-    img = _render_flux_pil_image(prompt)
-    _save_generated_dish_webp(chef_conn, recipe_id, img)
+    try:
+        if os.environ.get("CREDENZA_TESTING") != "1" and not is_interactive_local_llm_busy():
+            _release_ollama_vram_if_needed()
+        img = _render_flux_pil_image(prompt)
+        _save_generated_dish_webp(chef_conn, recipe_id, img)
 
-    updated = get_recipe(chef_conn, recipe_id)
-    if updated is None:
-        raise ValueError(f"Recipe #{recipe_id} not found after saving photo.")
-    if unload_after:
-        unload_flux_pipeline()
-    return updated
+        updated = get_recipe(chef_conn, recipe_id)
+        if updated is None:
+            raise ValueError(f"Recipe #{recipe_id} not found after saving photo.")
+        return updated
+    finally:
+        if unload_after:
+            unload_flux_pipeline()
 
 
 def select_priority_photo_candidates(
@@ -378,6 +432,41 @@ def _clear_cuda_cache() -> None:
         pass
 
 
+def _release_ollama_vram_if_needed(min_free_gb: float = 16.0) -> bool:
+    """Ask local Ollama to release loaded models when free VRAM is below FLUX needs."""
+    if os.environ.get("CREDENZA_TESTING") == "1":
+        return False
+    if _get_free_vram_gb() >= min_free_gb:
+        return False
+    try:
+        import requests
+
+        ps_resp = requests.get("http://127.0.0.1:11434/api/ps", timeout=2)
+        if ps_resp.status_code != 200:
+            return False
+        models = (ps_resp.json() or {}).get("models") or []
+        unloaded_any = False
+        for m in models:
+            name = str(m.get("name") or m.get("model") or "").strip()
+            if not name:
+                continue
+            requests.post(
+                "http://127.0.0.1:11434/api/generate",
+                json={"model": name, "keep_alive": 0},
+                timeout=5,
+            )
+            unloaded_any = True
+        if unloaded_any:
+            for _ in range(8):
+                time.sleep(0.5)
+                if _get_free_vram_gb() >= min_free_gb:
+                    break
+            _clear_cuda_cache()
+        return unloaded_any
+    except Exception:
+        return False
+
+
 def _run_two_phase_flux_batch(
     chef_conn: sqlite3.Connection,
     items: List[tuple[int, str, str]],
@@ -404,11 +493,24 @@ def _run_two_phase_flux_batch(
 
         pipe = None
         try:
+            if respect_contention and is_interactive_local_llm_busy():
+                return {
+                    "completed": 0,
+                    "failed": 0,
+                    "total_target": len(items),
+                    "deferred": True,
+                    "error": "",
+                    "avg_sec_per_image": 0.0,
+                    "execution_mode": execution_mode,
+                    "gpu_batch_size": eff_batch,
+                }
+            _release_ollama_vram_if_needed()
             pipe = _load_raw_flux_pipeline()
+            is_4bit = bool(getattr(pipe, "_credenza_4bit", False))
             free_vram_gb = _get_free_vram_gb()
-            use_gpu_pinned = free_vram_gb >= GPU_PIN_MIN_FREE_VRAM_GB
+            use_gpu_pinned = is_4bit or (free_vram_gb >= GPU_PIN_MIN_FREE_VRAM_GB)
             eff_batch = max(1, min(4, int(gpu_batch_size))) if use_gpu_pinned else 1
-            execution_mode = "gpu_pinned" if use_gpu_pinned else "cpu_offload"
+            execution_mode = "gpu_pinned_4bit" if is_4bit else ("gpu_pinned" if use_gpu_pinned else "cpu_offload")
 
             with _BATCH_LOCK:
                 _BATCH_STATE["execution_mode"] = execution_mode
@@ -418,10 +520,11 @@ def _run_two_phase_flux_batch(
             if use_gpu_pinned:
                 t_enc = time.perf_counter()
                 enc_dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-                if getattr(pipe, "text_encoder", None) is not None:
-                    pipe.text_encoder.to("cuda")
-                if getattr(pipe, "text_encoder_2", None) is not None:
-                    pipe.text_encoder_2.to("cuda")
+                if not is_4bit:
+                    if getattr(pipe, "text_encoder", None) is not None:
+                        pipe.text_encoder.to("cuda")
+                    if getattr(pipe, "text_encoder_2", None) is not None:
+                        pipe.text_encoder_2.to("cuda")
 
                 prompts_all = [it[2] for it in items]
                 with torch.inference_mode():
@@ -441,17 +544,18 @@ def _run_two_phase_flux_batch(
 
                 if getattr(pipe, "text_encoder", None) is not None:
                     pipe.text_encoder.to("cpu")
-                if getattr(pipe, "text_encoder_2", None) is not None:
+                if not is_4bit and getattr(pipe, "text_encoder_2", None) is not None:
                     pipe.text_encoder_2.to("cpu")
                 pipe.text_encoder = None
                 pipe.text_encoder_2 = None
                 gc.collect()
                 _clear_cuda_cache()
 
-                if getattr(pipe, "transformer", None) is not None:
-                    pipe.transformer.to("cuda")
-                if getattr(pipe, "vae", None) is not None:
-                    pipe.vae.to("cuda")
+                if not is_4bit:
+                    if getattr(pipe, "transformer", None) is not None:
+                        pipe.transformer.to("cuda")
+                    if getattr(pipe, "vae", None) is not None:
+                        pipe.vae.to("cuda")
                 render_sec_total += max(0.0, time.perf_counter() - t_enc)
             else:
                 pipe.enable_model_cpu_offload()

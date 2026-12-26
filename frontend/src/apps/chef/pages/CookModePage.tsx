@@ -22,6 +22,7 @@ import {
 } from "lucide-react";
 import { chefApi } from "../api";
 import { GuideDrawerModal } from "../components/GuideDrawerModal";
+import { PostCookPantryModal } from "../components/PostCookPantryModal";
 import type { ChefGuideItem, RecipeItem } from "../types";
 import {
   buildYouTubeEmbedUrl,
@@ -118,6 +119,7 @@ export const CookModePage: React.FC<Props> = ({ recipeId, onExit }) => {
   const [askBusy, setAskBusy] = useState(false);
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
   const [deductingPantry, setDeductingPantry] = useState(false);
+  const [postCookOpen, setPostCookOpen] = useState(false);
 
   // Kitchen School video & guide integration
   const [schoolGuides, setSchoolGuides] = useState<ChefGuideItem[]>([]);
@@ -515,20 +517,16 @@ export const CookModePage: React.FC<Props> = ({ recipeId, onExit }) => {
             onClick={() => {
               setDeductingPantry(true);
               void chefApi
-                .cookAndDeductPantry(recipe.id, { servings, log_cook: true })
-                .then((res) => {
-                  const summaryParts = [
-                    ...res.removed_items.map((r) => `${r.item_name} (used up)`),
-                    ...res.updated_items.map((u) => `${u.item_name} -> ${u.new_amount} ${u.unit}`.trim()),
-                  ];
-                  setSyncNotice(
-                    summaryParts.length > 0
-                      ? `Logged cook · Deducted ${res.matched_count} pantry item(s): ${summaryParts.slice(0, 5).join(", ")}`
-                      : `Logged cook (${res.servings} servings) — no matching items found in Pantry & Fridge.`
-                  );
+                .addCookLog(recipe.id, {
+                  notes: `Cooked ${servings} serving(s) from Cook Mode`,
+                  tweaks: "",
+                })
+                .then(() => {
+                  setSyncNotice(`Logged cook (${servings} servings) — review used pantry items below.`);
+                  setPostCookOpen(true);
                 })
                 .catch((err) => {
-                  setSyncNotice(err instanceof Error ? err.message : "Failed to deduct pantry");
+                  setSyncNotice(err instanceof Error ? err.message : "Failed logging cook");
                 })
                 .finally(() => setDeductingPantry(false));
             }}
@@ -539,7 +537,7 @@ export const CookModePage: React.FC<Props> = ({ recipeId, onExit }) => {
             } disabled:opacity-50`}
           >
             {deductingPantry ? <Loader2 className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4" />}
-            Cooked This → Deduct Pantry
+            Finish &amp; Update Pantry
           </button>
 
           <button
@@ -959,6 +957,15 @@ export const CookModePage: React.FC<Props> = ({ recipeId, onExit }) => {
         onDeleted={(gid) => {
           setSchoolGuides((prev) => prev.filter((g) => g.id !== gid));
         }}
+      />
+
+      <PostCookPantryModal
+        open={postCookOpen}
+        recipeId={recipe.id}
+        recipeTitle={recipe.title}
+        servings={servings}
+        onClose={() => setPostCookOpen(false)}
+        onCompleted={(summary) => setSyncNotice(summary)}
       />
     </div>
   );

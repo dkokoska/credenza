@@ -955,7 +955,10 @@ def test_chef_83k_engine_nutrition_fts_pantry_collections_zerowaste_polish_metis
     assert top_hit["recipe"]["id"] == se_hit["id"]
     assert top_hit["match_pct"] == 100
     assert top_hit["missing_count"] == 0
-    assert any("olive oil" in p.lower() or "salt" in p.lower() for p in top_hit["pantry_matched"])
+    assert any(
+        "olive oil" in p.lower() or "salt" in p.lower()
+        for p in (top_hit["pantry_matched"] + top_hit.get("staple_matched", []))
+    )
 
     # 6. Zero-Waste Week Builder + Discovery Shelves + Roulette
     r_zw = client.post("/api/chef/meal-plan/zero-waste", json={"start_date": "2026-12-14", "days": 5})
@@ -1385,6 +1388,98 @@ def test_chef_two_phase_gpu_pinned_batch_oom_fallback_and_scheduler_batch_size(c
         assert st["completed"] == 3
     finally:
         core_conn.close()
+        conn.close()
+
+
+def test_chef_flux_4bit_gpu_pinned_skips_quantized_to_moves(chef_client, monkeypatch):
+    import contextlib
+    import sys
+    from types import SimpleNamespace
+    import numpy as np
+    from app.apps.chef import photo_painter
+
+    class _FakeTensor:
+        def __init__(self, arr: np.ndarray):
+            self.arr = arr
+
+        @property
+        def shape(self):
+            return self.arr.shape
+
+        def __getitem__(self, item):
+            return _FakeTensor(self.arr[item])
+
+        def to(self, _dev):
+            return self
+
+    fake_torch = SimpleNamespace(
+        device=lambda s: str(s),
+        cuda=SimpleNamespace(is_available=lambda: True),
+        inference_mode=contextlib.nullcontext,
+        cat=lambda seq, dim=0: _FakeTensor(np.concatenate([x.arr for x in seq], axis=dim)),
+    )
+    monkeypatch.setitem(sys.modules, "torch", fake_torch)
+
+    _, c_db, _ = chef_client
+    moves = []
+
+    class _QuantMod:
+        def __init__(self, tag):
+            self.tag = tag
+            self.device = "cuda"
+
+        def to(self, dev):
+            raise AssertionError(f"Must not call .to({dev}) on 4-bit quantized module {self.tag}")
+
+    class _SmallMod:
+        def __init__(self, tag):
+            self.tag = tag
+            self.device = "cuda"
+
+        def to(self, dev):
+            moves.append((self.tag, str(dev)))
+            return self
+
+    class _Fake4BitPipe:
+        def __init__(self):
+            self._credenza_4bit = True
+            self.text_encoder = _SmallMod("text_encoder")
+            self.text_encoder_2 = _QuantMod("text_encoder_2")
+            self.transformer = _QuantMod("transformer")
+            self.vae = _SmallMod("vae")
+            self.device = "cuda"
+
+        def encode_prompt(self, prompt, prompt_2=None, device=None, max_sequence_length=256):
+            bs = len(prompt)
+            return _FakeTensor(np.ones((bs, 4, 8), dtype=np.float32)), _FakeTensor(np.ones((bs, 8), dtype=np.float32)), None
+
+        def enable_model_cpu_offload(self):
+            raise AssertionError("Must not enable CPU offload for 4-bit GPU-pinned pipeline")
+
+        def __call__(self, prompt_embeds=None, pooled_prompt_embeds=None, width=896, height=512, **kw):
+            bs = int(prompt_embeds.shape[0])
+            return SimpleNamespace(
+                images=[Image.new("RGB", (64, 64), color=(140, 95, 45)) for _ in range(bs)]
+            )
+
+    fake_pipe = _Fake4BitPipe()
+    monkeypatch.setattr(photo_painter, "_get_free_vram_gb", lambda: 22.0)
+    monkeypatch.setattr(photo_painter, "_load_raw_flux_pipeline", lambda **kw: fake_pipe)
+    monkeypatch.setattr(photo_painter, "_clear_cuda_cache", lambda: None)
+
+    conn = chef_db.get_chef_connection(c_db)
+    try:
+        conn.execute("UPDATE chef_recipes SET image_url = '' WHERE id IN (1, 2)")
+        conn.commit()
+        res = photo_painter.run_local_flux_photo_batch(
+            conn, limit=2, tier="priority", gpu_batch_size=2, respect_contention=False
+        )
+        assert res["completed"] == 2
+        assert res["failed"] == 0
+        assert res["execution_mode"] == "gpu_pinned_4bit"
+        assert fake_pipe.text_encoder is None and fake_pipe.text_encoder_2 is None
+        assert ("text_encoder", "cpu") in moves
+    finally:
         conn.close()
 
 
@@ -2328,10 +2423,329 @@ def test_chef_pantry_nutrition_lookup_and_12_categories(chef_client, monkeypatch
     assert corn["calories"] == 20.1
 
 
+def test_pantry_normalization_and_false_positive_guards():
+    from app.apps.chef.pantry_matching import match_ingredient_against_pantry, normalize_pantry_item
+
+    # Branded & bilingual normalization
+    assert normalize_pantry_item("Kirkland Signature Vinaigre balsamique de Modène vielli", "Sauces & Condiments") == (
+        "balsamic vinegar",
+        True,
+    )
+    assert normalize_pantry_item("Cento San Marzano Tomatoes", "Canned & Jarred") == ("canned tomatoes", True)
+    assert normalize_pantry_item("Classico Tomato & Basil Pasta Sauce", "Sauces & Condiments") == ("marinara sauce", True)
+    assert normalize_pantry_item("Kroger Extra Wide Egg Noodles", "Grains, Pasta & Rice") == ("egg noodles", True)
+
+    # Ready-to-eat & vague labels excluded from cooking ingredient matching
+    assert normalize_pantry_item("Chef Boyardee Beef Ravioli in Pasta Sauce", "Canned & Jarred")[1] is False
+    assert normalize_pantry_item("Progresso French Onion", "Canned & Jarred")[1] is False
+    assert normalize_pantry_item("CheezIt Ultimate Mix", "Snacks & Sweets")[1] is False
+    assert normalize_pantry_item("sauce", "Sauces & Condiments")[1] is False
+    assert normalize_pantry_item("meat", "Frozen")[1] is False
+
+    pantry = [
+        {"id": 1, "item_name": "Chef Boyardee Beef Ravioli", "canonical_ingredient": "ravioli", "is_cooking_ingredient": False},
+        {"id": 2, "item_name": "La Preferida Red Enchilada Sauce", "canonical_ingredient": "enchilada sauce", "is_cooking_ingredient": True},
+        {"id": 3, "item_name": "peanut butter", "canonical_ingredient": "peanut butter", "is_cooking_ingredient": True},
+        {"id": 4, "item_name": "chicken stock", "canonical_ingredient": "chicken stock", "is_cooking_ingredient": True},
+        {"id": 5, "item_name": "Del Monte Sweet Corn Cream Style", "canonical_ingredient": "creamed corn", "is_cooking_ingredient": True},
+        {"id": 6, "item_name": "Kroger Extra Wide Egg Noodles", "canonical_ingredient": "egg noodles", "is_cooking_ingredient": True},
+        {"id": 7, "item_name": "Progresso French Onion", "canonical_ingredient": "french onion", "is_cooking_ingredient": False},
+        {"id": 8, "item_name": "Kirkland Signature Balsamic", "canonical_ingredient": "balsamic vinegar", "is_cooking_ingredient": True},
+        {"id": 9, "item_name": "Colby Jack cheese", "canonical_ingredient": "colby jack cheese", "is_cooking_ingredient": True},
+        {"id": 10, "item_name": "garlic", "canonical_ingredient": "garlic", "is_cooking_ingredient": True},
+    ]
+    staples = ["black pepper", "kosher salt", "olive oil"]
+
+    # Classic false positives must ALL be missing
+    for bad in (
+        "Whole Beef Tenderloin",
+        "Dry, Fruity Red Wine",
+        "unsalted butter",
+        "chicken thighs",
+        "heavy cream",
+        "large eggs",
+        "Shallots or Onion",
+        "red bell pepper",
+        "parmesan cheese",
+        "beef stock",
+    ):
+        st, _ = match_ingredient_against_pantry(bad, pantry_entries=pantry, staple_terms=staples)
+        assert st == "missing", f"False positive: {bad!r} matched as {st!r}"
+
+    # True positives must match
+    assert match_ingredient_against_pantry("balsamic vinegar", pantry_entries=pantry, staple_terms=staples)[0] == "pantry"
+    assert match_ingredient_against_pantry("shredded colby jack cheese", pantry_entries=pantry, staple_terms=staples)[0] == "pantry"
+    assert match_ingredient_against_pantry("4 cloves minced garlic", pantry_entries=pantry, staple_terms=staples)[0] == "pantry"
+    assert match_ingredient_against_pantry("coarsely ground black pepper", pantry_entries=pantry, staple_terms=staples)[0] == "staple"
+    assert match_ingredient_against_pantry("extra-virgin olive oil", pantry_entries=pantry, staple_terms=staples)[0] == "staple"
+    assert match_ingredient_against_pantry("chicken broth", pantry_entries=pantry, staple_terms=staples)[0] == "pantry"
 
 
+def test_pantry_first_tonight_check_vault_and_missing_groceries(chef_client):
+    _, _, client = chef_client
+
+    # Create two recipes: one matches stocked pantry closely, one misses lots of ingredients
+    r1 = client.post(
+        "/api/chef/recipes",
+        json={
+            "title": "Garlicky Marinara Cavatappi",
+            "category": "Dinner",
+            "servings": 4,
+            "prep_minutes": 5,
+            "cook_minutes": 15,
+            "ingredients": [
+                {"amount": 1, "unit": "lb", "item": "cavatappi pasta", "aisle": "Pasta & Grains"},
+                {"amount": 2, "unit": "cups", "item": "marinara sauce", "aisle": "Pantry & Dry Goods"},
+                {"amount": 3, "unit": "cloves", "item": "garlic", "aisle": "Produce"},
+                {"amount": 1, "unit": "tbsp", "item": "olive oil", "aisle": "Pantry & Dry Goods"},
+                {"amount": 1, "unit": "bunch", "item": "fresh basil", "aisle": "Produce"},
+            ],
+            "steps": [{"step_num": 1, "instruction": "Boil pasta and toss with sauce."}],
+        },
+    )
+    assert r1.status_code == 200
+    r1_id = r1.json()["id"]
+
+    r2 = client.post(
+        "/api/chef/recipes",
+        json={
+            "title": "Prime Rib Roast",
+            "category": "Dinner",
+            "servings": 6,
+            "prep_minutes": 20,
+            "cook_minutes": 120,
+            "ingredients": [
+                {"amount": 4, "unit": "lb", "item": "whole beef tenderloin", "aisle": "Meat & Seafood"},
+                {"amount": 1, "unit": "cup", "item": "dry red wine", "aisle": "Beverages"},
+                {"amount": 2, "unit": "cups", "item": "beef stock", "aisle": "Pantry & Dry Goods"},
+                {"amount": 3, "unit": "", "item": "shallots", "aisle": "Produce"},
+                {"amount": 2, "unit": "tbsp", "item": "fresh thyme", "aisle": "Produce"},
+            ],
+            "steps": [{"step_num": 1, "instruction": "Roast beef."}],
+        },
+    )
+    assert r2.status_code == 200
+
+    # Stock branded pantry items + one ready-to-eat item that should NOT match beef
+    for payload in (
+        {"item_name": "Meijer Cavatappi", "auto_nutrition": False, "location": "Pantry"},
+        {"item_name": "Classico Tomato & Basil Pasta Sauce", "auto_nutrition": False, "location": "Pantry"},
+        {"item_name": "garlic", "auto_nutrition": False, "location": "Fridge"},
+        {"item_name": "Chef Boyardee Beef Ravioli", "auto_nutrition": False, "location": "Pantry"},
+    ):
+        resp = client.post("/api/chef/pantry", json=payload)
+        assert resp.status_code == 200
+
+    # Verify canonicalization & ready-to-eat flag stored
+    p_all = client.get("/api/chef/pantry").json()
+    by_name = {p["item_name"]: p for p in p_all}
+    assert by_name["Meijer Cavatappi"]["canonical_ingredient"] == "cavatappi pasta"
+    assert by_name["Classico Tomato & Basil Pasta Sauce"]["canonical_ingredient"] == "marinara sauce"
+    assert by_name["Chef Boyardee Beef Ravioli"]["is_cooking_ingredient"] is False
+
+    # Normalize endpoint works cleanly
+    norm_res = client.post("/api/chef/pantry/normalize?force=true")
+    assert norm_res.status_code == 200
+    assert norm_res.json()["excluded_count"] >= 1
+
+    # Pantry-check endpoint accurately classifies owned vs staple vs missing
+    chk = client.get(f"/api/chef/recipes/{r1_id}/pantry-check")
+    assert chk.status_code == 200
+    chk_data = chk.json()
+    assert chk_data["missing_count"] == 1
+    assert chk_data["missing_ingredients"] == ["fresh basil"]
+    status_map = {row["item"]: row["status"] for row in chk_data["ingredients"]}
+    assert status_map["cavatappi pasta"] == "pantry"
+    assert status_map["marinara sauce"] == "pantry"
+    assert status_map["garlic"] == "pantry"
+    assert status_map["olive oil"] == "staple"
+    assert status_map["fresh basil"] == "missing"
+
+    # Tonight pantry_first with empty ingredients finds r1, excludes Prime Rib
+    ton = client.post(
+        "/api/chef/tonight",
+        json={
+            "ingredients": [],
+            "use_pantry": True,
+            "include_staples": True,
+            "pantry_first": True,
+            "max_missing": 2,
+            "include_ai": False,
+        },
+    )
+    assert ton.status_code == 200
+    titles = [m["recipe"]["title"] for m in ton.json()["vault_matches"]]
+    assert "Garlicky Marinara Cavatappi" in titles
+    assert "Prime Rib Roast" not in titles
+
+    # Vault pantry_ready filter annotates pantry_match_pct & pantry_missing_count
+    v_res = client.get("/api/chef/recipes?pantry_ready=true&max_missing=2")
+    assert v_res.status_code == 200
+    v_items = v_res.json()
+    match_r1 = next((x for x in v_items if x["title"] == "Garlicky Marinara Cavatappi"), None)
+    assert match_r1 is not None
+    assert match_r1["pantry_missing_count"] == 1
+    assert match_r1["pantry_match_pct"] == 80
+    assert all(x["title"] != "Prime Rib Roast" for x in v_items)
+
+    # Groceries missing_only=true skips pantry & staple items
+    g_res = client.post(
+        f"/api/chef/groceries/from-recipe/{r1_id}",
+        json={"servings": 4, "missing_only": True},
+    )
+    assert g_res.status_code == 200
+    gd = g_res.json()
+    assert gd["added_count"] == 1
+    assert gd["skipped_pantry_count"] == 4
+    assert [it["item_name"] for it in gd["items"]] == ["fresh basil"]
 
 
+def test_expanded_staples_dinner_filtering_and_similar_recipes(chef_client):
+    _, _, client = chef_client
 
+    # 1. Core household proteins & staples included in defaults
+    for core in ("chicken breast", "chicken thighs", "ground beef", "eggs", "milk", "butter"):
+        assert core in chef_db.DEFAULT_PANTRY_STAPLES
 
+    # 2. Seed Dinner entrees + non-entree dressing/marinade mislabeled as Dinner
+    r_chicken_parm = client.post(
+        "/api/chef/recipes",
+        json={
+            "title": "Baked Chicken Parmesan Skillet",
+            "cuisine": "Italian",
+            "category": "Dinner",
+            "servings": 4,
+            "prep_minutes": 15,
+            "cook_minutes": 25,
+            "ingredients": [
+                {"item": "chicken breast", "amount": 2, "unit": "lb"},
+                {"item": "marinara sauce", "amount": 2, "unit": "cup"},
+                {"item": "mozzarella", "amount": 8, "unit": "oz"},
+                {"item": "parmesan", "amount": 0.5, "unit": "cup"},
+                {"item": "fresh basil", "amount": 0.25, "unit": "cup"},
+            ],
+            "steps": [{"step_num": 1, "instruction": "Bake until bubbly."}],
+        },
+    ).json()
+
+    client.post(
+        "/api/chef/recipes",
+        json={
+            "title": "Chicken Marinara Baked Ziti",
+            "cuisine": "Italian",
+            "category": "Dinner",
+            "servings": 4,
+            "prep_minutes": 15,
+            "cook_minutes": 30,
+            "ingredients": [
+                {"item": "chicken breast", "amount": 1.5, "unit": "lb"},
+                {"item": "marinara sauce", "amount": 2, "unit": "cup"},
+                {"item": "mozzarella", "amount": 6, "unit": "oz"},
+                {"item": "pasta", "amount": 1, "unit": "lb"},
+                {"item": "fresh basil", "amount": 0.25, "unit": "cup"},
+            ],
+            "steps": [{"step_num": 1, "instruction": "Bake pasta and chicken."}],
+        },
+    )
+
+    client.post(
+        "/api/chef/recipes",
+        json={
+            "title": "Thai Basil Tofu Stir-Fry",
+            "cuisine": "Thai",
+            "category": "Dinner",
+            "servings": 2,
+            "prep_minutes": 10,
+            "cook_minutes": 10,
+            "ingredients": [
+                {"item": "tofu", "amount": 14, "unit": "oz"},
+                {"item": "soy sauce", "amount": 2, "unit": "tbsp"},
+                {"item": "fish sauce", "amount": 1, "unit": "tbsp"},
+                {"item": "lime juice", "amount": 1, "unit": "tbsp"},
+            ],
+            "steps": [{"step_num": 1, "instruction": "Stir-fry high heat."}],
+        },
+    )
+
+    # Non-entree dressings/marinades tagged Dinner
+    client.post(
+        "/api/chef/recipes",
+        json={
+            "title": "Garlic Lemon Vinaigrette Dressing",
+            "cuisine": "American",
+            "category": "Dinner",
+            "servings": 4,
+            "prep_minutes": 5,
+            "cook_minutes": 0,
+            "ingredients": [
+                {"item": "olive oil", "amount": 0.5, "unit": "cup"},
+                {"item": "lemon", "amount": 1, "unit": ""},
+                {"item": "dijon mustard", "amount": 1, "unit": "tsp"},
+                {"item": "garlic", "amount": 1, "unit": "clove"},
+            ],
+            "steps": [{"step_num": 1, "instruction": "Whisk together."}],
+        },
+    )
+    client.post(
+        "/api/chef/recipes",
+        json={
+            "title": "Herb Garlic Marinade",
+            "cuisine": "Mediterranean",
+            "category": "Dinner",
+            "servings": 4,
+            "prep_minutes": 5,
+            "cook_minutes": 0,
+            "ingredients": [
+                {"item": "olive oil", "amount": 0.5, "unit": "cup"},
+                {"item": "dried oregano", "amount": 1, "unit": "tbsp"},
+                {"item": "garlic", "amount": 3, "unit": "clove"},
+                {"item": "lemon", "amount": 1, "unit": ""},
+            ],
+            "steps": [{"step_num": 1, "instruction": "Blend."}],
+        },
+    )
+
+    # 3. dinners_only=True excludes dressings & marinades
+    ton = client.post(
+        "/api/chef/tonight",
+        json={
+            "ingredients": [],
+            "use_pantry": True,
+            "include_staples": True,
+            "pantry_first": True,
+            "dinners_only": True,
+            "include_ai": False,
+        },
+    )
+    assert ton.status_code == 200
+    titles = [m["recipe"]["title"] for m in ton.json()["vault_matches"]]
+    assert "Baked Chicken Parmesan Skillet" in titles
+    assert "Garlic Lemon Vinaigrette Dressing" not in titles
+    assert "Herb Garlic Marinade" not in titles
+
+    # 4. Similar recipes endpoint ranks Italian chicken/marinara dish first, excludes self
+    sim_res = client.get(f"/api/chef/recipes/{r_chicken_parm['id']}/similar?limit=5")
+    assert sim_res.status_code == 200
+    sim_body = sim_res.json()
+    assert sim_body["source_recipe_id"] == r_chicken_parm["id"]
+    sim_items = sim_body["similar"]
+    assert len(sim_items) >= 1
+    assert all(it["recipe"]["id"] != r_chicken_parm["id"] for it in sim_items)
+    assert sim_items[0]["recipe"]["title"] == "Chicken Marinara Baked Ziti"
+    assert sim_items[0]["reason"]
+    assert "shared_ingredients" in sim_items[0]
+    assert "match_pct" in sim_items[0]
+    assert "missing_count" in sim_items[0]
+
+    # 5. Missing recipe returns 404
+    missing_res = client.get("/api/chef/recipes/999999/similar")
+    assert missing_res.status_code == 404
+
+    # 6. Discovery shelves omit time/calorie/protein-limit shelf titles
+    disc = client.get("/api/chef/discover")
+    assert disc.status_code == 200
+    shelf_ids = [s["id"] for s in disc.json()["shelves"]]
+    assert "weeknight_comfort" in shelf_ids
+    assert "high_protein_lean" not in shelf_ids
+    assert "weeknight_30" not in shelf_ids
 

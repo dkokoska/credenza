@@ -2621,6 +2621,9 @@ def get_portfolio_history(
             "spy_return_pct": s_total_ret,
             "alpha_vs_spy_pct": alpha,
             "max_drawdown_pct": _max_drawdown_pct(vals),
+            "twr_pct": _compute_twr_for_history(conn, points)[0],
+            "mwr_irr_pct": _compute_twr_for_history(conn, points)[1],
+            "net_external_cash_flow": _compute_twr_for_history(conn, points)[2],
             "snapshot_count": int(total_snap_count or 0),
             "updated_at": now_iso,
         }
@@ -2766,6 +2769,7 @@ def get_portfolio_history(
     p_total_ret = points[-1]["portfolio_return_pct"] if points else None
     s_total_ret = points[-1]["spy_return_pct"] if points else None
     alpha = round(p_total_ret - s_total_ret, 2) if (p_total_ret is not None and s_total_ret is not None) else None
+    twr_pct, mwr_pct, net_cf = _compute_twr_for_history(conn, points)
     return {
         "period": p_upper,
         "mode": "backfill",
@@ -2774,8 +2778,272 @@ def get_portfolio_history(
         "spy_return_pct": s_total_ret,
         "alpha_vs_spy_pct": alpha,
         "max_drawdown_pct": _max_drawdown_pct(vals),
+        "twr_pct": twr_pct,
+        "mwr_irr_pct": mwr_pct,
+        "net_external_cash_flow": net_cf,
         "snapshot_count": int(total_snap_count or 0),
         "updated_at": now_iso,
+    }
+
+
+def compute_twr_pct(
+    points: List[Dict[str, Any]],
+    cash_flows_by_date: Dict[str, float],
+) -> Optional[float]:
+    """Chain-link sub-period returns adjusted for external cash flows (deposits/withdrawals)."""
+    if len(points) < 2:
+        return None
+    growth = 1.0
+    used_steps = 0
+    for idx in range(1, len(points)):
+        prev_v = float(points[idx - 1].get("total_value") or 0.0)
+        cur_v = float(points[idx].get("total_value") or 0.0)
+        dt = str(points[idx].get("date") or "")[:10]
+        cf = float(cash_flows_by_date.get(dt) or 0.0)
+        if prev_v <= 0:
+            continue
+        sub_ret = (cur_v - cf) / prev_v
+        if sub_ret <= -0.99 or sub_ret > 10.0:
+            continue
+        growth *= sub_ret
+        used_steps += 1
+    if used_steps == 0:
+        return None
+    return round((growth - 1.0) * 100.0, 2)
+
+
+def compute_mwr_irr_pct(
+    points: List[Dict[str, Any]],
+    cash_flows_by_date: Dict[str, float],
+) -> Optional[float]:
+    """Compute money-weighted return (XIRR, annualized when span >= 14 days)."""
+    if len(points) < 2:
+        return None
+    try:
+        d0 = date.fromisoformat(str(points[0]["date"])[:10])
+        d_end = date.fromisoformat(str(points[-1]["date"])[:10])
+    except Exception:
+        return None
+    span_days = (d_end - d0).days
+    start_val = float(points[0].get("total_value") or 0.0)
+    end_val = float(points[-1].get("total_value") or 0.0)
+    if start_val <= 0 or span_days <= 0:
+        return None
+
+    flows: List[Tuple[float, float]] = [(0.0, -start_val)]
+    for dt_s, cf in sorted(cash_flows_by_date.items()):
+        try:
+            d_cf = date.fromisoformat(dt_s[:10])
+        except Exception:
+            continue
+        if d0 < d_cf <= d_end and abs(cf) > 1e-6:
+            flows.append(((d_cf - d0).days / 365.25, -float(cf)))
+    flows.append((span_days / 365.25, end_val))
+
+    if span_days < 14:
+        # Short window: return simple modified Dietz period % instead of wild annualized XIRR
+        net_cf = sum(-cf for t, cf in flows[1:-1])
+        denom = start_val + 0.5 * net_cf
+        if denom <= 0:
+            return None
+        return round(((end_val - start_val - net_cf) / denom) * 100.0, 2)
+
+    def _npv(rate: float) -> float:
+        total = 0.0
+        for t, cf in flows:
+            total += cf / ((1.0 + rate) ** t)
+        return total
+
+    lo, hi = -0.95, 10.0
+    f_lo, f_hi = _npv(lo), _npv(hi)
+    if f_lo * f_hi > 0:
+        return None
+    for _ in range(60):
+        mid = 0.5 * (lo + hi)
+        f_mid = _npv(mid)
+        if abs(f_mid) < 1e-6 or abs(hi - lo) < 1e-7:
+            return round(mid * 100.0, 2)
+        if f_lo * f_mid <= 0:
+            hi, f_hi = mid, f_mid
+        else:
+            lo, f_lo = mid, f_mid
+    return round(0.5 * (lo + hi) * 100.0, 2)
+
+
+def _compute_twr_for_history(
+    conn: sqlite3.Connection,
+    points: List[Dict[str, Any]],
+) -> Tuple[Optional[float], Optional[float], float]:
+    if not points:
+        return None, None, 0.0
+    d_start = str(points[0]["date"])[:10]
+    d_end = str(points[-1]["date"])[:10]
+    cf_by_date: Dict[str, float] = {}
+    net_cf = 0.0
+    try:
+        rows = conn.execute(
+            """
+            SELECT SUBSTR(created_at, 1, 10) AS dt, action, cash_delta
+            FROM portfolio_transactions
+            WHERE UPPER(action) IN ('DEPOSIT', 'WITHDRAW', 'WITHDRAWAL', 'CASH_IN', 'CASH_OUT')
+              AND SUBSTR(created_at, 1, 10) > ?
+              AND SUBSTR(created_at, 1, 10) <= ?
+            """,
+            (d_start, d_end),
+        ).fetchall()
+        for r in rows:
+            dt = str(r["dt"] or "")[:10]
+            delta = float(r["cash_delta"] or 0.0)
+            cf_by_date[dt] = cf_by_date.get(dt, 0.0) + delta
+            net_cf += delta
+    except Exception:
+        pass
+    return compute_twr_pct(points, cf_by_date), compute_mwr_irr_pct(points, cf_by_date), round(net_cf, 2)
+
+
+# Built-in approximate look-through weights (%) for major US ETFs
+_ETF_LOOKTHROUGH_MAP: Dict[str, Dict[str, Any]] = {
+    "SPY": {"name": "SPDR S&P 500 ETF", "holdings": {"AAPL": ("Apple", 7.0, "Technology"), "MSFT": ("Microsoft", 6.5, "Technology"), "NVDA": ("NVIDIA", 6.2, "Technology"), "AMZN": ("Amazon", 3.8, "Consumer Cyclical"), "META": ("Meta", 2.5, "Communication Services"), "GOOGL": ("Alphabet", 2.1, "Communication Services"), "AVGO": ("Broadcom", 1.8, "Technology"), "BRK.B": ("Berkshire Hathaway", 1.7, "Financial Services"), "TSLA": ("Tesla", 1.6, "Consumer Cyclical"), "JPM": ("JPMorgan Chase", 1.5, "Financial Services")}},
+    "VOO": {"name": "Vanguard S&P 500 ETF", "holdings": {"AAPL": ("Apple", 7.0, "Technology"), "MSFT": ("Microsoft", 6.5, "Technology"), "NVDA": ("NVIDIA", 6.2, "Technology"), "AMZN": ("Amazon", 3.8, "Consumer Cyclical"), "META": ("Meta", 2.5, "Communication Services"), "GOOGL": ("Alphabet", 2.1, "Communication Services"), "AVGO": ("Broadcom", 1.8, "Technology"), "BRK.B": ("Berkshire Hathaway", 1.7, "Financial Services"), "TSLA": ("Tesla", 1.6, "Consumer Cyclical"), "JPM": ("JPMorgan Chase", 1.5, "Financial Services")}},
+    "IVV": {"name": "iShares Core S&P 500 ETF", "holdings": {"AAPL": ("Apple", 7.0, "Technology"), "MSFT": ("Microsoft", 6.5, "Technology"), "NVDA": ("NVIDIA", 6.2, "Technology"), "AMZN": ("Amazon", 3.8, "Consumer Cyclical"), "META": ("Meta", 2.5, "Communication Services"), "GOOGL": ("Alphabet", 2.1, "Communication Services"), "AVGO": ("Broadcom", 1.8, "Technology"), "BRK.B": ("Berkshire Hathaway", 1.7, "Financial Services"), "TSLA": ("Tesla", 1.6, "Consumer Cyclical"), "JPM": ("JPMorgan Chase", 1.5, "Financial Services")}},
+    "VTI": {"name": "Vanguard Total Stock Market ETF", "holdings": {"AAPL": ("Apple", 6.2, "Technology"), "MSFT": ("Microsoft", 5.8, "Technology"), "NVDA": ("NVIDIA", 5.5, "Technology"), "AMZN": ("Amazon", 3.4, "Consumer Cyclical"), "META": ("Meta", 2.2, "Communication Services"), "GOOGL": ("Alphabet", 1.9, "Communication Services"), "AVGO": ("Broadcom", 1.6, "Technology"), "BRK.B": ("Berkshire Hathaway", 1.5, "Financial Services"), "TSLA": ("Tesla", 1.4, "Consumer Cyclical"), "JPM": ("JPMorgan Chase", 1.3, "Financial Services")}},
+    "QQQ": {"name": "Invesco QQQ Trust", "holdings": {"AAPL": ("Apple", 9.0, "Technology"), "MSFT": ("Microsoft", 8.2, "Technology"), "NVDA": ("NVIDIA", 8.1, "Technology"), "AVGO": ("Broadcom", 5.0, "Technology"), "AMZN": ("Amazon", 5.4, "Consumer Cyclical"), "META": ("Meta", 4.6, "Communication Services"), "COST": ("Costco", 2.8, "Consumer Defensive"), "TSLA": ("Tesla", 3.2, "Consumer Cyclical"), "NFLX": ("Netflix", 2.4, "Communication Services"), "GOOGL": ("Alphabet", 2.6, "Communication Services")}},
+    "QQQM": {"name": "Invesco Nasdaq 100 ETF", "holdings": {"AAPL": ("Apple", 9.0, "Technology"), "MSFT": ("Microsoft", 8.2, "Technology"), "NVDA": ("NVIDIA", 8.1, "Technology"), "AVGO": ("Broadcom", 5.0, "Technology"), "AMZN": ("Amazon", 5.4, "Consumer Cyclical"), "META": ("Meta", 4.6, "Communication Services"), "COST": ("Costco", 2.8, "Consumer Defensive"), "TSLA": ("Tesla", 3.2, "Consumer Cyclical"), "NFLX": ("Netflix", 2.4, "Communication Services"), "GOOGL": ("Alphabet", 2.6, "Communication Services")}},
+    "XLK": {"name": "Technology Select Sector SPDR", "holdings": {"MSFT": ("Microsoft", 21.0, "Technology"), "AAPL": ("Apple", 20.5, "Technology"), "NVDA": ("NVIDIA", 19.5, "Technology"), "AVGO": ("Broadcom", 4.8, "Technology"), "CRM": ("Salesforce", 2.8, "Technology"), "ORCL": ("Oracle", 2.7, "Technology"), "AMD": ("AMD", 2.5, "Technology"), "ADBE": ("Adobe", 2.2, "Technology")}},
+    "VGT": {"name": "Vanguard Info Tech ETF", "holdings": {"AAPL": ("Apple", 16.5, "Technology"), "MSFT": ("Microsoft", 15.0, "Technology"), "NVDA": ("NVIDIA", 14.2, "Technology"), "AVGO": ("Broadcom", 4.6, "Technology"), "CRM": ("Salesforce", 2.2, "Technology"), "ORCL": ("Oracle", 2.1, "Technology"), "AMD": ("AMD", 2.0, "Technology")}},
+    "SOXX": {"name": "iShares Semiconductor ETF", "holdings": {"AVGO": ("Broadcom", 8.8, "Technology"), "NVDA": ("NVIDIA", 8.5, "Technology"), "AMD": ("AMD", 7.8, "Technology"), "QCOM": ("Qualcomm", 7.2, "Technology"), "TXN": ("Texas Instruments", 6.5, "Technology"), "MU": ("Micron", 5.5, "Technology"), "INTC": ("Intel", 4.2, "Technology"), "AMAT": ("Applied Materials", 4.1, "Technology")}},
+    "SMH": {"name": "VanEck Semiconductor ETF", "holdings": {"NVDA": ("NVIDIA", 20.0, "Technology"), "TSM": ("TSMC", 12.5, "Technology"), "AVGO": ("Broadcom", 8.5, "Technology"), "AMD": ("AMD", 5.2, "Technology"), "ASML": ("ASML", 4.8, "Technology"), "QCOM": ("Qualcomm", 4.6, "Technology"), "MU": ("Micron", 4.5, "Technology")}},
+    "SCHD": {"name": "Schwab U.S. Dividend Equity ETF", "holdings": {"ABBV": ("AbbVie", 4.5, "Healthcare"), "HD": ("Home Depot", 4.3, "Consumer Cyclical"), "BLK": ("BlackRock", 4.2, "Financial Services"), "KO": ("Coca-Cola", 4.1, "Consumer Defensive"), "TXN": ("Texas Instruments", 4.0, "Technology"), "CSCO": ("Cisco", 3.9, "Technology"), "PEP": ("PepsiCo", 3.8, "Consumer Defensive"), "CVX": ("Chevron", 3.7, "Energy")}},
+    "DIA": {"name": "SPDR Dow Jones Industrial ETF", "holdings": {"GS": ("Goldman Sachs", 8.5, "Financial Services"), "UNH": ("UnitedHealth", 7.5, "Healthcare"), "MSFT": ("Microsoft", 6.8, "Technology"), "HD": ("Home Depot", 6.0, "Consumer Cyclical"), "CAT": ("Caterpillar", 5.6, "Industrials"), "SHW": ("Sherwin-Williams", 5.2, "Basic Materials"), "V": ("Visa", 4.8, "Financial Services")}},
+    "XLF": {"name": "Financial Select Sector SPDR", "holdings": {"BRK.B": ("Berkshire Hathaway", 13.5, "Financial Services"), "JPM": ("JPMorgan Chase", 10.5, "Financial Services"), "V": ("Visa", 8.0, "Financial Services"), "MA": ("Mastercard", 6.5, "Financial Services"), "BAC": ("Bank of America", 4.5, "Financial Services"), "WFC": ("Wells Fargo", 3.8, "Financial Services")}},
+    "XLV": {"name": "Health Care Select Sector SPDR", "holdings": {"LLY": ("Eli Lilly", 12.5, "Healthcare"), "UNH": ("UnitedHealth", 9.5, "Healthcare"), "JNJ": ("Johnson & Johnson", 7.2, "Healthcare"), "ABBV": ("AbbVie", 6.2, "Healthcare"), "MRK": ("Merck", 5.2, "Healthcare"), "TMO": ("Thermo Fisher", 4.5, "Healthcare")}},
+    "XLE": {"name": "Energy Select Sector SPDR", "holdings": {"XOM": ("Exxon Mobil", 23.0, "Energy"), "CVX": ("Chevron", 15.5, "Energy"), "COP": ("ConocoPhillips", 7.5, "Energy"), "EOG": ("EOG Resources", 5.0, "Energy"), "SLB": ("Schlumberger", 4.5, "Energy")}},
+}
+
+
+def get_portfolio_xray(conn: sqlite3.Connection) -> Dict[str, Any]:
+    """Compute ETF look-through combined stock/sector exposure and overlap warnings."""
+    summary = get_portfolio_summary(conn)
+    total_val = float(summary.get("total_value") or 0.0)
+    holdings = summary.get("holdings") or []
+
+    combined_stocks: Dict[str, Dict[str, Any]] = {}
+    combined_sectors: Dict[str, Dict[str, Any]] = {}
+    etfs_analyzed: List[Dict[str, Any]] = []
+
+    def _touch_stock(sym: str, name: str, sector: str, direct_pct: float, indirect_pct: float, src: str) -> None:
+        entry = combined_stocks.setdefault(
+            sym,
+            {
+                "symbol": sym,
+                "name": name or sym,
+                "sector": sector or "Other",
+                "direct_pct": 0.0,
+                "etf_indirect_pct": 0.0,
+                "sources": set(),
+            },
+        )
+        entry["direct_pct"] += direct_pct
+        entry["etf_indirect_pct"] += indirect_pct
+        if name and entry["name"] == sym:
+            entry["name"] = name
+        if sector and entry["sector"] == "Other":
+            entry["sector"] = sector
+        entry["sources"].add(src)
+
+    def _touch_sector(sector: str, direct_pct: float, indirect_pct: float) -> None:
+        key = sector or "Other"
+        se = combined_sectors.setdefault(
+            key, {"sector": key, "direct_pct": 0.0, "etf_indirect_pct": 0.0}
+        )
+        se["direct_pct"] += direct_pct
+        se["etf_indirect_pct"] += indirect_pct
+
+    for h in holdings:
+        sym = str(h.get("symbol") or "").upper()
+        val = float(h.get("market_value") or 0.0)
+        w_pct = (val / total_val * 100.0) if total_val > 0 else 0.0
+        name = str(h.get("name") or sym)
+        sector = str(h.get("sector") or "Other")
+
+        etf_info = _ETF_LOOKTHROUGH_MAP.get(sym)
+        if etf_info:
+            covered = 0.0
+            for c_sym, (c_name, c_wt, c_sec) in etf_info["holdings"].items():
+                covered += float(c_wt)
+                ind_pct = w_pct * (float(c_wt) / 100.0)
+                _touch_stock(c_sym, c_name, c_sec, 0.0, ind_pct, f"via {sym}")
+                _touch_sector(c_sec, 0.0, ind_pct)
+            rem = max(0.0, 100.0 - covered)
+            if rem > 0.1:
+                _touch_sector("ETF Other / Unmapped", 0.0, w_pct * (rem / 100.0))
+            etfs_analyzed.append(
+                {
+                    "symbol": sym,
+                    "name": etf_info["name"],
+                    "portfolio_weight_pct": round(w_pct, 2),
+                    "value_usd": round(val, 2),
+                    "lookthrough_coverage_pct": round(min(100.0, covered), 1),
+                    "top_holdings_count": len(etf_info["holdings"]),
+                }
+            )
+        else:
+            _touch_stock(sym, name, sector, w_pct, 0.0, "Direct")
+            _touch_sector(sector, w_pct, 0.0)
+
+    stocks_list = []
+    overlap_warnings: List[Dict[str, Any]] = []
+    for entry in combined_stocks.values():
+        d_pct = round(entry["direct_pct"], 2)
+        i_pct = round(entry["etf_indirect_pct"], 2)
+        t_pct = round(d_pct + i_pct, 2)
+        row = {
+            "symbol": entry["symbol"],
+            "name": entry["name"],
+            "sector": entry["sector"],
+            "direct_pct": d_pct,
+            "etf_indirect_pct": i_pct,
+            "total_pct": t_pct,
+            "total_usd": round(total_val * (t_pct / 100.0), 2),
+            "sources": sorted(entry["sources"]),
+        }
+        stocks_list.append(row)
+        if t_pct >= 10.0:
+            overlap_warnings.append(
+                {
+                    "symbol": row["symbol"],
+                    "severity": "high" if t_pct >= 15.0 else "medium",
+                    "message": f"{row['symbol']} true combined exposure is {t_pct:.1f}% ({d_pct:.1f}% direct + {i_pct:.1f}% via ETFs).",
+                }
+            )
+        elif d_pct >= 1.0 and i_pct >= 0.5:
+            overlap_warnings.append(
+                {
+                    "symbol": row["symbol"],
+                    "severity": "low",
+                    "message": f"{row['symbol']} overlaps direct ({d_pct:.1f}%) and ETF ({i_pct:.1f}%) holdings.",
+                }
+            )
+
+    stocks_list.sort(key=lambda x: -x["total_pct"])
+    sectors_list = sorted(
+        [
+            {
+                "sector": se["sector"],
+                "direct_pct": round(se["direct_pct"], 2),
+                "etf_indirect_pct": round(se["etf_indirect_pct"], 2),
+                "total_pct": round(se["direct_pct"] + se["etf_indirect_pct"], 2),
+            }
+            for se in combined_sectors.values()
+        ],
+        key=lambda x: -x["total_pct"],
+    )
+    return {
+        "total_value": round(total_val, 2),
+        "etfs_analyzed": etfs_analyzed,
+        "combined_top_stocks": stocks_list[:15],
+        "combined_sectors": sectors_list,
+        "overlap_warnings": overlap_warnings,
     }
 
 

@@ -267,6 +267,16 @@ def init_photos_db(root: Optional[Path] = None) -> Path:
                     FOREIGN KEY (photo_id) REFERENCES photos(id) ON DELETE CASCADE
                 );
 
+                CREATE TABLE IF NOT EXISTS photo_album_shares (
+                    token TEXT PRIMARY KEY,
+                    album_id INTEGER NOT NULL,
+                    label TEXT NOT NULL DEFAULT '',
+                    expires_at TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    revoked INTEGER NOT NULL DEFAULT 0,
+                    FOREIGN KEY (album_id) REFERENCES photo_albums(id) ON DELETE CASCADE
+                );
+
                 CREATE INDEX IF NOT EXISTS idx_photo_faces_photo
                     ON photo_faces(photo_id);
                 CREATE INDEX IF NOT EXISTS idx_photo_faces_person
@@ -420,9 +430,50 @@ def row_to_photo_item(row: sqlite3.Row) -> Dict[str, Any]:
         "trash_reason": str(row["trash_reason"] or "") if "trash_reason" in keys else "",
         "auto_cull_exempt": bool(row["auto_cull_exempt"]) if "auto_cull_exempt" in keys else False,
         "thumb_version": int(row["thumb_version"] or 1),
+        "people_names": [],
         "created_at": str(row["created_at"]),
         "updated_at": str(row["updated_at"]),
     }
+
+
+def attach_people_names(conn: sqlite3.Connection, items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Populate deduplicated visible named people onto serialized PhotoItem dicts in one query."""
+    if not items:
+        return items
+    pids = [int(it["id"]) for it in items if it.get("id") is not None]
+    if not pids:
+        return items
+    by_photo: Dict[int, List[str]] = {}
+    seen_lower: Dict[int, set[str]] = {}
+    for start in range(0, len(pids), 500):
+        chunk = pids[start : start + 500]
+        ph = ",".join("?" for _ in chunk)
+        rows = conn.execute(
+            f"""
+            SELECT pf.photo_id, TRIM(pp.name) AS pname
+            FROM photo_faces pf
+            JOIN photo_people pp ON pp.id = pf.person_id
+            WHERE pf.photo_id IN ({ph})
+              AND pp.hidden = 0
+              AND TRIM(pp.name) != ''
+            ORDER BY pf.confidence DESC, pf.id ASC
+            """,
+            chunk,
+        ).fetchall()
+        for r in rows:
+            pid = int(r["photo_id"])
+            nm = str(r["pname"] or "").strip()
+            if not nm:
+                continue
+            low = nm.lower()
+            s = seen_lower.setdefault(pid, set())
+            if low not in s:
+                s.add(low)
+                by_photo.setdefault(pid, []).append(nm)
+    for it in items:
+        pid = int(it["id"]) if it.get("id") is not None else -1
+        it["people_names"] = by_photo.get(pid, [])
+    return items
 
 
 def list_albums(conn: sqlite3.Connection) -> List[Dict[str, Any]]:

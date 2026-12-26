@@ -3329,6 +3329,18 @@ export function handleStocksDemoRequest(req: DemoParsedRequest): unknown | undef
         : [],
     };
   }
+  const memoStatusMatch = path.match(/^\/api\/ai\/memo\/([^/]+)\/status$/);
+  if (memoStatusMatch) {
+    const sym = decodeURIComponent(memoStatusMatch[1]).toUpperCase();
+    const lens = String(query.get("lens") || "balanced");
+    return {
+      symbol: sym,
+      lens,
+      running: false,
+      started_at: null,
+      elapsed_sec: null,
+    };
+  }
   const memoMatch = path.match(/^\/api\/ai\/memo\/([^/]+)$/);
   if (memoMatch) {
     const sym = decodeURIComponent(memoMatch[1]).toUpperCase();
@@ -3676,6 +3688,23 @@ export function handleStocksDemoRequest(req: DemoParsedRequest): unknown | undef
       company_profile: { company_name: stock.name, description: stock.top_reasons[0], sector: stock.sector, industry: stock.industry, website: "https://example.com", headquarters: "United States", exchange: "NASDAQ", officers: [], gross_margin: 0.62, operating_margin: 0.35, roe: 0.32 },
     };
     return detail;
+  }
+
+  if (path === "/api/portfolio/xray" && method === "GET") {
+    return {
+      total_value: 500_000,
+      etfs_analyzed: [{ symbol: "QQQ", name: "Invesco QQQ Trust", portfolio_weight_pct: 20.0, value_usd: 100_000, lookthrough_coverage_pct: 53.0, top_holdings_count: 10 }],
+      combined_top_stocks: [
+        { symbol: "NVDA", name: "NVIDIA", sector: "Technology", direct_pct: 10.2, etf_indirect_pct: 1.6, total_pct: 11.8, total_usd: 59_000, sources: ["Direct", "via QQQ"] },
+        { symbol: "MSFT", name: "Microsoft", sector: "Technology", direct_pct: 7.4, etf_indirect_pct: 1.6, total_pct: 9.0, total_usd: 45_000, sources: ["Direct", "via QQQ"] },
+        { symbol: "AAPL", name: "Apple", sector: "Technology", direct_pct: 0.0, etf_indirect_pct: 1.8, total_pct: 1.8, total_usd: 9_000, sources: ["via QQQ"] },
+      ],
+      combined_sectors: [
+        { sector: "Technology", direct_pct: 32.0, etf_indirect_pct: 5.5, total_pct: 37.5 },
+        { sector: "Healthcare", direct_pct: 12.0, etf_indirect_pct: 0.0, total_pct: 12.0 },
+      ],
+      overlap_warnings: [{ symbol: "NVDA", severity: "medium", message: "NVDA true combined exposure is 11.8% (10.2% direct + 1.6% via ETFs)." }],
+    };
   }
 
   return undefined;

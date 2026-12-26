@@ -1,8 +1,9 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { Activity, Bookmark, Play, Sparkles, Star, Trash2, Trophy, Tv } from "lucide-react";
+import { Activity, Award, Bookmark, Play, Sparkles, Star, Trash2, Trophy, Tv } from "lucide-react";
 import { FolderTabShell } from "../../../core/components/FolderTabBar";
 import { openStreamWindow, serviceBadgeCls, serviceLabel, serviceWebUrl, watchroomApi } from "../api";
 import { GameCenterModal } from "../components/GameCenterModal";
+import { WatchWrappedPanel } from "../components/WatchWrappedPanel";
 import type { QueueItem, SubscriptionItem, TonightResponse, TvDeviceItem } from "../types";
 
 function formatQueueDateOrYear(raw?: string | null): string | null {
@@ -51,6 +52,7 @@ export const QueuePage: React.FC<Props> = ({
     league: string;
     eventId: string;
   } | null>(null);
+  const [wrappedOpen, setWrappedOpen] = useState(false);
 
   const loadQueue = useCallback(async () => {
     setLoading(true);
@@ -273,9 +275,19 @@ export const QueuePage: React.FC<Props> = ({
           { id: "completed", label: "Completed" },
         ]}
         rightSlot={
-          <span className="text-[11px] font-mono text-slate-400 tabular-nums">
-            {visible.length} title{visible.length === 1 ? "" : "s"}
-          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setWrappedOpen(true)}
+              className="px-2.5 py-1 rounded-lg bg-violet-500/15 hover:bg-violet-500/25 border border-violet-500/35 text-violet-200 text-[11px] font-semibold inline-flex items-center gap-1 transition"
+            >
+              <Award className="w-3.5 h-3.5" />
+              Wrapped &amp; $/mo
+            </button>
+            <span className="text-[11px] font-mono text-slate-400 tabular-nums">
+              {visible.length} title{visible.length === 1 ? "" : "s"}
+            </span>
+          </div>
         }
       />
 
@@ -478,6 +490,11 @@ export const QueuePage: React.FC<Props> = ({
         activeTv={activeTv}
         onClose={() => setSelectedGame(null)}
         onQueueChanged={onQueueChanged}
+      />
+      <WatchWrappedPanel
+        open={wrappedOpen}
+        onClose={() => setWrappedOpen(false)}
+        onSubscriptionsChanged={onQueueChanged}
       />
     </div>
   );

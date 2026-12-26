@@ -20,7 +20,9 @@ import {
 import { photoMediaUrl, photosApi, photoThumbUrl } from "../../photos/api";
 import type { PhotoItem, TripPhotoMatchesResponse } from "../../photos/types";
 import { tripsApi } from "../api";
+import { FolderTabShell } from "../../../core/components/FolderTabBar";
 import { BeenThereMap } from "../components/BeenThereMap";
+import { TravelFootprintView } from "../components/TravelFootprintView";
 import type { TripIdeaRecord, TripSummaryRecord, UsCityItem } from "../types";
 
 interface Props {
@@ -44,6 +46,7 @@ export const ScrapbookPage: React.FC<Props> = ({
   onOpenItinerary,
 }) => {
   const [bucketIdeas, setBucketIdeas] = useState<TripIdeaRecord[]>([]);
+  const [subTab, setSubTab] = useState<"scrapbooks" | "footprint">("scrapbooks");
   const [showBucketPins, setShowBucketPins] = useState(false);
   const [selectedTripId, setSelectedTripId] = useState<number | null>(null);
 
@@ -343,6 +346,20 @@ export const ScrapbookPage: React.FC<Props> = ({
 
   return (
     <div className="space-y-4 text-xs">
+      <FolderTabShell
+        accent="emerald"
+        ariaLabel="Scrapbook view"
+        activeTab={subTab}
+        onTabChange={(id) => setSubTab(id as "scrapbooks" | "footprint")}
+        tabs={[
+          { id: "scrapbooks", label: "Scrapbooks", icon: <BookOpen className="w-3.5 h-3.5" /> },
+          { id: "footprint", label: "Travel Footprint", icon: <MapPin className="w-3.5 h-3.5" /> },
+        ]}
+      />
+      {subTab === "footprint" ? (
+        <TravelFootprintView onOpenItinerary={onOpenItinerary} />
+      ) : (
+      <>
       <datalist id="wayfinder-scrapbook-cities">
         {usCities.map((c) => (
           <option key={`${c.city}-${c.state}`} value={`${c.city}, ${c.state}`} />
@@ -1057,6 +1074,8 @@ export const ScrapbookPage: React.FC<Props> = ({
             </div>
           </div>
         </div>
+      )}
+      </>
       )}
     </div>
   );

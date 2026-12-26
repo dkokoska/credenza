@@ -1186,6 +1186,7 @@ _ALLOWED_TTS_VOICES = {
     "aoede": "Aoede",
     "orus": "Orus",
 }
+_MAX_BRIEFING_AUDIO_ENTRIES = 4
 _BRIEFING_AUDIO_CACHE: Dict[Tuple[str, str, str, str], Tuple[bytes, str]] = {}
 
 
@@ -1341,8 +1342,14 @@ def synthesize_daily_briefing_audio(
         voice=norm_voice,
         style="measured, warm morning news anchor tone",
     )
-    if len(_BRIEFING_AUDIO_CACHE) >= 24:
-        _BRIEFING_AUDIO_CACHE.clear()
+    stale_keys = [k for k in _BRIEFING_AUDIO_CACHE if k[0] != date_et]
+    for k in stale_keys:
+        _BRIEFING_AUDIO_CACHE.pop(k, None)
+    while (
+        len(_BRIEFING_AUDIO_CACHE) >= _MAX_BRIEFING_AUDIO_ENTRIES
+        and cache_key not in _BRIEFING_AUDIO_CACHE
+    ):
+        _BRIEFING_AUDIO_CACHE.pop(next(iter(_BRIEFING_AUDIO_CACHE)), None)
     _BRIEFING_AUDIO_CACHE[cache_key] = (wav_bytes, str(model_used))
     return {
         "wav_bytes": wav_bytes,

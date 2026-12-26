@@ -251,6 +251,59 @@ def init_sitroom_schema(conn: sqlite3.Connection) -> None:
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_sitroom_acled_country_week ON sitroom_acled_weekly(country, week DESC)"
     )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS sitroom_signal_baselines (
+            theater TEXT NOT NULL,
+            stream_key TEXT NOT NULL,
+            sample_count INTEGER NOT NULL DEFAULT 0,
+            mean REAL NOT NULL DEFAULT 0.0,
+            m2 REAL NOT NULL DEFAULT 0.0,
+            last_value REAL NOT NULL DEFAULT 0.0,
+            last_updated_at TEXT NOT NULL,
+            PRIMARY KEY (theater, stream_key)
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS sitroom_cases (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            title TEXT NOT NULL,
+            theater TEXT NOT NULL DEFAULT 'global',
+            status TEXT NOT NULL DEFAULT 'active',
+            summary TEXT NOT NULL DEFAULT '',
+            notes TEXT NOT NULL DEFAULT '',
+            ai_brief_json TEXT NOT NULL DEFAULT '',
+            ai_model TEXT NOT NULL DEFAULT '',
+            ai_generated_at TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS sitroom_case_items (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            case_id INTEGER NOT NULL REFERENCES sitroom_cases(id) ON DELETE CASCADE,
+            item_type TEXT NOT NULL DEFAULT 'article',
+            title TEXT NOT NULL,
+            subtitle TEXT NOT NULL DEFAULT '',
+            url TEXT NOT NULL DEFAULT '',
+            source TEXT NOT NULL DEFAULT '',
+            theater TEXT NOT NULL DEFAULT 'global',
+            severity TEXT NOT NULL DEFAULT 'moderate',
+            occurred_at TEXT NOT NULL DEFAULT '',
+            metadata_json TEXT NOT NULL DEFAULT '{}',
+            analyst_note TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_sitroom_case_items_case ON sitroom_case_items(case_id, created_at DESC)"
+    )
 
     now = datetime.now(timezone.utc).isoformat()
     feed_cnt = conn.execute("SELECT COUNT(*) AS cnt FROM sitroom_rss_feeds").fetchone()["cnt"]

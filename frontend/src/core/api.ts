@@ -387,6 +387,75 @@ export const coreApi = {
       body: JSON.stringify({ url, force }),
       timeoutMs: 45_000,
     }),
+  omnisearch: (q: string, limit = 24) =>
+    request<import("./types").OmnisearchResponse>(
+      `/api/system/search?q=${encodeURIComponent(q)}&limit=${limit}`
+    ),
+  runQuickAction: (action: string, payload: Record<string, unknown> = {}) =>
+    request<import("./types").QuickActionResponse>("/api/system/quick-action", {
+      method: "POST",
+      body: JSON.stringify({ action, payload }),
+      timeoutMs: 60_000,
+    }),
+  listClips: (opts?: { q?: string; app?: string; archived?: boolean; limit?: number }) => {
+    const qs = new URLSearchParams();
+    if (opts?.q) qs.set("q", opts.q);
+    if (opts?.app && opts.app !== "all") qs.set("app", opts.app);
+    if (opts?.archived) qs.set("archived", "true");
+    if (opts?.limit) qs.set("limit", String(opts.limit));
+    return request<{ clips: import("./types").ClipItem[]; count: number }>(
+      `/api/system/clips${qs.toString() ? `?${qs.toString()}` : ""}`
+    );
+  },
+  createClip: (payload: { url?: string; note?: string; title?: string; tags?: string[] }) =>
+    request<import("./types").ClipItem>("/api/system/clips", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  routeClip: (clipId: number, targetApp: string, dossierId?: number) =>
+    request<import("./types").ClipRouteResponse>(`/api/system/clips/${clipId}/route`, {
+      method: "POST",
+      body: JSON.stringify({ target_app: targetApp, ...(dossierId ? { dossier_id: dossierId } : {}) }),
+    }),
+  updateClip: (
+    clipId: number,
+    payload: { note?: string; title?: string; tags?: string[]; archived?: boolean }
+  ) =>
+    request<import("./types").ClipItem>(`/api/system/clips/${clipId}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+  deleteClip: (clipId: number) =>
+    request<{ ok: boolean; id: number }>(`/api/system/clips/${clipId}`, {
+      method: "DELETE",
+    }),
+  getBackupStatus: () =>
+    request<import("./types").BackupVaultStatusResponse>("/api/system/backups"),
+  runBackup: (payload?: { include_catalogs?: boolean; run_rsync?: boolean }) =>
+    request<import("./types").BackupSnapshotSummary>("/api/system/backups/run", {
+      method: "POST",
+      body: JSON.stringify(payload ?? {}),
+      timeoutMs: 180_000,
+    }),
+  verifyBackup: (snapshotId: string) =>
+    request<import("./types").BackupVerifyResponse>(
+      `/api/system/backups/verify/${encodeURIComponent(snapshotId)}`,
+      { method: "POST", timeoutMs: 180_000 }
+    ),
+  updateBackupConfig: (payload: Partial<import("./types").BackupVaultConfig>) =>
+    request<import("./types").BackupVaultConfig>("/api/system/backups/config", {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+  deleteBackup: (snapshotId: string) =>
+    request<{ ok: boolean; snapshot_id: string }>(
+      `/api/system/backups/${encodeURIComponent(snapshotId)}`,
+      { method: "DELETE" }
+    ),
+  getMcpConfig: () =>
+    request<import("./types").McpConfigResponse>("/api/system/mcp-config"),
+  getAtlasScraperStatus: () =>
+    request<import("./types").AtlasScraperHealthResponse>("/api/system/atlas-scraper/status"),
 };
 
 export function notifyAlphaLockChanged(status?: AlphaLockStatus): void {

@@ -9,6 +9,7 @@ import {
   FolderPlus,
   GraduationCap,
   Heart,
+  Layers,
   Link2,
   Loader2,
   Minus,
@@ -42,6 +43,8 @@ import type {
   PolishRecipeDraft,
   RecipeDraft,
   RecipeItem,
+  RecipePantryCheckResponse,
+  SimilarRecipeMatch,
 } from "../types";
 import {
   buildYouTubeEmbedUrl,
@@ -83,9 +86,8 @@ export const RecipeVaultPage: React.FC<Props> = ({
   const [cuisine, setCuisine] = useState("all");
   const [sourceFilter, setSourceFilter] = useState("all");
   const [favoriteOnly, setFavoriteOnly] = useState(false);
-  const [maxMinutes, setMaxMinutes] = useState("");
-  const [maxCalories, setMaxCalories] = useState("");
-  const [minProtein, setMinProtein] = useState("");
+  const [pantryReady, setPantryReady] = useState(false);
+  const [maxMissing, setMaxMissing] = useState<string>("2");
 
   // Stats, Enrichment, FLUX Batch & Collections
   const [libraryStats, setLibraryStats] = useState<ChefLibraryStats | null>(null);
@@ -105,6 +107,11 @@ export const RecipeVaultPage: React.FC<Props> = ({
 
   // Detail modal
   const [activeRecipe, setActiveRecipe] = useState<RecipeItem | null>(null);
+  const [pantryCheck, setPantryCheck] = useState<RecipePantryCheckResponse | null>(null);
+  const [similarRecipes, setSimilarRecipes] = useState<SimilarRecipeMatch[]>([]);
+  const [similarLoading, setSimilarLoading] = useState(false);
+  const similarSectionRef = useRef<HTMLDivElement | null>(null);
+  const scrollToSimilarPendingRef = useRef(false);
   const [recipeCollectionIds, setRecipeCollectionIds] = useState<number[]>([]);
   const [detailServings, setDetailServings] = useState(4);
   const [remixPrompt, setRemixPrompt] = useState("");
@@ -184,9 +191,8 @@ export const RecipeVaultPage: React.FC<Props> = ({
         quality_tier: isEditorialTier ? "editorial" : "all",
         source_domain: !isEditorialTier && sourceFilter !== "all" ? sourceFilter : "",
         favorite_only: favoriteOnly,
-        max_minutes: maxMinutes ? Number(maxMinutes) : null,
-        max_calories: maxCalories ? Number(maxCalories) : null,
-        min_protein: minProtein ? Number(minProtein) : null,
+        pantry_ready: pantryReady,
+        max_missing: pantryReady ? Number(maxMissing) : null,
         limit: VAULT_PAGE_STEP,
         offset: offsetVal,
       };
@@ -199,9 +205,8 @@ export const RecipeVaultPage: React.FC<Props> = ({
       cuisine,
       sourceFilter,
       favoriteOnly,
-      maxMinutes,
-      maxCalories,
-      minProtein,
+      pantryReady,
+      maxMissing,
     ]
   );
 
@@ -259,18 +264,40 @@ export const RecipeVaultPage: React.FC<Props> = ({
     setDetailError(null);
     setRemixDraft(null);
     setPolishDraft(null);
+    setPantryCheck(null);
+    setSimilarRecipes([]);
+    setSimilarLoading(true);
     setVideoStartSec(null);
     setShowAttachVideo(false);
-    const [full, cIds] = await Promise.all([
+    const [full, cIds, pCheck] = await Promise.all([
       chefApi.getRecipe(id),
       chefApi.getRecipeCollections(id).catch(() => ({ collection_ids: [] })),
+      chefApi.getRecipePantryCheck(id).catch(() => null),
     ]);
     setActiveRecipe(full);
+    setPantryCheck(pCheck);
     setRecipeCollectionIds(cIds.collection_ids || []);
     setDetailServings(full.servings || 4);
     const hasVid = Boolean(extractYouTubeVideoId(full.video_url || full.source_url));
     setShowRecipeVideo(hasVid);
     setAttachVideoInput(full.video_url || "");
+    chefApi
+      .getSimilarRecipes(id, 6)
+      .then((res) => {
+        setSimilarRecipes(res.similar || []);
+      })
+      .catch(() => {
+        setSimilarRecipes([]);
+      })
+      .finally(() => {
+        setSimilarLoading(false);
+        if (scrollToSimilarPendingRef.current) {
+          scrollToSimilarPendingRef.current = false;
+          window.setTimeout(() => {
+            similarSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+          }, 60);
+        }
+      });
   }, []);
 
   const urlRecipeId = useMemo(() => {
@@ -479,13 +506,24 @@ export const RecipeVaultPage: React.FC<Props> = ({
     }
   };
 
-  const handleAddToGroceries = async () => {
+  const handleAddToGroceries = async (missingOnly = true) => {
     if (!activeRecipe) return;
     setBusyDetail("groceries");
     setDetailError(null);
     try {
-      const res = await chefApi.addRecipeToGroceries(activeRecipe.id, detailServings);
-      setDetailNotice(`Added ${res.added_count} ingredients (${detailServings} servings) to Grocery List.`);
+      const res = await chefApi.addRecipeToGroceries(activeRecipe.id, detailServings, {
+        missing_only: missingOnly,
+      });
+      if (missingOnly) {
+        const skipped = res.skipped_pantry_count ?? 0;
+        setDetailNotice(
+          skipped > 0
+            ? `Added ${res.added_count} missing ingredient(s) to Grocery List (skipped ${skipped} already in Pantry/Staples).`
+            : `Added ${res.added_count} ingredient(s) (${detailServings} servings) to Grocery List.`
+        );
+      } else {
+        setDetailNotice(`Added all ${res.added_count} ingredients (${detailServings} servings) to Grocery List.`);
+      }
     } catch (err) {
       setDetailError(err instanceof Error ? err.message : "Failed adding groceries");
     } finally {
@@ -914,6 +952,31 @@ export const RecipeVaultPage: React.FC<Props> = ({
             <Heart className={`w-3.5 h-3.5 ${favoriteOnly ? "fill-rose-400" : ""}`} />
             Favorites
           </button>
+
+          <button
+            type="button"
+            onClick={() => setPantryReady((v) => !v)}
+            className={`px-2.5 py-1.5 rounded-xl text-xs border flex items-center gap-1 transition ${
+              pantryReady
+                ? "bg-emerald-500/15 border-emerald-500/45 text-emerald-300 font-semibold"
+                : "bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200"
+            }`}
+          >
+            <Check className="w-3.5 h-3.5" />
+            Pantry Ready
+          </button>
+
+          {pantryReady && (
+            <select
+              value={maxMissing}
+              onChange={(e) => setMaxMissing(e.target.value)}
+              className="px-2 py-1.5 rounded-xl bg-emerald-950/50 border border-emerald-500/35 text-xs text-emerald-200"
+            >
+              <option value="0">0 missing</option>
+              <option value="2">≤ 2 missing</option>
+              <option value="4">≤ 4 missing</option>
+            </select>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -943,42 +1006,6 @@ export const RecipeVaultPage: React.FC<Props> = ({
               </option>
             ))}
           </select>
-
-          <select
-            value={maxMinutes}
-            onChange={(e) => setMaxMinutes(e.target.value)}
-            className="px-2.5 py-1.5 rounded-xl bg-slate-900 border border-slate-800 text-xs text-slate-200"
-          >
-            <option value="">Any Time</option>
-            <option value="20">≤ 20 min</option>
-            <option value="30">≤ 30 min</option>
-            <option value="45">≤ 45 min</option>
-            <option value="60">≤ 60 min</option>
-            <option value="90">≤ 90 min</option>
-          </select>
-          <select
-            value={maxCalories}
-            onChange={(e) => setMaxCalories(e.target.value)}
-            className="px-2.5 py-1.5 rounded-xl bg-slate-900 border border-slate-800 text-xs text-slate-200"
-          >
-            <option value="">Any Calories</option>
-            <option value="400">≤ 400 kcal</option>
-            <option value="500">≤ 500 kcal</option>
-            <option value="600">≤ 600 kcal</option>
-            <option value="750">≤ 750 kcal</option>
-            <option value="900">≤ 900 kcal</option>
-          </select>
-          <select
-            value={minProtein}
-            onChange={(e) => setMinProtein(e.target.value)}
-            className="px-2.5 py-1.5 rounded-xl bg-slate-900 border border-slate-800 text-xs text-slate-200"
-          >
-            <option value="">Any Protein</option>
-            <option value="20">20g+ Protein</option>
-            <option value="30">30g+ Protein</option>
-            <option value="40">40g+ Protein</option>
-            <option value="50">50g+ Protein</option>
-          </select>
         </div>
       </div>
 
@@ -1005,6 +1032,13 @@ export const RecipeVaultPage: React.FC<Props> = ({
                 <RecipeVisualHeader
                   recipe={r}
                   heightClass="h-40"
+                  badgeText={
+                    r.pantry_match_pct != null
+                      ? r.pantry_missing_count === 0
+                        ? "Ready Now ✓"
+                        : `${r.pantry_match_pct}% · Need ${r.pantry_missing_count}`
+                      : undefined
+                  }
                   onToggleFavorite={handleToggleFav}
                   onGeneratePhoto={handleGeneratePhoto}
                   generatingPhoto={generatingPhotoId === r.id}
@@ -1051,6 +1085,20 @@ export const RecipeVaultPage: React.FC<Props> = ({
                   {r.servings} srv · Cooked {r.cook_count}×
                 </span>
                 <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      openedFromListRef.current = true;
+                      scrollToSimilarPendingRef.current = true;
+                      onNavigateHash(setHashQueryParam("#/chef/vault", { recipe: String(r.id) }));
+                    }}
+                    className="px-2 py-1.5 rounded-lg bg-slate-800/90 hover:bg-slate-700 border border-slate-700 text-slate-300 hover:text-orange-200 text-xs font-medium flex items-center gap-1 transition"
+                    title="Find similar recipes"
+                  >
+                    <Layers className="w-3.5 h-3.5" />
+                    Similar
+                  </button>
                   <button
                     type="button"
                     onClick={(e) => {
@@ -1230,14 +1278,43 @@ export const RecipeVaultPage: React.FC<Props> = ({
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={handleAddToGroceries}
-                  disabled={busyDetail === "groceries"}
-                  className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 flex items-center gap-1"
-                >
-                  <ShoppingCart className="w-3.5 h-3.5 text-orange-400" /> Add to Groceries
-                </button>
+                {pantryCheck ? (
+                  <div className="inline-flex items-center rounded-lg overflow-hidden border border-slate-700">
+                    <button
+                      type="button"
+                      onClick={() => void handleAddToGroceries(true)}
+                      disabled={busyDetail === "groceries" || pantryCheck.missing_count === 0}
+                      className={`px-3 py-1.5 text-xs flex items-center gap-1 font-semibold transition ${
+                        pantryCheck.missing_count === 0
+                          ? "bg-emerald-500/15 text-emerald-300 cursor-default"
+                          : "bg-slate-800 hover:bg-slate-700 text-slate-100"
+                      }`}
+                    >
+                      <ShoppingCart className="w-3.5 h-3.5 text-orange-400" />
+                      {pantryCheck.missing_count === 0
+                        ? "All in Kitchen ✓"
+                        : `Add Missing (${pantryCheck.missing_count})`}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleAddToGroceries(false)}
+                      disabled={busyDetail === "groceries"}
+                      className="px-2 py-1.5 bg-slate-900 hover:bg-slate-800 border-l border-slate-700 text-[11px] text-slate-400 hover:text-slate-200"
+                      title="Add all recipe ingredients (including items already in Pantry/Staples)"
+                    >
+                      All
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => void handleAddToGroceries(true)}
+                    disabled={busyDetail === "groceries"}
+                    className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 flex items-center gap-1"
+                  >
+                    <ShoppingCart className="w-3.5 h-3.5 text-orange-400" /> Add Missing
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => handleAddToHopper()}
@@ -1275,6 +1352,15 @@ export const RecipeVaultPage: React.FC<Props> = ({
                     <Sparkles className="w-3.5 h-3.5" />
                   )}
                   {generatingPhotoId === activeRecipe.id ? "Generating..." : "AI Dish Photo"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    similarSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "start" })
+                  }
+                  className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 flex items-center gap-1"
+                >
+                  <Layers className="w-3.5 h-3.5 text-amber-400" /> Similar
                 </button>
                 <button
                   type="button"
@@ -1380,9 +1466,24 @@ export const RecipeVaultPage: React.FC<Props> = ({
             {/* Two columns: Ingredients & Steps */}
             <div className="grid grid-cols-1 md:grid-cols-12 gap-5">
               <div className="md:col-span-5 space-y-2">
-                <h3 className="text-sm font-bold uppercase tracking-wider text-orange-300">
-                  Ingredients ({detailServings} srv)
-                </h3>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-sm font-bold uppercase tracking-wider text-orange-300">
+                    Ingredients ({detailServings} srv)
+                  </h3>
+                  {pantryCheck && pantryCheck.total_required > 0 && (
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border ${
+                        pantryCheck.missing_count === 0
+                          ? "bg-emerald-500/15 border-emerald-500/35 text-emerald-300"
+                          : "bg-amber-500/15 border-amber-500/35 text-amber-200"
+                      }`}
+                    >
+                      {pantryCheck.missing_count === 0
+                        ? `All ${pantryCheck.total_required} on hand ✓`
+                        : `Have ${pantryCheck.have_count}/${pantryCheck.total_required} · ${pantryCheck.missing_count} to buy`}
+                    </span>
+                  )}
+                </div>
                 <ul className="space-y-1.5 bg-slate-950/60 border border-slate-800 rounded-xl p-3.5 text-sm">
                   {activeRecipe.ingredients.map((ing, idx) => {
                     const scaled = scaleIngredientAmount(
@@ -1391,17 +1492,53 @@ export const RecipeVaultPage: React.FC<Props> = ({
                       detailServings
                     );
                     const amtStr = formatKitchenAmount(scaled);
+                    const checkRow = pantryCheck?.ingredients?.[idx];
+                    const isOwned = checkRow?.status === "pantry" || checkRow?.status === "staple";
+                    const locLabel =
+                      checkRow?.status === "pantry"
+                        ? checkRow.matched_location || "Pantry"
+                        : checkRow?.status === "staple"
+                        ? "Staple"
+                        : "";
                     return (
                       <li key={idx} className="flex items-start justify-between gap-2 text-slate-200">
-                        <span>
-                          {(amtStr || ing.unit) && (
-                            <span className="font-semibold text-orange-300 mr-1.5">
-                              {[amtStr, ing.unit].filter(Boolean).join(" ")}
-                            </span>
+                        <span className="flex items-start gap-1.5 min-w-0">
+                          {checkRow && (
+                            isOwned ? (
+                              <Check
+                                className="w-3.5 h-3.5 text-emerald-400 shrink-0 mt-1"
+                              />
+                            ) : (
+                              <span
+                                className="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0 mt-2 ml-1 mr-1"
+                                title="Not in Pantry"
+                              />
+                            )
                           )}
-                          {ing.item}
-                          {ing.prep && <span className="text-slate-400">, {ing.prep}</span>}
+                          <span>
+                            {(amtStr || ing.unit) && (
+                              <span className="font-semibold text-orange-300 mr-1.5">
+                                {[amtStr, ing.unit].filter(Boolean).join(" ")}
+                              </span>
+                            )}
+                            {ing.item}
+                            {ing.prep && <span className="text-slate-400">, {ing.prep}</span>}
+                          </span>
                         </span>
+                        {checkRow && (
+                          isOwned ? (
+                            <span
+                              title={checkRow.matched_item_name ? `Matched: ${checkRow.matched_item_name}` : locLabel}
+                              className="px-1.5 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/25 text-[10px] text-emerald-300 shrink-0"
+                            >
+                              {locLabel}
+                            </span>
+                          ) : !ing.optional ? (
+                            <span className="px-1.5 py-0.5 rounded bg-amber-500/10 border border-amber-500/25 text-[10px] text-amber-300 shrink-0">
+                              Buy
+                            </span>
+                          ) : null
+                        )}
                       </li>
                     );
                   })}
@@ -1464,6 +1601,67 @@ export const RecipeVaultPage: React.FC<Props> = ({
                   })}
                 </ol>
               </div>
+            </div>
+
+            {/* Similar Recipes */}
+            <div ref={similarSectionRef} className="border-t border-slate-800 pt-4 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-sm font-bold uppercase tracking-wider text-amber-300 flex items-center gap-1.5">
+                  <Layers className="w-4 h-4" /> Similar Dishes You Might Like
+                </h3>
+                {similarLoading && (
+                  <span className="text-[11px] text-slate-400 inline-flex items-center gap-1">
+                    <Loader2 className="w-3 h-3 animate-spin" /> Finding matches...
+                  </span>
+                )}
+              </div>
+              {similarLoading && similarRecipes.length === 0 ? (
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                  {[0, 1, 2].map((idx) => (
+                    <div
+                      key={idx}
+                      className="h-36 rounded-xl bg-slate-900/60 border border-slate-800 animate-pulse"
+                    />
+                  ))}
+                </div>
+              ) : similarRecipes.length === 0 ? (
+                <div className="text-xs text-slate-500">
+                  No close matches found in your library yet.
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                  {similarRecipes.map((sim) => (
+                    <button
+                      key={sim.recipe.id}
+                      type="button"
+                      onClick={() =>
+                        onNavigateHash(
+                          setHashQueryParam("#/chef/vault", { recipe: String(sim.recipe.id) })
+                        )
+                      }
+                      className="text-left rounded-xl overflow-hidden bg-slate-950/70 border border-slate-800 hover:border-orange-500/45 transition group flex flex-col"
+                    >
+                      <RecipeVisualHeader
+                        recipe={sim.recipe}
+                        heightClass="h-24"
+                        badgeText={
+                          sim.missing_count === 0
+                            ? "Ready Now ✓"
+                            : `Need ${sim.missing_count}`
+                        }
+                      />
+                      <div className="p-2.5 space-y-1 flex-1 flex flex-col justify-between">
+                        <div className="text-xs font-bold text-slate-100 group-hover:text-orange-300 line-clamp-2 leading-snug">
+                          {sim.recipe.title}
+                        </div>
+                        <div className="text-[11px] text-amber-200/85 line-clamp-1">
+                          {sim.reason}
+                        </div>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
 
             {/* AI Polish & Remix Bar */}

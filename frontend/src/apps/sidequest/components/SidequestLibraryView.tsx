@@ -24,6 +24,7 @@ import {
 } from "lucide-react";
 import { sidequestApi } from "../api";
 import { SidequestGameArt } from "./SidequestGameArt";
+import { SidequestExternalImportModal, SidequestWrappedModal } from "./SidequestExtrasModals";
 import type {
   SidequestAiOrganizeResponse,
   SidequestEnrichJobStatus,
@@ -88,6 +89,8 @@ export const SidequestLibraryView: React.FC<Props> = ({
   const [genres, setGenres] = useState<string[]>([]);
   const [franchises, setFranchises] = useState<string[]>([]);
   const [settings, setSettings] = useState<SidequestSteamSettings | null>(null);
+  const [extImportOpen, setExtImportOpen] = useState(false);
+  const [wrappedOpen, setWrappedOpen] = useState(false);
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -566,6 +569,28 @@ export const SidequestLibraryView: React.FC<Props> = ({
                 >
                   <Plus className="w-3.5 h-3.5 text-violet-400" />
                   <span>Add Non-Steam / Manual Game</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setExtImportOpen(true);
+                    setToolsOpen(false);
+                  }}
+                  className="w-full px-3 py-2 rounded-lg text-left hover:bg-slate-800/80 text-slate-200 flex items-center gap-2"
+                >
+                  <HardDrive className="w-3.5 h-3.5 text-emerald-400" />
+                  <span>Import GOG / Epic / Xbox</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setWrappedOpen(true);
+                    setToolsOpen(false);
+                  }}
+                  className="w-full px-3 py-2 rounded-lg text-left hover:bg-slate-800/80 text-slate-200 flex items-center gap-2"
+                >
+                  <Trophy className="w-3.5 h-3.5 text-amber-400" />
+                  <span>Gaming Wrapped &amp; Overlaps</span>
                 </button>
               </div>
             )}
@@ -1591,6 +1616,15 @@ export const SidequestLibraryView: React.FC<Props> = ({
           </div>
         </div>
       )}
+      <SidequestExternalImportModal
+        open={extImportOpen}
+        onClose={() => setExtImportOpen(false)}
+        onImported={() => {
+          void loadLibrary();
+          onGameAdded();
+        }}
+      />
+      <SidequestWrappedModal open={wrappedOpen} onClose={() => setWrappedOpen(false)} />
     </div>
   );
 };

@@ -288,6 +288,9 @@ def _parse_mil_air_payload(raw_list: List[Dict[str, Any]], now_iso: str) -> Dict
     by_theater: Dict[str, int] = {}
     by_role: Dict[str, int] = {}
     role_priority = {"recon": 0, "tanker": 1, "patrol": 2, "airlift": 3, "fighter": 4, "heli": 5, "other": 6}
+    non_adsb_types = {"mlat", "tisb_icao", "tisb_other", "mode_s", "adsr_icao"}
+    jam_cells: Dict[Tuple[float, float], Dict[str, Any]] = {}
+    gps_degraded_count = 0
 
     for ac in raw_list:
         if not isinstance(ac, dict):
@@ -307,10 +310,51 @@ def _parse_mil_air_payload(raw_list: List[Dict[str, Any]], now_iso: str) -> Dict
         alt_ft = _safe_int(raw_alt)
         speed_kt = _safe_float(ac.get("gs"))
         heading = _safe_float(ac.get("true_heading") if ac.get("true_heading") is not None else ac.get("track"))
+        nac_p = _safe_int(ac.get("nac_p"))
+        nic = _safe_int(ac.get("nic"))
+        sil = _safe_int(ac.get("sil"))
+        adsb_type = str(ac.get("type") or "").strip().lower()
         role = _classify_mil_role(ac_type, cs)
         th = classify_coords_theater(lat, lon)
         by_theater[th] = by_theater.get(th, 0) + 1
         by_role[role] = by_role.get(role, 0) + 1
+
+        eligible_ew = (
+            not on_ground
+            and ac_type.upper() not in ("TWR", "GND")
+            and adsb_type not in non_adsb_types
+            and nac_p is not None
+        )
+        gps_degraded = False
+        if eligible_ew and nac_p is not None:
+            if nac_p <= 4 or (nac_p <= 6 and nic is not None and nic <= 4):
+                gps_degraded = True
+                gps_degraded_count += 1
+            cell_key = (round(lat / 2.0) * 2.0, round(lon / 2.0) * 2.0)
+            cell = jam_cells.get(cell_key)
+            if cell is None:
+                cell = {
+                    "lat_sum": 0.0,
+                    "lon_sum": 0.0,
+                    "total": 0,
+                    "degraded": 0,
+                    "severe_zero": 0,
+                    "callsigns": [],
+                    "theaters": {},
+                }
+                jam_cells[cell_key] = cell
+            cell["lat_sum"] += lat
+            cell["lon_sum"] += lon
+            cell["total"] += 1
+            cell["theaters"][th] = cell["theaters"].get(th, 0) + 1
+            if gps_degraded:
+                cell["degraded"] += 1
+                if nac_p == 0 and sil == 0:
+                    cell["severe_zero"] += 1
+                label = cs or reg or hex_id.upper()
+                if label and label not in cell["callsigns"] and len(cell["callsigns"]) < 5:
+                    cell["callsigns"].append(label)
+
         aircraft.append(
             {
                 "hex": hex_id,
@@ -326,28 +370,66 @@ def _parse_mil_air_payload(raw_list: List[Dict[str, Any]], now_iso: str) -> Dict
                 "squawk": str(ac.get("squawk") or "").strip(),
                 "on_ground": bool(on_ground),
                 "theater": th,
+                "nac_p": nac_p,
+                "nic": nic,
+                "sil": sil,
+                "adsb_type": adsb_type,
+                "gps_degraded": gps_degraded,
             }
         )
 
-    aircraft.sort(key=lambda a: (1 if a["on_ground"] else 0, role_priority.get(a["role"], 9), -(a["alt_ft"] or 0)))
+    gps_jamming_zones: List[Dict[str, Any]] = []
+    for (clat, clon), cell in jam_cells.items():
+        deg = int(cell["degraded"])
+        tot = int(cell["total"])
+        if deg >= 2 or (deg >= 1 and int(cell["severe_zero"]) >= 1):
+            pct = round((deg / max(1, tot)) * 100.0, 1)
+            sev = "high" if (deg >= 3 or (deg >= 2 and pct >= 50.0)) else "elevated"
+            z_theater = max(cell["theaters"].items(), key=lambda kv: kv[1])[0]
+            gps_jamming_zones.append(
+                {
+                    "zone_id": f"gpsjam_{clat:.1f}_{clon:.1f}",
+                    "lat": round(cell["lat_sum"] / max(1, tot), 3),
+                    "lon": round(cell["lon_sum"] / max(1, tot), 3),
+                    "radius_km": min(260, 95 + deg * 25),
+                    "degraded_count": deg,
+                    "total_count": tot,
+                    "degraded_pct": pct,
+                    "severity": sev,
+                    "theater": z_theater,
+                    "sample_callsigns": list(cell["callsigns"]),
+                }
+            )
+    gps_jamming_zones.sort(key=lambda z: (0 if z["severity"] == "high" else 1, -z["degraded_count"], -z["degraded_pct"]))
+
+    aircraft.sort(key=lambda a: (1 if a["on_ground"] else 0, 0 if a["gps_degraded"] else 1, role_priority.get(a["role"], 9), -(a["alt_ft"] or 0)))
     return {
         "aircraft": aircraft[:250],
         "total": len(aircraft),
         "by_theater": by_theater,
         "by_role": by_role,
+        "gps_jamming_zones": gps_jamming_zones,
+        "gps_degraded_count": gps_degraded_count,
         "updated_at": now_iso,
     }
 
 
 def _filter_mil_air_response(base: Dict[str, Any], theater: str, *, degraded: bool, rate_limited: bool) -> Dict[str, Any]:
     ac_list = list(base.get("aircraft") or [])
+    jam_zones = list(base.get("gps_jamming_zones") or [])
     if theater and theater not in ("global", "all"):
         ac_list = [a for a in ac_list if a.get("theater") == theater]
+        jam_zones = [z for z in jam_zones if z.get("theater") == theater]
+        gps_deg_cnt = sum(1 for a in ac_list if a.get("gps_degraded"))
+    else:
+        gps_deg_cnt = int(base.get("gps_degraded_count") or sum(1 for a in ac_list if a.get("gps_degraded")))
     return {
         "aircraft": ac_list,
         "total": len(ac_list) if theater not in ("global", "all") else int(base.get("total") or len(ac_list)),
         "by_theater": dict(base.get("by_theater") or {}),
         "by_role": dict(base.get("by_role") or {}),
+        "gps_jamming_zones": jam_zones,
+        "gps_degraded_count": gps_deg_cnt,
         "degraded": degraded,
         "rate_limited": rate_limited,
         "updated_at": str(base.get("updated_at") or datetime.now(timezone.utc).isoformat()),

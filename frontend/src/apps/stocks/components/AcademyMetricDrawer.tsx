@@ -29,6 +29,15 @@ interface Props {
 }
 
 const GUIDE_KEY_CACHE = new Map<string, AcademyGuideItem[]>();
+const MAX_GUIDE_KEY_CACHE_ENTRIES = 64;
+
+function cacheGuideEntries(key: string, items: AcademyGuideItem[]): void {
+  if (GUIDE_KEY_CACHE.size >= MAX_GUIDE_KEY_CACHE_ENTRIES && !GUIDE_KEY_CACHE.has(key)) {
+    const oldestKey = GUIDE_KEY_CACHE.keys().next().value;
+    if (oldestKey !== undefined) GUIDE_KEY_CACHE.delete(oldestKey);
+  }
+  GUIDE_KEY_CACHE.set(key, items);
+}
 
 export const AcademyMetricDrawer: React.FC<Props> = ({
   open,
@@ -61,14 +70,14 @@ export const AcademyMetricDrawer: React.FC<Props> = ({
       .then(async (matches) => {
         if (cancelled) return;
         if (matches.length > 0) {
-          GUIDE_KEY_CACHE.set(key, matches);
+          cacheGuideEntries(key, matches);
           setGuide(matches[0]);
           return;
         }
         const all = await api.listAcademyGuides({ q: key });
         if (cancelled) return;
         if (all.length > 0) {
-          GUIDE_KEY_CACHE.set(key, all);
+          cacheGuideEntries(key, all);
           setGuide(all[0]);
         } else {
           setGuide(null);

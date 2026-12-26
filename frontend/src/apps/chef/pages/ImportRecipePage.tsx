@@ -118,6 +118,15 @@ export const ImportRecipePage: React.FC<Props> = ({ onSaved, onOpenVault }) => {
         setKaggleConfigured(Boolean(s.kaggle_key_configured));
       })
       .catch(() => {});
+    try {
+      const prefill = sessionStorage.getItem("credenza_chef_import_url");
+      if (prefill) {
+        sessionStorage.removeItem("credenza_chef_import_url");
+        setUrlInput(prefill);
+      }
+    } catch {
+      // ignore storage errors
+    }
   }, []);
 
   const handleExtractUrl = async (e: React.FormEvent) => {

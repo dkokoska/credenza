@@ -29,6 +29,13 @@ interface Props {
   onPromoted: (res: PreBuyPromoteResponse) => void;
 }
 
+function sanitizeDecimalInput(raw: string): string {
+  const stripped = raw.replace(/[$,\s]/g, "").replace(/[^0-9.]/g, "");
+  const dotIdx = stripped.indexOf(".");
+  if (dotIdx === -1) return stripped;
+  return stripped.slice(0, dotIdx + 1) + stripped.slice(dotIdx + 1).replace(/\./g, "");
+}
+
 export const PromoteToPortfolioModal: React.FC<Props> = ({
   item,
   portfolioCash,
@@ -41,14 +48,14 @@ export const PromoteToPortfolioModal: React.FC<Props> = ({
 }) => {
   const [shares, setShares] = useState("");
   const [baseShares, setBaseShares] = useState<number>(0);
+  const [entryMode, setEntryMode] = useState<"shares" | "dollars">("shares");
+  const [dollarInput, setDollarInput] = useState("");
   const [avgCost, setAvgCost] = useState("");
   const [stopLoss, setStopLoss] = useState("");
   const [priceTarget, setPriceTarget] = useState("");
   const [notes, setNotes] = useState("");
   const [deductCash, setDeductCash] = useState(true);
-  const [keepInPreBuy, setKeepInPreBuy] = useState(false);
-  const [nextStepPct, setNextStepPct] = useState("3");
-  const keepTouchedRef = useRef(false);
+  const sharesInputRef = useRef<HTMLInputElement>(null);
   const existingHoldingRef = useRef(existingHolding);
   existingHoldingRef.current = existingHolding;
   const itemRef = useRef(item);
@@ -78,15 +85,14 @@ export const PromoteToPortfolioModal: React.FC<Props> = ({
     setAvgCost(defaultCost > 0 ? String(Number(defaultCost.toFixed(2))) : "");
     setShares(defaultSharesNum > 0 ? String(defaultSharesNum) : "");
     setBaseShares(defaultSharesNum > 0 ? defaultSharesNum : 0);
+    setEntryMode("shares");
+    setDollarInput("");
     const sl = curItem.stop_loss ?? curHolding?.stop_loss;
     const pt = curItem.price_target ?? curHolding?.price_target ?? curItem.model_base_target;
     setStopLoss(sl != null && sl > 0 ? String(Number(sl.toFixed(2))) : "");
     setPriceTarget(pt != null && pt > 0 ? String(Number(pt.toFixed(2))) : "");
     setNotes(curItem.notes || "");
     setDeductCash(true);
-    setKeepInPreBuy(false);
-    setNextStepPct("3");
-    keepTouchedRef.current = false;
     setEntryGuard(null);
     setTradeImpact(null);
     const prefs = loadGuardrailPrefs();
@@ -130,13 +136,6 @@ export const PromoteToPortfolioModal: React.FC<Props> = ({
     Number.isFinite(sharesNumVal) && Number.isFinite(costNumVal) && sharesNumVal > 0 && costNumVal >= 0
       ? sharesNumVal * costNumVal
       : 0;
-
-  useEffect(() => {
-    if (!item || keepTouchedRef.current) return;
-    if (item.planned_amount && item.planned_amount > 0 && liveTradeCost > 0) {
-      setKeepInPreBuy(liveTradeCost < item.planned_amount * 0.85);
-    }
-  }, [item, liveTradeCost]);
 
   useEffect(() => {
     if (!item) return;
@@ -279,7 +278,6 @@ export const PromoteToPortfolioModal: React.FC<Props> = ({
     setSubmitting(true);
     setError(null);
     try {
-      const stepPctNum = keepInPreBuy && Number(nextStepPct) > 0 ? Number(nextStepPct) : null;
       const res = await api.promotePreBuy(item.symbol, {
         shares: sharesNum,
         avg_cost: costNum,
@@ -287,8 +285,8 @@ export const PromoteToPortfolioModal: React.FC<Props> = ({
         price_target: ptNum,
         notes: notes.trim(),
         deduct_cash: deductCash,
-        keep_in_prebuy: keepInPreBuy,
-        next_entry_step_pct: stepPctNum,
+        keep_in_prebuy: false,
+        next_entry_step_pct: null,
       });
       onPromoted(res);
     } catch (err) {
@@ -299,14 +297,8 @@ export const PromoteToPortfolioModal: React.FC<Props> = ({
   };
 
   return (
-    <div
-      className="fixed inset-0 z-[60] flex items-center justify-center bg-black/75 backdrop-blur-xs p-4"
-      onClick={onClose}
-    >
-      <div
-        className="w-full max-w-md max-h-[92vh] overflow-y-auto bg-[#0b1120] border border-slate-700 rounded-2xl shadow-2xl"
-        onClick={(e) => e.stopPropagation()}
-      >
+    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/75 backdrop-blur-xs p-4">
+      <div className="w-full max-w-md max-h-[92vh] overflow-y-auto bg-[#0b1120] border border-slate-700 rounded-2xl shadow-2xl">
         <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between gap-3 bg-[#0d1424]">
           <div className="flex items-center gap-2">
             <ArrowRightCircle className="w-5 h-5 text-emerald-400" />
@@ -389,9 +381,11 @@ export const PromoteToPortfolioModal: React.FC<Props> = ({
                         type="button"
                         onClick={() => {
                           if (baseShares <= 0 && sharesNum > 0) setBaseShares(sharesNum);
-                          setShares(String(frac >= 1 ? refBase : sized));
-                          keepTouchedRef.current = true;
-                          setKeepInPreBuy(frac < 0.85);
+                          const nextSh = frac >= 1 ? refBase : sized;
+                          setShares(String(nextSh));
+                          if (entryMode === "dollars" && costNum > 0) {
+                            setDollarInput(String(Math.round(nextSh * costNum * 100) / 100));
+                          }
                         }}
                         className={`px-2 py-0.5 rounded border text-[10px] font-semibold transition ${
                           Math.abs(entryGuard.recommended_tranche_fraction - frac) < 0.08
@@ -409,31 +403,133 @@ export const PromoteToPortfolioModal: React.FC<Props> = ({
           )}
 
           <div className="grid grid-cols-2 gap-3">
-            <label className="space-y-1">
-              <span className="text-slate-400 block font-medium">Shares Purchased</span>
-              <input
-                type="number"
-                step="any"
-                min="0"
-                required
-                value={shares}
-                onChange={(e) => setShares(e.target.value)}
-                placeholder="e.g. 25"
-                className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-slate-100 focus:outline-none focus:border-emerald-400"
-              />
-            </label>
+            <div className="space-y-1">
+              <div className="flex items-center justify-between gap-1">
+                <span className="text-slate-400 font-medium">
+                  {entryMode === "dollars" ? "Dollar Amount ($)" : "Shares Purchased"}
+                </span>
+                {costNum > 0 && (
+                  <div className="inline-flex rounded border border-slate-700/80 bg-slate-900 p-0.5 text-[9px] font-semibold">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEntryMode("shares");
+                        window.setTimeout(() => sharesInputRef.current?.focus(), 0);
+                      }}
+                      className={`px-1.5 py-0.5 rounded transition ${
+                        entryMode === "shares"
+                          ? "bg-emerald-500/20 text-emerald-300"
+                          : "text-slate-400 hover:text-slate-200"
+                      }`}
+                    >
+                      Shares
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEntryMode("dollars");
+                        setDollarInput(
+                          totalCost > 0 ? String(Math.round(totalCost * 100) / 100) : ""
+                        );
+                        window.setTimeout(() => sharesInputRef.current?.focus(), 0);
+                      }}
+                      className={`px-1.5 py-0.5 rounded transition ${
+                        entryMode === "dollars"
+                          ? "bg-emerald-500/20 text-emerald-300"
+                          : "text-slate-400 hover:text-slate-200"
+                      }`}
+                    >
+                      By $
+                    </button>
+                  </div>
+                )}
+              </div>
+              <div className="relative">
+                {entryMode === "dollars" ? (
+                  <input
+                    ref={sharesInputRef}
+                    type="text"
+                    inputMode="decimal"
+                    autoComplete="off"
+                    autoFocus
+                    value={dollarInput}
+                    onFocus={(e) => e.currentTarget.select()}
+                    onChange={(e) => {
+                      const clean = sanitizeDecimalInput(e.target.value);
+                      setDollarInput(clean);
+                      const usd = Number(clean);
+                      if (clean && Number.isFinite(usd) && usd > 0 && costNum > 0) {
+                        setShares(String(Math.round((usd / costNum) * 10000) / 10000));
+                      } else {
+                        setShares("");
+                      }
+                    }}
+                    placeholder="e.g. 5000"
+                    className="w-full px-3 py-2 pr-8 rounded-lg bg-slate-950 border border-slate-700 text-sm font-semibold tabular-nums text-slate-100 focus:outline-none focus:border-emerald-400"
+                  />
+                ) : (
+                  <input
+                    ref={sharesInputRef}
+                    type="text"
+                    inputMode="decimal"
+                    autoComplete="off"
+                    autoFocus
+                    required
+                    value={shares}
+                    onFocus={(e) => e.currentTarget.select()}
+                    onChange={(e) => setShares(sanitizeDecimalInput(e.target.value))}
+                    placeholder="e.g. 25"
+                    className="w-full px-3 py-2 pr-8 rounded-lg bg-slate-950 border border-slate-700 text-sm font-semibold tabular-nums text-slate-100 focus:outline-none focus:border-emerald-400"
+                  />
+                )}
+                {(entryMode === "dollars" ? dollarInput : shares) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (entryMode === "dollars") {
+                        setDollarInput("");
+                        setShares("");
+                      } else {
+                        setShares("");
+                      }
+                      sharesInputRef.current?.focus();
+                    }}
+                    title="Clear"
+                    className="absolute right-2 top-1/2 -translate-y-1/2 p-0.5 rounded text-slate-500 hover:text-slate-200 hover:bg-slate-800"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+              {entryMode === "dollars" && sharesNum > 0 && (
+                <div className="text-[10px] text-emerald-300 tabular-nums">
+                  = {fmtNum(sharesNum, 4)} sh
+                </div>
+              )}
+            </div>
 
             <label className="space-y-1">
               <span className="text-slate-400 block font-medium">Execution Price ($)</span>
               <input
-                type="number"
-                step="any"
-                min="0"
+                type="text"
+                inputMode="decimal"
+                autoComplete="off"
                 required
                 value={avgCost}
-                onChange={(e) => setAvgCost(e.target.value)}
+                onFocus={(e) => e.currentTarget.select()}
+                onChange={(e) => {
+                  const clean = sanitizeDecimalInput(e.target.value);
+                  setAvgCost(clean);
+                  const nextCost = Number(clean);
+                  if (entryMode === "dollars" && dollarInput && Number.isFinite(nextCost) && nextCost > 0) {
+                    const usd = Number(dollarInput);
+                    if (Number.isFinite(usd) && usd > 0) {
+                      setShares(String(Math.round((usd / nextCost) * 10000) / 10000));
+                    }
+                  }
+                }}
                 placeholder="e.g. 185.50"
-                className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-slate-100 focus:outline-none focus:border-emerald-400"
+                className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-sm font-semibold tabular-nums text-slate-100 focus:outline-none focus:border-emerald-400"
               />
             </label>
           </div>
@@ -442,26 +538,28 @@ export const PromoteToPortfolioModal: React.FC<Props> = ({
             <label className="space-y-1">
               <span className="text-slate-400 block font-medium">Stop Loss ($)</span>
               <input
-                type="number"
-                step="any"
-                min="0"
+                type="text"
+                inputMode="decimal"
+                autoComplete="off"
                 value={stopLoss}
-                onChange={(e) => setStopLoss(e.target.value)}
+                onFocus={(e) => e.currentTarget.select()}
+                onChange={(e) => setStopLoss(sanitizeDecimalInput(e.target.value))}
                 placeholder="Optional"
-                className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-slate-100 focus:outline-none focus:border-rose-400"
+                className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 tabular-nums text-slate-100 focus:outline-none focus:border-rose-400"
               />
             </label>
 
             <label className="space-y-1">
               <span className="text-slate-400 block font-medium">Take-Profit Target ($)</span>
               <input
-                type="number"
-                step="any"
-                min="0"
+                type="text"
+                inputMode="decimal"
+                autoComplete="off"
                 value={priceTarget}
-                onChange={(e) => setPriceTarget(e.target.value)}
+                onFocus={(e) => e.currentTarget.select()}
+                onChange={(e) => setPriceTarget(sanitizeDecimalInput(e.target.value))}
                 placeholder="Optional"
-                className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-slate-100 focus:outline-none focus:border-emerald-400"
+                className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 tabular-nums text-slate-100 focus:outline-none focus:border-emerald-400"
               />
             </label>
           </div>
@@ -499,35 +597,6 @@ export const PromoteToPortfolioModal: React.FC<Props> = ({
               />
               <span>Deduct trade cost from Portfolio Cash balance</span>
             </label>
-            <div className="pt-1 border-t border-slate-800/80 space-y-2">
-              <label className="flex items-center gap-2 cursor-pointer text-slate-200">
-                <input
-                  type="checkbox"
-                  checked={keepInPreBuy}
-                  onChange={(e) => {
-                    keepTouchedRef.current = true;
-                    setKeepInPreBuy(e.target.checked);
-                  }}
-                  className="accent-cyan-400"
-                />
-                <span>Keep remaining tranche staged in Pre-Buy (multi-tranche)</span>
-              </label>
-              {keepInPreBuy && (
-                <div className="flex items-center justify-between gap-2 pl-5 text-[11px] text-slate-400">
-                  <span>Next tranche entry step-down:</span>
-                  <select
-                    value={nextStepPct}
-                    onChange={(e) => setNextStepPct(e.target.value)}
-                    className="px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-slate-200 text-[11px]"
-                  >
-                    <option value="0">Keep current entry</option>
-                    <option value="2">-2% lower</option>
-                    <option value="3">-3% lower</option>
-                    <option value="5">-5% lower</option>
-                  </select>
-                </div>
-              )}
-            </div>
             {exceedsCash && (
               <div className="text-[11px] text-amber-300">
                 Note: Cost exceeds Portfolio Cash (${portfolioCash.toLocaleString("en-US", { maximumFractionDigits: 0 })}); cash will floor at $0.00.
@@ -596,13 +665,13 @@ export const PromoteToPortfolioModal: React.FC<Props> = ({
                   <label className="space-y-1">
                     <span className="text-slate-400 block">Max Pos (%)</span>
                     <input
-                      type="number"
-                      step="0.5"
-                      min="1"
-                      max="100"
+                      type="text"
+                      inputMode="decimal"
+                      autoComplete="off"
                       value={maxPosPct}
+                      onFocus={(e) => e.currentTarget.select()}
                       onChange={(e) => {
-                        const raw = e.target.value;
+                        const raw = sanitizeDecimalInput(e.target.value);
                         setMaxPosPct(raw);
                         const num = Number(raw);
                         const hasTarget =
@@ -618,12 +687,13 @@ export const PromoteToPortfolioModal: React.FC<Props> = ({
                   <label className="space-y-1">
                     <span className="text-slate-400 block">Min Cash ($)</span>
                     <input
-                      type="number"
-                      step="500"
-                      min="0"
+                      type="text"
+                      inputMode="decimal"
+                      autoComplete="off"
                       value={minCashBuf}
+                      onFocus={(e) => e.currentTarget.select()}
                       onChange={(e) => {
-                        const raw = e.target.value;
+                        const raw = sanitizeDecimalInput(e.target.value);
                         setMinCashBuf(raw);
                         const num = Number(raw);
                         if (Number.isFinite(num) && num >= 0) {
@@ -636,12 +706,13 @@ export const PromoteToPortfolioModal: React.FC<Props> = ({
                   <label className="space-y-1">
                     <span className="text-slate-400 block">Min R/R (x)</span>
                     <input
-                      type="number"
-                      step="0.25"
-                      min="0.5"
+                      type="text"
+                      inputMode="decimal"
+                      autoComplete="off"
                       value={minRr}
+                      onFocus={(e) => e.currentTarget.select()}
                       onChange={(e) => {
-                        const raw = e.target.value;
+                        const raw = sanitizeDecimalInput(e.target.value);
                         setMinRr(raw);
                         const num = Number(raw);
                         if (Number.isFinite(num) && num >= 0.5) {
