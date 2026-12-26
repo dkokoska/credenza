@@ -322,3 +322,65 @@ def test_sidequest_ai_builder_injects_guide_url_context(monkeypatch):
     finally:
         sq_conn.close()
         core_conn.close()
+
+
+def test_atlas_scraper_local_first_scrape_and_search(monkeypatch):
+    database.init_db()
+    _mock_public_dns(monkeypatch)
+    monkeypatch.setenv("ATLAS_SCRAPER_URL", "http://127.0.0.1:8004")
+
+    mock_post = MagicMock(
+        return_value=_make_response(
+            200,
+            {
+                "success": True,
+                "data": {
+                    "markdown": "# Local Scrape\n\nServed via Atlas Scraper.",
+                    "metadata": {
+                        "title": "Local Scrape",
+                        "description": "Zero cloud credits",
+                        "creditsUsed": 0,
+                        "cached": False,
+                        "fetchedAt": "2026-12-26T16:15:00+00:00",
+                    },
+                },
+            },
+        )
+    )
+    monkeypatch.setattr(firecrawl_client.requests, "post", mock_post)
+
+    conn = database.get_connection()
+    try:
+        res = firecrawl_client.deep_read_url(conn, "https://example.com/local-test", force=True)
+        assert res["source"] == "atlas-scraper"
+        assert res["credits_used"] == 0
+        assert "Atlas Scraper" in res["markdown"]
+        assert mock_post.call_args[0][0] == "http://127.0.0.1:8004/v2/scrape"
+
+        res2 = firecrawl_client.scrape_url_with_firecrawl(
+            conn, "https://example.com/local-v2", force=True
+        )
+        assert res2["source"] == "atlas-scraper"
+        assert res2["credits_used"] == 0
+    finally:
+        conn.close()
+
+    mock_get = MagicMock(
+        return_value=_make_response(
+            200,
+            {
+                "results": [
+                    {
+                        "title": "Local SearXNG Hit",
+                        "url": "https://example.com/search-hit",
+                        "snippet": "Returned locally via SearXNG",
+                    }
+                ]
+            },
+        )
+    )
+    monkeypatch.setattr(metis_agent.requests, "get", mock_get)
+    hits = metis_agent._duckduckgo_snippet_search("local ai", max_results=3)
+    assert len(hits) == 1
+    assert hits[0]["title"] == "Local SearXNG Hit"
+    assert mock_get.call_args[0][0] == "http://127.0.0.1:8004/v1/search"

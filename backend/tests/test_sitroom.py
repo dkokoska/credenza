@@ -1000,7 +1000,7 @@ def test_sitroom_local_osint_triage_and_cache(sitroom_client, monkeypatch):
     monkeypatch.setattr(
         ai_brief,
         "call_local_loaded_json",
-        lambda conn, prompt, temperature=0.15, timeout=75: (
+        lambda conn, prompt, temperature=0.15, timeout=75, **_kw: (
             {
                 "clusters": [
                     {
@@ -1109,7 +1109,7 @@ def test_sitroom_local_triage_job_regenerates_sitreps_and_global_brief(sitroom_c
         lambda conn, theater="all", limit=8, force=False: {"markets": [], "movers": []},
     )
 
-    def _fake_local_json(conn, prompt, temperature=0.2, timeout=75):
+    def _fake_local_json(conn, prompt, temperature=0.2, timeout=75, **_kw):
         if "deduplicating" in prompt.lower() or "triage" in prompt.lower():
             return (
                 {"clusters": [{"headline": "Hormuz Alert", "theater": "iran_me", "severity": "high", "escalation_score": 70, "actors": [], "locations": [], "source_count": 2, "summary": "Test"}], "watch_triage": []},
@@ -1235,7 +1235,7 @@ def test_sitroom_americas_us_theaters_custom_crud_and_emerging_discovery(sitroom
     monkeypatch.setattr(
         ai_brief,
         "call_local_loaded_json",
-        lambda conn, prompt, temperature=0.15, timeout=75: (
+        lambda conn, prompt, temperature=0.15, timeout=75, **_kw: (
             {
                 "clusters": [
                     {

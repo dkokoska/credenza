@@ -20,7 +20,7 @@ from ...core.llm import (
     is_interactive_local_llm_busy,
     require_gemini_key,
 )
-from ..stocks.youtube import _fetch_transcript_text, _fetch_video_oembed, extract_video_id
+from ...core.media_feeds import _fetch_transcript_text, _fetch_video_oembed, extract_video_id
 from .intel import fetch_osint_news, get_flashpoints_radar, get_market_impact, get_theater_detail
 from .polymarket import get_polymarket_payload
 from .theaters import THEATER_BY_ID, classify_theater, get_all_theaters, get_regional_theater_ids, get_theater_map
@@ -1103,7 +1103,13 @@ def run_local_osint_triage(conn: sqlite3.Connection, force: bool = False) -> Dic
         '"severity": "critical|high|elevated", "source_count": <int >= 1>, "rationale": "1 short sentence on why this needs tracking"}\n'
     )
 
-    parsed, model_used = call_local_loaded_json(conn, prompt, temperature=0.15, timeout=75)
+    parsed, model_used = call_local_loaded_json(
+        conn,
+        prompt,
+        temperature=0.15,
+        timeout=75,
+        disable_thinking=True,
+    )
 
     clusters: List[Dict[str, Any]] = []
     raw_clusters = parsed.get("clusters") or []

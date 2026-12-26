@@ -187,6 +187,7 @@ function buildDemoTldr(article: GreatReadArticle): GreatReadTldr {
 
 function buildInitialCoreState(): CoreDemoState {
   const isStandaloneAlpha = import.meta.env.VITE_ALPHA_STANDALONE === "true";
+  const isStandaloneBriefcase = import.meta.env.VITE_BRIEFCASE_STANDALONE === "true";
   const allRegisteredApps = [
     { id: "stocks", name: "Alpha", subtitle: "GARP & Technical Terminal", description: "Screener, PT Builder, Portfolio, Endgame", category: "command" as const, default_enabled: true },
     { id: "sitroom", name: "Briefcase", subtitle: "Global Conflict & OSINT Tracker", description: "Situation Desk, Map, Theaters, Telemetry", category: "command" as const, default_enabled: true },
@@ -200,6 +201,8 @@ function buildInitialCoreState(): CoreDemoState {
   ];
   const registeredApps = isStandaloneAlpha
     ? allRegisteredApps.filter((a) => a.id === "stocks")
+    : isStandaloneBriefcase
+    ? allRegisteredApps.filter((a) => a.id === "sitroom")
     : allRegisteredApps;
 
   const allRegisteredJobs = [
@@ -210,14 +213,16 @@ function buildInitialCoreState(): CoreDemoState {
   ];
   const registeredJobs = isStandaloneAlpha
     ? allRegisteredJobs.filter((j) => j.app_id === "stocks")
+    : isStandaloneBriefcase
+    ? allRegisteredJobs.filter((j) => j.app_id === "sitroom")
     : allRegisteredJobs;
 
   const enabledApps: Record<string, boolean> = {};
   for (const app of registeredApps) enabledApps[app.id] = app.default_enabled;
 
   const settings: SystemSettingsResponse = {
-    standalone_app: isStandaloneAlpha ? "stocks" : null,
-    app_name: isStandaloneAlpha ? "Alpha" : "Credenza",
+    standalone_app: isStandaloneAlpha ? "stocks" : isStandaloneBriefcase ? "sitroom" : null,
+    app_name: isStandaloneAlpha ? "Alpha" : isStandaloneBriefcase ? "Briefcase" : "Credenza",
     gemini_api_key: "",
     gemini_api_key_configured: true,
     gemini_api_key_masked: "demo••••••••key",

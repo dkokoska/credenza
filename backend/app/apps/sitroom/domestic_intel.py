@@ -29,7 +29,7 @@ from ...core.llm import (
     get_last_llm_model_used,
     require_gemini_key,
 )
-from ..stocks.news import parse_feed_xml
+from ...core.media_feeds import parse_feed_xml
 from .polymarket import get_polymarket_payload
 
 logger = logging.getLogger(__name__)

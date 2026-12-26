@@ -34,7 +34,7 @@ def test_runtime_scope_helpers_for_briefcase(monkeypatch):
         job_ids = {j.id for j in list_registered_jobs()}
         assert job_ids == set(runtime_scope.BRIEFCASE_ALLOWED_JOB_IDS)
 
-        # Tool scoping allows OSINT/Whisper and blocks Alpha/Chef/Parlor/Sidequest
+        # Tool scoping allows OSINT/Whisper and blocks Alpha/Chef/Parlor/Sidequest/Timer/Pad
         assert runtime_scope.is_metis_tool_allowed_in_scope("get_osint_wire") is True
         assert runtime_scope.is_metis_tool_allowed_in_scope("get_active_theaters_and_flashpoints") is True
         assert runtime_scope.is_metis_tool_allowed_in_scope("remember_mentor_fact") is True
@@ -43,6 +43,15 @@ def test_runtime_scope_helpers_for_briefcase(monkeypatch):
         assert runtime_scope.is_metis_tool_allowed_in_scope("sidequest_gaming_copilot") is False
         assert runtime_scope.is_metis_tool_allowed_in_scope("play_interactive_game") is False
         assert runtime_scope.is_metis_tool_allowed_in_scope("query_suite_app") is False
+        assert runtime_scope.is_metis_tool_allowed_in_scope("control_desk_timer") is False
+        assert runtime_scope.is_metis_tool_allowed_in_scope("manage_desk_pad") is False
+
+        # Alpha standalone also blocks desk timer & desk pad
+        monkeypatch.setenv("CREDENZA_APP_SCOPE", "alpha")
+        assert runtime_scope.is_alpha_standalone() is True
+        assert runtime_scope.is_metis_tool_allowed_in_scope("control_desk_timer") is False
+        assert runtime_scope.is_metis_tool_allowed_in_scope("manage_desk_pad") is False
+        assert runtime_scope.is_metis_tool_allowed_in_scope("query_alpha_and_endgame") is True
 
         # BRIEFCASE_STANDALONE=1 alias
         monkeypatch.delenv("CREDENZA_APP_SCOPE", raising=False)
@@ -94,6 +103,24 @@ assert "sitroom" in agent_ids, agent_ids
 assert "metis" in agent_ids, agent_ids
 assert "stocks" not in agent_ids, agent_ids
 assert "chef" not in agent_ids, agent_ids
+
+# Metis tool scoping & navigate_credenza_ui guard in Briefcase standalone
+from app.core import metis_agent, database
+database.init_db()
+tool_names = {t.get("name") for t in metis_agent.select_metis_tools("", speed_mode="deep")}
+assert "query_alpha_and_endgame" not in tool_names, tool_names
+assert "control_desk_timer" not in tool_names, tool_names
+assert "manage_desk_pad" not in tool_names, tool_names
+assert "remember_mentor_fact" in tool_names, tool_names
+
+conn = database.get_connection()
+try:
+    nav_out, _ = metis_agent.execute_metis_tool(
+        conn, "navigate_credenza_ui", {"target_screen": "portfolio"}, {}
+    )
+    assert nav_out.get("ok") is False, nav_out
+finally:
+    conn.close()
 print("OK")
 """
     proc = subprocess.run(
@@ -106,3 +133,27 @@ print("OK")
     )
     assert proc.returncode == 0, f"STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
     assert "OK" in proc.stdout
+
+
+def test_sync_briefcase_public_export_passes_hygiene_and_compiles(tmp_path: Path):
+    """Ensure the standalone Briefcase exporter passes zero-trace audit and syntax checks."""
+    repo_root = Path(__file__).resolve().parent.parent.parent
+    out_dir = tmp_path / "briefcase_export"
+    script = repo_root / "tools" / "sync_briefcase_public.py"
+    if not script.exists():
+        # Inside an already-exported standalone repo, tools/ is omitted.
+        return
+    proc = subprocess.run(
+        [sys.executable, str(script), "--out", str(out_dir), "--clean"],
+        cwd=str(repo_root),
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert proc.returncode == 0, f"STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+    assert "0 audit errors" in proc.stdout
+    assert (out_dir / "backend" / "app" / "briefcase_main.py").is_file()
+    assert (out_dir / "frontend" / "src" / "BriefcaseStandaloneApp.tsx").is_file()
+    assert not (out_dir / "backend" / "app" / "apps" / "stocks").exists()
+    assert not (out_dir / "backend" / "app" / "apps" / "chef").exists()
+

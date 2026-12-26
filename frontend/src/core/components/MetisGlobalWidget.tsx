@@ -214,10 +214,14 @@ export const MetisGlobalWidget: React.FC<Props> = ({
     });
   };
 
+  const isStandaloneAlpha = import.meta.env.VITE_ALPHA_STANDALONE === "true";
+  const isStandaloneBriefcase = import.meta.env.VITE_BRIEFCASE_STANDALONE === "true";
+  const isStandaloneApp = isStandaloneAlpha || isStandaloneBriefcase;
+
   return (
     <>
       {/* Active Desk Timer Pill (when running/paused/finished) */}
-      {!open && showTimerPill && dt && (
+      {!isStandaloneApp && !open && showTimerPill && dt && (
         <div className="fixed bottom-[4.75rem] md:bottom-5 right-4 md:right-5 z-40 flex items-center gap-2">
           <div
             className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-full border shadow-2xl backdrop-blur-md text-xs font-bold tabular-nums transition ${
@@ -292,9 +296,11 @@ export const MetisGlobalWidget: React.FC<Props> = ({
         >
           <div className="flex items-center justify-between gap-2 pb-2 mb-1 border-b border-slate-800/80 shrink-0">
             <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 truncate">
-              {import.meta.env.VITE_ALPHA_STANDALONE === "true"
-                ? "Alpha AI Mentor · Ctrl+K Quick-Bar"
-                : "Credenza Suite Mentor · Ctrl+K Quick-Bar"}
+              {isStandaloneAlpha
+                ? "Alpha AI Mentor · Ctrl+Shift+K Quick-Bar"
+                : isStandaloneBriefcase
+                ? "Briefcase AI Assistant · Ctrl+Shift+K Quick-Bar"
+                : "Credenza Suite Mentor · Ctrl+Shift+K Quick-Bar"}
             </span>
             <div className="flex items-center gap-1.5 shrink-0">
               <div

@@ -14,7 +14,7 @@ import yfinance as yf
 
 from ...core.alpha_lock import is_alpha_unlocked_in_context
 from ...core.url_safety import validate_outbound_url
-from ..stocks.news import parse_feed_xml
+from ...core.media_feeds import parse_feed_xml
 from .polymarket import fetch_polymarket_markets, get_polymarket_updated_at, invalidate_polymarket_cache
 from .theaters import (
     STRATEGIC_SITES,
@@ -1293,7 +1293,12 @@ def get_market_impact(conn: sqlite3.Connection, force: bool = False) -> Dict[str
         syms = [p["symbol"] for p in MARKET_PROXIES]
         live_map: Dict[str, Tuple[Optional[float], Optional[float]]] = {}
         try:
-            from ..stocks.market_data import safe_yf_download
+            try:
+                from ..stocks.market_data import safe_yf_download
+            except ImportError:
+                import yfinance as yf
+
+                safe_yf_download = yf.download
 
             df = safe_yf_download(
                 syms,

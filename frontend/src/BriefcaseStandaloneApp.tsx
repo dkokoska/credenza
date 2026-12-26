@@ -19,6 +19,8 @@ import { SurfaceZoomHud, useSurfaceZoom } from "./core/hooks/useSurfaceZoom";
 import { SystemSettingsPage, type SystemSettingsPageHandle } from "./core/pages/SystemSettingsPage";
 import { normalizeCredenzaTheme, type CredenzaThemeId } from "./core/themes";
 import type { SystemSettingsResponse } from "./core/types";
+import { DemoBanner } from "./demo/DemoBanner";
+import { IS_DEMO_MODE } from "./demo/isDemo";
 
 const BRIEFCASE_THEME_STORAGE_KEY = "briefcase_standalone_theme";
 const SIDEBAR_COLLAPSED_KEY = "briefcase_standalone_sidebar_collapsed";
@@ -373,6 +375,7 @@ export function BriefcaseStandaloneApp() {
 
       {/* Main workspace */}
       <div className="flex-1 flex flex-col min-w-0 min-h-0 overflow-y-auto pb-16 md:pb-0">
+        {IS_DEMO_MODE && <DemoBanner onNavigateHash={handleNavigateHash} />}
         {route.isSystem ? (
           <main className="flex-1 p-4 lg:p-6 max-w-[1400px] w-full mx-auto">
             <SystemSettingsPage

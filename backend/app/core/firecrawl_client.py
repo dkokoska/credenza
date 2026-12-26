@@ -98,6 +98,69 @@ def resolve_firecrawl_api_key(conn: sqlite3.Connection) -> str:
     return os.environ.get("FIRECRAWL_API_KEY", "").strip()
 
 
+def resolve_atlas_scraper_url() -> str:
+    """Resolve optional local Atlas Scraper gateway URL (e.g. http://127.0.0.1:8004)."""
+    return os.environ.get("ATLAS_SCRAPER_URL", "").strip().rstrip("/")
+
+
+def _scrape_via_atlas_scraper(
+    url: str,
+    *,
+    formats: Sequence[str] = ("markdown",),
+    only_main_content: bool = True,
+    force: bool = False,
+    ttl_hours: int = 24,
+) -> Optional[Dict[str, Any]]:
+    scraper_url = resolve_atlas_scraper_url()
+    if not scraper_url:
+        return None
+    fmt_list = [str(f).strip().lower() for f in formats if str(f).strip()] or ["markdown"]
+    require_html = "html" in fmt_list
+    try:
+        resp = requests.post(
+            f"{scraper_url}/v2/scrape",
+            json={
+                "url": url,
+                "formats": fmt_list,
+                "onlyMainContent": bool(only_main_content),
+                "force": bool(force),
+                "ttlHours": max(1, int(ttl_hours)),
+                "appName": "credenza",
+            },
+            timeout=25,
+        )
+        resp.encoding = "utf-8"
+        if resp.status_code != 200:
+            return None
+        payload = resp.json()
+    except Exception:
+        return None
+
+    if not isinstance(payload, dict) or not payload.get("success"):
+        return None
+    data = payload.get("data")
+    if not isinstance(data, dict):
+        return None
+    meta = data.get("metadata") if isinstance(data.get("metadata"), dict) else {}
+    markdown = str(data.get("markdown") or "").strip()
+    html_out = str(data.get("html") or "")
+    if require_html and not html_out:
+        return None
+    if not markdown and not html_out:
+        return None
+    return {
+        "url": url,
+        "title": str(meta.get("title") or "").strip(),
+        "description": str(meta.get("description") or "").strip(),
+        "markdown": markdown,
+        "html": html_out,
+        "source": "atlas-scraper",
+        "cached": bool(meta.get("cached")),
+        "credits_used": 0,
+        "fetched_at": str(meta.get("fetchedAt") or _utc_now_iso()),
+    }
+
+
 def get_firecrawl_cache_stats(conn: sqlite3.Connection) -> Dict[str, Any]:
     if not _table_exists(conn, "firecrawl_scrape_cache"):
         return {"cached_urls": 0}
@@ -314,6 +377,27 @@ def scrape_url_with_firecrawl(
         if cached is not None:
             return cached
 
+    local_res = _scrape_via_atlas_scraper(
+        safe_url,
+        formats=fmt_list,
+        only_main_content=only_main_content,
+        force=force,
+        ttl_hours=ttl_hours,
+    )
+    if local_res is not None:
+        _write_cached_scrape(
+            conn,
+            url=safe_url,
+            title=local_res["title"],
+            description=local_res["description"],
+            markdown=local_res["markdown"],
+            html_out=local_res["html"],
+            source="atlas-scraper",
+            credits_used=0,
+            fetched_at=local_res["fetched_at"],
+        )
+        return local_res
+
     api_key = resolve_firecrawl_api_key(conn)
     if not api_key:
         raise ValueError("Firecrawl API key is not configured.")
@@ -412,9 +496,29 @@ def deep_read_url(
     force: bool = False,
     max_chars: int = 24_000,
 ) -> Dict[str, Any]:
-    """Read a public URL cleanly using Firecrawl when configured, else plain HTTP fallback."""
+    """Read a public URL cleanly using local Atlas Scraper, Firecrawl, or plain HTTP fallback."""
     safe_url = validate_outbound_url(url)
     fc_warning = ""
+
+    local_res = _scrape_via_atlas_scraper(
+        safe_url,
+        formats=("markdown",),
+        only_main_content=True,
+        force=force,
+    )
+    if local_res is not None and local_res.get("markdown"):
+        return {
+            "url": safe_url,
+            "title": str(local_res.get("title") or ""),
+            "description": str(local_res.get("description") or ""),
+            "markdown": str(local_res.get("markdown") or "")[:max_chars],
+            "html": "",
+            "source": "atlas-scraper",
+            "cached": bool(local_res.get("cached")),
+            "credits_used": 0,
+            "fetched_at": str(local_res.get("fetched_at") or _utc_now_iso()),
+            "warning": "",
+        }
 
     if resolve_firecrawl_api_key(conn):
         try:

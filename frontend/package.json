@@ -1,7 +1,7 @@
 {
   "name": "credenza-frontend",
   "private": true,
-  "version": "1.18.0",
+  "version": "1.18.1",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -12,9 +12,11 @@
     "build:alpha": "tsc && vite build --config vite.alpha.config.ts",
     "build:alpha:demo": "tsc && vite build --config vite.alpha.demo.config.ts",
     "build:briefcase": "tsc && vite build --config vite.briefcase.config.ts",
+    "build:briefcase:demo": "tsc && vite build --config vite.briefcase.demo.config.ts",
     "preview": "vite preview",
     "preview:demo": "vite preview --config vite.demo.config.ts --outDir dist-demo",
-    "preview:alpha:demo": "vite preview --config vite.alpha.demo.config.ts --outDir dist-alpha-demo"
+    "preview:alpha:demo": "vite preview --config vite.alpha.demo.config.ts --outDir dist-alpha-demo",
+    "preview:briefcase:demo": "vite preview --config vite.briefcase.demo.config.ts --outDir dist-briefcase-demo"
   },
   "dependencies": {
     "@zxing/browser": "^0.2.1",

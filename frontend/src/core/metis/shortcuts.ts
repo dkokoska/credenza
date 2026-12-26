@@ -6,26 +6,33 @@ export interface SlashCommandDef {
   insertPrefix: string;
 }
 
-export const SLASH_COMMANDS: SlashCommandDef[] = [
+const IS_STANDALONE_ALPHA = import.meta.env.VITE_ALPHA_STANDALONE === "true";
+const IS_STANDALONE_BRIEFCASE = import.meta.env.VITE_BRIEFCASE_STANDALONE === "true";
+
+const ALL_SLASH_COMMANDS: SlashCommandDef[] = [
   {
     cmd: "/todo",
     syntax: "/todo <title> [!p1..3] [#app] [* Top 3] [every daily|weekdays|weekly] [@ due]",
     description: "Instant zero-LLM to-do capture with optional priority, tag, pin, recurrence, or due date.",
-    example: "/todo Review NVDA multiples !p1 #alpha *",
+    example: IS_STANDALONE_BRIEFCASE
+      ? "/todo Review Red Sea shipping brief !p1 #briefcase *"
+      : "/todo Review NVDA multiples !p1 #alpha *",
     insertPrefix: "/todo ",
   },
   {
     cmd: "/remind",
     syntax: "/remind <title> @ <when> [!p1..3] [#app] [*]",
     description: "Set a timed reminder (fires nudge, desk chime, and Telegram push).",
-    example: "/remind Call broker @ tomorrow 9am !p1",
+    example: IS_STANDALONE_BRIEFCASE
+      ? "/remind Check theater sitreps @ tomorrow 8am !p1"
+      : "/remind Call broker @ tomorrow 9am !p1",
     insertPrefix: "/remind ",
   },
   {
     cmd: "/done",
     syntax: "/done <task id or title>",
     description: "Complete an open task immediately (handles recurring rollovers).",
-    example: "/done review NVDA",
+    example: IS_STANDALONE_BRIEFCASE ? "/done review shipping brief" : "/done review NVDA",
     insertPrefix: "/done ",
   },
   {
@@ -66,10 +73,7 @@ export const SLASH_COMMANDS: SlashCommandDef[] = [
   {
     cmd: "/timer",
     syntax: "/timer <minutes>m [label] | pause | resume | reset",
-    description:
-      import.meta.env.VITE_ALPHA_STANDALONE === "true"
-        ? "Control the built-in Focus Timer right from Alpha."
-        : "Control the synchronized Desk Timer across main suite and Companion Deck.",
+    description: "Control the synchronized Desk Timer across main suite and Companion Deck.",
     example: "/timer 25m Deep Work",
     insertPrefix: "/timer 25m ",
   },
@@ -83,11 +87,12 @@ export const SLASH_COMMANDS: SlashCommandDef[] = [
   {
     cmd: "/go",
     syntax: "/go <screen>",
-    description:
-      import.meta.env.VITE_ALPHA_STANDALONE === "true"
-        ? "Jump Alpha workspace (`home`, `portfolio`, `screening`, `target lock`, `antechamber`, `endgame`, `markets`, `macro`, `news`)."
-        : "Jump main Credenza workspace (`portfolio`, `target lock`, `antechamber`, `briefcase`, `chef`, `chronicle`).",
-    example: "/go portfolio",
+    description: IS_STANDALONE_ALPHA
+      ? "Jump Alpha workspace (`home`, `portfolio`, `screening`, `target lock`, `antechamber`, `endgame`, `markets`, `macro`, `news`)."
+      : IS_STANDALONE_BRIEFCASE
+      ? "Jump Briefcase workspace (`map`, `desk`, `theaters`, `homeland`, `osint`, `whisper`)."
+      : "Jump main Credenza workspace (`portfolio`, `target lock`, `antechamber`, `briefcase`, `chef`, `chronicle`).",
+    example: IS_STANDALONE_BRIEFCASE ? "/go theaters" : "/go portfolio",
     insertPrefix: "/go ",
   },
   {
@@ -98,6 +103,23 @@ export const SLASH_COMMANDS: SlashCommandDef[] = [
     insertPrefix: "/help",
   },
 ];
+
+const BRIEFCASE_HIDDEN_SLASH_COMMANDS = new Set([
+  "/check",
+  "/playbook",
+  "/strikes",
+  "/swap",
+  "/timer",
+  "/pad",
+]);
+
+const ALPHA_HIDDEN_SLASH_COMMANDS = new Set(["/timer", "/pad"]);
+
+export const SLASH_COMMANDS: SlashCommandDef[] = IS_STANDALONE_BRIEFCASE
+  ? ALL_SLASH_COMMANDS.filter((c) => !BRIEFCASE_HIDDEN_SLASH_COMMANDS.has(c.cmd))
+  : IS_STANDALONE_ALPHA
+  ? ALL_SLASH_COMMANDS.filter((c) => !ALPHA_HIDDEN_SLASH_COMMANDS.has(c.cmd))
+  : ALL_SLASH_COMMANDS;
 
 const ALL_TASK_APP_TAGS: Array<{ id: string; label: string }> = [
   { id: "", label: "General" },
@@ -113,10 +135,11 @@ const ALL_TASK_APP_TAGS: Array<{ id: string; label: string }> = [
   { id: "home", label: "Home" },
 ];
 
-export const TASK_APP_TAGS: Array<{ id: string; label: string }> =
-  import.meta.env.VITE_ALPHA_STANDALONE === "true"
-    ? ALL_TASK_APP_TAGS.filter((t) => t.id === "" || t.id === "alpha" || t.id === "home")
-    : ALL_TASK_APP_TAGS;
+export const TASK_APP_TAGS: Array<{ id: string; label: string }> = IS_STANDALONE_ALPHA
+  ? ALL_TASK_APP_TAGS.filter((t) => t.id === "" || t.id === "alpha" || t.id === "home")
+  : IS_STANDALONE_BRIEFCASE
+  ? ALL_TASK_APP_TAGS.filter((t) => t.id === "" || t.id === "briefcase")
+  : ALL_TASK_APP_TAGS;
 
 export const DUE_PRESET_CHIPS: Array<{ label: string; value: string }> = [
   { label: "Today 5pm", value: "today 5pm" },

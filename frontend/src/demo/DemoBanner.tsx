@@ -9,12 +9,14 @@ interface Props {
 
 export const DemoBanner: React.FC<Props> = ({ compact = false, onNavigateHash }) => {
   const isStandaloneAlpha = import.meta.env.VITE_ALPHA_STANDALONE === "true";
+  const isStandaloneBriefcase = import.meta.env.VITE_BRIEFCASE_STANDALONE === "true";
+  const isStandalone = isStandaloneAlpha || isStandaloneBriefcase;
   return (
     <div className="shrink-0 border-b border-cyan-500/20 bg-gradient-to-r from-[#091426] via-[#0e1b33] to-[#091426] px-4 py-1.5 text-xs text-slate-200 flex flex-wrap items-center justify-between gap-2">
       <div className="flex items-center gap-2 min-w-0">
         <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-cyan-500/15 border border-cyan-500/35 text-cyan-300 font-bold tracking-wide text-[10px] shrink-0">
           <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 animate-pulse" />
-          {isStandaloneAlpha ? "ALPHA DEMO" : "LIVE BROWSER DEMO"}
+          {isStandaloneAlpha ? "ALPHA DEMO" : isStandaloneBriefcase ? "BRIEFCASE DEMO" : "LIVE BROWSER DEMO"}
         </span>
         {!compact && (
           <span className="text-slate-300 truncate">
@@ -32,6 +34,21 @@ export const DemoBanner: React.FC<Props> = ({ compact = false, onNavigateHash })
                   <ExternalLink className="w-3 h-3" />
                 </a>{" "}
                 for SQLite persistence, Ollama/Gemini AI, and live market &amp; SEC feeds.
+              </>
+            ) : isStandaloneBriefcase ? (
+              <>
+                Briefcase runs locally in your browser (state saved to{" "}
+                <code className="text-cyan-300 font-mono text-[11px]">localStorage</code>). Self-host{" "}
+                <a
+                  href="https://github.com/dkokoska/briefcase"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="text-cyan-300 hover:text-cyan-200 underline underline-offset-2 font-semibold inline-flex items-center gap-0.5"
+                >
+                  dkokoska/briefcase
+                  <ExternalLink className="w-3 h-3" />
+                </a>{" "}
+                for SQLite persistence, Ollama/Gemini AI, and live OSINT &amp; telemetry feeds.
               </>
             ) : (
               <>
@@ -62,7 +79,7 @@ export const DemoBanner: React.FC<Props> = ({ compact = false, onNavigateHash })
           <Sparkles className="w-3 h-3" />
           Ask Metis
         </button>
-        {!compact && !isStandaloneAlpha && (
+        {!compact && !isStandalone && (
           <button
             type="button"
             onClick={() => onNavigateHash("#/companion")}

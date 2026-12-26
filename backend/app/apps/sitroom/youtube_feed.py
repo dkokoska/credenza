@@ -9,7 +9,7 @@ import requests
 
 from ...core.database import get_core_settings
 from ...core.llm import require_gemini_key
-from ..stocks.youtube import parse_youtube_atom, resolve_youtube_channel
+from ...core.media_feeds import parse_youtube_atom, resolve_youtube_channel
 from .theaters import THEATER_BY_ID, classify_theater
 
 CACHE_TTL_SECONDS = 600

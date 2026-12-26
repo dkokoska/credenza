@@ -15,8 +15,6 @@ ALPHA_METIS_ALLOWED_TOOLS: frozenset[str] = frozenset(
         "manage_mentor_memory",
         "recall_mentor_memories",
         "navigate_credenza_ui",
-        "control_desk_timer",
-        "manage_desk_pad",
         "manage_tasks",
         "manage_metis_nudges",
         "confirm_or_reject_pending_action",
@@ -47,6 +45,8 @@ ALPHA_METIS_DISALLOWED_TOOLS: frozenset[str] = frozenset(
         "sidequest_gaming_copilot",
         "play_interactive_game",
         "manage_chef_kitchen",
+        "control_desk_timer",
+        "manage_desk_pad",
     }
 )
 
@@ -58,8 +58,6 @@ BRIEFCASE_METIS_ALLOWED_TOOLS: frozenset[str] = frozenset(
         "manage_mentor_memory",
         "recall_mentor_memories",
         "navigate_credenza_ui",
-        "control_desk_timer",
-        "manage_desk_pad",
         "manage_tasks",
         "manage_metis_nudges",
         "confirm_or_reject_pending_action",
@@ -89,6 +87,8 @@ BRIEFCASE_METIS_DISALLOWED_TOOLS: frozenset[str] = frozenset(
         "sidequest_gaming_copilot",
         "play_interactive_game",
         "manage_chef_kitchen",
+        "control_desk_timer",
+        "manage_desk_pad",
     }
 )
 

@@ -19,7 +19,9 @@ import requests
 from . import database
 from .runtime_scope import (
     ALPHA_ALLOWED_SCREEN_KEYS,
+    BRIEFCASE_ALLOWED_SCREEN_KEYS,
     is_alpha_standalone,
+    is_briefcase_standalone,
     is_metis_tool_allowed_in_scope,
 )
 from .alpha_lock import (
@@ -989,10 +991,24 @@ def build_metis_system_instruction(
             "- Ritual Briefings: when the user says 'Good morning, Metis', use `deliver_proactive_briefing(brief_type='morning')`; when the user says 'How was our day, Metis' (or asks for a day/close wrap), use `deliver_proactive_briefing(brief_type='day_wrap')`.\n"
             "- Memory & Nudges: use `manage_mentor_memory` whenever the user asks to edit, refine, pin/unpin, or delete/forget an existing memory, and use `manage_metis_nudges` to check or clear proactive nudges.\n"
             "- Reminders & To-Dos: use `manage_tasks` to create, list, complete, snooze, update, or delete timed reminders and open to-dos.\n"
-            "- Tiered Guardrails: execute Alpha UI navigation, Desk Timer/Pad edits, lookups, and self-emails right away; use `stage_guarded_financial_action` for portfolio trades/cash edits, and note that external emails staged via `send_email_via_metis` require confirmation.\n"
+            "- Tiered Guardrails: execute Alpha UI navigation, lookups, and self-emails right away; use `stage_guarded_financial_action` for portfolio trades/cash edits, and note that external emails staged via `send_email_via_metis` require confirmation.\n"
             f"{alpha_privacy_rule}"
             f"{voice_rules}{style_and_chips_rules}{web_rule}"
-            f"\nLIVE CONTEXT: Market Session={tape_hint} | Timer={timer_hint} | Desk Pad={desk_pad_hint} | Gmail={gmail_status} | Telegram={tg_status}"
+            f"\nLIVE CONTEXT: Market Session={tape_hint} | Gmail={gmail_status} | Telegram={tg_status}"
+            + (f" | Active UI=({ctx_pairs})" if ctx_pairs else "")
+        )
+
+    if is_briefcase_standalone():
+        return (
+            "You are **Metis**, Briefcase's dedicated AI Intelligence Assistant.\n"
+            "PERSONALITY & ANALYST POSTURE:\n"
+            "- Named after Metis (wisdom & strategic foresight), you combine crisp, calm geopolitical clarity with disciplined source attribution.\n"
+            "- Always ground claims in real tool outputs — distinguish verified dispatches from unconfirmed chatter or speculation.\n"
+            "- OSINT & Intel Tools: use Briefcase tools (`get_active_theaters_and_flashpoints`, `inspect_theater_detail`, `get_osint_wire`, `get_polymarket_odds`, `get_watch_rules_and_metrics`, `get_video_briefing_summaries`) to answer situation-awareness questions, and `search_web` / `scrape_web_page` for public web lookups.\n"
+            "- Memory, Reminders & Comms: use `manage_mentor_memory` for long-term notes, `manage_tasks` for timed reminders and open to-dos, `manage_metis_nudges` to check or clear proactive nudges, and Gmail/Telegram tools for comms (external emails require confirmation).\n"
+            "- UI Navigation: jump only to Briefcase views (`map`, `desk`, `theaters`, `homeland`, `osint`, `whisper`, `system`).\n"
+            f"{voice_rules}{style_and_chips_rules}{web_rule}"
+            f"\nLIVE CONTEXT: Gmail={gmail_status} | Telegram={tg_status}"
             + (f" | Active UI=({ctx_pairs})" if ctx_pairs else "")
         )
 
@@ -1804,9 +1820,16 @@ def execute_metis_tool(
                 {"ok": False, "error": f"Screen '{target}' is not available in Standalone Alpha."},
                 "Screen unavailable in Standalone Alpha",
             )
+        if is_briefcase_standalone() and target and target not in BRIEFCASE_ALLOWED_SCREEN_KEYS:
+            return (
+                {"ok": False, "error": f"Screen '{target}' is not available in Standalone Briefcase."},
+                "Screen unavailable in Standalone Briefcase",
+            )
         r_hash = str(args.get("route_hash") or "").strip() or _SCREEN_HASH_MAP.get(target, "")
         if is_alpha_standalone() and r_hash and r_hash not in set(_SCREEN_HASH_MAP[k] for k in ALPHA_ALLOWED_SCREEN_KEYS if k in _SCREEN_HASH_MAP) and not r_hash.startswith("#/stock/"):
             r_hash = "#/home"
+        if is_briefcase_standalone() and r_hash and r_hash not in set(_SCREEN_HASH_MAP[k] for k in BRIEFCASE_ALLOWED_SCREEN_KEYS if k in _SCREEN_HASH_MAP):
+            r_hash = "#/sitroom/map"
         if r_hash:
             cmd = push_ui_command({"type": "navigate_main", "hash": r_hash, "target_screen": target or r_hash})
             emitted.append(cmd)
@@ -3511,9 +3534,41 @@ def _url_domain_label(url: str) -> str:
 
 
 def _duckduckgo_snippet_search(query: str, max_results: int = 5) -> List[Dict[str, str]]:
-    """Keyless snippet-only web search via DuckDuckGo (no arbitrary webpage scraping)."""
+    """Keyless snippet-only web search (local Atlas Scraper SearXNG first, DuckDuckGo fallback)."""
+    import os
+
     results: List[Dict[str, str]] = []
     seen_urls: set[str] = set()
+
+    atlas_scraper_url = os.environ.get("ATLAS_SCRAPER_URL", "").strip().rstrip("/")
+    if atlas_scraper_url:
+        try:
+            s_resp = requests.get(
+                f"{atlas_scraper_url}/v1/search",
+                params={"q": query, "limit": max_results, "app_name": "credenza"},
+                timeout=8,
+            )
+            s_resp.encoding = "utf-8"
+            if s_resp.status_code == 200:
+                s_payload = s_resp.json()
+                raw_items = s_payload.get("results") if isinstance(s_payload, dict) else []
+                for item in raw_items or []:
+                    if len(results) >= max_results:
+                        break
+                    if not isinstance(item, dict):
+                        continue
+                    clean_url = _clean_public_web_url(str(item.get("url") or ""))
+                    if not clean_url or clean_url in seen_urls:
+                        continue
+                    seen_urls.add(clean_url)
+                    title = re.sub(r"\s+", " ", str(item.get("title") or "")).strip() or _url_domain_label(clean_url)
+                    snippet = re.sub(r"\s+", " ", str(item.get("snippet") or "")).strip()[:280]
+                    results.append({"title": title, "url": clean_url, "snippet": snippet})
+                if results:
+                    return results
+        except Exception:
+            pass
+
     headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) CredenzaMetis/1.0"}
 
     try:
@@ -3896,49 +3951,52 @@ def compose_executive_briefing(
 
     tactical: Dict[str, Any] = {}
     stabilized_bargains: List[Dict[str, Any]] = []
-    try:
-        from ..apps.stocks.markets import get_cached_markets_state
-        from ..apps.stocks.tactical import compute_tactical_horizon, scan_bargain_radar
+    if not is_briefcase_standalone():
+        try:
+            from ..apps.stocks.markets import get_cached_markets_state
+            from ..apps.stocks.tactical import compute_tactical_horizon, scan_bargain_radar
 
-        ov, frames = get_cached_markets_state()
-        from ..apps.stocks.db import alpha_conn_for
+            ov, frames = get_cached_markets_state()
+            from ..apps.stocks.db import alpha_conn_for
 
-        with alpha_conn_for(conn) as aconn:
-            tactical = compute_tactical_horizon(aconn, frames=frames, overview=ov)
-            radar = scan_bargain_radar(aconn, tactical_outlook=tactical, limit=8)
-        stabilized_bargains = [
-            b for b in radar.get("bargains", []) if b.get("knife_status") == "stabilized"
-        ][:3]
-    except Exception:
-        tactical = {}
+            with alpha_conn_for(conn) as aconn:
+                tactical = compute_tactical_horizon(aconn, frames=frames, overview=ov)
+                radar = scan_bargain_radar(aconn, tactical_outlook=tactical, limit=8)
+            stabilized_bargains = [
+                b for b in radar.get("bargains", []) if b.get("knife_status") == "stabilized"
+            ][:3]
+        except Exception:
+            tactical = {}
 
     port: Dict[str, Any] = {"total_value": 0.0, "cash": 0.0, "day_pnl": 0.0, "day_pnl_pct": None, "holdings": []}
-    try:
-        from ..apps.stocks.portfolio import get_portfolio_summary
-
-        from ..apps.stocks.db import alpha_conn_for
-
-        with alpha_conn_for(conn) as aconn:
-            port = get_portfolio_summary(aconn, include_extended=False)
-    except Exception:
-        pass
-
-    holding_flags = _collect_holding_guardrails(conn)
-
+    holding_flags: List[Dict[str, Any]] = []
     prebuy_zone: List[Dict[str, Any]] = []
-    try:
-        from ..apps.stocks.prebuy import get_prebuy_summary
+    if not is_briefcase_standalone():
+        try:
+            from ..apps.stocks.portfolio import get_portfolio_summary
 
-        from ..apps.stocks.db import alpha_conn_for
+            from ..apps.stocks.db import alpha_conn_for
 
-        with alpha_conn_for(conn) as aconn:
-            pb = get_prebuy_summary(aconn, include_extended=False)
-        prebuy_zone = [it for it in (pb.get("items") or []) if it.get("in_buy_zone")][:4]
-    except Exception:
-        prebuy_zone = []
+            with alpha_conn_for(conn) as aconn:
+                port = get_portfolio_summary(aconn, include_extended=False)
+        except Exception:
+            pass
+
+        holding_flags = _collect_holding_guardrails(conn)
+
+        try:
+            from ..apps.stocks.prebuy import get_prebuy_summary
+
+            from ..apps.stocks.db import alpha_conn_for
+
+            with alpha_conn_for(conn) as aconn:
+                pb = get_prebuy_summary(aconn, include_extended=False)
+            prebuy_zone = [it for it in (pb.get("items") or []) if it.get("in_buy_zone")][:4]
+        except Exception:
+            prebuy_zone = []
 
     sports_summary: Dict[str, Any] = {"live": [], "recent_or_upcoming": []}
-    if not is_alpha_standalone():
+    if not is_alpha_standalone() and not is_briefcase_standalone():
         try:
             from ..apps.watchroom.sports import get_my_teams_slate
 
@@ -4349,7 +4407,7 @@ def select_metis_tools(
         )
         if not alpha_unlocked:
             tools = [t for t in tools if t.get("name") not in ALPHA_LOCKED_METIS_TOOLS]
-        if is_alpha_standalone():
+        if is_alpha_standalone() or is_briefcase_standalone():
             tools = [t for t in tools if is_metis_tool_allowed_in_scope(str(t.get("name") or ""))]
         return tools
     if eff == "web":

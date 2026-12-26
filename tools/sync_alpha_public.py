@@ -34,6 +34,7 @@ BACKEND_CORE_FILES: tuple[str, ...] = (
     "firecrawl_client.py",
     "live_router.py",
     "llm.py",
+    "media_feeds.py",
     "metis_agent.py",
     "metis_db.py",
     "metis_gmail.py",

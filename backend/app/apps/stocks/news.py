@@ -197,102 +197,12 @@ def classify_article_relevance(
     return article
 
 
-def _strip_html(raw: Optional[str]) -> Optional[str]:
-    if not raw:
-        return None
-    cleaned = html.unescape(_HTML_TAG_RE.sub(" ", raw))
-    cleaned = _WS_RE.sub(" ", cleaned).strip()
-    return cleaned or None
-
-
-def _parse_pubdate(raw: Optional[str]) -> Optional[str]:
-    if not raw:
-        return None
-    s = raw.strip()
-    if not s:
-        return None
-    try:
-        dt = parsedate_to_datetime(s)
-        if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=timezone.utc)
-        else:
-            dt = dt.astimezone(timezone.utc)
-        return dt.isoformat()
-    except Exception:
-        pass
-    try:
-        dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
-        if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=timezone.utc)
-        else:
-            dt = dt.astimezone(timezone.utc)
-        return dt.isoformat()
-    except Exception:
-        return None
-
-
-def _local_tag(tag: str) -> str:
-    if "}" in tag:
-        return tag.split("}", 1)[1]
-    return tag
-
-
-def parse_feed_xml(xml_text: str, publisher: str, category: str) -> List[Dict[str, Any]]:
-    if not xml_text or not xml_text.strip():
-        return []
-    try:
-        root = ET.fromstring(xml_text)
-    except ET.ParseError:
-        return []
-
-    articles: List[Dict[str, Any]] = []
-    for elem in root.iter():
-        tag_name = _local_tag(elem.tag)
-        if tag_name not in ("item", "entry"):
-            continue
-
-        title_raw: Optional[str] = None
-        link_url: str = ""
-        fallback_href: str = ""
-        summary_raw: Optional[str] = None
-        pubdate_raw: Optional[str] = None
-
-        for child in elem:
-            t = _local_tag(child.tag)
-            text = (child.text or "").strip()
-
-            if t == "title" and not title_raw and text:
-                title_raw = text
-            elif t == "link":
-                href = (child.attrib.get("href") or "").strip()
-                rel = (child.attrib.get("rel") or "").strip().lower()
-                if href:
-                    if not fallback_href:
-                        fallback_href = href
-                    if rel in ("", "alternate") and not link_url:
-                        link_url = href
-                elif text and not link_url:
-                    link_url = text
-            elif t in ("description", "summary", "content") and not summary_raw and text:
-                summary_raw = text
-            elif t in ("pubDate", "published", "updated") and not pubdate_raw and text:
-                pubdate_raw = text
-
-        title = _strip_html(title_raw)
-        link = link_url or fallback_href
-        if not title or not link:
-            continue
-
-        articles.append({
-            "title": title,
-            "link": link,
-            "summary": _strip_html(summary_raw),
-            "published_at": _parse_pubdate(pubdate_raw),
-            "category": category,
-            "publisher": publisher,
-            "tickers": [],
-        })
-    return articles
+from ...core.media_feeds import (
+    _local_tag,
+    _parse_pubdate,
+    _strip_html,
+    parse_feed_xml,
+)
 
 
 def parse_wsj_rss(xml_text: str, category: str) -> List[Dict[str, Any]]:

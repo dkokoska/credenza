@@ -1,0 +1,21 @@
+services:
+  briefcase:
+    build:
+      context: .
+      dockerfile: Dockerfile.briefcase
+    image: briefcase-standalone:latest
+    container_name: briefcase-terminal
+    ports:
+      - "${BRIEFCASE_PORT:-8086}:8086"
+    volumes:
+      - ./data:/data
+    environment:
+      - BRIEFCASE_STANDALONE=1
+      - CREDENZA_APP_SCOPE=briefcase
+      - BRIEFCASE_DATA_DIR=/data
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+      - FIRECRAWL_API_KEY=${FIRECRAWL_API_KEY:-}
+      - ATLAS_SCRAPER_URL=${ATLAS_SCRAPER_URL:-}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    restart: unless-stopped
