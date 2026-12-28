@@ -1,7 +1,7 @@
 {
   "name": "credenza-frontend",
   "private": true,
-  "version": "1.18.1",
+  "version": "1.19.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -11,14 +11,17 @@
     "build:demo": "tsc && vite build --config vite.demo.config.ts",
     "build:alpha": "tsc && vite build --config vite.alpha.config.ts",
     "build:alpha:demo": "tsc && vite build --config vite.alpha.demo.config.ts",
+    "build:alpha:site": "node scripts/build-alpha-site.mjs",
     "build:briefcase": "tsc && vite build --config vite.briefcase.config.ts",
     "build:briefcase:demo": "tsc && vite build --config vite.briefcase.demo.config.ts",
+    "build:briefcase:site": "node scripts/build-briefcase-site.mjs",
     "preview": "vite preview",
     "preview:demo": "vite preview --config vite.demo.config.ts --outDir dist-demo",
     "preview:alpha:demo": "vite preview --config vite.alpha.demo.config.ts --outDir dist-alpha-demo",
     "preview:briefcase:demo": "vite preview --config vite.briefcase.demo.config.ts --outDir dist-briefcase-demo"
   },
   "dependencies": {
+    "@pixiv/three-vrm": "^3.7.0",
     "@zxing/browser": "^0.2.1",
     "@zxing/library": "^0.23.0",
     "hls.js": "^1.7.5",
@@ -27,12 +30,14 @@
     "lucide-react": "^0.468.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
-    "recharts": "^2.15.0"
+    "recharts": "^2.15.0",
+    "three": "^0.188.0"
   },
   "devDependencies": {
     "@types/leaflet": "^1.9.23",
     "@types/react": "^18.3.18",
     "@types/react-dom": "^18.3.1",
+    "@types/three": "^0.188.0",
     "@vitejs/plugin-react": "^4.3.4",
     "autoprefixer": "^10.4.20",
     "postcss": "^8.4.49",

@@ -197,6 +197,7 @@ function buildInitialCoreState(): CoreDemoState {
     { id: "games", name: "Parlor", subtitle: "Couch Puzzles & 2-Device Play", description: "Wordle, Connections, Sudoku, Crossword, Trivia", category: "play" as const, default_enabled: true },
     { id: "sidequest", name: "Sidequest", subtitle: "Game Hub, Steam & Atlas", description: "Game Library, Interactive Atlas, Video Zone", category: "play" as const, default_enabled: true },
     { id: "watchroom", name: "Tube", subtitle: "Streaming Hub & TV Remotes", description: "Discover, Sports Ticker, Queue, Remotes", category: "home" as const, default_enabled: true },
+    { id: "reel", name: "Reel", subtitle: "YouTube Deck, Feeds & AI Briefs", description: "OAuth Sync, Inbox, Shorts Filter, SponsorBlock, AI Briefs", category: "home" as const, default_enabled: true },
     { id: "trips", name: "Wayfinder", subtitle: "U.S. Cities, Sports & Trips", description: "Itineraries, OSRM Routes, Ballparks, Packing", category: "play" as const, default_enabled: true },
   ];
   const registeredApps = isStandaloneAlpha
@@ -570,6 +571,16 @@ const AGENT_META_MAP: Record<string, AgentMeta> = {
     tools: ["subscriptions", "sports_ticker", "watch_queue"],
     sample_prompts: [
       { id: "wr-1", tag: "Tonight", level: "Beginner", title: "Build Tonight's Double Feature", what_you_learn: "Pair a live game window with a queued series episode", prompt: "What fits best tonight based on my active streaming services?" },
+    ],
+  },
+  reel: {
+    app_id: "reel",
+    title: "Reel YouTube Curator",
+    subtitle: "Subscription inbox, custom folders, transcripts, AI briefs & queue",
+    accent: "rose",
+    tools: ["get_reel_inbox", "search_reel_youtube", "get_reel_video_transcript_or_brief", "manage_reel_queue"],
+    sample_prompts: [
+      { id: "rl-1", tag: "Inbox", level: "Beginner", title: "Digest My Unwatched Videos", what_you_learn: "Ranks latest unwatched uploads with Shorts hidden", prompt: "Pick the top 3 unwatched videos from my Reel inbox worth watching tonight." },
     ],
   },
 };

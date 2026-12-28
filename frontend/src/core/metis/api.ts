@@ -1,6 +1,18 @@
 import { request } from "../http";
 import type {
+  DebateContinueResponse,
+  DebateLaunchersResponse,
+  DebateMode,
+  DebateStartResponse,
+  DebateTurn,
+  DebateVerdict,
+  DebateVerdictResponse,
+  SavedDebateDetail,
+  SavedDebateSummary,
   MetisActionCard,
+  MetisAmbientMood,
+  MetisMoodHeartbeatResponse,
+  MetisMoodStateResponse,
   MetisArcadeResponse,
   MetisCaptureResponse,
   MetisChatResponse,
@@ -9,7 +21,10 @@ import type {
   MetisDeskPadState,
   MetisDeskTimerState,
   MetisLocalAudioResponse,
+  MetisListenPin,
   MetisMemory,
+  MetisNoonerEdition,
+  MetisNoonerLatestResponse,
   MetisPendingAction,
   MetisPhrase,
   MetisReplyStyle,
@@ -21,6 +36,9 @@ import type {
   MetisThreadMessage,
   MetisThreadSummary,
   MetisToolStep,
+  MetisOrpheusProbeResponse,
+  MetisTtsStatus,
+  MetisVrmStatus,
 } from "./types";
 
 export const metisApi = {
@@ -213,6 +231,8 @@ export const metisApi = {
     content: string;
     importance?: number;
     pinned?: boolean;
+    entity_tags?: string;
+    review_at?: string | null;
   }) =>
     request<MetisMemory>("/api/metis/memories", {
       method: "POST",
@@ -227,6 +247,8 @@ export const metisApi = {
       content?: string;
       importance?: number;
       pinned?: boolean;
+      entity_tags?: string;
+      review_at?: string | null;
     }
   ) =>
     request<MetisMemory>(`/api/metis/memories/${memoryId}`, {
@@ -236,6 +258,112 @@ export const metisApi = {
 
   deleteMemory: (memoryId: number) =>
     request<{ ok: boolean }>(`/api/metis/memories/${memoryId}`, { method: "DELETE" }),
+
+  consolidateMemories: (payload: { force?: boolean; max_messages?: number } = {}) =>
+    request<{
+      ok: boolean;
+      examined_messages: number;
+      auto_saved: number;
+      staged: number;
+      summary?: string;
+      error?: string;
+    }>("/api/metis/memories/consolidate", {
+      method: "POST",
+      body: JSON.stringify(payload),
+      timeoutMs: 120_000,
+    }),
+
+  approveMemory: (
+    memoryId: number,
+    payload: {
+      category?: string;
+      title?: string;
+      content?: string;
+      importance?: number;
+      pinned?: boolean;
+      entity_tags?: string;
+      review_at?: string | null;
+    } = {}
+  ) =>
+    request<MetisMemory>(`/api/metis/memories/${memoryId}/approve`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  dismissMemory: (memoryId: number) =>
+    request<MetisMemory>(`/api/metis/memories/${memoryId}/dismiss`, {
+      method: "POST",
+    }),
+
+  markDecisionReviewed: (memoryId: number, nextReviewAt?: string | null) =>
+    request<MetisMemory>(`/api/metis/memories/${memoryId}/reviewed`, {
+      method: "POST",
+      body: JSON.stringify({ next_review_at: nextReviewAt ?? null }),
+    }),
+
+  getTtsVoices: () => request<MetisTtsStatus>("/api/metis/tts/voices"),
+
+  probeOrpheus: (url?: string) =>
+    request<MetisOrpheusProbeResponse>("/api/metis/tts/orpheus/probe", {
+      method: "POST",
+      body: JSON.stringify({ url: url ?? null }),
+    }),
+
+  getVrmStatus: () => request<MetisVrmStatus>("/api/metis/avatar/vrm/status"),
+
+  uploadVrm: async (file: File): Promise<MetisVrmStatus> => {
+    const fd = new FormData();
+    fd.append("file", file);
+    const resp = await fetch("/api/metis/avatar/vrm", {
+      method: "POST",
+      body: fd,
+    });
+    if (!resp.ok) {
+      let detail = `HTTP ${resp.status}`;
+      try {
+        const j = await resp.json();
+        if (typeof j?.detail === "string" && j.detail) detail = j.detail;
+      } catch {
+        // ignore
+      }
+      throw new Error(detail);
+    }
+    return resp.json();
+  },
+
+  deleteVrm: () =>
+    request<MetisVrmStatus>("/api/metis/avatar/vrm", {
+      method: "DELETE",
+    }),
+
+  synthesizeTts: async (payload: {
+    text: string;
+    voice?: string;
+    speed?: number;
+    engine?: string;
+    orpheus_url?: string;
+    orpheus_voice?: string;
+  }): Promise<{ buffer: ArrayBuffer; engine: "orpheus" | "kokoro" | null }> => {
+    const resp = await fetch("/api/metis/tts", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    if (!resp.ok) {
+      let detail = `HTTP ${resp.status}`;
+      try {
+        const j = await resp.json();
+        if (typeof j?.detail === "string" && j.detail) detail = j.detail;
+      } catch {
+        // ignore
+      }
+      throw new Error(detail);
+    }
+    const headerEngine = (resp.headers.get("X-Metis-TTS-Engine") || "").toLowerCase();
+    const engine: "orpheus" | "kokoro" | null =
+      headerEngine === "orpheus" || headerEngine === "kokoro" ? headerEngine : null;
+    return { buffer: await resp.arrayBuffer(), engine };
+  },
 
   resolveAction: (actionId: number, approve: boolean) =>
     request<MetisPendingAction>(`/api/metis/actions/${actionId}/resolve`, {
@@ -258,13 +386,86 @@ export const metisApi = {
       }),
     }),
 
-  runBriefing: (briefType?: "morning" | "day_wrap") =>
+  runBriefing: (briefType?: "morning" | "day_wrap" | "nooner") =>
     request<{ created: number; quiet_hours: boolean }>(
       `/api/metis/briefing/run${briefType ? `?brief_type=${encodeURIComponent(briefType)}` : ""}`,
       {
         method: "POST",
       }
     ),
+
+  getNoonerLatest: () =>
+    request<MetisNoonerLatestResponse>("/api/metis/nooner/latest"),
+
+  getNoonerEdition: (editionDate: string) =>
+    request<MetisNoonerEdition>(`/api/metis/nooner/${encodeURIComponent(editionDate)}`),
+
+  generateNooner: (payload?: {
+    force?: boolean;
+    deliver_telegram?: boolean;
+    synthesize_audio?: boolean;
+  }) =>
+    request<MetisNoonerLatestResponse & { edition: MetisNoonerEdition }>(
+      "/api/metis/nooner/generate",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          force: Boolean(payload?.force),
+          deliver_telegram: Boolean(payload?.deliver_telegram),
+          synthesize_audio: payload?.synthesize_audio ?? true,
+        }),
+      }
+    ),
+
+  getNoonerAudioUrl: (editionDate: string, chapterIndex: number | "full") =>
+    `/api/metis/nooner/${encodeURIComponent(editionDate)}/audio/${encodeURIComponent(String(chapterIndex))}`,
+
+  markNoonerPlayed: (editionDate: string) =>
+    request<MetisNoonerLatestResponse & { edition: MetisNoonerEdition }>(
+      `/api/metis/nooner/${encodeURIComponent(editionDate)}/played`,
+      { method: "POST" }
+    ),
+
+  sendNoonerTelegram: (editionDate: string) =>
+    request<{ ok: boolean; text_sent: boolean; voice_sent: boolean; edition: MetisNoonerEdition }>(
+      `/api/metis/nooner/${encodeURIComponent(editionDate)}/send-telegram`,
+      { method: "POST" }
+    ),
+
+  getListenStatus: () =>
+    request<{ available: boolean; model: string; device: string; compute_type: string }>(
+      "/api/metis/listen/status"
+    ),
+
+  transcribeListenChunk: (audioWavB64: string) =>
+    request<{ text: string; duration_ms: number; model: string }>(
+      "/api/metis/listen/transcribe",
+      {
+        method: "POST",
+        body: JSON.stringify({ audio_wav_b64: audioWavB64 }),
+      }
+    ),
+
+  getListenPins: (editionDate?: string) =>
+    request<{ pins: MetisListenPin[] }>(
+      `/api/metis/listen/pins${editionDate ? `?edition_date=${encodeURIComponent(editionDate)}` : ""}`
+    ),
+
+  pinLiveTranscript: (payload: {
+    title?: string;
+    source_label?: string;
+    transcript: string;
+    edition_date?: string;
+  }) =>
+    request<MetisListenPin>("/api/metis/listen/pins", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  deleteListenPin: (pinId: number) =>
+    request<{ ok: boolean }>(`/api/metis/listen/pins/${pinId}`, {
+      method: "DELETE",
+    }),
 
   arcadeAction: (payload: {
     action: "start" | "respond" | "hint" | "status" | "end";
@@ -422,5 +623,134 @@ export const metisApi = {
   deleteTask: (taskId: number) =>
     request<{ ok: boolean }>(`/api/metis/tasks/${taskId}`, {
       method: "DELETE",
+    }),
+
+  getDebateLaunchers: () =>
+    request<DebateLaunchersResponse>("/api/metis/debate/launchers"),
+
+  startDebate: (payload: {
+    mode: DebateMode;
+    topic: string;
+    symbol?: string;
+    theater?: string;
+    foil_id?: string;
+    use_web_search?: boolean;
+  }) =>
+    request<DebateStartResponse>("/api/metis/debate/start", {
+      method: "POST",
+      body: JSON.stringify(payload),
+      timeoutMs: 120_000,
+    }),
+
+  continueDebate: (payload: {
+    topic: string;
+    mode: DebateMode;
+    foil_id?: string;
+    metis_stance: string;
+    opponent_stance: string;
+    context_summary: string;
+    history: DebateTurn[];
+    user_steer?: string;
+  }) =>
+    request<DebateContinueResponse>("/api/metis/debate/continue", {
+      method: "POST",
+      body: JSON.stringify(payload),
+      timeoutMs: 120_000,
+    }),
+
+  verdictDebate: (payload: {
+    topic: string;
+    mode: DebateMode;
+    foil_id?: string;
+    metis_stance: string;
+    opponent_stance: string;
+    context_summary: string;
+    history: DebateTurn[];
+  }) =>
+    request<DebateVerdictResponse>("/api/metis/debate/verdict", {
+      method: "POST",
+      body: JSON.stringify(payload),
+      timeoutMs: 120_000,
+    }),
+
+  listSavedDebates: (limit = 30) =>
+    request<{ debates: SavedDebateSummary[] }>(`/api/metis/debate/saved?limit=${limit}`),
+
+  getSavedDebate: (debateId: number) =>
+    request<SavedDebateDetail>(`/api/metis/debate/saved/${debateId}`),
+
+  saveDebate: (payload: {
+    debate_id?: number | null;
+    title: string;
+    mode: DebateMode;
+    topic: string;
+    symbol?: string;
+    theater?: string;
+    foil_id: string;
+    metis_stance: string;
+    opponent_stance: string;
+    turns: DebateTurn[];
+    verdict?: DebateVerdict | null;
+    context_summary?: string;
+    sources?: string[];
+    model_used?: string;
+  }) =>
+    request<{ debate: SavedDebateDetail }>("/api/metis/debate/saved", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  deleteSavedDebate: (debateId: number) =>
+    request<{ ok: boolean }>(`/api/metis/debate/saved/${debateId}`, {
+      method: "DELETE",
+    }),
+
+  saveDebateVerdictToMemory: (payload: {
+    debate_id?: number | null;
+    title: string;
+    topic: string;
+    mode: DebateMode;
+    foil_name: string;
+    verdict: DebateVerdict;
+  }) =>
+    request<{ ok: boolean; memory: MetisMemory; debate_id: number | null }>(
+      "/api/metis/debate/verdict/save-memory",
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  sendDebateVerdictToTelegram: (payload: {
+    debate_id?: number | null;
+    title: string;
+    topic: string;
+    foil_name: string;
+    metis_stance: string;
+    opponent_stance: string;
+    verdict: DebateVerdict;
+  }) =>
+    request<{ ok: boolean; skipped?: string; debate_id: number | null }>(
+      "/api/metis/debate/verdict/send-telegram",
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  getMoodState: () =>
+    request<MetisMoodStateResponse>("/api/metis/mood/state"),
+
+  selectMood: (mood: MetisAmbientMood) =>
+    request<MetisMoodStateResponse>("/api/metis/mood/select", {
+      method: "POST",
+      body: JSON.stringify({ mood }),
+    }),
+
+  runMoodHeartbeat: (force = false) =>
+    request<MetisMoodHeartbeatResponse>("/api/metis/mood/heartbeat", {
+      method: "POST",
+      body: JSON.stringify({ force }),
+      timeoutMs: 45_000,
     }),
 };

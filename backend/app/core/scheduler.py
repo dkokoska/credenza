@@ -732,6 +732,13 @@ def _execute_job_handler(
         cnt = int(res.get("created") or 0)
         return f"{cnt} new mentor nudge(s)" if cnt > 0 else "Suite checked (no new nudges)"
 
+    if job_id == "metis_memory_consolidation":
+        from .metis_memory import consolidate_metis_memories
+
+        with background_local_llm_scope():
+            res = consolidate_metis_memories(conn, force=False)
+        return str(res.get("summary") or f"{res.get('auto_saved', 0)} saved, {res.get('staged', 0)} staged")
+
     if job_id == "photos_library_scan":
         from ..apps.photos.db import init_photos_db
         from ..apps.photos.faces import is_face_engine_available, scan_faces_batch

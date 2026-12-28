@@ -1336,7 +1336,11 @@ def _emit_escalating_filing_drift_nudge(
     """Create a deduplicated Metis nudge (and optional Telegram push) on Escalating owned risk drift."""
     try:
         from ...core.metis_db import add_nudge_if_new, get_metis_config, is_in_quiet_hours
-        from ...core.metis_telegram import send_telegram_push
+        from ...core.metis_telegram import (
+            format_nudge_for_telegram,
+            select_telegram_nudges,
+            send_telegram_push,
+        )
 
         has_metis = (
             conn.execute(
@@ -1375,11 +1379,11 @@ def _emit_escalating_filing_drift_nudge(
                 return False
 
             if cfg.get("telegram_enabled"):
-                tg_filter = str(cfg.get("telegram_nudge_filter") or "all").strip().lower()
-                if tg_filter != "off" and not is_in_quiet_hours(cfg):
+                tg_nudges = select_telegram_nudges([nudge], cfg, quiet=is_in_quiet_hours(cfg))
+                if tg_nudges:
                     send_telegram_push(
                         core_conn,
-                        f"[{nudge['category']}] {nudge['title']}\n{body}",
+                        format_nudge_for_telegram(tg_nudges[0]),
                         silent=False,
                     )
             return True

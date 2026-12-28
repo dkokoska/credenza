@@ -5,6 +5,7 @@ import { handleCoreDemoRequest } from "./handlers/core";
 import { handleGamesDemoRequest } from "./handlers/games";
 import { handleMetisDemoRequest } from "./handlers/metis";
 import { handlePhotosDemoRequest } from "./handlers/photos";
+import { handleReelDemoRequest } from "./handlers/reel";
 import { handleSidequestDemoRequest } from "./handlers/sidequest";
 import { handleSitroomDemoRequest } from "./handlers/sitroom";
 import { handleStocksDemoRequest } from "./handlers/stocks";
@@ -24,6 +25,7 @@ const HANDLERS: HandlerFn[] = [
   handleBaseballDemoRequest,
   handlePhotosDemoRequest,
   handleWatchroomDemoRequest,
+  handleReelDemoRequest,
   handleTripsDemoRequest,
 ];
 

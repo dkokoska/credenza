@@ -46,6 +46,8 @@ if not is_alpha_standalone() and not is_briefcase_standalone():
         GAMES_TOOLS,
         PHOTOS_PROMPTS,
         PHOTOS_TOOLS,
+        REEL_PROMPTS,
+        REEL_TOOLS,
         SIDEQUEST_PROMPTS,
         SIDEQUEST_TOOLS,
         WATCHROOM_PROMPTS,
@@ -53,6 +55,7 @@ if not is_alpha_standalone() and not is_briefcase_standalone():
         _exec_chef_tool,
         _exec_games_tool,
         _exec_photos_tool,
+        _exec_reel_tool,
         _exec_sidequest_tool,
         _exec_watchroom_tool,
     )
@@ -1007,6 +1010,24 @@ def register_builtin_app_agents() -> None:
             mutating_tools={"add_title_to_queue"},
             sample_prompts=WATCHROOM_PROMPTS,
             execute_tool=_exec_watchroom_tool,
+        )
+    )
+
+    register_app_agent(
+        AppAgentSpec(
+            app_id="reel",
+            title="Reel YouTube Curator & Brief Agent",
+            subtitle="Tool-grounded across Subscription Inbox, Custom Folders, YouTube Search, Transcripts, AI Briefs & Up Next Queue",
+            accent="rose",
+            system_instruction=(
+                "You are Reel's crisp YouTube Curator & Video Briefing Agent.\n"
+                "Always query live Reel tools before quoting inbox uploads, durations, transcripts, saved AI briefs, or queue contents. "
+                "When asked to queue videos, invoke `manage_reel_queue`."
+            ),
+            tools=REEL_TOOLS,
+            mutating_tools={"manage_reel_queue"},
+            sample_prompts=REEL_PROMPTS,
+            execute_tool=_exec_reel_tool,
         )
     )
 

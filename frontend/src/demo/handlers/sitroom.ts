@@ -43,6 +43,7 @@ import {
   saveSlice,
   todayIsoDate,
 } from "../demoStore";
+import { getPublicBriefcaseSnapshot } from "../publicSnapshot";
 
 interface SitRoomDemoState {
   theaters: TheaterSummary[];
@@ -69,9 +70,155 @@ function buildInitialSitRoomState(): SitRoomDemoState {
   const sites: StrategicSite[] = [
     { id: "s1", name: "Bab el-Mandeb Chokepoint", theater: "redsea", lat: 12.6, lng: 43.3, site_type: "chokepoint", summary: "Critical container & tanker transit bottleneck.", market_channels: ["Crude Oil", "Shipping"] },
     { id: "s2", name: "Strait of Hormuz", theater: "redsea", lat: 26.5, lng: 56.2, site_type: "chokepoint", summary: "20% of global petroleum liquids transit corridor.", market_channels: ["WTI Crude", "XOM"] },
-    { id: "s3", name: "Hsinchu Fab Corridor", theater: "indopacific", lat: 24.8, lng: 120.97, site_type: "capital", summary: "Primary leading-edge logic semiconductor cluster.", market_channels: ["NVDA", "AVGO", "ASML"] },
-    { id: "s4", name: "Odesa Port Terminal", theater: "easteurope", lat: 46.48, lng: 30.73, site_type: "frontline", summary: "Black Sea agricultural export corridor.", market_channels: ["Grain", "Freight"] },
+    { id: "s3", name: "Suez Canal North", theater: "redsea", lat: 31.26, lng: 32.3, site_type: "chokepoint", summary: "Mediterranean gateway controlling Europe–Asia vessel flow.", market_channels: ["Container Freight", "ZIM"] },
+    { id: "s4", name: "Hsinchu Fab Corridor", theater: "indopacific", lat: 24.8, lng: 120.97, site_type: "capital", summary: "Primary leading-edge logic semiconductor cluster.", market_channels: ["NVDA", "AVGO", "ASML"] },
+    { id: "s5", name: "Luzon Subsea Landing", theater: "indopacific", lat: 18.2, lng: 120.6, site_type: "base", summary: "High-density trans-Pacific fiber cable landing junction.", market_channels: ["Subsea Comms", "Cloud Infra"] },
+    { id: "s6", name: "Odesa Port Terminal", theater: "easteurope", lat: 46.48, lng: 30.73, site_type: "frontline", summary: "Black Sea agricultural export corridor.", market_channels: ["Grain", "Freight"] },
+    { id: "s7", name: "GIUK Acoustic Gap", theater: "arctic", lat: 63.2, lng: -12.4, site_type: "base", summary: "North Atlantic maritime patrol and subsea monitoring line.", market_channels: ["LNG Cargo", "Defense"] },
   ];
+
+  const cases: CaseSummary[] = [
+    {
+      id: 1,
+      title: "Red Sea Maritime Transit & Insurance Risk",
+      theater: "redsea",
+      status: "active",
+      summary: "Tracking commercial rerouting, naval escort tempo, and localized GNSS interference along the Bab el-Mandeb corridor.",
+      notes: "Compare daily tanker counts against 90-day Suez baseline before raising freight exposure watch.",
+      item_count: 3,
+      has_ai_brief: true,
+      ai_model: "credenza-demo-briefcase",
+      ai_generated_at: now,
+      latest_item_at: now,
+      created_at: new Date(Date.now() - 3 * 86_400_000).toISOString(),
+      updated_at: now,
+    },
+    {
+      id: 2,
+      title: "Indo-Pacific Subsea Fiber & Fab Corridor Watch",
+      theater: "indopacific",
+      status: "active",
+      summary: "Monitoring Luzon Strait cable maintenance, coastal naval exercises, and seismic proximity to Hsinchu foundries.",
+      notes: "Zero physical disruptions confirmed; maintain passive telemetry monitoring.",
+      item_count: 2,
+      has_ai_brief: false,
+      ai_model: "",
+      ai_generated_at: "",
+      latest_item_at: now,
+      created_at: new Date(Date.now() - 5 * 86_400_000).toISOString(),
+      updated_at: now,
+    },
+  ];
+
+  const case_items: CaseItemRecord[] = [
+    {
+      id: 1,
+      case_id: 1,
+      item_type: "article",
+      title: "Naval Escorts Hold Bab el-Mandeb Transit Lane Open for Tanker Convoys",
+      subtitle: "Maritime Wire (Demo) · High severity",
+      url: "https://example.com/osint/1",
+      source: "Maritime Wire (Demo)",
+      theater: "redsea",
+      severity: "high",
+      occurred_at: new Date(Date.now() - 6 * 3_600_000).toISOString(),
+      metadata: { category: "maritime", lat: 13.8, lng: 42.9 },
+      analyst_note: "Matches ADS-B tanker/recon orbit persistence north of Djibouti.",
+      created_at: new Date(Date.now() - 5 * 3_600_000).toISOString(),
+    },
+    {
+      id: 2,
+      case_id: 1,
+      item_type: "telemetry",
+      title: "GPS Jamming Cluster Detected Over Red Sea Approach (75% Degraded)",
+      subtitle: "ADS-B.lol NACp Anomaly · 3/4 tracks degraded",
+      url: "https://api.adsb.lol/v2/mil",
+      source: "ADS-B Telemetry (Demo)",
+      theater: "redsea",
+      severity: "high",
+      occurred_at: new Date(Date.now() - 12 * 3_600_000).toISOString(),
+      metadata: { zone_id: "gpsjam_15_41", degraded_pct: 75 },
+      analyst_note: "Corroborates vessel AIS spoofing bulletins reported by regional maritime desk.",
+      created_at: new Date(Date.now() - 10 * 3_600_000).toISOString(),
+    },
+    {
+      id: 3,
+      case_id: 1,
+      item_type: "note",
+      title: "Strategic Chokepoint Baseline: Suez North–South Tonnage",
+      subtitle: "Container transit lead-time delta +11 days via Cape route",
+      url: "",
+      source: "Analyst Note",
+      theater: "redsea",
+      severity: "elevated",
+      occurred_at: new Date(Date.now() - 28 * 3_600_000).toISOString(),
+      metadata: { corridor: "suez-redsea" },
+      analyst_note: "War-risk insurance quotes remain elevated but flat week-over-week.",
+      created_at: new Date(Date.now() - 24 * 3_600_000).toISOString(),
+    },
+    {
+      id: 4,
+      case_id: 2,
+      item_type: "article",
+      title: "Pacific Grid Operators Complete Undersea Cable Inspection Near Luzon",
+      subtitle: "Cable Watch (Demo) · Elevated severity",
+      url: "https://example.com/osint/2",
+      source: "Cable Watch (Demo)",
+      theater: "indopacific",
+      severity: "elevated",
+      occurred_at: new Date(Date.now() - 14 * 3_600_000).toISOString(),
+      metadata: { category: "infrastructure", lat: 20.5, lng: 121.4 },
+      analyst_note: "Latency telemetry remained within 2% of 30-day normal across all trunks.",
+      created_at: new Date(Date.now() - 12 * 3_600_000).toISOString(),
+    },
+    {
+      id: 5,
+      case_id: 2,
+      item_type: "telemetry",
+      title: "M4.8 Offshore Kuril Islands — Zero Fab-Zone Seismic Trigger",
+      subtitle: "USGS Seismic Feed · Depth 35 km",
+      url: "https://earthquake.usgs.gov",
+      source: "USGS Hazards (Demo)",
+      theater: "indopacific",
+      severity: "moderate",
+      occurred_at: new Date(Date.now() - 22 * 3_600_000).toISOString(),
+      metadata: { magnitude: 4.8, fab_zone_risk: false },
+      analyst_note: "Well outside Hsinchu and Kyushu fab exclusion rings.",
+      created_at: new Date(Date.now() - 20 * 3_600_000).toISOString(),
+    },
+  ];
+
+  const case_briefs: Record<number, CaseAiBrief> = {
+    1: {
+      executive_assessment:
+        "Converging open-source dispatches and ADS-B navigation degradation indicate sustained tactical pressure in the southern Red Sea approach, while escort operations keep commercial convoy lanes passable under elevated insurance premia.",
+      key_findings: [
+        "Three independent streams converge: high-severity maritime dispatches (+2.4σ), persistent GNSS degradation cluster (75% NACp drop), and elevated military patrol sorties.",
+        "War-risk hull surcharges remain sticky, encouraging Europe–Asia liners to keep 10–14 day Cape of Good Hope diversions in Q1 schedules.",
+        "No confirmed disruption to northern Suez Canal lock operations or Mediterranean discharge terminals.",
+      ],
+      corroboration_gaps: [
+        "Independent AIS dark-activity totals beyond 24h window require commercial satellite pass confirmation.",
+        "Official naval coalition convoy counts are published on a 48h lag.",
+      ],
+      timeline: [
+        "T-28h — Analyst baseline logged: Cape route diversion adds +11 days median transit.",
+        "T-12h — ADS-B telemetry flagged 3/4 aircraft reporting degraded navigation accuracy near 15°N 41°E.",
+        "T-6h — Escort destroyers cleared 14 merchant vessels through Bab el-Mandeb without incident.",
+      ],
+      market_implications: [
+        "Container freight indices and bunker fuel demand retain upside asymmetry during prolonged rerouting.",
+        "WTI/Brent spreads reflect modest geopolitical risk premium rather than acute physical supply loss.",
+      ],
+      next_questions: [
+        "Does the GNSS jamming zone persist across consecutive 12h ADS-B sampling windows?",
+        "Do weekly Suez Canal Authority transit counts drop below 1,100 vessels?",
+      ],
+      model_used: "credenza-demo-briefcase",
+      generated_at: now,
+      cached: true,
+    },
+  };
 
   const global_brief: GlobalBriefResponse = {
     headline: "Maritime Rerouting & Indo-Pacific Escort Drills Lead Global Desk Watch",
@@ -104,6 +251,9 @@ function buildInitialSitRoomState(): SitRoomDemoState {
       { id: 1, name: "Maritime Security Wire (Demo)", url: "https://example.com/rss", theater: "redsea", category: "maritime", enabled: true, created_at: now, last_status: "ok", last_item_count: 2 },
       { id: 2, name: "Indo-Pacific Cable & Trade (Demo)", url: "https://example.com/rss2", theater: "indopacific", category: "infrastructure", enabled: true, created_at: now, last_status: "ok", last_item_count: 1 },
     ],
+    cases,
+    case_items,
+    case_briefs,
     local_config: {
       state_code: "MA",
       locations: ["Boston, MA", "Cambridge, MA"],
@@ -184,12 +334,18 @@ function buildLocalSafetyWatch(st: SitRoomDemoState): LocalSafetyWatchResponse {
 }
 
 function sampleArticles(st: SitRoomDemoState): SitRoomArticle[] {
-  const now = nowIso();
+  const h = (hrs: number) => new Date(Date.now() - hrs * 3_600_000).toISOString();
   return [
-    { id: "art-1", title: "Naval Escorts Hold Bab el-Mandeb Transit Lane Open for Tanker Convoys", link: "https://example.com/osint/1", summary: "Escort destroyers cleared 14 merchant vessels without incident overnight.", published_at: now, publisher: "Maritime Wire (Demo)", theater: "redsea", category: "maritime", severity: "high", severity_score: 76, location_name: "Red Sea", lat: 13.8, lng: 42.9 },
-    { id: "art-2", title: "Pacific Grid Operators Complete Undersea Cable Inspection Near Luzon", link: "https://example.com/osint/2", summary: "Telemetry confirms normal latency across trans-Pacific fiber trunks.", published_at: now, publisher: "Cable Watch (Demo)", theater: "indopacific", category: "infrastructure", severity: "elevated", severity_score: 52, location_name: "Luzon Strait", lat: 20.5, lng: 121.4 },
-    { id: "art-3", title: "Black Sea Maritime Insurance Premia Ease Slightly on Steady Grain Flow", link: "https://example.com/osint/3", summary: "Port loadings matched 30-day moving average despite regional air alerts.", published_at: now, publisher: "Euro Desk (Demo)", theater: "easteurope", category: "security", severity: "elevated", severity_score: 64, location_name: "Black Sea", lat: 45.2, lng: 31.5 },
-    { id: "art-4", title: "Arctic Icebreaker Corridors Clear Early Winter Passage Drills", link: "https://example.com/osint/4", summary: "Routine seasonal readiness reporting across northern sea lanes.", published_at: now, publisher: "Polar Monitor (Demo)", theater: "arctic", category: "security", severity: "moderate", severity_score: 38, location_name: "Norwegian Sea", lat: 67.0, lng: 11.2 },
+    { id: "art-1", title: "Naval Escorts Hold Bab el-Mandeb Transit Lane Open for Tanker Convoys", link: "https://example.com/osint/1", summary: "Escort destroyers cleared 14 merchant vessels without incident overnight.", published_at: h(2), publisher: "Maritime Wire (Demo)", theater: "redsea", category: "maritime", severity: "critical", severity_score: 86, location_name: "Bab el-Mandeb", lat: 13.4, lng: 43.1 },
+    { id: "art-2", title: "Suez War-Risk Insurance Premia Hold Elevated Amid Cape Diversions", link: "https://example.com/osint/2", summary: "P&I clubs keep Q1 transit quotes steady while container operators extend reroutes.", published_at: h(5), publisher: "Lloyd's Brief (Demo)", theater: "redsea", category: "shipping", severity: "high", severity_score: 74, location_name: "Red Sea North", lat: 21.8, lng: 38.4 },
+    { id: "art-3", title: "Strait of Hormuz Tanker Queues Steady as Regional Patrols Rotate", link: "https://example.com/osint/3", summary: "Daily crude transit tonnage tracked within 4% of 30-day average.", published_at: h(8), publisher: "Energy Desk (Demo)", theater: "redsea", category: "energy", severity: "elevated", severity_score: 58, location_name: "Strait of Hormuz", lat: 26.4, lng: 56.3 },
+    { id: "art-4", title: "Pacific Grid Operators Complete Undersea Cable Inspection Near Luzon", link: "https://example.com/osint/4", summary: "Telemetry confirms normal latency across trans-Pacific fiber trunks.", published_at: h(4), publisher: "Cable Watch (Demo)", theater: "indopacific", category: "infrastructure", severity: "elevated", severity_score: 55, location_name: "Luzon Strait", lat: 20.5, lng: 121.4 },
+    { id: "art-5", title: "Taiwan Strait Maritime Patrols Expand Around Penghu Exercise Zone", link: "https://example.com/osint/5", summary: "Commercial aviation corridors remain open with minor routing buffers.", published_at: h(10), publisher: "Indo-Pac Monitor (Demo)", theater: "indopacific", category: "maritime", severity: "high", severity_score: 72, location_name: "Taiwan Strait", lat: 23.9, lng: 119.8 },
+    { id: "art-6", title: "Black Sea Maritime Insurance Premia Ease Slightly on Steady Grain Flow", link: "https://example.com/osint/6", summary: "Port loadings matched 30-day moving average despite regional air alerts.", published_at: h(3), publisher: "Euro Desk (Demo)", theater: "easteurope", category: "security", severity: "high", severity_score: 76, location_name: "Black Sea", lat: 45.2, lng: 31.5 },
+    { id: "art-7", title: "Eastern Grid Substations Complete Automated Cold-Snap Load Tests", link: "https://example.com/osint/7", summary: "Regional reserve margins held above 14% during overnight demand peak.", published_at: h(12), publisher: "Grid Intel (Demo)", theater: "easteurope", category: "infrastructure", severity: "elevated", severity_score: 61, location_name: "Dnipro Corridor", lat: 48.5, lng: 35.0 },
+    { id: "art-8", title: "Baltic Interconnect Telemetry Confirms Normal Subsea HVDC Capacity", link: "https://example.com/osint/8", summary: "Routine acoustic survey logged zero anchor-drag anomalies along cable corridor.", published_at: h(16), publisher: "Nordic Wire (Demo)", theater: "easteurope", category: "infrastructure", severity: "moderate", severity_score: 42, location_name: "Baltic Sea", lat: 57.6, lng: 19.4 },
+    { id: "art-9", title: "Arctic Icebreaker Corridors Clear Early Winter Passage Drills", link: "https://example.com/osint/9", summary: "Routine seasonal readiness reporting across northern sea lanes.", published_at: h(18), publisher: "Polar Monitor (Demo)", theater: "arctic", category: "security", severity: "moderate", severity_score: 38, location_name: "Norwegian Sea", lat: 67.0, lng: 11.2 },
+    { id: "art-10", title: "North Atlantic Patrol Sorties Monitor GIUK Gap Acoustic Array", link: "https://example.com/osint/10", summary: "Joint air policing completed standard winter calibration passes.", published_at: h(21), publisher: "NATO Watch (Demo)", theater: "arctic", category: "aviation", severity: "moderate", severity_score: 44, location_name: "GIUK Gap", lat: 63.4, lng: -12.0 },
   ];
 }
 
@@ -198,7 +354,22 @@ export function handleSitroomDemoRequest(req: DemoParsedRequest): unknown | unde
   if (!path.startsWith("/api/sitroom/")) return undefined;
 
   const st = getSitState();
-  const articles = sampleArticles(st);
+  const snap = getPublicBriefcaseSnapshot();
+  const customTheaters = st.theaters.filter((t) => t.is_custom);
+  const activeTheaters: TheaterSummary[] =
+    snap && snap.theaters.length > 0 ? [...snap.theaters, ...customTheaters] : st.theaters;
+  const activeSites: StrategicSite[] =
+    snap && snap.sites.length > 0 ? snap.sites : st.sites;
+  const activeGlobalBrief: GlobalBriefResponse =
+    snap && snap.global_brief
+      ? {
+          ...snap.global_brief,
+          updates: st.global_brief.updates || snap.global_brief.updates || [],
+        }
+      : st.global_brief;
+  const activeUpdatedAt = snap?.generated_at || nowIso();
+
+  const articles = snap && snap.articles.length > 0 ? snap.articles : sampleArticles(st);
   const events = articles.map((a) => ({
     id: a.id,
     title: a.title,
@@ -211,7 +382,7 @@ export function handleSitroomDemoRequest(req: DemoParsedRequest): unknown | unde
     lng: a.lng || 35,
     location_name: a.location_name || "Global",
     source: a.publisher,
-    source_type: "rss",
+    source_type: snap ? "public_snapshot" : "rss",
     url: a.link,
     published_at: a.published_at,
     mention_count: 3,
@@ -220,7 +391,7 @@ export function handleSitroomDemoRequest(req: DemoParsedRequest): unknown | unde
 
   if (path === "/api/sitroom/map") {
     const th = query.get("theater") || "all";
-    const foundTh = st.theaters.find((t) => t.id === th);
+    const foundTh = activeTheaters.find((t) => t.id === th);
     const showAll = th === "all" || th === "global" || !foundTh;
     return {
       theater: th,
@@ -229,21 +400,22 @@ export function handleSitroomDemoRequest(req: DemoParsedRequest): unknown | unde
       center_lng: foundTh?.center_lng ?? 22,
       zoom: foundTh?.zoom ?? 2,
       events: showAll ? events : events.filter((e) => e.theater === th),
-      sites: showAll ? st.sites : st.sites.filter((s) => s.theater === th),
+      sites: showAll ? activeSites : activeSites.filter((s) => s.theater === th),
       overlays: [
-        { id: "ov-1", name: "Suez–Red Sea Sea Lane", theater: "redsea", overlay_type: "corridor", color: "#f59e0b", summary: "Primary Europe–Asia shipping artery", points: [[30.0, 32.5], [22.0, 38.0], [12.6, 43.3], [12.0, 48.0]] },
+        { id: "ov-1", name: "Suez–Red Sea Sea Lane", theater: snap ? "iran_me" : "redsea", overlay_type: "corridor", color: "#f59e0b", summary: "Primary Europe–Asia shipping artery", points: [[30.0, 32.5], [22.0, 38.0], [12.6, 43.3], [12.0, 48.0]] },
+        { id: "ov-2", name: "Luzon–Taiwan Semiconductor Transit", theater: snap ? "indo_pacific" : "indopacific", overlay_type: "corridor", color: "#38bdf8", summary: "Leading-edge wafer logistics & subsea fiber corridor", points: [[18.2, 120.6], [21.0, 120.8], [23.8, 120.5], [24.8, 120.97], [26.0, 122.4]] },
       ],
-      theaters: st.theaters,
-      gdelt_count: 24,
+      theaters: activeTheaters,
+      gdelt_count: snap ? snap.articles.length : 142,
       osint_count: events.length,
       degraded_sources: [],
-      updated_at: nowIso(),
+      updated_at: activeUpdatedAt,
     } as MapResponse;
   }
 
   if (path === "/api/sitroom/flashpoints") {
     return {
-      alerts: st.theaters.slice(0, 3).map((t) => ({
+      alerts: activeTheaters.slice(0, 3).map((t) => ({
         theater: t.id,
         name: t.name,
         short_name: t.short_name,
@@ -256,14 +428,14 @@ export function handleSitroomDemoRequest(req: DemoParsedRequest): unknown | unde
         center_lng: t.center_lng,
         zoom: t.zoom,
         market_channels: t.market_channels,
-        top_headlines: articles.filter((a) => a.theater === t.id).map((a) => a.title),
+        top_headlines: articles.filter((a) => a.theater === t.id).slice(0, 4).map((a) => a.title),
       })),
-      updated_at: nowIso(),
+      updated_at: activeUpdatedAt,
     } as FlashpointsResponse;
   }
 
   if (path === "/api/sitroom/theaters" && method === "GET") {
-    return st.theaters;
+    return activeTheaters;
   }
   if ((path === "/api/sitroom/theaters" || path === "/api/sitroom/theaters/custom") && method === "POST") {
     const p = body as { name: string; short_name?: string; description?: string; center_lat?: number; center_lng?: number; zoom?: number; keywords?: string[]; gdelt_query?: string; market_channels?: string[]; theater_id?: string };
@@ -325,7 +497,14 @@ export function handleSitroomDemoRequest(req: DemoParsedRequest): unknown | unde
       saveSitState(st);
       return { deleted: true, id: tid };
     }
-    const summary = st.theaters.find((x) => x.id === tid) ?? st.theaters[0];
+    const summary = activeTheaters.find((x) => x.id === tid) ?? activeTheaters[0];
+    const thMarkets =
+      snap && snap.prediction_markets.length > 0
+        ? snap.prediction_markets.filter((m) => m.theater === summary.id).slice(0, 6)
+        : [
+            { id: "pm-th-1", event_id: "ev-1", slug: "red-sea-transit", title: "Suez Monthly Transits Above Baseline by Q2?", question: "Will Suez transits exceed 1,400 vessels?", theater: summary.id, yes_prob: 34, change_24h_pts: -2, volume_24h: 85000, total_volume: 620000, liquidity: 95000, url: "https://polymarket.com", source: "Polymarket (Demo)" },
+            { id: "pm-th-2", event_id: "ev-2", slug: "brent-90-q1", title: "Brent Crude Closes Above $90 in Q1?", question: "Will front-month Brent settle above $90/bbl?", theater: summary.id, yes_prob: 21, change_24h_pts: 3, volume_24h: 112000, total_volume: 890000, liquidity: 140000, url: "https://kalshi.com", source: "Kalshi (Demo)" },
+          ];
     return {
       summary,
       timeline: [0, 1, 2, 3, 4, 5, 6].map((d) => ({
@@ -333,17 +512,34 @@ export function handleSitroomDemoRequest(req: DemoParsedRequest): unknown | unde
         volume: 8 + ((d * 3) % 7),
         avg_tone: -1.8,
       })),
-      timeline_source: "demo",
+      timeline_source: snap ? "public_snapshot" : "demo",
       category_breakdown: [{ category: "Maritime", count: 5 }, { category: "Infrastructure", count: 3 }],
-      sites: st.sites.filter((s) => s.theater === summary.id),
+      sites: activeSites.filter((s) => s.theater === summary.id),
       events: events.filter((e) => e.theater === summary.id),
       articles: articles.filter((a) => a.theater === summary.id),
-      prediction_markets: [],
-      sitrep: null,
+      prediction_markets: thMarkets,
+      sitrep: {
+        theater: summary.id,
+        theater_name: summary.name,
+        headline: `${summary.name}: Posture ${summary.alert_level}`,
+        threat_level: summary.alert_level,
+        escalation_trajectory: summary.surge_pct_24h > 5 ? "Rising" : "Steady",
+        executive_summary: `${summary.description} ${snap ? "Public OSINT snapshot tracking " + articles.filter((a) => a.theater === summary.id).length + " recent dispatches." : "Multi-stream telemetry indicates steady escort tempo alongside persistent localized GNSS interference near narrow transit approaches."}`,
+        key_developments: articles.filter((a) => a.theater === summary.id).slice(0, 5).map((a) => a.title),
+        watchouts_72h: [
+          "Monitor consecutive 12h ADS-B navigation degradation windows near choke approaches.",
+          "Track weekly maritime insurance surcharge notices from major P&I clubs.",
+        ],
+        market_implications: summary.market_channels.map((c) => `Primary transmission channel: ${c}`),
+        confidence_note: snap ? "Public OSINT snapshot · deterministic summary" : "Demo synthetic SitRep · zero live API calls",
+        model: snap ? "public-snapshot-deterministic" : "credenza-demo-briefcase",
+        generated_at: activeUpdatedAt,
+        cached: true,
+      },
       has_gemini_key: true,
       exposed_holdings: [],
       alpha_locked: false,
-      updated_at: nowIso(),
+      updated_at: activeUpdatedAt,
     } as TheaterDetailResponse;
   }
 
@@ -358,18 +554,18 @@ export function handleSitroomDemoRequest(req: DemoParsedRequest): unknown | unde
         id: `upd-${Date.now()}`,
         generated_at: nowIso(),
         headline: "Intraday Briefcase Check-In · Corridors Steady",
-        overall_posture: "ELEVATED",
+        overall_posture: activeGlobalBrief.overall_posture || "ELEVATED",
         posture_shifted: false,
         what_changed: ["No new critical outages or seismic triggers detected in latest pulse."],
         action_watch: ["Keep monitoring Bab el-Mandeb tanker transit volume."],
         deltas_vs_baseline: { theater_score_deltas: { redsea: 1 }, biggest_mover: { theater: "redsea", delta: 1 } },
         model: "credenza-demo",
       };
-      st.global_brief = { ...st.global_brief, updates: [...(st.global_brief.updates || []), upd], last_updated_at: nowIso() };
+      st.global_brief = { ...activeGlobalBrief, updates: [...(st.global_brief.updates || []), upd], last_updated_at: nowIso() };
       saveSitState(st);
       return st.global_brief;
     }
-    return method === "POST" ? st.global_brief : { brief: st.global_brief, has_gemini_key: true };
+    return method === "POST" ? activeGlobalBrief : { brief: activeGlobalBrief, has_gemini_key: true };
   }
 
   if (path === "/api/sitroom/domestic/local-watch/config") {
@@ -405,6 +601,31 @@ export function handleSitroomDemoRequest(req: DemoParsedRequest): unknown | unde
   }
 
   if (path === "/api/sitroom/domestic/overview" || path === "/api/sitroom/domestic") {
+    const dayStr = (daysAgo: number) => new Date(Date.now() - daysAgo * 86_400_000).toISOString().slice(0, 10);
+    if (snap && snap.domestic_ground_truth) {
+      return {
+        ground_truth: snap.domestic_ground_truth,
+        directives:
+          snap.domestic_directives && snap.domestic_directives.length > 0
+            ? snap.domestic_directives
+            : [
+                { id: "dir-1", title: "Winter Grid Reliability & Reserve Margin Guidance", agency_or_source: "FERC / NERC (Demo)", source_tier: "primary_agency", tier: "standing_policy", threat_vector: "Weather / Grid", published_at: activeUpdatedAt, url: "https://ferc.gov", summary: "Seasonal preparedness bulletin.", is_recycled_guidance: false, provenance_note: "Primary utility regulator" },
+              ],
+        chatter: {
+          chatter_index: 26,
+          verdict: "CALM_BASELINE",
+          verdict_label: "Public Snapshot",
+          verdict_summary: "Self-host Briefcase to enable live Mastodon/Lemmy chatter cross-checking.",
+          quarantined: false,
+          top_chatter_topics: [],
+          posts: [],
+          polymarket_markets: snap.prediction_markets.filter((m) => m.theater === "us_domestic").slice(0, 6),
+          sources_status: { public_snapshot: "ok" },
+          updated_at: activeUpdatedAt,
+        },
+        updated_at: activeUpdatedAt,
+      } as DomesticOverviewResponse;
+    }
     return {
       ground_truth: {
         ground_truth_index: 22,
@@ -416,15 +637,36 @@ export function handleSitroomDemoRequest(req: DemoParsedRequest): unknown | unde
         intervention_count: 1,
         violent_count: 0,
         peaceful_pct: 92.9,
-        top_cities: [{ city: "Boston", state: "MA", total: 3, peaceful: 3, intervention: 0, violent: 0, lat: 42.36, lng: -71.06 }],
-        top_actors: [{ actor: "Civic Coalitions", count: 6, violent_count: 0, sources: ["Demo Wire"] }],
-        daily_series: [0, 1, 2, 3, 4, 5, 6].map((d) => ({ date: todayIsoDate(), verified_events: 2, violent_events: 0, baseline_avg: 2.1, chatter_volume: 14 + d })),
+        top_cities: [
+          { city: "Boston", state: "MA", total: 3, peaceful: 3, intervention: 0, violent: 0, lat: 42.36, lng: -71.06 },
+          { city: "Chicago", state: "IL", total: 2, peaceful: 2, intervention: 0, violent: 0, lat: 41.88, lng: -87.63 },
+          { city: "Seattle", state: "WA", total: 2, peaceful: 1, intervention: 1, violent: 0, lat: 47.61, lng: -122.33 },
+        ],
+        top_actors: [
+          { actor: "Civic Coalitions", count: 6, violent_count: 0, sources: ["Demo Wire"] },
+          { actor: "Port Labor Union", count: 3, violent_count: 0, sources: ["Maritime Wire"] },
+        ],
+        daily_series: [
+          { date: dayStr(6), verified_events: 2, violent_events: 0, baseline_avg: 2.1, chatter_volume: 14 },
+          { date: dayStr(5), verified_events: 1, violent_events: 0, baseline_avg: 2.1, chatter_volume: 12 },
+          { date: dayStr(4), verified_events: 3, violent_events: 0, baseline_avg: 2.1, chatter_volume: 19 },
+          { date: dayStr(3), verified_events: 2, violent_events: 0, baseline_avg: 2.1, chatter_volume: 16 },
+          { date: dayStr(2), verified_events: 2, violent_events: 0, baseline_avg: 2.1, chatter_volume: 15 },
+          { date: dayStr(1), verified_events: 3, violent_events: 0, baseline_avg: 2.1, chatter_volume: 21 },
+          { date: dayStr(0), verified_events: 1, violent_events: 0, baseline_avg: 2.1, chatter_volume: 13 },
+        ],
         fema_summary: { count_30d: 2, count_90d: 7, monthly_avg_90d: 2.3, recent: [] },
         ntas_status: { status: "quiet", active_count: 0, level: "Baseline", headline: "No active elevated NTAS bulletins (Demo)" },
         cisa_ics_summary: { count_14d: 3, grid_energy_14d: 1, recent: [{ title: "ICS Advisory: SCADA Firmware Update Recommended", url: "https://cisa.gov", published_at: nowIso(), is_infra: true, summary: "Routine vendor patch cycle." }] },
         acled_configured: false,
         sources_status: { acled: "demo", fema: "ok", cisa: "ok" },
-        events: [],
+        events: [
+          { id: "us-1", title: "Civic Transit Funding Rally — City Hall Plaza", category: "peaceful_protest", severity: "moderate", severity_score: 24, lat: 42.3601, lng: -71.0589, city: "Boston", state: "MA", actors: ["Civic Coalitions"], source: "CCC Demo", url: "https://example.com/us/1", published_at: nowIso(), summary: "Permitted afternoon demonstration; zero incidents reported.", peaceful: true },
+          { id: "us-2", title: "FEMA DR-4812 Coastal Flood Recovery Assistance", category: "fema_declaration", severity: "elevated", severity_score: 48, lat: 29.7604, lng: -95.3698, city: "Houston", state: "TX", actors: ["FEMA"], source: "OpenFEMA (Demo)", url: "https://www.fema.gov", published_at: nowIso(), summary: "Individual & public infrastructure assistance authorized for coastal counties.", peaceful: null },
+          { id: "us-3", title: "CISA ICS Bulletin: Midwest Substation SCADA Patching", category: "cyber_infra", severity: "elevated", severity_score: 52, lat: 41.8781, lng: -87.6298, city: "Chicago", state: "IL", actors: ["CISA / Utilities"], source: "CISA ICS (Demo)", url: "https://www.cisa.gov", published_at: nowIso(), summary: "Scheduled telemetry controller firmware update across regional grid operators.", peaceful: null },
+          { id: "us-4", title: "Port Corridor Picketing & Traffic Diversion Notice", category: "protest_intervention", severity: "elevated", severity_score: 41, lat: 47.6062, lng: -122.3321, city: "Seattle", state: "WA", actors: ["Port Labor Union"], source: "Local Wire (Demo)", url: "https://example.com/us/4", published_at: nowIso(), summary: "Brief terminal gate slowdown cleared peacefully following city coordination.", peaceful: false },
+          { id: "us-5", title: "Regional Water Utility Emergency Declaration — Winter Freeze", category: "fema_declaration", severity: "moderate", severity_score: 36, lat: 39.7392, lng: -104.9903, city: "Denver", state: "CO", actors: ["State OEM"], source: "OpenFEMA (Demo)", url: "https://www.fema.gov", published_at: nowIso(), summary: "Precautionary reserve mobilization ahead of arctic cold front.", peaceful: null },
+        ],
         updated_at: nowIso(),
       },
       directives: [
@@ -447,23 +689,42 @@ export function handleSitroomDemoRequest(req: DemoParsedRequest): unknown | unde
   }
 
   if (path === "/api/sitroom/market-impact") {
+    if (snap && snap.market_proxies.length > 0) {
+      return {
+        proxies: snap.market_proxies,
+        portfolio_exposures: [],
+        portfolio_total_exposed_value: 0,
+        alpha_locked: false,
+        updated_at: activeUpdatedAt,
+      } as MarketImpactResponse;
+    }
     return {
       proxies: [
-        { symbol: "CL=F", name: "WTI Crude Oil", group: "Energy", theaters: ["redsea"], price: 70.15, change_pct: -0.64 },
-        { symbol: "GC=F", name: "Gold Futures", group: "Safe Haven", theaters: ["redsea", "easteurope"], price: 2684.3, change_pct: 0.31 },
-        { symbol: "SMH", name: "VanEck Semiconductor ETF", group: "Tech", theaters: ["indopacific"], price: 254.2, change_pct: 1.12 },
+        { symbol: "CL=F", name: "WTI Crude Oil", group: "Energy", theaters: ["redsea"], price: 70.15, change_pct: -0.0064 },
+        { symbol: "GC=F", name: "Gold Futures", group: "Safe Haven", theaters: ["redsea", "easteurope"], price: 2684.3, change_pct: 0.0031 },
+        { symbol: "SMH", name: "VanEck Semiconductor ETF", group: "Tech", theaters: ["indopacific"], price: 254.2, change_pct: 0.0112 },
       ],
-      portfolio_exposures: [
-        { symbol: "NVDA", name: "NVIDIA Corporation", shares: 540, price: 162.4, market_value: 87696, unrealized_pnl_pct: 30.4, channel: "Foundry Supply Chain", sensitivity: "Moderate", theaters: ["indopacific"] },
-        { symbol: "XOM", name: "Exxon Mobil", shares: 260, price: 114.6, market_value: 29796, unrealized_pnl_pct: -3.3, channel: "Crude & Tanker Spreads", sensitivity: "High", theaters: ["redsea"] },
-      ],
-      portfolio_total_exposed_value: 117492,
+      portfolio_exposures: [],
+      portfolio_total_exposed_value: 0,
       alpha_locked: false,
       updated_at: nowIso(),
     } as MarketImpactResponse;
   }
 
   if (path === "/api/sitroom/telemetry/pulse" || path === "/api/sitroom/telemetry-pulse") {
+    if (snap) {
+      const fabAlerts = (snap.hazards || []).filter((h) => h.fab_zone_risk);
+      return {
+        hazards: snap.hazards || [],
+        fab_zone_alerts: fabAlerts,
+        space_weather: snap.space_weather,
+        outages: snap.outages || [],
+        federal_register: snap.federal_register || [],
+        mil_air_total: 0,
+        mil_air_by_theater: {},
+        updated_at: activeUpdatedAt,
+      } as TelemetryPulseResponse;
+    }
     return {
       hazards: [{ id: "eq-1", kind: "earthquake", title: "M4.8 Offshore Kuril Islands", category: "Seismic", severity: "moderate", magnitude: 4.8, depth_km: 35, lat: 46.2, lon: 151.1, tsunami: false, fab_zone_risk: false, theater: "indopacific", occurred_at: nowIso(), url: "https://earthquake.usgs.gov" }],
       fab_zone_alerts: [],
@@ -477,10 +738,28 @@ export function handleSitroomDemoRequest(req: DemoParsedRequest): unknown | unde
   }
 
   if (path === "/api/sitroom/prediction-markets") {
+    if (snap && snap.prediction_markets.length > 0) {
+      const markets = snap.prediction_markets;
+      const movers = [...markets]
+        .sort((a, b) => Math.abs(b.change_24h_pts || 0) - Math.abs(a.change_24h_pts || 0))
+        .slice(0, 6);
+      return {
+        markets,
+        movers,
+        total: markets.length,
+        degraded: false,
+        updated_at: activeUpdatedAt,
+      } as PredictionMarketsResponse;
+    }
+    const markets = [
+      { id: "pm-1", event_id: "ev-1", slug: "red-sea-transit", title: "Suez Monthly Transits Above Baseline by Q2?", question: "Will Suez transits exceed 1,400 vessels?", theater: "redsea", yes_prob: 34, change_24h_pts: -2, volume_24h: 85000, total_volume: 620000, liquidity: 95000, url: "https://polymarket.com", source: "Polymarket (Demo)" },
+      { id: "pm-2", event_id: "ev-2", slug: "brent-90-q1", title: "Brent Crude Closes Above $90 in Q1?", question: "Will front-month Brent settle above $90/bbl?", theater: "redsea", yes_prob: 21, change_24h_pts: 3, volume_24h: 112000, total_volume: 890000, liquidity: 140000, url: "https://kalshi.com", source: "Kalshi (Demo)" },
+      { id: "pm-3", event_id: "ev-3", slug: "black-sea-grain-q2", title: "Black Sea Grain Corridor Stays Open Through Q2?", question: "Will monthly shipments stay above 3M metric tons?", theater: "easteurope", yes_prob: 78, change_24h_pts: 4, volume_24h: 54000, total_volume: 410000, liquidity: 72000, url: "https://polymarket.com", source: "Polymarket (Demo)" },
+    ];
     return {
-      markets: [{ id: "pm-1", event_id: "ev-1", slug: "red-sea-transit", title: "Suez Monthly Transits Above Baseline by Q2?", question: "Will Suez transits exceed 1,400 vessels?", theater: "redsea", yes_prob: 0.34, change_24h_pts: -2, volume_24h: 85000, total_volume: 620000, liquidity: 95000, url: "https://polymarket.com", source: "Polymarket (Demo)" }],
-      movers: [],
-      total: 1,
+      markets,
+      movers: [markets[2], markets[1], markets[0]],
+      total: markets.length,
       degraded: false,
       updated_at: nowIso(),
     } as PredictionMarketsResponse;
@@ -489,7 +768,7 @@ export function handleSitroomDemoRequest(req: DemoParsedRequest): unknown | unde
   if (path === "/api/sitroom/threat-crosscheck/overview" || path === "/api/sitroom/cross-check") {
     return {
       global_check: buildTheaterCrossCheck(st, "global"),
-      theaters: st.theaters.map((t) => ({
+      theaters: activeTheaters.map((t) => ({
         theater: t.id,
         media_score: t.escalation_score,
         external_consensus_score: Math.max(0, t.escalation_score - 3),
@@ -499,7 +778,7 @@ export function handleSitroomDemoRequest(req: DemoParsedRequest): unknown | unde
         verdict: "ALIGNED",
         verdict_label: "Aligned",
       })),
-      updated_at: nowIso(),
+      updated_at: activeUpdatedAt,
     } as ThreatCrossCheckOverviewResponse;
   }
 
@@ -508,6 +787,21 @@ export function handleSitroomDemoRequest(req: DemoParsedRequest): unknown | unde
     return buildTheaterCrossCheck(st, th);
   }
 
+  if (path === "/api/sitroom/rss-feeds/opml" && method === "GET") {
+    const feeds = getRssFeeds(st);
+    const items = feeds
+      .map(
+        (f) =>
+          `      <outline type="rss" text="${f.name.replace(/"/g, "&quot;")}" xmlUrl="${f.url.replace(/"/g, "&quot;")}" />`
+      )
+      .join("\n");
+    return {
+      xml: `<?xml version="1.0" encoding="UTF-8"?>\n<opml version="2.0">\n  <head><title>Briefcase OSINT RSS Feeds (Demo)</title></head>\n  <body>\n    <outline text="global">\n${items}\n    </outline>\n  </body>\n</opml>\n`,
+    };
+  }
+  if (path === "/api/sitroom/rss-feeds/import-opml" && method === "POST") {
+    return { added: 1, skipped: 0, rejected: 0, errors: [] };
+  }
   if (path === "/api/sitroom/rss-feeds") {
     const feeds = getRssFeeds(st);
     if (method === "POST") {
@@ -547,11 +841,16 @@ export function handleSitroomDemoRequest(req: DemoParsedRequest): unknown | unde
   }
 
   if (path === "/api/sitroom/news") {
+    const thFilter = (query.get("theater") || "").trim().toLowerCase();
+    const filtered =
+      thFilter && thFilter !== "all" && thFilter !== "global"
+        ? articles.filter((a) => a.theater === thFilter)
+        : articles;
     return {
-      articles,
+      articles: filtered,
       feeds: getRssFeeds(st),
-      total: articles.length,
-      updated_at: nowIso(),
+      total: filtered.length,
+      updated_at: activeUpdatedAt,
     } as NewsResponse;
   }
 
@@ -587,19 +886,38 @@ export function handleSitroomDemoRequest(req: DemoParsedRequest): unknown | unde
     return { running: false, stage: "done", mode: "fast", finished_at: nowIso(), last_rss_at: nowIso(), last_market_at: nowIso(), feeds_total: getRssFeeds(st).length, feeds_ok: getRssFeeds(st).length, feeds_failed: 0, articles_count: articles.length, gdelt_timelines_warmed: 4, gdelt_geo_count: 4, revision: 1 } as SitRoomRefreshStatus;
   }
 
-  if (path === "/api/sitroom/telemetry/hazards" || path === "/api/sitroom/physical-hazards") return { hazards: [], total: 0, earthquake_count: 0, eonet_count: 0, fab_zone_alerts: [], degraded: false, updated_at: nowIso() } as PhysicalHazardsResponse;
+  if (path === "/api/sitroom/telemetry/hazards" || path === "/api/sitroom/physical-hazards") {
+    return {
+      hazards: [
+        { id: "eq-1", kind: "earthquake", title: "M4.8 Offshore Kuril Islands", category: "Seismic", severity: "moderate", magnitude: 4.8, depth_km: 35, lat: 46.2, lon: 151.1, tsunami: false, fab_zone_risk: false, theater: "indopacific", occurred_at: nowIso(), url: "https://earthquake.usgs.gov" },
+        { id: "wf-1", kind: "wildfire", title: "Aegean Coastal Scrub Wildfire", category: "Wildfires", severity: "elevated", lat: 38.1, lon: 23.9, tsunami: false, fab_zone_risk: false, theater: "easteurope", occurred_at: nowIso(), url: "https://eonet.gsfc.nasa.gov" },
+      ],
+      total: 2,
+      earthquake_count: 1,
+      eonet_count: 1,
+      fab_zone_alerts: [],
+      degraded: false,
+      updated_at: nowIso(),
+    } as PhysicalHazardsResponse;
+  }
   if (path === "/api/sitroom/telemetry/outages" || path === "/api/sitroom/outages") return { alerts: [], total_active: 0, by_theater: {}, degraded: false, updated_at: nowIso() } as InternetOutagesResponse;
   if (path === "/api/sitroom/telemetry/federal-register" || path === "/api/sitroom/federal-register") return { documents: [], total: 0, degraded: false, updated_at: nowIso() } as FederalRegisterResponse;
   if (path === "/api/sitroom/telemetry/mil-air" || path === "/api/sitroom/mil-air") {
     return {
-      aircraft: [],
-      total: 0,
-      by_theater: {},
-      by_role: {},
-      gps_jamming_zones: [
-        { zone_id: "gpsjam_34_36", lat: 34.4, lon: 35.8, radius_km: 145, degraded_count: 3, total_count: 4, degraded_pct: 75, severity: "high", theater: "iran_me", sample_callsigns: ["DEMO01", "DEMO02"] },
+      aircraft: [
+        { hex: "ae1001", callsign: "ESCORT11", reg: "DEMO-01", aircraft_type: "P-8A", role: "patrol", lat: 15.6, lon: 41.2, alt_ft: 24000, speed_kt: 390, heading: 145, squawk: "4412", on_ground: false, theater: "redsea", nac_p: 5, gps_degraded: true },
+        { hex: "ae1002", callsign: "SHELL42", reg: "DEMO-02", aircraft_type: "KC-135R", role: "tanker", lat: 24.4, lon: 51.8, alt_ft: 26000, speed_kt: 420, heading: 270, squawk: "4508", on_ground: false, theater: "redsea", nac_p: 9, gps_degraded: false },
+        { hex: "ae1003", callsign: "LANCE07", reg: "DEMO-03", aircraft_type: "RQ-4B", role: "recon", lat: 43.9, lon: 31.8, alt_ft: 51000, speed_kt: 310, heading: 92, squawk: "4621", on_ground: false, theater: "easteurope", nac_p: 6, gps_degraded: true },
+        { hex: "ae1004", callsign: "PACER19", reg: "DEMO-04", aircraft_type: "EP-3E", role: "recon", lat: 21.9, lon: 122.4, alt_ft: 22000, speed_kt: 295, heading: 210, squawk: "4704", on_ground: false, theater: "indopacific", nac_p: 9, gps_degraded: false },
       ],
-      gps_degraded_count: 3,
+      total: 4,
+      by_theater: { redsea: 2, easteurope: 1, indopacific: 1 },
+      by_role: { patrol: 1, tanker: 1, recon: 2 },
+      gps_jamming_zones: [
+        { zone_id: "gpsjam_15_41", lat: 15.4, lon: 41.4, radius_km: 155, degraded_count: 3, total_count: 4, degraded_pct: 75, severity: "high", theater: "redsea", sample_callsigns: ["ESCORT11", "DEMO02"] },
+        { zone_id: "gpsjam_44_32", lat: 44.2, lon: 32.1, radius_km: 140, degraded_count: 2, total_count: 4, degraded_pct: 50, severity: "elevated", theater: "easteurope", sample_callsigns: ["LANCE07"] },
+      ],
+      gps_degraded_count: 5,
       degraded: false,
       rate_limited: false,
       updated_at: nowIso(),
@@ -670,7 +988,7 @@ export function handleSitroomDemoRequest(req: DemoParsedRequest): unknown | unde
         updated_at: ts,
       };
       st.cases = [created, ...cases];
-      saveSlice("sitroom", st);
+      saveSitState(st);
       return created;
     }
     const statusFilter = query.get("status");
@@ -703,7 +1021,7 @@ export function handleSitroomDemoRequest(req: DemoParsedRequest): unknown | unde
       cached: false,
     };
     st.case_briefs = { ...(st.case_briefs || {}), [cid]: brief };
-    saveSlice("sitroom", st);
+    saveSitState(st);
     return brief;
   }
   const caseItemIdMatch = path.match(/^\/api\/sitroom\/cases\/(\d+)\/items\/(\d+)$/);
@@ -713,14 +1031,14 @@ export function handleSitroomDemoRequest(req: DemoParsedRequest): unknown | unde
     const items = st.case_items || [];
     if (method === "DELETE") {
       st.case_items = items.filter((i) => !(i.case_id === cid && i.id === iid));
-      saveSlice("sitroom", st);
+      saveSitState(st);
       return { deleted: iid };
     }
     if (method === "PATCH") {
       const target = items.find((i) => i.case_id === cid && i.id === iid);
       if (target) {
         target.analyst_note = ((body || {}) as { analyst_note?: string }).analyst_note || "";
-        saveSlice("sitroom", st);
+        saveSitState(st);
       }
       return target;
     }
@@ -746,7 +1064,7 @@ export function handleSitroomDemoRequest(req: DemoParsedRequest): unknown | unde
       created_at: nowIso(),
     };
     st.case_items = [created, ...items];
-    saveSlice("sitroom", st);
+    saveSitState(st);
     return created;
   }
   const caseIdMatch = path.match(/^\/api\/sitroom\/cases\/(\d+)$/);
@@ -758,13 +1076,13 @@ export function handleSitroomDemoRequest(req: DemoParsedRequest): unknown | unde
     if (method === "DELETE") {
       st.cases = cases.filter((c) => c.id !== cid);
       st.case_items = items.filter((i) => i.case_id !== cid);
-      saveSlice("sitroom", st);
+      saveSitState(st);
       return { deleted: cid };
     }
     const found = cases.find((c) => c.id === cid);
     if (method === "PATCH" && found) {
       Object.assign(found, body || {}, { updated_at: nowIso() });
-      saveSlice("sitroom", st);
+      saveSitState(st);
       return found;
     }
     if (found) {
@@ -798,7 +1116,22 @@ export function handleSitroomDemoRequest(req: DemoParsedRequest): unknown | unde
       cached: true,
     } as VideoAnalysisResponse;
   }
-  if (path === "/api/sitroom/youtube") return { videos: [], channels: [], has_gemini_key: true, updated_at: nowIso() };
+  if (path === "/api/sitroom/youtube") {
+    const h = (hrs: number) => new Date(Date.now() - hrs * 3_600_000).toISOString();
+    return {
+      videos: [
+        { video_id: "demo-vid-1", title: "Red Sea Escort Tempo & Container Freight Outlook", channel_id: "UC_DEMO_1", channel_name: "Maritime Brief (Demo)", video_url: "https://youtube.com", published_at: h(5), theater: "redsea", analyzed: false },
+        { video_id: "demo-vid-2", title: "Subsea Fiber Resilience Across the Luzon Strait", channel_id: "UC_DEMO_2", channel_name: "Infra Desk (Demo)", video_url: "https://youtube.com", published_at: h(12), theater: "indopacific", analyzed: false },
+        { video_id: "demo-vid-3", title: "Black Sea Grain Corridor Weekly Assessment", channel_id: "UC_DEMO_3", channel_name: "Euro Intel Brief (Demo)", video_url: "https://youtube.com", published_at: h(19), theater: "easteurope", analyzed: false },
+      ],
+      channels: [
+        { id: 1, channel_id: "UC_DEMO_1", name: "Maritime Brief (Demo)", handle: "@maritimebrief", focus: "Shipping & chokepoints", enabled: true, created_at: nowIso() },
+        { id: 2, channel_id: "UC_DEMO_2", name: "Infra Desk (Demo)", handle: "@infradesk", focus: "Subsea cables & energy", enabled: true, created_at: nowIso() },
+      ],
+      has_gemini_key: true,
+      updated_at: nowIso(),
+    };
+  }
   if (path.startsWith("/api/sitroom/exposure/") || path.startsWith("/api/sitroom/symbol-exposure/")) {
     const sym = decodeURIComponent(path.split("/").pop() || "NVDA").toUpperCase();
     return { symbol: sym, exposed: true, channel: "Semiconductor Supply", sensitivity: "Moderate", theaters: [], highest_score: 54, highest_level: "ELEVATED", summary: "Normal supply monitoring." } as SymbolGeoExposureResponse;

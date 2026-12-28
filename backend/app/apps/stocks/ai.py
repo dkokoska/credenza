@@ -19,8 +19,18 @@ from ...core.llm import (
     call_local_loaded_json,
     get_last_llm_model_used,
 )
-from ...core.metis_db import add_nudge_if_new, get_metis_config, is_in_quiet_hours
-from ...core.metis_telegram import send_telegram_push
+from ...core.metis_db import (
+    add_nudge_if_new,
+    get_metis_config,
+    has_recent_nudge_matching,
+    is_in_quiet_hours,
+)
+from ...core.metis_telegram import (
+    format_nudge_bundle_for_telegram,
+    format_nudge_for_telegram,
+    select_telegram_nudges,
+    send_telegram_push,
+)
 from .insider import INSIDER_FEED_CACHE_KEY
 from .schema import (
     compute_live_model_metrics,
@@ -2597,22 +2607,23 @@ def _emit_alpha_signal_nudges_impl(
     created: List[Dict[str, Any]] = []
 
     if pulse_res.get("tone_flipped"):
-        prev_t = str(pulse_res.get("previous_tone") or "Mixed")
-        new_t = str(pulse_res.get("tone") or "Mixed")
-        digest = pulse_res.get("digest") or {}
-        severity = "high" if (new_t == "Bearish" or {prev_t, new_t} == {"Bullish", "Bearish"}) else "info"
-        summary = str(digest.get("summary") or "").strip() or f"Headlines shifted from {prev_t} to {new_t}."
-        nudge = add_nudge_if_new(
-            core_conn,
-            dedup_key=f"news_pulse_flip:{today_et}:{prev_t}->{new_t}",
-            category="news_pulse",
-            severity=severity,
-            title=f"Alpha News Pulse Flipped: {prev_t} → {new_t}",
-            body=summary,
-            action_hash="#/news",
-        )
-        if nudge:
-            created.append(nudge)
+        if not has_recent_nudge_matching(core_conn, "news_pulse_flip:%", hours=6, now_utc=now_utc):
+            prev_t = str(pulse_res.get("previous_tone") or "Mixed")
+            new_t = str(pulse_res.get("tone") or "Mixed")
+            digest = pulse_res.get("digest") or {}
+            severity = "high" if (new_t == "Bearish" or {prev_t, new_t} == {"Bullish", "Bearish"}) else "info"
+            summary = str(digest.get("summary") or "").strip() or f"Headlines shifted from {prev_t} to {new_t}."
+            nudge = add_nudge_if_new(
+                core_conn,
+                dedup_key=f"news_pulse_flip:{today_et}:{prev_t}->{new_t}",
+                category="news_pulse",
+                severity=severity,
+                title=f"Alpha News Pulse Flipped: {prev_t} → {new_t}",
+                body=summary,
+                action_hash="#/news",
+            )
+            if nudge:
+                created.append(nudge)
 
     if cfg.get("proactive_holding_alerts", True) and yt_res.get("analyzed"):
         held_syms = {
@@ -2645,30 +2656,14 @@ def _emit_alpha_signal_nudges_impl(
                     created.append(nudge)
 
     if created and cfg.get("telegram_enabled"):
-        tg_filter = str(cfg.get("telegram_nudge_filter") or "all").strip().lower()
-        if tg_filter == "off":
-            tg_nudges: List[Dict[str, Any]] = []
-        elif tg_filter == "high_and_briefs":
-            tg_nudges = [n for n in created if n.get("severity") == "high"]
-        else:
-            tg_nudges = list(created)
-
-        if len(tg_nudges) == 1:
-            n = tg_nudges[0]
+        tg_nudges = select_telegram_nudges(created, cfg, quiet=quiet)
+        if tg_nudges:
             try:
-                send_telegram_push(
-                    core_conn,
-                    f"[{n['category']}] {n['title']}\n{n['body']}",
-                    silent=quiet,
-                )
-            except Exception:
-                pass
-        elif len(tg_nudges) >= 2:
-            bundle_lines = [f"⚡ Metis Alpha Signal ({len(tg_nudges)} updates)", ""]
-            for idx, n in enumerate(tg_nudges, 1):
-                bundle_lines.append(f"{idx}. [{n['category']}] {n['title']}\n{n['body']}")
-            try:
-                send_telegram_push(core_conn, "\n".join(bundle_lines), silent=quiet)
+                if len(tg_nudges) == 1:
+                    tg_body = format_nudge_for_telegram(tg_nudges[0])
+                else:
+                    tg_body = format_nudge_bundle_for_telegram(tg_nudges, header="⚡ Metis Alpha Signal")
+                send_telegram_push(core_conn, tg_body, silent=False)
             except Exception:
                 pass
 

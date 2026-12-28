@@ -6,12 +6,19 @@ import type { MarketImpactResponse } from "../types";
 interface Props {
   data: MarketImpactResponse | null;
   compact?: boolean;
+  standalone?: boolean;
   onSelectSymbol?: (symbol: string) => void;
 }
 
-export const MarketImpactStrip: React.FC<Props> = ({ data, compact = false, onSelectSymbol }) => {
+export const MarketImpactStrip: React.FC<Props> = ({
+  data,
+  compact = false,
+  standalone = false,
+  onSelectSymbol,
+}) => {
   if (!data) return null;
 
+  const isStandalone = standalone || import.meta.env.VITE_BRIEFCASE_STANDALONE === "true";
   const visibleProxies = compact ? data.proxies.slice(0, 8) : data.proxies;
 
   return (
@@ -20,10 +27,12 @@ export const MarketImpactStrip: React.FC<Props> = ({ data, compact = false, onSe
         <div className="flex items-center gap-2">
           <Shield className="w-4 h-4 text-amber-400" />
           <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-200">
-            Geopolitical Market &amp; Portfolio Exposure
+            {isStandalone
+              ? "Geopolitical Macro & Commodity Proxies"
+              : "Geopolitical Market & Portfolio Exposure"}
           </h3>
         </div>
-        {data.alpha_locked ? (
+        {isStandalone ? null : data.alpha_locked ? (
           <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-slate-900 border border-slate-700/80 text-[11px] text-slate-400">
             <Lock className="w-3 h-3 text-slate-400" />
             <span>Alpha PIN locked · portfolio exposures hidden</span>
@@ -74,7 +83,7 @@ export const MarketImpactStrip: React.FC<Props> = ({ data, compact = false, onSe
       </div>
 
       {/* Stock Scavenger Portfolio Cross-Reference */}
-      {!data.alpha_locked && data.portfolio_exposures.length > 0 && (
+      {!isStandalone && !data.alpha_locked && data.portfolio_exposures.length > 0 && (
         compact ? (
           <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-slate-800/80">
             <span className="text-[11px] text-slate-400 mr-1">Your Holdings Impact:</span>

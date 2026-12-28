@@ -199,6 +199,30 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         },
       },
       {
+        id: "qa:open-metis-studio",
+        group: "Quick Actions",
+        title: "Open Metis Studio",
+        subtitle: "Full-page Chat, Debate Desk, The Nooner & Memory",
+        badge: "Metis",
+        icon: <MessageSquare className="w-4 h-4 text-violet-300" />,
+        run: () => {
+          setOpen(false);
+          onNavigateHash("#/metis");
+        },
+      },
+      {
+        id: "qa:open-metis-debate",
+        group: "Quick Actions",
+        title: "Open Metis Debate Desk",
+        subtitle: "Two-voice Bull/Bear, Flashpoint & Open debates",
+        badge: "Debate",
+        icon: <Compass className="w-4 h-4 text-rose-300" />,
+        run: () => {
+          setOpen(false);
+          onNavigateHash("#/metis?tab=debate");
+        },
+      },
+      {
         id: "qa:open-metis",
         group: "Quick Actions",
         title: "Open Metis Quick-Bar",

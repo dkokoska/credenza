@@ -526,20 +526,20 @@ def test_metis_proactive_pulse_and_quiet_hours(metis_client, monkeypatch):
         )
         conn.commit()
 
-        # Quiet Hours (02:00 ET / 06:00 UTC) creates prebuy silently and defers morning_brief until morning
+        # Quiet Hours (02:00 ET / 06:00 UTC) suppresses both prebuy and morning_brief until morning
         quiet_pulse = metis_agent.run_metis_proactive_pulse(
             conn,
             now_utc=datetime(2026, 6, 15, 6, 0, tzinfo=timezone.utc),
         )
-        assert {n["category"] for n in quiet_pulse["nudges"]} == {"prebuy"}
+        assert quiet_pulse["nudges"] == []
 
-        # Morning ET (09:30 ET / 13:30 UTC) creates morning_brief while prebuy stays deduplicated
+        # Morning ET (09:30 ET / 13:30 UTC) creates morning_brief and prebuy
         pulse1 = metis_agent.run_metis_proactive_pulse(
             conn,
             now_utc=datetime(2026, 6, 15, 13, 30, tzinfo=timezone.utc),
         )
-        assert pulse1["created"] == 1
-        assert {n["category"] for n in pulse1["nudges"]} == {"morning_brief"}
+        assert pulse1["created"] == 2
+        assert {n["category"] for n in pulse1["nudges"]} == {"morning_brief", "prebuy"}
 
         # Second run same ET day (09:35 ET / 13:35 UTC) deduplicates identical brief & prebuy alert
         pulse2 = metis_agent.run_metis_proactive_pulse(
@@ -1344,7 +1344,7 @@ def test_metis_tool_pruning_compact_outputs_thinking_timings_and_sse_stream(meti
     assert "play_interactive_game" not in alpha_names
 
     deep_tools = metis_agent.select_metis_tools("How are you doing today?", speed_mode="deep")
-    assert len(deep_tools) == len(metis_agent.METIS_TOOLS) == 22
+    assert len(deep_tools) == len(metis_agent.METIS_TOOLS) == 28
 
     # 2. Compact tool payload pruning stays well under 6,000 char budget
     huge_payload = {
@@ -1410,8 +1410,8 @@ def test_metis_tool_pruning_compact_outputs_thinking_timings_and_sse_stream(meti
 
         res_deep = metis_agent.run_metis_turn(conn, "What is a Sharpe ratio?", speed_mode="deep")
         assert res_deep["timings"]["speed_mode"] == "deep"
-        assert res_deep["timings"]["tools_offered"] == 22
-        assert seen_calls[-1] == {"tool_count": 22, "thinking_level": None}
+        assert res_deep["timings"]["tools_offered"] == 28
+        assert seen_calls[-1] == {"tool_count": 28, "thinking_level": None}
 
         # 4. POST /api/metis/chat/stream emits status, delta, and done SSE events + persists thread
         def fake_stream_turn(api_key, *, contents, **kw):

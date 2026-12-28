@@ -10,6 +10,9 @@ export interface MetisConfig {
   quiet_hours_end: number;
   proactive_morning_brief: boolean;
   morning_brief_hour: number;
+  proactive_nooner?: boolean;
+  nooner_hour?: number;
+  nooner_telegram_voice?: boolean;
   proactive_close_wrap: boolean;
   close_wrap_hour: number;
   proactive_prebuy_alerts: boolean;
@@ -19,6 +22,15 @@ export interface MetisConfig {
   telegram_nudge_filter: "all" | "high_and_briefs" | "off" | string;
   reply_style?: MetisReplyStyle | string;
   web_search_enabled?: boolean;
+  tts_engine?: "auto" | "orpheus" | "kokoro" | string;
+  orpheus_url?: string;
+  orpheus_voice?: string;
+  tts_voice?: string;
+  tts_speed?: number;
+  tts_auto_speak?: boolean;
+  auto_memory_enabled?: boolean;
+  avatar_mode?: "3d" | "hybrid" | "orb" | "portrait" | string;
+  ambient_mood?: MetisAmbientMood;
   gmail_enabled: boolean;
   gmail_auth_mode: "app_password" | "oauth2" | string;
   gmail_address: string;
@@ -48,6 +60,9 @@ export interface MetisConfigUpdate {
   quiet_hours_end?: number;
   proactive_morning_brief?: boolean;
   morning_brief_hour?: number;
+  proactive_nooner?: boolean;
+  nooner_hour?: number;
+  nooner_telegram_voice?: boolean;
   proactive_close_wrap?: boolean;
   close_wrap_hour?: number;
   proactive_prebuy_alerts?: boolean;
@@ -57,6 +72,15 @@ export interface MetisConfigUpdate {
   telegram_nudge_filter?: string;
   reply_style?: MetisReplyStyle | string;
   web_search_enabled?: boolean;
+  tts_engine?: "auto" | "orpheus" | "kokoro" | string;
+  orpheus_url?: string;
+  orpheus_voice?: string;
+  tts_voice?: string;
+  tts_speed?: number;
+  tts_auto_speak?: boolean;
+  auto_memory_enabled?: boolean;
+  avatar_mode?: "3d" | "hybrid" | "orb" | "portrait" | string;
+  ambient_mood?: MetisAmbientMood;
   gmail_enabled?: boolean;
   gmail_auth_mode?: string;
   gmail_address?: string;
@@ -71,6 +95,125 @@ export interface MetisConfigUpdate {
   telegram_allowed_chat_id?: string;
 }
 
+export interface MetisNoonerMetric {
+  label: string;
+  value: string;
+  tone: "pos" | "neg" | "warn" | "info" | "neutral" | string;
+}
+
+export interface MetisNoonerLink {
+  label: string;
+  href: string;
+  external: boolean;
+}
+
+export interface MetisNoonerChapter {
+  id: "markets" | "youtube" | "briefcase" | "desk" | string;
+  title: string;
+  accent: string;
+  kicker: string;
+  spoken_text: string;
+  bullets: string[];
+  metrics: MetisNoonerMetric[];
+  links: MetisNoonerLink[];
+  sources?: string[];
+}
+
+export interface MetisNoonerEdition {
+  id: number;
+  edition_date: string;
+  is_weekend: boolean;
+  title: string;
+  headline: string;
+  summary_md: string;
+  spoken_script: string;
+  chapters: MetisNoonerChapter[];
+  sources: {
+    youtube_count?: number;
+    watch_count?: number;
+    headline_count?: number;
+    task_open_count?: number;
+  };
+  model_used: string;
+  audio_duration_sec: number;
+  audio_engine: string;
+  has_audio: boolean;
+  has_ogg: boolean;
+  telegram_text_sent: boolean;
+  telegram_voice_sent: boolean;
+  played_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface MetisNoonerSummaryItem {
+  edition_date: string;
+  is_weekend: boolean;
+  title: string;
+  headline: string;
+  audio_duration_sec: number;
+  played_at: string | null;
+  created_at: string;
+}
+
+export interface MetisNoonerLatestResponse {
+  edition: MetisNoonerEdition | null;
+  today_date: string;
+  has_today: boolean;
+  ready_unplayed: boolean;
+  recent: MetisNoonerSummaryItem[];
+}
+
+export interface MetisListenTranscriptChunk {
+  id: string;
+  ts: string;
+  text: string;
+  durationMs: number;
+}
+
+export interface MetisListenPin {
+  id: number;
+  edition_date: string;
+  title: string;
+  source_label: string;
+  transcript: string;
+  created_at: string;
+}
+
+export interface MetisTtsVoice {
+  id: string;
+  label: string;
+  accent: string;
+  lang: string;
+}
+
+export interface MetisTtsStatus {
+  available: boolean;
+  engine: string;
+  engines?: string[];
+  model?: string | null;
+  precision?: string | null;
+  default_voice: string;
+  voices: MetisTtsVoice[];
+  orpheus_voices?: MetisTtsVoice[];
+  default_orpheus_voice?: string;
+  default_orpheus_url?: string;
+  device: string;
+}
+
+export interface MetisOrpheusProbeResponse {
+  reachable: boolean;
+  url: string;
+  latency_ms: number;
+  detail: string;
+}
+
+export interface MetisVrmStatus {
+  has_custom_vrm: boolean;
+  size_bytes: number;
+  url: string | null;
+}
+
 export interface MetisMemory {
   id: number;
   category: string;
@@ -79,6 +222,13 @@ export interface MetisMemory {
   importance: number;
   pinned: boolean;
   source: string;
+  status?: "active" | "pending" | "dismissed" | string;
+  entity_tags?: string;
+  review_at?: string | null;
+  reviewed_at?: string | null;
+  recall_count?: number;
+  last_recalled_at?: string | null;
+  contradicts_id?: number | null;
   created_at: string;
   updated_at: string;
 }
@@ -284,6 +434,8 @@ export interface MetisThreadSummary {
 
 export interface MetisStateResponse {
   config: MetisConfig;
+  ambient_mood?: MetisAmbientMood;
+  latest_mood_drop?: MetisMoodDrop | null;
   in_quiet_hours: boolean;
   timer?: MetisDeskTimerState;
   desk_pad?: MetisDeskPadState;
@@ -292,6 +444,10 @@ export interface MetisStateResponse {
   nudges: MetisNudge[];
   unread_nudge_count: number;
   memories: MetisMemory[];
+  pending_memories?: MetisMemory[];
+  pending_memory_count?: number;
+  due_decisions?: MetisMemory[];
+  tts_status?: MetisTtsStatus;
   tasks?: MetisTask[];
   task_summary?: MetisTaskRollupSummary;
   open_task_count?: number;
@@ -337,4 +493,172 @@ export interface MetisCaptureResponse {
   memory?: MetisMemory;
   symbol?: string;
   notes?: string;
+}
+
+export type DebateMode = "stock" | "briefcase" | "open";
+export type DebateSpeaker = "metis" | "opponent" | "user";
+
+export interface DebateFoil {
+  id: "contrarian" | "realist" | "futurist" | string;
+  name: string;
+  subtitle: string;
+  accent: "rose" | "amber" | "violet" | string;
+  kokoro_voice: string;
+  orpheus_voice: string;
+  avatar_url: string;
+  default_stance: string;
+}
+
+export interface DebateStockLauncher {
+  symbol: string;
+  name: string;
+  price: number | null;
+  change_pct: number | null;
+  composite_score: number | null;
+  signal_tier: string;
+  is_holding: boolean;
+}
+
+export interface DebateTheaterLauncher {
+  theater: string;
+  name: string;
+  headline: string;
+  threat_level: string;
+}
+
+export interface DebateLaunchersResponse {
+  foils: DebateFoil[];
+  stocks: DebateStockLauncher[];
+  theaters: DebateTheaterLauncher[];
+  alpha_unlocked: boolean;
+}
+
+export interface DebateTurn {
+  id: string;
+  turn_index: number;
+  speaker: DebateSpeaker;
+  speaker_name: string;
+  text: string;
+  key_point?: string;
+}
+
+export interface DebateVerdict {
+  headline: string;
+  metis_takeaway: string;
+  opponent_takeaway: string;
+  key_watchpoint: string;
+}
+
+export interface DebateStartResponse {
+  title: string;
+  mode: DebateMode;
+  topic: string;
+  foil: DebateFoil;
+  metis_stance: string;
+  opponent_stance: string;
+  turns: DebateTurn[];
+  context_summary: string;
+  sources: string[];
+  model_used: string;
+}
+
+export interface DebateContinueResponse {
+  turns: DebateTurn[];
+  model_used: string;
+}
+
+export interface DebateVerdictResponse {
+  turns: DebateTurn[];
+  verdict: DebateVerdict;
+  model_used: string;
+}
+
+export interface DebateStageState {
+  active: boolean;
+  foil: DebateFoil | null;
+  topic: string;
+  title: string;
+  metisStance: string;
+  opponentStance: string;
+  activeSpeaker: "metis" | "opponent" | null;
+  isGenerating: boolean;
+  currentPoint: string;
+  statusLabel: string;
+}
+
+export interface SavedDebateSummary {
+  id: number;
+  title: string;
+  mode: DebateMode;
+  topic: string;
+  symbol: string;
+  theater: string;
+  foil_id: string;
+  foil: DebateFoil;
+  metis_stance: string;
+  opponent_stance: string;
+  turn_count: number;
+  has_verdict: boolean;
+  verdict_headline: string;
+  memory_saved: boolean;
+  telegram_sent: boolean;
+  model_used: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SavedDebateDetail extends SavedDebateSummary {
+  turns: DebateTurn[];
+  verdict: DebateVerdict | null;
+  context_summary: string;
+  sources: string[];
+}
+
+export interface DebatePrefill {
+  seq: number;
+  mode: DebateMode;
+  topic?: string;
+  symbol?: string;
+  theater?: string;
+  foil_id?: string;
+}
+
+export type MetisAmbientMood = "lively" | "calm" | "war_room" | "socratic" | "silent";
+
+export interface MetisMoodInfo {
+  id: MetisAmbientMood;
+  label: string;
+  tagline: string;
+  accent: string;
+  cooldown_minutes: number;
+  tts_speed_mult: number;
+  auto_speak: boolean;
+}
+
+export interface MetisMoodDrop {
+  id: number;
+  mood: MetisAmbientMood | string;
+  kind: string;
+  headline: string;
+  spoken_text: string;
+  dedup_key: string;
+  action_hash: string;
+  debate_hash: string;
+  chime_kind: string;
+  speak_allowed: boolean;
+  created_at: string;
+}
+
+export interface MetisMoodStateResponse {
+  mood: MetisAmbientMood;
+  catalog: MetisMoodInfo[];
+  latest: MetisMoodDrop | null;
+  recent: MetisMoodDrop[];
+}
+
+export interface MetisMoodHeartbeatResponse extends MetisMoodStateResponse {
+  dropped: boolean;
+  drop?: MetisMoodDrop;
+  reason?: string;
+  next_eligible_sec?: number;
 }

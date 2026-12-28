@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Check,
+  Copy,
+  Download,
   ExternalLink,
   FileText,
   FolderOpen,
@@ -8,6 +10,7 @@ import {
   Loader2,
   MapPin,
   Plus,
+  Printer,
   RefreshCw,
   Save,
   Sparkles,
@@ -15,6 +18,12 @@ import {
 } from "lucide-react";
 import { THEATER_LABELS, formatRelativeTime, severityBadgeStyle, sitroomApi } from "../api";
 import { invalidateCasesCache } from "../components/PinToCaseButton";
+import {
+  buildDossierFilename,
+  downloadTextFile,
+  formatDossierMarkdown,
+  printReportHtml,
+} from "../exportBriefs";
 import type { CaseDetailResponse, CaseItemRecord, CaseSummary } from "../types";
 
 interface Props {
@@ -40,7 +49,14 @@ const TYPE_LABEL: Record<string, string> = {
 export const DossiersPage: React.FC<Props> = ({ onLocateOnMap }) => {
   const [cases, setCases] = useState<CaseSummary[]>([]);
   const [statusFilter, setStatusFilter] = useState<"all" | "active" | "monitoring" | "closed">("all");
-  const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [selectedId, setSelectedId] = useState<number | null>(() => {
+    const qIdx = window.location.hash.indexOf("?");
+    if (qIdx === -1) return null;
+    const raw = new URLSearchParams(window.location.hash.slice(qIdx + 1)).get("case");
+    const parsed = raw ? Number(raw) : NaN;
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+  });
+  const [copiedMd, setCopiedMd] = useState(false);
   const [detail, setDetail] = useState<CaseDetailResponse | null>(null);
   const [loadingList, setLoadingList] = useState(true);
   const [loadingDetail, setLoadingDetail] = useState(false);
@@ -106,6 +122,14 @@ export const DossiersPage: React.FC<Props> = ({ onLocateOnMap }) => {
   useEffect(() => {
     if (selectedId != null) {
       void loadDetail(selectedId);
+      try {
+        const nextHash = `#/sitroom/desk?tab=dossiers&case=${selectedId}`;
+        if (window.location.hash !== nextHash) {
+          window.history.replaceState(null, "", nextHash);
+        }
+      } catch {
+        // ignore history errors
+      }
     } else {
       setDetail(null);
     }
@@ -408,6 +432,44 @@ export const DossiersPage: React.FC<Props> = ({ onLocateOnMap }) => {
                       <MapPin className="w-3.5 h-3.5" /> Map
                     </button>
                   )}
+                  <button
+                    type="button"
+                    title="Copy dossier as Markdown"
+                    onClick={() => {
+                      const md = formatDossierMarkdown(detail);
+                      navigator.clipboard?.writeText(md).then(() => {
+                        setCopiedMd(true);
+                        window.setTimeout(() => setCopiedMd(false), 1800);
+                      }).catch(() => {});
+                    }}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200"
+                  >
+                    {copiedMd ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                    <span className="hidden sm:inline">{copiedMd ? "Copied" : "Copy"}</span>
+                  </button>
+                  <button
+                    type="button"
+                    title="Download dossier Markdown (.md)"
+                    onClick={() =>
+                      downloadTextFile(buildDossierFilename(detail.case.title), formatDossierMarkdown(detail))
+                    }
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">.md</span>
+                  </button>
+                  <button
+                    type="button"
+                    title="Print / Save PDF"
+                    onClick={() => {
+                      const ok = printReportHtml(detail.case.title, formatDossierMarkdown(detail));
+                      if (!ok) setErrorMsg("Popup blocked — allow popups to print or save PDF.");
+                    }}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200"
+                  >
+                    <Printer className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">PDF</span>
+                  </button>
                   <button
                     type="button"
                     onClick={() => void handleDeleteCase()}

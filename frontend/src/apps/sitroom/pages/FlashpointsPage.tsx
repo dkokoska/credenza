@@ -238,8 +238,9 @@ export const FlashpointsPage: React.FC<Props> = ({
     (e) => !trackedIds.has(e.suggested_id) && !trackedNamesLower.has(e.name.toLowerCase())
   );
 
+  const isBriefcaseStandalone = import.meta.env.VITE_BRIEFCASE_STANDALONE === "true";
   const exposedCount =
-    !market?.alpha_locked && (market?.portfolio_exposures?.length ?? 0) > 0
+    !isBriefcaseStandalone && !market?.alpha_locked && (market?.portfolio_exposures?.length ?? 0) > 0
       ? market?.portfolio_exposures.length ?? 0
       : 0;
 
@@ -264,7 +265,7 @@ export const FlashpointsPage: React.FC<Props> = ({
         tabs={[
           {
             id: "brief",
-            label: "Brief & Book",
+            label: isBriefcaseStandalone ? "Brief & Markets" : "Brief & Book",
             badge:
               exposedCount > 0 ? (
                 <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/35 text-[10px] font-semibold text-emerald-300 tabular-nums">
@@ -465,10 +466,14 @@ export const FlashpointsPage: React.FC<Props> = ({
                 <div className="flex items-center justify-between text-[10px] uppercase tracking-wider text-slate-400">
                   <span className="inline-flex items-center gap-1 font-semibold text-slate-300">
                     <TrendingUp className="w-3 h-3 text-emerald-400" />
-                    Proxies &amp; Book
+                    {isBriefcaseStandalone ? "Macro Proxies" : "Proxies & Book"}
                   </span>
                   <span className="inline-flex items-center gap-1 text-[10px] text-cyan-300">
-                    {exposedCount > 0 ? `${exposedCount} exposed` : "Book & Proxies"}
+                    {isBriefcaseStandalone
+                      ? "Commodities & ETFs"
+                      : exposedCount > 0
+                      ? `${exposedCount} exposed`
+                      : "Book & Proxies"}
                     <ArrowRight className="w-3 h-3 text-slate-500 group-hover:text-cyan-400 transition" />
                   </span>
                 </div>
@@ -503,6 +508,7 @@ export const FlashpointsPage: React.FC<Props> = ({
             intelUpdatedAt={refresh.status?.last_rss_at ?? radar?.updated_at}
             exposedHoldings={market?.portfolio_exposures}
             alphaLocked={market?.alpha_locked}
+            standalone={isBriefcaseStandalone}
             onGenerate={handleGenerateBrief}
             onUpdate={handleUpdateBrief}
             onNavigateHash={onNavigateHash}
@@ -512,7 +518,12 @@ export const FlashpointsPage: React.FC<Props> = ({
           <div ref={marketsRef} className="bg-[#0d1424] border border-slate-800 rounded-xl p-4">
             <MarketImpactStrip
               data={market}
-              onSelectSymbol={onNavigateHash ? (sym) => onNavigateHash(`#/stock/${sym}`) : undefined}
+              standalone={isBriefcaseStandalone}
+              onSelectSymbol={
+                !isBriefcaseStandalone && onNavigateHash
+                  ? (sym) => onNavigateHash(`#/stock/${sym}`)
+                  : undefined
+              }
             />
           </div>
         </div>

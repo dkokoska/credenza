@@ -7,6 +7,7 @@ export type AppId =
   | "photos"
   | "sitroom"
   | "watchroom"
+  | "reel"
   | "trips"
   | "games"
   | "sidequest"

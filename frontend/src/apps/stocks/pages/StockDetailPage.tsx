@@ -24,6 +24,7 @@ import {
   Radar,
   RefreshCw,
   Save,
+  Scale,
   ShieldAlert,
   Sparkles,
   Target,
@@ -793,6 +794,20 @@ export const StockDetailPage: React.FC<Props> = ({
               >
                 <Briefcase className="w-3.5 h-3.5" />
                 {holding ? "Edit Position" : "+ Log Position"}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  window.location.hash = `#/metis?tab=debate&mode=stock&symbol=${encodeURIComponent(
+                    s.symbol
+                  )}&name=${encodeURIComponent(s.name || s.symbol)}`;
+                }}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 text-amber-200 text-xs font-semibold transition"
+                title={`Open a two-voice Metis Debate on ${s.symbol}`}
+              >
+                <Scale className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Debate</span>
               </button>
 
               <button

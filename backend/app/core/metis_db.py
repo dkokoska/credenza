@@ -11,6 +11,15 @@ from typing import Any, Dict, List, Optional, Tuple
 from zoneinfo import ZoneInfo
 
 from .database import register_schema_initializer
+from .metis_tts import (
+    DEFAULT_ORPHEUS_URL,
+    DEFAULT_ORPHEUS_VOICE,
+    DEFAULT_TTS_VOICE,
+    VALID_ORPHEUS_VOICE_IDS,
+    VALID_TTS_ENGINES,
+    VALID_TTS_VOICE_IDS,
+)
+from .runtime_scope import is_alpha_standalone, is_briefcase_standalone
 
 DEFAULT_METIS_CONFIG: Dict[str, Any] = {
     "enabled": True,
@@ -23,16 +32,29 @@ DEFAULT_METIS_CONFIG: Dict[str, Any] = {
     "quiet_hours_start": 22,  # 10 PM ET
     "quiet_hours_end": 7,     # 7 AM ET
     "proactive_morning_brief": True,
-    "morning_brief_hour": 8,  # 8 AM ET
+    "morning_brief_hour": 9,  # 9 AM ET
+    "proactive_nooner": True,
+    "nooner_hour": 12,  # 12 PM ET
+    "nooner_telegram_voice": True,
     "proactive_close_wrap": True,
-    "close_wrap_hour": 16,    # 4:10 PM ET
+    "close_wrap_hour": 17,    # 5 PM ET
     "proactive_prebuy_alerts": True,
     "proactive_holding_alerts": True,
     "proactive_sports_alerts": True,
     "proactive_email_morning_digest": False,
-    "telegram_nudge_filter": "all",  # "all" | "high_and_briefs" | "off"
+    "telegram_nudge_filter": "streamlined",  # "streamlined" | "high_and_briefs" | "all" | "off"
     "web_search_enabled": True,
     "reply_style": "crisp",
+    # Presence & Local/Remote Neural TTS (Orpheus 5090 + Kokoro CPU fallback)
+    "tts_engine": "auto",  # "auto" | "orpheus" | "kokoro"
+    "orpheus_url": DEFAULT_ORPHEUS_URL,
+    "orpheus_voice": DEFAULT_ORPHEUS_VOICE,
+    "tts_voice": DEFAULT_TTS_VOICE,
+    "tts_speed": 1.0,
+    "tts_auto_speak": False,
+    "auto_memory_enabled": True,
+    "avatar_mode": "3d",  # "3d" | "hybrid" | "orb" | "portrait"
+    "ambient_mood": "calm",  # "lively" | "calm" | "war_room" | "socratic" | "silent"
     # Gmail
     "gmail_enabled": False,
     "gmail_auth_mode": "app_password",  # "app_password" | "oauth2"
@@ -54,8 +76,10 @@ DEFAULT_METIS_CONFIG: Dict[str, Any] = {
 
 _VALID_VOICES = {"Aoede", "Puck", "Charon", "Kore", "Fenrir"}
 _VALID_GMAIL_MODES = {"app_password", "oauth2"}
-_VALID_TG_NUDGE_FILTERS = {"all", "high_and_briefs", "off"}
+_VALID_TG_NUDGE_FILTERS = {"streamlined", "high_and_briefs", "all", "off"}
 _VALID_REPLY_STYLES = {"crisp", "detailed"}
+_VALID_AVATAR_MODES = {"3d", "hybrid", "orb", "portrait"}
+_VALID_TTS_VOICES = VALID_TTS_VOICE_IDS
 
 _UI_CMD_LOCK = threading.Lock()
 _UI_CMD_SEQ = 0
@@ -104,6 +128,44 @@ def _mask_secret(raw: str) -> str:
 
 
 def _starter_memories() -> List[Dict[str, Any]]:
+    if is_briefcase_standalone():
+        return [
+            {
+                "category": "analysis_rule",
+                "title": "Corroborate Before Escalating",
+                "content": "Cross-check single-source OSINT claims against GDELT, ADS-B telemetry, physical hazards, or prediction odds before upgrading threat posture.",
+                "importance": 5,
+                "pinned": 1,
+                "source": "seed",
+            },
+            {
+                "category": "watch_focus",
+                "title": "Track Chokepoints & Physical Telemetry",
+                "content": "Prioritize maritime chokepoints, GNSS jamming clusters, subsea/grid alerts, and active investigation dossiers.",
+                "importance": 4,
+                "pinned": 1,
+                "source": "seed",
+            },
+        ]
+    if is_alpha_standalone():
+        return [
+            {
+                "category": "investing_rule",
+                "title": "Disciplined GARP & Buy-Zone Entry",
+                "content": "Challenge chasing extended breakouts above Pre-Buy entry targets or letting a single equity exceed target portfolio weight without a clear thesis.",
+                "importance": 5,
+                "pinned": 1,
+                "source": "seed",
+            },
+            {
+                "category": "retirement",
+                "title": "Cash Buffer & Sequence-of-Returns Discipline",
+                "content": "Keep retirement withdrawal plans grounded in a durable cash reserve and sequence-of-returns risk management.",
+                "importance": 5,
+                "pinned": 1,
+                "source": "seed",
+            },
+        ]
     return [
         {
             "category": "investing_rule",
@@ -250,15 +312,34 @@ def init_metis_schema(conn: sqlite3.Connection) -> None:
     ).fetchone()
     if phrases_seeded_row is None:
         now_p = datetime.now(timezone.utc).isoformat()
-        starter_phrases = [
-            ("Morning Brief", "Good morning, Metis", "all", 10),
-            ("Day Wrap", "How was our day, Metis?", "all", 20),
-            ("My Tasks Today", "List my overdue, due today, and Top 3 tasks.", "all", 30),
-            ("Stress-Test Trade", "Stress-test buying ", "alpha", 40),
-            ("Antechamber Check", "Which Antechamber setups are closest to strike price right now?", "alpha", 50),
-            ("Briefcase Pulse", "Give me a crisp Briefcase theater and homeland pulse.", "briefcase", 60),
-            ("Tonight's Dinner", "What's on the Chef plan for dinner tonight and do I need to thaw anything?", "chef", 70),
-        ]
+        if is_briefcase_standalone():
+            starter_phrases = [
+                ("Morning Brief", "Good morning, Metis", "all", 10),
+                ("Day Wrap", "How was our day, Metis?", "all", 20),
+                ("My Tasks Today", "List my overdue, due today, and Top 3 tasks.", "all", 30),
+                ("Briefcase Pulse", "Give me a crisp Briefcase theater and homeland pulse.", "briefcase", 40),
+                ("Watch Alerts", "Summarize active Briefcase keyword watch alerts and top escalations.", "briefcase", 50),
+                ("Open Dossiers", "Review my active investigation dossiers and corroboration gaps.", "briefcase", 60),
+            ]
+        elif is_alpha_standalone():
+            starter_phrases = [
+                ("Morning Brief", "Good morning, Metis", "all", 10),
+                ("Day Wrap", "How was our day, Metis?", "all", 20),
+                ("My Tasks Today", "List my overdue, due today, and Top 3 tasks.", "all", 30),
+                ("Stress-Test Trade", "Stress-test buying ", "alpha", 40),
+                ("Antechamber Check", "Which Antechamber setups are closest to strike price right now?", "alpha", 50),
+                ("Playbook Audit", "/playbook", "alpha", 60),
+            ]
+        else:
+            starter_phrases = [
+                ("Morning Brief", "Good morning, Metis", "all", 10),
+                ("Day Wrap", "How was our day, Metis?", "all", 20),
+                ("My Tasks Today", "List my overdue, due today, and Top 3 tasks.", "all", 30),
+                ("Stress-Test Trade", "Stress-test buying ", "alpha", 40),
+                ("Antechamber Check", "Which Antechamber setups are closest to strike price right now?", "alpha", 50),
+                ("Briefcase Pulse", "Give me a crisp Briefcase theater and homeland pulse.", "briefcase", 60),
+                ("Tonight's Dinner", "What's on the Chef plan for dinner tonight and do I need to thaw anything?", "chef", 70),
+            ]
         for lbl, prm, sc, ord_val in starter_phrases:
             conn.execute(
                 """
@@ -304,6 +385,67 @@ def init_metis_schema(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE metis_nudges ADD COLUMN dismissed INTEGER NOT NULL DEFAULT 0")
     if "thread_id" not in nudge_cols:
         conn.execute("ALTER TABLE metis_nudges ADD COLUMN thread_id INTEGER")
+
+    # Additive Memory v2 columns (status, entity tags, Decision Journal review dates, recall stats)
+    mem_cols = {r["name"] for r in conn.execute("PRAGMA table_info(metis_memories)").fetchall()}
+    if "status" not in mem_cols:
+        conn.execute("ALTER TABLE metis_memories ADD COLUMN status TEXT NOT NULL DEFAULT 'active'")
+    if "entity_tags" not in mem_cols:
+        conn.execute("ALTER TABLE metis_memories ADD COLUMN entity_tags TEXT NOT NULL DEFAULT ''")
+    if "review_at" not in mem_cols:
+        conn.execute("ALTER TABLE metis_memories ADD COLUMN review_at TEXT")
+    if "reviewed_at" not in mem_cols:
+        conn.execute("ALTER TABLE metis_memories ADD COLUMN reviewed_at TEXT")
+    if "recall_count" not in mem_cols:
+        conn.execute("ALTER TABLE metis_memories ADD COLUMN recall_count INTEGER NOT NULL DEFAULT 0")
+    if "last_recalled_at" not in mem_cols:
+        conn.execute("ALTER TABLE metis_memories ADD COLUMN last_recalled_at TEXT")
+    if "contradicts_id" not in mem_cols:
+        conn.execute("ALTER TABLE metis_memories ADD COLUMN contradicts_id INTEGER")
+
+    conn.executescript(
+        """
+        CREATE INDEX IF NOT EXISTS idx_metis_memories_status ON metis_memories(status, pinned DESC, importance DESC);
+        CREATE INDEX IF NOT EXISTS idx_metis_memories_review ON metis_memories(review_at, reviewed_at);
+
+        CREATE VIRTUAL TABLE IF NOT EXISTS metis_memories_fts USING fts5(
+            title,
+            content,
+            category,
+            entity_tags,
+            content='',
+            tokenize='porter unicode61'
+        );
+
+        CREATE TABLE IF NOT EXISTS metis_memory_consolidation_runs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            last_message_id INTEGER NOT NULL DEFAULT 0,
+            examined_messages INTEGER NOT NULL DEFAULT 0,
+            auto_saved_count INTEGER NOT NULL DEFAULT 0,
+            staged_count INTEGER NOT NULL DEFAULT 0,
+            status TEXT NOT NULL DEFAULT 'ok',
+            summary TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL
+        );
+        """
+    )
+
+    # Backfill FTS5 index for pre-existing active memories on first migration
+    try:
+        fts_cnt = conn.execute("SELECT COUNT(*) FROM metis_memories_fts").fetchone()[0]
+        mem_cnt = conn.execute("SELECT COUNT(*) FROM metis_memories WHERE status = 'active'").fetchone()[0]
+        if mem_cnt > 0 and fts_cnt == 0:
+            rows = conn.execute(
+                "SELECT id, title, content, category, entity_tags FROM metis_memories WHERE status = 'active'"
+            ).fetchall()
+            for r in rows:
+                conn.execute(
+                    "INSERT INTO metis_memories_fts (rowid, title, content, category, entity_tags) VALUES (?, ?, ?, ?, ?)",
+                    (int(r["id"]), r["title"], r["content"], r["category"], r["entity_tags"] or ""),
+                )
+    except Exception:
+        pass
+
     cutoff = (datetime.now(timezone.utc) - timedelta(days=14)).isoformat()
     conn.execute("DELETE FROM metis_nudges WHERE dismissed = 1 AND created_at < ?", (cutoff,))
 
@@ -326,12 +468,16 @@ def normalize_metis_config(raw: Any) -> Dict[str, Any]:
         "spoken_desk_alerts",
         "quiet_hours_enabled",
         "proactive_morning_brief",
+        "proactive_nooner",
+        "nooner_telegram_voice",
         "proactive_close_wrap",
         "proactive_prebuy_alerts",
         "proactive_holding_alerts",
         "proactive_sports_alerts",
         "proactive_email_morning_digest",
         "web_search_enabled",
+        "tts_auto_speak",
+        "auto_memory_enabled",
         "gmail_enabled",
         "telegram_enabled",
     ):
@@ -354,11 +500,41 @@ def normalize_metis_config(raw: Any) -> Dict[str, Any]:
     if r_style in _VALID_REPLY_STYLES:
         merged["reply_style"] = r_style
 
+    a_mode = str(raw.get("avatar_mode") or merged.get("avatar_mode") or "3d").strip().lower()
+    if a_mode in _VALID_AVATAR_MODES:
+        merged["avatar_mode"] = a_mode
+
+    amb_mood = str(raw.get("ambient_mood") or merged.get("ambient_mood") or "calm").strip().lower()
+    if amb_mood in {"lively", "calm", "war_room", "socratic", "silent"}:
+        merged["ambient_mood"] = amb_mood
+
+    tts_engine = str(raw.get("tts_engine") or merged.get("tts_engine") or "auto").strip().lower()
+    if tts_engine in VALID_TTS_ENGINES:
+        merged["tts_engine"] = tts_engine
+
+    if raw.get("orpheus_url") is not None:
+        merged["orpheus_url"] = str(raw.get("orpheus_url") or "").strip()[:240]
+
+    orpheus_voice = str(raw.get("orpheus_voice") or merged.get("orpheus_voice") or DEFAULT_ORPHEUS_VOICE).strip().lower()
+    if orpheus_voice in VALID_ORPHEUS_VOICE_IDS:
+        merged["orpheus_voice"] = orpheus_voice
+
+    tts_voice = str(raw.get("tts_voice") or merged.get("tts_voice") or DEFAULT_TTS_VOICE).strip()
+    if tts_voice in _VALID_TTS_VOICES:
+        merged["tts_voice"] = tts_voice
+
+    if raw.get("tts_speed") is not None:
+        try:
+            merged["tts_speed"] = max(0.75, min(1.35, float(raw["tts_speed"])))
+        except (TypeError, ValueError):
+            pass
+
     for int_key, lo, hi in (
         ("auto_sleep_silence_sec", 15, 300),
         ("quiet_hours_start", 0, 23),
         ("quiet_hours_end", 0, 23),
         ("morning_brief_hour", 0, 23),
+        ("nooner_hour", 0, 23),
         ("close_wrap_hour", 0, 23),
         ("telegram_last_update_id", 0, 10_000_000_000),
         ("telegram_active_thread_id", 0, 10_000_000_000),
@@ -438,6 +614,9 @@ def mask_metis_config(cfg: Dict[str, Any]) -> Dict[str, Any]:
         "quiet_hours_end": c["quiet_hours_end"],
         "proactive_morning_brief": c["proactive_morning_brief"],
         "morning_brief_hour": c["morning_brief_hour"],
+        "proactive_nooner": c["proactive_nooner"],
+        "nooner_hour": c["nooner_hour"],
+        "nooner_telegram_voice": c["nooner_telegram_voice"],
         "proactive_close_wrap": c["proactive_close_wrap"],
         "close_wrap_hour": c["close_wrap_hour"],
         "proactive_prebuy_alerts": c["proactive_prebuy_alerts"],
@@ -447,6 +626,15 @@ def mask_metis_config(cfg: Dict[str, Any]) -> Dict[str, Any]:
         "telegram_nudge_filter": c["telegram_nudge_filter"],
         "reply_style": c["reply_style"],
         "web_search_enabled": c["web_search_enabled"],
+        "tts_engine": c["tts_engine"],
+        "orpheus_url": c["orpheus_url"],
+        "orpheus_voice": c["orpheus_voice"],
+        "tts_voice": c["tts_voice"],
+        "tts_speed": c["tts_speed"],
+        "tts_auto_speak": c["tts_auto_speak"],
+        "auto_memory_enabled": c["auto_memory_enabled"],
+        "avatar_mode": c["avatar_mode"],
+        "ambient_mood": c["ambient_mood"],
         "gmail_enabled": c["gmail_enabled"],
         "gmail_auth_mode": c["gmail_auth_mode"],
         "gmail_address": c["gmail_address"],
@@ -489,7 +677,40 @@ def is_in_quiet_hours(cfg: Dict[str, Any], now_utc: Optional[datetime] = None) -
 
 # ── Memory CRUD ───────────────────────────────────────────────────────────────
 
+def _sync_memory_fts(conn: sqlite3.Connection, row: sqlite3.Row | None, memory_id: int) -> None:
+    """Keep contentless FTS5 index synchronized with metis_memories."""
+    try:
+        conn.execute("DELETE FROM metis_memories_fts WHERE rowid = ?", (int(memory_id),))
+    except Exception:
+        # Contentless FTS5 tables ignore plain DELETE on older builds; use safe try/except
+        pass
+    if row is not None and str(row["status"] if "status" in row.keys() else "active") == "active":
+        try:
+            conn.execute(
+                "INSERT INTO metis_memories_fts (rowid, title, content, category, entity_tags) VALUES (?, ?, ?, ?, ?)",
+                (
+                    int(memory_id),
+                    str(row["title"] or ""),
+                    str(row["content"] or ""),
+                    str(row["category"] or ""),
+                    str(row["entity_tags"] if "entity_tags" in row.keys() else "") or "",
+                ),
+            )
+        except Exception:
+            pass
+
+
+def _normalize_entity_tags(raw: Any) -> str:
+    if isinstance(raw, list):
+        parts = [str(x).strip().lower() for x in raw if str(x).strip()]
+    else:
+        parts = [p.strip().lower() for p in str(raw or "").split(",") if p.strip()]
+    return ",".join(dict.fromkeys(parts))[:240]
+
+
 def _row_to_memory(r: sqlite3.Row) -> Dict[str, Any]:
+    keys = set(r.keys())
+    raw_tags = str(r["entity_tags"] or "") if "entity_tags" in keys else ""
     return {
         "id": int(r["id"]),
         "category": str(r["category"]),
@@ -498,6 +719,13 @@ def _row_to_memory(r: sqlite3.Row) -> Dict[str, Any]:
         "importance": int(r["importance"]),
         "pinned": bool(r["pinned"]),
         "source": str(r["source"]),
+        "status": str(r["status"] or "active") if "status" in keys else "active",
+        "entity_tags": raw_tags,
+        "review_at": str(r["review_at"]) if ("review_at" in keys and r["review_at"]) else None,
+        "reviewed_at": str(r["reviewed_at"]) if ("reviewed_at" in keys and r["reviewed_at"]) else None,
+        "recall_count": int(r["recall_count"] or 0) if "recall_count" in keys else 0,
+        "last_recalled_at": str(r["last_recalled_at"]) if ("last_recalled_at" in keys and r["last_recalled_at"]) else None,
+        "contradicts_id": int(r["contradicts_id"]) if ("contradicts_id" in keys and r["contradicts_id"] is not None) else None,
         "created_at": str(r["created_at"]),
         "updated_at": str(r["updated_at"]),
     }
@@ -508,17 +736,24 @@ def list_memories(
     *,
     category: Optional[str] = None,
     query: Optional[str] = None,
+    status: str = "active",
+    include_pending: bool = False,
     limit: int = 50,
 ) -> List[Dict[str, Any]]:
     sql = "SELECT * FROM metis_memories WHERE 1=1"
     params: List[Any] = []
+    if include_pending:
+        sql += " AND status IN ('active', 'pending')"
+    elif status and status != "all":
+        sql += " AND status = ?"
+        params.append(status.strip().lower())
     if category and category.strip():
         sql += " AND LOWER(category) = LOWER(?)"
         params.append(category.strip())
     if query and query.strip():
         like = f"%{query.strip()}%"
-        sql += " AND (title LIKE ? OR content LIKE ? OR category LIKE ?)"
-        params.extend([like, like, like])
+        sql += " AND (title LIKE ? OR content LIKE ? OR category LIKE ? OR entity_tags LIKE ?)"
+        params.extend([like, like, like, like])
     sql += " ORDER BY pinned DESC, importance DESC, id DESC LIMIT ?"
     params.append(max(1, min(200, int(limit))))
     rows = conn.execute(sql, params).fetchall()
@@ -534,23 +769,50 @@ def create_memory(
     importance: int = 3,
     pinned: bool = True,
     source: str = "user",
+    status: str = "active",
+    entity_tags: Any = "",
+    review_at: Optional[str] = None,
+    contradicts_id: Optional[int] = None,
 ) -> Dict[str, Any]:
     clean_title = (title or "").strip()[:120]
     clean_content = (content or "").strip()[:2000]
     if not clean_title or not clean_content:
         raise ValueError("Memory title and content are required.")
     clean_cat = (category or "preference").strip().lower()[:40] or "preference"
+    clean_status = (status or "active").strip().lower()
+    if clean_status not in ("active", "pending", "dismissed"):
+        clean_status = "active"
     imp = max(1, min(5, int(importance)))
+    tags_str = _normalize_entity_tags(entity_tags)
+    clean_review = (str(review_at).strip()[:32] if review_at else None) or None
     now = datetime.now(timezone.utc).isoformat()
     cur = conn.execute(
         """
-        INSERT INTO metis_memories (category, title, content, importance, pinned, source, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO metis_memories (
+            category, title, content, importance, pinned, source,
+            status, entity_tags, review_at, contradicts_id, created_at, updated_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
-        (clean_cat, clean_title, clean_content, imp, 1 if pinned else 0, (source or "user")[:32], now, now),
+        (
+            clean_cat,
+            clean_title,
+            clean_content,
+            imp,
+            1 if pinned else 0,
+            (source or "user")[:32],
+            clean_status,
+            tags_str,
+            clean_review,
+            int(contradicts_id) if contradicts_id is not None else None,
+            now,
+            now,
+        ),
     )
+    mid = int(cur.lastrowid)
+    row = conn.execute("SELECT * FROM metis_memories WHERE id = ?", (mid,)).fetchone()
+    _sync_memory_fts(conn, row, mid)
     conn.commit()
-    row = conn.execute("SELECT * FROM metis_memories WHERE id = ?", (cur.lastrowid,)).fetchone()
     return _row_to_memory(row)
 
 
@@ -563,6 +825,10 @@ def update_memory(
     content: Optional[str] = None,
     importance: Optional[int] = None,
     pinned: Optional[bool] = None,
+    status: Optional[str] = None,
+    entity_tags: Any = None,
+    review_at: Optional[str] = None,
+    reviewed_at: Optional[str] = None,
 ) -> Dict[str, Any]:
     existing = conn.execute("SELECT * FROM metis_memories WHERE id = ?", (memory_id,)).fetchone()
     if not existing:
@@ -572,24 +838,121 @@ def update_memory(
     next_content = (content.strip()[:2000] if content is not None else existing["content"]) or existing["content"]
     next_imp = max(1, min(5, int(importance))) if importance is not None else int(existing["importance"])
     next_pin = (1 if pinned else 0) if pinned is not None else int(existing["pinned"])
+    next_status = (status.strip().lower() if status is not None else str(existing["status"] or "active"))
+    if next_status not in ("active", "pending", "dismissed"):
+        next_status = str(existing["status"] or "active")
+    next_tags = _normalize_entity_tags(entity_tags) if entity_tags is not None else str(existing["entity_tags"] or "")
+    next_review = (str(review_at).strip()[:32] or None) if review_at is not None else existing["review_at"]
+    next_reviewed = (str(reviewed_at).strip()[:40] or None) if reviewed_at is not None else existing["reviewed_at"]
     now = datetime.now(timezone.utc).isoformat()
     conn.execute(
         """
         UPDATE metis_memories
-        SET category = ?, title = ?, content = ?, importance = ?, pinned = ?, updated_at = ?
+        SET category = ?, title = ?, content = ?, importance = ?, pinned = ?,
+            status = ?, entity_tags = ?, review_at = ?, reviewed_at = ?, updated_at = ?
         WHERE id = ?
         """,
-        (next_cat, next_title, next_content, next_imp, next_pin, now, memory_id),
+        (
+            next_cat,
+            next_title,
+            next_content,
+            next_imp,
+            next_pin,
+            next_status,
+            next_tags,
+            next_review,
+            next_reviewed,
+            now,
+            memory_id,
+        ),
     )
-    conn.commit()
     row = conn.execute("SELECT * FROM metis_memories WHERE id = ?", (memory_id,)).fetchone()
+    _sync_memory_fts(conn, row, memory_id)
+    conn.commit()
     return _row_to_memory(row)
 
 
 def delete_memory(conn: sqlite3.Connection, memory_id: int) -> bool:
     cur = conn.execute("DELETE FROM metis_memories WHERE id = ?", (memory_id,))
+    _sync_memory_fts(conn, None, memory_id)
     conn.commit()
     return cur.rowcount > 0
+
+
+def list_pending_memories(conn: sqlite3.Connection, limit: int = 30) -> List[Dict[str, Any]]:
+    return list_memories(conn, status="pending", limit=limit)
+
+
+def approve_pending_memory(
+    conn: sqlite3.Connection,
+    memory_id: int,
+    *,
+    title: Optional[str] = None,
+    content: Optional[str] = None,
+    category: Optional[str] = None,
+    importance: Optional[int] = None,
+    pinned: Optional[bool] = None,
+    entity_tags: Any = None,
+    review_at: Optional[str] = None,
+) -> Dict[str, Any]:
+    return update_memory(
+        conn,
+        memory_id,
+        status="active",
+        title=title,
+        content=content,
+        category=category,
+        importance=importance,
+        pinned=pinned,
+        entity_tags=entity_tags,
+        review_at=review_at,
+    )
+
+
+def dismiss_pending_memory(conn: sqlite3.Connection, memory_id: int) -> Dict[str, Any]:
+    return update_memory(conn, memory_id, status="dismissed", pinned=False)
+
+
+def list_due_decision_memories(
+    conn: sqlite3.Connection,
+    *,
+    now_iso: Optional[str] = None,
+    limit: int = 10,
+) -> List[Dict[str, Any]]:
+    today = (now_iso or datetime.now(timezone.utc).strftime("%Y-%m-%d"))[:10]
+    rows = conn.execute(
+        """
+        SELECT * FROM metis_memories
+        WHERE status = 'active'
+          AND review_at IS NOT NULL AND TRIM(review_at) != ''
+          AND SUBSTR(review_at, 1, 10) <= ?
+          AND (reviewed_at IS NULL OR TRIM(reviewed_at) = '')
+        ORDER BY review_at ASC, importance DESC
+        LIMIT ?
+        """,
+        (today, max(1, min(50, int(limit)))),
+    ).fetchall()
+    return [_row_to_memory(r) for r in rows]
+
+
+def mark_decision_reviewed(
+    conn: sqlite3.Connection,
+    memory_id: int,
+    *,
+    next_review_at: Optional[str] = None,
+) -> Dict[str, Any]:
+    if next_review_at and next_review_at.strip():
+        return update_memory(
+            conn,
+            memory_id,
+            review_at=next_review_at.strip()[:32],
+            reviewed_at="",
+        )
+    return update_memory(
+        conn,
+        memory_id,
+        reviewed_at=datetime.now(timezone.utc).isoformat(),
+    )
 
 
 def _find_target_memory(
@@ -643,6 +1006,8 @@ def resolve_and_manage_memory(
     content: Optional[str] = None,
     importance: Optional[int] = None,
     pinned: Optional[bool] = None,
+    entity_tags: Any = None,
+    review_at: Optional[str] = None,
     source: str = "metis",
 ) -> Dict[str, Any]:
     """Create, upsert, update, pin/unpin, or delete a mentor memory via ID or title/keyword match."""
@@ -659,6 +1024,8 @@ def resolve_and_manage_memory(
                 content=content,
                 importance=importance,
                 pinned=pinned,
+                entity_tags=entity_tags,
+                review_at=review_at,
             )
             return {"status": "updated", "memory": updated}
         created = create_memory(
@@ -668,6 +1035,8 @@ def resolve_and_manage_memory(
             content=content or "",
             importance=int(importance) if importance is not None else 4,
             pinned=True if pinned is None else bool(pinned),
+            entity_tags=entity_tags or "",
+            review_at=review_at,
             source=source,
         )
         return {"status": "created", "memory": created}
@@ -684,6 +1053,8 @@ def resolve_and_manage_memory(
             content=content,
             importance=importance,
             pinned=pinned,
+            entity_tags=entity_tags,
+            review_at=review_at,
         )
         return {"status": "updated", "memory": updated}
 
@@ -829,11 +1200,54 @@ def add_nudge_if_new(
         INSERT INTO metis_nudges (dedup_key, category, severity, title, body, action_hash, delivered_channels, dismissed, created_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)
         """,
-        (dedup_key, category, severity, title[:160], body[:1000], action_hash, delivered_channels, now),
+        (dedup_key, category, severity, title[:160], body[:2400], action_hash, delivered_channels, now),
     )
     conn.commit()
     row = conn.execute("SELECT * FROM metis_nudges WHERE id = ?", (cur.lastrowid,)).fetchone()
     return _row_to_nudge(row)
+
+
+def has_recent_nudge_matching(
+    conn: sqlite3.Connection,
+    dedup_like: str,
+    *,
+    hours: float,
+    now_utc: Optional[datetime] = None,
+) -> bool:
+    """Return True if any nudge matching ``dedup_like`` was created within the last ``hours``."""
+    base = now_utc or datetime.now(timezone.utc)
+    if base.tzinfo is None:
+        base = base.replace(tzinfo=timezone.utc)
+    cutoff = (base - timedelta(hours=max(0.0, float(hours)))).isoformat()
+    row = conn.execute(
+        "SELECT 1 FROM metis_nudges WHERE dedup_key LIKE ? AND created_at >= ? LIMIT 1",
+        (dedup_like, cutoff),
+    ).fetchone()
+    return row is not None
+
+
+def list_recent_nudges_by_category(
+    conn: sqlite3.Connection,
+    category: str,
+    *,
+    hours: float = 16.0,
+    limit: int = 5,
+    now_utc: Optional[datetime] = None,
+) -> List[Dict[str, Any]]:
+    """Return recent non-dismissed nudges for a single category within the lookback window."""
+    base = now_utc or datetime.now(timezone.utc)
+    if base.tzinfo is None:
+        base = base.replace(tzinfo=timezone.utc)
+    cutoff = (base - timedelta(hours=max(0.0, float(hours)))).isoformat()
+    rows = conn.execute(
+        """
+        SELECT * FROM metis_nudges
+        WHERE category = ? AND dismissed = 0 AND created_at >= ?
+        ORDER BY id DESC LIMIT ?
+        """,
+        (category, cutoff, max(1, min(50, int(limit)))),
+    ).fetchall()
+    return [_row_to_nudge(r) for r in rows]
 
 
 def upsert_nudge(
@@ -863,7 +1277,7 @@ def upsert_nudge(
             dismissed = 0,
             created_at = excluded.created_at
         """,
-        (dedup_key, category, severity, title[:160], body[:1000], action_hash, delivered_channels, now),
+        (dedup_key, category, severity, title[:160], body[:2400], action_hash, delivered_channels, now),
     )
     conn.commit()
     row = conn.execute("SELECT * FROM metis_nudges WHERE dedup_key = ?", (dedup_key,)).fetchone()

@@ -19,6 +19,8 @@ from .apps.sitroom.router import router as sitroom_router
 from .apps.watchroom.firetv import clear_firetv_sessions
 from .apps.watchroom.googletv import clear_googletv_sessions
 from .apps.watchroom.router import router as watchroom_router
+from .apps.reel.db import init_reel_db
+from .apps.reel.router import router as reel_router
 from .apps.trips.db import init_trips_db
 from .apps.trips.router import router as trips_router
 from .apps.games.db import init_games_db
@@ -91,6 +93,7 @@ async def lifespan(app: FastAPI):
     init_trips_db()
     init_games_db()
     init_sidequest_db()
+    init_reel_db()
     for _plugin in discover_app_plugins():
         for _init_fn in _plugin.init_dbs:
             _init_fn()
@@ -124,6 +127,7 @@ _PATH_APP_PREFIXES = (
     ("/api/chef/", "chef"),
     ("/api/sitroom/", "sitroom"),
     ("/api/watchroom/", "watchroom"),
+    ("/api/reel/", "reel"),
     ("/api/trips/", "trips"),
     ("/api/games/", "games"),
     ("/api/photos/", "photos"),
@@ -218,6 +222,7 @@ app.include_router(baseball_router)
 app.include_router(chef_router)
 app.include_router(sitroom_router)
 app.include_router(watchroom_router)
+app.include_router(reel_router)
 app.include_router(trips_router)
 app.include_router(games_router)
 app.include_router(photos_router)

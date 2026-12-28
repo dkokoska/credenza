@@ -9,7 +9,7 @@ interface MetisSidebarStatus {
   unreadCount: number;
 }
 
-const SidebarMetisButton: React.FC<{ onClick?: () => void }> = ({ onClick }) => {
+const SidebarMetisButton: React.FC<{ isActive?: boolean; onClick?: () => void }> = ({ isActive = false, onClick }) => {
   const [status, setStatus] = useState<MetisSidebarStatus>({
     open: false,
     liveStatus: "idle",
@@ -33,16 +33,14 @@ const SidebarMetisButton: React.FC<{ onClick?: () => void }> = ({ onClick }) => 
   }, []);
 
   const liveActive = status.liveStatus !== "idle";
+  const highlighted = isActive || status.open;
   return (
     <button
       type="button"
-      onClick={() => {
-        window.dispatchEvent(new CustomEvent("metis:toggle-drawer"));
-        onClick?.();
-      }}
-      title='Open Metis Mentor ("Metis" wake-word / Ctrl+Space voice)'
+      onClick={() => onClick?.()}
+      title="Open full-page Metis Studio (#/metis)"
       className={`w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-[13px] font-medium text-left transition ${
-        status.open
+        highlighted
           ? "bg-violet-500/15 text-violet-200 border border-violet-500/35"
           : "text-slate-300 hover:text-violet-200 hover:bg-violet-500/10 border border-transparent hover:border-violet-500/25"
       }`}
@@ -51,7 +49,7 @@ const SidebarMetisButton: React.FC<{ onClick?: () => void }> = ({ onClick }) => 
         <span className={`shrink-0 ${liveActive ? "text-emerald-400" : status.wakeListening ? "text-cyan-400" : "text-violet-400"}`}>
           <Sparkles className="w-4 h-4" />
         </span>
-        <span className="leading-snug text-left">Metis Mentor</span>
+        <span className="leading-snug text-left">Metis Studio</span>
       </span>
       <span className="flex items-center gap-1.5 shrink-0">
         <span
@@ -86,6 +84,7 @@ interface Props {
   activeTab: string;
   isSystemActive: boolean;
   isBriefingActive?: boolean;
+  isMetisActive?: boolean;
   systemSettings?: SystemSettingsResponse | null;
   alphaLocked?: boolean;
   onNavigateHash: (hash: string) => void;
@@ -379,6 +378,7 @@ export const Sidebar: React.FC<Props> = ({
   activeTab,
   isSystemActive,
   isBriefingActive = false,
+  isMetisActive = false,
   systemSettings,
   alphaLocked = false,
   onNavigateHash,
@@ -552,6 +552,8 @@ export const Sidebar: React.FC<Props> = ({
             className={`w-7 h-7 rounded-md bg-gradient-to-br ${
               isBriefingActive
                 ? "bg-[#080d18] border border-[#e5c17b]/40"
+                : isMetisActive
+                ? "from-violet-600 to-amber-500 text-white"
                 : isSystemActive
                 ? "from-slate-600 to-slate-700 text-slate-100"
                 : activeApp.badgeCls
@@ -559,6 +561,8 @@ export const Sidebar: React.FC<Props> = ({
           >
             {isBriefingActive ? (
               <CredenzaLogo size={18} />
+            ) : isMetisActive ? (
+              <Sparkles className="w-4 h-4" />
             ) : isSystemActive ? (
               <Wrench className="w-4 h-4" />
             ) : (
@@ -567,11 +571,13 @@ export const Sidebar: React.FC<Props> = ({
           </div>
           <div className="min-w-0">
             <div className="text-xs font-bold tracking-tight text-slate-100 truncate">
-              {isBriefingActive ? "Front Page" : isSystemActive ? "System Settings" : activeApp.name}
+              {isBriefingActive ? "Front Page" : isMetisActive ? "Metis Studio" : isSystemActive ? "System Settings" : activeApp.name}
             </div>
             <div className="text-[10px] text-slate-400 truncate">
               {isBriefingActive
                 ? "The Credenza Chronicle"
+                : isMetisActive
+                ? "Chat, Debate & Nooner"
                 : isSystemActive
                 ? "Preferences, AI & Jobs"
                 : activeApp.navItems.find((n) => n.id === activeTab)?.label ?? activeApp.subtitle}
@@ -607,7 +613,7 @@ export const Sidebar: React.FC<Props> = ({
       </header>
 
       {/* Mobile active-app horizontal quick sub-tab strip */}
-      {!isBriefingActive &&
+      {!isBriefingActive && !isMetisActive &&
         !isSystemActive &&
         activeApp.navItems.length > 1 &&
         !(activeApp.id === "stocks" && alphaLocked) && (
@@ -676,7 +682,7 @@ export const Sidebar: React.FC<Props> = ({
                 </div>
                 {groupedApps.map((group) => {
                   const isCollapsed = Boolean(collapsedGroups[group.id]);
-                  const hasActiveApp = !isSystemActive && !isBriefingActive && group.apps.some((a) => a.id === activeApp.id);
+                  const hasActiveApp = !isSystemActive && !isBriefingActive && !isMetisActive && group.apps.some((a) => a.id === activeApp.id);
                   return (
                     <div key={group.id} className="space-y-0.5">
                       <button
@@ -699,7 +705,7 @@ export const Sidebar: React.FC<Props> = ({
                       </button>
                       {!isCollapsed &&
                         group.apps.map((app) => {
-                          const isSelected = app.id === activeApp.id && !isSystemActive && !isBriefingActive;
+                          const isSelected = app.id === activeApp.id && !isSystemActive && !isBriefingActive && !isMetisActive;
                           return (
                             <button
                               key={app.id}
@@ -737,14 +743,14 @@ export const Sidebar: React.FC<Props> = ({
               </div>
 
               <nav className="p-3 space-y-1">
-                {!isSystemActive && !isBriefingActive && activeApp.id === "stocks" && alphaLocked ? (
+                {!isSystemActive && !isBriefingActive && !isMetisActive && activeApp.id === "stocks" && alphaLocked ? (
                   <div className="px-2.5 py-2 rounded-lg bg-amber-500/10 border border-amber-500/30 text-[11px] text-amber-200 flex items-center gap-2">
                     <Lock className="w-3.5 h-3.5 shrink-0" />
                     <span>Locked · Enter PIN to view</span>
                   </div>
                 ) : (
                   activeApp.navItems.map((item) => {
-                    const active = !isSystemActive && !isBriefingActive && activeTab === item.id;
+                    const active = !isSystemActive && !isBriefingActive && !isMetisActive && activeTab === item.id;
                     return (
                       <React.Fragment key={item.id}>
                         {item.section && (
@@ -777,7 +783,13 @@ export const Sidebar: React.FC<Props> = ({
             </div>
 
             <div className="p-3 border-t border-slate-800 space-y-1">
-              <SidebarMetisButton onClick={() => setMobileOpen(false)} />
+              <SidebarMetisButton
+                isActive={isMetisActive}
+                onClick={() => {
+                  setMobileOpen(false);
+                  onNavigateHash("#/metis");
+                }}
+              />
               <button
                 type="button"
                 onClick={() => {
@@ -930,10 +942,33 @@ export const Sidebar: React.FC<Props> = ({
               <div className="px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-500">
                 Switch App
               </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setSwitcherOpen(false);
+                  onNavigateHash("#/metis");
+                }}
+                className={`w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg text-left transition ${
+                  isMetisActive
+                    ? "bg-violet-500/15 border border-violet-500/35 text-violet-100"
+                    : "hover:bg-slate-800/70 border border-transparent text-slate-300"
+                }`}
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <div className="w-7 h-7 rounded-md bg-gradient-to-br from-violet-600/80 to-amber-500/80 flex items-center justify-center text-white shrink-0">
+                    <Sparkles className="w-3.5 h-3.5" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold truncate">Metis Studio</div>
+                    <div className="text-[10px] text-slate-400 truncate">Chat, Debate &amp; Nooner</div>
+                  </div>
+                </div>
+                {isMetisActive && <Check className="w-3.5 h-3.5 text-violet-300 shrink-0" />}
+              </button>
               <div className="max-h-[calc(100vh-8rem)] overflow-y-auto space-y-2">
                 {groupedApps.map((group) => {
                   const isCollapsed = Boolean(collapsedGroups[group.id]);
-                  const hasActiveApp = !isSystemActive && !isBriefingActive && group.apps.some((a) => a.id === activeApp.id);
+                  const hasActiveApp = !isSystemActive && !isBriefingActive && !isMetisActive && group.apps.some((a) => a.id === activeApp.id);
                   return (
                     <div key={group.id} className="space-y-0.5">
                       <button
@@ -956,7 +991,7 @@ export const Sidebar: React.FC<Props> = ({
                       </button>
                       {!isCollapsed &&
                         group.apps.map((app) => {
-                          const isSelected = app.id === activeApp.id && !isSystemActive && !isBriefingActive;
+                          const isSelected = app.id === activeApp.id && !isSystemActive && !isBriefingActive && !isMetisActive;
                           return (
                             <button
                               key={app.id}
@@ -1002,14 +1037,14 @@ export const Sidebar: React.FC<Props> = ({
         </div>
 
         <nav className="p-3 space-y-1">
-          {!isSystemActive && !isBriefingActive && activeApp.id === "stocks" && alphaLocked ? (
+          {!isSystemActive && !isBriefingActive && !isMetisActive && activeApp.id === "stocks" && alphaLocked ? (
             <div className="px-2.5 py-2 rounded-lg bg-amber-500/10 border border-amber-500/30 text-[11px] text-amber-200 flex items-center gap-2">
               <Lock className="w-3.5 h-3.5 shrink-0" />
               <span>Locked · Enter PIN to view</span>
             </div>
           ) : (
             activeApp.navItems.map((item) => {
-              const active = !isSystemActive && !isBriefingActive && activeTab === item.id;
+              const active = !isSystemActive && !isBriefingActive && !isMetisActive && activeTab === item.id;
               return (
                 <React.Fragment key={item.id}>
                   {item.section && (
@@ -1067,7 +1102,7 @@ export const Sidebar: React.FC<Props> = ({
 
       <div className="mt-auto">
         <div className="px-3 pt-3 pb-3 border-t border-slate-800/80 space-y-1">
-          <SidebarMetisButton />
+          <SidebarMetisButton isActive={isMetisActive} onClick={() => onNavigateHash("#/metis")} />
           <button
             type="button"
             onClick={() => {

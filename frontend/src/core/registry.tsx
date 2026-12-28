@@ -81,6 +81,9 @@ const SitRoomApp = React.lazy(() =>
 const WatchRoomApp = React.lazy(() =>
   import("../apps/watchroom/WatchRoomApp").then((m) => ({ default: m.WatchRoomApp }))
 );
+const ReelApp = React.lazy(() =>
+  import("../apps/reel/ReelApp").then((m) => ({ default: m.ReelApp }))
+);
 const TripDeskApp = React.lazy(() =>
   import("../apps/trips/TripDeskApp").then((m) => ({ default: m.TripDeskApp }))
 );
@@ -147,6 +150,15 @@ const WATCHROOM_NAV_ITEMS = [
   { id: "watchroom_trailers", label: "Trailers & News", hash: "#/watchroom/trailers", icon: <Film className="w-4 h-4" /> },
   { id: "watchroom_tv", label: "TV Remotes", hash: "#/watchroom/tv", icon: <Tv className="w-4 h-4" /> },
   { id: "watchroom_agent", label: "Watch Agent", hash: "#/watchroom/agent", icon: <Bot className="w-4 h-4" /> },
+];
+
+const REEL_NAV_ITEMS = [
+  { id: "reel_inbox", label: "Inbox", hash: "#/reel/inbox", icon: <Layers className="w-4 h-4" /> },
+  { id: "reel_watch", label: "Watch", hash: "#/reel/watch", icon: <Video className="w-4 h-4" /> },
+  { id: "reel_search", label: "Search", hash: "#/reel/search", icon: <Search className="w-4 h-4" /> },
+  { id: "reel_library", label: "Library", hash: "#/reel/library", icon: <Bookmark className="w-4 h-4" /> },
+  { id: "reel_channels", label: "Channels", hash: "#/reel/channels", icon: <Users className="w-4 h-4" /> },
+  { id: "reel_agent", label: "Reel Agent", hash: "#/reel/agent", icon: <Bot className="w-4 h-4" /> },
 ];
 
 const TRIPS_NAV_ITEMS = [
@@ -386,6 +398,26 @@ export const APP_REGISTRY: AppManifest[] = [
     Component: WatchRoomApp,
   },
   {
+    id: "reel",
+    category: "home",
+    name: "Reel",
+    subtitle: "YouTube Deck, Feeds & AI Briefs",
+    pageTitle: "Reel — YouTube Deck, Feeds & AI Briefs",
+    badgeCls: "from-red-500 to-rose-500 text-slate-950",
+    activeNavCls: "bg-red-500/15 text-red-300 border border-red-500/30",
+    icon: <Youtube className="w-4 h-4" />,
+    defaultTab: "reel_inbox",
+    defaultHash: "#/reel/inbox",
+    navItems: REEL_NAV_ITEMS,
+    matchHash: (cleanHash: string) => {
+      if (cleanHash === "#/reel") return "reel_inbox";
+      if (/^#\/reel\/watch\/[^/?#]+$/i.test(cleanHash)) return "reel_watch";
+      const found = REEL_NAV_ITEMS.find((n) => n.hash === cleanHash);
+      return found ? found.id : null;
+    },
+    Component: ReelApp,
+  },
+  {
     id: "trips",
     category: "play",
     name: "Wayfinder",
@@ -412,6 +444,7 @@ export function resolveRoute(rawHash: string): {
   isSystem: boolean;
   isCompanion: boolean;
   isBriefing: boolean;
+  isMetis: boolean;
   appId: AppId | null;
   tab: string;
 } {
@@ -419,10 +452,13 @@ export function resolveRoute(rawHash: string): {
   const withoutQuery = trimmed.split("?")[0];
   const clean = withoutQuery === "#/" ? "#/" : withoutQuery.replace(/\/+$/, "");
   if (clean === "#/system") {
-    return { isSystem: true, isCompanion: false, isBriefing: false, appId: null, tab: "system" };
+    return { isSystem: true, isCompanion: false, isBriefing: false, isMetis: false, appId: null, tab: "system" };
   }
   if (clean === "#/companion") {
-    return { isSystem: false, isCompanion: true, isBriefing: false, appId: null, tab: "companion" };
+    return { isSystem: false, isCompanion: true, isBriefing: false, isMetis: false, appId: null, tab: "companion" };
+  }
+  if (clean === "#/metis" || clean.startsWith("#/metis/")) {
+    return { isSystem: false, isCompanion: false, isBriefing: false, isMetis: true, appId: null, tab: "metis" };
   }
   if (
     clean === "" ||
@@ -432,14 +468,14 @@ export function resolveRoute(rawHash: string): {
     clean === "#/briefing" ||
     clean === "#/daily-briefing"
   ) {
-    return { isSystem: false, isCompanion: false, isBriefing: true, appId: null, tab: "briefing" };
+    return { isSystem: false, isCompanion: false, isBriefing: true, isMetis: false, appId: null, tab: "briefing" };
   }
   for (const app of APP_REGISTRY) {
     const tab = app.matchHash(clean);
     if (tab !== null) {
-      return { isSystem: false, isCompanion: false, isBriefing: false, appId: app.id, tab };
+      return { isSystem: false, isCompanion: false, isBriefing: false, isMetis: false, appId: app.id, tab };
     }
   }
   const fallback = APP_REGISTRY[0];
-  return { isSystem: false, isCompanion: false, isBriefing: false, appId: fallback.id, tab: fallback.defaultTab };
+  return { isSystem: false, isCompanion: false, isBriefing: false, isMetis: false, appId: fallback.id, tab: fallback.defaultTab };
 }

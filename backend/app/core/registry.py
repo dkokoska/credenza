@@ -250,6 +250,15 @@ APP_DEFINITIONS: List[AppDefinition] = [
         background_jobs=[],
     ),
     AppDefinition(
+        id="reel",
+        name="Reel",
+        subtitle="YouTube Deck, Feeds & AI Briefs",
+        description="Focused YouTube client with OAuth read-write sync, chronological subscription inbox, Shorts filtering, custom folders, SponsorBlock, interactive transcripts, AI Briefs, and TV casting.",
+        category="home",
+        default_enabled=True,
+        background_jobs=[],
+    ),
+    AppDefinition(
         id="trips",
         name="Wayfinder",
         subtitle="U.S. Cities, Sports & Itineraries",
@@ -293,6 +302,18 @@ SUITE_BACKGROUND_JOBS: List[BackgroundJobDefinition] = [
         default_interval_sec=300,
         min_interval_sec=60,
         max_interval_sec=7200,
+    ),
+    BackgroundJobDefinition(
+        id="metis_memory_consolidation",
+        app_id="metis",
+        name="Metis Auto-Memory Consolidation",
+        description="Periodically reviews recent Metis chats and Desk Pad using local Gemma 4 to auto-save everyday durable facts and stage high-stakes rules/decisions for 1-click review.",
+        default_enabled=True,
+        requires_local_llm=True,
+        lane="local",
+        default_interval_sec=21600,
+        min_interval_sec=3600,
+        max_interval_sec=86400,
     ),
 ]
 

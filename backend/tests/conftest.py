@@ -11,7 +11,7 @@ from app.apps.photos import db as photos_db
 from app.apps.sidequest import db as sidequest_db
 from app.apps.stocks import db as stocks_db
 from app.apps.trips import db as trips_db
-from app.core import database, runtime_scope
+from app.core import database, metis_nooner, runtime_scope
 
 
 _LOOPBACK_HOSTS = {"", "localhost", "127.0.0.1", "::1", "testserver"}
@@ -45,6 +45,7 @@ def _isolate_test_environment(tmp_path, monkeypatch):
     monkeypatch.setattr(games_db, "GAMES_DB_PATH", tmp_path / "games.db")
     monkeypatch.setattr(sidequest_db, "SIDEQUEST_DB_PATH", tmp_path / "sidequest.db")
     monkeypatch.setattr(photos_db, "PHOTOS_ROOT_OVERRIDE", tmp_path / "photos_vault")
+    monkeypatch.setattr(metis_nooner, "_NOONER_AUDIO_DIR", tmp_path / "metis_nooner")
     photos_db._PHOTOS_INITIALIZED_PATHS.clear()
 
     orig_session_request = requests.Session.request

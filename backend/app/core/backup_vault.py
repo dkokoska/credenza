@@ -19,6 +19,7 @@ from typing import Any, Dict, List, Optional
 
 from . import database as core_db
 from .plugins import discover_app_plugins
+from .runtime_scope import is_alpha_standalone, is_briefcase_standalone
 
 logger = logging.getLogger(__name__)
 
@@ -29,9 +30,15 @@ _CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform =
 
 
 def default_backup_config() -> Dict[str, Any]:
+    if is_briefcase_standalone():
+        default_dir = Path.home() / ".briefcase-backups"
+    elif is_alpha_standalone():
+        default_dir = Path.home() / ".alpha-backups"
+    else:
+        default_dir = Path.home() / ".credenza-backups"
     return {
         "enabled": True,
-        "backup_dir": str(Path.home() / ".credenza-backups"),
+        "backup_dir": str(default_dir),
         "daily_keep": 7,
         "weekly_keep": 4,
         "include_catalogs": False,
@@ -166,7 +173,9 @@ def discover_backup_databases() -> List[Dict[str, Any]]:
 
     backend_dir = core_db.DB_PATH.parent
     _register(core_db.DB_PATH.name, core_db.DB_PATH)
-    for fname in ("alpha.db", "alpha_core.db", "chef.db", "trips.db", "games.db", "sidequest.db"):
+    if is_briefcase_standalone():
+        return entries
+    for fname in ("alpha.db", "alpha_core.db", "chef.db", "trips.db", "games.db", "sidequest.db", "reel.db"):
         _register(fname, backend_dir / fname)
 
     try:

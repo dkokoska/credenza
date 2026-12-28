@@ -21,7 +21,12 @@ from .scheduler import (
     stop_background_scheduler,
 )
 
-from .runtime_scope import get_active_app_scope, get_suite_display_name, is_alpha_standalone
+from .runtime_scope import (
+    get_active_app_scope,
+    get_suite_display_name,
+    is_alpha_standalone,
+    is_briefcase_standalone,
+)
 
 BOOT_ID = uuid.uuid4().hex[:12]
 STARTED_AT = datetime.now(timezone.utc)
@@ -33,6 +38,9 @@ MANAGE_PS1 = REPO_ROOT / "manage.ps1"
 
 
 def _get_manage_ps1() -> Path:
+    if is_briefcase_standalone():
+        candidate = REPO_ROOT / "manage-briefcase.ps1"
+        return candidate if candidate.exists() else (REPO_ROOT / "manage.ps1")
     return REPO_ROOT / ("manage-alpha.ps1" if is_alpha_standalone() else "manage.ps1")
 
 VALID_SERVER_ACTIONS = ("restart", "rebuild", "stop")

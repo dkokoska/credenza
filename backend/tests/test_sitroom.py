@@ -16,6 +16,14 @@ from app import main
 from app.core import database
 
 
+def _require_stocks_table(conn) -> None:
+    row = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='stocks'"
+    ).fetchone()
+    if row is None:
+        pytest.skip("Full-suite stocks table not present in Standalone Briefcase")
+
+
 @pytest.fixture
 def sitroom_client(tmp_path, monkeypatch):
     db_file = tmp_path / "test_sitroom.db"
@@ -279,6 +287,7 @@ def test_sitroom_flashpoints_and_market_impact(sitroom_client, monkeypatch):
     db_file, client = sitroom_client
     conn = database.get_connection(db_file)
     try:
+        _require_stocks_table(conn)
         conn.execute(
             """
             INSERT INTO stocks (symbol, yahoo_symbol, name, price, change_pct, sector, industry, is_benchmark, in_watchlist)
@@ -696,6 +705,7 @@ def test_sitroom_global_morning_brief_pdb(sitroom_client, monkeypatch):
     db_file, client = sitroom_client
     conn = database.get_connection(db_file)
     try:
+        _require_stocks_table(conn)
         database.save_core_settings(conn, {"gemini_api_key": "fake-key"})
         conn.execute(
             "INSERT INTO stocks (symbol, yahoo_symbol, name, price, sector, industry, is_benchmark, in_watchlist) VALUES ('LMT', 'LMT', 'Lockheed Martin', 510.0, 'Industrials', 'Aerospace & Defense', 0, 1)"
@@ -1479,6 +1489,7 @@ def test_sitroom_market_impact_gates_portfolio_when_alpha_locked(sitroom_client)
 
     conn = get_connection()
     try:
+        _require_stocks_table(conn)
         intel._save_snapshot(
             conn,
             "market_proxies",
@@ -1634,6 +1645,10 @@ def test_sitroom_travel_advisory_endpoint(sitroom_client):
 
 
 def test_sitroom_metis_queries_and_proactive_watch_nudge(sitroom_client):
+    from app.core import runtime_scope
+
+    if runtime_scope.is_briefcase_standalone():
+        pytest.skip("query_suite_app is full-suite only; standalone Briefcase uses scoped OSINT tools")
     from datetime import datetime, timezone
     from app.apps.sitroom import intel, watches
     from app.core.database import get_connection
@@ -1714,7 +1729,7 @@ def test_sitroom_metis_queries_and_proactive_watch_nudge(sitroom_client):
 
         # 2. compose_executive_briefing includes 1-line Briefcase context
         brief = compose_executive_briefing(conn, brief_type="morning")
-        assert "Briefcase:" in brief["body"]
+        assert "Briefcase Watch" in brief["body"]
 
         # 3. run_metis_proactive_pulse creates sitroom_watch nudge outside quiet hours
         pulse = run_metis_proactive_pulse(conn, now_utc=datetime(2026, 12, 10, 15, 0, tzinfo=timezone.utc))
@@ -2572,6 +2587,7 @@ def test_sitroom_living_pdb_update_and_local_mode(sitroom_client, monkeypatch):
     db_file, client = sitroom_client
     conn = database.get_connection(db_file)
     try:
+        _require_stocks_table(conn)
         database.save_core_settings(conn, {"gemini_api_key": "fake-key"})
         conn.execute(
             "INSERT INTO stocks (symbol, yahoo_symbol, name, price, sector, industry, is_benchmark, in_watchlist) VALUES ('LMT', 'LMT', 'Lockheed Martin', 510.0, 'Industrials', 'Aerospace & Defense', 0, 1)"
@@ -2695,6 +2711,7 @@ def test_sitroom_theater_detail_exposed_holdings_and_alpha_lock(sitroom_client):
 
     conn = get_connection()
     try:
+        _require_stocks_table(conn)
         conn.execute(
             "INSERT INTO stocks (symbol, yahoo_symbol, name, price, sector, industry, is_benchmark, in_watchlist) VALUES ('TSM', 'TSM', 'TSMC', 190.0, 'Technology', 'Semiconductors', 0, 1)"
         )
@@ -3726,5 +3743,47 @@ def test_investigation_dossiers_full_lifecycle(sitroom_client, monkeypatch):
     assert client.delete(f"/api/sitroom/cases/{cid}/items/{iid}").status_code == 200
     assert client.delete(f"/api/sitroom/cases/{cid}").status_code == 200
     assert client.get(f"/api/sitroom/cases/{cid}").status_code == 404
+
+
+def test_sitroom_opml_export_and_import_with_ssrf_guard(sitroom_client):
+    _, client = sitroom_client
+
+    # Export OPML returns valid XML with seeded feeds
+    r_exp = client.get("/api/sitroom/rss-feeds/opml")
+    assert r_exp.status_code == 200, r_exp.text
+    assert "application/xml" in r_exp.headers.get("content-type", "")
+    assert '<opml version="2.0">' in r_exp.text
+
+    # Reject XXE DOCTYPE declarations
+    r_xxe = client.post(
+        "/api/sitroom/rss-feeds/import-opml",
+        json={"opml_xml": '<!DOCTYPE opml [<!ENTITY xxe "bad">]><opml><body></body></opml>'},
+    )
+    assert r_xxe.status_code == 400
+
+    # Import valid feed + reject SSRF loopback URL
+    sample_opml = """<?xml version="1.0" encoding="UTF-8"?>
+    <opml version="2.0">
+      <head><title>Test</title></head>
+      <body>
+        <outline text="ukraine">
+          <outline type="rss" text="Example Public Intel" xmlUrl="https://example.org/intel-feed.xml" />
+          <outline type="rss" text="Internal SSRF Probe" xmlUrl="http://127.0.0.1:8086/api/health" />
+        </outline>
+      </body>
+    </opml>
+    """
+    r_imp = client.post("/api/sitroom/rss-feeds/import-opml", json={"opml_xml": sample_opml})
+    assert r_imp.status_code == 200, r_imp.text
+    d = r_imp.json()
+    assert d["added"] == 1
+    assert d["rejected"] == 1
+
+    # Re-importing skips duplicate
+    r_imp2 = client.post("/api/sitroom/rss-feeds/import-opml", json={"opml_xml": sample_opml})
+    assert r_imp2.status_code == 200
+    assert r_imp2.json()["added"] == 0
+    assert r_imp2.json()["skipped"] == 1
+
 
 

@@ -1,12 +1,14 @@
 import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api as stocksApi } from "../../apps/stocks/api";
-import { sitroomApi } from "../../apps/sitroom/api";
 import { coreApi } from "../api";
 import { DeskFrameView } from "../components/DeskFrameView";
 import { DeskMusicView } from "../components/DeskMusicView";
 import { DeskVideoView } from "../components/DeskVideoView";
-import { MetisWorkspacePanel } from "../components/MetisWorkspacePanel";
-import { DeskClockWeatherCard } from "../desk/DeskClockWeatherCard";
+import { MetisWorkspacePanel, type MetisTab } from "../components/MetisWorkspacePanel";
+import { parseDebatePrefillFromHash } from "../metis/debateHash";
+import { useMetisMoodEngine } from "../metis/useMetisMoodEngine";
+import type { DebatePrefill, DebateStageState } from "../metis/types";
+import { DeskClockWeatherCard, type DeskLeftPaneMode } from "../desk/DeskClockWeatherCard";
 import { DeskControlBar } from "../desk/DeskControlBar";
 import { DeskNotesAndAiCard, DeskTasksContext, type DeskRightPaneMode } from "../desk/DeskNotesAndAiCard";
 import { useDeskVitals } from "../desk/useDeskVitals";
@@ -31,7 +33,6 @@ import { consumePendingDeskVideo, type DeskRequestedVideo } from "../desk/deskVi
 import { metisApi } from "../metis/api";
 import type { MetisDeskPadState, MetisDeskTimerState, MetisUiCommand } from "../metis/types";
 import { useMetisController } from "../metis/useMetisController";
-import { APP_REGISTRY } from "../registry";
 import type {
   DeskWeatherResponse,
   SystemSettingsResponse,
@@ -47,14 +48,12 @@ interface Props {
 }
 
 export const CredenzaCompanionDeck: React.FC<Props> = ({ hash, onNavigateHash }) => {
-  const { initialAppParam, isPopout, autoMove } = useMemo(() => {
+  const { initialAppParam } = useMemo(() => {
     const qIdx = hash.indexOf("?");
-    if (qIdx < 0) return { initialAppParam: "", isPopout: false, autoMove: false };
+    if (qIdx < 0) return { initialAppParam: "" };
     const params = new URLSearchParams(hash.slice(qIdx + 1));
     return {
       initialAppParam: params.get("app") || "",
-      isPopout: params.get("popout") === "1",
-      autoMove: params.get("automove") === "1",
     };
   }, [hash]);
 
@@ -161,14 +160,49 @@ export const CredenzaCompanionDeck: React.FC<Props> = ({ hash, onNavigateHash })
       return "midnight";
     }
   });
+  const [leftPaneMode, setLeftPaneMode] = useState<DeskLeftPaneMode>(() => {
+    try {
+      const saved = localStorage.getItem("credenza_desk_left_pane_v1");
+      return saved === "weather" || saved === "metis" ? saved : "metis";
+    } catch {
+      return "metis";
+    }
+  });
+  useEffect(() => {
+    try {
+      localStorage.setItem("credenza_desk_left_pane_v1", leftPaneMode);
+    } catch {
+      // Ignore
+    }
+  }, [leftPaneMode]);
   const [rightPaneMode, setRightPaneMode] = useState<DeskRightPaneMode>(() => {
     try {
       const saved = localStorage.getItem("credenza_desk_right_pane_v1");
-      return saved === "tasks" || saved === "sys" || saved === "pad" ? saved : "pad";
+      return saved === "tasks" || saved === "timer" || saved === "sys" || saved === "debate" || saved === "pad"
+        ? saved
+        : "pad";
     } catch {
       return "pad";
     }
   });
+  const lastNonDebateRightPaneRef = useRef<DeskRightPaneMode>("pad");
+  useEffect(() => {
+    if (rightPaneMode !== "debate") {
+      lastNonDebateRightPaneRef.current = rightPaneMode;
+    }
+  }, [rightPaneMode]);
+  const [debateStageState, setDebateStageState] = useState<DebateStageState | null>(null);
+  const [debatePrefill, setDebatePrefill] = useState<DebatePrefill | null>(null);
+  const [requestedMetisTab, setRequestedMetisTab] = useState<{ tab: MetisTab; seq: number } | null>(null);
+  const prevDebateActiveRef = useRef(false);
+  useEffect(() => {
+    const nowActive = Boolean(debateStageState?.active);
+    if (nowActive && !prevDebateActiveRef.current) {
+      setLeftPaneMode("metis");
+      setRightPaneMode("debate");
+    }
+    prevDebateActiveRef.current = nowActive;
+  }, [debateStageState?.active]);
   useEffect(() => {
     try {
       localStorage.setItem("credenza_desk_right_pane_v1", rightPaneMode);
@@ -194,8 +228,21 @@ export const CredenzaCompanionDeck: React.FC<Props> = ({ hash, onNavigateHash })
   }, [themeId]);
 
   const rootRef = useRef<HTMLDivElement | null>(null);
+  const checkDomFullscreen = () =>
+    typeof document !== "undefined" &&
+    Boolean(
+      document.fullscreenElement ||
+        (document as unknown as { webkitFullscreenElement?: Element | null }).webkitFullscreenElement
+    );
+  const checkBrowserFullscreen = () =>
+    typeof window !== "undefined" &&
+    Math.abs(window.innerWidth - window.screen.width) <= 2 &&
+    Math.abs(window.innerHeight - window.screen.height) <= 2;
+
+  const [isDomFullscreen, setIsDomFullscreen] = useState<boolean>(checkDomFullscreen);
+  const [isBrowserFullscreen, setIsBrowserFullscreen] = useState<boolean>(checkBrowserFullscreen);
   const [fullscreenNotice, setFullscreenNotice] = useState<string | null>(null);
-  const [dockingMonitor, setDockingMonitor] = useState(false);
+  const isFullscreen = isDomFullscreen || isBrowserFullscreen;
 
   const showFsNotice = useCallback((msg: string) => {
     setFullscreenNotice(msg);
@@ -251,44 +298,85 @@ export const CredenzaCompanionDeck: React.FC<Props> = ({ hash, onNavigateHash })
     }
   }, []);
 
-  const dockToMonitor2 = useCallback(
-    async (enterFullscreen: boolean): Promise<boolean> => {
-      setDockingMonitor(true);
-      try {
-        const res = await coreApi.dockDeskWindow({
-          title_hint: "Credenza Desk Companion",
-          monitor: 2,
-          fullscreen: enterFullscreen,
-        });
-        if (res.ok) {
-          setFullscreenNotice(null);
-          return true;
-        }
-        return false;
-      } catch {
-        return false;
-      } finally {
-        setDockingMonitor(false);
-      }
-    },
-    []
-  );
-
-  const autoMovedRef = useRef(false);
-  useEffect(() => {
-    if (!autoMove || autoMovedRef.current) return;
-    autoMovedRef.current = true;
-    const timer = window.setTimeout(() => {
-      void dockToMonitor2(true);
-    }, 250);
-    return () => window.clearTimeout(timer);
-  }, [autoMove, dockToMonitor2]);
-
   useEffect(() => {
     if (!fullscreenNotice) return;
     const t = window.setTimeout(() => setFullscreenNotice(null), 3500);
     return () => window.clearTimeout(t);
   }, [fullscreenNotice]);
+
+  useEffect(() => {
+    if (typeof document === "undefined" || typeof window === "undefined") return;
+    const syncFsState = () => {
+      setIsDomFullscreen(checkDomFullscreen());
+      setIsBrowserFullscreen(checkBrowserFullscreen());
+    };
+    const onFsError = () => {
+      showFsNotice("Fullscreen blocked — press F11");
+    };
+    document.addEventListener("fullscreenchange", syncFsState);
+    document.addEventListener("webkitfullscreenchange", syncFsState);
+    document.addEventListener("fullscreenerror", onFsError);
+    window.addEventListener("resize", syncFsState);
+    return () => {
+      document.removeEventListener("fullscreenchange", syncFsState);
+      document.removeEventListener("webkitfullscreenchange", syncFsState);
+      document.removeEventListener("fullscreenerror", onFsError);
+      window.removeEventListener("resize", syncFsState);
+    };
+  }, [showFsNotice]);
+
+  const toggleFullscreen = () => {
+    if (typeof document === "undefined") return;
+    const docAny = document as unknown as {
+      webkitFullscreenElement?: Element | null;
+      webkitExitFullscreen?: () => Promise<void> | void;
+    };
+    try {
+      if (document.fullscreenElement || docAny.webkitFullscreenElement) {
+        setFullscreenNotice(null);
+        if (document.exitFullscreen) {
+          void Promise.resolve(document.exitFullscreen()).catch(() => {
+            showFsNotice("Press Esc or F11 to exit fullscreen");
+          });
+        } else if (docAny.webkitExitFullscreen) {
+          void Promise.resolve(docAny.webkitExitFullscreen()).catch(() => {
+            showFsNotice("Press Esc or F11 to exit fullscreen");
+          });
+        }
+        return;
+      }
+      if (checkBrowserFullscreen()) {
+        showFsNotice("Press F11 to exit browser fullscreen");
+        return;
+      }
+      const target = (rootRef.current || document.documentElement) as HTMLElement & {
+        webkitRequestFullscreen?: () => Promise<void> | void;
+      };
+      if (target.requestFullscreen) {
+        setFullscreenNotice(null);
+        try {
+          void Promise.resolve(target.requestFullscreen({ navigationUI: "hide" })).catch(() => {
+            void Promise.resolve(target.requestFullscreen()).catch(() => {
+              showFsNotice("Fullscreen blocked — press F11");
+            });
+          });
+        } catch {
+          void Promise.resolve(target.requestFullscreen()).catch(() => {
+            showFsNotice("Fullscreen blocked — press F11");
+          });
+        }
+      } else if (target.webkitRequestFullscreen) {
+        setFullscreenNotice(null);
+        void Promise.resolve(target.webkitRequestFullscreen()).catch(() => {
+          showFsNotice("Fullscreen blocked — press F11");
+        });
+      } else {
+        showFsNotice("Fullscreen unsupported — press F11");
+      }
+    } catch {
+      showFsNotice("Fullscreen blocked — press F11");
+    }
+  };
 
   // ==================== EDITABLE QUICK TIMER (0-999 MIN) ====================
   const [timerDurationSec, setTimerDurationSec] = useState(25 * 60);
@@ -617,7 +705,6 @@ export const CredenzaCompanionDeck: React.FC<Props> = ({ hash, onNavigateHash })
   };
 
   // ==================== CLOCK STATE ====================
-  const [now, setNow] = useState(() => new Date());
   const [use24h, setUse24h] = useState<boolean>(() => {
     try {
       return localStorage.getItem(CLOCK_24H_STORAGE_KEY) === "1";
@@ -625,11 +712,6 @@ export const CredenzaCompanionDeck: React.FC<Props> = ({ hash, onNavigateHash })
       return false;
     }
   });
-
-  useEffect(() => {
-    const id = window.setInterval(() => setNow(new Date()), 1000);
-    return () => window.clearInterval(id);
-  }, []);
 
   useEffect(() => {
     try {
@@ -1032,44 +1114,6 @@ export const CredenzaCompanionDeck: React.FC<Props> = ({ hash, onNavigateHash })
     setRefreshingFeeds(false);
   };
 
-  const mainAppManifest = useMemo(
-    () => APP_REGISTRY.find((a) => a.id === mainAppId),
-    [mainAppId]
-  );
-
-  const timeFormatted = useMemo(
-    () =>
-      now.toLocaleTimeString("en-US", {
-        hour: use24h ? "2-digit" : "numeric",
-        minute: "2-digit",
-        second: "2-digit",
-        hour12: !use24h,
-      }),
-    [now, use24h]
-  );
-  const timeShortFormatted = useMemo(
-    () =>
-      now.toLocaleTimeString("en-US", {
-        hour: use24h ? "2-digit" : "numeric",
-        minute: "2-digit",
-        hour12: !use24h,
-      }),
-    [now, use24h]
-  );
-  const dateFormatted = useMemo(
-    () =>
-      now.toLocaleDateString("en-US", {
-        weekday: "long",
-        month: "short",
-        day: "numeric",
-        year: "numeric",
-      }),
-    [now]
-  );
-
-  const timerPct =
-    timerDurationSec > 0 ? Math.min(100, Math.max(0, (remainingMs / (timerDurationSec * 1000)) * 100)) : 0;
-
   // Metis Suite-Wide Mentor Stage Controller (Monitor 2)
   const handleMetisDeskCommand = useCallback(
     (cmd: MetisUiCommand) => {
@@ -1113,12 +1157,41 @@ export const CredenzaCompanionDeck: React.FC<Props> = ({ hash, onNavigateHash })
     }
   }, []);
 
+  const metisActiveContext = useMemo(
+    () => ({ active_app: mainAppId, view_mode: viewMode, monitor: "companion" }),
+    [mainAppId, viewMode]
+  );
+
   const metisController = useMetisController({
     surface: "companion",
-    activeContext: { active_app: mainAppId, view_mode: viewMode, monitor: "companion" },
+    activeContext: metisActiveContext,
     onNavigateMain: handleNavigateMainFromCompanion,
     onDeskCommand: handleMetisDeskCommand,
   });
+
+  const moodEngine = useMetisMoodEngine({
+    surface: "companion",
+    controller: metisController,
+    isBusy:
+      Boolean(debateStageState?.active) ||
+      metisController.ttsSpeaking ||
+      metisController.liveStatus !== "idle" ||
+      metisController.chatLoading,
+  });
+
+  const metisEngaged =
+    metisController.ttsSpeaking ||
+    metisController.liveStatus === "speaking" ||
+    metisController.liveStatus === "listening" ||
+    metisController.liveStatus === "connecting" ||
+    metisController.tabListenActive;
+  const prevMetisEngagedRef = useRef(metisEngaged);
+  useEffect(() => {
+    if (metisEngaged && !prevMetisEngagedRef.current) {
+      setLeftPaneMode("metis");
+    }
+    prevMetisEngagedRef.current = metisEngaged;
+  }, [metisEngaged]);
 
   useEffect(() => {
     if (metisController.deskTimer) {
@@ -1131,38 +1204,6 @@ export const CredenzaCompanionDeck: React.FC<Props> = ({ hash, onNavigateHash })
       applyRemoteDeskPad(metisController.deskPad);
     }
   }, [metisController.deskPad, applyRemoteDeskPad]);
-
-  const [sitroomWatchCount, setSitroomWatchCount] = useState(0);
-  const [sitroomTopMatchKey, setSitroomTopMatchKey] = useState("");
-  const [sitroomTopTitle, setSitroomTopTitle] = useState("");
-  const [sitroomDismissedKey, setSitroomDismissedKey] = useState("");
-
-  useEffect(() => {
-    let active = true;
-    const pollSitroomWatches = async () => {
-      try {
-        const res = await sitroomApi.getWatches(false);
-        if (!active || !res) return;
-        const count = res.total_matches ?? 0;
-        const top = res.matches?.[0];
-        const key = top ? `${count}:${top.rule_id}:${top.article_id}` : "";
-        setSitroomWatchCount(count);
-        setSitroomTopMatchKey(key);
-        setSitroomTopTitle(top ? `${top.keyword}: ${top.title}` : "");
-      } catch {
-        // non-fatal
-      }
-    };
-    void pollSitroomWatches();
-    const id = window.setInterval(() => {
-      if (typeof document !== "undefined" && document.hidden) return;
-      void pollSitroomWatches();
-    }, 300_000);
-    return () => {
-      active = false;
-      window.clearInterval(id);
-    };
-  }, []);
 
   return (
     <div
@@ -1190,13 +1231,6 @@ export const CredenzaCompanionDeck: React.FC<Props> = ({ hash, onNavigateHash })
         musicNowPlaying={musicNowPlaying}
         onPauseMusic={() => setPauseMusicSignal((n) => n + 1)}
         onStopVideo={() => setStopVideoSignal((n) => n + 1)}
-        sitroomWatchCount={sitroomWatchCount}
-        sitroomTopMatchKey={sitroomTopMatchKey}
-        sitroomTopTitle={sitroomTopTitle}
-        sitroomDismissedKey={sitroomDismissedKey}
-        onDismissSitroomAlert={setSitroomDismissedKey}
-        onNavigateMain={handleNavigateMainFromCompanion}
-        mainAppManifest={mainAppManifest}
         alphaLocked={alphaLocked}
         showMarketsTicker={showMarketsTicker}
         onShowMarketsTicker={() => setShowMarketsTicker(true)}
@@ -1207,26 +1241,26 @@ export const CredenzaCompanionDeck: React.FC<Props> = ({ hash, onNavigateHash })
         timerLabel={timerLabel}
         onToggleTimerRun={toggleTimerRun}
         onResetTimer={resetTimer}
-        timeShortFormatted={timeShortFormatted}
+        use24h={use24h}
         onToggle24h={() => setUse24h((v) => !v)}
         fullscreenNotice={fullscreenNotice}
         autoFollow={autoFollow}
         onToggleAutoFollow={() => setAutoFollow((v) => !v)}
         refreshingFeeds={refreshingFeeds}
         onManualRefreshAll={() => void handleManualRefreshAll()}
-        isPopout={isPopout}
-        dockingMonitor={dockingMonitor}
-        onDockMonitor2={() => {
-          void dockToMonitor2(true).then((ok) => {
-            if (!ok) showFsNotice("Could not move window automatically");
-          });
-        }}
+        isFullscreen={isFullscreen}
+        onToggleFullscreen={() => void toggleFullscreen()}
         onCloseWindow={() => void closeCompanionWindow()}
         vitals={vitals}
         sysTabActive={viewMode === "desk" && rightPaneMode === "sys"}
         onOpenSysVitals={() => {
           setViewMode("desk");
           setRightPaneMode("sys");
+        }}
+        timerTabActive={viewMode === "desk" && rightPaneMode === "timer"}
+        onOpenTimerTab={() => {
+          setViewMode("desk");
+          setRightPaneMode("timer");
         }}
       />
 
@@ -1300,35 +1334,38 @@ export const CredenzaCompanionDeck: React.FC<Props> = ({ hash, onNavigateHash })
           <div className={`relative z-10 flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 gap-3 p-3 overflow-y-auto lg:overflow-hidden ${theme.shellBg}`}>
             <DeskClockWeatherCard
               theme={theme}
-              remainingMs={remainingMs}
-              timerRunning={timerRunning}
-              timerDone={timerDone}
-              timerMuted={timerMuted}
-              timerLabel={timerLabel}
-              timerPct={timerPct}
-              timerDurationSec={timerDurationSec}
-              onToggleMute={() => {
-                const nextMuted = !timerMuted;
-                setTimerMuted(nextMuted);
-                syncTimerBackend({ action: nextMuted ? "mute" : "unmute" });
-              }}
-              onScrubTimerMinutes={scrubTimerMinutes}
-              onToggleTimerRun={toggleTimerRun}
-              onResetTimer={resetTimer}
+              paneMode={leftPaneMode}
+              onChangePaneMode={setLeftPaneMode}
+              metisController={metisController}
               weather={weather}
               weatherLoading={weatherLoading}
               weatherError={weatherError}
               onRefreshWeather={() => void loadCurrentLocationWeather(true)}
+              moodEngine={moodEngine}
+              onNavigateHash={handleNavigateMainFromCompanion}
+              onOpenDebateHash={(dh) => {
+                const parsed = parseDebatePrefillFromHash(dh);
+                const seq = Date.now();
+                if (parsed) {
+                  setDebatePrefill({ seq, ...parsed });
+                }
+                setRequestedMetisTab({ tab: "debate", seq });
+              }}
             />
 
             <section
-              className={`lg:col-span-6 ${theme.cardBg} border ${theme.borderCls} rounded-2xl p-4 flex flex-col min-h-0 overflow-hidden`}
+              className={`lg:col-span-6 relative ${theme.cardBg} border ${theme.borderCls} rounded-2xl p-0 flex flex-col min-h-0 overflow-hidden`}
             >
               <MetisWorkspacePanel
                 controller={metisController}
                 variant="stage"
                 theme={theme}
                 onNavigateMain={handleNavigateMainFromCompanion}
+                requestedTab={requestedMetisTab}
+                externalAvatarStage
+                onFocusAvatarStage={() => setLeftPaneMode("metis")}
+                onDebateStageChange={setDebateStageState}
+                debatePrefill={debatePrefill}
               />
             </section>
 
@@ -1345,8 +1382,7 @@ export const CredenzaCompanionDeck: React.FC<Props> = ({ hash, onNavigateHash })
             >
               <DeskNotesAndAiCard
                 theme={theme}
-                timeFormatted={timeFormatted}
-                dateFormatted={dateFormatted}
+                use24h={use24h}
                 onToggle24h={() => setUse24h((v) => !v)}
                 scratchpad={scratchpad}
                 copiedNote={copiedNote}
@@ -1365,6 +1401,24 @@ export const CredenzaCompanionDeck: React.FC<Props> = ({ hash, onNavigateHash })
                 vitalsLoading={vitalsLoading}
                 vitalsError={vitalsError}
                 onRefreshVitals={() => void refreshVitals()}
+                remainingMs={remainingMs}
+                timerRunning={timerRunning}
+                timerDone={timerDone}
+                timerMuted={timerMuted}
+                timerLabel={timerLabel}
+                timerDurationSec={timerDurationSec}
+                onToggleMute={() => {
+                  const nextMuted = !timerMuted;
+                  setTimerMuted(nextMuted);
+                  syncTimerBackend({ action: nextMuted ? "mute" : "unmute" });
+                }}
+                onScrubTimerMinutes={scrubTimerMinutes}
+                onToggleTimerRun={toggleTimerRun}
+                onResetTimer={resetTimer}
+                debateState={debateStageState}
+                getAudioEnergy={metisController.getAudioEnergy}
+                onFocusDebateDeck={() => setRequestedMetisTab({ tab: "debate", seq: Date.now() })}
+                onExitDebatePane={() => setRightPaneMode(lastNonDebateRightPaneRef.current || "pad")}
               />
             </DeskTasksContext.Provider>
           </div>

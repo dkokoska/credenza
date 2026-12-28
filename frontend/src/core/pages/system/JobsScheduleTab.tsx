@@ -57,6 +57,7 @@ interface Props {
   onRunJobNow: (jobId: string) => void;
   onRefreshTelemetry: () => void;
   standaloneAlpha?: boolean;
+  standaloneBriefcase?: boolean;
 }
 
 const MODE_LABELS: Record<string, string> = {
@@ -96,7 +97,9 @@ export const JobsScheduleTab: React.FC<Props> = ({
   onRunJobNow,
   onRefreshTelemetry,
   standaloneAlpha = false,
+  standaloneBriefcase = false,
 }) => {
+  const isBriefcaseOnly = standaloneBriefcase || import.meta.env.VITE_BRIEFCASE_STANDALONE === "true";
   const showSitroomSync = !standaloneAlpha && import.meta.env.VITE_ALPHA_STANDALONE !== "true";
   const [scheduleOpen, setScheduleOpen] = useState(false);
 
@@ -431,7 +434,9 @@ export const JobsScheduleTab: React.FC<Props> = ({
                 )}
               </div>
               <p className="text-xs text-slate-400 mt-0.5">
-                Dedicated fast-lane worker pool for Alpha, Briefcase &amp; Metis — never blocked by GPU or batch jobs
+                {isBriefcaseOnly
+                  ? "Dedicated fast-lane worker pool for Briefcase & Metis — never blocked by local LLM jobs"
+                  : "Dedicated fast-lane worker pool for Alpha, Briefcase & Metis — never blocked by GPU or batch jobs"}
               </p>
             </div>
           </div>
@@ -477,7 +482,7 @@ export const JobsScheduleTab: React.FC<Props> = ({
                 )}
               </div>
               <p className="text-xs text-slate-400 mt-0.5">
-                {showSitroomSync
+                {showSitroomSync && !isBriefcaseOnly
                   ? "Serialized 1-at-a-time execution so FLUX, Darkroom Vision/Faces, and Ollama never collide on VRAM"
                   : "Serialized 1-at-a-time execution so local LLM jobs never collide on VRAM"}
               </p>
@@ -515,6 +520,7 @@ export const JobsScheduleTab: React.FC<Props> = ({
       </div>
 
       {/* Collapsible Market Refresh Schedule */}
+      {!isBriefcaseOnly && (
       <div className="bg-slate-900/70 border border-slate-800 rounded-xl overflow-hidden">
         <button
           type="button"
@@ -752,6 +758,7 @@ export const JobsScheduleTab: React.FC<Props> = ({
           </div>
         )}
       </div>
+      )}
 
       {/* Briefcase OSINT Feeds & Live Sync */}
       {showSitroomSync && (enabledApps.sitroom ?? true) && (() => {

@@ -16,6 +16,105 @@ logger = logging.getLogger(__name__)
 
 TELEGRAM_API_BASE = "https://api.telegram.org/bot"
 
+_CATEGORY_LABELS: Dict[str, Tuple[str, str]] = {
+    "morning_brief": ("☀️", "Morning Brief"),
+    "nooner": ("🌞", "The Nooner"),
+    "day_wrap": ("🌇", "Day Wrap"),
+    "holding_guard": ("🛡️", "Holding Guard"),
+    "prebuy": ("🎯", "Pre-Buy Zone"),
+    "sitroom_watch": ("🌍", "Briefcase Watch"),
+    "sitroom_flashpoint": ("🚨", "Confirmed Escalation"),
+    "news_pulse": ("📡", "Alpha News Regime"),
+    "tactical_market": ("📊", "Tactical Market"),
+    "holding_video": ("🎬", "Holding Video"),
+    "bargain_radar": ("💎", "Bargain Radar"),
+    "sports_live": ("🏟️", "Live Game"),
+    "chef_prep": ("🍳", "Kitchen Prep"),
+    "decision_review": ("🧭", "Decision Check-In"),
+    "timer": ("⏰", "Timer"),
+    "reminder": ("⏰", "Reminder"),
+}
+
+_ALWAYS_PUSH_CATEGORIES = {
+    "morning_brief",
+    "nooner",
+    "day_wrap",
+    "timer",
+    "reminder",
+    "holding_guard",
+    "sitroom_flashpoint",
+}
+_HIGH_ONLY_PUSH_CATEGORIES = {
+    "prebuy",
+    "sitroom_watch",
+    "news_pulse",
+    "tactical_market",
+    "chef_prep",
+}
+
+
+def format_nudge_for_telegram(nudge: Dict[str, Any]) -> str:
+    """Format a Metis nudge into clean, scannable Telegram Markdown (zero [snake_case] prefixes)."""
+    cat = str(nudge.get("category") or "").strip().lower()
+    title = str(nudge.get("title") or "").strip()
+    body = str(nudge.get("body") or "").strip()
+    icon, label = _CATEGORY_LABELS.get(cat, ("•", ""))
+
+    if cat in ("morning_brief", "day_wrap"):
+        prefix = "Morning Brief" if cat == "morning_brief" else "Day Wrap"
+        rest = re.sub(rf"^{re.escape(prefix)}\s*[·—-]\s*", "", title, flags=re.IGNORECASE).strip()
+        header = f"{icon} **{label}**" + (f" — {rest}" if rest else "")
+        return f"{header}\n\n{body}" if body else header
+
+    header = f"{icon} **{title}**" if title else (f"{icon} **{label}**" if label else "")
+    if not header:
+        return body
+    return f"{header}\n{body}" if body else header
+
+
+def format_nudge_bundle_for_telegram(
+    nudges: List[Dict[str, Any]],
+    *,
+    header: str = "⚡ Metis Pulse",
+) -> str:
+    """Format multiple nudges into one clean, separated Telegram message."""
+    if not nudges:
+        return ""
+    if len(nudges) == 1:
+        return format_nudge_for_telegram(nudges[0])
+    blocks = [f"**{header} ({len(nudges)} updates)**"]
+    for n in nudges:
+        blocks.append(format_nudge_for_telegram(n))
+    return "\n\n".join(b for b in blocks if b)
+
+
+def select_telegram_nudges(
+    nudges: List[Dict[str, Any]],
+    cfg: Dict[str, Any],
+    *,
+    quiet: bool,
+) -> List[Dict[str, Any]]:
+    """Filter nudges for Telegram delivery, enforcing Quiet Hours and streamlined routing."""
+    if not nudges or not cfg.get("telegram_enabled"):
+        return []
+    tg_filter = str(cfg.get("telegram_nudge_filter") or "streamlined").strip().lower()
+    if tg_filter == "off":
+        return []
+    if quiet:
+        return []
+    if tg_filter == "all":
+        return list(nudges)
+
+    selected: List[Dict[str, Any]] = []
+    for n in nudges:
+        cat = str(n.get("category") or "").strip().lower()
+        sev = str(n.get("severity") or "").strip().lower()
+        if cat in _ALWAYS_PUSH_CATEGORIES:
+            selected.append(n)
+        elif cat in _HIGH_ONLY_PUSH_CATEGORIES and sev == "high":
+            selected.append(n)
+    return selected
+
 
 def _tg_call(
     token: str,
@@ -239,6 +338,54 @@ def send_telegram_push(
                 raise
         sent_count += 1
     return {"ok": True, "sent_chunks": sent_count}
+
+
+def send_telegram_voice(
+    conn: sqlite3.Connection,
+    ogg_bytes: bytes,
+    *,
+    caption: str = "",
+    duration_sec: int = 0,
+    silent: bool = False,
+    filename: str = "the-nooner.ogg",
+) -> Dict[str, Any]:
+    """Send a playable OGG/Opus voice note to the paired Telegram chat."""
+    cfg = get_metis_config(conn)
+    if not cfg.get("telegram_enabled"):
+        return {"ok": False, "skipped": "Telegram disabled"}
+    token = str(cfg.get("telegram_bot_token") or "").strip()
+    chat_id = str(cfg.get("telegram_allowed_chat_id") or "").strip()
+    if not token or not chat_id:
+        return {"ok": False, "skipped": "Telegram bot token or paired chat ID missing"}
+    if not ogg_bytes or len(ogg_bytes) < 64:
+        return {"ok": False, "skipped": "Voice audio payload is empty"}
+
+    url = f"{TELEGRAM_API_BASE}{token}/sendVoice"
+    data: Dict[str, Any] = {
+        "chat_id": chat_id,
+        "disable_notification": "true" if silent else "false",
+    }
+    clean_caption = (caption or "").strip()
+    if clean_caption:
+        data["caption"] = _markdown_to_telegram_html(clean_caption[:1000])[:1000]
+        data["parse_mode"] = "HTML"
+    if duration_sec and int(duration_sec) > 0:
+        data["duration"] = str(int(duration_sec))
+
+    files = {"voice": (filename, ogg_bytes, "audio/ogg")}
+    try:
+        resp = requests.post(url, data=data, files=files, timeout=45)
+        resp.encoding = "utf-8"
+        if resp.status_code >= 400:
+            raise ValueError(f"Telegram sendVoice HTTP {resp.status_code}: {resp.text[:240]}")
+        payload = resp.json()
+        if not payload.get("ok"):
+            raise ValueError(f"Telegram sendVoice failed: {payload.get('description') or 'unknown error'}")
+        return {"ok": True, "message_id": (payload.get("result") or {}).get("message_id")}
+    except ValueError:
+        raise
+    except Exception as exc:
+        raise ValueError(f"Telegram sendVoice error: {exc}") from exc
 
 
 def process_telegram_update(conn: sqlite3.Connection, upd: Dict[str, Any]) -> Optional[Dict[str, Any]]:

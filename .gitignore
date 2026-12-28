@@ -7,6 +7,9 @@
 *.sqlite3
 *.xlsx
 .run/
+backend/data/kokoro/
+backend/data/metis_avatar/
+backend/data/metis_nooner/
 photos_vault/
 chef_media/
 sidequest_maps/
@@ -43,8 +46,10 @@ dist/
 dist-demo/
 dist-alpha/
 dist-alpha-demo/
+dist-alpha-site/
 dist-briefcase/
 dist-briefcase-demo/
+dist-briefcase-site/
 .vite/
 *.tsbuildinfo
 

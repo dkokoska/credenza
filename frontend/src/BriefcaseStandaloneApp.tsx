@@ -3,16 +3,21 @@ import {
   Bot,
   Crosshair,
   Globe2,
+  Keyboard,
+  Lock,
   Menu,
   Newspaper,
   PanelLeftClose,
   PanelLeftOpen,
   Radar,
+  Search,
   ShieldAlert,
   Sparkles,
   Wrench,
   X,
 } from "lucide-react";
+import { BriefcaseQuickJumpModal } from "./apps/sitroom/components/BriefcaseQuickJumpModal";
+import { BriefcaseShortcutsModal } from "./apps/sitroom/components/BriefcaseShortcutsModal";
 import { coreApi } from "./core/api";
 import { MetisGlobalWidget } from "./core/components/MetisGlobalWidget";
 import { SurfaceZoomHud, useSurfaceZoom } from "./core/hooks/useSurfaceZoom";
@@ -45,6 +50,18 @@ const BRIEFCASE_NAV_ITEMS: NavItem[] = [
   { id: "sitroom_news", label: "OSINT Wire", hash: "#/sitroom/news", icon: <Newspaper className="w-4 h-4" /> },
   { id: "sitroom_agent", label: "Whisper Agent", hash: "#/sitroom/agent", icon: <Bot className="w-4 h-4" />, section: "Tools" },
 ];
+
+const CHORD_ROUTES: Record<string, string> = {
+  m: "#/sitroom/map",
+  d: "#/sitroom/desk",
+  c: "#/sitroom/desk?tab=dossiers",
+  t: "#/sitroom/theaters",
+  h: "#/sitroom/domestic",
+  n: "#/sitroom/news",
+  v: "#/sitroom/video",
+  w: "#/sitroom/agent",
+  s: "#/system",
+};
 
 function readStoredBriefcaseTheme(): CredenzaThemeId {
   try {
@@ -92,6 +109,17 @@ function matchBriefcaseHash(rawHash: string): { isSystem: boolean; tab: string }
   return { isSystem: false, tab: "sitroom_map" };
 }
 
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName.toLowerCase();
+  return (
+    tag === "input" ||
+    tag === "textarea" ||
+    tag === "select" ||
+    target.isContentEditable
+  );
+}
+
 export function BriefcaseStandaloneApp() {
   const [hash, setHash] = useState<string>(() => window.location.hash || "#/sitroom/map");
   const [uiTheme, setUiTheme] = useState<CredenzaThemeId>(() => readStoredBriefcaseTheme());
@@ -104,15 +132,38 @@ export function BriefcaseStandaloneApp() {
     }
   });
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [quickJumpOpen, setQuickJumpOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [accessLocked, setAccessLocked] = useState(false);
+  const [accessTokenInput, setAccessTokenInput] = useState("");
+  const [accessError, setAccessError] = useState<string | null>(null);
+  const [unlocking, setUnlocking] = useState(false);
   const [lastNonSystemHash, setLastNonSystemHash] = useState<string>(() => {
     const initial = window.location.hash || "#/sitroom/map";
     return matchBriefcaseHash(initial).isSystem ? "#/sitroom/map" : initial;
   });
   const settingsRef = useRef<SystemSettingsPageHandle | null>(null);
+  const chordPrefixRef = useRef<{ active: boolean; timer: number | null }>({
+    active: false,
+    timer: null,
+  });
   const zoomState = useSurfaceZoom("briefcase");
 
   const route = useMemo(() => matchBriefcaseHash(hash), [hash]);
   const activeTheme = previewTheme ?? uiTheme;
+
+  const handleNavigateHash = useCallback((nextHash: string) => {
+    const target = nextHash || "#/sitroom/map";
+    if (window.location.hash !== target) {
+      window.location.hash = target;
+    } else {
+      setHash(target);
+    }
+    if (!matchBriefcaseHash(target).isSystem) {
+      setLastNonSystemHash(target);
+    }
+    setMobileOpen(false);
+  }, []);
 
   useEffect(() => {
     document.documentElement.setAttribute("data-credenza-theme", activeTheme);
@@ -133,6 +184,21 @@ export function BriefcaseStandaloneApp() {
   }, []);
 
   useEffect(() => {
+    if (IS_DEMO_MODE) return;
+    fetch("/api/system/access-status")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { protected?: boolean; unlocked?: boolean } | null) => {
+        if (data?.protected && !data.unlocked) {
+          setAccessLocked(true);
+        }
+      })
+      .catch(() => {
+        // non-fatal
+      });
+  }, []);
+
+  useEffect(() => {
+    if (accessLocked) return;
     coreApi
       .getSystemSettings()
       .then((res) => {
@@ -145,7 +211,7 @@ export function BriefcaseStandaloneApp() {
       .catch(() => {
         // non-fatal
       });
-  }, []);
+  }, [accessLocked]);
 
   useEffect(() => {
     document.title = route.isSystem
@@ -153,18 +219,84 @@ export function BriefcaseStandaloneApp() {
       : "Briefcase — Global Intelligence & OSINT Terminal";
   }, [route.isSystem]);
 
-  const handleNavigateHash = useCallback((nextHash: string) => {
-    const target = nextHash || "#/sitroom/map";
-    if (window.location.hash !== target) {
-      window.location.hash = target;
-    } else {
-      setHash(target);
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (accessLocked) return;
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "j") {
+        e.preventDefault();
+        setQuickJumpOpen((v) => !v);
+        setShortcutsOpen(false);
+        return;
+      }
+      if (isEditableTarget(e.target) || e.ctrlKey || e.metaKey || e.altKey) {
+        return;
+      }
+      if (e.key === "/") {
+        e.preventDefault();
+        setQuickJumpOpen(true);
+        setShortcutsOpen(false);
+        return;
+      }
+      if (e.key === "?") {
+        e.preventDefault();
+        setShortcutsOpen((v) => !v);
+        setQuickJumpOpen(false);
+        return;
+      }
+      const low = e.key.toLowerCase();
+      if (chordPrefixRef.current.active) {
+        chordPrefixRef.current.active = false;
+        if (chordPrefixRef.current.timer !== null) {
+          window.clearTimeout(chordPrefixRef.current.timer);
+          chordPrefixRef.current.timer = null;
+        }
+        const dest = CHORD_ROUTES[low];
+        if (dest) {
+          e.preventDefault();
+          handleNavigateHash(dest);
+        }
+        return;
+      }
+      if (low === "g") {
+        chordPrefixRef.current.active = true;
+        chordPrefixRef.current.timer = window.setTimeout(() => {
+          chordPrefixRef.current.active = false;
+          chordPrefixRef.current.timer = null;
+        }, 900);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      if (chordPrefixRef.current.timer !== null) {
+        window.clearTimeout(chordPrefixRef.current.timer);
+      }
+    };
+  }, [accessLocked, handleNavigateHash]);
+
+  const handleUnlockAccess = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setUnlocking(true);
+    setAccessError(null);
+    try {
+      const resp = await fetch("/api/system/access-unlock", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token: accessTokenInput }),
+      });
+      if (!resp.ok) {
+        const body = (await resp.json().catch(() => null)) as { detail?: string } | null;
+        setAccessError(body?.detail || "Invalid access token");
+        return;
+      }
+      setAccessTokenInput("");
+      setAccessLocked(false);
+    } catch (err) {
+      setAccessError(err instanceof Error ? err.message : "Could not verify access token");
+    } finally {
+      setUnlocking(false);
     }
-    if (!matchBriefcaseHash(target).isSystem) {
-      setLastNonSystemHash(target);
-    }
-    setMobileOpen(false);
-  }, []);
+  };
 
   const handleSettingsSaved = useCallback((updated: SystemSettingsResponse) => {
     if (updated.ui_theme) {
@@ -199,6 +331,56 @@ export function BriefcaseStandaloneApp() {
     return route.tab === itemId;
   };
 
+  if (accessLocked) {
+    return (
+      <div className="min-h-screen w-screen bg-[#0b1120] text-slate-100 flex items-center justify-center p-4">
+        <form
+          onSubmit={(e) => void handleUnlockAccess(e)}
+          className="w-full max-w-sm rounded-2xl bg-[#0d1424] border border-slate-800 p-6 space-y-4 shadow-2xl"
+        >
+          <div className="flex items-center gap-3">
+            <img
+              src="./briefcase-favicon.svg?v=1"
+              alt="Briefcase"
+              className="w-9 h-9 rounded-xl shrink-0"
+            />
+            <div>
+              <h1 className="text-base font-extrabold text-slate-100 leading-tight">Briefcase</h1>
+              <p className="text-[11px] text-slate-400">Access token required</p>
+            </div>
+          </div>
+          <div className="space-y-1.5">
+            <label className="text-[11px] font-medium text-slate-300 flex items-center gap-1.5">
+              <Lock className="w-3.5 h-3.5 text-rose-400" />
+              BRIEFCASE_ACCESS_TOKEN
+            </label>
+            <input
+              type="password"
+              required
+              autoFocus
+              value={accessTokenInput}
+              onChange={(e) => setAccessTokenInput(e.target.value)}
+              placeholder="Enter access token..."
+              className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-sm text-slate-100 focus:outline-none focus:border-rose-500"
+            />
+          </div>
+          {accessError && (
+            <div className="text-xs text-rose-300 bg-rose-500/10 border border-rose-500/35 rounded-lg px-3 py-2">
+              {accessError}
+            </div>
+          )}
+          <button
+            type="submit"
+            disabled={unlocking}
+            className="w-full py-2 rounded-lg bg-rose-500 hover:bg-rose-400 disabled:opacity-50 text-slate-950 text-xs font-bold transition"
+          >
+            {unlocking ? "Verifying..." : "Unlock Briefcase"}
+          </button>
+        </form>
+      </div>
+    );
+  }
+
   const renderNav = (compact: boolean) => (
     <div className="flex flex-col h-full">
       <div className={`px-3 py-3 border-b border-slate-800/80 flex items-center ${compact ? "justify-center" : "justify-between"} gap-2`}>
@@ -207,9 +389,11 @@ export function BriefcaseStandaloneApp() {
           onClick={() => handleNavigateHash("#/sitroom/map")}
           className="flex items-center gap-2.5 min-w-0 text-left"
         >
-          <span className="w-7 h-7 rounded-lg bg-rose-500/20 border border-rose-400/40 flex items-center justify-center text-rose-300 shrink-0">
-            <Globe2 className="w-4 h-4" />
-          </span>
+          <img
+            src="./briefcase-favicon.svg?v=1"
+            alt="Briefcase"
+            className="w-7 h-7 rounded-lg shrink-0 shadow-sm shadow-rose-950/50"
+          />
           {!compact && (
             <div className="min-w-0">
               <div className="text-sm font-extrabold tracking-tight text-slate-100 leading-none flex items-center gap-1.5">
@@ -305,7 +489,27 @@ export function BriefcaseStandaloneApp() {
         </button>
         {!compact && (
           <div className="px-2.5 pt-1 flex items-center justify-between text-[10px] font-mono text-slate-500">
-            <span>{typeof __APP_VERSION__ !== "undefined" ? __APP_VERSION__ : "v1.0.0"}</span>
+            <div className="flex items-center gap-1.5">
+              <span>{typeof __APP_VERSION__ !== "undefined" ? __APP_VERSION__ : "v1.1.0"}</span>
+              <button
+                type="button"
+                onClick={() => setQuickJumpOpen(true)}
+                title="Quick Jump (/ or Ctrl+J)"
+                className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-400 hover:text-slate-200 transition"
+              >
+                <Search className="w-2.5 h-2.5" />
+                /
+              </button>
+              <button
+                type="button"
+                onClick={() => setShortcutsOpen(true)}
+                title="Keyboard Shortcuts (?)"
+                className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-400 hover:text-slate-200 transition"
+              >
+                <Keyboard className="w-2.5 h-2.5" />
+                ?
+              </button>
+            </div>
             <span className="inline-flex items-center gap-1">
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
               :8086
@@ -333,17 +537,31 @@ export function BriefcaseStandaloneApp() {
           onClick={() => handleNavigateHash("#/sitroom/map")}
           className="flex items-center gap-2 min-w-0"
         >
-          <Globe2 className="w-4 h-4 text-rose-400 shrink-0" />
+          <img
+            src="./briefcase-favicon.svg?v=1"
+            alt="Briefcase"
+            className="w-5 h-5 rounded-md shrink-0"
+          />
           <span className="text-sm font-extrabold tracking-tight text-slate-100">Briefcase</span>
         </button>
-        <button
-          type="button"
-          onClick={() => handleNavigateHash("#/system")}
-          className="p-1.5 rounded-lg text-slate-300 hover:text-rose-300 hover:bg-slate-800/80 transition"
-          aria-label="System Settings"
-        >
-          <Wrench className="w-4 h-4" />
-        </button>
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() => setQuickJumpOpen(true)}
+            className="p-1.5 rounded-lg text-slate-300 hover:text-rose-300 hover:bg-slate-800/80 transition"
+            aria-label="Quick Jump"
+          >
+            <Search className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            onClick={() => handleNavigateHash("#/system")}
+            className="p-1.5 rounded-lg text-slate-300 hover:text-rose-300 hover:bg-slate-800/80 transition"
+            aria-label="System Settings"
+          >
+            <Wrench className="w-4 h-4" />
+          </button>
+        </div>
       </div>
 
       {/* Mobile slide-over drawer */}
@@ -380,6 +598,7 @@ export function BriefcaseStandaloneApp() {
           <main className="flex-1 p-4 lg:p-6 max-w-[1400px] w-full mx-auto">
             <SystemSettingsPage
               ref={settingsRef}
+              standaloneBriefcase
               onSettingsSaved={handleSettingsSaved}
               onThemePreview={setPreviewTheme}
               onExit={() => handleNavigateHash(lastNonSystemHash)}
@@ -434,6 +653,15 @@ export function BriefcaseStandaloneApp() {
         </div>
       </nav>
 
+      <BriefcaseQuickJumpModal
+        open={quickJumpOpen}
+        onClose={() => setQuickJumpOpen(false)}
+        onNavigateHash={handleNavigateHash}
+      />
+      <BriefcaseShortcutsModal
+        open={shortcutsOpen}
+        onClose={() => setShortcutsOpen(false)}
+      />
       <MetisGlobalWidget
         activeAppId="sitroom"
         activeTab={route.tab}

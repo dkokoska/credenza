@@ -1,12 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { metisApi } from "./api";
-import { startLocalWavRecorder, type LocalAudioRecorderSession } from "./localAudioRecorder";
+import {
+  startLocalWavRecorder,
+  startTabAudioChunkRecorder,
+  type LocalAudioRecorderSession,
+  type TabAudioChunkSession,
+} from "./localAudioRecorder";
 import type {
   MetisActionCard,
   MetisArcadeSession,
   MetisConfig,
   MetisDeskPadState,
   MetisDeskTimerState,
+  MetisListenPin,
+  MetisListenTranscriptChunk,
   MetisLocalAudioResponse,
   MetisMemory,
   MetisNudge,
@@ -18,6 +25,7 @@ import type {
   MetisThreadMessage,
   MetisThreadSummary,
   MetisToolStep,
+  MetisTtsStatus,
   MetisUiCommand,
 } from "./types";
 
@@ -94,28 +102,45 @@ function downsampleTo16kPcm16(input: Float32Array, inputRate: number): ArrayBuff
   return buf;
 }
 
-function playMetisChime(kind: "wake" | "nudge" | "sleep") {
+export type MetisChimeKind =
+  | "wake"
+  | "nudge"
+  | "sleep"
+  | "mood_lively"
+  | "mood_calm"
+  | "mood_war_room"
+  | "mood_socratic";
+
+function playMetisChime(kind: MetisChimeKind) {
   try {
     const AudioCtx =
       window.AudioContext ||
       (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
     if (!AudioCtx) return;
     const ctx = new AudioCtx();
-    const freqs =
-      kind === "wake" ? [587.33, 880] : kind === "nudge" ? [659.25, 987.77] : [523.25, 392.0];
-    freqs.forEach((f, idx) => {
+    const spec: Record<MetisChimeKind, { freqs: number[]; gain: number; step: number; dur: number }> = {
+      wake: { freqs: [587.33, 880], gain: 0.11, step: 0.09, dur: 0.25 },
+      nudge: { freqs: [659.25, 987.77], gain: 0.11, step: 0.09, dur: 0.25 },
+      sleep: { freqs: [523.25, 392.0], gain: 0.1, step: 0.09, dur: 0.25 },
+      mood_lively: { freqs: [698.46, 1046.5], gain: 0.065, step: 0.075, dur: 0.2 },
+      mood_calm: { freqs: [440, 554.37], gain: 0.055, step: 0.1, dur: 0.26 },
+      mood_war_room: { freqs: [523.25, 493.88, 659.25], gain: 0.07, step: 0.065, dur: 0.18 },
+      mood_socratic: { freqs: [493.88, 739.99], gain: 0.06, step: 0.095, dur: 0.24 },
+    };
+    const s = spec[kind] || spec.mood_calm;
+    s.freqs.forEach((f, idx) => {
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
       osc.type = "sine";
       osc.frequency.value = f;
-      const t0 = ctx.currentTime + idx * 0.09;
+      const t0 = ctx.currentTime + idx * s.step;
       gain.gain.setValueAtTime(0.001, t0);
-      gain.gain.exponentialRampToValueAtTime(0.11, t0 + 0.02);
-      gain.gain.exponentialRampToValueAtTime(0.001, t0 + 0.24);
+      gain.gain.exponentialRampToValueAtTime(s.gain, t0 + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.001, t0 + s.dur);
       osc.connect(gain);
       gain.connect(ctx.destination);
       osc.start(t0);
-      osc.stop(t0 + 0.25);
+      osc.stop(t0 + s.dur + 0.02);
     });
     window.setTimeout(() => void ctx.close().catch(() => undefined), 1000);
   } catch {
@@ -135,6 +160,14 @@ export function useMetisController({
   const [nudges, setNudges] = useState<MetisNudge[]>([]);
   const [unreadNudgeCount, setUnreadNudgeCount] = useState(0);
   const [memories, setMemories] = useState<MetisMemory[]>([]);
+  const [pendingMemories, setPendingMemories] = useState<MetisMemory[]>([]);
+  const [dueDecisions, setDueDecisions] = useState<MetisMemory[]>([]);
+  const [ttsStatus, setTtsStatus] = useState<MetisTtsStatus | null>(null);
+  const [ttsSpeaking, setTtsSpeaking] = useState(false);
+  const [activeAudioSpeaker, setActiveAudioSpeaker] = useState<"metis" | "opponent" | null>(null);
+  const [speakingMessageId, setSpeakingMessageId] = useState<string | null>(null);
+  const [ttsError, setTtsError] = useState<string | null>(null);
+  const [lastTtsEngine, setLastTtsEngine] = useState<"orpheus" | "kokoro" | null>(null);
   const [tasks, setTasks] = useState<MetisTask[]>([]);
   const [openTaskCount, setOpenTaskCount] = useState(0);
   const [phrases, setPhrases] = useState<MetisPhrase[]>([]);
@@ -245,6 +278,11 @@ export function useMetisController({
   const capCtxRef = useRef<AudioContext | null>(null);
   const processorRef = useRef<ScriptProcessorNode | null>(null);
   const playCtxRef = useRef<AudioContext | null>(null);
+  const playAnalyserRef = useRef<AnalyserNode | null>(null);
+  const micAnalyserRef = useRef<AnalyserNode | null>(null);
+  const ttsSourceRef = useRef<AudioBufferSourceNode | null>(null);
+  const playBinsRef = useRef<Uint8Array<ArrayBuffer> | null>(null);
+  const micBinsRef = useRef<Uint8Array<ArrayBuffer> | null>(null);
   const nextPlayTimeRef = useRef(0);
   const activeSourcesRef = useRef<Set<AudioBufferSourceNode>>(new Set());
   const lastActivityRef = useRef<number>(Date.now());
@@ -254,6 +292,134 @@ export function useMetisController({
   const screenStreamRef = useRef<MediaStream | null>(null);
   const screenVideoRef = useRef<HTMLVideoElement | null>(null);
   const screenCanvasRef = useRef<HTMLCanvasElement | null>(null);
+
+  const [tabListenActive, setTabListenActive] = useState(false);
+  const [tabListenBusy, setTabListenBusy] = useState(false);
+  const [tabListenSource, setTabListenSource] = useState("");
+  const [tabListenError, setTabListenError] = useState<string | null>(null);
+  const [liveTranscriptChunks, setLiveTranscriptChunks] = useState<MetisListenTranscriptChunk[]>([]);
+  const tabListenRef = useRef<TabAudioChunkSession | null>(null);
+  const tabQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const liveTranscriptRef = useRef<MetisListenTranscriptChunk[]>([]);
+  liveTranscriptRef.current = liveTranscriptChunks;
+  const tabSourceRef = useRef("");
+  tabSourceRef.current = tabListenSource;
+  const tabOwnsAnalyserRef = useRef(false);
+
+  const stopTabListen = useCallback(async () => {
+    const sess = tabListenRef.current;
+    tabListenRef.current = null;
+    if (tabOwnsAnalyserRef.current) {
+      micAnalyserRef.current = null;
+      micBinsRef.current = null;
+      tabOwnsAnalyserRef.current = false;
+    }
+    setTabListenActive(false);
+    if (sess) {
+      await sess.stop().catch(() => undefined);
+    }
+  }, []);
+
+  const startTabListen = useCallback(async () => {
+    setTabListenError(null);
+    if (tabListenRef.current) {
+      await stopTabListen();
+      return false;
+    }
+    try {
+      const sess = await startTabAudioChunkRecorder({
+        chunkMs: 6000,
+        silenceRmsThreshold: 0.004,
+        onAnalyserReady: (analyser, bins) => {
+          if (liveStatusRef.current === "idle") {
+            micAnalyserRef.current = analyser;
+            micBinsRef.current = bins;
+            tabOwnsAnalyserRef.current = true;
+          }
+        },
+        onEnded: () => {
+          tabListenRef.current = null;
+          if (tabOwnsAnalyserRef.current) {
+            micAnalyserRef.current = null;
+            micBinsRef.current = null;
+            tabOwnsAnalyserRef.current = false;
+          }
+          setTabListenActive(false);
+        },
+        onChunk: (wav) => {
+          if (!wav.wavBase64) return;
+          tabQueueRef.current = tabQueueRef.current
+            .then(async () => {
+              setTabListenBusy(true);
+              try {
+                const res = await metisApi.transcribeListenChunk(wav.wavBase64);
+                const cleanTxt = (res.text || "").trim();
+                if (cleanTxt) {
+                  const ts = new Date().toLocaleTimeString([], {
+                    hour: "numeric",
+                    minute: "2-digit",
+                    second: "2-digit",
+                  });
+                  setLiveTranscriptChunks((prev) => [
+                    ...prev.slice(-59),
+                    {
+                      id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                      ts,
+                      text: cleanTxt,
+                      durationMs: res.duration_ms || 0,
+                    },
+                  ]);
+                }
+              } catch (err) {
+                setTabListenError(
+                  err instanceof Error ? err.message : "Local transcription failed."
+                );
+              } finally {
+                setTabListenBusy(false);
+              }
+            })
+            .catch(() => undefined);
+        },
+      });
+      tabListenRef.current = sess;
+      setTabListenSource(sess.sourceLabel);
+      setTabListenActive(true);
+      return true;
+    } catch (err) {
+      setTabListenError(err instanceof Error ? err.message : "Tab audio permission canceled.");
+      setTabListenActive(false);
+      return false;
+    }
+  }, [stopTabListen]);
+
+  const toggleTabListen = useCallback(async () => {
+    if (tabListenRef.current) {
+      await stopTabListen();
+      return false;
+    }
+    return startTabListen();
+  }, [startTabListen, stopTabListen]);
+
+  const clearLiveTranscript = useCallback(() => {
+    setLiveTranscriptChunks([]);
+    setTabListenError(null);
+  }, []);
+
+  const pinCurrentTranscriptToNooner = useCallback(
+    async (title?: string): Promise<MetisListenPin> => {
+      const joined = liveTranscriptRef.current.map((c) => c.text).join(" ").trim();
+      if (!joined) throw new Error("No live transcript captured yet.");
+      const src = tabSourceRef.current || "Tab Audio";
+      return metisApi.pinLiveTranscript({
+        title: title?.trim() || `Live Audio · ${src}`.slice(0, 100),
+        source_label: src,
+        transcript: joined,
+      });
+    },
+    []
+  );
+
+  const liveTranscriptText = liveTranscriptChunks.map((c) => c.text).join(" ");
 
   useEffect(() => {
     const winAny = window as unknown as {
@@ -366,6 +532,11 @@ export function useMetisController({
       setNudges(st.nudges || []);
       setUnreadNudgeCount(st.unread_nudge_count || 0);
       setMemories(st.memories || []);
+      setPendingMemories(st.pending_memories || []);
+      setDueDecisions(st.due_decisions || []);
+      if (st.tts_status) {
+        setTtsStatus(st.tts_status);
+      }
       if (Array.isArray(st.phrases)) {
         setPhrases(st.phrases);
       }
@@ -522,11 +693,18 @@ export function useMetisController({
 
   useEffect(() => {
     void refreshState();
+    const onCfgUpdated = () => {
+      void refreshState();
+    };
+    window.addEventListener("metis-config-updated", onCfgUpdated);
     const id = window.setInterval(() => {
       if (typeof document !== "undefined" && document.hidden) return;
       void refreshState();
     }, 8000);
-    return () => window.clearInterval(id);
+    return () => {
+      window.removeEventListener("metis-config-updated", onCfgUpdated);
+      window.clearInterval(id);
+    };
   }, [refreshState]);
 
   const captureScreenSnapshot = useCallback((): string | null => {
@@ -707,9 +885,17 @@ export function useMetisController({
       channelData[i] = view.getInt16(i * 2, true) / 32768;
     }
 
+    if (!playAnalyserRef.current) {
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 256;
+      analyser.smoothingTimeConstant = 0.72;
+      analyser.connect(ctx.destination);
+      playAnalyserRef.current = analyser;
+      playBinsRef.current = new Uint8Array(new ArrayBuffer(analyser.frequencyBinCount));
+    }
     const src = ctx.createBufferSource();
     src.buffer = buffer;
-    src.connect(ctx.destination);
+    src.connect(playAnalyserRef.current);
     const startAt = Math.max(ctx.currentTime + 0.02, nextPlayTimeRef.current);
     nextPlayTimeRef.current = startAt + buffer.duration;
     activeSourcesRef.current.add(src);
@@ -877,6 +1063,12 @@ export function useMetisController({
         const capCtx = new AudioCtx();
         capCtxRef.current = capCtx;
         const srcNode = capCtx.createMediaStreamSource(stream);
+        const micAnalyser = capCtx.createAnalyser();
+        micAnalyser.fftSize = 128;
+        micAnalyser.smoothingTimeConstant = 0.7;
+        micAnalyserRef.current = micAnalyser;
+        micBinsRef.current = new Uint8Array(new ArrayBuffer(micAnalyser.frequencyBinCount));
+        srcNode.connect(micAnalyser);
         const proc = capCtx.createScriptProcessor(4096, 1, 1);
         processorRef.current = proc;
 
@@ -904,6 +1096,293 @@ export function useMetisController({
       }
     },
     [appendLiveTranscript, broadcastVoiceLock, dispatchUiCommands, queueAudioChunk, refreshState, stopLiveVoice, stopPlayback]
+  );
+
+  const stopTts = useCallback(() => {
+    if (ttsSourceRef.current) {
+      try {
+        ttsSourceRef.current.stop();
+        ttsSourceRef.current.disconnect();
+      } catch {
+        // ignore
+      }
+      ttsSourceRef.current = null;
+    }
+    setTtsSpeaking(false);
+    setActiveAudioSpeaker(null);
+    setSpeakingMessageId(null);
+  }, []);
+
+  const speakText = useCallback(
+    async (
+      text: string,
+      opts?: {
+        voice?: string;
+        speed?: number;
+        engine?: string;
+        orpheus_url?: string;
+        orpheus_voice?: string;
+        messageId?: string;
+      }
+    ) => {
+      const clean = (text || "").trim();
+      if (!clean) return;
+      stopTts();
+      setTtsError(null);
+      try {
+        let ctx = playCtxRef.current;
+        if (!ctx) {
+          const AudioCtx =
+            window.AudioContext ||
+            (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+          if (!AudioCtx) throw new Error("Web Audio API not supported.");
+          ctx = new AudioCtx();
+          playCtxRef.current = ctx;
+        }
+        if (ctx.state === "suspended") {
+          await ctx.resume().catch(() => undefined);
+        }
+        if (!playAnalyserRef.current) {
+          const analyser = ctx.createAnalyser();
+          analyser.fftSize = 256;
+          analyser.smoothingTimeConstant = 0.72;
+          analyser.connect(ctx.destination);
+          playAnalyserRef.current = analyser;
+          playBinsRef.current = new Uint8Array(new ArrayBuffer(analyser.frequencyBinCount));
+        }
+
+        const { buffer: wavBuf, engine: usedEngine } = await metisApi.synthesizeTts({
+          text: clean,
+          voice: opts?.voice || configRef.current?.tts_voice || "blend_transatlantic",
+          speed: opts?.speed ?? configRef.current?.tts_speed ?? 1.0,
+          engine: opts?.engine ?? configRef.current?.tts_engine,
+          orpheus_url: opts?.orpheus_url ?? configRef.current?.orpheus_url,
+          orpheus_voice: opts?.orpheus_voice ?? configRef.current?.orpheus_voice,
+        });
+        if (usedEngine) setLastTtsEngine(usedEngine);
+        const decoded = await ctx.decodeAudioData(wavBuf.slice(0));
+        const src = ctx.createBufferSource();
+        src.buffer = decoded;
+        src.connect(playAnalyserRef.current);
+        ttsSourceRef.current = src;
+        setTtsSpeaking(true);
+        setActiveAudioSpeaker("metis");
+        setSpeakingMessageId(opts?.messageId ?? "__custom__");
+        src.onended = () => {
+          if (ttsSourceRef.current === src) {
+            ttsSourceRef.current = null;
+            setTtsSpeaking(false);
+            setActiveAudioSpeaker(null);
+            setSpeakingMessageId(null);
+          }
+        };
+        src.start(0);
+      } catch (exc) {
+        setTtsError(exc instanceof Error ? exc.message : "Local TTS playback failed.");
+        setTtsSpeaking(false);
+        setActiveAudioSpeaker(null);
+        setSpeakingMessageId(null);
+      }
+    },
+    [stopTts]
+  );
+
+  const playAudioUrl = useCallback(
+    async (
+      url: string,
+      opts?: { messageId?: string; speaker?: "metis" | "opponent"; onEnded?: () => void }
+    ) => {
+      const cleanUrl = (url || "").trim();
+      if (!cleanUrl) return;
+      stopTts();
+      setTtsError(null);
+      try {
+        let ctx = playCtxRef.current;
+        if (!ctx) {
+          const AudioCtx =
+            window.AudioContext ||
+            (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+          if (!AudioCtx) throw new Error("Web Audio API not supported.");
+          ctx = new AudioCtx();
+          playCtxRef.current = ctx;
+        }
+        if (ctx.state === "suspended") {
+          await ctx.resume().catch(() => undefined);
+        }
+        if (!playAnalyserRef.current) {
+          const analyser = ctx.createAnalyser();
+          analyser.fftSize = 256;
+          analyser.smoothingTimeConstant = 0.72;
+          analyser.connect(ctx.destination);
+          playAnalyserRef.current = analyser;
+          playBinsRef.current = new Uint8Array(new ArrayBuffer(analyser.frequencyBinCount));
+        }
+        const resp = await fetch(cleanUrl, { credentials: "same-origin" });
+        if (!resp.ok) {
+          const txt = await resp.text().catch(() => "");
+          throw new Error(txt.slice(0, 180) || `Audio request failed (HTTP ${resp.status})`);
+        }
+        const usedEngine = resp.headers.get("X-Metis-TTS-Engine");
+        if (usedEngine === "orpheus" || usedEngine === "kokoro") {
+          setLastTtsEngine(usedEngine);
+        }
+        const wavBuf = await resp.arrayBuffer();
+        const decoded = await ctx.decodeAudioData(wavBuf.slice(0));
+        const src = ctx.createBufferSource();
+        src.buffer = decoded;
+        src.connect(playAnalyserRef.current);
+        ttsSourceRef.current = src;
+        setTtsSpeaking(true);
+        setActiveAudioSpeaker(opts?.speaker ?? "metis");
+        setSpeakingMessageId(opts?.messageId ?? "__audio__");
+        src.onended = () => {
+          if (ttsSourceRef.current === src) {
+            ttsSourceRef.current = null;
+            setTtsSpeaking(false);
+            setActiveAudioSpeaker(null);
+            setSpeakingMessageId(null);
+            opts?.onEnded?.();
+          }
+        };
+        src.start(0);
+      } catch (exc) {
+        setTtsError(exc instanceof Error ? exc.message : "Broadcast audio playback failed.");
+        setTtsSpeaking(false);
+        setActiveAudioSpeaker(null);
+        setSpeakingMessageId(null);
+        throw exc;
+      }
+    },
+    [stopTts]
+  );
+
+  const playAudioBlob = useCallback(
+    async (
+      audio: Blob | ArrayBuffer,
+      opts?: {
+        messageId?: string;
+        speaker?: "metis" | "opponent";
+        engine?: "orpheus" | "kokoro" | null;
+        onEnded?: () => void;
+      }
+    ) => {
+      stopTts();
+      setTtsError(null);
+      try {
+        let ctx = playCtxRef.current;
+        if (!ctx) {
+          const AudioCtx =
+            window.AudioContext ||
+            (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+          if (!AudioCtx) throw new Error("Web Audio API not supported.");
+          ctx = new AudioCtx();
+          playCtxRef.current = ctx;
+        }
+        if (ctx.state === "suspended") {
+          await ctx.resume().catch(() => undefined);
+        }
+        if (!playAnalyserRef.current) {
+          const analyser = ctx.createAnalyser();
+          analyser.fftSize = 256;
+          analyser.smoothingTimeConstant = 0.72;
+          analyser.connect(ctx.destination);
+          playAnalyserRef.current = analyser;
+          playBinsRef.current = new Uint8Array(new ArrayBuffer(analyser.frequencyBinCount));
+        }
+        if (opts?.engine === "orpheus" || opts?.engine === "kokoro") {
+          setLastTtsEngine(opts.engine);
+        }
+        const wavBuf = audio instanceof Blob ? await audio.arrayBuffer() : audio;
+        const decoded = await ctx.decodeAudioData(wavBuf.slice(0));
+        const src = ctx.createBufferSource();
+        src.buffer = decoded;
+        src.connect(playAnalyserRef.current);
+        ttsSourceRef.current = src;
+        setTtsSpeaking(true);
+        setActiveAudioSpeaker(opts?.speaker ?? "metis");
+        setSpeakingMessageId(opts?.messageId ?? "__audio__");
+        src.onended = () => {
+          if (ttsSourceRef.current === src) {
+            ttsSourceRef.current = null;
+            setTtsSpeaking(false);
+            setActiveAudioSpeaker(null);
+            setSpeakingMessageId(null);
+            opts?.onEnded?.();
+          }
+        };
+        src.start(0);
+      } catch (exc) {
+        setTtsError(exc instanceof Error ? exc.message : "Audio playback failed.");
+        setTtsSpeaking(false);
+        setActiveAudioSpeaker(null);
+        setSpeakingMessageId(null);
+        throw exc;
+      }
+    },
+    [stopTts]
+  );
+
+  const getAudioEnergy = useCallback(() => {
+    const readBands = (analyser: AnalyserNode | null, bins: Uint8Array<ArrayBuffer> | null) => {
+      if (!analyser || !bins) return { avg: 0, bass: 0, mid: 0, high: 0 };
+      analyser.getByteFrequencyData(bins);
+      const n = bins.length;
+      if (n === 0) return { avg: 0, bass: 0, mid: 0, high: 0 };
+      const bEnd = Math.max(1, Math.floor(n * 0.16));
+      const mEnd = Math.max(bEnd + 1, Math.floor(n * 0.55));
+      let sB = 0, sM = 0, sH = 0, sAll = 0;
+      for (let i = 0; i < n; i++) {
+        const v = bins[i] / 255;
+        sAll += v;
+        if (i < bEnd) sB += v;
+        else if (i < mEnd) sM += v;
+        else sH += v;
+      }
+      return {
+        avg: sAll / n,
+        bass: sB / bEnd,
+        mid: sM / Math.max(1, mEnd - bEnd),
+        high: sH / Math.max(1, n - mEnd),
+      };
+    };
+    const p = readBands(playAnalyserRef.current, playBinsRef.current);
+    const m = readBands(micAnalyserRef.current, micBinsRef.current);
+    return { voice: Math.min(1, p.avg * 1.9), mic: Math.min(1, m.avg * 2.1), bass: p.bass, mid: p.mid, high: p.high };
+  }, []);
+
+  const consolidateMemories = useCallback(
+    async (force = false) => {
+      const res = await metisApi.consolidateMemories({ force });
+      await refreshState();
+      return res;
+    },
+    [refreshState]
+  );
+
+  const approvePendingMemory = useCallback(
+    async (memoryId: number, patch: { title?: string; content?: string; category?: string; importance?: number; pinned?: boolean; entity_tags?: string; review_at?: string | null } = {}) => {
+      const saved = await metisApi.approveMemory(memoryId, patch);
+      await refreshState();
+      return saved;
+    },
+    [refreshState]
+  );
+
+  const dismissPendingMemory = useCallback(
+    async (memoryId: number) => {
+      await metisApi.dismissMemory(memoryId);
+      await refreshState();
+    },
+    [refreshState]
+  );
+
+  const markDecisionReviewed = useCallback(
+    async (memoryId: number, nextReviewAt?: string | null) => {
+      const saved = await metisApi.markDecisionReviewed(memoryId, nextReviewAt);
+      await refreshState();
+      return saved;
+    },
+    [refreshState]
   );
 
   const toggleLiveVoice = useCallback(() => {
@@ -1206,11 +1685,19 @@ export function useMetisController({
       let receivedStreamData = false;
       try {
         const snap = screenPeekActive ? captureScreenSnapshot() : null;
+        const joinedTranscript = liveTranscriptRef.current.map((c) => c.text).join(" ").trim();
+        const mergedContext = joinedTranscript
+          ? {
+              ...(activeContextRef.current || {}),
+              live_transcript_source: tabSourceRef.current || "Tab Audio",
+              live_transcript: joinedTranscript.slice(-3600),
+            }
+          : activeContextRef.current;
         const reqPayload = {
           message: clean,
           thread_id: targetThreadId,
           channel: surface === "companion" ? "companion" : "web",
-          active_context: activeContextRef.current,
+          active_context: mergedContext,
           screen_image_b64: snap,
           nudge_id: opts?.nudgeId ?? null,
           speed_mode: opts?.speedModeOverride ?? speedMode,
@@ -1244,6 +1731,14 @@ export function useMetisController({
         if (res.active_game !== undefined) setActiveGame(res.active_game);
         if (res.ui_commands && res.ui_commands.length > 0) {
           dispatchUiCommands(res.ui_commands);
+        }
+        if (
+          configRef.current?.tts_auto_speak &&
+          !inQuietHours &&
+          liveStatusRef.current === "idle" &&
+          res.reply
+        ) {
+          void speakText(res.reply, { messageId: String(res.message?.id ?? "") });
         }
         void refreshState();
         void refreshThreads();
@@ -1497,6 +1992,22 @@ export function useMetisController({
     nudges,
     unreadNudgeCount,
     memories,
+    pendingMemories,
+    dueDecisions,
+    ttsStatus,
+    ttsSpeaking,
+    activeAudioSpeaker,
+    speakingMessageId,
+    ttsError,
+    lastTtsEngine,
+    speakText,
+    stopTts,
+    playChime: playMetisChime,
+    getAudioEnergy,
+    consolidateMemories,
+    approvePendingMemory,
+    dismissPendingMemory,
+    markDecisionReviewed,
     tasks,
     openTaskCount,
     phrases,
@@ -1531,6 +2042,12 @@ export function useMetisController({
     liveCards,
     screenPeekActive,
     screenPreviewUrl,
+    tabListenActive,
+    tabListenBusy,
+    tabListenSource,
+    tabListenError,
+    liveTranscriptChunks,
+    liveTranscriptText,
     localAudioState,
     localAudioError,
     refreshState,
@@ -1540,12 +2057,19 @@ export function useMetisController({
     sendChat,
     resetChat,
     toggleLocalAudio,
+    playAudioUrl,
+    playAudioBlob,
     cancelLocalAudio,
     startLiveVoice,
     stopLiveVoice,
     toggleLiveVoice,
     startScreenPeek,
     stopScreenPeek,
+    startTabListen,
+    stopTabListen,
+    toggleTabListen,
+    clearLiveTranscript,
+    pinCurrentTranscriptToNooner,
     resolvePendingAction,
     markAllNudgesRead,
     markNudgeRead,

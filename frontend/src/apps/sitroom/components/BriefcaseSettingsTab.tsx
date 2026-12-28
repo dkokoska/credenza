@@ -1,6 +1,7 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { Bell, MapPin, Plus, Radar, Rss, Trash2, Youtube } from "lucide-react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Bell, Download, MapPin, Plus, Radar, Rss, Trash2, Upload, Youtube } from "lucide-react";
 import { THEATER_LABELS, sitroomApi } from "../api";
+import { downloadTextFile } from "../exportBriefs";
 import { AcledConfigDrawer } from "./AcledConfigDrawer";
 import type {
   RssFeedItem,
@@ -35,7 +36,10 @@ export const BriefcaseSettingsTab: React.FC<Props> = ({ refresh, onTheatersChang
   const [newFeedUrl, setNewFeedUrl] = useState("");
   const [newFeedTheater, setNewFeedTheater] = useState("global");
   const [feedErr, setFeedErr] = useState<string | null>(null);
+  const [feedNotice, setFeedNotice] = useState<string | null>(null);
   const [disablingFailing, setDisablingFailing] = useState(false);
+  const [opmlBusy, setOpmlBusy] = useState(false);
+  const opmlInputRef = useRef<HTMLInputElement | null>(null);
 
   // YouTube channels state
   const [channels, setChannels] = useState<YouTubeChannelItem[]>([]);
@@ -175,6 +179,50 @@ export const BriefcaseSettingsTab: React.FC<Props> = ({ refresh, onTheatersChang
       await reloadFeeds();
     } finally {
       setDisablingFailing(false);
+    }
+  };
+
+  const handleExportOpml = async () => {
+    setFeedErr(null);
+    setFeedNotice(null);
+    setOpmlBusy(true);
+    try {
+      const xml = await sitroomApi.exportRssOpml();
+      downloadTextFile("briefcase-feeds.opml", xml, "application/xml;charset=utf-8");
+      setFeedNotice(`Exported ${feeds.length} feed(s) to briefcase-feeds.opml`);
+    } catch (err) {
+      setFeedErr(err instanceof Error ? err.message : "Could not export OPML");
+    } finally {
+      setOpmlBusy(false);
+    }
+  };
+
+  const handleImportOpmlFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    setFeedErr(null);
+    setFeedNotice(null);
+    setOpmlBusy(true);
+    try {
+      const text = await file.text();
+      const res = await sitroomApi.importRssOpml(text, newFeedTheater || "global");
+      setFeedNotice(
+        `OPML import: ${res.added} added, ${res.skipped} duplicate(s) skipped${
+          res.rejected > 0 ? `, ${res.rejected} rejected` : ""
+        }.`
+      );
+      if (res.errors?.length) {
+        setFeedErr(res.errors.slice(0, 2).join(" · "));
+      }
+      await reloadFeeds();
+      if (res.added > 0) {
+        void refresh.triggerRefresh({ includeGdelt: false, includeMarket: false });
+      }
+    } catch (err) {
+      setFeedErr(err instanceof Error ? err.message : "Could not import OPML file");
+    } finally {
+      setOpmlBusy(false);
     }
   };
 
@@ -369,7 +417,7 @@ export const BriefcaseSettingsTab: React.FC<Props> = ({ refresh, onTheatersChang
             <Rss className="w-4 h-4 text-emerald-400" />
             <span>OSINT &amp; Wire RSS Feeds ({feeds.length})</span>
           </div>
-          <div className="flex items-center gap-2.5 text-[11px]">
+          <div className="flex flex-wrap items-center gap-2 text-[11px]">
             <span className="text-slate-400 tabular-nums">
               <span className="text-emerald-300 font-semibold">{feedHealthStats.okCount} healthy</span>
               {" · "}
@@ -377,6 +425,29 @@ export const BriefcaseSettingsTab: React.FC<Props> = ({ refresh, onTheatersChang
                 {feedHealthStats.errCount} error{feedHealthStats.errCount === 1 ? "" : "s"}
               </span>
             </span>
+            <input
+              ref={opmlInputRef}
+              type="file"
+              accept=".opml,.xml,application/xml,text/xml"
+              className="hidden"
+              onChange={(e) => void handleImportOpmlFile(e)}
+            />
+            <button
+              type="button"
+              disabled={opmlBusy}
+              onClick={() => opmlInputRef.current?.click()}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 font-medium disabled:opacity-50"
+            >
+              <Upload className="w-3 h-3" /> Import OPML
+            </button>
+            <button
+              type="button"
+              disabled={opmlBusy || feeds.length === 0}
+              onClick={() => void handleExportOpml()}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 font-medium disabled:opacity-50"
+            >
+              <Download className="w-3 h-3" /> Export OPML
+            </button>
             {feedHealthStats.enabledErrCount > 0 && (
               <button
                 type="button"
@@ -427,6 +498,7 @@ export const BriefcaseSettingsTab: React.FC<Props> = ({ refresh, onTheatersChang
           </button>
         </form>
 
+        {feedNotice && <div className="text-xs text-emerald-300">{feedNotice}</div>}
         {feedErr && <div className="text-xs text-rose-400">{feedErr}</div>}
 
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2">

@@ -30,6 +30,7 @@ interface Props {
   onThemePreview?: (theme: CredenzaThemeId | null) => void;
   onExit?: () => void;
   standaloneAlpha?: boolean;
+  standaloneBriefcase?: boolean;
 }
 
 function stableMapEqual(
@@ -47,7 +48,18 @@ function stableMapEqual(
 }
 
 export const SystemSettingsPage = React.forwardRef<SystemSettingsPageHandle, Props>(
-  ({ onSettingsSaved, onThemePreview, onExit, standaloneAlpha = false }, ref) => {
+  (
+    {
+      onSettingsSaved,
+      onThemePreview,
+      onExit,
+      standaloneAlpha = false,
+      standaloneBriefcase = false,
+    },
+    ref
+  ) => {
+    const isBriefcaseOnly =
+      standaloneBriefcase || import.meta.env.VITE_BRIEFCASE_STANDALONE === "true";
     const [activeTab, setActiveTab] = useState<SystemTabId>(() => {
       try {
         const queued = sessionStorage.getItem("credenza_system_tab") as SystemTabId | null;
@@ -124,6 +136,10 @@ export const SystemSettingsPage = React.forwardRef<SystemSettingsPageHandle, Pro
     }, []);
 
     useEffect(() => {
+      if (isBriefcaseOnly) {
+        setAlphaLock(null);
+        return;
+      }
       const syncLock = () => {
         coreApi
           .getAlphaLockStatus()
@@ -136,7 +152,7 @@ export const SystemSettingsPage = React.forwardRef<SystemSettingsPageHandle, Pro
         window.removeEventListener("alpha:lock-changed", syncLock);
         if (pinToastTimerRef.current) clearTimeout(pinToastTimerRef.current);
       };
-    }, []);
+    }, [isBriefcaseOnly]);
 
     const handleLockAlpha = useCallback(async () => {
       try {
@@ -570,8 +586,13 @@ export const SystemSettingsPage = React.forwardRef<SystemSettingsPageHandle, Pro
       },
       {
         id: "apps",
-        label: standaloneAlpha ? "Theme" : "Apps & Theme",
-        icon: standaloneAlpha ? <Palette className="w-3.5 h-3.5" /> : <LayoutGrid className="w-3.5 h-3.5" />,
+        label: standaloneAlpha || isBriefcaseOnly ? "Theme" : "Apps & Theme",
+        icon:
+          standaloneAlpha || isBriefcaseOnly ? (
+            <Palette className="w-3.5 h-3.5" />
+          ) : (
+            <LayoutGrid className="w-3.5 h-3.5" />
+          ),
       },
       {
         id: "keys",
@@ -602,7 +623,7 @@ export const SystemSettingsPage = React.forwardRef<SystemSettingsPageHandle, Pro
               </div>
 
               <div className="flex items-center gap-2 shrink-0">
-                {alphaLock?.enabled && alphaLock.unlocked ? (
+                {!isBriefcaseOnly && alphaLock?.enabled && alphaLock.unlocked ? (
                   <div className="inline-flex items-stretch rounded-lg border border-amber-500/35 bg-amber-500/15 overflow-hidden shrink-0">
                     <button
                       type="button"
@@ -623,7 +644,7 @@ export const SystemSettingsPage = React.forwardRef<SystemSettingsPageHandle, Pro
                       <Shield className="w-3.5 h-3.5" />
                     </button>
                   </div>
-                ) : alphaLock?.enabled && !alphaLock.unlocked ? (
+                ) : !isBriefcaseOnly && alphaLock?.enabled && !alphaLock.unlocked ? (
                   <div className="inline-flex items-stretch rounded-lg border border-amber-500/40 bg-amber-500/15 overflow-hidden shrink-0">
                     <span className="inline-flex items-center gap-1 px-2.5 py-1 text-amber-300 text-xs font-semibold">
                       <Lock className="w-3.5 h-3.5" />
@@ -639,7 +660,7 @@ export const SystemSettingsPage = React.forwardRef<SystemSettingsPageHandle, Pro
                       <Shield className="w-3.5 h-3.5" />
                     </button>
                   </div>
-                ) : alphaLock ? (
+                ) : !isBriefcaseOnly && alphaLock ? (
                   <button
                     type="button"
                     onClick={() => setPinModalOpen(true)}
@@ -732,6 +753,7 @@ export const SystemSettingsPage = React.forwardRef<SystemSettingsPageHandle, Pro
         {activeTab === "ai" && (
           <AiModelsTab
             standaloneAlpha={standaloneAlpha}
+            standaloneBriefcase={isBriefcaseOnly}
             localLlmEnabled={localLlmEnabled}
             onToggleLocalLlm={() => setLocalLlmEnabled((v) => !v)}
             localLlmUrl={localLlmUrl}
@@ -770,6 +792,7 @@ export const SystemSettingsPage = React.forwardRef<SystemSettingsPageHandle, Pro
         {activeTab === "jobs" && (
           <JobsScheduleTab
             standaloneAlpha={standaloneAlpha}
+            standaloneBriefcase={isBriefcaseOnly}
             registeredJobs={settings.registered_jobs}
             enabledApps={enabledApps}
             backgroundJobs={backgroundJobs}
@@ -802,14 +825,20 @@ export const SystemSettingsPage = React.forwardRef<SystemSettingsPageHandle, Pro
         )}
 
         {activeTab === "apps" &&
-          (standaloneAlpha ? (
+          (standaloneAlpha || isBriefcaseOnly ? (
             <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-5 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2.5">
-                  <Palette className="w-4 h-4 text-cyan-400 shrink-0" />
+                  <Palette
+                    className={`w-4 h-4 shrink-0 ${
+                      isBriefcaseOnly ? "text-rose-400" : "text-cyan-400"
+                    }`}
+                  />
                   <div>
                     <div className="flex items-center gap-2">
-                      <h2 className="text-sm font-semibold text-slate-100">Alpha Dark Theme</h2>
+                      <h2 className="text-sm font-semibold text-slate-100">
+                        {isBriefcaseOnly ? "Briefcase Dark Theme" : "Alpha Dark Theme"}
+                      </h2>
                       {uiTheme !== normalizeCredenzaTheme(settings.ui_theme) && (
                         <span className="px-2 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/40 text-[10.5px] text-amber-200">
                           Previewing · Save Changes to keep
@@ -817,7 +846,9 @@ export const SystemSettingsPage = React.forwardRef<SystemSettingsPageHandle, Pro
                       )}
                     </div>
                     <p className="text-xs text-slate-400 mt-0.5">
-                      Choose from 15 dark themes for Standalone Alpha.
+                      {isBriefcaseOnly
+                        ? "Choose from 15 dark themes for Standalone Briefcase."
+                        : "Choose from 15 dark themes for Standalone Alpha."}
                     </p>
                   </div>
                 </div>
@@ -835,13 +866,21 @@ export const SystemSettingsPage = React.forwardRef<SystemSettingsPageHandle, Pro
                       }}
                       className={`p-2.5 rounded-lg border text-left transition ${
                         selected
-                          ? "border-cyan-400 bg-cyan-500/10 ring-1 ring-cyan-400/40"
+                          ? isBriefcaseOnly
+                            ? "border-rose-400 bg-rose-500/10 ring-1 ring-rose-400/40"
+                            : "border-cyan-400 bg-cyan-500/10 ring-1 ring-cyan-400/40"
                           : "border-slate-800 bg-slate-950/70 hover:border-slate-700"
                       }`}
                     >
                       <div className="flex items-center justify-between gap-1.5 mb-2">
                         <span className="text-xs font-semibold text-slate-100 truncate">{t.name}</span>
-                        {selected && <Check className="w-3.5 h-3.5 text-cyan-300 shrink-0" />}
+                        {selected && (
+                          <Check
+                            className={`w-3.5 h-3.5 shrink-0 ${
+                              isBriefcaseOnly ? "text-rose-300" : "text-cyan-300"
+                            }`}
+                          />
+                        )}
                       </div>
                       <div className="flex items-center gap-1">
                         {[t.previewBg, t.previewCard, t.previewBorder, t.previewAccent].map((hex, i) => (
@@ -879,6 +918,7 @@ export const SystemSettingsPage = React.forwardRef<SystemSettingsPageHandle, Pro
         {activeTab === "keys" && (
           <KeysHomeTab
             standaloneAlpha={standaloneAlpha}
+            standaloneBriefcase={isBriefcaseOnly}
             geminiConfigured={settings.gemini_api_key_configured}
             geminiMasked={settings.gemini_api_key_masked}
             newGeminiKey={newGeminiKey}
@@ -931,15 +971,22 @@ export const SystemSettingsPage = React.forwardRef<SystemSettingsPageHandle, Pro
           />
         )}
 
-        {activeTab === "server" && <ServerTab standaloneAlpha={standaloneAlpha} />}
+        {activeTab === "server" && (
+          <ServerTab
+            standaloneAlpha={standaloneAlpha}
+            standaloneBriefcase={isBriefcaseOnly}
+          />
+        )}
         </div>
 
-        <AlphaPinModal
-          open={pinModalOpen}
-          pinEnabled={Boolean(alphaLock?.enabled)}
-          onClose={() => setPinModalOpen(false)}
-          onSavedToast={showPinToast}
-        />
+        {!isBriefcaseOnly && (
+          <AlphaPinModal
+            open={pinModalOpen}
+            pinEnabled={Boolean(alphaLock?.enabled)}
+            onClose={() => setPinModalOpen(false)}
+            onSavedToast={showPinToast}
+          />
+        )}
       </div>
     );
   }

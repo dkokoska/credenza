@@ -1,10 +1,17 @@
 import React, { useState } from "react";
-import { AlertTriangle, Cloud, Cpu, RefreshCw, Sparkles } from "lucide-react";
+import { AlertTriangle, Check, Cloud, Copy, Cpu, Download, Printer, RefreshCw, Sparkles } from "lucide-react";
 import { alertBadgeStyle, formatRelativeTime } from "../api";
-import type { SitRepResponse } from "../types";
+import {
+  buildSitRepFilename,
+  downloadTextFile,
+  formatSitRepMarkdown,
+  printReportHtml,
+} from "../exportBriefs";
+import type { SitRepResponse, TheaterSummary } from "../types";
 
 interface Props {
   theaterName: string;
+  theaterSummary?: TheaterSummary | null;
   sitrep: SitRepResponse | null | undefined;
   hasGeminiKey: boolean;
   loading: boolean;
@@ -15,6 +22,7 @@ interface Props {
 
 export const SitRepCard: React.FC<Props> = ({
   theaterName,
+  theaterSummary = null,
   sitrep,
   hasGeminiKey,
   loading,
@@ -23,6 +31,7 @@ export const SitRepCard: React.FC<Props> = ({
   onGenerate,
 }) => {
   const [localOnly, setLocalOnly] = useState(false);
+  const [copiedMd, setCopiedMd] = useState(false);
   const intelMs = intelUpdatedAt ? Date.parse(intelUpdatedAt) : NaN;
   const genMs = sitrep?.generated_at ? Date.parse(sitrep.generated_at) : NaN;
   const hasNewerIntel =
@@ -66,6 +75,47 @@ export const SitRepCard: React.FC<Props> = ({
               <span className="px-2.5 py-0.5 rounded-md bg-slate-800 border border-slate-700 text-[11px] text-slate-300 font-medium">
                 {sitrep.escalation_trajectory}
               </span>
+              <button
+                type="button"
+                title="Copy SitRep as Markdown"
+                onClick={() => {
+                  const md = formatSitRepMarkdown(sitrep, theaterSummary);
+                  navigator.clipboard?.writeText(md).then(() => {
+                    setCopiedMd(true);
+                    window.setTimeout(() => setCopiedMd(false), 1800);
+                  }).catch(() => {});
+                }}
+                className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[11px] text-slate-200"
+              >
+                {copiedMd ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+              </button>
+              <button
+                type="button"
+                title="Download SitRep Markdown (.md)"
+                onClick={() =>
+                  downloadTextFile(
+                    buildSitRepFilename(sitrep.theater_name || theaterName),
+                    formatSitRepMarkdown(sitrep, theaterSummary)
+                  )
+                }
+                className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[11px] text-slate-200"
+              >
+                <Download className="w-3 h-3" />
+                <span className="hidden sm:inline">.md</span>
+              </button>
+              <button
+                type="button"
+                title="Print / Save PDF"
+                onClick={() =>
+                  printReportHtml(
+                    `${sitrep.theater_name || theaterName} SitRep`,
+                    formatSitRepMarkdown(sitrep, theaterSummary)
+                  )
+                }
+                className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[11px] text-slate-200"
+              >
+                <Printer className="w-3 h-3" />
+              </button>
             </>
           )}
 

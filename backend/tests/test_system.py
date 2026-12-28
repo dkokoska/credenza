@@ -45,7 +45,7 @@ def test_system_settings_defaults_and_updates(system_client):
     assert body["enabled_apps"]["watchroom"] is True
     assert body["background_jobs"]["stocks_watchlist_refresh"] is True
     plugins = discover_app_plugins()
-    expected_apps = {"stocks", "baseball", "chef", "sitroom", "watchroom", "trips", "games", "sidequest", "photos"} | {
+    expected_apps = {"stocks", "baseball", "chef", "sitroom", "watchroom", "reel", "trips", "games", "sidequest", "photos"} | {
         p.app_id for p in plugins
     }
     expected_jobs = {
@@ -62,6 +62,7 @@ def test_system_settings_defaults_and_updates(system_client):
         "photos_local_faces",
         "chef_local_photo_painter",
         "metis_proactive_pulse",
+        "metis_memory_consolidation",
     }
     for plugin in plugins:
         if plugin.app_definition is not None:
@@ -156,7 +157,7 @@ def test_system_settings_defaults_and_updates(system_client):
 def test_system_settings_forbids_disabling_all_apps(system_client):
     _, client = system_client
 
-    disabled_apps = {"stocks": False, "baseball": False, "chef": False, "sitroom": False, "watchroom": False, "trips": False, "games": False, "sidequest": False, "photos": False}
+    disabled_apps = {"stocks": False, "baseball": False, "chef": False, "sitroom": False, "watchroom": False, "reel": False, "trips": False, "games": False, "sidequest": False, "photos": False}
     for plugin in discover_app_plugins():
         disabled_apps[plugin.app_id] = False
     r_bad = client.put(
@@ -1673,7 +1674,7 @@ def test_app_categories_and_scheduler_lane_isolation_serialization(system_client
     assert s_resp.status_code == 200, s_resp.text
     s_data = s_resp.json()
     plugins = discover_app_plugins()
-    assert len(s_data["registered_apps"]) == 9 + len(plugins)
+    assert len(s_data["registered_apps"]) == 10 + len(plugins)
     for app_meta in s_data["registered_apps"]:
         assert app_meta["category"] in ("command", "home", "play")
     app_cats = {a["id"]: a["category"] for a in s_data["registered_apps"]}
@@ -1686,6 +1687,7 @@ def test_app_categories_and_scheduler_lane_isolation_serialization(system_client
         if plugin.app_definition is not None:
             assert app_cats[plugin.app_id] == plugin.app_definition.category
     assert app_cats["watchroom"] == "home"
+    assert app_cats["reel"] == "home"
     assert app_cats["games"] == "play"
     assert app_cats["sidequest"] == "play"
     assert app_cats["trips"] == "play"

@@ -259,6 +259,15 @@ def test_standalone_alpha_metis_live_and_scheduler_scoping(tmp_path, monkeypatch
         prompt = metis_agent.build_metis_system_instruction(conn)
         assert "Alpha's dedicated AI Investment Mentor" in prompt
         assert "Sidequest" not in prompt
+
+        # Starter memories & canned phrases strictly scoped to Alpha
+        mem_cats = {r["category"] for r in conn.execute("SELECT category FROM metis_memories").fetchall()}
+        assert "gaming" not in mem_cats, mem_cats
+        mem_titles = " ".join(r["title"] for r in conn.execute("SELECT title FROM metis_memories").fetchall())
+        assert "Sidequest" not in mem_titles and "Dual-Pension" not in mem_titles, mem_titles
+        phrase_scopes = {r["app_scope"] for r in conn.execute("SELECT app_scope FROM metis_phrases").fetchall()}
+        assert "briefcase" not in phrase_scopes and "chef" not in phrase_scopes, phrase_scopes
+        assert "alpha" in phrase_scopes, phrase_scopes
     finally:
         conn.close()
 

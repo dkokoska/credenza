@@ -1,23 +1,28 @@
-import React, { useRef, useState } from "react";
+import React, { Suspense, useEffect, useState } from "react";
 import {
-  Bell,
-  BellOff,
   Cloud,
   Droplets,
   Gauge,
   MapPin,
-  Pause,
-  Play,
   RefreshCw,
-  RotateCcw,
   Sun,
   Sunrise,
-  Timer as TimerIcon,
   Wind,
 } from "lucide-react";
+import { metisApi } from "../metis/api";
+import type { MetisController } from "../metis/useMetisController";
+import type { MetisMoodEngine } from "../metis/useMetisMoodEngine";
+import { MetisMoodBar } from "../components/MetisMoodBar";
+import { MetisAstrolabeOrb, MetisPortraitStage, type MetisMood } from "./../components/MetisPresence";
 import type { DeskWeatherResponse } from "../types";
 import type { DeskTheme } from "./deskThemes";
-import { WeatherIcon, formatTimerMs } from "./deskUtils";
+import { WeatherIcon } from "./deskUtils";
+
+const Metis3DStage = React.lazy(() =>
+  import("../components/Metis3DStage").then((m) => ({ default: m.Metis3DStage }))
+);
+
+export type DeskLeftPaneMode = "metis" | "weather";
 
 function fmtIsoShortTime(iso?: string | null): string {
   if (!iso) return "—";
@@ -48,260 +53,268 @@ function uvLabel(uv?: number | null): string {
 
 interface DeskClockWeatherCardProps {
   theme: DeskTheme;
-  remainingMs: number;
-  timerRunning: boolean;
-  timerDone: boolean;
-  timerMuted: boolean;
-  timerLabel: string;
-  timerPct?: number;
-  timerDurationSec: number;
-  onToggleMute: () => void;
-  onScrubTimerMinutes: (minutes: number) => void;
-  onToggleTimerRun: () => void;
-  onResetTimer: () => void;
+  paneMode: DeskLeftPaneMode;
+  onChangePaneMode: (mode: DeskLeftPaneMode) => void;
+  metisController: MetisController;
   weather: DeskWeatherResponse | null;
   weatherLoading: boolean;
   weatherError: string | null;
   onRefreshWeather: () => void;
+  moodEngine?: MetisMoodEngine;
+  onNavigateHash?: (hash: string) => void;
+  onOpenDebateHash?: (hash: string) => void;
 }
 
 export const DeskClockWeatherCard: React.FC<DeskClockWeatherCardProps> = ({
   theme,
-  remainingMs,
-  timerRunning,
-  timerDone,
-  timerMuted,
-  timerLabel,
-  timerDurationSec,
-  onToggleMute,
-  onScrubTimerMinutes,
-  onToggleTimerRun,
-  onResetTimer,
+  paneMode,
+  onChangePaneMode,
+  metisController,
   weather,
   weatherLoading,
   weatherError,
   onRefreshWeather,
+  moodEngine,
+  onNavigateHash,
+  onOpenDebateHash,
 }) => {
-  const [dragMin, setDragMin] = useState<number | null>(null);
-  const dragMinRef = useRef<number | null>(null);
-  const dragMaxRef = useRef<number | null>(null);
-  const pointerActiveRef = useRef<boolean>(false);
+  const [avatarMode, setAvatarMode] = useState<"3d" | "portrait" | "orb" | "hybrid">("3d");
+  const [vrmVersion, setVrmVersion] = useState(0);
 
-  const currentMin = Math.max(remainingMs / 60_000, timerDurationSec / 60);
-  const computedMaxMin = Math.min(999, Math.max(60, Math.ceil((currentMin + 1) / 30) * 30));
-  const activeMaxMin = dragMaxRef.current ?? computedMaxMin;
-  const displayMs = dragMin !== null ? dragMin * 60_000 : remainingMs;
-  const sliderValueMin =
-    dragMin !== null ? dragMin : Math.min(activeMaxMin, Math.max(0, Math.round(remainingMs / 60_000)));
-  const barFillPct =
-    activeMaxMin > 0
-      ? Math.min(
-          100,
-          Math.max(0, ((dragMin !== null ? dragMin : remainingMs / 60_000) / activeMaxMin) * 100)
-        )
-      : 0;
+  useEffect(() => {
+    let active = true;
+    const syncConfig = () => {
+      void metisApi
+        .getConfig()
+        .then((cfg) => {
+          if (!active) return;
+          const m = cfg?.avatar_mode;
+          if (m === "3d" || m === "portrait" || m === "orb" || m === "hybrid") {
+            setAvatarMode(m);
+          } else {
+            setAvatarMode("3d");
+          }
+        })
+        .catch(() => {
+          // non-fatal
+        });
+    };
+    syncConfig();
+    const onConfigUpdated = () => syncConfig();
+    const onVrmUpdated = () => setVrmVersion((v) => v + 1);
+    window.addEventListener("metis-config-updated", onConfigUpdated);
+    window.addEventListener("metis-vrm-updated", onVrmUpdated);
+    return () => {
+      active = false;
+      window.removeEventListener("metis-config-updated", onConfigUpdated);
+      window.removeEventListener("metis-vrm-updated", onVrmUpdated);
+    };
+  }, []);
 
-  const commitDrag = () => {
-    if (!pointerActiveRef.current) return;
-    pointerActiveRef.current = false;
-    const finalMin = dragMinRef.current;
-    dragMinRef.current = null;
-    dragMaxRef.current = null;
-    setDragMin(null);
-    if (finalMin !== null) {
-      onScrubTimerMinutes(finalMin);
-    }
-  };
+  const metisIsSpeaking =
+    metisController.liveStatus === "speaking" ||
+    (metisController.ttsSpeaking && metisController.activeAudioSpeaker !== "opponent");
+  const opponentIsSpeaking =
+    metisController.ttsSpeaking && metisController.activeAudioSpeaker === "opponent";
 
-  const scaleTicks =
-    activeMaxMin === 60
-      ? [1, 15, 30, 45, 60]
-      : [
-          1,
-          Math.round(activeMaxMin * 0.25),
-          Math.round(activeMaxMin * 0.5),
-          Math.round(activeMaxMin * 0.75),
-          activeMaxMin,
-        ];
+  const currentMood: MetisMood =
+    metisIsSpeaking
+      ? "speaking"
+      : opponentIsSpeaking ||
+        metisController.liveStatus === "listening" ||
+        metisController.wakeListening ||
+        metisController.tabListenActive
+      ? "listening"
+      : metisController.chatLoading || Boolean(metisController.streamStatus)
+      ? "thinking"
+      : metisController.inQuietHours
+      ? "sleeping"
+      : "idle";
+
+  const statusLabel =
+    metisIsSpeaking
+      ? "Speaking"
+      : opponentIsSpeaking
+      ? "Listening"
+      : metisController.liveStatus === "listening"
+      ? "Live Mic"
+      : metisController.tabListenActive
+      ? "Listening"
+      : metisController.chatLoading || Boolean(metisController.streamStatus)
+      ? "Thinking…"
+      : metisController.wakeListening
+      ? "On Duty"
+      : metisController.inQuietHours
+      ? "Quiet"
+      : "Standby";
+
+  const use3dAvatar = avatarMode === "3d" || avatarMode === "hybrid";
+
   const hourlySlots = (weather?.hourly || []).slice(0, 6);
   const dailySlots = (weather?.daily || []).slice(0, 5);
   const hasHourlyPrecip = hourlySlots.some((h) => typeof h.precip_prob === "number" && h.precip_prob >= 10);
   const hasDailyPrecip = dailySlots.some((d) => typeof d.precip_prob === "number" && d.precip_prob >= 15);
+
   return (
     <section
-      className={`lg:col-span-3 ${theme.cardBg} border ${
-        timerDone
-          ? "border-amber-400 shadow-[0_0_24px_rgba(251,191,36,0.2)]"
-          : theme.borderCls
-      } rounded-2xl p-3 flex flex-col gap-2 min-h-0 overflow-y-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden`}
+      className={`lg:col-span-3 ${theme.cardBg} border ${theme.borderCls} rounded-2xl flex flex-col min-h-0 overflow-hidden`}
     >
-      {/* TOP: COMPACT EDITABLE QUICK TIMER (0-999m) */}
-      <div className="space-y-1">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-1.5 min-w-0">
-            <div className="inline-flex items-center gap-1.5 text-sm font-bold uppercase tracking-wider shrink-0 text-amber-300">
-              <TimerIcon className="w-4 h-4" /> Timer
-            </div>
-            {timerLabel && (
-              <span className={`px-2 py-0.5 rounded-md border text-xs font-semibold truncate max-w-[140px] ${theme.badgeCls}`}>
-                {timerLabel}
-              </span>
-            )}
-          </div>
-          <div className="flex items-center gap-1.5">
-            {timerDone && (
-              <span className="px-2 py-0.5 rounded border text-xs font-bold animate-pulse bg-amber-500/20 border-amber-400/50 text-amber-200">
-                Time&apos;s Up!
-              </span>
-            )}
-            <button
-              type="button"
-              onClick={onToggleMute}
-              className={`p-1 rounded border ${
-                timerMuted ? `${theme.badgeCls} ${theme.textMuted}` : `${theme.badgeCls} text-amber-400`
-              }`}
-              title={timerMuted ? "Unmute completion chime" : "Mute completion chime"}
-            >
-              {timerMuted ? <BellOff className="w-4 h-4" /> : <Bell className="w-4 h-4" />}
-            </button>
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div
-            className={`text-3xl font-black tracking-tight tabular-nums leading-none ${
-              timerDone && dragMin === null
-                ? "text-amber-300 animate-pulse"
-                : timerRunning
-                ? theme.posText
-                : theme.textPrimary
+      {/* Compact Metis | Weather Tab Bar */}
+      <div className={`shrink-0 flex items-center justify-between gap-2 px-3 py-2 border-b ${theme.dividerCls}`}>
+        <div
+          className={`inline-flex items-center rounded-lg p-0.5 border ${theme.borderCls} bg-black/25 gap-0.5 text-xs`}
+        >
+          <button
+            type="button"
+            onClick={() => onChangePaneMode("metis")}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md font-semibold transition ${
+              paneMode === "metis"
+                ? "bg-amber-500/20 text-amber-200"
+                : `${theme.textMuted} hover:text-white`
             }`}
           >
-            {formatTimerMs(displayMs)}
-          </div>
-
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={onToggleTimerRun}
-              className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-sm font-bold shadow transition ${
-                timerRunning
-                  ? "bg-amber-500 hover:bg-amber-400 text-slate-950"
-                  : "bg-emerald-500 hover:bg-emerald-400 text-slate-950"
+            <span
+              className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                currentMood === "speaking"
+                  ? "bg-[#d4a853] animate-pulse"
+                  : currentMood === "listening"
+                  ? "bg-[#38bdf8] animate-pulse"
+                  : currentMood === "thinking"
+                  ? "bg-violet-400 animate-ping"
+                  : currentMood === "sleeping"
+                  ? "bg-slate-600"
+                  : "bg-emerald-400/85"
               }`}
-            >
-              {timerRunning ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
-              {timerRunning ? "Pause" : "Start"}
-            </button>
-            <button
-              type="button"
-              onClick={onResetTimer}
-              title="Reset timer"
-              className={`p-1.5 rounded-lg border ${theme.badgeCls}`}
-            >
-              <RotateCcw className="w-4 h-4" />
-            </button>
-          </div>
-        </div>
-
-        <div className="space-y-0.5">
-          <div
-            className="relative h-4 flex items-center group cursor-ew-resize select-none"
-            title="Drag or click bar to set or extend timer minutes"
+            />
+            Metis
+          </button>
+          <button
+            type="button"
+            onClick={() => onChangePaneMode("weather")}
+            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md font-semibold transition ${
+              paneMode === "weather"
+                ? "bg-sky-500/20 text-sky-200"
+                : `${theme.textMuted} hover:text-white`
+            }`}
           >
-            <div className="w-full h-2.5 rounded-full bg-slate-950/90 border border-slate-800/80 overflow-hidden">
-              <div
-                className={`h-full rounded-full ${dragMin === null ? "transition-all duration-150" : "transition-none"} ${
-                  timerDone && dragMin === null
-                    ? "bg-amber-400"
-                    : timerRunning
-                    ? "bg-emerald-400"
-                    : "bg-cyan-400"
-                }`}
-                style={{ width: `${barFillPct}%` }}
-              />
-            </div>
-            <div
-              className={`pointer-events-none absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-4 h-4 rounded-full border-2 border-slate-950 shadow-lg transition-transform ${
-                dragMin !== null ? "scale-125" : "group-hover:scale-110"
-              } ${
-                timerDone && dragMin === null
-                  ? "bg-amber-400"
-                  : timerRunning
-                  ? "bg-emerald-400"
-                  : "bg-cyan-400"
-              }`}
-              style={{ left: `${barFillPct}%` }}
-            />
-            <input
-              type="range"
-              min={1}
-              max={activeMaxMin}
-              step={1}
-              value={Math.max(1, sliderValueMin)}
-              aria-label="Adjust timer minutes"
-              onPointerDown={() => {
-                pointerActiveRef.current = true;
-                dragMaxRef.current = computedMaxMin;
-                dragMinRef.current = null;
-              }}
-              onChange={(e) => {
-                const val = Math.max(1, Math.min(999, Math.round(Number(e.target.value))));
-                if (pointerActiveRef.current) {
-                  dragMinRef.current = val;
-                  setDragMin(val);
-                } else {
-                  onScrubTimerMinutes(val);
-                }
-              }}
-              onPointerUp={commitDrag}
-              onPointerCancel={commitDrag}
-              onBlur={commitDrag}
-              className="absolute inset-0 w-full h-full opacity-0 cursor-ew-resize"
-            />
-          </div>
-          <div className={`flex items-center justify-between text-[11px] font-semibold tabular-nums px-0.5 ${theme.textSecondary}`}>
-            {scaleTicks.map((m) => (
-              <button
-                key={m}
-                type="button"
-                onClick={() => onScrubTimerMinutes(m)}
-                title={`Set timer to ${m}m`}
-                className="hover:text-cyan-300 transition"
-              >
-                {m}m
-              </button>
-            ))}
-          </div>
+            <Cloud className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+            Weather
+            {typeof weather?.temp_f === "number" && (
+              <span className="tabular-nums opacity-85">{Math.round(weather.temp_f)}°</span>
+            )}
+          </button>
         </div>
+
+        {paneMode === "metis" ? (
+          <span
+            className={`rounded-full border px-2 py-0.5 text-[10.5px] font-semibold whitespace-nowrap shrink-0 ${
+              currentMood === "speaking"
+                ? "bg-amber-500/20 border-amber-500/45 text-amber-200 animate-pulse"
+                : currentMood === "listening"
+                ? "bg-cyan-500/15 border-cyan-500/40 text-cyan-300"
+                : currentMood === "thinking"
+                ? "bg-violet-500/20 border-violet-500/40 text-violet-200"
+                : `${theme.badgeCls} ${theme.textMuted}`
+            }`}
+          >
+            {statusLabel}
+          </span>
+        ) : (
+          <button
+            type="button"
+            onClick={onRefreshWeather}
+            title="Refresh local weather"
+            className={`p-1 rounded border text-xs shrink-0 ${theme.badgeCls}`}
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${weatherLoading ? "animate-spin" : ""}`} />
+          </button>
+        )}
       </div>
 
-      {/* BOTTOM: CURRENT-LOCATION WEATHER (EXPANDED TO FILL HEIGHT) */}
-      <div className={`pt-2 border-t ${theme.dividerCls} flex-1 flex flex-col justify-between gap-1.5`}>
-        <div className="flex items-center justify-between gap-2">
-          <div className={`inline-flex items-center gap-1.5 text-base 2xl:text-lg font-bold uppercase tracking-wider min-w-0 ${theme.accentText}`}>
-            <MapPin className="w-4 h-4 shrink-0" />
-            <span className="truncate">{weather?.location_label || "Current Location"}</span>
-          </div>
-          <div className="flex items-center gap-2 shrink-0">
-            {dailySlots[0] && typeof dailySlots[0].temp_max_f === "number" && (
-              <span className={`text-base 2xl:text-lg font-extrabold tabular-nums ${theme.textPrimary}`}>
-                H {Math.round(dailySlots[0].temp_max_f)}° <span className={theme.textMuted}>·</span> L{" "}
-                {typeof dailySlots[0].temp_min_f === "number"
-                  ? `${Math.round(dailySlots[0].temp_min_f)}°`
-                  : "--"}
-              </span>
+      {/* Body */}
+      <div className="flex-1 min-h-0 flex flex-col">
+        {paneMode === "metis" ? (
+          <div className="flex-1 min-h-0 flex flex-col bg-[#060a14] overflow-hidden">
+          <div
+            className={`relative flex-1 min-h-0 w-full overflow-hidden bg-[#060a14] transition-shadow duration-500 ${
+              currentMood === "speaking"
+                ? "shadow-[inset_0_0_48px_rgba(212,168,83,0.18)]"
+                : currentMood === "listening"
+                ? "shadow-[inset_0_0_48px_rgba(56,189,248,0.18)]"
+                : currentMood === "thinking"
+                ? "shadow-[inset_0_0_40px_rgba(139,92,246,0.14)]"
+                : ""
+            }`}
+          >
+            {avatarMode === "orb" ? (
+              <div className="h-full w-full flex items-center justify-center">
+                <MetisAstrolabeOrb
+                  mood={currentMood}
+                  size={168}
+                  getAudioEnergy={metisController.getAudioEnergy}
+                />
+              </div>
+            ) : use3dAvatar ? (
+              <Suspense
+                fallback={
+                  <MetisPortraitStage
+                    mood={currentMood}
+                    ambientMood={moodEngine?.mood}
+                    backdropMode
+                    statusLabel={metisController.streamStatus || undefined}
+                    getAudioEnergy={metisController.getAudioEnergy}
+                    className="h-full w-full"
+                  />
+                }
+              >
+                <Metis3DStage
+                  mood={currentMood}
+                  ambientMood={moodEngine?.mood}
+                  backdropMode
+                  vrmVersion={vrmVersion}
+                  statusLabel={metisController.streamStatus || undefined}
+                  getAudioEnergy={metisController.getAudioEnergy}
+                  activeTtsEngine={metisController.lastTtsEngine}
+                  className="h-full w-full"
+                />
+              </Suspense>
+            ) : (
+              <MetisPortraitStage
+                mood={currentMood}
+                ambientMood={moodEngine?.mood}
+                backdropMode
+                statusLabel={metisController.streamStatus || undefined}
+                getAudioEnergy={metisController.getAudioEnergy}
+                className="h-full w-full"
+              />
             )}
-            <button
-              type="button"
-              onClick={onRefreshWeather}
-              title="Refresh local weather"
-              className={`p-1 rounded border text-xs ${theme.badgeCls}`}
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${weatherLoading ? "animate-spin" : ""}`} />
-            </button>
+            <div className="pointer-events-none absolute inset-x-0 bottom-0 h-16 bg-gradient-to-t from-[#060a14]/65 via-transparent to-transparent" />
           </div>
-        </div>
+          {moodEngine && (
+            <MetisMoodBar
+              engine={moodEngine}
+              compact
+              onNavigateHash={onNavigateHash}
+              onOpenDebateHash={onOpenDebateHash}
+            />
+          )}
+          </div>
+        ) : (
+          <div className="flex-1 min-h-0 overflow-y-auto p-3.5 pt-2.5 flex flex-col justify-between gap-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+            <div className="flex items-center justify-between gap-2">
+              <div className={`inline-flex items-center gap-1.5 text-base 2xl:text-lg font-bold uppercase tracking-wider min-w-0 ${theme.accentText}`}>
+                <MapPin className="w-4 h-4 shrink-0" />
+                <span className="truncate">{weather?.location_label || "Current Location"}</span>
+              </div>
+              {dailySlots[0] && typeof dailySlots[0].temp_max_f === "number" && (
+                <span className={`text-base 2xl:text-lg font-extrabold tabular-nums shrink-0 ${theme.textPrimary}`}>
+                  H {Math.round(dailySlots[0].temp_max_f)}° <span className={theme.textMuted}>·</span> L{" "}
+                  {typeof dailySlots[0].temp_min_f === "number"
+                    ? `${Math.round(dailySlots[0].temp_min_f)}°`
+                    : "--"}
+                </span>
+              )}
+            </div>
 
         {weatherLoading && !weather ? (
           <div className={`py-4 text-center text-base ${theme.textMuted}`}>Detecting location &amp; weather...</div>
@@ -318,18 +331,18 @@ export const DeskClockWeatherCard: React.FC<DeskClockWeatherCardProps> = ({
           </div>
         ) : weather ? (
           <>
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-3 min-w-0">
-                <WeatherIcon code={weather.weather_code} isDay={weather.is_day} className="w-14 h-14 shrink-0" />
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <WeatherIcon code={weather.weather_code} isDay={weather.is_day} className="w-12 h-12 2xl:w-14 2xl:h-14 shrink-0" />
                 <div className="min-w-0">
                   <div className={`text-4xl 2xl:text-5xl font-black tabular-nums leading-none ${theme.textPrimary}`}>
                     {Math.round(weather.temp_f)}°F
                   </div>
-                  <div className={`text-lg 2xl:text-xl font-semibold mt-0.5 truncate ${theme.accentText}`}>{weather.condition}</div>
+                  <div className={`text-base 2xl:text-lg font-semibold mt-0.5 truncate ${theme.accentText}`}>{weather.condition}</div>
                 </div>
               </div>
 
-              <div className={`text-right text-base leading-snug space-y-0.5 tabular-nums shrink-0 ${theme.textSecondary}`}>
+              <div className={`text-right text-sm 2xl:text-base leading-snug space-y-0.5 tabular-nums shrink-0 ${theme.textSecondary}`}>
                 {typeof weather.feels_like_f === "number" && (
                   <div>
                     Feels <span className={`font-bold ${theme.textPrimary}`}>{Math.round(weather.feels_like_f)}°</span>
@@ -357,7 +370,7 @@ export const DeskClockWeatherCard: React.FC<DeskClockWeatherCardProps> = ({
             </div>
 
             {/* 2x3 Borderless Telemetry Ledger */}
-            <div className={`grid grid-cols-2 gap-x-5 gap-y-1 pt-1.5 border-t ${theme.dividerCls} tabular-nums`}>
+            <div className={`grid grid-cols-2 gap-x-5 gap-y-2 pt-2.5 border-t ${theme.dividerCls} tabular-nums`}>
               <div className="flex items-center justify-between gap-2">
                 <span className={`text-sm font-semibold ${theme.textSecondary}`}>Rain</span>
                 <span className={`text-base font-bold ${theme.textPrimary}`}>
@@ -407,15 +420,15 @@ export const DeskClockWeatherCard: React.FC<DeskClockWeatherCardProps> = ({
 
             {/* Next 12H Strip */}
             {hourlySlots.length > 0 && (
-              <div className={`grid grid-cols-6 gap-1 pt-1.5 border-t ${theme.dividerCls} tabular-nums`}>
+              <div className={`grid grid-cols-6 gap-1 pt-2.5 border-t ${theme.dividerCls} tabular-nums`}>
                 {hourlySlots.map((h) => (
                   <div
                     key={h.time}
-                    className="py-0.5 text-center space-y-0.5"
+                    className="py-1 text-center space-y-0.5"
                     title={`${fmtIsoShortTime(h.time)} · ${h.condition}${typeof h.precip_prob === "number" ? ` · ${h.precip_prob}% precip` : ""}`}
                   >
                     <div className={`text-xs 2xl:text-sm font-bold ${theme.textSecondary}`}>{fmtIsoHourLabel(h.time)}</div>
-                    <WeatherIcon code={h.weather_code} isDay={weather.is_day} className="w-6 h-6 mx-auto" />
+                    <WeatherIcon code={h.weather_code} isDay={weather.is_day} className="w-7 h-7 mx-auto" />
                     <div className={`text-base font-bold leading-tight ${theme.textPrimary}`}>
                       {typeof h.temp_f === "number" ? `${Math.round(h.temp_f)}°` : "--"}
                     </div>
@@ -431,7 +444,7 @@ export const DeskClockWeatherCard: React.FC<DeskClockWeatherCardProps> = ({
 
             {/* 5-Day Forecast Strip */}
             <div
-              className={`grid gap-1 pt-1.5 border-t ${theme.dividerCls} ${
+              className={`grid gap-1 pt-2.5 border-t ${theme.dividerCls} ${
                 dailySlots.length === 5 ? "grid-cols-5" : "grid-cols-4"
               }`}
             >
@@ -443,7 +456,7 @@ export const DeskClockWeatherCard: React.FC<DeskClockWeatherCardProps> = ({
                 return (
                   <div
                     key={d.date}
-                    className="py-0.5 text-center space-y-0.5"
+                    className="py-1 text-center space-y-0.5"
                     title={`${d.condition}${typeof d.precip_prob === "number" ? ` · ${d.precip_prob}% precip` : ""}${typeof d.wind_max_mph === "number" ? ` · Wind ${Math.round(d.wind_max_mph)} mph` : ""}`}
                   >
                     <div
@@ -453,7 +466,7 @@ export const DeskClockWeatherCard: React.FC<DeskClockWeatherCardProps> = ({
                     >
                       {lbl}
                     </div>
-                    <WeatherIcon code={d.weather_code} className="w-7 h-7 mx-auto" />
+                    <WeatherIcon code={d.weather_code} className="w-8 h-8 mx-auto" />
                     <div className={`text-base font-bold tabular-nums leading-tight ${theme.textPrimary}`}>
                       {typeof d.temp_max_f === "number" ? `${Math.round(d.temp_max_f)}°` : "--"}
                       <span className={`${theme.textSecondary} font-semibold`}>
@@ -471,6 +484,8 @@ export const DeskClockWeatherCard: React.FC<DeskClockWeatherCardProps> = ({
             </div>
           </>
         ) : null}
+          </div>
+        )}
       </div>
     </section>
   );

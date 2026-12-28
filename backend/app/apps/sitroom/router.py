@@ -394,6 +394,134 @@ def read_rss_feeds():
         conn.close()
 
 
+@router.get("/rss-feeds/opml")
+def export_rss_feeds_opml():
+    from collections import defaultdict
+    from xml.sax.saxutils import quoteattr
+
+    from fastapi.responses import Response
+
+    from .intel import list_rss_feeds
+
+    conn = get_connection()
+    try:
+        feeds = list_rss_feeds(conn)
+    finally:
+        conn.close()
+
+    by_theater = defaultdict(list)
+    for f in feeds:
+        th = str(f.get("theater") or "global").strip() or "global"
+        by_theater[th].append(f)
+
+    lines = [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        '<opml version="2.0">',
+        "  <head>",
+        "    <title>Briefcase OSINT RSS Feeds</title>",
+        f"    <dateCreated>{datetime.now(timezone.utc).strftime('%a, %d %b %Y %H:%M:%S GMT')}</dateCreated>",
+        "  </head>",
+        "  <body>",
+    ]
+    for th in sorted(by_theater.keys()):
+        lines.append(f"    <outline text={quoteattr(th)} title={quoteattr(th)}>")
+        for f in by_theater[th]:
+            name = str(f.get("name") or f.get("url") or "Feed")
+            url = str(f.get("url") or "")
+            cat = str(f.get("category") or "wire")
+            lines.append(
+                f"      <outline type=\"rss\" text={quoteattr(name)} title={quoteattr(name)} "
+                f"xmlUrl={quoteattr(url)} category={quoteattr(cat)} />"
+            )
+        lines.append("    </outline>")
+    lines.extend(["  </body>", "</opml>"])
+    return Response(
+        content="\n".join(lines) + "\n",
+        media_type="application/xml; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="briefcase-feeds.opml"'},
+    )
+
+
+@router.post("/rss-feeds/import-opml")
+def import_rss_feeds_opml(payload: dict):
+    import xml.etree.ElementTree as ET
+
+    from .intel import list_rss_feeds
+
+    raw_xml = str((payload or {}).get("opml_xml") or "")
+    default_theater = str((payload or {}).get("default_theater") or "global").strip() or "global"
+    if not raw_xml.strip():
+        raise HTTPException(status_code=400, detail="OPML XML payload is required.")
+    if len(raw_xml.encode("utf-8")) > 512 * 1024:
+        raise HTTPException(status_code=413, detail="OPML payload exceeds 512 KB limit.")
+    low_xml = raw_xml.lower()
+    if "<!doctype" in low_xml or "<!entity" in low_xml:
+        raise HTTPException(status_code=400, detail="Unsafe XML DTD/entity declarations are not allowed.")
+    try:
+        root = ET.fromstring(raw_xml)
+    except ET.ParseError as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid OPML XML: {exc}") from exc
+
+    body = root.find("body")
+    search_root = body if body is not None else root
+    theater_map_keys = set()
+
+    conn = get_connection()
+    added = 0
+    skipped = 0
+    rejected = 0
+    errors: List[str] = []
+    try:
+        theater_map_keys = set(get_theater_map(conn).keys())
+        existing_urls = {str(f.get("url") or "").strip().lower() for f in list_rss_feeds(conn)}
+        candidates: List[tuple[str, str, str, str]] = []
+
+        def _walk(node, inherited_theater: str) -> None:
+            for child in list(node):
+                tag = child.tag.split("}")[-1].lower()
+                if tag != "outline":
+                    continue
+                xml_url = (child.attrib.get("xmlUrl") or child.attrib.get("xmlurl") or "").strip()
+                label = (
+                    child.attrib.get("title")
+                    or child.attrib.get("text")
+                    or ""
+                ).strip()
+                if xml_url:
+                    th = inherited_theater if inherited_theater in theater_map_keys else (
+                        default_theater if default_theater in theater_map_keys else "global"
+                    )
+                    cat = (child.attrib.get("category") or "osint").strip().lower() or "osint"
+                    candidates.append((label or xml_url[:60], xml_url, th, cat))
+                else:
+                    next_th = label.lower() if label.lower() in theater_map_keys else inherited_theater
+                    _walk(child, next_th)
+
+        _walk(search_root, default_theater if default_theater in theater_map_keys else "global")
+
+        for name, url, th, cat in candidates[:100]:
+            if url.lower() in existing_urls:
+                skipped += 1
+                continue
+            try:
+                add_rss_feed(conn, name=name[:120], url=url, theater=th, category=cat)
+                existing_urls.add(url.lower())
+                added += 1
+            except Exception as exc:
+                msg = str(exc)
+                if "already exists" in msg.lower() or "unique" in msg.lower():
+                    skipped += 1
+                else:
+                    rejected += 1
+                    if len(errors) < 10:
+                        errors.append(f"{url}: {msg}")
+        if added > 0:
+            invalidate_sitroom_intel_caches()
+        return {"added": added, "skipped": skipped, "rejected": rejected, "errors": errors}
+    finally:
+        conn.close()
+
+
 @router.post("/rss-feeds", response_model=RssFeedItem)
 def create_rss_feed(payload: RssFeedCreate):
     conn = get_connection()

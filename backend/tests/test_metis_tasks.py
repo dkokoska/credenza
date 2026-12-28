@@ -309,7 +309,7 @@ def test_system_prompt_morning_brief_and_daily_briefing_rollups(tasks_client):
         mb = metis_agent.compose_executive_briefing(conn, brief_type="morning", now_utc=now)
         assert mb["tasks"]["overdue_count"] == 1
         assert mb["tasks"]["todo_count"] == 1
-        assert "Reminders:" in mb["body"]
+        assert "**Tasks & Reminders**" in mb["body"]
 
         db_payload = daily_briefing.build_daily_briefing(
             conn,

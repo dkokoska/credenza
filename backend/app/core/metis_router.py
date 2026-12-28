@@ -4,10 +4,11 @@ import base64
 from datetime import datetime, timezone
 import html
 import json
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, HTTPException, Query, Request
-from fastapi.responses import HTMLResponse, StreamingResponse
+from fastapi import APIRouter, File, HTTPException, Query, Request, UploadFile
+from fastapi.responses import FileResponse, HTMLResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 from .agent_runtime import delete_core_agent_thread, get_core_agent_thread, list_core_agent_threads
@@ -57,6 +58,38 @@ from .metis_gmail import (
     complete_gmail_oauth_callback,
     test_gmail_connection,
 )
+from .metis_listen import (
+    delete_live_transcript_pin,
+    get_listen_status,
+    list_live_transcript_pins,
+    pin_live_transcript,
+    transcribe_audio_chunk_wav,
+)
+from .metis_nooner import (
+    deliver_nooner_to_telegram,
+    ensure_nooner_audio,
+    generate_nooner_edition,
+    get_latest_nooner_payload,
+    get_nooner_edition,
+    mark_nooner_played,
+)
+from .metis_debate import (
+    continue_debate,
+    delete_saved_debate,
+    get_debate_launchers,
+    get_saved_debate,
+    list_saved_debates,
+    save_debate,
+    save_verdict_to_memory,
+    send_verdict_to_telegram,
+    start_debate,
+    verdict_debate,
+)
+from .metis_mood import (
+    evaluate_mood_heartbeat,
+    get_mood_state,
+    select_ambient_mood,
+)
 from .metis_telegram import (
     pair_latest_telegram_chat,
     probe_telegram_bot,
@@ -79,6 +112,9 @@ class MetisConfigUpdate(BaseModel):
     quiet_hours_end: Optional[int] = None
     proactive_morning_brief: Optional[bool] = None
     morning_brief_hour: Optional[int] = None
+    proactive_nooner: Optional[bool] = None
+    nooner_hour: Optional[int] = None
+    nooner_telegram_voice: Optional[bool] = None
     proactive_close_wrap: Optional[bool] = None
     close_wrap_hour: Optional[int] = None
     proactive_prebuy_alerts: Optional[bool] = None
@@ -88,6 +124,15 @@ class MetisConfigUpdate(BaseModel):
     telegram_nudge_filter: Optional[str] = None
     reply_style: Optional[str] = None
     web_search_enabled: Optional[bool] = None
+    tts_engine: Optional[str] = None
+    orpheus_url: Optional[str] = None
+    orpheus_voice: Optional[str] = None
+    tts_voice: Optional[str] = None
+    tts_speed: Optional[float] = None
+    tts_auto_speak: Optional[bool] = None
+    auto_memory_enabled: Optional[bool] = None
+    avatar_mode: Optional[str] = None
+    ambient_mood: Optional[str] = None
     gmail_enabled: Optional[bool] = None
     gmail_auth_mode: Optional[str] = None
     gmail_address: Optional[str] = None
@@ -137,6 +182,8 @@ class MetisMemoryRequest(BaseModel):
     content: str
     importance: int = Field(default=3, ge=1, le=5)
     pinned: bool = True
+    entity_tags: Optional[str] = ""
+    review_at: Optional[str] = None
 
 
 class MetisMemoryUpdate(BaseModel):
@@ -145,6 +192,30 @@ class MetisMemoryUpdate(BaseModel):
     content: Optional[str] = None
     importance: Optional[int] = Field(default=None, ge=1, le=5)
     pinned: Optional[bool] = None
+    entity_tags: Optional[str] = None
+    review_at: Optional[str] = None
+
+
+class MetisTtsRequest(BaseModel):
+    text: str = Field(..., min_length=1, max_length=4000)
+    voice: Optional[str] = None
+    speed: Optional[float] = Field(default=None, ge=0.75, le=1.35)
+    engine: Optional[str] = None
+    orpheus_url: Optional[str] = None
+    orpheus_voice: Optional[str] = None
+
+
+class MetisOrpheusProbeRequest(BaseModel):
+    url: Optional[str] = None
+
+
+class MetisMemoryConsolidateRequest(BaseModel):
+    force: bool = False
+    max_messages: int = Field(default=40, ge=5, le=80)
+
+
+class MetisDecisionReviewRequest(BaseModel):
+    next_review_at: Optional[str] = None
 
 
 class MetisActionResolveRequest(BaseModel):
@@ -222,19 +293,47 @@ class MetisPhraseUpdateRequest(BaseModel):
 
 from .metis_db import (
     _UNSET as _TASK_UNSET,
+    approve_pending_memory,
     create_phrase,
     create_task,
     delete_phrase,
     delete_task,
+    dismiss_pending_memory,
     get_task_rollup_summary,
+    list_due_decision_memories,
+    list_pending_memories,
     list_phrases,
     list_tasks,
+    mark_decision_reviewed,
     push_ui_command,
     snooze_nudge,
     snooze_task,
     update_phrase,
     update_task,
 )
+from .metis_memory import consolidate_metis_memories
+from .metis_tts import (
+    DEFAULT_ORPHEUS_URL,
+    DEFAULT_ORPHEUS_VOICE,
+    DEFAULT_TTS_VOICE,
+    get_tts_status,
+    probe_orpheus_endpoint,
+    synthesize_metis_speech_with_meta,
+)
+
+_VRM_DIR = Path(__file__).resolve().parent.parent.parent / "data" / "metis_avatar"
+_VRM_PATH = _VRM_DIR / "custom.vrm"
+_VRM_MAX_BYTES = 60 * 1024 * 1024
+
+
+def _vrm_status_payload() -> Dict[str, Any]:
+    if _VRM_PATH.is_file():
+        return {
+            "has_custom_vrm": True,
+            "size_bytes": _VRM_PATH.stat().st_size,
+            "url": "/api/metis/avatar/vrm",
+        }
+    return {"has_custom_vrm": False, "size_bytes": 0, "url": None}
 from .metis_agent import check_and_notify_due_tasks
 
 
@@ -312,12 +411,17 @@ def get_metis_state(after_cmd_seq: int = Query(default=0, ge=0)):
         if not is_alpha_unlocked_in_context():
             pending = [p for p in pending if p.get("action_type") not in ALPHA_LOCKED_ACTION_TYPES]
             nudges = [n for n in nudges if n.get("category") not in ALPHA_LOCKED_NUDGE_CATEGORIES]
-        memories = list_memories(conn, limit=30)
+        memories = list_memories(conn, status="active", limit=60)
+        pending_memories = list_pending_memories(conn, limit=30)
+        due_decisions = list_due_decision_memories(conn, limit=10)
         tasks = list_tasks(conn, status="all", limit=80)
         phrases = list_phrases(conn)
         active_game = public_game_view(get_active_game_session(conn))
+        mood_state = get_mood_state(conn)
         return {
             "config": mask_metis_config(cfg),
+            "ambient_mood": mood_state["mood"],
+            "latest_mood_drop": mood_state["latest"],
             "in_quiet_hours": is_in_quiet_hours(cfg),
             "timer": timer,
             "desk_pad": get_desk_pad(conn),
@@ -326,6 +430,10 @@ def get_metis_state(after_cmd_seq: int = Query(default=0, ge=0)):
             "nudges": nudges,
             "unread_nudge_count": sum(1 for n in nudges if not n["read"]),
             "memories": memories,
+            "pending_memories": pending_memories,
+            "pending_memory_count": len(pending_memories),
+            "due_decisions": due_decisions,
+            "tts_status": get_tts_status(),
             "tasks": tasks,
             "task_summary": get_task_rollup_summary(conn),
             "open_task_count": sum(1 for t in tasks if t.get("status") == "open"),
@@ -630,11 +738,161 @@ def metis_delete_thread(thread_id: int):
         conn.close()
 
 
+@router.get("/tts/voices")
+def metis_tts_voices():
+    return get_tts_status()
+
+
+@router.post("/tts/orpheus/probe")
+def metis_orpheus_probe(payload: MetisOrpheusProbeRequest):
+    conn = get_connection()
+    try:
+        cfg = get_metis_config(conn)
+        url = (payload.url if payload.url is not None else str(cfg.get("orpheus_url") or DEFAULT_ORPHEUS_URL)).strip()
+    finally:
+        conn.close()
+    return probe_orpheus_endpoint(url)
+
+
+@router.post("/tts")
+def metis_tts_synthesize(payload: MetisTtsRequest):
+    conn = get_connection()
+    try:
+        cfg = get_metis_config(conn)
+        voice = payload.voice or str(cfg.get("tts_voice") or DEFAULT_TTS_VOICE)
+        speed = payload.speed if payload.speed is not None else float(cfg.get("tts_speed") or 1.0)
+        engine = payload.engine or str(cfg.get("tts_engine") or "auto")
+        orpheus_url = (
+            payload.orpheus_url
+            if payload.orpheus_url is not None
+            else str(cfg.get("orpheus_url") or "")
+        )
+        orpheus_voice = payload.orpheus_voice or str(cfg.get("orpheus_voice") or DEFAULT_ORPHEUS_VOICE)
+    finally:
+        conn.close()
+    try:
+        wav_bytes, used_engine = synthesize_metis_speech_with_meta(
+            payload.text,
+            voice=voice,
+            speed=speed,
+            engine=engine,
+            orpheus_url=orpheus_url,
+            orpheus_voice=orpheus_voice,
+        )
+        return Response(
+            content=wav_bytes,
+            media_type="audio/wav",
+            headers={"X-Metis-TTS-Engine": used_engine},
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+
+
+@router.get("/avatar/vrm/status")
+def metis_avatar_vrm_status():
+    return _vrm_status_payload()
+
+
+@router.get("/avatar/vrm")
+def metis_avatar_vrm_get():
+    if not _VRM_PATH.is_file():
+        raise HTTPException(status_code=404, detail="No custom VRM avatar uploaded.")
+    return FileResponse(path=str(_VRM_PATH), media_type="model/gltf-binary", filename="custom.vrm")
+
+
+@router.post("/avatar/vrm")
+async def metis_avatar_vrm_upload(file: UploadFile = File(...)):
+    name = (file.filename or "").lower()
+    if not name.endswith((".vrm", ".glb")):
+        raise HTTPException(status_code=400, detail="Only .vrm or .glb files are supported.")
+    data = await file.read(_VRM_MAX_BYTES + 1)
+    if len(data) > _VRM_MAX_BYTES:
+        raise HTTPException(status_code=413, detail="Avatar file exceeds 60 MB limit.")
+    if len(data) < 12 or data[:4] != b"glTF":
+        raise HTTPException(status_code=400, detail="Invalid file header (expected binary glTF/VRM).")
+    _VRM_DIR.mkdir(parents=True, exist_ok=True)
+    tmp_path = _VRM_DIR / "custom.vrm.tmp"
+    tmp_path.write_bytes(data)
+    tmp_path.replace(_VRM_PATH)
+    return _vrm_status_payload()
+
+
+@router.delete("/avatar/vrm")
+def metis_avatar_vrm_delete():
+    if _VRM_PATH.is_file():
+        _VRM_PATH.unlink()
+    return _vrm_status_payload()
+
+
 @router.get("/memories")
 def metis_list_memories(category: Optional[str] = Query(default=None), query: Optional[str] = Query(default=None)):
     conn = get_connection()
     try:
-        return {"memories": list_memories(conn, category=category, query=query, limit=100)}
+        return {
+            "memories": list_memories(conn, category=category, query=query, status="active", limit=100),
+            "pending_memories": list_pending_memories(conn, limit=30),
+            "due_decisions": list_due_decision_memories(conn, limit=10),
+        }
+    finally:
+        conn.close()
+
+
+@router.post("/memories/consolidate")
+def metis_consolidate_memories(payload: MetisMemoryConsolidateRequest):
+    conn = get_connection()
+    try:
+        return consolidate_metis_memories(
+            conn,
+            force=payload.force,
+            max_messages=payload.max_messages,
+        )
+    finally:
+        conn.close()
+
+
+@router.post("/memories/{memory_id}/approve")
+def metis_approve_memory(memory_id: int, payload: Optional[MetisMemoryUpdate] = None):
+    conn = get_connection()
+    try:
+        p = payload or MetisMemoryUpdate()
+        return approve_pending_memory(
+            conn,
+            memory_id,
+            title=p.title,
+            content=p.content,
+            category=p.category,
+            importance=p.importance,
+            pinned=p.pinned,
+            entity_tags=p.entity_tags,
+            review_at=p.review_at,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.post("/memories/{memory_id}/dismiss")
+def metis_dismiss_memory(memory_id: int):
+    conn = get_connection()
+    try:
+        return dismiss_pending_memory(conn, memory_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.post("/memories/{memory_id}/reviewed")
+def metis_mark_decision_reviewed(memory_id: int, payload: Optional[MetisDecisionReviewRequest] = None):
+    conn = get_connection()
+    try:
+        next_rev = payload.next_review_at if payload else None
+        return mark_decision_reviewed(conn, memory_id, next_review_at=next_rev)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
     finally:
         conn.close()
 
@@ -650,6 +908,8 @@ def metis_create_memory(payload: MetisMemoryRequest):
             content=payload.content,
             importance=payload.importance,
             pinned=payload.pinned,
+            entity_tags=payload.entity_tags or "",
+            review_at=payload.review_at,
             source="user",
         )
     except ValueError as exc:
@@ -670,6 +930,8 @@ def metis_update_memory(memory_id: int, payload: MetisMemoryUpdate):
             content=payload.content,
             importance=payload.importance,
             pinned=payload.pinned,
+            entity_tags=payload.entity_tags,
+            review_at=payload.review_at,
         )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
@@ -1001,6 +1263,428 @@ def metis_manage_desk_pad(payload: MetisDeskPadRequest):
         conn.close()
 
 
+class MetisListenTranscribeRequest(BaseModel):
+    audio_wav_b64: str
+
+
+class MetisListenPinRequest(BaseModel):
+    title: str = ""
+    source_label: str = ""
+    transcript: str
+    edition_date: Optional[str] = None
+
+
+@router.get("/listen/status")
+def metis_listen_status():
+    return get_listen_status()
+
+
+@router.post("/listen/transcribe")
+def metis_listen_transcribe(payload: MetisListenTranscribeRequest):
+    raw_b64 = (payload.audio_wav_b64 or "").strip()
+    if "," in raw_b64 and raw_b64.lower().startswith("data:"):
+        raw_b64 = raw_b64.split(",", 1)[1].strip()
+    if not raw_b64:
+        raise HTTPException(status_code=400, detail="audio_wav_b64 is required.")
+    try:
+        wav_bytes = base64.b64decode(raw_b64, validate=True)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid base64 WAV audio: {exc}") from exc
+    if len(wav_bytes) > 4_000_000:
+        raise HTTPException(status_code=413, detail="Audio chunk exceeds 4 MB limit.")
+    try:
+        return transcribe_audio_chunk_wav(wav_bytes)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+
+
+@router.get("/listen/pins")
+def metis_listen_list_pins(edition_date: Optional[str] = Query(default=None)):
+    conn = get_connection()
+    try:
+        return {"pins": list_live_transcript_pins(conn, edition_date=edition_date)}
+    finally:
+        conn.close()
+
+
+@router.post("/listen/pins")
+def metis_listen_create_pin(payload: MetisListenPinRequest):
+    conn = get_connection()
+    try:
+        return pin_live_transcript(
+            conn,
+            title=payload.title,
+            source_label=payload.source_label,
+            transcript=payload.transcript,
+            edition_date=payload.edition_date,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.delete("/listen/pins/{pin_id}")
+def metis_listen_delete_pin(pin_id: int):
+    conn = get_connection()
+    try:
+        ok = delete_live_transcript_pin(conn, pin_id)
+        if not ok:
+            raise HTTPException(status_code=404, detail="Transcript pin not found.")
+        return {"ok": True}
+    finally:
+        conn.close()
+
+
+class MetisNoonerGenerateRequest(BaseModel):
+    force: bool = False
+    deliver_telegram: bool = False
+    synthesize_audio: bool = True
+
+
+@router.get("/nooner/latest")
+def metis_nooner_latest():
+    conn = get_connection()
+    try:
+        return get_latest_nooner_payload(conn)
+    finally:
+        conn.close()
+
+
+@router.post("/nooner/generate")
+def metis_nooner_generate(payload: Optional[MetisNoonerGenerateRequest] = None):
+    body = payload or MetisNoonerGenerateRequest()
+    conn = get_connection()
+    try:
+        edition = generate_nooner_edition(
+            conn,
+            force=bool(body.force),
+            deliver_telegram=bool(body.deliver_telegram),
+            synthesize_audio=bool(body.synthesize_audio),
+        )
+        return {"edition": edition, **get_latest_nooner_payload(conn)}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.get("/nooner/{edition_date}")
+def metis_nooner_get(edition_date: str):
+    conn = get_connection()
+    try:
+        edition = get_nooner_edition(conn, edition_date)
+        if not edition:
+            raise HTTPException(status_code=404, detail=f"No Nooner edition found for {edition_date}.")
+        return edition
+    finally:
+        conn.close()
+
+
+@router.get("/nooner/{edition_date}/audio/{chapter_index}")
+def metis_nooner_audio(edition_date: str, chapter_index: str):
+    conn = get_connection()
+    try:
+        idx_arg: Optional[int] = None
+        if str(chapter_index).strip().lower() != "full":
+            try:
+                idx_arg = int(chapter_index)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail="chapter_index must be an integer or 'full'.") from exc
+        wav_bytes, used_engine, dur = ensure_nooner_audio(conn, edition_date, chapter_index=idx_arg)
+        return Response(
+            content=wav_bytes,
+            media_type="audio/wav",
+            headers={
+                "X-Metis-TTS-Engine": used_engine,
+                "X-Metis-Audio-Duration": str(dur),
+                "Cache-Control": "no-store",
+            },
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.post("/nooner/{edition_date}/played")
+def metis_nooner_mark_played(edition_date: str):
+    conn = get_connection()
+    try:
+        edition = mark_nooner_played(conn, edition_date)
+        if not edition:
+            raise HTTPException(status_code=404, detail=f"No Nooner edition found for {edition_date}.")
+        return {"edition": edition, **get_latest_nooner_payload(conn)}
+    finally:
+        conn.close()
+
+
+@router.post("/nooner/{edition_date}/send-telegram")
+def metis_nooner_send_telegram(edition_date: str):
+    conn = get_connection()
+    try:
+        edition = get_nooner_edition(conn, edition_date)
+        if not edition:
+            raise HTTPException(status_code=404, detail=f"No Nooner edition found for {edition_date}.")
+        res = deliver_nooner_to_telegram(conn, edition, silent=False)
+        if not res.get("ok"):
+            raise HTTPException(status_code=400, detail=str(res.get("skipped") or "Could not deliver to Telegram."))
+        return {**res, "edition": get_nooner_edition(conn, edition_date)}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+class MetisDebateStartRequest(BaseModel):
+    mode: str = "open"
+    topic: str = ""
+    symbol: Optional[str] = None
+    theater: Optional[str] = None
+    foil_id: Optional[str] = None
+    use_web_search: bool = False
+
+
+class MetisDebateContinueRequest(BaseModel):
+    topic: str
+    mode: str = "open"
+    foil_id: Optional[str] = None
+    metis_stance: str = "Constructive Case"
+    opponent_stance: str = ""
+    context_summary: str = ""
+    history: List[Dict[str, Any]] = Field(default_factory=list)
+    user_steer: str = ""
+
+
+class MetisDebateVerdictRequest(BaseModel):
+    topic: str
+    mode: str = "open"
+    foil_id: Optional[str] = None
+    metis_stance: str = "Constructive Case"
+    opponent_stance: str = ""
+    context_summary: str = ""
+    history: List[Dict[str, Any]] = Field(default_factory=list)
+
+
+@router.get("/debate/launchers")
+def metis_debate_launchers():
+    conn = get_connection()
+    try:
+        return get_debate_launchers(conn)
+    finally:
+        conn.close()
+
+
+@router.post("/debate/start")
+def metis_debate_start(payload: MetisDebateStartRequest):
+    conn = get_connection()
+    try:
+        return start_debate(
+            conn,
+            mode=payload.mode,
+            topic=payload.topic,
+            symbol=payload.symbol,
+            theater=payload.theater,
+            foil_id=payload.foil_id,
+            use_web_search=payload.use_web_search,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Debate generation failed: {exc}")
+    finally:
+        conn.close()
+
+
+@router.post("/debate/continue")
+def metis_debate_continue(payload: MetisDebateContinueRequest):
+    conn = get_connection()
+    try:
+        return continue_debate(
+            conn,
+            topic=payload.topic,
+            mode=payload.mode,
+            foil_id=payload.foil_id,
+            metis_stance=payload.metis_stance,
+            opponent_stance=payload.opponent_stance,
+            context_summary=payload.context_summary,
+            history=payload.history,
+            user_steer=payload.user_steer,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Debate continuation failed: {exc}")
+    finally:
+        conn.close()
+
+
+@router.post("/debate/verdict")
+def metis_debate_verdict(payload: MetisDebateVerdictRequest):
+    conn = get_connection()
+    try:
+        return verdict_debate(
+            conn,
+            topic=payload.topic,
+            mode=payload.mode,
+            foil_id=payload.foil_id,
+            metis_stance=payload.metis_stance,
+            opponent_stance=payload.opponent_stance,
+            context_summary=payload.context_summary,
+            history=payload.history,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Debate verdict failed: {exc}")
+    finally:
+        conn.close()
+
+
+class MetisDebateSaveRequest(BaseModel):
+    debate_id: Optional[int] = None
+    title: str
+    mode: str = "open"
+    topic: str
+    symbol: str = ""
+    theater: str = ""
+    foil_id: str = "contrarian"
+    metis_stance: str = "Constructive Case"
+    opponent_stance: str = ""
+    turns: List[Dict[str, Any]] = Field(default_factory=list)
+    verdict: Optional[Dict[str, Any]] = None
+    context_summary: str = ""
+    sources: List[str] = Field(default_factory=list)
+    model_used: str = ""
+
+
+class MetisDebateVerdictMemoryRequest(BaseModel):
+    debate_id: Optional[int] = None
+    title: str
+    topic: str
+    mode: str = "open"
+    foil_name: str = "Opponent"
+    verdict: Dict[str, Any]
+
+
+class MetisDebateVerdictTelegramRequest(BaseModel):
+    debate_id: Optional[int] = None
+    title: str
+    topic: str
+    foil_name: str = "Opponent"
+    metis_stance: str = "Constructive Case"
+    opponent_stance: str = "Counterpoint"
+    verdict: Dict[str, Any]
+
+
+@router.get("/debate/saved")
+def metis_debate_saved_list(limit: int = Query(default=30, ge=1, le=100)):
+    conn = get_connection()
+    try:
+        return {"debates": list_saved_debates(conn, limit=limit)}
+    finally:
+        conn.close()
+
+
+@router.get("/debate/saved/{debate_id}")
+def metis_debate_saved_get(debate_id: int):
+    conn = get_connection()
+    try:
+        item = get_saved_debate(conn, debate_id)
+        if not item:
+            raise HTTPException(status_code=404, detail="Saved debate not found.")
+        return item
+    finally:
+        conn.close()
+
+
+@router.post("/debate/saved")
+def metis_debate_saved_upsert(payload: MetisDebateSaveRequest):
+    conn = get_connection()
+    try:
+        item = save_debate(
+            conn,
+            debate_id=payload.debate_id,
+            title=payload.title,
+            mode=payload.mode,
+            topic=payload.topic,
+            symbol=payload.symbol,
+            theater=payload.theater,
+            foil_id=payload.foil_id,
+            metis_stance=payload.metis_stance,
+            opponent_stance=payload.opponent_stance,
+            turns=payload.turns,
+            verdict=payload.verdict,
+            context_summary=payload.context_summary,
+            sources=payload.sources,
+            model_used=payload.model_used,
+        )
+        return {"debate": item}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.delete("/debate/saved/{debate_id}")
+def metis_debate_saved_delete(debate_id: int):
+    conn = get_connection()
+    try:
+        ok = delete_saved_debate(conn, debate_id)
+        if not ok:
+            raise HTTPException(status_code=404, detail="Saved debate not found.")
+        return {"ok": True}
+    finally:
+        conn.close()
+
+
+@router.post("/debate/verdict/save-memory")
+def metis_debate_verdict_save_memory(payload: MetisDebateVerdictMemoryRequest):
+    conn = get_connection()
+    try:
+        return save_verdict_to_memory(
+            conn,
+            debate_id=payload.debate_id,
+            title=payload.title,
+            topic=payload.topic,
+            mode=payload.mode,
+            foil_name=payload.foil_name,
+            verdict=payload.verdict,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.post("/debate/verdict/send-telegram")
+def metis_debate_verdict_send_telegram(payload: MetisDebateVerdictTelegramRequest):
+    conn = get_connection()
+    try:
+        res = send_verdict_to_telegram(
+            conn,
+            debate_id=payload.debate_id,
+            title=payload.title,
+            topic=payload.topic,
+            foil_name=payload.foil_name,
+            metis_stance=payload.metis_stance,
+            opponent_stance=payload.opponent_stance,
+            verdict=payload.verdict,
+        )
+        if not res.get("ok"):
+            raise HTTPException(
+                status_code=400,
+                detail=str(res.get("skipped") or "Could not send verdict to Telegram."),
+            )
+        return res
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
 @router.post("/briefing/run")
 def metis_run_briefing(
     brief_type: Optional[str] = Query(default=None),
@@ -1140,6 +1824,45 @@ def metis_telegram_test(payload: Optional[MetisTelegramTestRequest] = None):
         if not res.get("ok"):
             raise HTTPException(status_code=400, detail=str(res.get("skipped") or "Could not send Telegram test"))
         return res
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+class MetisMoodSelectRequest(BaseModel):
+    mood: str
+
+
+class MetisMoodHeartbeatRequest(BaseModel):
+    force: bool = False
+
+
+@router.get("/mood/state")
+def metis_mood_state():
+    conn = get_connection()
+    try:
+        return get_mood_state(conn)
+    finally:
+        conn.close()
+
+
+@router.post("/mood/select")
+def metis_mood_select(payload: MetisMoodSelectRequest):
+    conn = get_connection()
+    try:
+        return select_ambient_mood(conn, payload.mood)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.post("/mood/heartbeat")
+def metis_mood_heartbeat(payload: Optional[MetisMoodHeartbeatRequest] = None):
+    conn = get_connection()
+    try:
+        return evaluate_mood_heartbeat(conn, force=bool(payload.force) if payload else False)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     finally:

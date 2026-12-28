@@ -1,0 +1,934 @@
+"""Metis Mood Engine v1 — 5 ambient moods, interrupt-budgeted heartbeat & Inner Monologue drops."""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+import json
+import logging
+import random
+import re
+import sqlite3
+import urllib.parse
+from typing import Any, Dict, List, Optional
+from zoneinfo import ZoneInfo
+
+from .alpha_lock import ALPHA_LOCKED_MEMORY_CATEGORIES, is_alpha_unlocked_in_context
+from .database import register_schema_initializer
+from .llm import call_gemini_json, call_local_loaded_json, resolve_gemini_api_key
+from .metis_db import get_metis_config, is_in_quiet_hours, list_memories, save_metis_config
+from .runtime_scope import is_alpha_standalone, is_briefcase_standalone
+
+logger = logging.getLogger(__name__)
+
+VALID_AMBIENT_MOODS = ("lively", "calm", "war_room", "socratic", "silent")
+_MD_CLEAN_RE = re.compile(r"[`*_#>~]+")
+_MULTI_SPACE_RE = re.compile(r"\s+")
+
+MOOD_CATALOG: List[Dict[str, Any]] = [
+    {
+        "id": "lively",
+        "label": "Lively",
+        "tagline": "YouTube drops, stock moves & live alerts",
+        "accent": "cyan",
+        "cooldown_minutes": 15,
+        "tts_speed_mult": 1.04,
+        "auto_speak": True,
+    },
+    {
+        "id": "calm",
+        "label": "Calm",
+        "tagline": "Context-aware Stoic quotes & memory callbacks",
+        "accent": "gold",
+        "cooldown_minutes": 35,
+        "tts_speed_mult": 0.94,
+        "auto_speak": True,
+    },
+    {
+        "id": "war_room",
+        "label": "War Room",
+        "tagline": "Strict high-signal alerts only",
+        "accent": "rose",
+        "cooldown_minutes": 5,
+        "tts_speed_mult": 1.06,
+        "auto_speak": True,
+    },
+    {
+        "id": "socratic",
+        "label": "Socratic",
+        "tagline": "Devil's-advocate thesis questions",
+        "accent": "violet",
+        "cooldown_minutes": 35,
+        "tts_speed_mult": 0.97,
+        "auto_speak": True,
+    },
+    {
+        "id": "silent",
+        "label": "Silent",
+        "tagline": "Zero voice — quiet thought ribbon only",
+        "accent": "slate",
+        "cooldown_minutes": 20,
+        "tts_speed_mult": 1.0,
+        "auto_speak": False,
+    },
+]
+_MOOD_MAP = {m["id"]: m for m in MOOD_CATALOG}
+
+CALM_QUOTES: List[Dict[str, Any]] = [
+    {"id": "q_ma_1", "text": "You have power over your mind, not outside events. Realize this, and you will find strength.", "author": "Marcus Aurelius", "tags": ["red_market", "general"]},
+    {"id": "q_ma_2", "text": "The impediment to action advances action. What stands in the way becomes the way.", "author": "Marcus Aurelius", "tags": ["red_market", "afternoon"]},
+    {"id": "q_ma_3", "text": "When you arise in the morning, think of what a precious privilege it is to be alive and to think.", "author": "Marcus Aurelius", "tags": ["morning"]},
+    {"id": "q_ma_4", "text": "Look back over the past, with its changing empires that rose and fell, and you can foresee the future too.", "author": "Marcus Aurelius", "tags": ["evening", "general"]},
+    {"id": "q_ma_5", "text": "Very little is needed to make a happy life; it is all within yourself, in your way of thinking.", "author": "Marcus Aurelius", "tags": ["evening", "green_market"]},
+    {"id": "q_ma_6", "text": "Waste no more time arguing about what a good man should be. Be one.", "author": "Marcus Aurelius", "tags": ["morning", "general"]},
+    {"id": "q_ma_7", "text": "Dwell on the beauty of life. Watch the stars, and see yourself running with them.", "author": "Marcus Aurelius", "tags": ["evening"]},
+    {"id": "q_ma_8", "text": "If it is not right do not do it; if it is not true do not say it.", "author": "Marcus Aurelius", "tags": ["general"]},
+    {"id": "q_sen_1", "text": "We suffer more often in imagination than in reality.", "author": "Seneca", "tags": ["red_market", "general"]},
+    {"id": "q_sen_2", "text": "Luck is what happens when preparation meets opportunity.", "author": "Seneca", "tags": ["green_market", "morning"]},
+    {"id": "q_sen_3", "text": "It is not that we have a short time to live, but that we waste a lot of it.", "author": "Seneca", "tags": ["morning", "afternoon"]},
+    {"id": "q_sen_4", "text": "Difficulties strengthen the mind, as labor does the body.", "author": "Seneca", "tags": ["red_market", "afternoon"]},
+    {"id": "q_sen_5", "text": "Begin at once to live, and count each separate day as a separate life.", "author": "Seneca", "tags": ["morning"]},
+    {"id": "q_sen_6", "text": "True happiness is to enjoy the present, without anxious dependence upon the future.", "author": "Seneca", "tags": ["evening", "green_market"]},
+    {"id": "q_sen_7", "text": "If a man knows not to which port he sails, no wind is favorable.", "author": "Seneca", "tags": ["general", "afternoon"]},
+    {"id": "q_sen_8", "text": "Silence is a lesson learned through life's many sufferings.", "author": "Seneca", "tags": ["evening"]},
+    {"id": "q_ep_1", "text": "Wealth consists not in having great possessions, but in having few wants.", "author": "Epictetus", "tags": ["green_market", "evening"]},
+    {"id": "q_ep_2", "text": "It is not things that upset us, but our judgments about things.", "author": "Epictetus", "tags": ["red_market", "general"]},
+    {"id": "q_ep_3", "text": "First say to yourself what you would be; and then do what you have to do.", "author": "Epictetus", "tags": ["morning"]},
+    {"id": "q_ep_4", "text": "No man is free who is not master of himself.", "author": "Epictetus", "tags": ["general", "red_market"]},
+    {"id": "q_ep_5", "text": "Don't explain your philosophy. Embody it.", "author": "Epictetus", "tags": ["afternoon", "general"]},
+    {"id": "q_ep_6", "text": "Any person capable of angering you becomes your master.", "author": "Epictetus", "tags": ["red_market"]},
+    {"id": "q_her_1", "text": "Character is destiny.", "author": "Heraclitus", "tags": ["general", "evening"]},
+    {"id": "q_her_2", "text": "No man ever steps in the same river twice, for it is not the same river and he is not the same man.", "author": "Heraclitus", "tags": ["afternoon", "general"]},
+    {"id": "q_her_3", "text": "There is nothing permanent except change.", "author": "Heraclitus", "tags": ["red_market", "green_market"]},
+    {"id": "q_her_4", "text": "Day by day, what you choose, what you think, and what you do is who you become.", "author": "Heraclitus", "tags": ["morning", "evening"]},
+    {"id": "q_ar_1", "text": "We are what we repeatedly do. Excellence, then, is not an act, but a habit.", "author": "Aristotle", "tags": ["morning", "afternoon"]},
+    {"id": "q_ar_2", "text": "Knowing yourself is the beginning of all wisdom.", "author": "Aristotle", "tags": ["evening", "general"]},
+    {"id": "q_ar_3", "text": "Patience is bitter, but its fruit is sweet.", "author": "Aristotle", "tags": ["red_market", "afternoon"]},
+    {"id": "q_pl_1", "text": "The mind is not a vessel to be filled, but a fire to be kindled.", "author": "Plutarch", "tags": ["morning", "general"]},
+    {"id": "q_pl_2", "text": "What we achieve inwardly will change outer reality.", "author": "Plutarch", "tags": ["evening"]},
+    {"id": "q_fey_1", "text": "The first principle is that you must not fool yourself, and you are the easiest person to fool.", "author": "Richard Feynman", "tags": ["green_market", "afternoon", "general"]},
+    {"id": "q_fey_2", "text": "Study hard what interests you the most in the most undisciplined, irreverent and original manner possible.", "author": "Richard Feynman", "tags": ["morning", "general"]},
+    {"id": "q_fey_3", "text": "I would rather have questions that can't be answered than answers that can't be questioned.", "author": "Richard Feynman", "tags": ["evening", "general"]},
+    {"id": "q_mun_1", "text": "The big money is not in the buying and the selling, but in the waiting.", "author": "Charlie Munger", "tags": ["red_market", "green_market", "afternoon"]},
+    {"id": "q_mun_2", "text": "Invert, always invert.", "author": "Charlie Munger", "tags": ["afternoon", "general"]},
+    {"id": "q_mun_3", "text": "It is remarkable how much long-term advantage people like us have gotten by trying to be consistently not stupid.", "author": "Charlie Munger", "tags": ["red_market", "general"]},
+    {"id": "q_mun_4", "text": "Spend each day trying to be a little wiser than you were when you woke up.", "author": "Charlie Munger", "tags": ["morning", "evening"]},
+    {"id": "q_mus_1", "text": "Do nothing which is of no use.", "author": "Miyamoto Musashi", "tags": ["afternoon", "general"]},
+    {"id": "q_mus_2", "text": "Perception is strong and sight weak. In strategy it is important to see distant things as if they were close.", "author": "Miyamoto Musashi", "tags": ["morning", "afternoon"]},
+    {"id": "q_mus_3", "text": "Think lightly of yourself and deeply of the world.", "author": "Miyamoto Musashi", "tags": ["evening", "general"]},
+    {"id": "q_mus_4", "text": "You can only fight the way you practice.", "author": "Miyamoto Musashi", "tags": ["red_market", "morning"]},
+    {"id": "q_buf_1", "text": "The stock market is a device for transferring money from the impatient to the patient.", "author": "Warren Buffett", "tags": ["red_market", "green_market"]},
+    {"id": "q_nav_1", "text": "A calm mind, a fit body, and a house full of love. These things cannot be bought.", "author": "Naval Ravikant", "tags": ["evening", "green_market"]},
+]
+
+
+def init_metis_mood_schema(conn: sqlite3.Connection) -> None:
+    """Idempotently initialize the Metis ambient mood drops table."""
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS metis_mood_drops (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            mood TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            headline TEXT NOT NULL,
+            spoken_text TEXT NOT NULL,
+            dedup_key TEXT NOT NULL DEFAULT '',
+            action_hash TEXT NOT NULL DEFAULT '',
+            debate_hash TEXT NOT NULL DEFAULT '',
+            chime_kind TEXT NOT NULL DEFAULT 'calm',
+            speak_allowed INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_metis_mood_drops_created ON metis_mood_drops(created_at DESC, id DESC)"
+    )
+
+
+register_schema_initializer(init_metis_mood_schema)
+
+
+def _now_utc() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _eastern_hour(now_utc: Optional[datetime] = None) -> int:
+    eff = now_utc or _now_utc()
+    if eff.tzinfo is None:
+        eff = eff.replace(tzinfo=timezone.utc)
+    try:
+        return eff.astimezone(ZoneInfo("America/New_York")).hour
+    except Exception:
+        return eff.astimezone(timezone(timedelta(hours=-5))).hour
+
+
+def _clean_text(val: Any, max_chars: int = 240) -> str:
+    s = _MD_CLEAN_RE.sub("", str(val or "").strip())
+    s = _MULTI_SPACE_RE.sub(" ", s).strip()
+    if len(s) > max_chars:
+        cut = s.rfind(".", 0, max_chars)
+        s = s[: cut + 1] if cut > 40 else s[:max_chars].rstrip() + "..."
+    return s
+
+
+def _safe_table_exists(conn: sqlite3.Connection, table_name: str) -> bool:
+    row = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=? LIMIT 1",
+        (table_name,),
+    ).fetchone()
+    return row is not None
+
+
+def _row_to_drop(row: sqlite3.Row) -> Dict[str, Any]:
+    return {
+        "id": int(row["id"]),
+        "mood": str(row["mood"] or "calm"),
+        "kind": str(row["kind"] or "quote"),
+        "headline": str(row["headline"] or ""),
+        "spoken_text": str(row["spoken_text"] or ""),
+        "dedup_key": str(row["dedup_key"] or ""),
+        "action_hash": str(row["action_hash"] or ""),
+        "debate_hash": str(row["debate_hash"] or ""),
+        "chime_kind": str(row["chime_kind"] or "calm"),
+        "speak_allowed": bool(row["speak_allowed"]),
+        "created_at": str(row["created_at"] or ""),
+    }
+
+
+def _parse_iso(iso_str: str) -> Optional[datetime]:
+    raw = (iso_str or "").strip()
+    if not raw:
+        return None
+    try:
+        dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc)
+    except Exception:
+        return None
+
+
+def get_mood_state(conn: sqlite3.Connection) -> Dict[str, Any]:
+    """Return active ambient mood, catalog, latest drop, and recent drops."""
+    init_metis_mood_schema(conn)
+    cfg = get_metis_config(conn)
+    mood = str(cfg.get("ambient_mood") or "calm").strip().lower()
+    if mood not in _MOOD_MAP:
+        mood = "calm"
+    rows = conn.execute(
+        "SELECT * FROM metis_mood_drops ORDER BY id DESC LIMIT 8"
+    ).fetchall()
+    recent = [_row_to_drop(r) for r in rows]
+    return {
+        "mood": mood,
+        "catalog": list(MOOD_CATALOG),
+        "latest": recent[0] if recent else None,
+        "recent": recent,
+    }
+
+
+def select_ambient_mood(conn: sqlite3.Connection, mood: str) -> Dict[str, Any]:
+    """Validate and persist Metis's ambient mood."""
+    clean = (mood or "").strip().lower()
+    if clean not in _MOOD_MAP:
+        raise ValueError(
+            f"Invalid ambient mood '{mood}'. Expected one of: {', '.join(VALID_AMBIENT_MOODS)}."
+        )
+    save_metis_config(conn, {"ambient_mood": clean})
+    return get_mood_state(conn)
+
+
+def _insert_drop(
+    conn: sqlite3.Connection,
+    *,
+    mood: str,
+    kind: str,
+    headline: str,
+    spoken_text: str,
+    dedup_key: str,
+    action_hash: str = "",
+    debate_hash: str = "",
+    chime_kind: str = "calm",
+    speak_allowed: bool = True,
+    now_utc: Optional[datetime] = None,
+) -> Dict[str, Any]:
+    init_metis_mood_schema(conn)
+    now_iso = (now_utc or _now_utc()).isoformat()
+    cur = conn.execute(
+        """
+        INSERT INTO metis_mood_drops (
+            mood, kind, headline, spoken_text, dedup_key,
+            action_hash, debate_hash, chime_kind, speak_allowed, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            mood,
+            kind,
+            _clean_text(headline, 180),
+            _clean_text(spoken_text, 340),
+            str(dedup_key or "")[:160],
+            str(action_hash or "")[:240],
+            str(debate_hash or "")[:600],
+            str(chime_kind or "calm")[:40],
+            1 if speak_allowed else 0,
+            now_iso,
+        ),
+    )
+    # Keep table lean (latest 40 drops)
+    conn.execute(
+        """
+        DELETE FROM metis_mood_drops
+        WHERE id NOT IN (
+            SELECT id FROM metis_mood_drops ORDER BY id DESC LIMIT 40
+        )
+        """
+    )
+    conn.commit()
+    row = conn.execute("SELECT * FROM metis_mood_drops WHERE id = ?", (int(cur.lastrowid),)).fetchone()
+    return _row_to_drop(row)
+
+
+def _recent_dedup_keys(conn: sqlite3.Connection, limit: int = 20) -> set[str]:
+    rows = conn.execute(
+        "SELECT dedup_key FROM metis_mood_drops WHERE dedup_key != '' ORDER BY id DESC LIMIT ?",
+        (limit,),
+    ).fetchall()
+    return {str(r[0]) for r in rows if r[0]}
+
+
+def _market_tone(conn: sqlite3.Connection) -> str:
+    if is_briefcase_standalone() or not _safe_table_exists(conn, "stocks"):
+        return "general"
+    try:
+        row = conn.execute(
+            "SELECT AVG(change_pct) FROM stocks WHERE COALESCE(in_watchlist, 0) = 1 AND change_pct IS NOT NULL"
+        ).fetchone()
+        avg_chg = row[0] if row and row[0] is not None else None
+        if avg_chg is None:
+            return "general"
+        if float(avg_chg) <= -0.45:
+            return "red_market"
+        if float(avg_chg) >= 0.45:
+            return "green_market"
+    except Exception:
+        pass
+    return "general"
+
+
+def _pick_calm_drop(
+    conn: sqlite3.Connection,
+    *,
+    recent_keys: set[str],
+    alpha_unlocked: bool,
+    now_utc: datetime,
+    rng: Optional[random.Random] = None,
+) -> Dict[str, Any]:
+    rand = rng or random
+    # ~25% chance for a subtle memory callback when memories exist
+    try:
+        mems = list_memories(conn, status="active", limit=20)
+        if not alpha_unlocked:
+            mems = [m for m in mems if m.get("category") not in ALPHA_LOCKED_MEMORY_CATEGORIES]
+        unused_mems = [m for m in mems if f"mem:{m.get('id')}" not in recent_keys]
+        if unused_mems and rand.random() < 0.25:
+            mem = rand.choice(unused_mems)
+            m_title = _clean_text(mem.get("title") or "your note", 90)
+            m_body = _clean_text(mem.get("content") or "", 150)
+            return {
+                "kind": "memory",
+                "headline": f"Remembering: {m_title}",
+                "spoken_text": f"A quiet note from your memory: {m_title}. {m_body}",
+                "dedup_key": f"mem:{mem.get('id')}",
+                "action_hash": "#/metis?tab=memory",
+                "debate_hash": "",
+                "chime_kind": "mood_calm",
+            }
+    except Exception:
+        pass
+
+    tone = _market_tone(conn)
+    et_h = _eastern_hour(now_utc)
+    tod = "morning" if et_h < 12 else ("afternoon" if et_h < 17 else "evening")
+
+    preferred = [
+        q for q in CALM_QUOTES
+        if f"quote:{q['id']}" not in recent_keys and (tone in q["tags"] or tod in q["tags"])
+    ]
+    if not preferred:
+        preferred = [q for q in CALM_QUOTES if f"quote:{q['id']}" not in recent_keys]
+    if not preferred:
+        preferred = list(CALM_QUOTES)
+
+    q = rand.choice(preferred)
+    return {
+        "kind": "quote",
+        "headline": f'"{q["text"]}" — {q["author"]}',
+        "spoken_text": f'{q["author"]} once said: {q["text"]}',
+        "dedup_key": f"quote:{q['id']}",
+        "action_hash": "",
+        "debate_hash": "",
+        "chime_kind": "mood_calm",
+    }
+
+
+def _find_latest_youtube(
+    conn: sqlite3.Connection,
+    *,
+    recent_keys: set[str],
+    allow_seen: bool = False,
+) -> Optional[Dict[str, Any]]:
+    candidates: List[Dict[str, Any]] = []
+    if not is_briefcase_standalone() and _safe_table_exists(conn, "youtube_analyses"):
+        try:
+            for r in conn.execute(
+                """
+                SELECT video_id, title, channel_name, stance, summary, analyzed_at
+                FROM youtube_analyses
+                ORDER BY analyzed_at DESC
+                LIMIT 6
+                """
+            ).fetchall():
+                vid = str(r["video_id"] or "")
+                dk = f"yt:{vid}"
+                if not vid or (not allow_seen and dk in recent_keys):
+                    continue
+                candidates.append(
+                    {
+                        "source": "youtube_alpha",
+                        "video_id": vid,
+                        "title": str(r["title"] or "").strip(),
+                        "channel": str(r["channel_name"] or "YouTube").strip(),
+                        "stance": str(r["stance"] or "").strip(),
+                        "summary": str(r["summary"] or "").strip(),
+                        "ts": str(r["analyzed_at"] or ""),
+                        "action_hash": "#/youtube",
+                        "dedup_key": dk,
+                    }
+                )
+        except Exception:
+            pass
+    if not is_alpha_standalone() and _safe_table_exists(conn, "sitroom_video_cache"):
+        try:
+            for r in conn.execute(
+                """
+                SELECT video_id, title, channel_name, analyzed_at
+                FROM sitroom_video_cache
+                ORDER BY analyzed_at DESC
+                LIMIT 6
+                """
+            ).fetchall():
+                vid = str(r["video_id"] or "")
+                dk = f"yt:{vid}"
+                if not vid or (not allow_seen and dk in recent_keys):
+                    continue
+                candidates.append(
+                    {
+                        "source": "youtube_briefcase",
+                        "video_id": vid,
+                        "title": str(r["title"] or "").strip(),
+                        "channel": str(r["channel_name"] or "Intel Video").strip(),
+                        "stance": "",
+                        "summary": "",
+                        "ts": str(r["analyzed_at"] or ""),
+                        "action_hash": "#/sitroom/video",
+                        "dedup_key": dk,
+                    }
+                )
+        except Exception:
+            pass
+    if not candidates:
+        return None
+    candidates.sort(key=lambda x: x["ts"], reverse=True)
+    return candidates[0]
+
+
+def _find_stock_mover(
+    conn: sqlite3.Connection,
+    *,
+    min_abs_pct: float,
+    alpha_unlocked: bool,
+    recent_keys: set[str],
+    allow_seen: bool = False,
+) -> Optional[Dict[str, Any]]:
+    if is_briefcase_standalone() or not _safe_table_exists(conn, "stocks"):
+        return None
+    try:
+        rows: List[Dict[str, Any]] = []
+        if alpha_unlocked and _safe_table_exists(conn, "portfolio_holdings"):
+            for r in conn.execute(
+                """
+                SELECT s.symbol, s.name, s.price, s.change_pct, 1 AS is_holding
+                FROM portfolio_holdings h
+                JOIN stocks s ON UPPER(s.symbol) = UPPER(h.symbol)
+                WHERE h.shares > 0 AND s.change_pct IS NOT NULL AND ABS(s.change_pct) >= ?
+                ORDER BY ABS(s.change_pct) DESC
+                LIMIT 6
+                """,
+                (min_abs_pct,),
+            ).fetchall():
+                rows.append(dict(r))
+        for r in conn.execute(
+            """
+            SELECT symbol, name, price, change_pct, 0 AS is_holding
+            FROM stocks
+            WHERE COALESCE(is_benchmark, 0) = 0 AND COALESCE(in_watchlist, 0) = 1
+              AND change_pct IS NOT NULL AND ABS(change_pct) >= ?
+            ORDER BY ABS(change_pct) DESC
+            LIMIT 8
+            """,
+            (min_abs_pct,),
+        ).fetchall():
+            rows.append(dict(r))
+
+        for d in rows:
+            sym = str(d.get("symbol") or "").upper()
+            dk = f"stk:{sym}"
+            if not sym or (not allow_seen and dk in recent_keys):
+                continue
+            return d
+    except Exception:
+        pass
+    return None
+
+
+def _pick_lively_drop(
+    conn: sqlite3.Connection,
+    *,
+    recent_keys: set[str],
+    alpha_unlocked: bool,
+    force: bool,
+) -> Optional[Dict[str, Any]]:
+    # 1. Fresh YouTube drop
+    yt = _find_latest_youtube(conn, recent_keys=recent_keys, allow_seen=False)
+    if yt:
+        ch = _clean_text(yt["channel"], 45)
+        ti = _clean_text(yt["title"], 90)
+        stance_bit = f" ({yt['stance']})" if yt.get("stance") else ""
+        return {
+            "kind": "youtube",
+            "headline": f"New from {ch}: {ti}",
+            "spoken_text": f"New upload just landed from {ch}{stance_bit}: {ti}.",
+            "dedup_key": yt["dedup_key"],
+            "action_hash": yt["action_hash"],
+            "debate_hash": "",
+            "chime_kind": "mood_lively",
+        }
+
+    # 2. Active stock mover (>= 2.5%)
+    mv = _find_stock_mover(conn, min_abs_pct=2.5, alpha_unlocked=alpha_unlocked, recent_keys=recent_keys, allow_seen=False)
+    if mv:
+        sym = str(mv["symbol"]).upper()
+        chg = float(mv["change_pct"])
+        direction = "up" if chg >= 0 else "down"
+        label = "holding" if mv.get("is_holding") else "watchlist name"
+        headline = f"{sym} is {direction} {abs(chg):.1f}% (${float(mv['price']):.2f})"
+        debate_hash = (
+            f"#/metis?tab=debate&mode=stock&symbol={urllib.parse.quote(sym)}"
+            f"&name={urllib.parse.quote(str(mv.get('name') or sym))}"
+            f"&topic={urllib.parse.quote(headline)}"
+        )
+        return {
+            "kind": "stock_move",
+            "headline": headline,
+            "spoken_text": f"Heads up — {label} {sym} is moving {direction} {abs(chg):.1f} percent at {float(mv['price']):.2f}.",
+            "dedup_key": f"stk:{sym}",
+            "action_hash": f"#/stock/{sym}",
+            "debate_hash": debate_hash,
+            "chime_kind": "mood_lively",
+        }
+
+    # 3. Recent unread high-interest nudge (sports/sitroom)
+    if _safe_table_exists(conn, "metis_nudges"):
+        allowed_cats = ("sports_live", "sitroom_watch", "sitroom_flashpoint")
+        if alpha_unlocked:
+            allowed_cats = (*allowed_cats, "prebuy", "holding_video")
+        ph = ",".join("?" for _ in allowed_cats)
+        try:
+            rows = conn.execute(
+                f"""
+                SELECT id, category, title, body, action_hash
+                FROM metis_nudges
+                WHERE dismissed = 0 AND category IN ({ph})
+                ORDER BY id DESC LIMIT 6
+                """,
+                allowed_cats,
+            ).fetchall()
+            for r in rows:
+                dk = f"nudge:{r['id']}"
+                if dk in recent_keys:
+                    continue
+                ti = _clean_text(r["title"], 90)
+                return {
+                    "kind": str(r["category"]),
+                    "headline": ti,
+                    "spoken_text": f"Quick pulse update: {ti}.",
+                    "dedup_key": dk,
+                    "action_hash": str(r["action_hash"] or ""),
+                    "debate_hash": "",
+                    "chime_kind": "mood_lively",
+                }
+        except Exception:
+            pass
+
+    if not force:
+        return None
+
+    # Force fallback: show freshest YouTube or top active mover (even if seen earlier)
+    yt_any = _find_latest_youtube(conn, recent_keys=recent_keys, allow_seen=True)
+    if yt_any:
+        ch = _clean_text(yt_any["channel"], 45)
+        ti = _clean_text(yt_any["title"], 90)
+        return {
+            "kind": "youtube",
+            "headline": f"Latest from {ch}: {ti}",
+            "spoken_text": f"Fresh on your radar from {ch}: {ti}.",
+            "dedup_key": yt_any["dedup_key"],
+            "action_hash": yt_any["action_hash"],
+            "debate_hash": "",
+            "chime_kind": "mood_lively",
+        }
+    mv_any = _find_stock_mover(conn, min_abs_pct=0.0, alpha_unlocked=alpha_unlocked, recent_keys=recent_keys, allow_seen=True)
+    if mv_any:
+        sym = str(mv_any["symbol"]).upper()
+        chg = float(mv_any["change_pct"])
+        direction = "up" if chg >= 0 else "down"
+        headline = f"{sym} {direction} {abs(chg):.1f}% (${float(mv_any['price']):.2f})"
+        return {
+            "kind": "stock_move",
+            "headline": headline,
+            "spoken_text": f"Tape check: {sym} is {direction} {abs(chg):.1f} percent right now.",
+            "dedup_key": f"stk:{sym}",
+            "action_hash": f"#/stock/{sym}",
+            "debate_hash": (
+                f"#/metis?tab=debate&mode=stock&symbol={urllib.parse.quote(sym)}"
+                f"&topic={urllib.parse.quote(headline)}"
+            ),
+            "chime_kind": "mood_lively",
+        }
+    return {
+        "kind": "pulse",
+        "headline": "Feeds quiet — standing by on YouTube, tape & SitRoom.",
+        "spoken_text": "All quiet across YouTube and the tape right now. I'll ping you as soon as something drops.",
+        "dedup_key": "lively:quiet",
+        "action_hash": "",
+        "debate_hash": "",
+        "chime_kind": "mood_lively",
+    }
+
+
+def _pick_war_room_drop(
+    conn: sqlite3.Connection,
+    *,
+    recent_keys: set[str],
+    alpha_unlocked: bool,
+    force: bool,
+) -> Optional[Dict[str, Any]]:
+    # 1. Critical / high unread SitRoom alert
+    if _safe_table_exists(conn, "metis_nudges"):
+        try:
+            rows = conn.execute(
+                """
+                SELECT id, category, severity, title, action_hash
+                FROM metis_nudges
+                WHERE dismissed = 0 AND severity IN ('critical', 'high')
+                  AND category IN ('sitroom_watch', 'sitroom_flashpoint')
+                ORDER BY id DESC LIMIT 5
+                """
+            ).fetchall()
+            for r in rows:
+                dk = f"wr_nudge:{r['id']}"
+                if dk in recent_keys:
+                    continue
+                ti = _clean_text(r["title"], 96)
+                headline = f"ALERT: {ti}"
+                return {
+                    "kind": "critical_alert",
+                    "headline": headline,
+                    "spoken_text": f"War Room alert: {ti}.",
+                    "dedup_key": dk,
+                    "action_hash": str(r["action_hash"] or "#/sitroom/desk"),
+                    "debate_hash": f"#/metis?tab=debate&mode=briefcase&topic={urllib.parse.quote(ti)}",
+                    "chime_kind": "mood_war_room",
+                }
+        except Exception:
+            pass
+
+    # 2. Pre-Buy target hit (only when Alpha unlocked)
+    if alpha_unlocked and _safe_table_exists(conn, "prebuy_items") and _safe_table_exists(conn, "stocks"):
+        try:
+            rows = conn.execute(
+                """
+                SELECT p.symbol, p.target_entry, s.price, s.name
+                FROM prebuy_items p
+                JOIN stocks s ON UPPER(s.symbol) = UPPER(p.symbol)
+                WHERE p.target_entry IS NOT NULL AND s.price IS NOT NULL AND s.price <= p.target_entry
+                ORDER BY (p.target_entry - s.price) DESC
+                LIMIT 5
+                """
+            ).fetchall()
+            for r in rows:
+                sym = str(r["symbol"]).upper()
+                dk = f"wr_pb:{sym}"
+                if dk in recent_keys:
+                    continue
+                headline = f"PRE-BUY ZONE: {sym} at ${float(r['price']):.2f} (target ${float(r['target_entry']):.2f})"
+                return {
+                    "kind": "prebuy_hit",
+                    "headline": headline,
+                    "spoken_text": f"War Room alert. {sym} entered your Pre-Buy zone at {float(r['price']):.2f}, below your target of {float(r['target_entry']):.2f}.",
+                    "dedup_key": dk,
+                    "action_hash": f"#/stock/{sym}",
+                    "debate_hash": (
+                        f"#/metis?tab=debate&mode=stock&symbol={urllib.parse.quote(sym)}"
+                        f"&topic={urllib.parse.quote(headline)}"
+                    ),
+                    "chime_kind": "mood_war_room",
+                }
+        except Exception:
+            pass
+
+    # 3. Sharp mover (>= 4.5%)
+    mv = _find_stock_mover(conn, min_abs_pct=4.5, alpha_unlocked=alpha_unlocked, recent_keys=recent_keys, allow_seen=False)
+    if mv:
+        sym = str(mv["symbol"]).upper()
+        chg = float(mv["change_pct"])
+        direction = "up" if chg >= 0 else "down"
+        headline = f"SHARP MOVE: {sym} {direction} {abs(chg):.1f}%"
+        return {
+            "kind": "sharp_move",
+            "headline": headline,
+            "spoken_text": f"War Room tape alert. {sym} is {direction} {abs(chg):.1f} percent.",
+            "dedup_key": f"wr_stk:{sym}",
+            "action_hash": f"#/stock/{sym}",
+            "debate_hash": (
+                f"#/metis?tab=debate&mode=stock&symbol={urllib.parse.quote(sym)}"
+                f"&topic={urllib.parse.quote(headline)}"
+            ),
+            "chime_kind": "mood_war_room",
+        }
+
+    if not force:
+        return None
+    return {
+        "kind": "all_clear",
+        "headline": "War Room all clear — no critical thresholds breached.",
+        "spoken_text": "War Room status: all clear. No critical alerts or sharp threshold breaches right now.",
+        "dedup_key": "wr:clear",
+        "action_hash": "",
+        "debate_hash": "",
+        "chime_kind": "mood_war_room",
+    }
+
+
+def _pick_socratic_drop(
+    conn: sqlite3.Connection,
+    *,
+    recent_keys: set[str],
+    alpha_unlocked: bool,
+) -> Dict[str, Any]:
+    target: Optional[Dict[str, Any]] = None
+
+    # Gather stock candidates (holdings first if Alpha unlocked)
+    if not is_briefcase_standalone() and _safe_table_exists(conn, "stocks"):
+        try:
+            stock_rows: List[Dict[str, Any]] = []
+            if alpha_unlocked and _safe_table_exists(conn, "portfolio_holdings"):
+                for r in conn.execute(
+                    """
+                    SELECT s.symbol, s.name, s.price, s.pe_fwd, s.change_pct, s.composite_score, 1 AS is_holding
+                    FROM portfolio_holdings h
+                    JOIN stocks s ON UPPER(s.symbol) = UPPER(h.symbol)
+                    WHERE h.shares > 0
+                    LIMIT 6
+                    """
+                ).fetchall():
+                    stock_rows.append(dict(r))
+            for r in conn.execute(
+                """
+                SELECT symbol, name, price, pe_fwd, change_pct, composite_score, 0 AS is_holding
+                FROM stocks
+                WHERE COALESCE(is_benchmark, 0) = 0 AND COALESCE(in_watchlist, 0) = 1
+                ORDER BY COALESCE(composite_score, 0) DESC
+                LIMIT 6
+                """
+            ).fetchall():
+                stock_rows.append(dict(r))
+            for d in stock_rows:
+                sym = str(d.get("symbol") or "").upper()
+                if sym and f"soc_stk:{sym}" not in recent_keys:
+                    target = {"type": "stock", **d}
+                    break
+        except Exception:
+            pass
+
+    # Fallback or alternate with Briefcase theater
+    if not target and not is_alpha_standalone() and _safe_table_exists(conn, "sitroom_sitrep_cache"):
+        try:
+            for r in conn.execute(
+                """
+                SELECT theater, payload_json FROM sitroom_sitrep_cache
+                WHERE theater NOT IN ('global', 'pdb_global')
+                ORDER BY generated_at DESC LIMIT 6
+                """
+            ).fetchall():
+                th = str(r["theater"] or "")
+                if th and f"soc_th:{th}" not in recent_keys:
+                    try:
+                        p = json.loads(r["payload_json"] or "{}")
+                    except Exception:
+                        p = {}
+                    target = {
+                        "type": "briefcase",
+                        "theater": th,
+                        "name": str(p.get("theater_name") or th.replace("_", " ").title()),
+                        "headline": str(p.get("headline") or ""),
+                    }
+                    break
+        except Exception:
+            pass
+
+    if not target:
+        return {
+            "kind": "socratic_question",
+            "headline": "What belief in your portfolio or worldview are you least willing to stress-test today?",
+            "spoken_text": "Quick Socratic check: what belief are you least willing to stress-test today?",
+            "dedup_key": "soc:general",
+            "action_hash": "#/metis?tab=debate",
+            "debate_hash": "#/metis?tab=debate&mode=open&topic=" + urllib.parse.quote("Stress-test my highest-conviction thesis today"),
+            "chime_kind": "mood_socratic",
+        }
+
+    if target["type"] == "stock":
+        sym = str(target["symbol"]).upper()
+        name = str(target.get("name") or sym)
+        fallback_q = f"What single risk in {sym}'s next earnings report would actually make you change your mind?"
+        prompt_ctx = f"Stock: {sym} ({name}), price={target.get('price')}, fwd P/E={target.get('pe_fwd')}, score={target.get('composite_score')}"
+        dk = f"soc_stk:{sym}"
+        action_hash = f"#/stock/{sym}"
+        debate_base = f"#/metis?tab=debate&mode=stock&symbol={urllib.parse.quote(sym)}&name={urllib.parse.quote(name)}"
+    else:
+        th = str(target["theater"])
+        name = str(target["name"])
+        fallback_q = f"In {name}, what is the consensus assumption everyone might have backward right now?"
+        prompt_ctx = f"Geopolitical Theater: {name} — headline: {target.get('headline')}"
+        dk = f"soc_th:{th}"
+        action_hash = "#/sitroom/theaters"
+        debate_base = f"#/metis?tab=debate&mode=briefcase&theater={urllib.parse.quote(th)}&name={urllib.parse.quote(name)}"
+
+    question = fallback_q
+    try:
+        llm_prompt = (
+            "You are Metis in Socratic mood. Write ONE sharp, intriguing devil's-advocate question (<= 26 words, "
+            "plain spoken English, zero markdown) to gently challenge David's thinking on this item:\n"
+            f"{prompt_ctx}\n\n"
+            'Return STRICT JSON: {"question": "<single crisp question>"}'
+        )
+        api_key = resolve_gemini_api_key(conn)
+        try:
+            parsed = call_gemini_json(api_key, llm_prompt, temperature=0.65, timeout=25)
+        except Exception:
+            parsed, _ = call_local_loaded_json(conn, llm_prompt, temperature=0.65, timeout=25)
+        cand = _clean_text(parsed.get("question") or "", 180)
+        if cand and "?" in cand:
+            question = cand
+    except Exception as exc:
+        logger.debug("Socratic LLM fallback used: %s", exc)
+
+    debate_hash = f"{debate_base}&topic={urllib.parse.quote(question)}"
+
+    return {
+        "kind": "socratic_question",
+        "headline": question,
+        "spoken_text": question,
+        "dedup_key": dk,
+        "action_hash": action_hash,
+        "debate_hash": debate_hash,
+        "chime_kind": "mood_socratic",
+    }
+
+
+def evaluate_mood_heartbeat(
+    conn: sqlite3.Connection,
+    *,
+    force: bool = False,
+    mood_override: Optional[str] = None,
+    now_utc: Optional[datetime] = None,
+    rng: Optional[random.Random] = None,
+) -> Dict[str, Any]:
+    """Evaluate one ambient heartbeat tick respecting interrupt budget, Quiet Hours & Alpha lock."""
+    init_metis_mood_schema(conn)
+    eff_now = now_utc or _now_utc()
+    cfg = get_metis_config(conn)
+    mood = (mood_override or cfg.get("ambient_mood") or "calm").strip().lower()
+    if mood not in _MOOD_MAP:
+        mood = "calm"
+    meta = _MOOD_MAP[mood]
+    cooldown_sec = int(meta["cooldown_minutes"]) * 60
+    alpha_unlocked = bool(is_alpha_unlocked_in_context())
+    quiet = is_in_quiet_hours(cfg, eff_now)
+
+    if not force:
+        last_row = conn.execute(
+            "SELECT created_at FROM metis_mood_drops WHERE mood = ? ORDER BY id DESC LIMIT 1",
+            (mood,),
+        ).fetchone()
+        if last_row and last_row[0]:
+            last_dt = _parse_iso(str(last_row[0]))
+            if last_dt is not None:
+                elapsed = (eff_now - last_dt).total_seconds()
+                if elapsed < cooldown_sec:
+                    return {
+                        "dropped": False,
+                        "reason": "cooldown",
+                        "next_eligible_sec": int(max(1, cooldown_sec - elapsed)),
+                        **get_mood_state(conn),
+                    }
+
+    recent_keys = _recent_dedup_keys(conn, limit=20)
+    candidate: Optional[Dict[str, Any]] = None
+
+    if mood == "calm":
+        candidate = _pick_calm_drop(conn, recent_keys=recent_keys, alpha_unlocked=alpha_unlocked, now_utc=eff_now, rng=rng)
+    elif mood == "lively":
+        candidate = _pick_lively_drop(conn, recent_keys=recent_keys, alpha_unlocked=alpha_unlocked, force=force)
+    elif mood == "war_room":
+        candidate = _pick_war_room_drop(conn, recent_keys=recent_keys, alpha_unlocked=alpha_unlocked, force=force)
+    elif mood == "socratic":
+        candidate = _pick_socratic_drop(conn, recent_keys=recent_keys, alpha_unlocked=alpha_unlocked)
+    else:  # silent
+        candidate = _pick_lively_drop(conn, recent_keys=recent_keys, alpha_unlocked=alpha_unlocked, force=False)
+        if not candidate:
+            candidate = _pick_calm_drop(conn, recent_keys=recent_keys, alpha_unlocked=alpha_unlocked, now_utc=eff_now, rng=rng)
+        candidate["chime_kind"] = "none"
+
+    if not candidate:
+        return {
+            "dropped": False,
+            "reason": "all_clear",
+            "next_eligible_sec": 0,
+            **get_mood_state(conn),
+        }
+
+    speak_allowed = bool(meta["auto_speak"]) and (not quiet or force)
+    if mood == "silent":
+        speak_allowed = False
+
+    drop = _insert_drop(
+        conn,
+        mood=mood,
+        kind=candidate["kind"],
+        headline=candidate["headline"],
+        spoken_text=candidate["spoken_text"],
+        dedup_key=candidate["dedup_key"],
+        action_hash=candidate.get("action_hash") or "",
+        debate_hash=candidate.get("debate_hash") or "",
+        chime_kind=candidate.get("chime_kind") or "calm",
+        speak_allowed=speak_allowed,
+        now_utc=eff_now,
+    )
+    return {
+        "dropped": True,
+        "drop": drop,
+        "reason": "ok",
+        **get_mood_state(conn),
+    }

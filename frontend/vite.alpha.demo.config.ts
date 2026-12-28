@@ -75,11 +75,14 @@ function alphaDemoAliasesPlugin(): Plugin {
   };
 }
 
+const demoBase = process.env.VITE_DEMO_BASE || "./";
+const demoOutDir = process.env.VITE_DEMO_OUT_DIR || "dist-alpha-demo";
+
 function emitAlphaIndexHtmlPlugin(): Plugin {
   return {
     name: "alpha-demo-emit-index-html",
     closeBundle() {
-      const outDir = path.resolve(__dirname, "dist-alpha-demo");
+      const outDir = path.resolve(__dirname, demoOutDir);
       const alphaHtml = path.join(outDir, "alpha.html");
       const indexHtml = path.join(outDir, "index.html");
       if (existsSync(alphaHtml)) {
@@ -90,7 +93,7 @@ function emitAlphaIndexHtmlPlugin(): Plugin {
 }
 
 export default defineConfig({
-  base: "./",
+  base: demoBase,
   plugins: [alphaDemoAliasesPlugin(), react(), emitAlphaIndexHtmlPlugin()],
   define: {
     __APP_VERSION__: JSON.stringify(appVersion),
@@ -99,7 +102,7 @@ export default defineConfig({
     "import.meta.env.VITE_DEMO_MODE": JSON.stringify("true"),
   },
   build: {
-    outDir: "dist-alpha-demo",
+    outDir: demoOutDir,
     emptyOutDir: true,
     rollupOptions: {
       input: path.resolve(__dirname, "alpha.html"),

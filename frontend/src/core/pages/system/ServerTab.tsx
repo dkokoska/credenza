@@ -31,10 +31,15 @@ function formatUptime(sec: number): string {
 
 interface ServerTabProps {
   standaloneAlpha?: boolean;
+  standaloneBriefcase?: boolean;
 }
 
-export const ServerTab: React.FC<ServerTabProps> = ({ standaloneAlpha = false }) => {
+export const ServerTab: React.FC<ServerTabProps> = ({
+  standaloneAlpha = false,
+  standaloneBriefcase = false,
+}) => {
   const isAlphaOnly = standaloneAlpha || import.meta.env.VITE_ALPHA_STANDALONE === "true";
+  const isBriefcaseOnly = standaloneBriefcase || import.meta.env.VITE_BRIEFCASE_STANDALONE === "true";
   const [status, setStatus] = useState<ServerStatusResponse | null>(null);
   const [logs, setLogs] = useState<ServerLogsResponse | null>(null);
   const [logTab, setLogTab] = useState<"stderr" | "stdout" | "control">("stderr");
@@ -83,6 +88,8 @@ export const ServerTab: React.FC<ServerTabProps> = ({ standaloneAlpha = false })
         setPhaseMsg(
           isAlphaOnly
             ? "Alpha server stopped cleanly. Run .\\start-alpha.ps1 (or ./start-alpha.sh) on the host PC to start it again."
+            : isBriefcaseOnly
+            ? "Briefcase server stopped cleanly. Run ./start-briefcase.sh (or .\\start-briefcase.ps1) on the host to start it again."
             : "Credenza server stopped cleanly. Run .\\start.ps1 on the host PC to start it again."
         );
         return;
@@ -395,12 +402,8 @@ export const ServerTab: React.FC<ServerTabProps> = ({ standaloneAlpha = false })
       </div>
 
       {/* SQLite Backup Vault & Local MCP Server */}
-      {!isAlphaOnly && (
-        <>
-          <BackupVaultCard />
-          <McpConfigCard />
-        </>
-      )}
+      {!isAlphaOnly && <BackupVaultCard />}
+      {!isAlphaOnly && !isBriefcaseOnly && <McpConfigCard />}
     </div>
   );
 };

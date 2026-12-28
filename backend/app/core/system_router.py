@@ -1440,6 +1440,38 @@ def get_mcp_config_endpoint():
     import sys
 
     backend_dir = Path(__file__).resolve().parent.parent.parent
+    if is_briefcase_standalone():
+        script_path = str((backend_dir / "briefcase_mcp.py").resolve())
+        python_path = str(Path(sys.executable).resolve())
+        return {
+            "python_path": python_path,
+            "script_path": script_path,
+            "read_only_config": {
+                "mcpServers": {
+                    "briefcase": {
+                        "command": python_path,
+                        "args": [script_path],
+                    }
+                }
+            },
+            "read_write_config": {
+                "mcpServers": {
+                    "briefcase": {
+                        "command": python_path,
+                        "args": [script_path, "--allow-writes"],
+                    }
+                }
+            },
+            "read_only_tools": [
+                "briefcase_status",
+                "metis_reminders_and_memories",
+                "system_backup_status",
+            ],
+            "write_tools": [
+                "briefcase_add_dossier_note",
+                "metis_add_reminder",
+            ],
+        }
     script_path = str((backend_dir / "credenza_mcp.py").resolve())
     python_path = str(Path(sys.executable).resolve())
     return {

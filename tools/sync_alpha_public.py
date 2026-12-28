@@ -239,8 +239,8 @@ ALPHA_README_MD = r"""<div align="center">
 
 ## Quick Start
 
-### 1. Try the Live Browser Demo (Zero Install)
-Open **[https://dkokoska.github.io/alpha-two/](https://dkokoska.github.io/alpha-two/)** — runs entirely in your browser with synthetic data stored in `localStorage`.
+### 1. Try the Live Site & Browser Demo (Zero Install)
+Open **[https://alphasportal.com](https://alphasportal.com)** (interactive demo at `/demo/`) or the GitHub Pages mirror **[https://dkokoska.github.io/alpha-two/](https://dkokoska.github.io/alpha-two/)** — runs entirely in your browser with illustrative synthetic data stored in `localStorage`.
 
 ### 2. Docker (One Command)
 ```bash
@@ -408,6 +408,8 @@ jobs:
         run: npm run build
       - name: Build GitHub Pages demo bundle
         run: npm run build:demo
+      - name: Build AlphasPortal static site
+        run: npm run build:site
 """
 
 ALPHA_PAGES_YML = """name: Deploy GitHub Pages Demo
@@ -575,6 +577,30 @@ FRONTEND_PUBLIC_FILES: tuple[str, ...] = (
     "sw.js",
 )
 
+ALPHA_VERCEL_JSON = """{
+  "installCommand": "cd frontend && npm ci",
+  "buildCommand": "cd frontend && npm run build:site",
+  "outputDirectory": "frontend/dist-alpha-site",
+  "redirects": [
+    { "source": "/demo", "destination": "/demo/", "permanent": false }
+  ],
+  "headers": [
+    {
+      "source": "/demo/assets/(.*)",
+      "headers": [
+        { "key": "Cache-Control", "value": "public, max-age=31536000, immutable" }
+      ]
+    },
+    {
+      "source": "/screenshots/(.*)",
+      "headers": [
+        { "key": "Cache-Control", "value": "public, max-age=86400, stale-while-revalidate=604800" }
+      ]
+    }
+  ]
+}
+"""
+
 
 def _discover_optional_plugin_ids() -> Set[str]:
     """Dynamically discover optional plugin directory names without hardcoding them."""
@@ -655,6 +681,7 @@ def export_standalone_alpha(out_dir: Path, *, clean: bool = False) -> dict:
     # Trim package.json to Alpha-only metadata & scripts
     pkg = json.loads((REPO_ROOT / "frontend/package.json").read_text(encoding="utf-8"))
     pkg["name"] = "alpha-standalone-frontend"
+    pkg["version"] = "1.3.0"
     pkg["scripts"] = {
         "dev": "vite --config vite.alpha.config.ts",
         "dev:alpha": "vite --config vite.alpha.config.ts",
@@ -662,9 +689,14 @@ def export_standalone_alpha(out_dir: Path, *, clean: bool = False) -> dict:
         "build:alpha": "tsc && vite build --config vite.alpha.config.ts",
         "build:demo": "tsc && vite build --config vite.alpha.demo.config.ts",
         "build:alpha:demo": "tsc && vite build --config vite.alpha.demo.config.ts",
+        "build:site": "node scripts/build-alpha-site.mjs",
         "preview": "vite preview --config vite.alpha.config.ts --outDir dist-alpha",
     }
     (fe_out / "package.json").write_text(json.dumps(pkg, indent=2) + "\n", encoding="utf-8")
+    _copy_file(
+        REPO_ROOT / "frontend/scripts/build-alpha-site.mjs",
+        fe_out / "scripts/build-alpha-site.mjs",
+    )
 
     # Frontend src
     for rel in FRONTEND_SRC_FILES:
@@ -775,6 +807,27 @@ export const AppsTab: React.FC<AppsTabProps> = () => null;
         if src.exists():
             _copy_file(src, fe_out / "src/demo" / drel)
     _copy_file(REPO_ROOT / "frontend/src/demo/alphaDemoRouter.ts", fe_out / "src/demo/demoRouter.ts")
+    (fe_out / "src/demo/publicSnapshot.ts").write_text(
+        '''export interface PublicBriefcaseSnapshot {
+  generated_at?: string;
+}
+
+export function getPublicBriefcaseSnapshot(): PublicBriefcaseSnapshot | null {
+  return null;
+}
+
+export function subscribePublicSnapshot(
+  _cb: (snap: PublicBriefcaseSnapshot | null) => void
+): () => void {
+  return () => {};
+}
+
+export function formatSnapshotAge(_iso?: string | null): string {
+  return "";
+}
+''',
+        encoding="utf-8",
+    )
 
     for prel in FRONTEND_PUBLIC_FILES:
         src = REPO_ROOT / "frontend/public" / prel
@@ -807,6 +860,7 @@ export const AppsTab: React.FC<AppsTabProps> = () => null;
     (out_dir / ".github/workflows/ci.yml").write_text(ALPHA_CI_YML, encoding="utf-8")
     (out_dir / ".github/workflows/deploy-pages.yml").write_text(ALPHA_PAGES_YML, encoding="utf-8")
     (out_dir / ".github/workflows/docker.yml").write_text(ALPHA_DOCKER_YML, encoding="utf-8")
+    (out_dir / "vercel.json").write_text(ALPHA_VERCEL_JSON, encoding="utf-8")
     (out_dir / "README.md").write_text(ALPHA_README_MD, encoding="utf-8")
 
     # 4. Run zero-trace hygiene audit

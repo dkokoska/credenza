@@ -67,11 +67,14 @@ function briefcaseDemoAliasesPlugin(): Plugin {
   };
 }
 
+const demoBase = process.env.VITE_DEMO_BASE || "./";
+const demoOutDir = process.env.VITE_DEMO_OUT_DIR || "dist-briefcase-demo";
+
 function emitBriefcaseIndexHtmlPlugin(): Plugin {
   return {
     name: "briefcase-demo-emit-index-html",
     closeBundle() {
-      const outDir = path.resolve(__dirname, "dist-briefcase-demo");
+      const outDir = path.resolve(__dirname, demoOutDir);
       const briefcaseHtml = path.join(outDir, "briefcase.html");
       const indexHtml = path.join(outDir, "index.html");
       if (existsSync(briefcaseHtml)) {
@@ -82,7 +85,7 @@ function emitBriefcaseIndexHtmlPlugin(): Plugin {
 }
 
 export default defineConfig({
-  base: "./",
+  base: demoBase,
   plugins: [briefcaseDemoAliasesPlugin(), react(), emitBriefcaseIndexHtmlPlugin()],
   define: {
     __APP_VERSION__: JSON.stringify(appVersion),
@@ -91,7 +94,7 @@ export default defineConfig({
     "import.meta.env.VITE_DEMO_MODE": JSON.stringify("true"),
   },
   build: {
-    outDir: "dist-briefcase-demo",
+    outDir: demoOutDir,
     emptyOutDir: true,
     rollupOptions: {
       input: path.resolve(__dirname, "briefcase.html"),

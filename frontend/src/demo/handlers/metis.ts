@@ -58,8 +58,88 @@ function buildInitialMetisState(): MetisDemoState {
   const now = nowIso();
   const in2h = new Date(Date.now() + 2 * 3600_000).toISOString();
   const in24h = new Date(Date.now() + 24 * 3600_000).toISOString();
+  const isBriefcaseDemo = import.meta.env.VITE_BRIEFCASE_STANDALONE === "true";
+  const isAlphaDemo = import.meta.env.VITE_ALPHA_STANDALONE === "true";
 
-  const tasks: MetisTask[] = [
+  const tasks: MetisTask[] = isBriefcaseDemo
+    ? [
+        {
+          id: 1,
+          title: "Review Red Sea maritime transit & GPS jamming dossier",
+          notes: "Compare escort tempo against prior 7-day baseline",
+          status: "open",
+          kind: "reminder",
+          due_at: in2h,
+          is_overdue: false,
+          priority: 1,
+          app_tag: "briefcase",
+          recurrence: "",
+          pinned_today: true,
+          notified_at: null,
+          completed_at: null,
+          source: "demo",
+          created_at: now,
+          updated_at: now,
+        },
+        {
+          id: 2,
+          title: "Check Indo-Pacific subsea cable & seismic watch alerts",
+          notes: "Verify Luzon Strait corridor latency telemetry",
+          status: "open",
+          kind: "todo",
+          due_at: null,
+          is_overdue: false,
+          priority: 2,
+          app_tag: "briefcase",
+          recurrence: "",
+          pinned_today: true,
+          notified_at: null,
+          completed_at: null,
+          source: "demo",
+          created_at: now,
+          updated_at: now,
+        },
+      ]
+    : isAlphaDemo
+    ? [
+        {
+          id: 1,
+          title: "Review NVDA vs MSFT custom price target assumptions in Target Lock",
+          notes: "Compare Street consensus against conservative FCF multiples",
+          status: "open",
+          kind: "reminder",
+          due_at: in2h,
+          is_overdue: false,
+          priority: 1,
+          app_tag: "alpha",
+          recurrence: "",
+          pinned_today: true,
+          notified_at: null,
+          completed_at: null,
+          source: "demo",
+          created_at: now,
+          updated_at: now,
+        },
+        {
+          id: 2,
+          title: "Check COST & ASML Antechamber buy-zone strike levels",
+          notes: "Verify margin-of-safety hurdle before staging tranche",
+          status: "open",
+          kind: "todo",
+          due_at: null,
+          is_overdue: false,
+          priority: 2,
+          app_tag: "alpha",
+          recurrence: "",
+          pinned_today: true,
+          notified_at: null,
+          completed_at: null,
+          source: "demo",
+          created_at: now,
+          updated_at: now,
+        },
+      ]
+    : [
     {
       id: 1,
       title: "Review NVDA vs MSFT custom price target assumptions in Target Lock",
@@ -116,7 +196,57 @@ function buildInitialMetisState(): MetisDemoState {
     },
   ];
 
-  const memories: MetisMemory[] = [
+  const memories: MetisMemory[] = isBriefcaseDemo
+    ? [
+        {
+          id: 1,
+          category: "analysis_rule",
+          title: "Corroborate Before Escalating",
+          content: "Cross-check single-source OSINT claims against GDELT, ADS-B telemetry, physical hazards, or prediction odds before upgrading threat posture.",
+          importance: 9,
+          pinned: true,
+          source: "seed",
+          created_at: now,
+          updated_at: now,
+        },
+        {
+          id: 2,
+          category: "watch_focus",
+          title: "Chokepoint & Telemetry Priority",
+          content: "Track Bab el-Mandeb, Strait of Hormuz, Luzon Strait subsea links, and persistent GNSS degradation clusters.",
+          importance: 8,
+          pinned: true,
+          source: "seed",
+          created_at: now,
+          updated_at: now,
+        },
+      ]
+    : isAlphaDemo
+    ? [
+        {
+          id: 1,
+          category: "investing_rule",
+          title: "Barbell Cash Buffer",
+          content: "Keep $150,000 permanent cash reserve untouched outside staged equity buys (demo profile).",
+          importance: 9,
+          pinned: true,
+          source: "playbook",
+          created_at: now,
+          updated_at: now,
+        },
+        {
+          id: 2,
+          category: "investing_rule",
+          title: "Minimum Entry Hurdles",
+          content: "Require >= 18% upside to model base target and >= 1.75x reward/risk asymmetry before full-size entry.",
+          importance: 8,
+          pinned: true,
+          source: "playbook",
+          created_at: now,
+          updated_at: now,
+        },
+      ]
+    : [
     {
       id: 1,
       category: "playbook",
@@ -156,7 +286,11 @@ function buildInitialMetisState(): MetisDemoState {
     {
       id: 1,
       app_id: "metis",
-      title: "Welcome to Credenza Demo",
+      title: isBriefcaseDemo
+        ? "Welcome to Briefcase Demo"
+        : isAlphaDemo
+        ? "Welcome to Alpha Demo"
+        : "Welcome to Credenza Demo",
       message_count: 2,
       created_at: now,
       updated_at: now,
@@ -164,7 +298,68 @@ function buildInitialMetisState(): MetisDemoState {
   ];
 
   const messages: Record<number, MetisThreadMessage[]> = {
-    1: [
+    1: isBriefcaseDemo
+      ? [
+          {
+            id: 1,
+            thread_id: 1,
+            role: "user",
+            content: "Give me a crisp Briefcase theater pulse.",
+            tool_steps: [],
+            cards: [],
+            model: "",
+            created_at: now,
+          },
+          {
+            id: 2,
+            thread_id: 1,
+            role: "assistant",
+            content:
+              "Good morning! I'm **Metis**, your Briefcase AI Assistant (running here in client-side Demo Mode).\n\n- **Red Sea & Bab el-Mandeb:** High watch (74/100) — converging maritime dispatches, GNSS jamming cluster, and patrol flights.\n- **Active Dossiers:** 2 open cases pinned with evidence & analyst notes.\n- **Try typing:** `/todo Review Luzon subsea report !p1 #briefcase *` or `Give me a crisp Briefcase theater pulse.`",
+            tool_steps: [
+              { tool: "briefcase_pulse", status: "ok", summary: "Checked 4 demo theaters & convergence alerts", duration_ms: 28 },
+              { tool: "dossiers_scan", status: "ok", summary: "Loaded 2 active investigation cases", duration_ms: 19 },
+            ],
+            cards: [
+              { id: "bc1", title: "Open Command Map", subtitle: "Inspect tactical corridors, air tracks & jamming", badge: "MAP", action_hash: "#/sitroom/map" },
+              { id: "bc2", title: "Open Investigation Dossiers", subtitle: "Review Red Sea & Indo-Pacific case files", badge: "DOSSIERS", action_hash: "#/sitroom/desk?tab=dossiers" },
+            ],
+            quick_replies: ["Give me a crisp Briefcase theater pulse.", "What are my open tasks?", "/tasks"],
+            model: "briefcase-demo-metis",
+            created_at: now,
+          },
+        ]
+      : isAlphaDemo
+      ? [
+          {
+            id: 1,
+            thread_id: 1,
+            role: "user",
+            content: "Good morning, Metis",
+            tool_steps: [],
+            cards: [],
+            model: "",
+            created_at: now,
+          },
+          {
+            id: 2,
+            thread_id: 1,
+            role: "assistant",
+            content:
+              "Good morning! I'm **Metis**, your Alpha AI Investment Mentor (running here in client-side Demo Mode).\n\n- **Portfolio:** Your synthetic portfolio holds 7 positions with MSFT & COST hovering near Pre-Buy strike levels.\n- **Try typing:** `Stress-test buying 10 shares of NVDA against my investing rules.` or `/playbook`.",
+            tool_steps: [
+              { tool: "alpha_playbook_check", status: "ok", summary: "Loaded 7 sample holdings & Pre-Buy targets", duration_ms: 35 },
+            ],
+            cards: [
+              { id: "c1", title: "Open Alpha Portfolio", subtitle: "Inspect barbell cash & position sleeves", badge: "ALPHA", action_hash: "#/portfolio" },
+              { id: "c2", title: "Open Target Lock Studio", subtitle: "Adjust multiples & margin of safety live", badge: "TARGET", action_hash: "#/pt-builder/NVDA" },
+            ],
+            quick_replies: ["Stress-test buying NVDA", "/playbook", "/strikes"],
+            model: "alpha-demo-metis",
+            created_at: now,
+          },
+        ]
+      : [
       {
         id: 1,
         thread_id: 1,
@@ -196,7 +391,24 @@ function buildInitialMetisState(): MetisDemoState {
     ],
   };
 
-  const phrases: MetisPhrase[] = [
+  const phrases: MetisPhrase[] = isBriefcaseDemo
+    ? [
+        { id: 1, label: "Morning Brief", prompt: "Good morning, Metis", app_scope: "all", sort_order: 10, created_at: now, updated_at: now },
+        { id: 2, label: "Day Wrap", prompt: "How was our day, Metis?", app_scope: "all", sort_order: 20, created_at: now, updated_at: now },
+        { id: 3, label: "My Tasks Today", prompt: "/tasks", app_scope: "all", sort_order: 30, created_at: now, updated_at: now },
+        { id: 4, label: "Briefcase Pulse", prompt: "Give me a crisp Briefcase theater pulse.", app_scope: "briefcase", sort_order: 40, created_at: now, updated_at: now },
+        { id: 5, label: "Open Dossiers", prompt: "Review my active investigation dossiers.", app_scope: "briefcase", sort_order: 50, created_at: now, updated_at: now },
+      ]
+    : isAlphaDemo
+    ? [
+        { id: 1, label: "Morning Brief", prompt: "Good morning, Metis", app_scope: "all", sort_order: 10, created_at: now, updated_at: now },
+        { id: 2, label: "Day Wrap", prompt: "How was our day, Metis?", app_scope: "all", sort_order: 20, created_at: now, updated_at: now },
+        { id: 3, label: "My Tasks Today", prompt: "/tasks", app_scope: "all", sort_order: 30, created_at: now, updated_at: now },
+        { id: 4, label: "Stress-Test Trade", prompt: "Stress-test buying ", app_scope: "alpha", sort_order: 40, created_at: now, updated_at: now },
+        { id: 5, label: "Antechamber Check", prompt: "Which Antechamber setups are closest to strike price?", app_scope: "alpha", sort_order: 50, created_at: now, updated_at: now },
+        { id: 6, label: "Playbook Audit", prompt: "/playbook", app_scope: "alpha", sort_order: 60, created_at: now, updated_at: now },
+      ]
+    : [
     { id: 1, label: "Morning Brief", prompt: "Good morning, Metis", app_scope: "all", sort_order: 10, created_at: now, updated_at: now },
     { id: 2, label: "Day Wrap", prompt: "How was our day, Metis?", app_scope: "all", sort_order: 20, created_at: now, updated_at: now },
     { id: 3, label: "My Tasks Today", prompt: "/tasks", app_scope: "all", sort_order: 30, created_at: now, updated_at: now },
@@ -258,29 +470,51 @@ function buildInitialMetisState(): MetisDemoState {
       updated_at: now,
     },
     desk_pad: {
-      content: "Demo Desk Scratchpad:\n- Check MSFT Target Lock DCF/FCF weights\n- Pick up fresh ginger for tonight's salmon",
+      content: isBriefcaseDemo
+        ? "Demo Analyst Scratchpad:\n- Check Red Sea convoy escort reports\n- Track Luzon subsea cable latency"
+        : isAlphaDemo
+        ? "Demo Alpha Scratchpad:\n- Check MSFT Target Lock DCF/FCF weights\n- Review COST Antechamber strike"
+        : "Demo Desk Scratchpad:\n- Check MSFT Target Lock DCF/FCF weights\n- Pick up fresh ginger for tonight's salmon",
       version: 1,
       updated_at: now,
       updated_by: "user",
     },
     pending_actions: [],
-    nudges: [
-      {
-        id: 1,
-        dedup_key: "demo-prebuy-1",
-        category: "prebuy",
-        severity: "info",
-        title: "2 Pre-Buy setups near strike",
-        body: "MSFT ($438.20) and COST ($912.50) sit within 1.5% of staged demo entry targets.",
-        action_hash: "#/prebuy",
-        read: false,
-        spoken: false,
-        dismissed: false,
-        thread_id: 1,
-        delivered_channels: "ui",
-        created_at: now,
-      },
-    ],
+    nudges: isBriefcaseDemo
+      ? [
+          {
+            id: 1,
+            dedup_key: "demo-sitroom-watch-1",
+            category: "sitroom_watch",
+            severity: "high",
+            title: "Red Sea Watch: Bab el-Mandeb Escort Tempo",
+            body: "3 converging streams (RSS High/Crit, GPS Jamming, Mil Air) elevated over prior baseline.",
+            action_hash: "#/sitroom/desk",
+            read: false,
+            spoken: false,
+            dismissed: false,
+            thread_id: 1,
+            delivered_channels: "ui",
+            created_at: now,
+          },
+        ]
+      : [
+          {
+            id: 1,
+            dedup_key: "demo-prebuy-1",
+            category: "prebuy",
+            severity: "info",
+            title: "2 Pre-Buy setups near strike",
+            body: "MSFT ($438.20) and COST ($912.50) sit within 1.5% of staged demo entry targets.",
+            action_hash: "#/prebuy",
+            read: false,
+            spoken: false,
+            dismissed: false,
+            thread_id: 1,
+            delivered_channels: "ui",
+            created_at: now,
+          },
+        ],
     memories,
     tasks,
     phrases,
@@ -544,7 +778,42 @@ function buildMetisReply(
     };
   }
 
-  if (lower.includes("morning") || lower.includes("how was our day") || lower.includes("brief")) {
+  if (lower.includes("morning") || lower.includes("how was our day") || lower.includes("brief") || lower.includes("pulse") || lower.includes("dossier")) {
+    if (import.meta.env.VITE_BRIEFCASE_STANDALONE === "true") {
+      return {
+        reply:
+          "### Briefcase Pulse (Demo Snapshot)\n\n" +
+          "- **Red Sea & Bab el-Mandeb:** High (74/100) — converging maritime dispatches, GNSS jamming cluster, and escort patrol tracks.\n" +
+          "- **Eastern Europe & Black Sea:** High (68/100) — steady grain loadings with routine air alerts.\n" +
+          "- **Active Dossiers:** 2 open cases pinned with evidence & analyst notes.\n" +
+          `- **Tasks:** You have **${st.tasks.filter((t) => t.status === "open").length}** open reminders/to-dos.`,
+        tool_steps: [
+          { tool: "briefcase_sitrep", status: "ok", summary: "Pulled theater risk deltas & convergence alerts", duration_ms: 31 },
+          { tool: "dossiers_scan", status: "ok", summary: "Checked 2 active investigation cases", duration_ms: 19 },
+        ],
+        cards: [
+          { id: "map", title: "Open Command Map", subtitle: "View overlays, air tracks & jamming rings", badge: "MAP", action_hash: "#/sitroom/map" },
+          { id: "dos", title: "Open Investigation Dossiers", subtitle: "Review pinned evidence & AI briefs", badge: "DOSSIERS", action_hash: "#/sitroom/desk?tab=dossiers" },
+        ],
+        quick_replies: ["Give me a crisp Briefcase theater pulse.", "/tasks", "Review open dossiers"],
+      };
+    }
+    if (import.meta.env.VITE_ALPHA_STANDALONE === "true") {
+      return {
+        reply:
+          "### Alpha Pulse (Demo Snapshot)\n\n" +
+          "- **Portfolio:** 7 sample positions (~$339K equities + $162K cash, well above your $150K safety buffer). Top Antechamber watch: **MSFT** and **COST** near strike.\n" +
+          `- **Tasks:** You have **${st.tasks.filter((t) => t.status === "open").length}** open reminders/to-dos.`,
+        tool_steps: [
+          { tool: "alpha_portfolio_pulse", status: "ok", summary: "Checked holdings, cash buffer & Antechamber targets", duration_ms: 44 },
+        ],
+        cards: [
+          { id: "portfolio", title: "Open Alpha Portfolio", subtitle: "Review sleeves & barbell cash", badge: "ALPHA", action_hash: "#/portfolio" },
+          { id: "prebuy", title: "Open Antechamber", subtitle: "Review buy-zone strike levels", badge: "STRIKES", action_hash: "#/prebuy" },
+        ],
+        quick_replies: ["Stress-test buying NVDA", "/playbook", "/strikes"],
+      };
+    }
     return {
       reply:
         "### Suite Pulse (Demo Snapshot)\n\n" +
@@ -583,6 +852,36 @@ function buildMetisReply(
         { id: "pb", title: "Antechamber", subtitle: "Stage entry & stop guardrails", badge: "ANTECHAMBER", action_hash: "#/prebuy" },
       ],
       quick_replies: [`/remind Review ${sym} setup @ tomorrow 9am #alpha`, `Bull vs Bear on ${sym}`, "Compare cash buffer impact"],
+    };
+  }
+
+  if (import.meta.env.VITE_BRIEFCASE_STANDALONE === "true") {
+    return {
+      reply:
+        `Here is what I see in **Briefcase Demo** for *"${text}"*:\n\n` +
+        `- 4 demo theaters, tactical corridors, ADS-B tracks, GPS jamming zones, Homeland Watch, and 2 active investigation dossiers are loaded.\n` +
+        `- Tip: Press **/** for Quick Jump, **Ctrl+Shift+K** for the Metis Quick-Bar, or type \`/tasks\`.`,
+      tool_steps: [{ tool: "briefcase_context_scan", status: "ok", summary: "Read active Briefcase demo state", duration_ms: 24 }],
+      cards: [
+        { id: "map", title: "Command Map", badge: "MAP", action_hash: "#/sitroom/map" },
+        { id: "desk", title: "Situation Desk", badge: "DESK", action_hash: "#/sitroom/desk" },
+      ],
+      quick_replies: ["Give me a crisp Briefcase theater pulse.", "/tasks", "Review open dossiers"],
+    };
+  }
+
+  if (import.meta.env.VITE_ALPHA_STANDALONE === "true") {
+    return {
+      reply:
+        `Here is what I see in **Alpha Demo** for *"${text}"*:\n\n` +
+        `- Your synthetic watchlist, portfolio sleeves, Target Lock studio, Pre-Buy Antechamber, and Endgame simulator are loaded.\n` +
+        `- Tip: Try **Ctrl+Shift+K** for the Metis Quick-Bar, \`/playbook\`, or \`/strikes\`.`,
+      tool_steps: [{ tool: "alpha_context_scan", status: "ok", summary: "Read active Alpha demo state", duration_ms: 24 }],
+      cards: [
+        { id: "alpha", title: "Explore Alpha", badge: "MARKETS", action_hash: "#/home" },
+        { id: "pb", title: "Antechamber", badge: "STRIKES", action_hash: "#/prebuy" },
+      ],
+      quick_replies: ["Stress-test buying NVDA", "/playbook", "/strikes"],
     };
   }
 
@@ -1065,6 +1364,122 @@ export function handleMetisDemoRequest(req: DemoParsedRequest): unknown | undefi
 
   if (path === "/api/metis/briefing/run" && method === "POST") {
     return { created: 1, quiet_hours: false };
+  }
+
+  if (path === "/api/metis/nooner/latest" && method === "GET") {
+    const today = new Date().toISOString().slice(0, 10);
+    const demoEd = {
+      id: 1,
+      edition_date: today,
+      is_weekend: [0, 6].includes(new Date().getDay()),
+      title: `The Nooner · ${today}`,
+      headline: "Midday tape steady; 2 fresh YouTube breakdowns & calm theaters.",
+      summary_md: "**The Nooner**\nDemo midday broadcast ready.",
+      spoken_script: "Good afternoon! Here is your demo Nooner broadcast.",
+      chapters: [
+        {
+          id: "markets",
+          title: "Midday Markets & Portfolio",
+          accent: "emerald",
+          kicker: "MARKETS",
+          spoken_text: "Starting with markets, indices are holding steady at midday.",
+          bullets: ["S&P 500 +0.42%, Nasdaq +0.68% into the lunch hour.", "Demo holdings remain above key support levels."],
+          metrics: [{ label: "Regime", value: "Constructive", tone: "pos" }],
+          links: [{ label: "Open Markets", href: "#/markets", external: false }],
+          sources: ["Credenza Markets Tape", "Alpha Portfolio"],
+        },
+        {
+          id: "youtube",
+          title: "Morning YouTube Highlights",
+          accent: "amber",
+          kicker: "VIDEOS",
+          spoken_text: "Two new videos are summarized from your morning feed.",
+          bullets: ["Macro Check: Rate path commentary ahead of next CPI print.", "Tech Earnings Preview: Margins & capex guidance to watch."],
+          metrics: [{ label: "Videos", value: "2", tone: "info" }],
+          links: [{ label: "Alpha YouTube", href: "#/youtube", external: false }],
+        },
+        {
+          id: "briefcase",
+          title: "Briefcase Breaking Intel",
+          accent: "rose",
+          kicker: "INTEL",
+          spoken_text: "Over on Briefcase, monitored theaters remain calm.",
+          bullets: ["No confirmed escalations across priority corridors."],
+          metrics: [{ label: "Watch Hits", value: "0", tone: "info" }],
+          links: [{ label: "Open Briefcase", href: "#/sitroom/desk", external: false }],
+        },
+        {
+          id: "desk",
+          title: "Desk & Afternoon Radar",
+          accent: "cyan",
+          kicker: "DESK",
+          spoken_text: "Your afternoon task slate is light. Have a great afternoon!",
+          bullets: ["2 open tasks on your desk."],
+          metrics: [{ label: "Open Tasks", value: "2", tone: "info" }],
+          links: [{ label: "Companion Dock", href: "#/companion", external: false }],
+        },
+      ],
+      sources: { youtube_count: 2, watch_count: 0, headline_count: 3, task_open_count: 2 },
+      model_used: "demo",
+      audio_duration_sec: 120,
+      audio_engine: "kokoro",
+      has_audio: false,
+      has_ogg: false,
+      telegram_text_sent: false,
+      telegram_voice_sent: false,
+      played_at: null,
+      created_at: nowIso(),
+      updated_at: nowIso(),
+    };
+    return {
+      edition: demoEd,
+      today_date: today,
+      has_today: true,
+      ready_unplayed: true,
+      recent: [{ edition_date: today, is_weekend: demoEd.is_weekend, title: demoEd.title, headline: demoEd.headline, audio_duration_sec: 120, played_at: null, created_at: demoEd.created_at }],
+    };
+  }
+
+  if (path === "/api/metis/nooner/generate" && method === "POST") {
+    const latest = handleMetisDemoRequest({ path: "/api/metis/nooner/latest", method: "GET", body: null, query: new URLSearchParams() } as DemoParsedRequest);
+    return latest;
+  }
+
+  if (path.startsWith("/api/metis/nooner/") && path.endsWith("/played") && method === "POST") {
+    const latest = handleMetisDemoRequest({ path: "/api/metis/nooner/latest", method: "GET", body: null, query: new URLSearchParams() } as DemoParsedRequest) as Record<string, unknown>;
+    return { ...latest, ready_unplayed: false };
+  }
+
+  if (path.startsWith("/api/metis/nooner/") && path.endsWith("/send-telegram") && method === "POST") {
+    return { ok: true, text_sent: true, voice_sent: false, edition: null };
+  }
+
+  if (path === "/api/metis/listen/status" && method === "GET") {
+    return { available: false, model: "small.en", device: "cpu", compute_type: "int8" };
+  }
+
+  if (path === "/api/metis/listen/transcribe" && method === "POST") {
+    return { text: "Demo transcript chunk captured.", duration_ms: 120, model: "demo" };
+  }
+
+  if (path === "/api/metis/listen/pins" && method === "GET") {
+    return { pins: [] };
+  }
+
+  if (path === "/api/metis/listen/pins" && method === "POST") {
+    const p = (body || {}) as { title?: string; source_label?: string; transcript?: string; edition_date?: string };
+    return {
+      id: 1,
+      edition_date: p.edition_date || new Date().toISOString().slice(0, 10),
+      title: p.title || "Demo Live Capture",
+      source_label: p.source_label || "Tab Audio",
+      transcript: p.transcript || "",
+      created_at: nowIso(),
+    };
+  }
+
+  if (path.startsWith("/api/metis/listen/pins/") && method === "DELETE") {
+    return { ok: true };
   }
 
   if (path === "/api/metis/arcade/action" && method === "POST") {

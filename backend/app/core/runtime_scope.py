@@ -24,6 +24,9 @@ ALPHA_METIS_ALLOWED_TOOLS: frozenset[str] = frozenset(
         "send_telegram_note",
         "search_web",
         "scrape_web_page",
+        "deep_research_web",
+        "discover_website",
+        "read_rsshub_feed",
         # Alpha financial & portfolio tools
         "query_alpha_and_endgame",
         "socratic_stress_test",
@@ -67,6 +70,9 @@ BRIEFCASE_METIS_ALLOWED_TOOLS: frozenset[str] = frozenset(
         "send_telegram_note",
         "search_web",
         "scrape_web_page",
+        "deep_research_web",
+        "discover_website",
+        "read_rsshub_feed",
         # Briefcase / Whisper OSINT toolkit tools
         "get_active_theaters_and_flashpoints",
         "inspect_theater_detail",

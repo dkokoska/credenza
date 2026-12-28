@@ -85,6 +85,13 @@ const ALL_SLASH_COMMANDS: SlashCommandDef[] = [
     insertPrefix: "/pad ",
   },
   {
+    cmd: "/nooner",
+    syntax: "/nooner [play | refresh | telegram]",
+    description: "Open or play today's Nooner broadcast, or pass 'refresh' to recreate it with fresh data.",
+    example: "/nooner refresh",
+    insertPrefix: "/nooner ",
+  },
+  {
     cmd: "/go",
     syntax: "/go <screen>",
     description: IS_STANDALONE_ALPHA

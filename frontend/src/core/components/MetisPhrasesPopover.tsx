@@ -33,7 +33,15 @@ export const MetisPhrasesPopover: React.FC<Props> = ({
   }, [activeApp]);
 
   const sortedPhrases = useMemo(() => {
-    return [...controller.phrases].sort((a, b) => {
+    const isAlphaOnly = import.meta.env.VITE_ALPHA_STANDALONE === "true";
+    const isBriefcaseOnly = import.meta.env.VITE_BRIEFCASE_STANDALONE === "true";
+    const visible = controller.phrases.filter((p) => {
+      const sc = (p.app_scope || "all").toLowerCase();
+      if (isBriefcaseOnly) return sc === "all" || sc === "briefcase" || !sc;
+      if (isAlphaOnly) return sc === "all" || sc === "alpha" || !sc;
+      return true;
+    });
+    return [...visible].sort((a, b) => {
       const aMatch = normalizedApp && a.app_scope === normalizedApp ? 0 : a.app_scope === "all" ? 1 : 2;
       const bMatch = normalizedApp && b.app_scope === normalizedApp ? 0 : b.app_scope === "all" ? 1 : 2;
       if (aMatch !== bMatch) return aMatch - bMatch;
@@ -96,7 +104,7 @@ export const MetisPhrasesPopover: React.FC<Props> = ({
       <div className="flex items-center justify-between gap-2 border-b border-slate-800 pb-1.5">
         <div className="flex items-center gap-1.5 text-xs font-bold text-amber-200">
           <Zap className="w-3.5 h-3.5 text-amber-400" />
-          Saved Canned Phrases ({controller.phrases.length})
+          Saved Canned Phrases ({sortedPhrases.length})
         </div>
         <div className="flex items-center gap-1.5">
           <button

@@ -53,12 +53,50 @@ export const SitRoomApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigat
 
   const handleLocateOnMap = (theaterId: string) => {
     setActiveTheater(theaterId);
-    onNavigateHash("#/sitroom/map");
+    onNavigateHash(
+      theaterId && theaterId !== "global"
+        ? `#/sitroom/map?theater=${encodeURIComponent(theaterId)}`
+        : "#/sitroom/map"
+    );
   };
 
   const handleOpenSitRep = (theaterId: string) => {
     setActiveTheater(theaterId);
-    onNavigateHash("#/sitroom/theaters");
+    onNavigateHash(
+      theaterId && theaterId !== "global"
+        ? `#/sitroom/theaters?theater=${encodeURIComponent(theaterId)}`
+        : "#/sitroom/theaters"
+    );
+  };
+
+  const handleChangeMapTheater = (theaterId: string) => {
+    setActiveTheater(theaterId);
+    const nextHash =
+      theaterId && theaterId !== "global"
+        ? `#/sitroom/map?theater=${encodeURIComponent(theaterId)}`
+        : "#/sitroom/map";
+    try {
+      if (window.location.hash !== nextHash) {
+        window.history.replaceState(null, "", nextHash);
+      }
+    } catch {
+      // ignore history errors
+    }
+  };
+
+  const handleChangeSitRepTheater = (theaterId: string) => {
+    setActiveTheater(theaterId);
+    const nextHash =
+      theaterId && theaterId !== "global"
+        ? `#/sitroom/theaters?theater=${encodeURIComponent(theaterId)}`
+        : "#/sitroom/theaters";
+    try {
+      if (window.location.hash !== nextHash) {
+        window.history.replaceState(null, "", nextHash);
+      }
+    } catch {
+      // ignore history errors
+    }
   };
 
   const detailTheater = activeTheater === "global" ? "iran_me" : activeTheater;
@@ -91,7 +129,7 @@ export const SitRoomApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigat
       {activeTab === "sitroom_map" && (
         <CommandMapPage
           theater={activeTheater}
-          onChangeTheater={setActiveTheater}
+          onChangeTheater={handleChangeMapTheater}
           onOpenSitRep={handleOpenSitRep}
           onNavigateHash={onNavigateHash}
           refresh={refresh}
@@ -100,7 +138,7 @@ export const SitRoomApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigat
       {activeTab === "sitroom_theaters" && (
         <TheatersPage
           theater={detailTheater}
-          onChangeTheater={setActiveTheater}
+          onChangeTheater={handleChangeSitRepTheater}
           onLocateOnMap={handleLocateOnMap}
           onNavigateHash={onNavigateHash}
           refresh={refresh}

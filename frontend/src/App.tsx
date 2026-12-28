@@ -4,6 +4,7 @@ import { coreApi } from "./core/api";
 import { Sidebar } from "./core/components/Sidebar";
 import { MobileBottomNav } from "./core/components/MobileBottomNav";
 import { MetisGlobalWidget } from "./core/components/MetisGlobalWidget";
+import { ReelGlobalPlayer } from "./apps/reel/components/ReelGlobalPlayer";
 import { CommandPalette } from "./core/components/CommandPalette";
 import { ClipInboxDrawer } from "./core/components/ClipInboxDrawer";
 import { SurfaceZoomHud, useSurfaceZoom } from "./core/hooks/useSurfaceZoom";
@@ -36,6 +37,9 @@ const CookModePage = React.lazy(() =>
 );
 const DailyBriefingPage = React.lazy(() =>
   import("./core/pages/DailyBriefingPage").then((m) => ({ default: m.DailyBriefingPage }))
+);
+const MetisStudioPage = React.lazy(() =>
+  import("./core/pages/MetisStudioPage").then((m) => ({ default: m.MetisStudioPage }))
 );
 
 interface CompanionErrorBoundaryState {
@@ -273,7 +277,7 @@ export function App() {
   useEffect(() => {
     const clean = (hash || "").trim();
     const isRoot = clean === "" || clean === "#" || clean === "#/";
-    if (!isRoot || route.isSystem || route.isCompanion || route.isBriefing || !route.appId) return;
+    if (!isRoot || route.isSystem || route.isCompanion || route.isBriefing || route.isMetis || !route.appId) return;
     const targetEnabled = enabledApps.some((a) => a.id === route.appId);
     if (!targetEnabled && enabledApps[0]) {
       navigateHash(enabledApps[0].defaultHash);
@@ -281,10 +285,10 @@ export function App() {
   }, [hash, route, enabledApps, navigateHash]);
 
   useEffect(() => {
-    if (!route.isSystem && !route.isCompanion && !route.isBriefing && route.appId && enabledApps.some((a) => a.id === route.appId)) {
+    if (!route.isSystem && !route.isCompanion && !route.isBriefing && !route.isMetis && route.appId && enabledApps.some((a) => a.id === route.appId)) {
       setLastAppId(route.appId);
     }
-    if (!route.isSystem && !route.isCompanion && !route.isBriefing && hash) {
+    if (!route.isSystem && !route.isCompanion && !route.isBriefing && !route.isMetis && hash) {
       setLastNonSystemHash(hash);
     }
   }, [route, hash, enabledApps]);
@@ -328,7 +332,7 @@ export function App() {
   );
 
   const sidebarApp = useMemo(() => {
-    if (route.isSystem || route.isBriefing) {
+    if (route.isSystem || route.isBriefing || route.isMetis) {
       return enabledApps.find((a) => a.id === lastAppId) ?? enabledApps[0];
     }
     return enabledApps.find((a) => a.id === route.appId) ?? routeManifest;
@@ -348,6 +352,8 @@ export function App() {
       ? "Credenza — Desk Companion"
       : isPopout && routeManifest.id === "sidequest"
       ? "Sidequest Companion — Live Map"
+      : isPopout && routeManifest.id === "reel"
+      ? "Reel Popout — Credenza"
       : routeManifest.pageTitle;
   }, [route.isSystem, route.isBriefing, route.isCompanion, isPopout, routeManifest.id, routeManifest.pageTitle]);
 
@@ -502,6 +508,7 @@ export function App() {
         activeTab={route.tab}
         isSystemActive={route.isSystem}
         isBriefingActive={route.isBriefing}
+        isMetisActive={route.isMetis}
         systemSettings={systemSettings}
         alphaLocked={isAlphaLocked}
         onNavigateHash={navigateHash}
@@ -534,6 +541,12 @@ export function App() {
               onNavigateHash={navigateHash}
               onExit={() => navigateBackOr(lastNonSystemHash || sidebarApp.defaultHash)}
             />
+          </Suspense>
+        ) : route.isMetis ? (
+          <Suspense
+            fallback={<div className="py-16 text-center text-sm text-slate-400">Loading Metis Studio...</div>}
+          >
+            <MetisStudioPage hash={hash} onNavigateHash={navigateHash} />
           </Suspense>
         ) : !isRouteAppEnabled ? (
           <main className="flex-1 p-4 lg:p-6 max-w-[1600px] w-full mx-auto flex items-center justify-center">
@@ -590,10 +603,17 @@ export function App() {
         isSystemActive={route.isSystem}
         onNavigateHash={navigateHash}
       />
-      <MetisGlobalWidget
+      {!route.isMetis && (
+        <MetisGlobalWidget
+          activeAppId={routeManifest.id}
+          activeTab={route.tab}
+          hash={hash}
+          onNavigateHash={navigateHash}
+        />
+      )}
+      <ReelGlobalPlayer
         activeAppId={routeManifest.id}
         activeTab={route.tab}
-        hash={hash}
         onNavigateHash={navigateHash}
       />
       <CommandPalette

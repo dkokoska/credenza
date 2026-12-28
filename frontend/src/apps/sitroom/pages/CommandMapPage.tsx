@@ -11,6 +11,7 @@ import {
 import { ConvergenceAlertsStrip } from "../components/ConvergenceAlertsStrip";
 import { PinToCaseButton } from "../components/PinToCaseButton";
 import { TacticalMap } from "../components/TacticalMap";
+import { IS_DEMO_MODE } from "../../../demo/isDemo";
 import type {
   AcledMapPointsResponse,
   ConflictEvent,
@@ -77,6 +78,7 @@ export const CommandMapPage: React.FC<Props> = ({
   const [scrubPct, setScrubPct] = useState<number>(100);
   const [scrubPlaying, setScrubPlaying] = useState(false);
   const [scrubSpeed, setScrubSpeed] = useState<1 | 2>(1);
+  const [dismissedFirstRun, setDismissedFirstRun] = useState(false);
   const [theaterCrossMap, setTheaterCrossMap] = useState<Record<string, TheaterCrossCheckCompact>>({});
   const [selectedEvent, setSelectedEvent] = useState<ConflictEvent | null>(null);
   const [selectedSite, setSelectedSite] = useState<StrategicSite | null>(null);
@@ -616,6 +618,39 @@ export const CommandMapPage: React.FC<Props> = ({
 
   return (
     <div className="space-y-4">
+      {!IS_DEMO_MODE &&
+        !dismissedFirstRun &&
+        refresh.status &&
+        refresh.status.articles_count === 0 &&
+        !refresh.status.running && (
+          <div className="rounded-xl border border-rose-500/35 bg-rose-500/10 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-2 text-rose-100 min-w-0">
+              <Radio className="w-4 h-4 text-rose-300 shrink-0" />
+              <span>
+                Fresh Briefcase database — no OSINT articles synced yet. Pull initial RSS, GDELT, market proxies &amp; telemetry now.
+              </span>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() =>
+                  void refresh.triggerRefresh({ includeGdelt: true, includeMarket: true })
+                }
+                className="px-3 py-1 rounded-lg bg-rose-500 hover:bg-rose-400 text-slate-950 font-bold text-xs transition"
+              >
+                Sync All Feeds Now
+              </button>
+              <button
+                type="button"
+                onClick={() => setDismissedFirstRun(true)}
+                className="p-1 rounded text-rose-200/70 hover:text-rose-100 hover:bg-rose-500/20"
+                aria-label="Dismiss first-run sync prompt"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
       {/* Slim Single-Row Theater Jump & Time/Severity Controls */}
       <div className="bg-[#0d1424] border border-slate-800 rounded-xl p-2.5 space-y-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2">

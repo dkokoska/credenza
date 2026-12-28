@@ -135,6 +135,19 @@ export const sitroomApi = {
     request<{ deleted: boolean; id: number }>(`/api/sitroom/rss-feeds/${feedId}`, {
       method: "DELETE",
     }),
+  exportRssOpml: async (): Promise<string> => {
+    const resp = await request<{ xml?: string } | string>("/api/sitroom/rss-feeds/opml");
+    if (typeof resp === "string") return resp;
+    if (resp && typeof resp.xml === "string") return resp.xml;
+    const raw = await fetch("/api/sitroom/rss-feeds/opml");
+    if (!raw.ok) throw new Error(`OPML export failed (${raw.status})`);
+    return raw.text();
+  },
+  importRssOpml: (opml_xml: string, default_theater = "global") =>
+    request<{ added: number; skipped: number; rejected: number; errors: string[] }>(
+      "/api/sitroom/rss-feeds/import-opml",
+      { method: "POST", body: JSON.stringify({ opml_xml, default_theater }) }
+    ),
 
   getYouTubeFeed: (theater = "all", force = false) =>
     request<YouTubeFeedResponse>(

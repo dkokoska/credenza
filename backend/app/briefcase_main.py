@@ -9,6 +9,7 @@ and serves ``frontend/dist-briefcase/``.
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+import hmac
 import json
 import logging
 import os
@@ -20,7 +21,7 @@ os.environ.setdefault("BRIEFCASE_STANDALONE", "1")
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from .apps.sitroom.router import router as sitroom_router
@@ -191,9 +192,53 @@ def _infer_app_id_from_path(path: str) -> str:
     return ""
 
 
+_ACCESS_COOKIE_NAME = "briefcase_token"
+_ACCESS_EXEMPT_PATHS = frozenset(
+    {
+        "/api/health",
+        "/api/system/access-status",
+        "/api/system/access-unlock",
+    }
+)
+
+
+def _configured_access_token() -> str:
+    return os.environ.get("BRIEFCASE_ACCESS_TOKEN", "").strip()
+
+
+def _extract_request_token(request: Request) -> str:
+    auth = (request.headers.get("authorization") or "").strip()
+    if auth.lower().startswith("bearer "):
+        return auth[7:].strip()
+    header_tok = (request.headers.get("x-briefcase-token") or "").strip()
+    if header_tok:
+        return header_tok
+    return (request.cookies.get(_ACCESS_COOKIE_NAME) or "").strip()
+
+
+def _is_access_authorized(request: Request) -> bool:
+    expected = _configured_access_token()
+    if not expected:
+        return True
+    provided = _extract_request_token(request)
+    if not provided:
+        return False
+    return hmac.compare_digest(provided, expected)
+
+
 @app.middleware("http")
 async def _bind_active_llm_app(request: Request, call_next):
     path = request.url.path or ""
+    if (
+        path.startswith("/api/")
+        and path not in _ACCESS_EXEMPT_PATHS
+        and request.method.upper() != "OPTIONS"
+        and not _is_access_authorized(request)
+    ):
+        return JSONResponse(
+            status_code=401,
+            content={"detail": "Briefcase access token required."},
+        )
     app_id = _infer_app_id_from_path(path)
     token = set_active_llm_app(app_id)
     try:
@@ -230,6 +275,38 @@ app.include_router(sitroom_router)
 @app.get("/api/health")
 def health():
     return get_health_payload()
+
+
+@app.get("/api/system/access-status")
+def access_status(request: Request):
+    protected = bool(_configured_access_token())
+    return {
+        "protected": protected,
+        "unlocked": _is_access_authorized(request),
+    }
+
+
+@app.post("/api/system/access-unlock")
+async def access_unlock(request: Request):
+    expected = _configured_access_token()
+    if not expected:
+        return {"protected": False, "unlocked": True}
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    provided = str((body or {}).get("token") or "").strip()
+    if not provided or not hmac.compare_digest(provided, expected):
+        raise HTTPException(status_code=401, detail="Invalid access token.")
+    resp = JSONResponse(content={"protected": True, "unlocked": True})
+    resp.set_cookie(
+        key=_ACCESS_COOKIE_NAME,
+        value=expected,
+        httponly=True,
+        samesite="lax",
+        path="/",
+    )
+    return resp
 
 
 FRONTEND_DIST = BACKEND_DIR.parent / "frontend" / "dist-briefcase"

@@ -177,6 +177,7 @@ interface Props {
   onLockAlpha?: () => void;
   onOpenPinSettings?: () => void;
   standaloneAlpha?: boolean;
+  standaloneBriefcase?: boolean;
 }
 
 export const KeysHomeTab: React.FC<Props> = ({
@@ -230,7 +231,10 @@ export const KeysHomeTab: React.FC<Props> = ({
   onLockAlpha,
   onOpenPinSettings,
   standaloneAlpha = false,
+  standaloneBriefcase = false,
 }) => {
+  const isBriefcaseOnly = standaloneBriefcase || import.meta.env.VITE_BRIEFCASE_STANDALONE === "true";
+  const hideNonBriefcase = standaloneAlpha || isBriefcaseOnly;
   const [fcStatus, setFcStatus] = useState<FirecrawlStatusResponse | null>(null);
   const [fcChecking, setFcChecking] = useState(false);
   const [fhStatus, setFhStatus] = useState<FinnhubStatusResponse | null>(null);
@@ -310,10 +314,16 @@ export const KeysHomeTab: React.FC<Props> = ({
 
         <div className="divide-y divide-slate-800/80">
           <ApiKeyRow
-            label={standaloneAlpha ? "Gemini API Key (Cloud AI)" : "Gemini API Key (Suite-Wide Cloud AI)"}
+            label={
+              standaloneAlpha || isBriefcaseOnly
+                ? "Gemini API Key (Cloud AI)"
+                : "Gemini API Key (Suite-Wide Cloud AI)"
+            }
             helper={
               standaloneAlpha
                 ? "Powers Alpha cloud AI memos, earnings analysis, Live Voice, and Deep Research"
+                : isBriefcaseOnly
+                ? "Powers Briefcase SitReps, Global Morning Briefs, Dossier Synthesis, Whisper Agent, and Live Voice"
                 : "Powers cloud AI agents, Live Voice, Deep Research, and cloud fallback across all 9 apps"
             }
             configured={geminiConfigured}
@@ -324,7 +334,7 @@ export const KeysHomeTab: React.FC<Props> = ({
             clearFlag={clearGeminiKey}
             onSetClearFlag={onSetClearGeminiKey}
           />
-          {!standaloneAlpha && (
+          {!hideNonBriefcase && (
             <>
               <ApiKeyRow
                 label="TMDB API Key (Tube)"
@@ -378,10 +388,18 @@ export const KeysHomeTab: React.FC<Props> = ({
           )}
           <div>
             <ApiKeyRow
-              label={standaloneAlpha ? "Firecrawl API Key (Web & Filing Reader)" : "Firecrawl API Key (Suite-Wide Web Reader)"}
+              label={
+                standaloneAlpha
+                  ? "Firecrawl API Key (Web & Filing Reader)"
+                  : isBriefcaseOnly
+                  ? "Firecrawl API Key (Web & Source Reader)"
+                  : "Firecrawl API Key (Suite-Wide Web Reader)"
+              }
               helper={
                 standaloneAlpha
                   ? "Powers on-demand Deep Read article extraction and Metis URL reader (cached locally)"
+                  : isBriefcaseOnly
+                  ? "Powers on-demand Deep Read article extraction and Metis/Whisper URL scraping (cached locally)"
                   : "Powers JS-rendered Recipe fallback (Chef), Metis URL reader, Sidequest wiki pulls, and on-demand Deep Read in Alpha & Briefcase (cached locally)"
               }
               configured={firecrawlConfigured}
@@ -442,6 +460,7 @@ export const KeysHomeTab: React.FC<Props> = ({
             </div>
           </div>
 
+          {!isBriefcaseOnly && (
           <div className="pt-2">
             <ApiKeyRow
               label="Finnhub API Key (Street Revisions & Insider MSPR)"
@@ -483,11 +502,33 @@ export const KeysHomeTab: React.FC<Props> = ({
               </button>
             </div>
           </div>
+          )}
         </div>
       </div>
 
+      {/* Briefcase Feeds & Watch Config shortcut */}
+      {isBriefcaseOnly && (
+        <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-5 flex flex-wrap items-center justify-between gap-3">
+          <div className="space-y-0.5 min-w-0">
+            <h2 className="text-sm font-semibold text-slate-100">OSINT Sources, ACLED &amp; Local Watch</h2>
+            <p className="text-xs text-slate-400">
+              Configure RSS feeds (with OPML import/export), keyword watch rules, ACLED credentials, YouTube channels, and your Homeland Watch state/city.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              window.location.hash = "#/sitroom/desk?tab=settings";
+            }}
+            className="px-3 py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/40 text-xs font-semibold text-rose-200 transition shrink-0"
+          >
+            Open Briefcase Settings
+          </button>
+        </div>
+      )}
+
       {/* Home Base */}
-      {!standaloneAlpha && (
+      {!hideNonBriefcase && (
       <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-5 space-y-4">
         <div className="flex items-center gap-2.5">
           <Compass className="w-4 h-4 text-emerald-400 shrink-0" />
@@ -530,7 +571,7 @@ export const KeysHomeTab: React.FC<Props> = ({
       )}
 
       {/* Alpha Privacy Lock */}
-      {(onLockAlpha || onOpenPinSettings) && (
+      {!isBriefcaseOnly && (onLockAlpha || onOpenPinSettings) && (
         <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-5 flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-start gap-2.5 min-w-0">
             <Shield className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />

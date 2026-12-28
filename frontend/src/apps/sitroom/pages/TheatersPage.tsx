@@ -9,7 +9,7 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { AlertTriangle, Briefcase, ExternalLink, MapPin, ShieldCheck } from "lucide-react";
+import { AlertTriangle, Briefcase, ExternalLink, MapPin, Scale, ShieldCheck } from "lucide-react";
 import { FolderTabShell } from "../../../core/components/FolderTabBar";
 import {
   CATEGORY_LABELS,
@@ -210,6 +210,26 @@ export const TheatersPage: React.FC<Props> = ({
                 )}
                 <button
                   type="button"
+                  onClick={() => {
+                    const label =
+                      detail?.summary?.name ||
+                      theaterList.find((t) => t.id === theater)?.name ||
+                      FALLBACK_THEATERS.find((t) => t.id === theater)?.label ||
+                      theater;
+                    const target = `#/metis?tab=debate&mode=briefcase&theater=${encodeURIComponent(
+                      theater
+                    )}&name=${encodeURIComponent(label)}`;
+                    if (onNavigateHash) onNavigateHash(target);
+                    else window.location.hash = target;
+                  }}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/40 text-amber-200 text-xs font-medium"
+                  title="Open a two-voice Metis Debate on this theater"
+                >
+                  <Scale className="w-3.5 h-3.5" />
+                  Debate
+                </button>
+                <button
+                  type="button"
                   onClick={() => onLocateOnMap(theater)}
                   className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-cyan-300 text-xs font-medium"
                 >
@@ -271,7 +291,13 @@ export const TheatersPage: React.FC<Props> = ({
           </div>
         }
         tabs={[
-          { id: "sitrep", label: "SitRep & Exposure" },
+          {
+            id: "sitrep",
+            label:
+              import.meta.env.VITE_BRIEFCASE_STANDALONE === "true"
+                ? "SitRep & Sites"
+                : "SitRep & Exposure",
+          },
           { id: "timeline", label: "Timeline & Typology" },
           { id: "odds", label: "Odds & Cross-Check" },
           {
@@ -312,6 +338,7 @@ export const TheatersPage: React.FC<Props> = ({
           <>
             <SitRepCard
               theaterName={summary?.name ?? theater}
+              theaterSummary={summary}
               sitrep={sitrep}
               hasGeminiKey={Boolean(detail?.has_gemini_key)}
               loading={genLoading}
@@ -320,7 +347,9 @@ export const TheatersPage: React.FC<Props> = ({
               onGenerate={handleGenerateSitRep}
             />
 
-            {!detail?.alpha_locked && exposedHoldings.length > 0 && (
+            {import.meta.env.VITE_BRIEFCASE_STANDALONE !== "true" &&
+              !detail?.alpha_locked &&
+              exposedHoldings.length > 0 && (
               <div className="bg-[#0d1424] border border-emerald-500/25 rounded-xl p-4 space-y-2.5">
                 <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-emerald-300">
                   <Briefcase className="w-4 h-4" />

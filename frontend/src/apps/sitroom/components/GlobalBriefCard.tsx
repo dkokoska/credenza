@@ -25,6 +25,7 @@ interface Props {
   intelUpdatedAt?: string | null;
   exposedHoldings?: PortfolioExposureItem[];
   alphaLocked?: boolean;
+  standalone?: boolean;
   onGenerate: (force: boolean, localOnly: boolean) => void;
   onUpdate: (localOnly: boolean) => void;
   onNavigateHash?: (hash: string) => void;
@@ -39,10 +40,12 @@ export const GlobalBriefCard: React.FC<Props> = ({
   intelUpdatedAt,
   exposedHoldings = [],
   alphaLocked = false,
+  standalone = false,
   onGenerate,
   onUpdate,
   onNavigateHash,
 }) => {
+  const isStandalone = standalone || import.meta.env.VITE_BRIEFCASE_STANDALONE === "true";
   const [copied, setCopied] = useState(false);
   const [localOnly, setLocalOnly] = useState(false);
   const [showBaseline, setShowBaseline] = useState(false);
@@ -87,7 +90,7 @@ export const GlobalBriefCard: React.FC<Props> = ({
       "## Top Escalation Risks",
       ...brief.top_escalation_risks.map((r) => `- ${r}`),
       "",
-      "## Portfolio Action Notes",
+      `## ${isStandalone ? "Market & Exposure Notes" : "Portfolio Action Notes"}`,
       ...brief.portfolio_action_notes.map((p) => `- ${p}`),
       "",
       "## Watch Next 24h",
@@ -150,7 +153,7 @@ export const GlobalBriefCard: React.FC<Props> = ({
 
           <div className="bg-slate-900/50 border border-slate-800 rounded-lg p-3 space-y-1.5">
             <div className="text-[11px] font-semibold uppercase tracking-wider text-emerald-300">
-              Portfolio Action Notes
+              {isStandalone ? "Market & Exposure Notes" : "Portfolio Action Notes"}
             </div>
             <ul className="space-y-1 text-xs text-slate-300 list-disc pl-4">
               {brief.portfolio_action_notes.map((item, idx) => (
@@ -198,7 +201,9 @@ export const GlobalBriefCard: React.FC<Props> = ({
               </div>
             ) : (
               <p className="text-[11px] text-slate-400">
-                Cross-theater intelligence rollup + Alpha portfolio risk brief
+                {isStandalone
+                  ? "Cross-theater intelligence rollup & macro proxy risk brief"
+                  : "Cross-theater intelligence rollup + Alpha portfolio risk brief"}
               </p>
             )}
           </div>
@@ -289,7 +294,9 @@ export const GlobalBriefCard: React.FC<Props> = ({
       {!brief ? (
         <div className="text-xs text-slate-400 bg-slate-900/60 border border-slate-800 rounded-lg p-3.5">
           {hasGeminiKey || localOnly
-            ? "Synthesizes active war zones (Iran/ME, Ukraine), flashpoint surges (Korea, Taiwan Strait, Red Sea), live market proxies, and your Alpha holdings into one executive brief."
+            ? isStandalone
+              ? "Synthesizes active war zones, flashpoint surges, and live macro/commodity proxies into one executive brief."
+              : "Synthesizes active war zones (Iran/ME, Ukraine), flashpoint surges (Korea, Taiwan Strait, Red Sea), live market proxies, and your Alpha holdings into one executive brief."
             : "Add your Gemini API key in System Settings (#/system) — or toggle Local GPU above — to generate the Global Morning Brief."}
         </div>
       ) : (
@@ -354,7 +361,7 @@ export const GlobalBriefCard: React.FC<Props> = ({
             </div>
           )}
 
-          {!alphaLocked && exposedHoldings.length > 0 && (
+          {!isStandalone && !alphaLocked && exposedHoldings.length > 0 && (
             <div className="flex flex-wrap items-center gap-1.5 rounded-lg bg-slate-900/60 border border-slate-800 px-3 py-2">
               <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-emerald-300 mr-1">
                 <Briefcase className="w-3 h-3" /> Your Exposed Holdings:
