@@ -21,6 +21,7 @@ from .ai import (
 from .schema import (
     compute_live_model_metrics,
     format_model_pt_summary,
+    get_1w_price_trajectories,
     get_cached_memo_ratings,
     get_score_deltas_7d,
     get_settings,
@@ -693,6 +694,16 @@ def get_portfolio_summary(
             "ext_pnl": None,
             "updated_at": r["updated_at"],
         })
+
+    trajectories = get_1w_price_trajectories(
+        conn,
+        [str(it["symbol"]).upper() for it in raw_items],
+        {str(it["symbol"]).upper(): it["price"] for it in raw_items},
+    )
+    for it in raw_items:
+        pts, chg_1w = trajectories.get(str(it["symbol"]).upper(), ([], None))
+        it["sparkline_1w"] = pts
+        it["change_1w_pct"] = chg_1w
 
     extended_session: Optional[str] = None
     extended_pnl: Optional[float] = None

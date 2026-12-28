@@ -19,12 +19,11 @@ _STREAM_SPECS: Dict[str, Tuple[str, float]] = {
     "mil_air": ("Mil Air", 5.0),
     "gps_jamming": ("GPS Jamming", 2.0),
     "ioda_outages": ("IODA Outages", 1.0),
-    "hazards": ("Physical Hazards", 2.0),
-    "acled_events": ("ACLED (4w)", 25.0),
+    "hazards": ("Physical Hazards", 40.0),
     "polymarket_peak": ("Polymarket Peak", 45.0),
 }
 
-_PHYSICAL_STREAMS = {"mil_air", "gps_jamming", "ioda_outages", "hazards", "acled_events"}
+_PHYSICAL_STREAMS = {"mil_air", "gps_jamming", "ioda_outages", "hazards"}
 
 
 def _parse_iso(raw: Any) -> Optional[datetime]:
@@ -195,27 +194,8 @@ def _collect_cached_stream_values(
             if th in matrix:
                 matrix[th]["hazards"] += 1.0
 
-    # 7. ACLED 4-week totals from sitroom_acled_weekly
-    try:
-        rows = conn.execute(
-            """
-            SELECT theater, SUM(events) AS total_ev
-            FROM sitroom_acled_weekly
-            WHERE week >= (
-                SELECT COALESCE(date(MAX(week), '-28 days'), '1970-01-01') FROM sitroom_acled_weekly
-            )
-            GROUP BY theater
-            """
-        ).fetchall()
-        for r in rows:
-            th = str(r["theater"] or "")
-            if th in matrix:
-                matrix[th]["acled_events"] = float(r["total_ev"] or 0.0)
-    except Exception:
-        pass
-
-    # 8. Polymarket peak probability per theater
-    pm_raw = _load_snapshot_json(conn, "polymarket")
+    # 7. Polymarket peak probability per theater
+    pm_raw = _load_snapshot_json(conn, "polymarket_markets") or _load_snapshot_json(conn, "polymarket")
     pm_list: List[Dict[str, Any]] = []
     if isinstance(pm_raw, dict):
         pm_list = list(pm_raw.get("markets") or [])
@@ -272,14 +252,18 @@ def compute_convergence_alerts(
                 conn, tid, stream_key, cur_val, now, persist=update_baselines
             )
             streams_evaluated += 1
-            is_cold = count < BASELINE_MIN_SAMPLES or std < BASELINE_MIN_STD
+            is_cold = count < BASELINE_MIN_SAMPLES
             z_score: Optional[float] = None
             is_anom = False
             if not is_cold:
-                z_score = round((cur_val - mean) / std, 2)
-                floor_min = min(cold_threshold, max(1.0, cold_threshold * 0.5))
-                if cur_val >= floor_min and z_score >= ANOMALY_Z_THRESHOLD:
-                    is_anom = True
+                if std < BASELINE_MIN_STD:
+                    z_score = 0.0
+                    is_anom = False
+                else:
+                    z_score = round((cur_val - mean) / std, 2)
+                    floor_min = min(cold_threshold, max(1.0, cold_threshold * 0.5))
+                    if cur_val >= floor_min and z_score >= ANOMALY_Z_THRESHOLD:
+                        is_anom = True
             else:
                 if cur_val >= cold_threshold:
                     is_anom = True

@@ -468,3 +468,96 @@ def test_reel_v2_filters_hubs_local_search_pins_and_auto_categorize(reel_client,
     assert len(entries) == 1
     assert calls["n"] == 2
 
+
+def test_reel_shorts_flag_preserved_across_enrichment(reel_client):
+    from app.apps.reel import db as reel_db
+
+    _db_file, client = reel_client
+    conn = reel_db.get_reel_connection()
+    try:
+        reel_db.upsert_channel(conn, "UCtestShort", "Test Ch")
+        # 1. RSS flags 157s video via /shorts/ URL, then videos.list enriches without #shorts tag
+        reel_db.upsert_video(
+            conn,
+            {
+                "video_id": "vid_short_157",
+                "channel_id": "UCtestShort",
+                "channel_title": "Test Ch",
+                "title": "Modern Short Clip",
+                "published_at": "2026-12-28T18:00:00+00:00",
+                "is_short": True,
+            },
+            commit=True,
+        )
+        reel_db.upsert_video(
+            conn,
+            {
+                "video_id": "vid_short_157",
+                "channel_id": "UCtestShort",
+                "channel_title": "Test Ch",
+                "title": "Modern Short Clip",
+                "published_at": "2026-12-28T18:00:00+00:00",
+                "duration_sec": 157,
+                "is_short": False,
+                "enriched_at": "2026-12-28T19:00:00+00:00",
+            },
+            commit=True,
+        )
+        # 2. Long video (>185s) clears false-positive is_short on enrichment
+        reel_db.upsert_video(
+            conn,
+            {
+                "video_id": "vid_long_1800",
+                "channel_id": "UCtestShort",
+                "channel_title": "Test Ch",
+                "title": "Full Episode #shorts",
+                "published_at": "2026-12-28T17:00:00+00:00",
+                "is_short": True,
+            },
+            commit=True,
+        )
+        reel_db.upsert_video(
+            conn,
+            {
+                "video_id": "vid_long_1800",
+                "channel_id": "UCtestShort",
+                "channel_title": "Test Ch",
+                "title": "Full Episode #shorts",
+                "published_at": "2026-12-28T17:00:00+00:00",
+                "duration_sec": 1800,
+                "is_short": False,
+                "enriched_at": "2026-12-28T19:00:00+00:00",
+            },
+            commit=True,
+        )
+        # 3. 71s horizontal game trailer (not a Short) stays visible
+        reel_db.upsert_video(
+            conn,
+            {
+                "video_id": "vid_trailer_71",
+                "channel_id": "UCtestShort",
+                "channel_title": "Test Ch",
+                "title": "Iron Husk Official Trailer",
+                "published_at": "2026-12-28T16:00:00+00:00",
+                "duration_sec": 71,
+                "is_short": False,
+                "enriched_at": "2026-12-28T19:00:00+00:00",
+            },
+            commit=True,
+        )
+
+        r1 = conn.execute("SELECT is_short FROM reel_videos WHERE video_id = 'vid_short_157'").fetchone()
+        r2 = conn.execute("SELECT is_short FROM reel_videos WHERE video_id = 'vid_long_1800'").fetchone()
+        assert r1["is_short"] == 1
+        assert r2["is_short"] == 0
+    finally:
+        conn.close()
+
+    resp = client.get("/api/reel/feed?hide_shorts=true")
+    assert resp.status_code == 200
+    vids = {it["video_id"] for it in resp.json()["items"]}
+    assert "vid_short_157" not in vids
+    assert "vid_long_1800" in vids
+    assert "vid_trailer_71" in vids
+
+

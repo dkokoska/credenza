@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   ArrowLeft,
   ChevronLeft,
@@ -6,18 +6,24 @@ import {
   ExternalLink,
   Loader2,
   MessageSquare,
+  Moon,
   Pause,
   Play,
   RefreshCw,
   Send,
+  Sparkles,
   Sun,
+  Users,
 } from "lucide-react";
 import { metisApi } from "../metis/api";
 import type { MetisController } from "../metis/useMetisController";
 import type {
-  MetisNoonerChapter,
+  MetisBroadcastShowId,
   MetisNoonerEdition,
   MetisNoonerLatestResponse,
+  MetisNoonerSummaryItem,
+  MetisShowChapter,
+  MetisShowEdition,
 } from "../metis/types";
 
 interface Props {
@@ -29,7 +35,86 @@ interface Props {
   onNavigateMain?: (hash: string) => void;
   autoPlayNonce?: number;
   isStage?: boolean;
+  initialShowId?: MetisBroadcastShowId | null;
+  showSeq?: number;
+  onActiveBroadcastChange?: (info: {
+    showId: MetisBroadcastShowId;
+    showLabel: string;
+    edition: MetisShowEdition | MetisNoonerEdition | null;
+  }) => void;
 }
+
+const SHOW_TABS: Array<{
+  id: MetisBroadcastShowId;
+  label: string;
+  shortLabel: string;
+  schedule: string;
+  icon: React.ComponentType<{ className?: string }>;
+  activeBtn: string;
+  headerBorder: string;
+  titleText: string;
+  playBtn: string;
+  emptyDesc: string;
+}> = [
+  {
+    id: "nooner",
+    label: "The Nooner",
+    shortLabel: "The Nooner",
+    schedule: "Daily · 12:00 PM ET",
+    icon: Sun,
+    activeBtn: "border-amber-400/60 bg-amber-500/20 text-amber-100",
+    headerBorder: "border-amber-500/30",
+    titleText: "text-amber-200",
+    playBtn: "bg-amber-400 hover:bg-amber-300 text-slate-950",
+    emptyDesc:
+      "The Nooner builds automatically every day at 12:00 PM ET — combining midday markets, YouTube highlights, Briefcase intel, and your Desk radar.",
+  },
+  {
+    id: "nightcap",
+    label: "The Nightcap",
+    shortLabel: "Nightcap",
+    schedule: "Daily · 9:30 PM ET",
+    icon: Moon,
+    activeBtn: "border-indigo-400/60 bg-indigo-500/20 text-indigo-100",
+    headerBorder: "border-indigo-500/30",
+    titleText: "text-indigo-200",
+    playBtn: "bg-indigo-400 hover:bg-indigo-300 text-slate-950",
+    emptyDesc:
+      "Calm fireside evening recap: closing tape, tomorrow's desk & weather, kitchen plan, and a Stoic closer.",
+  },
+  {
+    id: "roundtable",
+    label: "Sunday Roundtable",
+    shortLabel: "Roundtable",
+    schedule: "Sundays · 11:00 AM ET",
+    icon: Users,
+    activeBtn: "border-violet-400/60 bg-violet-500/20 text-violet-100",
+    headerBorder: "border-violet-500/30",
+    titleText: "text-violet-200",
+    playBtn: "bg-violet-400 hover:bg-violet-300 text-slate-950",
+    emptyDesc:
+      "Two-voice Sunday talk show featuring Metis debating your chosen Foil on markets, geopolitics, and the week ahead.",
+  },
+  {
+    id: "collector",
+    label: "Weekend Collector's Spin",
+    shortLabel: "Collector's",
+    schedule: "Saturdays · 10:00 AM ET",
+    icon: Sparkles,
+    activeBtn: "border-emerald-400/60 bg-emerald-500/20 text-emerald-100",
+    headerBorder: "border-emerald-500/30",
+    titleText: "text-emerald-200",
+    playBtn: "bg-emerald-400 hover:bg-emerald-300 text-slate-950",
+    emptyDesc:
+      "Saturday magazine across your suite — Chef picks, Sidequest games, Wayfinder trips & Reel.",
+  },
+];
+
+const FOIL_OPTIONS = [
+  { id: "realist", label: "The Realist" },
+  { id: "contrarian", label: "The Contrarian" },
+  { id: "futurist", label: "The Futurist" },
+];
 
 function fmtDuration(sec: number): string {
   const s = Math.max(0, Math.round(sec || 0));
@@ -48,6 +133,10 @@ function accentClasses(accent: string, active: boolean): string {
         return "border-amber-400/60 bg-amber-500/20 text-amber-100";
       case "rose":
         return "border-rose-400/60 bg-rose-500/20 text-rose-100";
+      case "indigo":
+        return "border-indigo-400/60 bg-indigo-500/20 text-indigo-100";
+      case "violet":
+        return "border-violet-400/60 bg-violet-500/20 text-violet-100";
       default:
         return "border-cyan-400/60 bg-cyan-500/20 text-cyan-100";
     }
@@ -79,8 +168,23 @@ export const MetisNoonerDeck: React.FC<Props> = ({
   onNavigateMain,
   autoPlayNonce = 0,
   isStage = false,
+  initialShowId = null,
+  showSeq = 0,
+  onActiveBroadcastChange,
 }) => {
-  const [selectedEdition, setSelectedEdition] = useState<MetisNoonerEdition | null>(
+  const [activeShow, setActiveShow] = useState<MetisBroadcastShowId>(initialShowId || "nooner");
+  const [showStates, setShowStates] = useState<
+    Partial<
+      Record<
+        Exclude<MetisBroadcastShowId, "nooner">,
+        { edition: MetisShowEdition | null; today_date: string; recent: MetisNoonerSummaryItem[] }
+      >
+    >
+  >({});
+  const [loadingShow, setLoadingShow] = useState(false);
+  const [foilId, setFoilId] = useState<string>("realist");
+
+  const [selectedNooner, setSelectedNooner] = useState<MetisNoonerEdition | null>(
     latest?.edition ?? null
   );
   const [chapterIdx, setChapterIdx] = useState(0);
@@ -89,18 +193,120 @@ export const MetisNoonerDeck: React.FC<Props> = ({
   const [sendingTg, setSendingTg] = useState(false);
   const [statusMsg, setStatusMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
-  useEffect(() => {
-    if (!selectedEdition && latest?.edition) {
-      setSelectedEdition(latest.edition);
-    }
-  }, [latest?.edition, selectedEdition]);
+  const mountedRef = useRef(true);
+  const loadingAudioRef = useRef(false);
+  const isPlayingSeqRef = useRef(false);
+  isPlayingSeqRef.current = isPlayingSeq;
+  const stopTtsRef = useRef(controller.stopTts);
+  stopTtsRef.current = controller.stopTts;
+  const speakingMsgIdRef = useRef(controller.speakingMessageId);
+  speakingMsgIdRef.current = controller.speakingMessageId;
 
-  const edition = selectedEdition ?? latest?.edition ?? null;
-  const chapters: MetisNoonerChapter[] = edition?.chapters ?? [];
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      const msgId = String(speakingMsgIdRef.current || "");
+      const isShowAudio =
+        msgId.startsWith("nooner-") ||
+        msgId.startsWith("nightcap-") ||
+        msgId.startsWith("roundtable-") ||
+        msgId.startsWith("collector-");
+      if (isPlayingSeqRef.current || isShowAudio) {
+        stopTtsRef.current();
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!controller.ttsSpeaking && !loadingAudioRef.current && isPlayingSeq) {
+      setIsPlayingSeq(false);
+    }
+  }, [controller.ttsSpeaking, isPlayingSeq]);
+
+  useEffect(() => {
+    if (initialShowId && showSeq > 0) {
+      setActiveShow(initialShowId);
+      setChapterIdx(0);
+      setStatusMsg(null);
+    }
+  }, [initialShowId, showSeq]);
+
+  useEffect(() => {
+    if (!selectedNooner && latest?.edition) {
+      setSelectedNooner(latest.edition);
+    }
+  }, [latest?.edition, selectedNooner]);
+
+  // Fetch non-nooner show latest when switched to
+  useEffect(() => {
+    if (activeShow === "nooner") return;
+    let cancelled = false;
+    setLoadingShow(true);
+    void metisApi
+      .getShowLatest(activeShow)
+      .then((res) => {
+        if (cancelled) return;
+        setShowStates((prev) => ({
+          ...prev,
+          [activeShow]: {
+            edition: res.edition,
+            today_date: res.today_date,
+            recent: res.recent || [],
+          },
+        }));
+        if (activeShow === "roundtable" && res.edition?.foil_id) {
+          setFoilId(res.edition.foil_id);
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setStatusMsg({
+            ok: false,
+            text: err instanceof Error ? err.message : "Could not load show.",
+          });
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingShow(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeShow]);
+
+  const showMeta = SHOW_TABS.find((t) => t.id === activeShow) || SHOW_TABS[0];
+  const ShowIcon = showMeta.icon;
+
+  const edition: MetisShowEdition | MetisNoonerEdition | null =
+    activeShow === "nooner"
+      ? selectedNooner ?? latest?.edition ?? null
+      : showStates[activeShow]?.edition ?? null;
+
+  const todayDate =
+    activeShow === "nooner" ? latest?.today_date || "" : showStates[activeShow]?.today_date || "";
+
+  const recentList: MetisNoonerSummaryItem[] =
+    activeShow === "nooner" ? latest?.recent ?? [] : showStates[activeShow]?.recent ?? [];
+
+  const chapters: MetisShowChapter[] = (edition?.chapters as MetisShowChapter[]) ?? [];
   const safeIdx = chapters.length > 0 ? Math.min(chapterIdx, chapters.length - 1) : 0;
   const activeChapter = chapters[safeIdx] ?? null;
 
-  const playChapterAt = async (targetEdition: MetisNoonerEdition, idx: number) => {
+  useEffect(() => {
+    onActiveBroadcastChange?.({
+      showId: activeShow,
+      showLabel: showMeta.label,
+      edition,
+    });
+  }, [activeShow, showMeta.label, edition, onActiveBroadcastChange]);
+
+  const playChapterAt = async (
+    targetShow: MetisBroadcastShowId,
+    targetEdition: MetisShowEdition | MetisNoonerEdition,
+    idx: number
+  ) => {
+    if (!mountedRef.current) return;
     const chList = targetEdition.chapters || [];
     if (idx < 0 || idx >= chList.length) {
       setIsPlayingSeq(false);
@@ -109,30 +315,44 @@ export const MetisNoonerDeck: React.FC<Props> = ({
     setChapterIdx(idx);
     setIsPlayingSeq(true);
     setStatusMsg(null);
-    const url = metisApi.getNoonerAudioUrl(targetEdition.edition_date, idx);
+    loadingAudioRef.current = true;
+    const url =
+      targetShow === "nooner"
+        ? metisApi.getNoonerAudioUrl(targetEdition.edition_date, idx)
+        : metisApi.getShowAudioUrl(targetShow, targetEdition.edition_date, idx);
     try {
       await controller.playAudioUrl(url, {
-        messageId: `nooner-${targetEdition.edition_date}-${idx}`,
+        messageId: `${targetShow}-${targetEdition.edition_date}-${idx}`,
         onEnded: () => {
+          if (!mountedRef.current) return;
           if (idx + 1 < chList.length) {
-            void playChapterAt(targetEdition, idx + 1);
+            void playChapterAt(targetShow, targetEdition, idx + 1);
           } else {
             setIsPlayingSeq(false);
+            if (targetShow === "nooner") {
+              void metisApi.markNoonerPlayed(targetEdition.edition_date).catch(() => undefined);
+            } else {
+              void metisApi.markShowPlayed(targetShow, targetEdition.edition_date).catch(() => undefined);
+            }
           }
         },
       });
     } catch (err) {
-      setIsPlayingSeq(false);
-      setStatusMsg({
-        ok: false,
-        text: err instanceof Error ? err.message : "Could not play chapter audio.",
-      });
+      if (mountedRef.current) {
+        setIsPlayingSeq(false);
+        setStatusMsg({
+          ok: false,
+          text: err instanceof Error ? err.message : "Could not play chapter audio.",
+        });
+      }
+    } finally {
+      loadingAudioRef.current = false;
     }
   };
 
   useEffect(() => {
-    if (autoPlayNonce > 0 && edition && edition.chapters.length > 0) {
-      void playChapterAt(edition, 0);
+    if (autoPlayNonce > 0 && activeShow === "nooner" && edition && edition.chapters.length > 0) {
+      void playChapterAt("nooner", edition, 0);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [autoPlayNonce]);
@@ -141,22 +361,39 @@ export const MetisNoonerDeck: React.FC<Props> = ({
     setGenerating(true);
     setStatusMsg(null);
     try {
-      const res = await metisApi.generateNooner({
-        force,
-        deliver_telegram: false,
-        synthesize_audio: true,
-      });
-      onUpdateLatest(res);
-      setSelectedEdition(res.edition);
+      if (activeShow === "nooner") {
+        const res = await metisApi.generateNooner({
+          force,
+          deliver_telegram: false,
+          synthesize_audio: true,
+        });
+        onUpdateLatest(res);
+        setSelectedNooner(res.edition);
+      } else {
+        const res = await metisApi.generateShow(activeShow, {
+          foil_id: activeShow === "roundtable" ? foilId : undefined,
+          force,
+          synthesize_audio: true,
+          deliver_telegram: false,
+        });
+        setShowStates((prev) => ({
+          ...prev,
+          [activeShow]: {
+            edition: res.edition,
+            today_date: res.today_date,
+            recent: res.recent || [],
+          },
+        }));
+      }
       setChapterIdx(0);
       setStatusMsg({
         ok: true,
-        text: force ? "Regenerated today's Nooner broadcast." : "Today's Nooner is ready!",
+        text: force ? `Regenerated today's ${showMeta.label}.` : `${showMeta.label} is ready!`,
       });
     } catch (err) {
       setStatusMsg({
         ok: false,
-        text: err instanceof Error ? err.message : "Failed to generate The Nooner.",
+        text: err instanceof Error ? err.message : `Failed to generate ${showMeta.label}.`,
       });
     } finally {
       setGenerating(false);
@@ -168,8 +405,20 @@ export const MetisNoonerDeck: React.FC<Props> = ({
     controller.stopTts();
     setIsPlayingSeq(false);
     try {
-      const ed = await metisApi.getNoonerEdition(dateStr);
-      setSelectedEdition(ed);
+      if (activeShow === "nooner") {
+        const ed = await metisApi.getNoonerEdition(dateStr);
+        setSelectedNooner(ed);
+      } else {
+        const ed = await metisApi.getShowEdition(activeShow, dateStr);
+        setShowStates((prev) => ({
+          ...prev,
+          [activeShow]: {
+            edition: ed,
+            today_date: prev[activeShow]?.today_date || "",
+            recent: prev[activeShow]?.recent || [],
+          },
+        }));
+      }
       setChapterIdx(0);
       setStatusMsg(null);
     } catch (err) {
@@ -185,14 +434,32 @@ export const MetisNoonerDeck: React.FC<Props> = ({
     setSendingTg(true);
     setStatusMsg(null);
     try {
-      const res = await metisApi.sendNoonerTelegram(edition.edition_date);
-      setSelectedEdition(res.edition);
-      setStatusMsg({
-        ok: true,
-        text: res.voice_sent
-          ? "Sent digest + voice note to Telegram!"
-          : "Sent digest text to Telegram.",
-      });
+      if (activeShow === "nooner") {
+        const res = await metisApi.sendNoonerTelegram(edition.edition_date);
+        setSelectedNooner(res.edition);
+        setStatusMsg({
+          ok: true,
+          text: res.voice_sent
+            ? "Sent digest + voice note to Telegram!"
+            : "Sent digest text to Telegram.",
+        });
+      } else {
+        const res = await metisApi.sendShowTelegram(activeShow, edition.edition_date);
+        setShowStates((prev) => ({
+          ...prev,
+          [activeShow]: {
+            edition: res.edition,
+            today_date: prev[activeShow]?.today_date || "",
+            recent: prev[activeShow]?.recent || [],
+          },
+        }));
+        setStatusMsg({
+          ok: true,
+          text: res.voice_sent
+            ? "Sent show digest + voice note to Telegram!"
+            : "Sent show digest text to Telegram.",
+        });
+      }
     } catch (err) {
       setStatusMsg({
         ok: false,
@@ -206,7 +473,7 @@ export const MetisNoonerDeck: React.FC<Props> = ({
   const isThisPlaying =
     Boolean(edition) &&
     controller.ttsSpeaking &&
-    String(controller.speakingMessageId || "").startsWith(`nooner-${edition?.edition_date}-`);
+    String(controller.speakingMessageId || "").startsWith(`${activeShow}-${edition?.edition_date}-`);
 
   const handleTogglePlay = () => {
     if (!edition || chapters.length === 0) return;
@@ -214,16 +481,49 @@ export const MetisNoonerDeck: React.FC<Props> = ({
       controller.stopTts();
       setIsPlayingSeq(false);
     } else {
-      void playChapterAt(edition, safeIdx);
+      void playChapterAt(activeShow, edition, safeIdx);
     }
   };
 
-  const recentList = latest?.recent ?? [];
+  const roundtableFoil =
+    activeShow === "roundtable" && edition && "foil" in edition ? edition.foil : undefined;
 
   return (
-    <div className="flex-1 min-h-0 flex flex-col gap-2.5 overflow-hidden">
-      {/* Broadcast Top Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/30 bg-[#081020]/75 backdrop-blur-md px-3 py-2 shrink-0">
+    <div className="flex-1 min-h-0 flex flex-col gap-2 overflow-hidden">
+      {/* 4-Show Broadcast Studio Switcher */}
+      <div className="shrink-0 grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+        {SHOW_TABS.map((t) => {
+          const Icon = t.icon;
+          const active = activeShow === t.id;
+          return (
+            <button
+              key={t.id}
+              type="button"
+              title={`${t.label} · ${t.schedule}`}
+              onClick={() => {
+                controller.stopTts();
+                setIsPlayingSeq(false);
+                setActiveShow(t.id);
+                setChapterIdx(0);
+                setStatusMsg(null);
+              }}
+              className={`flex items-center justify-center gap-1.5 rounded-xl border px-2 py-1.5 text-xs font-bold transition ${
+                active
+                  ? t.activeBtn
+                  : "border-slate-800/90 bg-[#070d1c]/70 text-slate-400 hover:border-slate-600 hover:text-slate-100"
+              }`}
+            >
+              <Icon className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">{t.shortLabel}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Broadcast Header Bar */}
+      <div
+        className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border ${showMeta.headerBorder} bg-[#081020]/75 backdrop-blur-md px-3 py-2 shrink-0`}
+      >
         <div className="flex items-center gap-2 min-w-0">
           <button
             type="button"
@@ -237,18 +537,32 @@ export const MetisNoonerDeck: React.FC<Props> = ({
           >
             <ArrowLeft className="w-3.5 h-3.5" />
           </button>
-          <Sun className="w-4 h-4 text-amber-400 shrink-0" />
-          <span className="font-bold text-amber-200 text-sm whitespace-nowrap">The Nooner</span>
-          {edition?.is_weekend && (
-            <span className="px-1.5 py-0.5 rounded bg-violet-500/20 border border-violet-500/40 text-violet-200 text-[10px] font-bold uppercase shrink-0">
-              Weekend
-            </span>
+          <ShowIcon className={`w-4 h-4 shrink-0 ${showMeta.titleText}`} />
+          <span className={`font-bold text-sm whitespace-nowrap ${showMeta.titleText}`}>
+            {showMeta.label}
+          </span>
+          <span className="hidden md:inline text-[10.5px] text-slate-500 whitespace-nowrap">
+            {showMeta.schedule}
+          </span>
+          {activeShow === "roundtable" && (
+            <select
+              value={foilId}
+              onChange={(e) => setFoilId(e.target.value)}
+              title="Roundtable co-host foil"
+              className="rounded-lg border border-violet-500/40 bg-slate-950/90 text-violet-200 text-xs px-2 py-1"
+            >
+              {FOIL_OPTIONS.map((f) => (
+                <option key={f.id} value={f.id}>
+                  w/ {f.label}
+                </option>
+              ))}
+            </select>
           )}
           {recentList.length > 0 && (
             <select
               value={edition?.edition_date || ""}
               onChange={(e) => void handleSelectDate(e.target.value)}
-              className="rounded-lg border border-slate-700 bg-slate-950/90 text-slate-200 text-xs px-2 py-1 max-w-[130px]"
+              className="rounded-lg border border-slate-700 bg-slate-950/90 text-slate-200 text-xs px-2 py-1 max-w-[125px]"
             >
               {recentList.map((item) => (
                 <option key={item.edition_date} value={item.edition_date}>
@@ -268,14 +582,20 @@ export const MetisNoonerDeck: React.FC<Props> = ({
               title="Send digest + voice note to Telegram"
               className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-cyan-500/40 bg-cyan-500/15 text-cyan-200 text-xs font-semibold hover:bg-cyan-500/25 disabled:opacity-50"
             >
-              {sendingTg ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
+              {sendingTg ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Send className="w-3.5 h-3.5" />
+              )}
               <span className="hidden sm:inline">Telegram</span>
             </button>
           )}
           <button
             type="button"
             disabled={generating}
-            onClick={() => void handleGenerate(Boolean(edition && edition.edition_date === latest?.today_date))}
+            onClick={() =>
+              void handleGenerate(Boolean(edition && edition.edition_date === todayDate))
+            }
             title={edition ? "Regenerate today's broadcast" : "Generate today's broadcast"}
             className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-700 bg-slate-900/80 text-slate-200 text-xs font-semibold hover:border-amber-400/50 hover:text-amber-200 disabled:opacity-50"
           >
@@ -297,29 +617,40 @@ export const MetisNoonerDeck: React.FC<Props> = ({
         </div>
       )}
 
-      {!edition ? (
+      {loadingShow && !edition ? (
+        <div className="flex-1 min-h-0 flex items-center justify-center text-xs text-slate-400 gap-2">
+          <Loader2 className="w-4 h-4 animate-spin" />
+          Loading {showMeta.label}…
+        </div>
+      ) : !edition ? (
         <div className="flex-1 min-h-0 flex flex-col items-center justify-center text-center gap-3 px-6 rounded-2xl border border-slate-800/80 bg-[#070d1c]/70 backdrop-blur-md">
-          <Sun className="w-10 h-10 text-amber-400/90" />
+          <ShowIcon className={`w-10 h-10 opacity-90 ${showMeta.titleText}`} />
           <div className="space-y-1 max-w-sm">
-            <h3 className="text-base font-bold text-slate-100">No Broadcast Ready Yet</h3>
-            <p className="text-xs text-slate-400">
-              The Nooner builds automatically every day at 12:00 PM ET — combining midday markets, YouTube highlights, Briefcase intel, and your Desk radar.
-            </p>
+            <h3 className="text-base font-bold text-slate-100">No {showMeta.label} Ready Yet</h3>
+            <p className="text-xs text-slate-400">{showMeta.emptyDesc}</p>
           </div>
           <button
             type="button"
             disabled={generating}
             onClick={() => void handleGenerate(false)}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-sm transition disabled:opacity-50"
+            className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl font-bold text-sm transition disabled:opacity-50 ${showMeta.playBtn}`}
           >
-            {generating ? <Loader2 className="w-4 h-4 animate-spin" /> : <Play className="w-4 h-4 fill-current" />}
-            {generating ? "Producing The Nooner…" : "Generate Today's Nooner"}
+            {generating ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : (
+              <Play className="w-4 h-4 fill-current" />
+            )}
+            {generating ? `Producing ${showMeta.shortLabel}…` : `Generate ${showMeta.label}`}
           </button>
         </div>
       ) : (
         <>
           {/* Chapter Pills */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 shrink-0">
+          <div
+            className={`grid gap-1.5 shrink-0 ${
+              chapters.length <= 3 ? "grid-cols-3" : "grid-cols-2 sm:grid-cols-4"
+            }`}
+          >
             {chapters.map((ch, idx) => {
               const active = idx === safeIdx;
               const speakingThis = isThisPlaying && active;
@@ -329,7 +660,7 @@ export const MetisNoonerDeck: React.FC<Props> = ({
                   type="button"
                   onClick={() => {
                     if (isThisPlaying || isPlayingSeq) {
-                      void playChapterAt(edition, idx);
+                      void playChapterAt(activeShow, edition, idx);
                     } else {
                       setChapterIdx(idx);
                     }
@@ -352,14 +683,21 @@ export const MetisNoonerDeck: React.FC<Props> = ({
             <div className="flex-1 min-h-0 overflow-y-auto rounded-2xl border border-slate-700/75 bg-[#070d1c]/78 backdrop-blur-md p-4 flex flex-col gap-3">
               <div className="space-y-1">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-[10.5px] font-bold uppercase tracking-wider text-amber-300">
+                  <span className={`text-[10.5px] font-bold uppercase tracking-wider ${showMeta.titleText}`}>
                     {edition.headline}
                   </span>
-                  {edition.audio_engine && (
-                    <span className="px-1.5 py-0.5 rounded bg-slate-900/80 border border-slate-700 text-[10px] text-slate-400">
-                      Voice: {edition.audio_engine === "orpheus" ? "Orpheus 5090" : "Kokoro CPU"}
-                    </span>
-                  )}
+                  <div className="flex items-center gap-1.5">
+                    {roundtableFoil && (
+                      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-violet-500/15 border border-violet-500/35 text-[10px] text-violet-200 font-semibold">
+                        Two-Voice · {roundtableFoil.name}
+                      </span>
+                    )}
+                    {edition.audio_engine && (
+                      <span className="px-1.5 py-0.5 rounded bg-slate-900/80 border border-slate-700 text-[10px] text-slate-400">
+                        {edition.audio_engine === "orpheus" ? "Orpheus 5090" : "Kokoro CPU"}
+                      </span>
+                    )}
+                  </div>
                 </div>
                 <h3 className={`font-bold text-slate-100 ${isStage ? "text-lg" : "text-base"}`}>
                   {activeChapter.title}
@@ -377,6 +715,45 @@ export const MetisNoonerDeck: React.FC<Props> = ({
                       <div className="font-bold tabular-nums">{m.value}</div>
                     </div>
                   ))}
+                </div>
+              )}
+
+              {/* Two-Voice Roundtable Dialogue */}
+              {Array.isArray(activeChapter.dialogue) && activeChapter.dialogue.length > 0 && (
+                <div className="space-y-2 rounded-xl border border-slate-800/85 bg-[#050912]/70 p-3">
+                  {activeChapter.dialogue.map((turn, ti) => {
+                    const isOpp = turn.speaker === "opponent";
+                    return (
+                      <div
+                        key={ti}
+                        className={`flex items-start gap-2.5 ${isOpp ? "flex-row-reverse" : ""}`}
+                      >
+                        <img
+                          src={
+                            isOpp
+                              ? roundtableFoil?.avatar_url || "/metis/debate-realist.png?v=2"
+                              : "/metis/metis-idle.png?v=3"
+                          }
+                          alt={turn.name}
+                          className={`w-7 h-7 rounded-full object-cover shrink-0 border ${
+                            isOpp ? "border-violet-400/50" : "border-amber-400/50"
+                          }`}
+                        />
+                        <div
+                          className={`max-w-[85%] rounded-xl border px-3 py-1.5 text-xs leading-relaxed ${
+                            isOpp
+                              ? "border-violet-500/35 bg-violet-950/30 text-violet-100"
+                              : "border-amber-500/30 bg-amber-950/20 text-amber-50"
+                          }`}
+                        >
+                          <div className="text-[10px] font-bold uppercase tracking-wider opacity-75 mb-0.5">
+                            {turn.name}
+                          </div>
+                          <div>{turn.text}</div>
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
               )}
 
@@ -438,13 +815,13 @@ export const MetisNoonerDeck: React.FC<Props> = ({
                   type="button"
                   onClick={() =>
                     onAskAboutChapter(
-                      `Dig deeper into "${activeChapter.title}" from today's Nooner (${edition.edition_date}): ${(activeChapter.bullets || []).slice(0, 3).join(" | ")}`
+                      `Dig deeper into "${activeChapter.title}" from ${showMeta.label} (${edition.edition_date}): ${(activeChapter.bullets || []).slice(0, 3).join(" | ")}`
                     )
                   }
                   className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-violet-500/40 bg-violet-500/15 text-violet-200 text-xs font-semibold hover:bg-violet-500/25 transition"
                 >
                   <MessageSquare className="w-3.5 h-3.5" />
-                  Ask Metis about this chapter
+                  Ask Metis about this segment
                 </button>
                 <span className="text-[11px] text-slate-500 tabular-nums">
                   {safeIdx + 1} / {chapters.length}
@@ -461,7 +838,7 @@ export const MetisNoonerDeck: React.FC<Props> = ({
                 disabled={safeIdx === 0}
                 onClick={() => {
                   const prev = Math.max(0, safeIdx - 1);
-                  if (isThisPlaying || isPlayingSeq) void playChapterAt(edition, prev);
+                  if (isThisPlaying || isPlayingSeq) void playChapterAt(activeShow, edition, prev);
                   else setChapterIdx(prev);
                 }}
                 className="p-1.5 rounded-lg border border-slate-700 bg-slate-900/70 text-slate-200 hover:text-white disabled:opacity-40"
@@ -472,7 +849,7 @@ export const MetisNoonerDeck: React.FC<Props> = ({
               <button
                 type="button"
                 onClick={handleTogglePlay}
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-xs transition"
+                className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg font-bold text-xs transition ${showMeta.playBtn}`}
               >
                 {isThisPlaying || isPlayingSeq ? (
                   <>
@@ -491,7 +868,7 @@ export const MetisNoonerDeck: React.FC<Props> = ({
                 disabled={safeIdx >= chapters.length - 1}
                 onClick={() => {
                   const next = Math.min(chapters.length - 1, safeIdx + 1);
-                  if (isThisPlaying || isPlayingSeq) void playChapterAt(edition, next);
+                  if (isThisPlaying || isPlayingSeq) void playChapterAt(activeShow, edition, next);
                   else setChapterIdx(next);
                 }}
                 className="p-1.5 rounded-lg border border-slate-700 bg-slate-900/70 text-slate-200 hover:text-white disabled:opacity-40"

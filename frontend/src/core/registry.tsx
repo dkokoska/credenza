@@ -110,7 +110,8 @@ const STOCK_NAV_ITEMS = [
   { id: "heatmap", label: "S&P 500 Heatmap", hash: "#/heatmap", icon: <LayoutGrid className="w-4 h-4" /> },
   { id: "macro", label: "Macro Horizon", hash: "#/macro", icon: <Compass className="w-4 h-4" /> },
   { id: "news", label: "Media Coverage", hash: "#/news", icon: <Newspaper className="w-4 h-4" /> },
-  { id: "settings", label: "Scoring Settings", hash: "#/settings", icon: <Settings className="w-4 h-4" />, section: "Tools" },
+  { id: "stocks_agent", label: "Quant Agent", hash: "#/stocks/agent", icon: <Bot className="w-4 h-4" />, section: "Tools" },
+  { id: "settings", label: "Scoring Settings", hash: "#/settings", icon: <Settings className="w-4 h-4" /> },
 ];
 
 const BASEBALL_NAV_ITEMS = [
@@ -247,7 +248,9 @@ export const APP_REGISTRY: AppManifest[] = [
         cleanHash === "#/sitroom" ||
         cleanHash === "#/sitroom/desk" ||
         cleanHash === "#/sitroom/radar" ||
-        cleanHash === "#/sitroom/flashpoints"
+        cleanHash === "#/sitroom/flashpoints" ||
+        cleanHash === "#/sitroom/dossiers" ||
+        cleanHash === "#/sitroom/cases"
       ) {
         return "sitroom_desk";
       }
@@ -445,6 +448,7 @@ export function resolveRoute(rawHash: string): {
   isCompanion: boolean;
   isBriefing: boolean;
   isMetis: boolean;
+  isTotem: boolean;
   appId: AppId | null;
   tab: string;
 } {
@@ -452,13 +456,16 @@ export function resolveRoute(rawHash: string): {
   const withoutQuery = trimmed.split("?")[0];
   const clean = withoutQuery === "#/" ? "#/" : withoutQuery.replace(/\/+$/, "");
   if (clean === "#/system") {
-    return { isSystem: true, isCompanion: false, isBriefing: false, isMetis: false, appId: null, tab: "system" };
+    return { isSystem: true, isCompanion: false, isBriefing: false, isMetis: false, isTotem: false, appId: null, tab: "system" };
   }
   if (clean === "#/companion") {
-    return { isSystem: false, isCompanion: true, isBriefing: false, isMetis: false, appId: null, tab: "companion" };
+    return { isSystem: false, isCompanion: true, isBriefing: false, isMetis: false, isTotem: false, appId: null, tab: "companion" };
+  }
+  if (clean === "#/metis-totem") {
+    return { isSystem: false, isCompanion: false, isBriefing: false, isMetis: false, isTotem: true, appId: null, tab: "metis_totem" };
   }
   if (clean === "#/metis" || clean.startsWith("#/metis/")) {
-    return { isSystem: false, isCompanion: false, isBriefing: false, isMetis: true, appId: null, tab: "metis" };
+    return { isSystem: false, isCompanion: false, isBriefing: false, isMetis: true, isTotem: false, appId: null, tab: "metis" };
   }
   if (
     clean === "" ||
@@ -468,14 +475,14 @@ export function resolveRoute(rawHash: string): {
     clean === "#/briefing" ||
     clean === "#/daily-briefing"
   ) {
-    return { isSystem: false, isCompanion: false, isBriefing: true, isMetis: false, appId: null, tab: "briefing" };
+    return { isSystem: false, isCompanion: false, isBriefing: true, isMetis: false, isTotem: false, appId: null, tab: "briefing" };
   }
   for (const app of APP_REGISTRY) {
     const tab = app.matchHash(clean);
     if (tab !== null) {
-      return { isSystem: false, isCompanion: false, isBriefing: false, isMetis: false, appId: app.id, tab };
+      return { isSystem: false, isCompanion: false, isBriefing: false, isMetis: false, isTotem: false, appId: app.id, tab };
     }
   }
   const fallback = APP_REGISTRY[0];
-  return { isSystem: false, isCompanion: false, isBriefing: false, isMetis: false, appId: fallback.id, tab: fallback.defaultTab };
+  return { isSystem: false, isCompanion: false, isBriefing: false, isMetis: false, isTotem: false, appId: fallback.id, tab: fallback.defaultTab };
 }

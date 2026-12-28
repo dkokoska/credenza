@@ -429,6 +429,7 @@ function buildInitialMetisState(): MetisDemoState {
       quiet_hours_enabled: true,
       quiet_hours_start: 22,
       quiet_hours_end: 7,
+      quiet_hours_flash_mode: "silent",
       proactive_morning_brief: true,
       morning_brief_hour: 7,
       proactive_close_wrap: true,
@@ -1018,6 +1019,7 @@ export function handleMetisDemoRequest(req: DemoParsedRequest): unknown | undefi
   if (path === "/api/metis/state") {
     const res: MetisStateResponse = {
       config: st.config,
+      ambient_mood: st.config.ambient_mood || "calm",
       in_quiet_hours: false,
       timer: st.timer,
       desk_pad: st.desk_pad,

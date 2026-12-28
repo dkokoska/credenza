@@ -38,8 +38,8 @@ V2_EXTRA_RSS_FEEDS: List[Tuple[str, str, str, str]] = [
 V3_EXTRA_RSS_FEEDS: List[Tuple[str, str, str, str]] = [
     ("BBC Latin America", "https://feeds.bbci.co.uk/news/world/latin_america/rss.xml", "americas_latam", "regional"),
     (
-        "Google News: South America & LatAm",
-        "https://news.google.com/rss/search?q=Venezuela+OR+Guyana+OR+Colombia+OR+Ecuador+OR+%22Panama+Canal%22+OR+Brazil+crisis+OR+military+OR+cartel+when:5d&hl=en-US&gl=US&ceid=US:en",
+        "Google News: Americas & Caribbean",
+        "https://news.google.com/rss/search?q=Cuba+OR+Caribbean+OR+Haiti+OR+Mexico+OR+Venezuela+OR+Guyana+OR+Colombia+OR+Ecuador+OR+%22Panama+Canal%22+OR+Brazil+crisis+OR+military+OR+cartel+when:5d&hl=en-US&gl=US&ceid=US:en",
         "americas_latam",
         "wire",
     ),
@@ -53,8 +53,8 @@ V3_EXTRA_RSS_FEEDS: List[Tuple[str, str, str, str]] = [
 ]
 
 V4_EXTRA_RSS_FEEDS: List[Tuple[str, str, str, str]] = [
-    ("CISA Cybersecurity Advisories", "https://www.cisa.gov/cybersecurity-advisories/all.xml", "all", "Cyber / Infrastructure"),
-    ("gCaptain Maritime", "https://gcaptain.com/feed/", "red_sea", "Maritime / Shipping"),
+    ("CISA Cybersecurity Advisories", "https://www.cisa.gov/cybersecurity-advisories/all.xml", "us_domestic", "Cyber / Infrastructure"),
+    ("gCaptain Maritime", "https://gcaptain.com/feed/", "global", "Maritime / Shipping"),
 ]
 
 V5_EXTRA_RSS_FEEDS: List[Tuple[str, str, str, str]] = [
@@ -63,20 +63,35 @@ V5_EXTRA_RSS_FEEDS: List[Tuple[str, str, str, str]] = [
     ("Foreign Policy", "https://foreignpolicy.com/feed/", "global", "analysis"),
 ]
 
+V6_FAST_RSS_FEEDS: List[Tuple[str, str, str, str]] = [
+    (
+        "Google News: Breaking Strikes (1h)",
+        "https://news.google.com/rss/search?q=(airstrike+OR+%22missile+strike%22+OR+%22military+strike%22+OR+invasion+OR+blockade)+when:1h&hl=en-US&gl=US&ceid=US:en",
+        "global",
+        "breaking",
+    ),
+    ("Reuters World (RSSHub)", "rsshub://reuters/world", "global", "wire"),
+    ("AP World News (RSSHub)", "rsshub://apnews/topics/world-news", "global", "wire"),
+    ("Faytuks OSINT (Telegram)", "rsshub://telegram/channel/Faytuks", "global", "osint"),
+    ("Aurora Intel (Telegram)", "rsshub://telegram/channel/auroraintel", "global", "osint"),
+    ("OSINTdefender (Telegram)", "rsshub://telegram/channel/OSINTdefender", "global", "osint"),
+    ("Clash Report (Telegram)", "rsshub://telegram/channel/clashreport", "global", "osint"),
+]
+
 DEFAULT_RSS_FEEDS: List[Tuple[str, str, str, str]] = [
     ("BBC World News", "https://feeds.bbci.co.uk/news/world/rss.xml", "global", "wire"),
     ("BBC Middle East", "https://feeds.bbci.co.uk/news/world/middle_east/rss.xml", "iran_me", "regional"),
-    ("BBC Europe", "https://feeds.bbci.co.uk/news/world/europe/rss.xml", "ukraine", "regional"),
-    ("BBC Asia", "https://feeds.bbci.co.uk/news/world/asia/rss.xml", "indo_pacific", "regional"),
-    ("Al Jazeera", "https://www.aljazeera.com/xml/rss/all.xml", "iran_me", "wire"),
+    ("BBC Europe", "https://feeds.bbci.co.uk/news/world/europe/rss.xml", "global", "regional"),
+    ("BBC Asia", "https://feeds.bbci.co.uk/news/world/asia/rss.xml", "global", "regional"),
+    ("Al Jazeera", "https://www.aljazeera.com/xml/rss/all.xml", "global", "wire"),
     ("Kyiv Independent", "https://news.google.com/rss/search?q=site:kyivindependent.com+when:3d&hl=en-US&gl=US&ceid=US:en", "ukraine", "osint"),
     ("War on the Rocks", "https://warontherocks.com/feed/", "global", "defense"),
-    ("USNI News", "https://news.usni.org/feed", "indo_pacific", "naval"),
+    ("USNI News", "https://news.usni.org/feed", "global", "naval"),
     ("38 North", "https://www.38north.org/feed/", "korea", "korea"),
     ("The War Zone", "https://www.twz.com/feed", "global", "defense"),
     ("Defense One", "https://www.defenseone.com/rss/all/", "global", "defense"),
-    ("ReliefWeb Crises", "https://reliefweb.int/updates/rss.xml", "africa_other", "humanitarian"),
-] + V2_EXTRA_RSS_FEEDS + V3_EXTRA_RSS_FEEDS + V4_EXTRA_RSS_FEEDS + V5_EXTRA_RSS_FEEDS
+    ("ReliefWeb Crises", "https://reliefweb.int/updates/rss.xml", "global", "humanitarian"),
+] + V2_EXTRA_RSS_FEEDS + V3_EXTRA_RSS_FEEDS + V4_EXTRA_RSS_FEEDS + V5_EXTRA_RSS_FEEDS + V6_FAST_RSS_FEEDS
 
 V2_EXTRA_YOUTUBE_CHANNELS: List[Tuple[str, str, str, str]] = [
     ("UCT_yBgKSiwb3WP4ACPnF5nA", "What's Going on With Shipping?", "@wgowshipping", "red_sea"),
@@ -412,6 +427,60 @@ def init_sitroom_schema(conn: sqlite3.Connection) -> None:
             conn.execute(
                 "INSERT OR REPLACE INTO sitroom_snapshot_cache (cache_key, payload_json, updated_at) VALUES (?, ?, ?)",
                 ("meta:feeds_kyiv_ind_v1_migrated", "true", now),
+            )
+        global_defaults_v6 = conn.execute(
+            "SELECT 1 FROM sitroom_snapshot_cache WHERE cache_key = 'meta:feeds_global_defaults_v6_migrated'"
+        ).fetchone()
+        if not global_defaults_v6:
+            conn.execute(
+                """
+                UPDATE sitroom_rss_feeds
+                SET theater = 'global'
+                WHERE url IN (
+                    'https://news.usni.org/feed',
+                    'https://www.aljazeera.com/xml/rss/all.xml',
+                    'https://reliefweb.int/updates/rss.xml',
+                    'https://feeds.bbci.co.uk/news/world/europe/rss.xml',
+                    'https://feeds.bbci.co.uk/news/world/asia/rss.xml',
+                    'https://gcaptain.com/feed/'
+                )
+                """
+            )
+            conn.execute(
+                """
+                UPDATE sitroom_rss_feeds
+                SET theater = 'us_domestic'
+                WHERE url = 'https://www.cisa.gov/cybersecurity-advisories/all.xml'
+                """
+            )
+            conn.execute("DELETE FROM sitroom_snapshot_cache WHERE cache_key = 'rss_articles'")
+            conn.execute(
+                "INSERT OR REPLACE INTO sitroom_snapshot_cache (cache_key, payload_json, updated_at) VALUES (?, ?, ?)",
+                ("meta:feeds_global_defaults_v6_migrated", "true", now),
+            )
+        fast_osint_v6 = conn.execute(
+            "SELECT 1 FROM sitroom_snapshot_cache WHERE cache_key = 'meta:feeds_v6_fast_osint_seeded'"
+        ).fetchone()
+        if not fast_osint_v6:
+            conn.executemany(
+                """
+                INSERT OR IGNORE INTO sitroom_rss_feeds (name, url, theater, category, enabled, created_at)
+                VALUES (?, ?, ?, ?, 1, ?)
+                """,
+                [(name, url, theater, cat, now) for name, url, theater, cat in V6_FAST_RSS_FEEDS],
+            )
+            conn.execute(
+                """
+                UPDATE sitroom_rss_feeds
+                SET name = 'Google News: Americas & Caribbean',
+                    url = 'https://news.google.com/rss/search?q=Cuba+OR+Caribbean+OR+Haiti+OR+Mexico+OR+Venezuela+OR+Guyana+OR+Colombia+OR+Ecuador+OR+%22Panama+Canal%22+OR+Brazil+crisis+OR+military+OR+cartel+when:5d&hl=en-US&gl=US&ceid=US:en'
+                WHERE name = 'Google News: South America & LatAm'
+                """
+            )
+            conn.execute("DELETE FROM sitroom_snapshot_cache WHERE cache_key = 'rss_articles'")
+            conn.execute(
+                "INSERT OR REPLACE INTO sitroom_snapshot_cache (cache_key, payload_json, updated_at) VALUES (?, ?, ?)",
+                ("meta:feeds_v6_fast_osint_seeded", "true", now),
             )
 
     yt_v1_seeded = conn.execute(

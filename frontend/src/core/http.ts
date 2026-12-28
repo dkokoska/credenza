@@ -11,6 +11,7 @@ interface CacheEntry {
 
 const GET_CACHE = new Map<string, CacheEntry>();
 const IN_FLIGHT_GETS = new Map<string, Promise<unknown>>();
+let lastAlphaLockDispatchMs = 0;
 
 const LIVE_EXACT_PATHS = new Set<string>([
   "/api/health",
@@ -155,6 +156,18 @@ export async function request<T>(
         signal: fetchOptions.signal ?? controller?.signal,
       });
       if (!res.ok) {
+        if (res.status === 423) {
+          invalidateHttpCache("/api/");
+          const now = Date.now();
+          if (typeof window !== "undefined" && now - lastAlphaLockDispatchMs > 1000) {
+            lastAlphaLockDispatchMs = now;
+            window.dispatchEvent(
+              new CustomEvent("alpha:lock-changed", {
+                detail: { enabled: true, unlocked: false },
+              })
+            );
+          }
+        }
         let detail = `HTTP ${res.status}`;
         try {
           const data = await res.json();

@@ -2,7 +2,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timezone
 import json
 import sqlite3
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from ...core.llm import call_local_loaded_json, get_last_llm_model_used
 from .ai import (
@@ -34,6 +34,7 @@ from .portfolio import (
 from .schema import (
     compute_live_model_metrics,
     format_model_pt_summary,
+    get_1w_price_trajectories,
     get_cached_memo_ratings,
     get_score_deltas_7d,
     get_settings,
@@ -124,6 +125,9 @@ def _to_float_opt(val: Any) -> Optional[float]:
         return None
 
 
+_get_1w_price_trajectories = get_1w_price_trajectories
+
+
 def get_prebuy_summary(
     conn: sqlite3.Connection,
     include_extended: bool = False,
@@ -195,6 +199,11 @@ def get_prebuy_summary(
     prebuy_raw_map: Dict[str, Dict[str, Any]] = {
         str(r["symbol"]).upper(): dict(r) for r in rows
     }
+    trajectories = _get_1w_price_trajectories(
+        conn,
+        list(prebuy_raw_map.keys()),
+        {sym: _to_float_opt(raw.get("price")) for sym, raw in prebuy_raw_map.items()},
+    )
     today_utc = datetime.now(timezone.utc).date()
 
     items: List[Dict[str, Any]] = []
@@ -365,6 +374,8 @@ def get_prebuy_summary(
                 "price": round(price, 4) if price is not None else None,
                 "change": _to_float_opt(r["change"]),
                 "change_pct": _to_float_opt(r["change_pct"]),
+                "change_1w_pct": trajectories.get(sym, ([], None))[1],
+                "sparkline_1w": trajectories.get(sym, ([], None))[0],
                 "sma_20": _to_float_opt(r["sma_20"]),
                 "sma_50": _to_float_opt(r["sma_50"]),
                 "sma_200": _to_float_opt(r["sma_200"]),

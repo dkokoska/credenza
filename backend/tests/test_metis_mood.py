@@ -89,7 +89,8 @@ def test_select_mood_and_validation():
     conn = _make_conn()
     st = metis_mood.select_ambient_mood(conn, "lively")
     assert st["mood"] == "lively"
-    assert len(st["catalog"]) == 5
+    assert len(st["catalog"]) == 6
+    assert any(m["id"] == "radio_dj" for m in st["catalog"])
 
     with pytest.raises(ValueError):
         metis_mood.select_ambient_mood(conn, "hyperactive")
@@ -183,4 +184,113 @@ def test_socratic_and_silent(monkeypatch):
     assert sil["dropped"] is True
     assert sil["drop"]["speak_allowed"] is False
     assert sil["drop"]["chime_kind"] == "none"
+    conn.close()
+
+
+def test_radio_dj_track_hint_fallback_and_idle(monkeypatch):
+    import app.core.spotify_client as sc
+    import app.core.desk_weather as dw
+
+    conn = _make_conn()
+    monkeypatch.setattr(metis_mood, "is_alpha_unlocked_in_context", lambda: False)
+    monkeypatch.setattr(sc, "fetch_player_state", lambda force=False: {"active": False, "is_playing": False, "item": None})
+    monkeypatch.setattr(
+        dw,
+        "get_desk_weather",
+        lambda **_kw: {"temp_f": 64.2, "condition": "Clear Sky", "location_label": "Austin, TX"},
+    )
+
+    # Idle Spotify with force=False -> stays silent (dropped=False)
+    idle = metis_mood.evaluate_mood_heartbeat(conn, force=False, mood_override="radio_dj")
+    assert idle["dropped"] is False
+    assert idle["reason"] == "all_clear"
+
+    # Mocked LLM with track_hint -> returns crisp FM break & respects Alpha lock
+    monkeypatch.setattr(metis_mood, "resolve_gemini_api_key", lambda _c: "fake")
+    monkeypatch.setattr(
+        metis_mood,
+        "call_gemini_json",
+        lambda *_a, **_kw: {
+            "headline": "On air · Midnight City — M83",
+            "spoken_text": "You're listening to Midnight City by M83 on Observatory FM. Clear skies and sixty-four degrees out, NVDA moving higher on the tape. Back to the music.",
+        },
+    )
+    dj_llm = metis_mood.evaluate_mood_heartbeat(
+        conn,
+        force=True,
+        mood_override="radio_dj",
+        track_hint={"name": "Midnight City", "artists": "M83", "album": "Hurry Up, We're Dreaming"},
+    )
+    assert dj_llm["dropped"] is True
+    assert dj_llm["drop"]["kind"] == "radio_dj"
+    assert dj_llm["drop"]["chime_kind"] == "mood_radio_dj"
+    assert "SECRET" not in dj_llm["drop"]["spoken_text"]
+    assert "Midnight City" in dj_llm["drop"]["spoken_text"]
+
+    # Both LLM calls fail -> deterministic FM DJ fallback still succeeds
+    def _boom(*_a, **_kw):
+        raise RuntimeError("llm down")
+
+    monkeypatch.setattr(metis_mood, "call_gemini_json", _boom)
+    monkeypatch.setattr(metis_mood, "call_local_loaded_json", _boom)
+    dj_fb = metis_mood.evaluate_mood_heartbeat(
+        conn,
+        force=True,
+        mood_override="radio_dj",
+        track_hint={"name": "Starlight", "artists": "Muse"},
+    )
+    assert dj_fb["dropped"] is True
+    assert dj_fb["drop"]["kind"] == "radio_dj"
+    assert "Observatory FM" in dj_fb["drop"]["spoken_text"]
+    assert "Starlight" in dj_fb["drop"]["spoken_text"]
+    assert "SECRET" not in dj_fb["drop"]["spoken_text"]
+    conn.close()
+
+
+def test_youtube_mood_drop_routes_to_reel(monkeypatch):
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    conn.execute(
+        """
+        CREATE TABLE youtube_analyses (
+            video_id TEXT PRIMARY KEY,
+            title TEXT,
+            channel_name TEXT,
+            stance TEXT,
+            summary TEXT,
+            analyzed_at TEXT
+        )
+        """
+    )
+    conn.execute(
+        "INSERT INTO youtube_analyses VALUES ('vidABC123', 'Market Wrap', 'TestCh', 'Neutral', 'Summary', '2026-12-28T19:00:00+00:00')"
+    )
+    conn.commit()
+    monkeypatch.setattr(metis_mood, "is_alpha_standalone", lambda: False)
+    monkeypatch.setattr(metis_mood, "is_briefcase_standalone", lambda: False)
+    hit = metis_mood._find_latest_youtube(conn, recent_keys=set(), allow_seen=True)
+    assert hit is not None
+    assert hit["action_hash"] == "#/reel/watch/vidABC123"
+    conn.close()
+
+
+def test_mood_select_pushes_ui_command(monkeypatch):
+    from app.core import metis_router
+
+    conn = _make_conn()
+
+    class _NoCloseConn:
+        def __getattr__(self, name):
+            return getattr(conn, name)
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(metis_router, "get_connection", lambda: _NoCloseConn())
+    seq_before, _ = metis_router.get_ui_commands_since(0)
+    res = metis_router.metis_mood_select(metis_router.MetisMoodSelectRequest(mood="war_room"))
+    assert res["mood"] == "war_room"
+    assert metis_mood.get_mood_state(conn)["mood"] == "war_room"
+    _, cmds = metis_router.get_ui_commands_since(seq_before)
+    assert any(c.get("type") == "mood_changed" and c.get("mood") == "war_room" for c in cmds)
     conn.close()

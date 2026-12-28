@@ -30,6 +30,7 @@ export interface ConflictEvent {
   lat: number;
   lng: number;
   location_name: string;
+  location_precision?: "exact" | "country" | "region_approx" | null;
   source: string;
   source_type: string;
   url: string;
@@ -112,6 +113,7 @@ export interface SitRoomArticle {
   severity: string;
   severity_score: number;
   location_name?: string | null;
+  location_precision?: "exact" | "country" | "region_approx" | null;
   lat?: number | null;
   lng?: number | null;
 }

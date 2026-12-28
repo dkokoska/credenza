@@ -3,6 +3,7 @@ from datetime import datetime, timedelta, timezone
 import hashlib
 import html
 import json
+import os
 import re
 import sqlite3
 import threading
@@ -21,6 +22,7 @@ from .theaters import (
     TACTICAL_OVERLAYS,
     THEATER_BY_ID,
     THEATERS,
+    classify_and_geocode_article,
     classify_category,
     classify_theater,
     geocode_text,
@@ -338,6 +340,7 @@ def fetch_gdelt_geo_events(
                         "lat": round(lat, 4),
                         "lng": round(lng, 4),
                         "location_name": loc_name,
+                        "location_precision": "exact",
                         "source": "GDELT GEO 2.0",
                         "source_type": "gdelt",
                         "url": url,
@@ -601,27 +604,47 @@ def _fetch_single_rss_feed(
     theater_map: Optional[Dict[str, Dict[str, Any]]] = None,
 ) -> Tuple[List[Dict[str, Any]], bool]:
     feed_id = feed.get("id")
+    feed_url = str(feed.get("url") or "").strip()
     xml_text = ""
     fetch_err = ""
-    try:
-        resp = requests.get(feed["url"], headers=_HEADERS, timeout=RSS_FETCH_TIMEOUT_SECONDS)
-        resp.encoding = "utf-8"
-        if resp.status_code == 200 and resp.text:
-            xml_text = resp.text
-        else:
-            fetch_err = f"HTTP {resp.status_code}" if resp.status_code != 200 else "Empty response"
-    except Exception as exc:
-        fetch_err = str(exc)
 
-    if not xml_text:
+    if feed_url.startswith("rsshub://"):
+        from ...core.atlas_scraper import get_atlas_scraper_url
+
+        atlas_base = get_atlas_scraper_url()
+        if not atlas_base or os.environ.get("CREDENZA_TESTING") == "1":
+            _record_feed_health(feed_id, "skipped", 0, "Requires Atlas RSSHub")
+            return [], False
+        route = feed_url[len("rsshub://") :].lstrip("/")
         try:
-            from ...core.atlas_scraper import fetch_via_atlas_scraper
+            resp = requests.get(f"{atlas_base}/v1/feeds/{route}", headers=_HEADERS, timeout=8)
+            resp.encoding = "utf-8"
+            if resp.status_code == 200 and resp.text:
+                xml_text = resp.text
+            else:
+                fetch_err = f"RSSHub HTTP {resp.status_code}" if resp.status_code != 200 else "Empty RSSHub response"
+        except Exception as exc:
+            fetch_err = str(exc)
+    else:
+        try:
+            resp = requests.get(feed_url, headers=_HEADERS, timeout=RSS_FETCH_TIMEOUT_SECONDS)
+            resp.encoding = "utf-8"
+            if resp.status_code == 200 and resp.text:
+                xml_text = resp.text
+            else:
+                fetch_err = f"HTTP {resp.status_code}" if resp.status_code != 200 else "Empty response"
+        except Exception as exc:
+            fetch_err = str(exc)
 
-            as_res = fetch_via_atlas_scraper(feed["url"], include_html=True, only_main_content=False, timeout=15)
-            if as_res:
-                xml_text = str(as_res.get("html") or as_res.get("markdown") or "").strip()
-        except Exception:
-            pass
+        if not xml_text:
+            try:
+                from ...core.atlas_scraper import fetch_via_atlas_scraper
+
+                as_res = fetch_via_atlas_scraper(feed_url, include_html=True, only_main_content=False, timeout=15)
+                if as_res:
+                    xml_text = str(as_res.get("html") or as_res.get("markdown") or "").strip()
+            except Exception:
+                pass
 
     if not xml_text:
         _record_feed_health(feed_id, "error", 0, fetch_err or "Empty response")
@@ -646,14 +669,15 @@ def _fetch_single_rss_feed(
             if not is_conflict_relevant(text_blob, feed.get("theater") or "global"):
                 continue
             default_th = feed.get("theater") or "global"
-            theater = classify_theater(
-                text_blob,
+            theater, geo = classify_and_geocode_article(
+                item["title"],
+                item.get("summary") or "",
                 default_theater=default_th,
                 custom_theaters=custom_theaters,
+                theater_map=theater_map,
             )
             category = classify_category(text_blob)
             sev_score, sev_label = score_severity(text_blob)
-            geo = geocode_text(text_blob, theater, theater_map=theater_map)
             out.append({
                 "id": _make_id("rss", f"{item['link']}:{item['title']}"),
                 "title": item["title"],
@@ -667,6 +691,7 @@ def _fetch_single_rss_feed(
                 "severity": sev_label,
                 "severity_score": sev_score,
                 "location_name": geo[2] if geo else None,
+                "location_precision": geo[3] if geo else None,
                 "lat": round(geo[0], 4) if geo else None,
                 "lng": round(geo[1], 4) if geo else None,
             })
@@ -725,23 +750,31 @@ def fetch_osint_news(
     if base_articles is None:
         collected: List[Dict[str, Any]] = []
         failed_feeds = 0
+        skipped_feeds = 0
         if enabled_feeds:
             with ThreadPoolExecutor(max_workers=min(10, len(enabled_feeds))) as pool:
-                futs = [
+                fut_map = {
                     pool.submit(
                         _fetch_single_rss_feed,
                         f,
                         custom_theaters=custom_theaters,
                         theater_map=theater_map,
-                    )
+                    ): f.get("id")
                     for f in enabled_feeds
-                ]
-                for fut in as_completed(futs):
+                }
+                for fut in as_completed(fut_map):
+                    fid = fut_map[fut]
                     items, err = fut.result()
                     if err:
                         failed_feeds += 1
+                    elif not items and fid is not None:
+                        with _INTEL_LOCK:
+                            h = _FEED_HEALTH.get(int(fid))
+                            if h and h.get("status") == "skipped":
+                                skipped_feeds += 1
                     collected.extend(items)
-        degraded = bool(enabled_feeds and failed_feeds == len(enabled_feeds))
+        active_feeds = max(0, len(enabled_feeds) - skipped_feeds)
+        degraded = bool(active_feeds and failed_feeds == active_feeds)
 
         seen_keys: set[str] = set()
         deduped: List[Dict[str, Any]] = []
@@ -808,6 +841,7 @@ def _events_from_rss(articles: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
             "lat": float(art["lat"]),
             "lng": float(art["lng"]),
             "location_name": art.get("location_name") or art["theater"],
+            "location_precision": art.get("location_precision"),
             "source": art["publisher"],
             "source_type": "osint_rss",
             "url": art["link"],
@@ -1508,6 +1542,25 @@ def _run_refresh_pipeline(
             warm_crosscheck_feeds(conn, force=False)
         except Exception:
             pass
+
+        if os.environ.get("CREDENZA_TESTING") != "1":
+            from .telemetry import get_internet_outages, get_mil_air, get_physical_hazards
+
+            for _fn in (
+                lambda: get_mil_air(conn, "global", force=False),
+                lambda: get_internet_outages(conn, "global", force=False),
+                lambda: get_physical_hazards(conn, "global", force=False),
+            ):
+                try:
+                    _fn()
+                except Exception:
+                    pass
+            try:
+                from .convergence import compute_convergence_alerts
+
+                compute_convergence_alerts(conn, "global", update_baselines=True)
+            except Exception:
+                pass
 
         if include_gdelt:
             with _REFRESH_LOCK:

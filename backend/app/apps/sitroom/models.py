@@ -34,6 +34,7 @@ class ConflictEvent(BaseModel):
     lat: float
     lng: float
     location_name: str
+    location_precision: Optional[str] = None
     source: str
     source_type: str
     url: str
@@ -116,6 +117,7 @@ class SitRoomArticle(BaseModel):
     severity: str
     severity_score: int
     location_name: Optional[str] = None
+    location_precision: Optional[str] = None
     lat: Optional[float] = None
     lng: Optional[float] = None
 

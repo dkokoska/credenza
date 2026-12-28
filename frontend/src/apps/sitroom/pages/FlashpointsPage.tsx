@@ -99,6 +99,10 @@ export const FlashpointsPage: React.FC<Props> = ({
 
   const jumpToSection = (tab: DeskSectionTab, ref: React.RefObject<HTMLDivElement | null>) => {
     setActiveTab(tab);
+    const nextHash = tab === "brief" ? "#/sitroom/desk" : `#/sitroom/desk?tab=${tab}`;
+    if (onNavigateHash) {
+      onNavigateHash(nextHash);
+    }
     window.requestAnimationFrame(() => {
       ref.current?.scrollIntoView({ behavior: "smooth", block: "start" });
     });
@@ -261,7 +265,14 @@ export const FlashpointsPage: React.FC<Props> = ({
         ariaLabel="Situation Desk sections"
         accent="rose"
         activeTab={activeTab}
-        onTabChange={(id) => setActiveTab(id as DeskSectionTab)}
+        onTabChange={(id) => {
+          const next = id as DeskSectionTab;
+          setActiveTab(next);
+          const nextHash = next === "brief" ? "#/sitroom/desk" : `#/sitroom/desk?tab=${next}`;
+          if (onNavigateHash) {
+            onNavigateHash(nextHash);
+          }
+        }}
         tabs={[
           {
             id: "brief",
@@ -288,10 +299,21 @@ export const FlashpointsPage: React.FC<Props> = ({
                 )}
                 {globalCrossCheck?.verdict_label && (
                   <span
-                    className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold ${crossCheckVerdictStyle(
-                      globalCrossCheck.verdict
-                    )}`}
+                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-950/80 border border-slate-700/80 text-[10px] font-medium text-slate-200"
                   >
+                    <span
+                      className={`w-1.5 h-1.5 rounded-full ${
+                        globalCrossCheck.verdict === "CONFIRMED_HIGH"
+                          ? "bg-rose-400"
+                          : globalCrossCheck.verdict === "SILENT_BUILDUP"
+                          ? "bg-amber-400"
+                          : globalCrossCheck.verdict === "MEDIA_NOISE"
+                          ? "bg-cyan-400"
+                          : globalCrossCheck.verdict === "ALIGNED"
+                          ? "bg-emerald-400"
+                          : "bg-slate-400"
+                      }`}
+                    />
                     {globalCrossCheck.verdict_label}
                   </span>
                 )}
@@ -334,8 +356,9 @@ export const FlashpointsPage: React.FC<Props> = ({
                 <button
                   type="button"
                   onClick={() => setActiveTab("telemetry")}
-                  className="px-2 py-0.5 rounded-md bg-amber-500/15 border border-amber-500/40 text-[10px] font-semibold text-amber-200"
+                  className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-[10px] font-medium text-slate-300 transition"
                 >
+                  <span className="w-1.5 h-1.5 rounded-full bg-amber-400" />
                   IODA Blackouts: {criticalOutages.length}
                 </button>
               )}
@@ -355,11 +378,6 @@ export const FlashpointsPage: React.FC<Props> = ({
 
       {activeTab === "brief" && (
         <div className="relative isolate z-0 space-y-4">
-          <ConvergenceAlertsStrip
-            alerts={convergence?.alerts ?? []}
-            baselinesTracked={convergence?.baselines_tracked ?? 0}
-            onLocateTheater={onLocateOnMap}
-          />
           {/* 4-Cell Command HUD */}
           <div className="bg-[#0d1424] border border-slate-800 rounded-xl overflow-hidden">
             <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 divide-y sm:divide-y-0 xl:divide-x divide-slate-800/80">
@@ -370,7 +388,7 @@ export const FlashpointsPage: React.FC<Props> = ({
               >
                 <div className="flex items-center justify-between text-[10px] uppercase tracking-wider text-slate-400">
                   <span className="inline-flex items-center gap-1 font-semibold text-slate-300">
-                    <Globe className="w-3 h-3 text-amber-400" />
+                    <Globe className="w-3 h-3 text-cyan-400" />
                     Global Posture
                   </span>
                   <span className="text-slate-500 group-hover:text-cyan-400 transition">
@@ -497,6 +515,12 @@ export const FlashpointsPage: React.FC<Props> = ({
               </button>
             </div>
           </div>
+
+          <ConvergenceAlertsStrip
+            alerts={convergence?.alerts ?? []}
+            baselinesTracked={convergence?.baselines_tracked ?? 0}
+            onLocateTheater={onLocateOnMap}
+          />
 
           {/* Full-Width Living Global Brief ("PDB") Mode */}
           <GlobalBriefCard

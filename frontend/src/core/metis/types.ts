@@ -8,6 +8,7 @@ export interface MetisConfig {
   quiet_hours_enabled: boolean;
   quiet_hours_start: number;
   quiet_hours_end: number;
+  quiet_hours_flash_mode?: "silent" | "audible" | "block";
   proactive_morning_brief: boolean;
   morning_brief_hour: number;
   proactive_nooner?: boolean;
@@ -58,6 +59,7 @@ export interface MetisConfigUpdate {
   quiet_hours_enabled?: boolean;
   quiet_hours_start?: number;
   quiet_hours_end?: number;
+  quiet_hours_flash_mode?: "silent" | "audible" | "block";
   proactive_morning_brief?: boolean;
   morning_brief_hour?: number;
   proactive_nooner?: boolean;
@@ -303,7 +305,15 @@ export interface MetisDeskPadState {
 export interface MetisUiCommand {
   seq?: number;
   created_at?: string;
-  type: "navigate_main" | "set_desk_mode" | "sidequest_map" | "desk_timer" | "desk_pad" | string;
+  type:
+    | "navigate_main"
+    | "set_desk_mode"
+    | "sidequest_map"
+    | "desk_timer"
+    | "desk_pad"
+    | "mood_changed"
+    | "mood_drop"
+    | string;
   hash?: string;
   target_screen?: string;
   mode?: "desk" | "video" | "music" | "frame" | "sidequest" | string;
@@ -317,6 +327,9 @@ export interface MetisUiCommand {
   openFinder?: boolean;
   timer?: MetisDeskTimerState;
   pad?: MetisDeskPadState;
+  mood?: MetisAmbientMood;
+  latest?: MetisMoodDrop | null;
+  drop?: MetisMoodDrop | null;
   task?: MetisTask | null;
   deleted_id?: number;
   title?: string;
@@ -623,7 +636,7 @@ export interface DebatePrefill {
   foil_id?: string;
 }
 
-export type MetisAmbientMood = "lively" | "calm" | "war_room" | "socratic" | "silent";
+export type MetisAmbientMood = "lively" | "calm" | "war_room" | "socratic" | "radio_dj" | "silent";
 
 export interface MetisMoodInfo {
   id: MetisAmbientMood;
@@ -661,4 +674,70 @@ export interface MetisMoodHeartbeatResponse extends MetisMoodStateResponse {
   drop?: MetisMoodDrop;
   reason?: string;
   next_eligible_sec?: number;
+}
+
+export type MetisBroadcastShowId = "nooner" | "nightcap" | "roundtable" | "collector";
+
+export interface MetisShowCatalogItem {
+  id: Exclude<MetisBroadcastShowId, "nooner">;
+  label: string;
+  schedule: string;
+  accent: string;
+  tts_speed_mult: number;
+  two_voice: boolean;
+  description: string;
+}
+
+export interface MetisShowDialogueTurn {
+  speaker: "metis" | "opponent";
+  name: string;
+  text: string;
+}
+
+export interface MetisShowChapter extends MetisNoonerChapter {
+  dialogue?: MetisShowDialogueTurn[];
+}
+
+export interface MetisShowEdition extends Omit<MetisNoonerEdition, "is_weekend" | "chapters"> {
+  show_id: Exclude<MetisBroadcastShowId, "nooner">;
+  is_weekend?: boolean;
+  foil_id?: string;
+  foil?: {
+    id: string;
+    name: string;
+    subtitle: string;
+    accent: string;
+    avatar_url: string;
+    kokoro_voice: string;
+    orpheus_voice: string;
+  };
+  chapters: MetisShowChapter[];
+}
+
+export interface MetisShowLatestResponse {
+  show: MetisShowCatalogItem;
+  edition: MetisShowEdition | null;
+  today_date: string;
+  has_today: boolean;
+  ready_unplayed: boolean;
+  recent: MetisNoonerSummaryItem[];
+}
+
+export interface MetisCoWatchFootnote {
+  id: string;
+  dedup_key: string;
+  kind: "ticker" | "theater" | "claim" | "fact" | string;
+  title: string;
+  body: string;
+  spoken_text: string;
+  badge: string;
+  action_hash: string;
+  debate_hash: string;
+  created_at: string;
+}
+
+export interface MetisCoWatchAnalyzeResponse {
+  footnotes: MetisCoWatchFootnote[];
+  matched_tickers: string[];
+  matched_theaters: string[];
 }

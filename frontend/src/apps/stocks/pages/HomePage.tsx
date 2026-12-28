@@ -418,14 +418,14 @@ export const HomePage: React.FC<Props> = ({
                 <button
                   type="button"
                   onClick={() => setTacticalSignalsOpen((v) => !v)}
-                  title={tacOutlook.headline || "Toggle 2–5D Tactical Signals breakdown"}
-                  className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border text-[9.5px] font-bold tabular-nums whitespace-nowrap transition ${
+                  title={tacOutlook.headline || "Expand 2–5D Tactical Signals drawer"}
+                  className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[9.5px] font-bold tabular-nums whitespace-nowrap transition ${
                     tacticalSignalsOpen
                       ? "bg-cyan-500/20 border-cyan-400/60 text-cyan-200"
-                      : "bg-slate-900 border-slate-700/80 text-slate-200 hover:border-cyan-500/50"
+                      : "bg-slate-900/90 border-slate-700/90 text-slate-200 hover:bg-slate-800 hover:border-cyan-500/50"
                   }`}
                 >
-                  2–5D{" "}
+                  <span className="text-slate-400 font-semibold">2–5D</span>
                   <span
                     className={
                       tacOutlook.composite_score > 10
@@ -440,9 +440,9 @@ export const HomePage: React.FC<Props> = ({
                       : tacOutlook.composite_score}
                   </span>
                   {tacticalSignalsOpen ? (
-                    <ChevronUp className="w-2.5 h-2.5" />
+                    <ChevronUp className="w-2.5 h-2.5 text-cyan-300" />
                   ) : (
-                    <ChevronDown className="w-2.5 h-2.5" />
+                    <ChevronDown className="w-2.5 h-2.5 text-slate-400" />
                   )}
                 </button>
               )}
@@ -450,9 +450,10 @@ export const HomePage: React.FC<Props> = ({
                 <button
                   type="button"
                   onClick={() => onOpenMacroHorizon?.()}
-                  title={`${macroHorizon.quadrant} (${macroHorizon.regime_label}) — ${macroHorizon.action_posture.entry_rule}`}
-                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-slate-700/80 bg-slate-900 hover:border-cyan-500/50 text-[9.5px] font-bold text-slate-200 tabular-nums whitespace-nowrap transition"
+                  title={`Open Macro Horizon · ${macroHorizon.quadrant} (${macroHorizon.regime_label}) — ${macroHorizon.action_posture.entry_rule}`}
+                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-slate-700/90 bg-slate-900/90 hover:bg-slate-800 hover:border-cyan-500/50 text-[9.5px] font-bold text-slate-200 tabular-nums whitespace-nowrap transition group"
                 >
+                  <span className="text-slate-400 font-semibold">Macro</span>
                   <span
                     className={
                       macroHorizon.tone === "bullish"
@@ -470,6 +471,7 @@ export const HomePage: React.FC<Props> = ({
                   {macroHorizon.divergences.length > 0 && (
                     <ShieldAlert className="w-2.5 h-2.5 text-amber-400 shrink-0" />
                   )}
+                  <ArrowRight className="w-2.5 h-2.5 text-slate-500 group-hover:text-cyan-400 transition shrink-0" />
                 </button>
               )}
             </div>
@@ -478,11 +480,15 @@ export const HomePage: React.FC<Props> = ({
           <button
             type="button"
             onClick={() => onNavigate("sentiment")}
+            title="Open Market Pulse Sentiment"
             className="text-left group flex items-baseline justify-between gap-2 min-w-0"
           >
             {markets ? (
               <>
                 <div className="flex items-baseline gap-1.5 min-w-0">
+                  <span className="text-[10px] uppercase tracking-wider font-semibold text-slate-500 shrink-0">
+                    Sentiment
+                  </span>
                   <span
                     className={`text-base font-bold tabular-nums leading-tight ${sentimentTextColor(
                       markets.sentiment.sentiment
@@ -717,13 +723,29 @@ export const HomePage: React.FC<Props> = ({
                     </div>
 
                     <div className="flex items-center gap-2 shrink-0 tabular-nums">
-                      <span
-                        className={`text-[11px] font-semibold ${
-                          (dayPct ?? 0) >= 0 ? "text-emerald-400" : "text-rose-400"
+                      <div
+                        className="flex items-baseline gap-1.5 whitespace-nowrap"
+                        title={`Today: ${dayPct != null ? fmtPct(dayPct, true) : "—"} · 1W: ${
+                          h.change_1w_pct != null ? fmtPct(h.change_1w_pct, true) : "—"
                         }`}
                       >
-                        {dayPct != null ? fmtPct(dayPct, true) : "—"}
-                      </span>
+                        <span
+                          className={`text-[11px] font-semibold ${
+                            (dayPct ?? 0) >= 0 ? "text-emerald-400" : "text-rose-400"
+                          }`}
+                        >
+                          {dayPct != null ? fmtPct(dayPct, true) : "—"}
+                        </span>
+                        {h.change_1w_pct != null && (
+                          <span
+                            className={`hidden sm:inline text-[10px] ${
+                              h.change_1w_pct >= 0 ? "text-emerald-400/75" : "text-rose-400/75"
+                            }`}
+                          >
+                            1W {fmtPct(h.change_1w_pct, true)}
+                          </span>
+                        )}
+                      </div>
                       {onOpenPtBuilder && (
                         <button
                           type="button"
@@ -732,9 +754,10 @@ export const HomePage: React.FC<Props> = ({
                             onOpenPtBuilder(h.symbol);
                           }}
                           title={`Open ${h.symbol} in Target Lock`}
-                          className="p-1 rounded bg-slate-900 hover:bg-cyan-500/20 border border-slate-800 hover:border-cyan-500/45 text-slate-400 hover:text-cyan-300 transition"
+                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-900 hover:bg-cyan-500/20 border border-slate-800 hover:border-cyan-500/45 text-[9.5px] font-semibold text-slate-400 hover:text-cyan-300 transition"
                         >
                           <Target className="w-3 h-3" />
+                          <span>PT</span>
                         </button>
                       )}
                     </div>
@@ -811,98 +834,143 @@ export const HomePage: React.FC<Props> = ({
                 </button>
               </div>
             ) : (
-              strikeRadar.featured.map((it) => {
-                const inZone = Boolean(it.in_buy_zone || it.ext_in_buy_zone);
-                const nearZone = !inZone && Boolean(it.near_buy_zone || it.ext_near_buy_zone);
-                const badge = inZone
-                  ? { label: "BUY ZONE", cls: "bg-emerald-500/20 border-emerald-400/50 text-emerald-200" }
-                  : nearZone
-                  ? { label: "NEAR ENTRY", cls: "bg-cyan-500/20 border-cyan-400/45 text-cyan-200" }
-                  : {
-                      label: shortStageLabel(it.stage),
-                      cls:
-                        it.stage === "ready"
-                          ? "bg-emerald-500/10 border-emerald-500/35 text-emerald-300"
-                          : "bg-amber-500/10 border-amber-500/35 text-amber-300",
-                    };
-                const d = it.pct_to_entry;
-                const entCls =
-                  d == null
-                    ? "text-slate-500"
-                    : d <= 0
-                    ? "text-emerald-300 font-semibold"
-                    : d <= 3
-                    ? "text-cyan-300 font-semibold"
-                    : d <= 10
-                    ? "text-amber-300"
-                    : "text-slate-400";
+              (() => {
+                const isAct = (it: PreBuyItem) =>
+                  Boolean(it.in_buy_zone || it.ext_in_buy_zone || it.near_buy_zone || it.ext_near_buy_zone);
+                const actionableRows = strikeRadar.featured.filter(isAct);
+                const onDeckRows = strikeRadar.featured.filter((it) => !isAct(it));
 
-                return (
-                  <div
-                    key={it.symbol}
-                    role="button"
-                    tabIndex={0}
-                    onClick={() => onSelectStock(it.symbol)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" || e.key === " ") {
-                        e.preventDefault();
-                        onSelectStock(it.symbol);
-                      }
-                    }}
-                    className={`px-3.5 py-2 flex items-center justify-between gap-2.5 cursor-pointer transition text-xs ${
-                      inZone
-                        ? "bg-emerald-500/[0.05] hover:bg-emerald-500/10"
-                        : "hover:bg-slate-800/40"
-                    }`}
-                  >
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span className="font-bold text-cyan-300 w-12 shrink-0">{it.symbol}</span>
-                      <span
-                        className={`px-1.5 py-0.5 rounded border text-[9.5px] font-bold whitespace-nowrap shrink-0 ${badge.cls}`}
-                      >
-                        {badge.label}
-                      </span>
-                      <span className={`text-[11px] tabular-nums truncate ${entCls}`}>
-                        {it.target_entry != null
-                          ? `Ent ${fmtPrice(it.target_entry)}${
-                              d != null ? ` (${d > 0 ? `+${d}%` : `${d}%`})` : ""
-                            }`
-                          : "No entry set"}
-                      </span>
-                    </div>
+                const renderRadarRow = (it: PreBuyItem, muted = false) => {
+                  const inZone = Boolean(it.in_buy_zone || it.ext_in_buy_zone);
+                  const nearZone = !inZone && Boolean(it.near_buy_zone || it.ext_near_buy_zone);
+                  const belowHurdle = it.meets_buy_hurdle === false;
+                  const badge = inZone
+                    ? { label: "BUY ZONE", cls: "bg-emerald-500/20 border-emerald-400/50 text-emerald-200" }
+                    : nearZone
+                    ? { label: "NEAR ENTRY", cls: "bg-cyan-500/20 border-cyan-400/45 text-cyan-200" }
+                    : {
+                        label: shortStageLabel(it.stage),
+                        cls:
+                          it.stage === "ready"
+                            ? "bg-emerald-500/10 border-emerald-500/35 text-emerald-300"
+                            : "bg-amber-500/10 border-amber-500/35 text-amber-300",
+                      };
+                  const d = it.pct_to_entry;
+                  const entCls =
+                    d == null
+                      ? "text-slate-500"
+                      : d <= 0
+                      ? "text-emerald-300 font-semibold"
+                      : d <= 3
+                      ? "text-cyan-300 font-semibold"
+                      : d <= 10
+                      ? "text-amber-300"
+                      : "text-slate-400";
 
-                    <div className="flex items-center gap-2 shrink-0 tabular-nums">
-                      {it.meets_buy_hurdle != null && (
+                  return (
+                    <div
+                      key={it.symbol}
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => onSelectStock(it.symbol)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          onSelectStock(it.symbol);
+                        }
+                      }}
+                      className={`px-3.5 py-2 flex items-center justify-between gap-2.5 cursor-pointer transition text-xs ${
+                        inZone
+                          ? "bg-emerald-500/[0.06] hover:bg-emerald-500/10 border-l-2 border-l-emerald-400/70"
+                          : muted
+                          ? "opacity-80 hover:opacity-100 hover:bg-slate-800/40"
+                          : belowHurdle
+                          ? "opacity-85 hover:opacity-100 hover:bg-slate-800/40"
+                          : "hover:bg-slate-800/40"
+                      }`}
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="font-bold text-cyan-300 w-12 shrink-0">{it.symbol}</span>
                         <span
-                          className={`hidden sm:inline px-1.5 py-0.5 rounded border text-[9px] font-semibold ${
-                            it.meets_buy_hurdle
-                              ? "bg-emerald-500/15 border-emerald-500/35 text-emerald-300"
-                              : "bg-amber-500/15 border-amber-500/35 text-amber-300"
+                          className={`px-1.5 py-0.5 rounded border text-[9.5px] font-bold whitespace-nowrap shrink-0 ${badge.cls}`}
+                        >
+                          {badge.label}
+                        </span>
+                        <span className={`text-[11px] tabular-nums truncate ${entCls}`}>
+                          {it.target_entry != null
+                            ? `Ent ${fmtPrice(it.target_entry)}${
+                                d != null ? ` (${d > 0 ? `+${d}%` : `${d}%`})` : ""
+                              }`
+                            : "No entry set"}
+                        </span>
+                      </div>
+
+                      <div className="flex items-center gap-2 shrink-0 tabular-nums">
+                        {it.meets_buy_hurdle != null && (
+                          <span
+                            className={`hidden sm:inline px-1.5 py-0.5 rounded border text-[9px] font-semibold ${
+                              it.meets_buy_hurdle
+                                ? "bg-emerald-500/15 border-emerald-500/35 text-emerald-300"
+                                : "bg-amber-500/15 border-amber-500/35 text-amber-300"
+                            }`}
+                          >
+                            {it.meets_buy_hurdle ? "Hurdle ✓" : "Below"}
+                          </span>
+                        )}
+                        <div
+                          className="flex items-baseline gap-1.5 whitespace-nowrap"
+                          title={`Spot: ${fmtPrice(it.price)} · 1W: ${
+                            it.change_1w_pct != null ? fmtPct(it.change_1w_pct, true) : "—"
                           }`}
                         >
-                          {it.meets_buy_hurdle ? "Hurdle ✓" : "Below"}
-                        </span>
-                      )}
-                      <span className="text-[11px] font-semibold text-slate-200">
-                        {fmtPrice(it.price)}
-                      </span>
-                      {onOpenPtBuilder && (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onOpenPtBuilder(it.symbol);
-                          }}
-                          title={`Open ${it.symbol} in Target Lock`}
-                          className="p-1 rounded bg-slate-900 hover:bg-cyan-500/20 border border-slate-800 hover:border-cyan-500/45 text-slate-400 hover:text-cyan-300 transition"
-                        >
-                          <Target className="w-3 h-3" />
-                        </button>
-                      )}
+                          <span className="text-[11px] font-semibold text-slate-200">
+                            {fmtPrice(it.price)}
+                          </span>
+                          {it.change_1w_pct != null && (
+                            <span
+                              className={`hidden sm:inline text-[10px] ${
+                                it.change_1w_pct >= 0 ? "text-emerald-400/75" : "text-rose-400/75"
+                              }`}
+                            >
+                              1W {fmtPct(it.change_1w_pct, true)}
+                            </span>
+                          )}
+                        </div>
+                        {onOpenPtBuilder && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onOpenPtBuilder(it.symbol);
+                            }}
+                            title={`Open ${it.symbol} in Target Lock`}
+                            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-900 hover:bg-cyan-500/20 border border-slate-800 hover:border-cyan-500/45 text-[9.5px] font-semibold text-slate-400 hover:text-cyan-300 transition"
+                          >
+                            <Target className="w-3 h-3" />
+                            <span>PT</span>
+                          </button>
+                        )}
+                      </div>
                     </div>
-                  </div>
+                  );
+                };
+
+                return (
+                  <>
+                    {actionableRows.map((it) => renderRadarRow(it, false))}
+                    {onDeckRows.length > 0 && (
+                      <>
+                        {actionableRows.length > 0 && (
+                          <div className="px-3.5 py-1 bg-slate-950/50 text-[9.5px] uppercase tracking-wider font-semibold text-slate-500">
+                            On Deck
+                          </div>
+                        )}
+                        {onDeckRows.map((it) => renderRadarRow(it, true))}
+                      </>
+                    )}
+                  </>
                 );
-              })
+              })()
             )}
           </div>
         </div>

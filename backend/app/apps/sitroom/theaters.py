@@ -73,13 +73,13 @@ THEATERS: List[Dict[str, Any]] = [
     },
     {
         "id": "americas_latam",
-        "name": "Americas & Latin America",
-        "short_name": "Americas / LatAm",
-        "description": "Venezuela-Guyana Essequibo tensions, Panama Canal transit risk, Andean cartel/security crises, and critical mineral corridors.",
-        "center_lat": -8.0,
-        "center_lng": -65.0,
+        "name": "Americas & Caribbean",
+        "short_name": "Americas / Carib",
+        "description": "Caribbean & Western Hemisphere maritime ops, Cuba & Venezuela-Guyana tensions, Panama Canal transit risk, cartel/narco interdiction, and critical mineral corridors.",
+        "center_lat": 10.0,
+        "center_lng": -73.0,
         "zoom": 3,
-        "gdelt_query": '(Venezuela OR Essequibo OR Guyana OR "Panama Canal" OR Colombia OR Ecuador OR Brazil OR Peru OR Bolivia OR cartel) (crisis OR military OR border OR blockade OR protest OR strike OR coup OR energy OR lithium) sourcelang:english',
+        "gdelt_query": '(Caribbean OR Cuba OR Haiti OR Venezuela OR Essequibo OR Guyana OR "Panama Canal" OR Colombia OR Ecuador OR Brazil OR Peru OR Mexico OR cartel) (crisis OR military OR border OR blockade OR protest OR strike OR coup OR energy OR lithium OR boat OR naval) sourcelang:english',
         "market_channels": ["Crude Oil", "Panama Transit", "Copper / Lithium"],
     },
     {
@@ -549,6 +549,12 @@ SPECIFIC_LOCATION_GAZETTEER: Dict[str, Tuple[float, float, str, str]] = {
     "sanaa": (15.37, 44.19, "Sanaa, Yemen", "iran_me"),
     "aden": (12.78, 45.02, "Aden, Yemen", "iran_me"),
     "marib": (15.47, 45.32, "Marib, Yemen", "iran_me"),
+    "palestinian territory": (31.95, 35.23, "Palestinian Territories", "iran_me"),
+    "palestinian territories": (31.95, 35.23, "Palestinian Territories", "iran_me"),
+    "doha": (25.29, 51.53, "Doha, Qatar", "iran_me"),
+    "abu dhabi": (24.45, 54.38, "Abu Dhabi, UAE", "iran_me"),
+    "dubai": (25.20, 55.27, "Dubai, UAE", "iran_me"),
+    "riyadh": (24.71, 46.68, "Riyadh, Saudi Arabia", "iran_me"),
     "bab el-mandeb": (12.58, 43.33, "Bab el-Mandeb", "africa_other"),
     # Ukraine & Black Sea
     "kyiv": (50.45, 30.52, "Kyiv, Ukraine", "ukraine"),
@@ -592,6 +598,9 @@ SPECIFIC_LOCATION_GAZETTEER: Dict[str, Tuple[float, float, str, str]] = {
     "moscow": (55.76, 37.62, "Moscow, Russia", "ukraine"),
     "black sea": (43.40, 34.00, "Black Sea", "ukraine"),
     "lviv": (49.84, 24.03, "Lviv, Ukraine", "ukraine"),
+    "kremenchuk": (49.07, 33.41, "Kremenchuk, Ukraine", "ukraine"),
+    "vinnytsia": (49.23, 28.47, "Vinnytsia, Ukraine", "ukraine"),
+    "yevpatoria": (45.20, 33.36, "Yevpatoria, Crimea", "ukraine"),
     # Korean Peninsula
     "pyongyang": (39.04, 125.76, "Pyongyang, DPRK", "korea"),
     "seoul": (37.57, 126.98, "Seoul, South Korea", "korea"),
@@ -626,6 +635,7 @@ SPECIFIC_LOCATION_GAZETTEER: Dict[str, Tuple[float, float, str, str]] = {
     "south china sea": (14.50, 114.50, "South China Sea", "indo_pacific"),
     "second thomas shoal": (9.75, 115.86, "Second Thomas Shoal", "indo_pacific"),
     "scarborough": (15.15, 117.75, "Scarborough Shoal", "indo_pacific"),
+    "huangyan dao": (15.15, 117.75, "Scarborough Shoal", "indo_pacific"),
     "mischief reef": (9.90, 115.53, "Mischief Reef", "indo_pacific"),
     "spratly": (10.70, 115.80, "Spratly Islands", "indo_pacific"),
     "manila": (14.60, 120.98, "Manila, Philippines", "indo_pacific"),
@@ -650,7 +660,30 @@ SPECIFIC_LOCATION_GAZETTEER: Dict[str, Tuple[float, float, str, str]] = {
     "niamey": (13.51, 2.13, "Niamey, Niger", "africa_other"),
     "gao": (16.27, -0.04, "Gao, Mali", "africa_other"),
     "goma": (-1.68, 29.22, "Goma, DR Congo", "africa_other"),
-    "port-au-prince": (18.54, -72.34, "Port-au-Prince, Haiti", "africa_other"),
+    # Americas & Caribbean
+    "port-au-prince": (18.54, -72.34, "Port-au-Prince, Haiti", "americas_latam"),
+    "caribbean sea": (15.50, -75.00, "Caribbean Sea", "americas_latam"),
+    "caribbean": (16.50, -74.50, "Caribbean", "americas_latam"),
+    "havana": (23.11, -82.37, "Havana, Cuba", "americas_latam"),
+    "guantanamo": (19.90, -75.15, "Guantanamo Bay, Cuba", "americas_latam"),
+    "santiago de cuba": (20.02, -75.82, "Santiago de Cuba", "americas_latam"),
+    "western hemisphere": (16.50, -75.00, "Caribbean / Western Hemisphere", "americas_latam"),
+    "eastern pacific": (8.00, -90.00, "Eastern Pacific", "americas_latam"),
+    "gulf of mexico": (25.00, -90.00, "Gulf of Mexico", "americas_latam"),
+    "straits of florida": (24.00, -81.00, "Straits of Florida", "americas_latam"),
+    "florida straits": (24.00, -81.00, "Straits of Florida", "americas_latam"),
+    "puerto rico": (18.22, -66.59, "Puerto Rico", "americas_latam"),
+    "san juan": (18.47, -66.11, "San Juan, Puerto Rico", "americas_latam"),
+    "kingston": (18.00, -76.79, "Kingston, Jamaica", "americas_latam"),
+    "santo domingo": (18.49, -69.93, "Santo Domingo, DR", "americas_latam"),
+    "port of spain": (10.66, -61.51, "Port of Spain, Trinidad", "americas_latam"),
+    "maracaibo": (10.65, -71.61, "Maracaibo, Venezuela", "americas_latam"),
+    "cartagena": (10.39, -75.48, "Cartagena, Colombia", "americas_latam"),
+    "medellin": (6.24, -75.58, "Medellin, Colombia", "americas_latam"),
+    "tijuana": (32.51, -117.04, "Tijuana, Mexico", "americas_latam"),
+    "ciudad juarez": (31.69, -106.42, "Ciudad Juarez, Mexico", "americas_latam"),
+    "sinaloa": (25.17, -107.48, "Sinaloa, Mexico", "americas_latam"),
+    "culiacan": (24.81, -107.39, "Culiacan, Mexico", "americas_latam"),
 }
 
 COUNTRY_GAZETTEER: Dict[str, Tuple[float, float, str, str]] = {
@@ -660,6 +693,10 @@ COUNTRY_GAZETTEER: Dict[str, Tuple[float, float, str, str]] = {
     "syria": (34.80, 38.99, "Syria", "iran_me"),
     "iraq": (33.22, 43.68, "Iraq", "iran_me"),
     "yemen": (15.55, 48.52, "Yemen", "iran_me"),
+    "palestine": (31.95, 35.23, "Palestinian Territories", "iran_me"),
+    "qatar": (25.35, 51.18, "Qatar", "iran_me"),
+    "uae": (24.45, 54.38, "UAE", "iran_me"),
+    "saudi arabia": (23.89, 45.08, "Saudi Arabia", "iran_me"),
     "ukraine": (48.38, 31.17, "Ukraine", "ukraine"),
     "north korea": (39.50, 126.50, "North Korea", "korea"),
     "dprk": (39.50, 126.50, "North Korea", "korea"),
@@ -671,7 +708,17 @@ COUNTRY_GAZETTEER: Dict[str, Tuple[float, float, str, str]] = {
     "somalia": (5.15, 46.20, "Somalia", "africa_other"),
     "sahel": (14.50, 2.00, "Sahel Region", "africa_other"),
     "mali": (17.57, -4.00, "Mali", "africa_other"),
-    # Americas & Latin America
+    # Americas & Caribbean
+    "cuba": (21.52, -77.78, "Cuba", "americas_latam"),
+    "haiti": (18.97, -72.29, "Haiti", "americas_latam"),
+    "jamaica": (18.11, -77.30, "Jamaica", "americas_latam"),
+    "dominican republic": (18.74, -70.16, "Dominican Republic", "americas_latam"),
+    "trinidad and tobago": (10.69, -61.22, "Trinidad & Tobago", "americas_latam"),
+    "bahamas": (25.03, -77.40, "Bahamas", "americas_latam"),
+    "guatemala": (15.78, -90.23, "Guatemala", "americas_latam"),
+    "honduras": (15.20, -86.24, "Honduras", "americas_latam"),
+    "el salvador": (13.79, -88.90, "El Salvador", "americas_latam"),
+    "nicaragua": (12.87, -85.21, "Nicaragua", "americas_latam"),
     "venezuela": (6.42, -66.59, "Venezuela", "americas_latam"),
     "guyana": (4.86, -58.93, "Guyana", "americas_latam"),
     "colombia": (4.57, -74.30, "Colombia", "americas_latam"),
@@ -714,14 +761,14 @@ _THEATER_PATTERNS: List[Tuple[str, re.Pattern]] = [
     (
         "iran_me",
         re.compile(
-            r"\b(?:iran|iranian|tehran|hormuz|isfahan|natanz|irgc|hezbollah|houthi|israel|idf|gaza|hamas|beirut|lebanon|syria|damascus|iraq|red sea|yemen|netanyahu)\b",
+            r"\b(?:iran|iranian|tehran|hormuz|isfahan|natanz|irgc|hezbollah|houthi|israel|idf|gaza|hamas|beirut|lebanon|syria|damascus|iraq|red sea|yemen|netanyahu|palestine|palestinian|west bank|qatar|doha|uae|abu dhabi|saudi arabia|riyadh)\b",
             re.IGNORECASE,
         ),
     ),
     (
         "ukraine",
         re.compile(
-            r"\b(?:ukraine|ukrainian|kyiv|kiev|zelensky|donbas|donetsk|pokrovsk|kharkiv|odesa|odessa|crimea|sevastopol|kursk|belgorod|black sea|zaporizhzhia|kherson|kremlin|moscow)\b",
+            r"\b(?:ukraine|ukrainian|kyiv|kiev|zelenskyy?|donbas|donetsk|pokrovsk|kharkiv|odesa|odessa|crimea|sevastopol|kursk|belgorod|black sea|zaporizhzhia|kherson|kremlin|moscow|kremenchuk|vinnytsia|yevpatoria)\b",
             re.IGNORECASE,
         ),
     ),
@@ -735,32 +782,39 @@ _THEATER_PATTERNS: List[Tuple[str, re.Pattern]] = [
     (
         "indo_pacific",
         re.compile(
-            r"\b(?:taiwan|taipei|taiwan strait|south china sea|pla\b|spratly|scarborough|philippines|manila|okinawa|guam|aukus|indo-pacific)\b",
+            r"\b(?:taiwan|taipei|taiwan strait|south china sea|pla\b|spratly|scarborough|huangyan dao|philippines|manila|okinawa|guam|aukus|indo-pacific|myanmar)\b",
             re.IGNORECASE,
         ),
     ),
     (
         "africa_other",
         re.compile(
-            r"\b(?:sudan|khartoum|darfur|rsf|sahel|mali|niger|burkina|somalia|al-shabaab|ethiopia|bab el-mandeb|haiti|myanmar)\b",
+            r"\b(?:sudan|khartoum|darfur|rsf|sahel|mali|niger|burkina|somalia|al-shabaab|ethiopia|bab el-mandeb)\b",
             re.IGNORECASE,
         ),
     ),
     (
         "americas_latam",
         re.compile(
-            r"\b(?:venezuela|caracas|maduro|guyana|essequibo|colombia|bogota|ecuador|quito|guayaquil|panama canal|panama|brazil|brasilia|peru|lima|chile|argentina|bolivia|darien|latin america|south america|cartel)\b",
+            r"\b(?:caribbean|cuba|cuban|havana|guantanamo|haiti|haitian|port-au-prince|venezuela|caracas|maduro|guyana|essequibo|colombia|bogota|ecuador|quito|guayaquil|panama canal|panama|brazil|brasilia|peru|lima|chile|argentina|bolivia|mexico|mexican|sinaloa|tijuana|darien|latin america|south america|southcom|western hemisphere|eastern pacific|gulf of mexico|florida straits|straits of florida|puerto rico|jamaica|dominican republic|trinidad|bahamas|guatemala|honduras|el salvador|nicaragua|cartel|drug boat|narco-?boat|go-fast vessel|drug trafficking|narcotrafficking)\b",
             re.IGNORECASE,
         ),
     ),
     (
         "us_domestic",
         re.compile(
-            r"\b(?:united states|u\.s\.|pentagon|homeland security|dhs|cisa|national guard|fbi|southern border|texas border|power grid|colonial pipeline|port strike|east coast port|west coast port|washington dc|washington, d\.c\.|capitol|faa ground stop|domestic terror|federal reserve emergency)\b",
+            r"\b(?:homeland security|dhs|cisa|national guard|fbi|fema|southern border|texas border|border wall|u\.s\. border|us border|power grid|u\.s\. grid|us grid|colonial pipeline|u\.s\. pipeline|us pipeline|port strike|east coast port|west coast port|u\.s\. port|us port|faa ground stop|domestic terror|federal reserve emergency|tribal land|u\.s\. infrastructure|us infrastructure|texas|el paso|houston ship channel|port of los angeles|long beach port)\b",
             re.IGNORECASE,
         ),
     ),
 ]
+
+_REACTOR_PREFIX_RE = re.compile(
+    r"\b(?:the\s+)?(?:kremlin|moscow|beijing|china(?:'s\s+military)?|washington|pentagon)\s+(?=(?:condemns?|calls?|accuses?|warns?|says?|blasts?|slams?|criticizes?|rejects?|reacts?|responds?|denounces?)\b)",
+    re.IGNORECASE,
+)
+
+_GENERIC_US_HQ_KEYS = frozenset({"united states", "pentagon", "washington dc"})
 
 _CATEGORY_PATTERNS: List[Tuple[str, re.Pattern]] = [
     (
@@ -952,34 +1006,137 @@ def delete_custom_theater(conn: sqlite3.Connection, theater_id: str) -> bool:
     return cur.rowcount > 0
 
 
-def classify_theater(
+def _strip_reactor_clauses(text: str) -> str:
+    if not text:
+        return ""
+    return _REACTOR_PREFIX_RE.sub(" ", text)
+
+
+def _match_gazetteer_in_text(
     text: str,
+    table: Dict[str, Tuple[float, float, str, str]],
+    *,
+    preferred_theater: Optional[str] = None,
+    skip_keys: Optional[frozenset[str]] = None,
+) -> Optional[Tuple[float, float, str, str]]:
+    lower = (text or "").lower()
+    if not lower:
+        return None
+    for key in sorted(table.keys(), key=len, reverse=True):
+        if skip_keys and key in skip_keys:
+            continue
+        if re.search(rf"\b{re.escape(key)}\b", lower):
+            lat, lng, place, loc_th = table[key]
+            if preferred_theater is None or loc_th == preferred_theater:
+                return lat, lng, place, loc_th
+    return None
+
+
+def classify_and_geocode_article(
+    title: str,
+    summary: str = "",
+    *,
     default_theater: str = "global",
     custom_theaters: Optional[List[Dict[str, Any]]] = None,
-) -> str:
-    body = (text or "").strip()
+    theater_map: Optional[Dict[str, Dict[str, Any]]] = None,
+) -> Tuple[str, Optional[Tuple[float, float, str, str]]]:
+    """Unified Deterministic v2 theater classifier & theater-consistent geocoder.
+
+    Returns (theater_id, geo) where geo is (lat, lng, location_name, precision)
+    with precision in {"exact", "country", "region_approx"}, or None when no
+    location can be confidently assigned (never fabricates a pin from a feed default).
+    """
+    t_raw = (title or "").strip()
+    s_raw = (summary or "").strip()
     custom_ids = {str(ct.get("id") or "") for ct in (custom_theaters or []) if ct.get("id")}
-    valid_fallback = default_theater if (default_theater in THEATER_BY_ID or default_theater in custom_ids) else "global"
-    if not body:
-        return valid_fallback
+    tmap = theater_map or THEATER_BY_ID
+    valid_fallback = (
+        default_theater
+        if (default_theater in tmap or default_theater in THEATER_BY_ID or default_theater in custom_ids)
+        else "global"
+    )
+    if not t_raw and not s_raw:
+        return valid_fallback, None
+
+    t_clean = _strip_reactor_clauses(t_raw)
+    s_clean = _strip_reactor_clauses(s_raw)
     scores: Dict[str, int] = {}
+
     for tid, pat in _THEATER_PATTERNS:
-        hits = len(pat.findall(body))
-        if hits > 0:
-            scores[tid] = hits
+        t_hits = len(pat.findall(t_clean)) if t_clean else 0
+        s_hits = len(pat.findall(s_clean)) if s_clean else 0
+        pts = t_hits * 3 + s_hits
+        if pts > 0:
+            scores[tid] = scores.get(tid, 0) + pts
+
+    # Specific and country gazetteer boosts (skip generic US HQ keys unless us_domestic matched)
+    us_dom_matched = scores.get("us_domestic", 0) > 0
+    for table, t_weight, s_weight in (
+        (SPECIFIC_LOCATION_GAZETTEER, 4, 2),
+        (COUNTRY_GAZETTEER, 3, 1),
+    ):
+        for seg, weight in ((t_clean.lower(), t_weight), (s_clean.lower(), s_weight)):
+            if not seg:
+                continue
+            for key, (_, _, _, loc_th) in table.items():
+                if not us_dom_matched and key in _GENERIC_US_HQ_KEYS:
+                    continue
+                if re.search(rf"\b{re.escape(key)}\b", seg):
+                    scores[loc_th] = scores.get(loc_th, 0) + weight
+
     for ct in custom_theaters or []:
         cid = str(ct.get("id") or "").strip()
         kws = [str(k).strip() for k in (ct.get("keywords") or []) if len(str(k).strip()) >= 2]
         if not cid or not kws:
             continue
         pat = re.compile(r"\b(?:" + "|".join(re.escape(k) for k in kws[:16]) + r")\b", re.IGNORECASE)
-        hits = len(pat.findall(body))
-        if hits > 0:
-            # Slight weight boost so targeted custom flashpoints win over broad region defaults
-            scores[cid] = hits + 1
-    if scores:
-        return max(scores.items(), key=lambda kv: kv[1])[0]
-    return valid_fallback
+        t_hits = len(pat.findall(t_raw)) if t_raw else 0
+        s_hits = len(pat.findall(s_raw)) if s_raw else 0
+        pts = t_hits * 3 + s_hits
+        if pts > 0:
+            # Slight boost so targeted custom flashpoints beat broad region defaults
+            scores[cid] = scores.get(cid, 0) + pts + 1
+
+    matched_from_text = bool(scores)
+    theater = max(scores.items(), key=lambda kv: kv[1])[0] if matched_from_text else valid_fallback
+
+    skip_hq = _GENERIC_US_HQ_KEYS if theater != "us_domestic" else None
+    pref = theater if theater != "global" else None
+
+    for table, precision in (
+        (SPECIFIC_LOCATION_GAZETTEER, "exact"),
+        (COUNTRY_GAZETTEER, "country"),
+    ):
+        for seg in (t_clean, s_clean):
+            if not seg:
+                continue
+            hit = _match_gazetteer_in_text(seg, table, preferred_theater=pref, skip_keys=skip_hq)
+            if hit:
+                lat, lng, place, loc_th = hit
+                if theater == "global" and not matched_from_text and loc_th in tmap:
+                    theater = loc_th
+                return theater, (lat, lng, place, precision)
+
+    # Regional approx fallback ONLY for high-confidence text matches (never feed defaults)
+    if matched_from_text and theater != "global" and theater in tmap:
+        th = tmap[theater]
+        return theater, (float(th["center_lat"]), float(th["center_lng"]), th["name"], "region_approx")
+
+    return theater, None
+
+
+def classify_theater(
+    text: str,
+    default_theater: str = "global",
+    custom_theaters: Optional[List[Dict[str, Any]]] = None,
+) -> str:
+    theater, _ = classify_and_geocode_article(
+        title=text or "",
+        summary="",
+        default_theater=default_theater,
+        custom_theaters=custom_theaters,
+    )
+    return theater
 
 
 def classify_category(text: str) -> str:
@@ -1032,12 +1189,13 @@ def geocode_text(
     lower = (text or "").lower()
     if not lower:
         return None
+    skip_hq = _GENERIC_US_HQ_KEYS if theater != "us_domestic" else None
+    pref = theater if theater and theater != "global" else None
     # Match specific cities, ports, airbases, nuclear sites before broad country centroids
     for table in (SPECIFIC_LOCATION_GAZETTEER, COUNTRY_GAZETTEER):
-        for key in sorted(table.keys(), key=len, reverse=True):
-            if re.search(rf"\b{re.escape(key)}\b", lower):
-                lat, lng, place, _ = table[key]
-                return lat, lng, place
+        hit = _match_gazetteer_in_text(lower, table, preferred_theater=pref, skip_keys=skip_hq)
+        if hit:
+            return hit[0], hit[1], hit[2]
     tmap = theater_map or THEATER_BY_ID
     if theater in tmap and theater != "global":
         th = tmap[theater]

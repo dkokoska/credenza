@@ -1174,6 +1174,8 @@ export interface PortfolioHoldingItem {
   price?: number | null;
   change?: number | null;
   change_pct?: number | null;
+  change_1w_pct?: number | null;
+  sparkline_1w?: number[];
   market_value: number;
   cost_basis: number;
   total_pnl: number;
@@ -1417,6 +1419,8 @@ export interface PreBuyItem {
   price?: number | null;
   change?: number | null;
   change_pct?: number | null;
+  change_1w_pct?: number | null;
+  sparkline_1w?: number[];
   sma_20?: number | null;
   sma_50?: number | null;
   sma_200?: number | null;

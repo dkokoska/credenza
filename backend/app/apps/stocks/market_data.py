@@ -1530,7 +1530,18 @@ def _fetch_single_extended_quote(symbol: str) -> Dict[str, Any]:
         fi: Dict[str, Any] = {}
         if not info or _pick_first(info.get("regularMarketPrice"), info.get("currentPrice")) is None:
             try:
-                fi = dict(tk.fast_info)
+                hist = tk.history(period="5d", interval="1d", auto_adjust=False)
+                if hist is not None and not hist.empty:
+                    last_row = hist.iloc[-1]
+                    prev_row = hist.iloc[-2] if len(hist) >= 2 else None
+                    fi = {
+                        "lastPrice": _safe_num(last_row.get("Close")),
+                        "previousClose": _safe_num(prev_row.get("Close")) if prev_row is not None else None,
+                        "open": _safe_num(last_row.get("Open")),
+                        "dayHigh": _safe_num(last_row.get("High")),
+                        "dayLow": _safe_num(last_row.get("Low")),
+                        "lastVolume": _safe_num(last_row.get("Volume")),
+                    }
             except Exception:
                 fi = {}
 

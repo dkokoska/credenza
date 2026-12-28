@@ -29,6 +29,7 @@ import {
 import { FolderTabShell } from "../../../core/components/FolderTabBar";
 import { api } from "../api";
 import { AiRatingBadge } from "../components/AiRatingBadge";
+import { PriceSparkline1W } from "../components/PriceSparkline1W";
 import { PlaybookGuardrailsStrip, type PlaybookFilterMode } from "../components/PlaybookGuardrailsStrip";
 import { PromoteToPortfolioModal } from "../components/PromoteToPortfolioModal";
 import { SignalBacktestPanel } from "../components/SignalBacktestPanel";
@@ -72,11 +73,13 @@ interface Props {
 
 type PreBuyTab = "queue" | "ranker" | "discovery" | "scorecard";
 type StageFilter = "all" | "buy_zone" | "near_zone" | PreBuyStage;
-type SortKey = "priority" | "entry_dist" | "score" | "model_upside" | "planned" | "rsi";
+type SortKey = "priority" | "entry_dist" | "day_chg" | "week_chg" | "score" | "model_upside" | "planned" | "rsi";
 
 const SORT_OPTIONS: Array<{ id: SortKey; label: string }> = [
   { id: "priority", label: "Zone & Stage" },
   { id: "entry_dist", label: "Closest Entry" },
+  { id: "day_chg", label: "Today %" },
+  { id: "week_chg", label: "1W Trend" },
   { id: "score", label: "Buy Score" },
   { id: "model_upside", label: "Model Upside" },
   { id: "planned", label: "Planned $" },
@@ -559,6 +562,12 @@ export const PreBuyPage: React.FC<Props> = ({
         const av = a.pct_to_entry ?? 9999;
         const bv = b.pct_to_entry ?? 9999;
         return av - bv;
+      }
+      if (sortBy === "day_chg") {
+        return (b.change_pct ?? -999) - (a.change_pct ?? -999);
+      }
+      if (sortBy === "week_chg") {
+        return (b.change_1w_pct ?? -999) - (a.change_1w_pct ?? -999);
       }
       if (sortBy === "score") {
         return (b.composite_score ?? -1) - (a.composite_score ?? -1);
@@ -1214,7 +1223,7 @@ export const PreBuyPage: React.FC<Props> = ({
             </div>
           </div>
 
-          {/* Compact 8-Column Queue Table (Click Row to Expand Actions & Full Plan) */}
+          {/* Compact 9-Column Queue Table (Click Row to Expand Actions & Full Plan) */}
           <div className="bg-slate-900/70 border border-slate-800 rounded-xl overflow-hidden">
             <div className="overflow-x-auto">
               <table className="w-full text-xs text-left">
@@ -1223,6 +1232,7 @@ export const PreBuyPage: React.FC<Props> = ({
                     <th className="py-2 pl-2.5 pr-1 w-7 text-center">Cmp</th>
                     <th className="py-2 px-2.5">Candidate</th>
                     <th className="py-2 px-2.5 text-right">Price / Entry</th>
+                    <th className="py-2 px-2.5 text-right">1W Trend</th>
                     <th className="py-2 px-2.5 text-right">Plan (SL / TP)</th>
                     <th className="py-2 px-2.5 text-right">Model PT</th>
                     <th className="py-2 px-2.5 text-right">Size</th>
@@ -1233,7 +1243,7 @@ export const PreBuyPage: React.FC<Props> = ({
                 <tbody className="divide-y divide-slate-800/70">
                   {displayedItems.length === 0 ? (
                     <tr>
-                      <td colSpan={8} className="py-10 text-center text-xs text-slate-500">
+                      <td colSpan={9} className="py-10 text-center text-xs text-slate-500">
                         {queueTotal > 0 ? (
                           <span>
                             No staged candidates match this filter.{" "}
@@ -1397,16 +1407,38 @@ export const PreBuyPage: React.FC<Props> = ({
                             {/* 3. Price / Entry */}
                             <td className="py-1.5 px-2.5 text-right tabular-nums leading-tight">
                               <div
-                                className="font-semibold text-slate-100 whitespace-nowrap"
-                                title={
+                                className="flex items-baseline justify-end gap-1.5 whitespace-nowrap"
+                                title={[
+                                  it.change != null || it.change_pct != null
+                                    ? `Today: ${
+                                        it.change != null
+                                          ? `${it.change >= 0 ? "+" : "-"}${fmtPrice(Math.abs(it.change))}`
+                                          : ""
+                                      }${
+                                        it.change_pct != null
+                                          ? `${it.change != null ? " " : ""}(${fmtPct(it.change_pct, true)})`
+                                          : ""
+                                      }`
+                                    : null,
                                   it.ext_session && it.ext_price != null
                                     ? `${it.ext_session.toUpperCase()} ${fmtPrice(it.ext_price)}${
                                         it.ext_change_pct != null ? ` (${fmtPct(it.ext_change_pct, true)})` : ""
                                       }`
-                                    : undefined
-                                }
+                                    : null,
+                                ]
+                                  .filter(Boolean)
+                                  .join(" · ") || undefined}
                               >
-                                {fmtPrice(it.price)}
+                                <span className="font-semibold text-slate-100">{fmtPrice(it.price)}</span>
+                                {it.change_pct != null && (
+                                  <span
+                                    className={`text-[10px] font-medium ${
+                                      it.change_pct >= 0 ? "text-emerald-400" : "text-rose-400"
+                                    }`}
+                                  >
+                                    {fmtPct(it.change_pct, true)}
+                                  </span>
+                                )}
                               </div>
                               {it.target_entry ? (
                                 (() => {
@@ -1455,7 +1487,29 @@ export const PreBuyPage: React.FC<Props> = ({
                               )}
                             </td>
 
-                            {/* 4. Plan (SL / TP / R:R) */}
+                            {/* 4. 1W Trend */}
+                            <td className="py-1.5 px-2.5 text-right tabular-nums leading-tight whitespace-nowrap">
+                              <div className="flex flex-col items-end gap-0.5">
+                                <PriceSparkline1W
+                                  points={it.sparkline_1w}
+                                  changePct={it.change_1w_pct}
+                                  targetEntry={it.target_entry}
+                                />
+                                {it.change_1w_pct != null ? (
+                                  <span
+                                    className={`text-[10px] font-medium ${
+                                      it.change_1w_pct >= 0 ? "text-emerald-400" : "text-rose-400"
+                                    }`}
+                                  >
+                                    {fmtPct(it.change_1w_pct, true)}
+                                  </span>
+                                ) : (
+                                  <span className="text-[10px] text-slate-600">—</span>
+                                )}
+                              </div>
+                            </td>
+
+                            {/* 5. Plan (SL / TP / R:R) */}
                             <td className="py-1.5 px-2.5 text-right tabular-nums leading-tight">
                               <div className="text-[11px] text-slate-300 whitespace-nowrap">
                                 {it.stop_loss ? fmtPrice(it.stop_loss) : "—"} /{" "}
@@ -1669,7 +1723,7 @@ export const PreBuyPage: React.FC<Props> = ({
                           {/* Expanded Inline Action & Plan Drawer */}
                           {isExpanded && (
                             <tr className="bg-slate-950/85 border-l-2 border-l-cyan-400">
-                              <td colSpan={8} className="px-4 py-2.5 space-y-2">
+                              <td colSpan={9} className="px-4 py-2.5 space-y-2">
                                 {!isEditing ? (
                                   <div
                                     className="flex flex-wrap items-center justify-between gap-3 text-[11px]"

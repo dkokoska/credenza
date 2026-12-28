@@ -31,11 +31,15 @@ DEFAULT_METIS_CONFIG: Dict[str, Any] = {
     "quiet_hours_enabled": True,
     "quiet_hours_start": 22,  # 10 PM ET
     "quiet_hours_end": 7,     # 7 AM ET
+    "quiet_hours_flash_mode": "silent",  # "silent" | "audible" | "block"
     "proactive_morning_brief": True,
     "morning_brief_hour": 9,  # 9 AM ET
     "proactive_nooner": True,
     "nooner_hour": 12,  # 12 PM ET
     "nooner_telegram_voice": True,
+    "proactive_nightcap": True,
+    "nightcap_hour": 21,  # 9:30 PM ET
+    "proactive_weekend_shows": True,
     "proactive_close_wrap": True,
     "close_wrap_hour": 17,    # 5 PM ET
     "proactive_prebuy_alerts": True,
@@ -54,7 +58,7 @@ DEFAULT_METIS_CONFIG: Dict[str, Any] = {
     "tts_auto_speak": False,
     "auto_memory_enabled": True,
     "avatar_mode": "3d",  # "3d" | "hybrid" | "orb" | "portrait"
-    "ambient_mood": "calm",  # "lively" | "calm" | "war_room" | "socratic" | "silent"
+    "ambient_mood": "calm",  # "lively" | "calm" | "war_room" | "socratic" | "radio_dj" | "silent"
     # Gmail
     "gmail_enabled": False,
     "gmail_auth_mode": "app_password",  # "app_password" | "oauth2"
@@ -77,6 +81,7 @@ DEFAULT_METIS_CONFIG: Dict[str, Any] = {
 _VALID_VOICES = {"Aoede", "Puck", "Charon", "Kore", "Fenrir"}
 _VALID_GMAIL_MODES = {"app_password", "oauth2"}
 _VALID_TG_NUDGE_FILTERS = {"streamlined", "high_and_briefs", "all", "off"}
+_VALID_QUIET_FLASH_MODES = {"silent", "audible", "block"}
 _VALID_REPLY_STYLES = {"crisp", "detailed"}
 _VALID_AVATAR_MODES = {"3d", "hybrid", "orb", "portrait"}
 _VALID_TTS_VOICES = VALID_TTS_VOICE_IDS
@@ -470,6 +475,8 @@ def normalize_metis_config(raw: Any) -> Dict[str, Any]:
         "proactive_morning_brief",
         "proactive_nooner",
         "nooner_telegram_voice",
+        "proactive_nightcap",
+        "proactive_weekend_shows",
         "proactive_close_wrap",
         "proactive_prebuy_alerts",
         "proactive_holding_alerts",
@@ -496,6 +503,10 @@ def normalize_metis_config(raw: Any) -> Dict[str, Any]:
     if tg_filt in _VALID_TG_NUDGE_FILTERS:
         merged["telegram_nudge_filter"] = tg_filt
 
+    qh_flash = str(raw.get("quiet_hours_flash_mode") or merged.get("quiet_hours_flash_mode") or "silent").strip().lower()
+    if qh_flash in _VALID_QUIET_FLASH_MODES:
+        merged["quiet_hours_flash_mode"] = qh_flash
+
     r_style = str(raw.get("reply_style") or merged.get("reply_style") or "crisp").strip().lower()
     if r_style in _VALID_REPLY_STYLES:
         merged["reply_style"] = r_style
@@ -505,7 +516,7 @@ def normalize_metis_config(raw: Any) -> Dict[str, Any]:
         merged["avatar_mode"] = a_mode
 
     amb_mood = str(raw.get("ambient_mood") or merged.get("ambient_mood") or "calm").strip().lower()
-    if amb_mood in {"lively", "calm", "war_room", "socratic", "silent"}:
+    if amb_mood in {"lively", "calm", "war_room", "socratic", "radio_dj", "silent"}:
         merged["ambient_mood"] = amb_mood
 
     tts_engine = str(raw.get("tts_engine") or merged.get("tts_engine") or "auto").strip().lower()
@@ -535,6 +546,7 @@ def normalize_metis_config(raw: Any) -> Dict[str, Any]:
         ("quiet_hours_end", 0, 23),
         ("morning_brief_hour", 0, 23),
         ("nooner_hour", 0, 23),
+        ("nightcap_hour", 18, 23),
         ("close_wrap_hour", 0, 23),
         ("telegram_last_update_id", 0, 10_000_000_000),
         ("telegram_active_thread_id", 0, 10_000_000_000),
@@ -612,11 +624,15 @@ def mask_metis_config(cfg: Dict[str, Any]) -> Dict[str, Any]:
         "quiet_hours_enabled": c["quiet_hours_enabled"],
         "quiet_hours_start": c["quiet_hours_start"],
         "quiet_hours_end": c["quiet_hours_end"],
+        "quiet_hours_flash_mode": c.get("quiet_hours_flash_mode", "silent"),
         "proactive_morning_brief": c["proactive_morning_brief"],
         "morning_brief_hour": c["morning_brief_hour"],
         "proactive_nooner": c["proactive_nooner"],
         "nooner_hour": c["nooner_hour"],
         "nooner_telegram_voice": c["nooner_telegram_voice"],
+        "proactive_nightcap": c["proactive_nightcap"],
+        "nightcap_hour": c["nightcap_hour"],
+        "proactive_weekend_shows": c["proactive_weekend_shows"],
         "proactive_close_wrap": c["proactive_close_wrap"],
         "close_wrap_hour": c["close_wrap_hour"],
         "proactive_prebuy_alerts": c["proactive_prebuy_alerts"],

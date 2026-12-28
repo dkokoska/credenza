@@ -1,11 +1,11 @@
-import type { MetisAmbientMood } from "./types";
+import type { MetisAmbientMood, MetisMoodDrop } from "./types";
 
 const LEADER_KEY = "credenza_metis_ambient_leader_v1";
 const SPOKEN_KEY = "credenza_metis_ambient_spoken_ids_v1";
 const CHANNEL_NAME = "credenza-metis-ambient";
 const LEASE_TTL_MS = 12_000;
 
-export type AmbientSurface = "companion" | "studio";
+export type AmbientSurface = "companion" | "totem" | "studio";
 
 interface LeaderLease {
   tabId: string;
@@ -16,6 +16,7 @@ interface LeaderLease {
 
 const SURFACE_PRIORITY: Record<AmbientSurface, number> = {
   companion: 2,
+  totem: 1.5,
   studio: 1,
 };
 
@@ -107,18 +108,38 @@ export function markSpokenDropId(id: number): void {
   }
 }
 
-export function broadcastMoodChanged(mood: MetisAmbientMood): void {
+export function broadcastMoodChanged(
+  mood: MetisAmbientMood,
+  opts?: { latest?: MetisMoodDrop | null; confirmed?: boolean }
+): void {
+  const latest = opts?.latest ?? null;
+  const confirmed = Boolean(opts?.confirmed);
   try {
-    getAmbientChannel()?.postMessage({ type: "mood_changed", mood, ts: Date.now() });
+    getAmbientChannel()?.postMessage({
+      type: "mood_changed",
+      mood,
+      latest,
+      confirmed,
+      ts: Date.now(),
+    });
   } catch {
     // ignore
   }
-  window.dispatchEvent(new CustomEvent("metis-mood-updated", { detail: { mood } }));
+  window.dispatchEvent(
+    new CustomEvent("metis-mood-updated", { detail: { mood, latest, confirmed } })
+  );
 }
 
-export function broadcastMoodDrop(dropId: number): void {
+export function broadcastMoodDrop(drop: MetisMoodDrop | number): void {
+  const dropId = typeof drop === "number" ? drop : drop.id;
+  const dropObj = typeof drop === "number" ? null : drop;
   try {
-    getAmbientChannel()?.postMessage({ type: "mood_drop", dropId, ts: Date.now() });
+    getAmbientChannel()?.postMessage({
+      type: "mood_drop",
+      dropId,
+      drop: dropObj,
+      ts: Date.now(),
+    });
   } catch {
     // ignore
   }

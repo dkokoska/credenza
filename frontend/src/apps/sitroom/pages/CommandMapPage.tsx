@@ -62,11 +62,11 @@ export const CommandMapPage: React.FC<Props> = ({
   refresh,
 }) => {
   const [windowSpan, setWindowSpan] = useState<"24h" | "72h" | "7d" | "30d">("72h");
-  const [sevFilter, setSevFilter] = useState<"all" | "high_crit" | "critical">("all");
+  const [sevFilter, setSevFilter] = useState<"all" | "high_crit" | "critical">("high_crit");
   const [showIncidents, setShowIncidents] = useState(true);
   const [showSites, setShowSites] = useState(true);
   const [showOverlays, setShowOverlays] = useState(true);
-  const [showAcled, setShowAcled] = useState(true);
+  const [showAcled, setShowAcled] = useState(false);
   const [showMilAir, setShowMilAir] = useState(false);
   const [showGpsJamming, setShowGpsJamming] = useState(false);
   const [showHazards, setShowHazards] = useState(false);
@@ -427,6 +427,14 @@ export const CommandMapPage: React.FC<Props> = ({
               <span className="px-2 py-0.5 rounded bg-slate-800 border border-slate-700 text-[10px] text-slate-300">
                 {CATEGORY_LABELS[selectedEvent.category] || selectedEvent.category}
               </span>
+              {selectedEvent.location_precision === "region_approx" && (
+                <span
+                  className="px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/35 text-[10px] font-medium text-amber-200"
+                  title="Approximate regional placement — no specific city or port named in dispatch"
+                >
+                  Region-level approx
+                </span>
+              )}
             </div>
           ) : null}
         </div>
@@ -471,6 +479,14 @@ export const CommandMapPage: React.FC<Props> = ({
                       {cev.severity}
                     </span>
                     <span className="text-slate-500 truncate">{cev.source}</span>
+                    {cev.location_precision === "region_approx" && (
+                      <span
+                        className="px-1 py-0.5 rounded bg-amber-500/15 border border-amber-500/35 text-[9px] font-medium text-amber-200 shrink-0"
+                        title="Approximate regional placement — no specific city or port named in dispatch"
+                      >
+                        approx
+                      </span>
+                    )}
                   </div>
                   <div className="text-[11px] text-slate-200 line-clamp-2 leading-snug">
                     {cev.title}
@@ -596,7 +612,7 @@ export const CommandMapPage: React.FC<Props> = ({
   const mapCornerBadge = mapData ? (
     <div
       title={`GDELT ${mapData.gdelt_count} · OSINT ${mapData.osint_count} · Sites ${mapData.sites.length}${
-        (acledData?.total_events ?? 0) > 0
+        showAcled && (acledData?.total_events ?? 0) > 0
           ? ` · ACLED ${acledData?.points.length ?? 0} (${acledData?.total_events.toLocaleString()} ev / 4w)`
           : ""
       }${mapData.updated_at ? ` · Updated ${formatRelativeTime(mapData.updated_at)}` : ""}`}
@@ -663,7 +679,7 @@ export const CommandMapPage: React.FC<Props> = ({
                 { id: "korea", short_name: "Korea", alert_level: "ELEVATED", escalation_score: 0 },
                 { id: "indo_pacific", short_name: "Indo-Pacific", alert_level: "ELEVATED", escalation_score: 0 },
                 { id: "africa_other", short_name: "Sudan / Red Sea", alert_level: "ELEVATED", escalation_score: 0 },
-                { id: "americas_latam", short_name: "Americas / LatAm", alert_level: "ELEVATED", escalation_score: 0 },
+                { id: "americas_latam", short_name: "Americas / Carib", alert_level: "ELEVATED", escalation_score: 0 },
                 { id: "us_domestic", short_name: "US Domestic", alert_level: "ELEVATED", escalation_score: 0 },
               ]
             ).map((th) => {

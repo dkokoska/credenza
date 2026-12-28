@@ -136,6 +136,20 @@ export const DossiersPage: React.FC<Props> = ({ onLocateOnMap }) => {
   }, [selectedId, loadDetail]);
 
   useEffect(() => {
+    const onHashChange = () => {
+      const qIdx = window.location.hash.indexOf("?");
+      if (qIdx === -1) return;
+      const raw = new URLSearchParams(window.location.hash.slice(qIdx + 1)).get("case");
+      const parsed = raw ? Number(raw) : NaN;
+      if (Number.isFinite(parsed) && parsed > 0) {
+        setSelectedId((prev) => (prev === parsed ? prev : parsed));
+      }
+    };
+    window.addEventListener("hashchange", onHashChange);
+    return () => window.removeEventListener("hashchange", onHashChange);
+  }, []);
+
+  useEffect(() => {
     const onChanged = () => {
       void loadList(selectedId);
       if (selectedId != null) void loadDetail(selectedId);

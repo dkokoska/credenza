@@ -720,3 +720,83 @@ def test_ranker_cross_context_prior_deltas_and_sweep_cloud_guard(prebuy_client, 
     assert sweep2["prebuy_ranker_skipped_cloud"] is False
     assert sweep2["prebuy_ranker_refreshed"] is True
     assert local_called["n"] == 1
+
+
+def test_prebuy_1w_price_trajectories_dedup_live_and_summary(prebuy_client):
+    _seed_sample_stocks()
+    today = datetime.now(timezone.utc).date()
+    history_rows = [
+        # 8 distinct days plus duplicate holiday close (day-2 and day-3 both 185.0)
+        ("AAPL", (today - timedelta(days=9)).isoformat(), 170.0),
+        ("AAPL", (today - timedelta(days=8)).isoformat(), 172.0),
+        ("AAPL", (today - timedelta(days=7)).isoformat(), 175.0),
+        ("AAPL", (today - timedelta(days=6)).isoformat(), 178.0),
+        ("AAPL", (today - timedelta(days=5)).isoformat(), 180.0),
+        ("AAPL", (today - timedelta(days=4)).isoformat(), 182.0),
+        ("AAPL", (today - timedelta(days=3)).isoformat(), 185.0),
+        ("AAPL", (today - timedelta(days=2)).isoformat(), 185.0),
+        ("AAPL", (today - timedelta(days=1)).isoformat(), 188.0),
+        # Today's snapshot is stale (189.0) and should be replaced by live price (190.0)
+        ("AAPL", today.isoformat(), 189.0),
+        # MSFT has no row for today; live price (420.0) should be appended
+        ("MSFT", (today - timedelta(days=3)).isoformat(), 400.0),
+        ("MSFT", (today - timedelta(days=2)).isoformat(), 400.0),
+        ("MSFT", (today - timedelta(days=1)).isoformat(), 410.0),
+    ]
+    with database.get_connection() as conn:
+        for sym, dt_s, px in history_rows:
+            conn.execute(
+                """
+                INSERT INTO score_history (symbol, date, composite_score, price, signal_tier)
+                VALUES (?, ?, 75.0, ?, 'Buy')
+                """,
+                (sym, dt_s, px),
+            )
+        conn.commit()
+
+    assert prebuy_client.post("/api/prebuy", json={"symbol": "AAPL", "stage": "ready"}).status_code == 200
+    assert prebuy_client.post("/api/prebuy", json={"symbol": "MSFT", "stage": "pullback"}).status_code == 200
+    assert prebuy_client.post("/api/prebuy", json={"symbol": "NVDA", "stage": "researching"}).status_code == 200
+
+    pb = prebuy_client.get("/api/prebuy").json()
+    by_sym = {it["symbol"]: it for it in pb["items"]}
+
+    aapl = by_sym["AAPL"]
+    # Dedup collapses 185/185 and replaces today's 189 with live 190 -> last 6 points
+    assert aapl["sparkline_1w"] == [178.0, 180.0, 182.0, 185.0, 188.0, 190.0]
+    assert len(aapl["sparkline_1w"]) == 6
+    assert aapl["change_1w_pct"] == pytest.approx((190.0 - 178.0) / 178.0, abs=1e-6)
+
+    msft = by_sym["MSFT"]
+    # Dedup collapses 400/400 and appends live 420.0
+    assert msft["sparkline_1w"] == [400.0, 410.0, 420.0]
+    assert msft["change_1w_pct"] == pytest.approx(0.05, abs=1e-6)
+
+    nvda = by_sym["NVDA"]
+    # No score_history rows -> only live price, no 1W % change
+    assert nvda["sparkline_1w"] == [135.0]
+    assert nvda["change_1w_pct"] is None
+
+    # Verify Portfolio shares the same trajectory helper and deduplication
+    assert (
+        prebuy_client.post(
+            "/api/portfolio/holdings",
+            json={"symbol": "AAPL", "shares": 5.0, "avg_cost": 170.0, "notes": ""},
+        ).status_code
+        == 200
+    )
+    assert (
+        prebuy_client.post(
+            "/api/portfolio/holdings",
+            json={"symbol": "MSFT", "shares": 3.0, "avg_cost": 395.0, "notes": ""},
+        ).status_code
+        == 200
+    )
+    pf = prebuy_client.get("/api/portfolio").json()
+    pf_by_sym = {h["symbol"]: h for h in pf["holdings"]}
+
+    assert pf_by_sym["AAPL"]["sparkline_1w"] == [178.0, 180.0, 182.0, 185.0, 188.0, 190.0]
+    assert pf_by_sym["AAPL"]["change_1w_pct"] == pytest.approx((190.0 - 178.0) / 178.0, abs=1e-6)
+    assert pf_by_sym["MSFT"]["sparkline_1w"] == [400.0, 410.0, 420.0]
+    assert pf_by_sym["MSFT"]["change_1w_pct"] == pytest.approx(0.05, abs=1e-6)
+

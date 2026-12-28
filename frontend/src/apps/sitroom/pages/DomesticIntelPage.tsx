@@ -343,21 +343,15 @@ export const DomesticIntelPage: React.FC<Props> = ({ onLocateOnMap, onNavigateHa
                 <button
                   type="button"
                   onClick={() => onNavigateHash?.("#/sitroom/desk?tab=settings")}
-                  title="Manage ACLED Sync & CSV/XLSX Import in Situation Desk → Settings"
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-medium transition ${
-                    (acledCfg?.row_count ?? 0) > 0 || acledCfg?.configured
-                      ? "bg-emerald-500/15 hover:bg-emerald-500/25 border-emerald-500/40 text-emerald-200"
-                      : "bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-300"
-                  }`}
+                  title={
+                    (acledCfg?.row_count ?? 0) > 0
+                      ? `ACLED connected (${acledCfg?.row_count.toLocaleString()} historical rows) — manage in Situation Desk → Settings`
+                      : "Manage ACLED Sync & CSV/XLSX Import in Situation Desk → Settings"
+                  }
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-900/70 hover:bg-slate-800 border border-slate-800 text-slate-400 hover:text-slate-200 text-xs font-medium transition"
                 >
                   <KeyRound className="w-3.5 h-3.5" />
-                  <span>
-                    {(acledCfg?.row_count ?? 0) > 0
-                      ? `ACLED (${acledCfg?.row_count.toLocaleString()} rows)`
-                      : acledCfg?.configured
-                        ? `ACLED Ready`
-                        : "myACLED Setup"}
-                  </span>
+                  <span>ACLED</span>
                 </button>
                 <button
                   type="button"

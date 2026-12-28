@@ -121,6 +121,9 @@ export function evaluateHoldingStance(
   if (trimWatch) {
     reasons.push("Trading >=10% above cycle-adjusted Model PT with Elevated/High cycle risk");
     candidateTags.push("Trim Watch");
+    const overPct = h.model_upside_pct != null ? Math.round(Math.abs(h.model_upside_pct * 100)) : 10;
+    const cyc = h.cycle_risk_level === "Elevated" ? "Elev" : h.cycle_risk_level || "High";
+    candidateTags.push(`+${overPct}% vs PT · ${cyc} cycle`);
   }
   if (targetHit) {
     reasons.push(flags.has("Target Hit") ? "Price target reached" : "Model base target reached");

@@ -5,6 +5,7 @@ import csv
 from datetime import datetime, timedelta, timezone
 import io
 import json
+import os
 import re
 import secrets
 import sqlite3
@@ -78,6 +79,46 @@ def _detect_is_short(title: str, description: str, duration_sec: Optional[int], 
             return True
         return False
     return "#shorts" in text_low
+
+
+def _probe_is_short_urls(video_ids: List[str]) -> Dict[str, bool]:
+    """Zero-quota HEAD probe against /shorts/{id}: HTTP 200 -> Short, 3xx redirect -> regular video."""
+    if not video_ids or os.environ.get("CREDENZA_TESTING") == "1":
+        return {}
+    seen = set()
+    ids: List[str] = []
+    for raw in video_ids:
+        vid = str(raw or "").strip()
+        if vid and vid not in seen:
+            seen.add(vid)
+            ids.append(vid)
+            if len(ids) >= 40:
+                break
+    if not ids:
+        return {}
+
+    def _check_one(vid: str) -> Tuple[str, Optional[bool]]:
+        try:
+            resp = requests.head(
+                f"https://www.youtube.com/shorts/{vid}",
+                headers=_HEADERS,
+                allow_redirects=False,
+                timeout=4,
+            )
+            if resp.status_code == 200:
+                return vid, True
+            if resp.status_code in (301, 302, 303, 307, 308):
+                return vid, False
+        except Exception:
+            pass
+        return vid, None
+
+    out: Dict[str, bool] = {}
+    with ThreadPoolExecutor(max_workers=min(8, len(ids))) as pool:
+        for vid, verdict in pool.map(_check_one, ids):
+            if verdict is not None:
+                out[vid] = verdict
+    return out
 
 
 def format_time_label(total_sec: int) -> str:
@@ -514,6 +555,16 @@ def batch_enrich_videos(
         except YouTubeApiError:
             break
         items = (data or {}).get("items") or []
+        batch_placeholders = ",".join("?" for _ in batch)
+        existing_shorts = {
+            r["video_id"]
+            for r in conn.execute(
+                f"SELECT video_id FROM reel_videos WHERE video_id IN ({batch_placeholders}) AND COALESCE(is_short, 0) = 1",
+                batch,
+            ).fetchall()
+        }
+        parsed_items: List[Dict[str, Any]] = []
+        ambiguous_ids: List[str] = []
         for item in items:
             vid = str(item.get("id") or "").strip()
             if not vid:
@@ -536,8 +587,9 @@ def batch_enrich_videos(
             except (TypeError, ValueError):
                 likes = None
             is_short = _detect_is_short(title, desc, dur)
-            upsert_video(
-                conn,
+            if not is_short and vid not in existing_shorts and dur is not None and 63 <= dur <= 185:
+                ambiguous_ids.append(vid)
+            parsed_items.append(
                 {
                     "video_id": vid,
                     "channel_id": str(sn.get("channelId") or ""),
@@ -552,9 +604,13 @@ def batch_enrich_videos(
                     "view_count": views,
                     "like_count": likes,
                     "enriched_at": now,
-                },
-                commit=False,
+                }
             )
+        probed_map = _probe_is_short_urls(ambiguous_ids) if ambiguous_ids else {}
+        for row_data in parsed_items:
+            if not row_data["is_short"] and probed_map.get(row_data["video_id"]):
+                row_data["is_short"] = True
+            upsert_video(conn, row_data, commit=False)
             enriched += 1
         conn.commit()
     return enriched

@@ -34,6 +34,8 @@ function moodColors(
           return { primary: "#f43f5e", secondary: "#f59e0b", glow: "rgba(244, 63, 94, 0.32)" };
         case "socratic":
           return { primary: "#a855f7", secondary: "#d4a853", glow: "rgba(168, 85, 247, 0.30)" };
+        case "radio_dj":
+          return { primary: "#10b981", secondary: "#d4a853", glow: "rgba(16, 185, 129, 0.30)" };
         case "silent":
           return { primary: "#64748b", secondary: "#38bdf8", glow: "rgba(100, 116, 139, 0.20)" };
         default:

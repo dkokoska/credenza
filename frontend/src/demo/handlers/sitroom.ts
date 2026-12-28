@@ -1,6 +1,8 @@
 import type {
   AcledConfigResponse,
   AcledMapPointsResponse,
+  AcledSyncResponse,
+  AcledUploadResponse,
   CaseAiBrief,
   CaseItemRecord,
   CaseSummary,
@@ -1092,6 +1094,26 @@ export function handleSitroomDemoRequest(req: DemoParsedRequest): unknown | unde
   }
   if (path === "/api/sitroom/domestic/acled-config" || path === "/api/sitroom/acled/status" || path === "/api/sitroom/acled/config") return { configured: false, auth_mode: "none", email_masked: "", has_password: false, has_api_key: false, regions: [], auto_sync_enabled: false, row_count: 0, region_counts: {}, available_regions: [] } as AcledConfigResponse;
   if (path === "/api/sitroom/acled/map-points" || path === "/api/sitroom/acled/points") return { theater: query.get("theater") || "global", weeks: Number(query.get("weeks") || 4), total_events: 0, total_fatalities: 0, points: [] } as AcledMapPointsResponse;
+  if (path === "/api/sitroom/acled/sync" && method === "POST") {
+    return {
+      status: "demo",
+      message: "Demo mode uses bundled sample data — configure ACLED on a local Credenza server to sync live conflict datasets.",
+      imported_rows: 0,
+      latest_week: null,
+      cooldown_until: null,
+      regions: [],
+    } as AcledSyncResponse;
+  }
+  if (path === "/api/sitroom/acled/upload" && method === "POST") {
+    return {
+      imported_rows: 0,
+      weeks_covered: 0,
+      latest_week: null,
+      countries_count: 0,
+      filename: "demo-upload.csv",
+      dataset_slug: "manual_upload",
+    } as AcledUploadResponse;
+  }
   if (path === "/api/sitroom/travel-advisory") return { destination: query.get("destination") || "", matched: false, gdacs_alerts: [], severity: "normal" } as TravelAdvisoryResponse;
   if (path === "/api/sitroom/local-triage" || path === "/api/sitroom/local-osint-triage") {
     if (method === "POST") {

@@ -33,11 +33,12 @@ if str(BACKEND_DIR) not in sys.path:
 
 from app.apps.sitroom.theaters import STRATEGIC_SITES, THEATERS
 
-DEFAULT_DB_PATH = BACKEND_DIR / "briefcase.db"
+DEFAULT_DB_PATH = BACKEND_DIR / "stockpicker.db"
 
 ALLOWLISTED_CACHE_KEYS: Tuple[str, ...] = (
     "rss_articles",
     "telemetry:hazards",
+    "telemetry:mil_air",
     "market_proxies",
     "polymarket_markets",
     "telemetry:federal_register",
@@ -45,6 +46,37 @@ ALLOWLISTED_CACHE_KEYS: Tuple[str, ...] = (
     "crosscheck_external_v1",
     "domestic_ground_truth_v1",
     "domestic_directives_v1",
+)
+
+PUBLIC_MACRO_TICKERS = {
+    "CL=F",
+    "GC=F",
+    "NG=F",
+    "GLD",
+    "^VIX",
+    "VIX",
+    "ITA",
+    "XLE",
+    "SMH",
+    "LMT",
+    "ZIM",
+    "XOM",
+    "USO",
+    "WTI",
+    "BRENT",
+    "QQQ",
+    "SPY",
+}
+
+STANDARD_THEATER_IDS = (
+    "global",
+    "iran_me",
+    "ukraine",
+    "korea",
+    "indo_pacific",
+    "africa_other",
+    "americas_latam",
+    "us_domestic",
 )
 
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
@@ -161,7 +193,7 @@ def _load_allowlisted_cache(db_path: Path) -> Dict[str, Tuple[Any, str]]:
     return out
 
 
-def _sanitize_articles(raw_entry: Any, limit: int = 60) -> List[Dict[str, Any]]:
+def _sanitize_articles(raw_entry: Any, limit: int = 84, per_theater_cap: int = 12) -> List[Dict[str, Any]]:
     raw_list: List[Any] = []
     if isinstance(raw_entry, dict) and isinstance(raw_entry.get("articles"), list):
         raw_list = raw_entry["articles"]
@@ -194,14 +226,35 @@ def _sanitize_articles(raw_entry: Any, limit: int = 60) -> List[Dict[str, Any]]:
             }
         )
 
-    cleaned.sort(
+    cutoff_48h = datetime.now(timezone.utc) - timedelta(hours=48)
+    buckets: Dict[str, List[Dict[str, Any]]] = {}
+    for art in cleaned:
+        tid = art.get("theater") or "global"
+        if tid not in STANDARD_THEATER_IDS:
+            tid = "global"
+        buckets.setdefault(tid, []).append(art)
+
+    selected: List[Dict[str, Any]] = []
+    for _tid, bucket in buckets.items():
+        bucket.sort(
+            key=lambda a: (
+                (_parse_iso(a.get("published_at")) or datetime(1970, 1, 1, tzinfo=timezone.utc)) >= cutoff_48h,
+                not str(a.get("publisher") or "").startswith("Google News"),
+                a.get("severity_score", 0),
+                _parse_iso(a.get("published_at")) or datetime(1970, 1, 1, tzinfo=timezone.utc),
+            ),
+            reverse=True,
+        )
+        selected.extend(bucket[:per_theater_cap])
+
+    selected.sort(
         key=lambda a: (
             _parse_iso(a.get("published_at")) or datetime(1970, 1, 1, tzinfo=timezone.utc),
             a.get("severity_score", 0),
         ),
         reverse=True,
     )
-    return cleaned[:limit]
+    return selected[:limit]
 
 
 def _sanitize_hazards_and_sw(raw_entry: Any, limit: int = 40) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
@@ -653,6 +706,473 @@ def _build_deterministic_global_brief(
     }
 
 
+def _load_private_holding_symbols(db_path: Path) -> set[str]:
+    symbols: set[str] = set()
+    candidates = [db_path]
+    sibling_alpha = db_path.parent / "alpha.db"
+    if sibling_alpha != db_path and sibling_alpha.exists():
+        candidates.append(sibling_alpha)
+    for path in candidates:
+        if not path.exists():
+            continue
+        try:
+            uri = f"file:{urllib.parse.quote(str(path.resolve()))}?mode=ro"
+            conn = sqlite3.connect(uri, uri=True)
+            try:
+                has_tbl = conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='portfolio_holdings'"
+                ).fetchone()
+                if not has_tbl:
+                    continue
+                for (sym,) in conn.execute("SELECT symbol FROM portfolio_holdings").fetchall():
+                    s = str(sym or "").strip().upper()
+                    if s and s not in PUBLIC_MACRO_TICKERS:
+                        symbols.add(s)
+            finally:
+                conn.close()
+        except Exception:
+            continue
+    return symbols
+
+
+def _mentions_private_portfolio(text: str, private_symbols: set[str]) -> bool:
+    if not text:
+        return False
+    lower = text.lower()
+    if any(kw in lower for kw in ("holdings", "portfolio", "your position", "our position")):
+        return True
+    for sym in private_symbols:
+        if len(sym) == 1:
+            if re.search(rf"(?:\$|[(]){re.escape(sym)}(?:\b|[)])", text):
+                return True
+        else:
+            if re.search(rf"\b{re.escape(sym)}\b", text):
+                return True
+    return False
+
+
+def _sanitize_mil_air(raw_entry: Any, limit: int = 60) -> Optional[Dict[str, Any]]:
+    if not isinstance(raw_entry, dict):
+        return None
+    aircraft_out: List[Dict[str, Any]] = []
+    for ac in (raw_entry.get("aircraft") or [])[:limit]:
+        if not isinstance(ac, dict):
+            continue
+        lat = _safe_float(ac.get("lat"))
+        lon = _safe_float(ac.get("lon") if ac.get("lon") is not None else ac.get("lng"))
+        if lat is None or lon is None:
+            continue
+        aircraft_out.append(
+            {
+                "hex": _clean_text(ac.get("hex"), 16),
+                "callsign": _clean_text(ac.get("callsign"), 24),
+                "reg": _clean_text(ac.get("reg"), 24),
+                "aircraft_type": _clean_text(ac.get("aircraft_type"), 24),
+                "role": _clean_text(ac.get("role") or "unknown", 24),
+                "lat": lat,
+                "lon": lon,
+                "alt_ft": _safe_float(ac.get("alt_ft")),
+                "speed_kt": _safe_float(ac.get("speed_kt")),
+                "heading": _safe_float(ac.get("heading")),
+                "squawk": _clean_text(ac.get("squawk"), 12),
+                "on_ground": bool(ac.get("on_ground", False)),
+                "theater": _clean_text(ac.get("theater") or "global", 40).lower(),
+                "nac_p": _safe_int(ac.get("nac_p")) if ac.get("nac_p") is not None else None,
+                "gps_degraded": bool(ac.get("gps_degraded", False)),
+            }
+        )
+    zones_out: List[Dict[str, Any]] = []
+    for z in (raw_entry.get("gps_jamming_zones") or [])[:20]:
+        if not isinstance(z, dict):
+            continue
+        zones_out.append(
+            {
+                "zone_id": _clean_text(z.get("zone_id") or f"z_{len(zones_out) + 1}", 48),
+                "lat": _safe_float(z.get("lat")),
+                "lon": _safe_float(z.get("lon") if z.get("lon") is not None else z.get("lng")),
+                "radius_km": _safe_float(z.get("radius_km"), 100.0),
+                "degraded_count": _safe_int(z.get("degraded_count"), 0),
+                "total_count": _safe_int(z.get("total_count"), 0),
+                "degraded_pct": _safe_float(z.get("degraded_pct"), 0.0),
+                "severity": _clean_text(z.get("severity") or "elevated", 24).lower(),
+                "theater": _clean_text(z.get("theater") or "global", 40).lower(),
+                "sample_callsigns": [_clean_text(c, 24) for c in (z.get("sample_callsigns") or [])[:4] if c],
+            }
+        )
+    by_theater = {
+        _clean_text(k, 40).lower(): _safe_int(v, 0)
+        for k, v in (raw_entry.get("by_theater") or {}).items()
+        if str(k) in STANDARD_THEATER_IDS
+    }
+    by_role = {
+        _clean_text(k, 32).lower(): _safe_int(v, 0)
+        for k, v in (raw_entry.get("by_role") or {}).items()
+    }
+    return {
+        "aircraft": aircraft_out,
+        "total": _safe_int(raw_entry.get("total"), len(aircraft_out)),
+        "by_theater": by_theater,
+        "by_role": by_role,
+        "gps_jamming_zones": zones_out,
+        "gps_degraded_count": _safe_int(raw_entry.get("gps_degraded_count"), 0),
+        "degraded": bool(raw_entry.get("degraded", False)),
+        "rate_limited": bool(raw_entry.get("rate_limited", False)),
+        "updated_at": _clean_text(raw_entry.get("updated_at"), 64),
+    }
+
+
+def _build_live_theaters(db_path: Path, articles: List[Dict[str, Any]], now: datetime) -> List[Dict[str, Any]]:
+    try:
+        from app.apps.sitroom.intel import get_theater_summaries
+
+        uri = f"file:{urllib.parse.quote(str(db_path.resolve()))}?mode=ro"
+        conn = sqlite3.connect(uri, uri=True)
+        conn.row_factory = sqlite3.Row
+        try:
+            raw_list = get_theater_summaries(conn, force=False)
+        finally:
+            conn.close()
+        out: List[Dict[str, Any]] = []
+        for t in raw_list or []:
+            if not isinstance(t, dict):
+                continue
+            tid = str(t.get("id") or "")
+            if not tid or tid == "global" or bool(t.get("is_custom", False)):
+                continue
+            out.append(
+                {
+                    "id": _clean_text(tid, 40).lower(),
+                    "name": _clean_text(t.get("name"), 80),
+                    "short_name": _clean_text(t.get("short_name"), 32),
+                    "description": _clean_text(t.get("description"), 220),
+                    "center_lat": _safe_float(t.get("center_lat"), 24.0),
+                    "center_lng": _safe_float(t.get("center_lng"), 34.0),
+                    "zoom": _safe_int(t.get("zoom"), 4),
+                    "escalation_score": max(0, min(100, _safe_int(t.get("escalation_score"), 25))),
+                    "alert_level": _clean_text(t.get("alert_level") or "WATCH", 16).upper(),
+                    "events_24h": _safe_int(t.get("events_24h"), 0),
+                    "events_total": _safe_int(t.get("events_total"), 0),
+                    "surge_pct_24h": round(_safe_float(t.get("surge_pct_24h"), 0.0) or 0.0, 1),
+                    "market_channels": [_clean_text(c, 48) for c in (t.get("market_channels") or [])[:5]],
+                    "is_custom": False,
+                }
+            )
+        if out:
+            out.sort(key=lambda x: (x["escalation_score"], x["events_24h"], x["events_total"]), reverse=True)
+            return out
+    except Exception as exc:
+        print(f"Warning: live theater scoring unavailable, using fallback ({exc})", file=sys.stderr)
+    return _build_theaters(articles, now)
+
+
+def _load_live_sitrep_cache(
+    db_path: Path,
+    private_symbols: set[str],
+) -> Tuple[Optional[Dict[str, Any]], Dict[str, Dict[str, Any]]]:
+    pdb_brief: Optional[Dict[str, Any]] = None
+    theater_sitreps: Dict[str, Dict[str, Any]] = {}
+    try:
+        uri = f"file:{urllib.parse.quote(str(db_path.resolve()))}?mode=ro"
+        conn = sqlite3.connect(uri, uri=True)
+        try:
+            rows = conn.execute(
+                "SELECT theater, model, generated_at, payload_json FROM sitroom_sitrep_cache"
+            ).fetchall()
+        finally:
+            conn.close()
+    except Exception:
+        return None, {}
+
+    for theater_raw, _model, gen_at, payload_json in rows:
+        tid = str(theater_raw or "").strip()
+        try:
+            payload = json.loads(payload_json)
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(payload, dict):
+            continue
+
+        if tid == "pdb_global":
+            headline = _clean_text(payload.get("headline"), 180)
+            exec_summary = _clean_text(payload.get("executive_summary"), 800)
+            if not headline or not exec_summary:
+                continue
+            if _mentions_private_portfolio(headline, private_symbols) or _mentions_private_portfolio(
+                exec_summary, private_symbols
+            ):
+                continue
+            theater_bullets = []
+            for tb in (payload.get("theater_bullets") or [])[:8]:
+                if not isinstance(tb, dict):
+                    continue
+                tb_sum = _clean_text(tb.get("summary"), 260)
+                if _mentions_private_portfolio(tb_sum, private_symbols):
+                    continue
+                theater_bullets.append(
+                    {
+                        "theater": _clean_text(tb.get("theater"), 80),
+                        "status": _clean_text(tb.get("status") or "WATCH", 16).upper(),
+                        "summary": tb_sum,
+                    }
+                )
+            top_risks = [
+                _clean_text(r, 260)
+                for r in (payload.get("top_escalation_risks") or [])[:8]
+                if r and not _mentions_private_portfolio(str(r), private_symbols)
+            ]
+            watch_24h = [
+                _clean_text(w, 260)
+                for w in (payload.get("watch_next_24h") or [])[:8]
+                if w and not _mentions_private_portfolio(str(w), private_symbols)
+            ]
+            updates_out: List[Dict[str, Any]] = []
+            for u in (payload.get("updates") or [])[-5:]:
+                if not isinstance(u, dict):
+                    continue
+                u_head = _clean_text(u.get("headline"), 180)
+                if not u_head or _mentions_private_portfolio(u_head, private_symbols):
+                    continue
+                what_changed = [
+                    _clean_text(w, 260)
+                    for w in (u.get("what_changed") or [])[:8]
+                    if w and not _mentions_private_portfolio(str(w), private_symbols)
+                ]
+                action_watch = [
+                    _clean_text(a, 260)
+                    for a in (u.get("action_watch") or [])[:8]
+                    if a and not _mentions_private_portfolio(str(a), private_symbols)
+                ]
+                raw_deltas = u.get("deltas_vs_baseline") if isinstance(u.get("deltas_vs_baseline"), dict) else {}
+                tsd = raw_deltas.get("theater_score_deltas") if isinstance(raw_deltas.get("theater_score_deltas"), dict) else {}
+                deltas_clean = {
+                    "theater_score_deltas": {
+                        _clean_text(k, 40).lower(): _safe_int(v, 0)
+                        for k, v in tsd.items()
+                        if str(k) in STANDARD_THEATER_IDS
+                    },
+                }
+                bm = raw_deltas.get("biggest_mover")
+                if isinstance(bm, dict) and str(bm.get("theater") or "") in STANDARD_THEATER_IDS:
+                    deltas_clean["biggest_mover"] = {
+                        "theater": _clean_text(bm.get("theater"), 40).lower(),
+                        "delta": _safe_int(bm.get("delta"), 0),
+                    }
+                updates_out.append(
+                    {
+                        "id": _clean_text(u.get("id") or f"upd_{len(updates_out) + 1}", 64),
+                        "generated_at": _clean_text(u.get("generated_at"), 64),
+                        "headline": u_head,
+                        "overall_posture": _clean_text(u.get("overall_posture") or "ELEVATED", 16).upper(),
+                        "posture_shifted": bool(u.get("posture_shifted", False)),
+                        "what_changed": what_changed,
+                        "action_watch": action_watch,
+                        "deltas_vs_baseline": deltas_clean,
+                        "model": "intelbriefs-synthesis",
+                    }
+                )
+            curr_head = _clean_text(payload.get("current_headline") or headline, 180)
+            if _mentions_private_portfolio(curr_head, private_symbols):
+                curr_head = headline
+            pdb_brief = {
+                "headline": headline,
+                "overall_posture": _clean_text(payload.get("overall_posture") or "ELEVATED", 16).upper(),
+                "executive_summary": exec_summary,
+                "theater_bullets": theater_bullets,
+                "top_escalation_risks": top_risks,
+                "portfolio_action_notes": [],
+                "watch_next_24h": watch_24h,
+                "confidence_note": _clean_text(payload.get("confidence_note"), 260),
+                "model": "intelbriefs-synthesis",
+                "generated_at": _clean_text(gen_at or payload.get("generated_at"), 64),
+                "cached": True,
+                "current_headline": curr_head,
+                "current_posture": _clean_text(
+                    payload.get("current_posture") or payload.get("overall_posture") or "ELEVATED", 16
+                ).upper(),
+                "last_updated_at": _clean_text(
+                    payload.get("last_updated_at") or gen_at or payload.get("generated_at"), 64
+                ),
+                "updates": updates_out,
+            }
+        elif tid in STANDARD_THEATER_IDS:
+            s_head = _clean_text(payload.get("headline"), 180)
+            s_exec = _clean_text(payload.get("executive_summary"), 800)
+            if not s_head:
+                continue
+            theater_sitreps[tid] = {
+                "theater": tid,
+                "theater_name": _clean_text(payload.get("theater_name") or tid, 80),
+                "headline": s_head,
+                "threat_level": _clean_text(payload.get("threat_level") or "WATCH", 16).upper(),
+                "escalation_trajectory": _clean_text(payload.get("escalation_trajectory") or "Steady", 32),
+                "executive_summary": s_exec,
+                "key_developments": [
+                    _clean_text(k, 240)
+                    for k in (payload.get("key_developments") or [])[:8]
+                    if k and not _mentions_private_portfolio(str(k), private_symbols)
+                ],
+                "watchouts_72h": [
+                    _clean_text(w, 240)
+                    for w in (payload.get("watchouts_72h") or [])[:8]
+                    if w and not _mentions_private_portfolio(str(w), private_symbols)
+                ],
+                "market_implications": [
+                    _clean_text(m, 240)
+                    for m in (payload.get("market_implications") or [])[:6]
+                    if m and not _mentions_private_portfolio(str(m), private_symbols)
+                ],
+                "confidence_note": _clean_text(payload.get("confidence_note"), 240),
+                "model": "intelbriefs-synthesis",
+                "generated_at": _clean_text(gen_at or payload.get("generated_at"), 64),
+                "cached": True,
+            }
+
+    return pdb_brief, theater_sitreps
+
+
+def _load_live_convergence(db_path: Path) -> Optional[Dict[str, Any]]:
+    try:
+        from app.apps.sitroom.convergence import compute_convergence_alerts
+
+        uri = f"file:{urllib.parse.quote(str(db_path.resolve()))}?mode=ro"
+        conn = sqlite3.connect(uri, uri=True)
+        conn.row_factory = sqlite3.Row
+        try:
+            raw = compute_convergence_alerts(conn, theater="global", update_baselines=False)
+        finally:
+            conn.close()
+        alerts_out: List[Dict[str, Any]] = []
+        for a in (raw.get("alerts") or []):
+            if not isinstance(a, dict):
+                continue
+            tid = str(a.get("theater") or "")
+            if tid not in STANDARD_THEATER_IDS:
+                continue
+            signals_out = [
+                {
+                    "stream": _clean_text(s.get("stream"), 48),
+                    "label": _clean_text(s.get("label"), 48),
+                    "current": _safe_float(s.get("current"), 0.0),
+                    "baseline_mean": _safe_float(s.get("baseline_mean"), 0.0),
+                    "baseline_samples": _safe_int(s.get("baseline_samples"), 0),
+                    "z_score": _safe_float(s.get("z_score"), 0.0),
+                    "is_cold_start": bool(s.get("is_cold_start", False)),
+                    "detail": _clean_text(s.get("detail"), 80),
+                }
+                for s in (a.get("signals") or [])[:8]
+                if isinstance(s, dict)
+            ]
+            alerts_out.append(
+                {
+                    "theater": _clean_text(tid, 40).lower(),
+                    "theater_name": _clean_text(a.get("theater_name"), 80),
+                    "level": _clean_text(a.get("level") or "ELEVATED", 16).upper(),
+                    "stream_count": _safe_int(a.get("stream_count"), len(signals_out)),
+                    "score": max(0, min(100, _safe_int(a.get("score"), 0))),
+                    "headline": _clean_text(a.get("headline"), 220),
+                    "signals": signals_out,
+                    "detected_at": _clean_text(a.get("detected_at"), 64),
+                }
+            )
+        return {
+            "alerts": alerts_out,
+            "baselines_tracked": _safe_int(raw.get("baselines_tracked"), 0),
+            "streams_evaluated": _safe_int(raw.get("streams_evaluated"), 0),
+            "updated_at": _clean_text(raw.get("updated_at"), 64),
+        }
+    except Exception as exc:
+        print(f"Warning: live convergence unavailable ({exc})", file=sys.stderr)
+        return None
+
+
+def _sanitize_single_crosscheck(raw: Dict[str, Any]) -> Dict[str, Any]:
+    pillars_out = [
+        {
+            "key": _clean_text(p.get("key"), 32),
+            "label": _clean_text(p.get("label"), 48),
+            "score": max(0, min(100, _safe_int(p.get("score"), 0))),
+            "available": bool(p.get("available", False)),
+            "level": _clean_text(p.get("level") or "CALM", 16).upper(),
+            "detail": _clean_text(p.get("detail"), 160),
+        }
+        for p in (raw.get("pillars") or [])[:8]
+        if isinstance(p, dict)
+    ]
+    ext_out = [
+        {
+            "id": _clean_text(e.get("id"), 48),
+            "name": _clean_text(e.get("name"), 64),
+            "available": bool(e.get("available", False)),
+            "score": _safe_int(e.get("score")) if e.get("score") is not None else None,
+            "badge": _clean_text(e.get("badge"), 40),
+            "summary": _clean_text(e.get("summary"), 200),
+            "url": _safe_url(e.get("url")),
+        }
+        for e in (raw.get("external_sources") or [])[:8]
+        if isinstance(e, dict)
+    ]
+    return {
+        "theater": _clean_text(raw.get("theater") or "global", 40).lower(),
+        "theater_name": _clean_text(raw.get("theater_name") or "Global Posture", 80),
+        "media_score": max(0, min(100, _safe_int(raw.get("media_score"), 0))),
+        "media_level": _clean_text(raw.get("media_level") or "WATCH", 16).upper(),
+        "external_consensus_score": max(0, min(100, _safe_int(raw.get("external_consensus_score"), 0))),
+        "calibrated_score": max(0, min(100, _safe_int(raw.get("calibrated_score"), 0))),
+        "calibrated_level": _clean_text(raw.get("calibrated_level") or "WATCH", 16).upper(),
+        "spread": _safe_int(raw.get("spread"), 0),
+        "verdict": _clean_text(raw.get("verdict") or "ALIGNED", 32).upper(),
+        "verdict_label": _clean_text(raw.get("verdict_label") or "Aligned", 48),
+        "verdict_summary": _clean_text(raw.get("verdict_summary"), 260),
+        "pillars": pillars_out,
+        "external_sources": ext_out,
+        "degraded_sources": [_clean_text(d, 48) for d in (raw.get("degraded_sources") or [])[:6] if d],
+        "updated_at": _clean_text(raw.get("updated_at"), 64),
+    }
+
+
+def _load_live_crosscheck(db_path: Path) -> Optional[Dict[str, Any]]:
+    try:
+        from app.apps.sitroom.crosscheck import get_all_theaters_crosscheck
+
+        uri = f"file:{urllib.parse.quote(str(db_path.resolve()))}?mode=ro"
+        conn = sqlite3.connect(uri, uri=True)
+        conn.row_factory = sqlite3.Row
+        try:
+            raw = get_all_theaters_crosscheck(conn, force=False)
+        finally:
+            conn.close()
+        gc_raw = raw.get("global_check") if isinstance(raw.get("global_check"), dict) else None
+        if not gc_raw:
+            return None
+        theaters_out = []
+        for t in (raw.get("theaters") or []):
+            if not isinstance(t, dict):
+                continue
+            tid = str(t.get("theater") or "")
+            if tid not in STANDARD_THEATER_IDS or tid == "global":
+                continue
+            theaters_out.append(
+                {
+                    "theater": _clean_text(tid, 40).lower(),
+                    "media_score": max(0, min(100, _safe_int(t.get("media_score"), 0))),
+                    "external_consensus_score": max(0, min(100, _safe_int(t.get("external_consensus_score"), 0))),
+                    "calibrated_score": max(0, min(100, _safe_int(t.get("calibrated_score"), 0))),
+                    "calibrated_level": _clean_text(t.get("calibrated_level") or "WATCH", 16).upper(),
+                    "spread": _safe_int(t.get("spread"), 0),
+                    "verdict": _clean_text(t.get("verdict") or "ALIGNED", 32).upper(),
+                    "verdict_label": _clean_text(t.get("verdict_label") or "Aligned", 48),
+                }
+            )
+        return {
+            "global_check": _sanitize_single_crosscheck(gc_raw),
+            "theaters": theaters_out,
+            "updated_at": _clean_text(raw.get("updated_at"), 64),
+        }
+    except Exception as exc:
+        print(f"Warning: live crosscheck unavailable ({exc})", file=sys.stderr)
+        return None
+
+
 def _audit_serialized_json(payload_text: str) -> None:
     checks = [
         ("API key / secret", _SECRET_RE),
@@ -673,6 +1193,7 @@ def export_briefcase_snapshot(db_path: Path = DEFAULT_DB_PATH) -> Dict[str, Any]
 
     raw_articles = cache.get("rss_articles", ({}, ""))[0]
     raw_hazards = cache.get("telemetry:hazards", ({}, ""))[0]
+    raw_mil_air = cache.get("telemetry:mil_air", (None, ""))[0]
     raw_proxies = cache.get("market_proxies", ([], ""))[0]
     raw_polymarket = cache.get("polymarket_markets", ([], ""))[0]
     raw_fedreg = cache.get("telemetry:federal_register", ({}, ""))[0]
@@ -681,8 +1202,11 @@ def export_briefcase_snapshot(db_path: Path = DEFAULT_DB_PATH) -> Dict[str, Any]
     raw_dom_gt = cache.get("domestic_ground_truth_v1", (None, ""))[0]
     raw_dom_dir = cache.get("domestic_directives_v1", ([], ""))[0]
 
-    articles = _sanitize_articles(raw_articles, limit=60)
+    private_symbols = _load_private_holding_symbols(db_path)
+
+    articles = _sanitize_articles(raw_articles, limit=84, per_theater_cap=12)
     hazards, space_weather = _sanitize_hazards_and_sw(raw_hazards, limit=40)
+    mil_air = _sanitize_mil_air(raw_mil_air, limit=60)
     market_proxies = _sanitize_market_proxies(raw_proxies)
     prediction_markets = _sanitize_prediction_markets(raw_polymarket, limit=24)
     federal_register = _sanitize_federal_register(raw_fedreg, limit=15)
@@ -691,9 +1215,33 @@ def export_briefcase_snapshot(db_path: Path = DEFAULT_DB_PATH) -> Dict[str, Any]
     domestic_ground_truth = _sanitize_domestic_ground_truth(raw_dom_gt)
     domestic_directives = _sanitize_domestic_directives(raw_dom_dir, limit=15)
 
-    theaters = _build_theaters(articles, now)
+    theaters = _build_live_theaters(db_path, articles, now)
     sites = _build_sites(limit=18)
-    global_brief = _build_deterministic_global_brief(theaters, articles, hazards, space_weather, generated_at)
+    live_brief, theater_sitreps = _load_live_sitrep_cache(db_path, private_symbols)
+    global_brief = live_brief or _build_deterministic_global_brief(
+        theaters, articles, hazards, space_weather, generated_at
+    )
+    convergence = _load_live_convergence(db_path)
+    threat_crosscheck = _load_live_crosscheck(db_path)
+
+    # Extra assertion: never leak portfolio action notes or private symbols in global_brief
+    if global_brief.get("portfolio_action_notes") != []:
+        raise ValueError("Public snapshot audit failed — portfolio_action_notes must be empty")
+    gb_texts: List[str] = [
+        str(global_brief.get("headline") or ""),
+        str(global_brief.get("current_headline") or ""),
+        str(global_brief.get("executive_summary") or ""),
+        *[str(tb.get("summary") or "") for tb in (global_brief.get("theater_bullets") or [])],
+        *[str(r) for r in (global_brief.get("top_escalation_risks") or [])],
+        *[str(w) for w in (global_brief.get("watch_next_24h") or [])],
+    ]
+    for u in (global_brief.get("updates") or []):
+        gb_texts.append(str(u.get("headline") or ""))
+        gb_texts.extend(str(w) for w in (u.get("what_changed") or []))
+        gb_texts.extend(str(a) for a in (u.get("action_watch") or []))
+    for t in gb_texts:
+        if _mentions_private_portfolio(t, private_symbols):
+            raise ValueError(f"Public snapshot audit failed — private portfolio reference in global_brief: {t[:60]}…")
 
     snapshot: Dict[str, Any] = {
         "schema_version": 1,
@@ -702,6 +1250,10 @@ def export_briefcase_snapshot(db_path: Path = DEFAULT_DB_PATH) -> Dict[str, Any]
         "theaters": theaters,
         "sites": sites,
         "global_brief": global_brief,
+        "theater_sitreps": theater_sitreps,
+        "convergence": convergence,
+        "threat_crosscheck": threat_crosscheck,
+        "mil_air": mil_air,
         "articles": articles,
         "hazards": hazards,
         "space_weather": space_weather,

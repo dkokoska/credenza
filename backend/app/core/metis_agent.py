@@ -51,6 +51,7 @@ from .llm import (
     reset_active_llm_app,
     set_active_llm_app,
     stream_gemini_text_turn,
+    stream_gemini_tool_turn,
 )
 from .metis_db import (
     add_nudge_if_new,
@@ -84,6 +85,7 @@ from .metis_telegram import (
     format_nudge_bundle_for_telegram,
     format_nudge_for_telegram,
     select_telegram_nudges,
+    select_telegram_nudges_with_mode,
     send_telegram_push,
 )
 from .plugins import discover_app_plugins, get_app_plugin
@@ -1162,18 +1164,19 @@ def build_metis_system_instruction(
         f"{web_rule}"
         f"{voice_rules}"
         f"{style_and_chips_rules}\n"
-        f"CURRENT MARKET SESSION: {tape_hint}\n"
         f"CONNECTED COMMS: Gmail={gmail_status} | Telegram={tg_status} | WebSearch={'On' if web_search_enabled else 'Off'}\n"
-        f"DESK TIMER: {timer_hint}\n"
+        f"CURRENT MARKET SESSION: {tape_hint}\n"
+        f"LONG-TERM MENTOR MEMORIES (PINNED CORE):\n{mem_block}\n\n"
+        f"ACTIVE REMINDERS & TO-DOS ({len(open_tasks)}):\n{task_block}\n\n"
+        f"PENDING APPROVALS ({len(pending)}):\n{pending_block}\n\n"
+        # Volatile per-turn state placed last to preserve llama.cpp / Ollama KV prefix caching
         f"DESK PAD: {desk_pad_hint}\n"
         f"ACTIVE UI CONTEXT: {ctx_pairs or 'Credenza Suite'}\n"
-        + (live_transcript_block + "\n" if live_transcript_block else "\n")
-        + f"LONG-TERM MENTOR MEMORIES (PINNED CORE):\n{mem_block}\n\n"
-        + (f"RECALLED CONTEXTUAL MEMORIES:\n{recalled_block}\n\n" if recalled_block else "")
-        + (f"DUE DECISION REVIEWS (mention gently if relevant):\n{due_dec_block}\n\n" if due_dec_block else "")
-        + f"ACTIVE REMINDERS & TO-DOS ({len(open_tasks)}):\n{task_block}\n\n"
-        f"PENDING APPROVALS ({len(pending)}):\n{pending_block}\n\n"
+        f"DESK TIMER: {timer_hint}\n"
         f"ACTIVE ARCADE GAME: {game_block}\n"
+        + (f"\nRECALLED CONTEXTUAL MEMORIES:\n{recalled_block}\n" if recalled_block else "")
+        + (f"\nDUE DECISION REVIEWS (mention gently if relevant):\n{due_dec_block}\n" if due_dec_block else "")
+        + (f"\n{live_transcript_block}\n" if live_transcript_block else "")
     )
 
 
@@ -5936,26 +5939,50 @@ def run_metis_turn_stream(
                 },
             }
             t_llm0 = time.perf_counter()
+            step_filter = _RepliesStreamFilter()
+            streamed_step_deltas = False
+            turn: Optional[Dict[str, Any]] = None
             with _metis_turn_context(channel, prefer_cache, alpha_unlocked):
-                turn = call_gemini_tool_turn(
-                    api_key,
-                    contents=contents,
-                    function_declarations=active_tools,
-                    system_instruction=sys_inst,
-                    temperature=0.3,
-                    timeout=65,
-                    thinking_level=tool_thinking,
+                tool_iter = iter(
+                    stream_gemini_tool_turn(
+                        api_key,
+                        contents=contents,
+                        function_declarations=active_tools,
+                        system_instruction=sys_inst,
+                        temperature=0.3,
+                        timeout=65,
+                        thinking_level=tool_thinking,
+                    )
                 )
+            while True:
+                with _metis_turn_context(channel, prefer_cache, alpha_unlocked):
+                    tev = next(tool_iter, None)
+                if tev is None:
+                    break
+                if tev.get("type") == "delta" and tev.get("text"):
+                    safe_chunk = step_filter.feed(str(tev["text"]))
+                    if safe_chunk:
+                        streamed_step_deltas = True
+                        yield {"event": "delta", "data": {"text": safe_chunk}}
+                elif tev.get("type") == "turn":
+                    turn = tev
             llm_ms += (time.perf_counter() - t_llm0) * 1000.0
             llm_calls += 1
+            if turn is None:
+                turn = {"content": {"role": "model", "parts": []}, "function_calls": [], "text": "", "model": ""}
             if turn.get("model"):
                 used_model = str(turn["model"])
             fcalls = turn["function_calls"]
             if not fcalls:
+                tail_chunk = step_filter.flush()
+                if tail_chunk:
+                    streamed_step_deltas = True
+                    yield {"event": "delta", "data": {"text": tail_chunk}}
                 final_text = turn["text"] or "Done."
-                clean_streamed, _ = parse_quick_replies(final_text)
-                if clean_streamed:
-                    yield {"event": "delta", "data": {"text": clean_streamed}}
+                if not streamed_step_deltas:
+                    clean_streamed, _ = parse_quick_replies(final_text)
+                    if clean_streamed:
+                        yield {"event": "delta", "data": {"text": clean_streamed}}
                 break
 
             yield {
@@ -7053,6 +7080,75 @@ def run_metis_proactive_pulse(
         except Exception:
             pass
 
+    # 1b-shows. Wave B Broadcast Shows (The Nightcap, Saturday Collector's Spin, Sunday Roundtable)
+    if not force_brief and not quiet:
+        nightcap_hour = int(cfg.get("nightcap_hour", 21))
+        past_nightcap = (et_now.hour == nightcap_hour and et_now.minute >= 30) or (et_now.hour > nightcap_hour)
+        if cfg.get("proactive_nightcap", True) and past_nightcap:
+            try:
+                from .metis_shows import generate_show_edition, get_show_edition
+
+                if not get_show_edition(conn, "nightcap", today_et):
+                    synth_audio = os.environ.get("CREDENZA_TESTING") != "1"
+                    ed = generate_show_edition(
+                        conn,
+                        "nightcap",
+                        force=False,
+                        synthesize_audio=synth_audio,
+                        deliver_telegram=False,
+                        now_utc=now_eff,
+                    )
+                    if ed and ed.get("title"):
+                        nudge_nc = add_nudge_if_new(
+                            conn,
+                            dedup_key=f"show_nightcap:{today_et}",
+                            category="show_nightcap",
+                            severity="info",
+                            title=f"The Nightcap is Ready · {ed['title']}",
+                            body=str(ed.get("headline") or "Calm fireside day recap & Stoic closer."),
+                            action_hash="#/metis?tab=nooner&show=nightcap",
+                        )
+                        if nudge_nc:
+                            created_nudges.append(nudge_nc)
+            except Exception:
+                pass
+
+        if cfg.get("proactive_weekend_shows", True):
+            wk_show = None
+            if et_now.weekday() == 5 and et_now.hour >= 10:
+                wk_show = ("collector", "Weekend Collector's Spin")
+            elif et_now.weekday() == 6 and et_now.hour >= 11:
+                wk_show = ("roundtable", "Sunday Roundtable")
+            if wk_show:
+                wk_id, wk_label = wk_show
+                try:
+                    from .metis_shows import generate_show_edition, get_show_edition
+
+                    if not get_show_edition(conn, wk_id, today_et):
+                        synth_audio = os.environ.get("CREDENZA_TESTING") != "1"
+                        ed = generate_show_edition(
+                            conn,
+                            wk_id,
+                            force=False,
+                            synthesize_audio=synth_audio,
+                            deliver_telegram=False,
+                            now_utc=now_eff,
+                        )
+                        if ed and ed.get("title"):
+                            nudge_wk = add_nudge_if_new(
+                                conn,
+                                dedup_key=f"show_{wk_id}:{today_et}",
+                                category=f"show_{wk_id}",
+                                severity="info",
+                                title=f"{wk_label} is Ready · {ed['title']}",
+                                body=str(ed.get("headline") or "Your weekend broadcast is ready."),
+                                action_hash=f"#/metis?tab=nooner&show={wk_id}",
+                            )
+                            if nudge_wk:
+                                created_nudges.append(nudge_wk)
+                except Exception:
+                    pass
+
     # 1b. Weekday After-Close Day Wrap (fires at close_wrap_hour ET; 16 waits until 16:10)
     close_min_gate = 10 if close_hour == 16 else 0
     past_close_time = (et_now.hour > close_hour) or (et_now.hour == close_hour and et_now.minute >= close_min_gate)
@@ -7285,8 +7381,10 @@ def run_metis_proactive_pulse(
         except Exception:
             pass
 
-    # 5. Briefcase Geopolitical Watch & Confirmed Escalation Nudges (cached snapshots only)
-    if not is_alpha_standalone() and not (force_brief and req_btype) and not quiet:
+    # 5. Briefcase Geopolitical Watch, Confirmed Escalation, Odds Shock & Convergence Nudges
+    flash_mode = str(cfg.get("quiet_hours_flash_mode") or "silent").strip().lower()
+    allow_sitroom_flash = (not quiet) or (flash_mode != "block")
+    if not is_alpha_standalone() and not (force_brief and req_btype) and allow_sitroom_flash:
         try:
             from ..apps.sitroom.crosscheck import (
                 build_theater_crosscheck,
@@ -7344,18 +7442,88 @@ def run_metis_proactive_pulse(
                             if nudge:
                                 created_nudges.append(nudge)
                             break
+
+            # 5b. Rapid Polymarket / Kalshi Geopolitical Odds-Shock Alerts
+            try:
+                from ..apps.sitroom.polymarket import detect_rapid_odds_shocks
+
+                shocks = detect_rapid_odds_shocks(
+                    conn,
+                    min_delta_pts=10.0,
+                    min_volume_24h=10000.0,
+                    window_minutes=60,
+                    now_utc=now_eff,
+                )
+                for shock in shocks[:2]:
+                    mid = str(shock.get("market_id") or "")
+                    if not mid or has_recent_nudge_matching(conn, f"sitroom_odds:{mid}:%", hours=6, now_utc=now_eff):
+                        continue
+                    th = str(shock.get("theater") or "global")
+                    elapsed = shock.get("elapsed_min")
+                    win_lbl = f"in {elapsed}m" if elapsed else "24h move"
+                    vol_k = round(float(shock.get("volume_24h") or 0.0) / 1000.0)
+                    action = (
+                        f"#/sitroom/theaters?theater={th}"
+                        if th != "global"
+                        else "#/sitroom/desk?tab=threats"
+                    )
+                    nudge = add_nudge_if_new(
+                        conn,
+                        dedup_key=f"sitroom_odds:{mid}:{today_et}:{et_now.hour // 6}",
+                        category="sitroom_odds_shock",
+                        severity="high",
+                        title=f"Odds Shock ({shock['delta_pts']:+.0f} pts): {shock['title'][:72]}",
+                        body=(
+                            f"{shock['source']}: {shock['prev_prob']:.0f}% → {shock['yes_prob']:.0f}% "
+                            f"({win_lbl}, ~${vol_k}K 24h vol)."
+                        ),
+                        action_hash=action,
+                    )
+                    if nudge:
+                        created_nudges.append(nudge)
+            except Exception:
+                pass
+
+            # 5c. Cross-Stream Convergence Escalation Alerts (HIGH / CRITICAL)
+            try:
+                from ..apps.sitroom.convergence import compute_convergence_alerts
+
+                conv = compute_convergence_alerts(conn, "global", update_baselines=False)
+                for alert in conv.get("alerts") or []:
+                    if str(alert.get("level") or "").upper() not in ("HIGH", "CRITICAL"):
+                        continue
+                    tid = str(alert.get("theater") or "")
+                    if not tid or has_recent_nudge_matching(conn, f"sitroom_conv:{tid}:%", hours=6, now_utc=now_eff):
+                        continue
+                    sig_details = ", ".join(
+                        f"{s['label']} {s['detail']}"
+                        for s in (alert.get("signals") or [])[:4]
+                    )
+                    nudge = add_nudge_if_new(
+                        conn,
+                        dedup_key=f"sitroom_conv:{tid}:{today_et}:{et_now.hour // 6}",
+                        category="sitroom_convergence",
+                        severity="high",
+                        title=f"Convergence ({alert['level']}): {alert['theater_name']}",
+                        body=sig_details or str(alert.get("headline") or ""),
+                        action_hash=f"#/sitroom/map?theater={tid}",
+                    )
+                    if nudge:
+                        created_nudges.append(nudge)
+            except Exception:
+                pass
         except Exception:
             pass
 
     if created_nudges and cfg.get("telegram_enabled"):
-        tg_nudges = select_telegram_nudges(created_nudges, cfg, quiet=quiet)
+        tg_nudges, tg_silent = select_telegram_nudges_with_mode(created_nudges, cfg, quiet=quiet)
         if tg_nudges:
             try:
                 if len(tg_nudges) == 1:
                     tg_body = format_nudge_for_telegram(tg_nudges[0])
                 else:
                     tg_body = format_nudge_bundle_for_telegram(tg_nudges, header="⚡ Metis Pulse")
-                send_telegram_push(conn, tg_body, silent=False)
+                send_telegram_push(conn, tg_body, silent=tg_silent)
             except Exception:
                 pass
 

@@ -121,6 +121,56 @@ def test_shadow_account_trailing_stop_and_gap_down():
     assert sim_gap["leak_category"] == "Held Past Stop"
 
 
+def test_compute_shadow_account_reads_shares_sold(monkeypatch):
+    from app.apps.stocks import portfolio
+
+    monkeypatch.setattr(
+        portfolio,
+        "get_closed_trades_scorecard",
+        lambda conn, timeframe="all": {
+            "timeframe": timeframe,
+            "trade_count": 1,
+            "trades": [
+                {
+                    "tx_id": 1,
+                    "symbol": "TESTCO",
+                    "action": "SELL",
+                    "closed_at": "2026-10-10T15:00:00+00:00",
+                    "shares_sold": 10.0,
+                    "entry_price": 100.0,
+                    "exit_price": 108.0,
+                    "realized_pnl": 80.0,
+                    "days_held": 8,
+                    "model_base_target": 120.0,
+                }
+            ],
+        },
+    )
+    monkeypatch.setattr(
+        quant_lab,
+        "_fetch_shadow_ohlc_map",
+        lambda symbols, min_date: {
+            "TESTCO": _make_ohlc(
+                "2026-10-03",
+                [
+                    (100, 106, 99, 105),
+                    (105, 112, 104, 110),
+                    (110, 121, 109, 120),
+                ],
+            )
+        },
+    )
+    database.init_db()
+    with database.get_connection() as conn:
+        res = quant_lab.compute_shadow_account(conn, timeframe="all")
+    assert res["trade_count"] == 1
+    assert len(res["trades"]) == 1
+    assert res["trades"][0]["symbol"] == "TESTCO"
+    assert res["trades"][0]["shares"] == 10.0
+    assert res["actual_total_pnl"] == 80.0
+    assert res["twin_total_pnl"] == 200.0
+
+
 def test_rebalancer_drift_alert_and_living_theses_lifecycle():
     database.init_db()
     conn = database.get_connection()

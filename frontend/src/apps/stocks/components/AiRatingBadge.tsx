@@ -7,7 +7,15 @@ interface Props {
   conviction?: string | null;
   generatedAt?: string | null;
   compact?: boolean;
+  shortLabel?: boolean;
   showEmpty?: boolean;
+}
+
+function shortenVerdict(verdict: string): string {
+  if (verdict === "Strong Buy") return "SB";
+  if (verdict === "Hold / Watch") return "Hold";
+  if (verdict === "Caution") return "Caut";
+  return verdict;
 }
 
 const TIER_RANK: Record<string, number> = {
@@ -34,6 +42,7 @@ export const AiRatingBadge: React.FC<Props> = ({
   conviction,
   generatedAt,
   compact = false,
+  shortLabel = false,
   showEmpty = false,
 }) => {
   if (!verdict) {
@@ -49,26 +58,33 @@ export const AiRatingBadge: React.FC<Props> = ({
     convText ? ` (${convText} Conviction)` : ""
   }${timeText}`;
 
-  return (
-    <span
-      title={titleText}
-      className={`inline-flex items-center gap-1 rounded border font-semibold whitespace-nowrap ${tierStyle(
-        verdict
-      )} ${
-        compact ? "px-1.5 py-0.5 text-[9px] leading-tight" : "px-2 py-0.5 text-[10px]"
-      }`}
-    >
-      <Sparkles className={compact ? "w-2.5 h-2.5 shrink-0" : "w-3 h-3 shrink-0"} />
-      <span>
-        {compact ? `AI ${verdict}` : `AI: ${verdict}`}
-        {compact
+  const paddingCls = shortLabel
+    ? "px-1 py-0.5 text-[9px] leading-tight gap-0.5"
+    : compact
+    ? "px-1.5 py-0.5 text-[9px] leading-tight gap-1"
+    : "px-2 py-0.5 text-[10px] gap-1";
+
+  const labelText = shortLabel
+    ? `${shortenVerdict(verdict)}${convShort ? `·${convShort}` : ""}`
+    : `${compact ? `AI ${verdict}` : `AI: ${verdict}`}${
+        compact
           ? convShort
             ? ` · ${convShort}`
             : ""
           : convText
           ? ` · ${convText}`
-          : ""}
-      </span>
+          : ""
+      }`;
+
+  return (
+    <span
+      title={titleText}
+      className={`inline-flex items-center rounded border font-semibold whitespace-nowrap ${tierStyle(
+        verdict
+      )} ${paddingCls}`}
+    >
+      <Sparkles className={compact || shortLabel ? "w-2.5 h-2.5 shrink-0" : "w-3 h-3 shrink-0"} />
+      <span>{labelText}</span>
     </span>
   );
 };

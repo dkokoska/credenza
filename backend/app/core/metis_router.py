@@ -90,6 +90,16 @@ from .metis_mood import (
     get_mood_state,
     select_ambient_mood,
 )
+from .metis_shows import (
+    SHOW_CATALOG,
+    deliver_show_to_telegram,
+    ensure_show_audio,
+    generate_show_edition,
+    get_latest_show_payload,
+    get_show_edition,
+    mark_show_played,
+)
+from .metis_cowatch import analyze_cowatch_chunk
 from .metis_telegram import (
     pair_latest_telegram_chat,
     probe_telegram_bot,
@@ -110,11 +120,15 @@ class MetisConfigUpdate(BaseModel):
     quiet_hours_enabled: Optional[bool] = None
     quiet_hours_start: Optional[int] = None
     quiet_hours_end: Optional[int] = None
+    quiet_hours_flash_mode: Optional[str] = None
     proactive_morning_brief: Optional[bool] = None
     morning_brief_hour: Optional[int] = None
     proactive_nooner: Optional[bool] = None
     nooner_hour: Optional[int] = None
     nooner_telegram_voice: Optional[bool] = None
+    proactive_nightcap: Optional[bool] = None
+    nightcap_hour: Optional[int] = None
+    proactive_weekend_shows: Optional[bool] = None
     proactive_close_wrap: Optional[bool] = None
     close_wrap_hour: Optional[int] = None
     proactive_prebuy_alerts: Optional[bool] = None
@@ -483,6 +497,15 @@ def update_metis_config(payload: MetisConfigUpdate):
 
         patch.update(raw)
         saved = save_metis_config(conn, patch)
+        if "ambient_mood" in patch:
+            mood_st = get_mood_state(conn)
+            push_ui_command(
+                {
+                    "type": "mood_changed",
+                    "mood": mood_st["mood"],
+                    "latest": mood_st.get("latest"),
+                }
+            )
         notify_scheduler_wakeup()
         return mask_metis_config(saved)
     finally:
@@ -1836,6 +1859,7 @@ class MetisMoodSelectRequest(BaseModel):
 
 class MetisMoodHeartbeatRequest(BaseModel):
     force: bool = False
+    track_hint: Optional[Dict[str, Any]] = None
 
 
 @router.get("/mood/state")
@@ -1851,7 +1875,15 @@ def metis_mood_state():
 def metis_mood_select(payload: MetisMoodSelectRequest):
     conn = get_connection()
     try:
-        return select_ambient_mood(conn, payload.mood)
+        res = select_ambient_mood(conn, payload.mood)
+        push_ui_command(
+            {
+                "type": "mood_changed",
+                "mood": res["mood"],
+                "latest": res.get("latest"),
+            }
+        )
+        return res
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     finally:
@@ -1862,7 +1894,152 @@ def metis_mood_select(payload: MetisMoodSelectRequest):
 def metis_mood_heartbeat(payload: Optional[MetisMoodHeartbeatRequest] = None):
     conn = get_connection()
     try:
-        return evaluate_mood_heartbeat(conn, force=bool(payload.force) if payload else False)
+        res = evaluate_mood_heartbeat(
+            conn,
+            force=bool(payload.force) if payload else False,
+            track_hint=(payload.track_hint if payload else None),
+        )
+        if res.get("dropped") and res.get("drop"):
+            push_ui_command(
+                {
+                    "type": "mood_drop",
+                    "mood": res.get("mood"),
+                    "drop": res.get("drop"),
+                }
+            )
+        return res
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+class MetisShowGenerateRequest(BaseModel):
+    foil_id: Optional[str] = None
+    force: bool = False
+    synthesize_audio: bool = True
+    deliver_telegram: bool = False
+
+
+class MetisCoWatchAnalyzeRequest(BaseModel):
+    chunk_text: str
+    recent_transcript: str = ""
+    source_label: str = ""
+    seen_keys: Optional[List[str]] = None
+
+
+@router.get("/shows/catalog")
+def metis_shows_catalog():
+    return {"shows": list(SHOW_CATALOG)}
+
+
+@router.get("/shows/{show_id}/latest")
+def metis_shows_latest(show_id: str):
+    conn = get_connection()
+    try:
+        return get_latest_show_payload(conn, show_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.post("/shows/{show_id}/generate")
+def metis_shows_generate(show_id: str, payload: Optional[MetisShowGenerateRequest] = None):
+    conn = get_connection()
+    try:
+        req = payload or MetisShowGenerateRequest()
+        edition = generate_show_edition(
+            conn,
+            show_id,
+            foil_id=req.foil_id,
+            force=bool(req.force),
+            synthesize_audio=bool(req.synthesize_audio),
+            deliver_telegram=bool(req.deliver_telegram),
+        )
+        return {"edition": edition, **get_latest_show_payload(conn, show_id)}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.get("/shows/{show_id}/{edition_date}")
+def metis_shows_get(show_id: str, edition_date: str):
+    conn = get_connection()
+    try:
+        edition = get_show_edition(conn, show_id, edition_date)
+        if not edition:
+            raise HTTPException(status_code=404, detail="Show edition not found.")
+        return edition
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.get("/shows/{show_id}/{edition_date}/audio/{chapter_index}")
+def metis_shows_audio(show_id: str, edition_date: str, chapter_index: str):
+    conn = get_connection()
+    try:
+        idx_clean = str(chapter_index or "").strip().lower()
+        idx_arg: Optional[int] = None if idx_clean == "full" else int(idx_clean)
+        wav_bytes, used_engine, _dur = ensure_show_audio(
+            conn, show_id, edition_date, chapter_index=idx_arg
+        )
+        return Response(
+            content=wav_bytes,
+            media_type="audio/wav",
+            headers={"X-Metis-TTS-Engine": used_engine or "kokoro"},
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Show audio synthesis failed: {exc}")
+    finally:
+        conn.close()
+
+
+@router.post("/shows/{show_id}/{edition_date}/played")
+def metis_shows_mark_played(show_id: str, edition_date: str):
+    conn = get_connection()
+    try:
+        edition = mark_show_played(conn, show_id, edition_date)
+        if not edition:
+            raise HTTPException(status_code=404, detail="Show edition not found.")
+        return {"edition": edition, **get_latest_show_payload(conn, show_id)}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.post("/shows/{show_id}/{edition_date}/send-telegram")
+def metis_shows_send_telegram(show_id: str, edition_date: str):
+    conn = get_connection()
+    try:
+        edition = get_show_edition(conn, show_id, edition_date)
+        if not edition:
+            raise HTTPException(status_code=404, detail="Show edition not found.")
+        res = deliver_show_to_telegram(conn, edition, silent=False)
+        return {**res, "edition": get_show_edition(conn, show_id, edition_date)}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        conn.close()
+
+
+@router.post("/listen/cowatch-analyze")
+def metis_listen_cowatch_analyze(payload: MetisCoWatchAnalyzeRequest):
+    conn = get_connection()
+    try:
+        return analyze_cowatch_chunk(
+            conn,
+            chunk_text=payload.chunk_text,
+            recent_transcript=payload.recent_transcript,
+            source_label=payload.source_label,
+            seen_keys=payload.seen_keys,
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     finally:

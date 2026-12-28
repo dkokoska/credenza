@@ -24,6 +24,8 @@ _CATEGORY_LABELS: Dict[str, Tuple[str, str]] = {
     "prebuy": ("🎯", "Pre-Buy Zone"),
     "sitroom_watch": ("🌍", "Briefcase Watch"),
     "sitroom_flashpoint": ("🚨", "Confirmed Escalation"),
+    "sitroom_odds_shock": ("⚡", "Odds Shock"),
+    "sitroom_convergence": ("📡", "Stream Convergence"),
     "news_pulse": ("📡", "Alpha News Regime"),
     "tactical_market": ("📊", "Tactical Market"),
     "holding_video": ("🎬", "Holding Video"),
@@ -43,6 +45,14 @@ _ALWAYS_PUSH_CATEGORIES = {
     "reminder",
     "holding_guard",
     "sitroom_flashpoint",
+    "sitroom_odds_shock",
+    "sitroom_convergence",
+}
+_FLASH_ESCALATION_CATEGORIES = {
+    "sitroom_flashpoint",
+    "sitroom_odds_shock",
+    "sitroom_convergence",
+    "sitroom_watch",
 }
 _HIGH_ONLY_PUSH_CATEGORIES = {
     "prebuy",
@@ -114,6 +124,34 @@ def select_telegram_nudges(
         elif cat in _HIGH_ONLY_PUSH_CATEGORIES and sev == "high":
             selected.append(n)
     return selected
+
+
+def select_telegram_nudges_with_mode(
+    nudges: List[Dict[str, Any]],
+    cfg: Dict[str, Any],
+    *,
+    quiet: bool,
+) -> Tuple[List[Dict[str, Any]], bool]:
+    """Return (nudges_to_send, silent_flag), honoring quiet_hours_flash_mode for flash escalations."""
+    if not nudges or not cfg.get("telegram_enabled"):
+        return [], False
+    tg_filter = str(cfg.get("telegram_nudge_filter") or "streamlined").strip().lower()
+    if tg_filter == "off":
+        return [], False
+    if not quiet:
+        return select_telegram_nudges(nudges, cfg, quiet=False), False
+
+    mode = str(cfg.get("quiet_hours_flash_mode") or "silent").strip().lower()
+    if mode == "block":
+        return [], True
+
+    flashes: List[Dict[str, Any]] = []
+    for n in nudges:
+        cat = str(n.get("category") or "").strip().lower()
+        sev = str(n.get("severity") or "").strip().lower()
+        if cat in _FLASH_ESCALATION_CATEGORIES and (cat != "sitroom_watch" or sev == "high"):
+            flashes.append(n)
+    return flashes, (mode != "audible")
 
 
 def _tg_call(

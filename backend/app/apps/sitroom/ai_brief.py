@@ -1097,7 +1097,7 @@ def run_local_osint_triage(conn: sqlite3.Connection, force: bool = False) -> Dic
         '"summary": "1-2 sentence consolidated summary"}\n'
         '- "watch_triage": array of triggered or noteworthy Watch Rule assessments:\n'
         '  {"rule_keyword": "<keyword>", "urgency": "critical|high|elevated|low", "rationale": "1 short sentence"}\n'
-        '- "emerging_theaters": array of 0-3 unlisted flashpoints outside tracked theaters (empty array [] if all activity fits existing theaters):\n'
+        '- "emerging_theaters": array of 0-3 unlisted flashpoints outside tracked theaters (empty array [] if all activity fits existing theaters; do NOT propose sub-regions of already-tracked theaters like Cuba/Caribbean, South China Sea, Gaza, Ukraine, Korea, Sudan, or US Domestic):\n'
         '  {"suggested_id": "snake_case_id", "name": "Concise Theater Name", "short_name": "Short Name", '
         '"center_lat": <float>, "center_lng": <float>, "keywords": ["kw1", "kw2", "kw3"], '
         '"severity": "critical|high|elevated", "source_count": <int >= 1>, "rationale": "1 short sentence on why this needs tracking"}\n'
@@ -1184,6 +1184,11 @@ def run_local_osint_triage(conn: sqlite3.Connection, force: bool = False) -> Dic
             if raw_sid in valid_theater_ids:
                 continue
             kws = _str_list(item.get("keywords"), 8) or [ename]
+            short_n = str(item.get("short_name") or ename).strip()[:28]
+            # Block suggestions that overlap any built-in regional theater (e.g. Cuba -> americas_latam, SCS -> indo_pacific)
+            candidate_blob = f"{ename} {short_n} {' '.join(kws)}"
+            if classify_theater(candidate_blob, default_theater="global") != "global":
+                continue
             try:
                 lat_v = max(-85.0, min(85.0, float(item.get("center_lat") or 20.0)))
                 lng_v = max(-180.0, min(180.0, float(item.get("center_lng") or 0.0)))
@@ -1201,7 +1206,7 @@ def run_local_osint_triage(conn: sqlite3.Connection, force: bool = False) -> Dic
                 {
                     "suggested_id": raw_sid,
                     "name": ename,
-                    "short_name": str(item.get("short_name") or ename).strip()[:28],
+                    "short_name": short_n,
                     "description": str(item.get("rationale") or f"Emerging flashpoint: {ename}").strip()[:240],
                     "center_lat": round(lat_v, 3),
                     "center_lng": round(lng_v, 3),

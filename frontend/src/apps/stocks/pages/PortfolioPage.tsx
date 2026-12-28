@@ -33,6 +33,7 @@ import {
 import { api } from "../api";
 import { folderTabClass } from "../../../core/components/FolderTabBar";
 import { AiRatingBadge } from "../components/AiRatingBadge";
+import { PriceSparkline1W } from "../components/PriceSparkline1W";
 import { daysUntil } from "../components/CatalystsPanel";
 import { ClosedTradesPanel } from "../components/ClosedTradesPanel";
 import { PlaybookGuardrailsStrip, type PlaybookFilterMode } from "../components/PlaybookGuardrailsStrip";
@@ -85,6 +86,7 @@ type SortKey =
   | "annual_dividend"
   | "composite_score"
   | "model_upside_pct"
+  | "change_1w_pct"
   | "rsi_14"
   | "stance";
 
@@ -1830,7 +1832,7 @@ export const PortfolioPage: React.FC<Props> = ({
         </div>
       )}
 
-      {/* Compact 9-Column Holdings Table */}
+      {/* Compact 10-Column Holdings Table */}
       <div className="bg-[#0d1424] border border-slate-800 rounded-xl overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-xs">
@@ -1841,7 +1843,12 @@ export const PortfolioPage: React.FC<Props> = ({
                     Holding <SortIcon col="symbol" />
                   </button>
                 </th>
-                <th className="py-2 px-2.5 text-right">Price</th>
+                <th className="py-2 px-2 text-right">Price</th>
+                <th className="py-2 px-2 text-right whitespace-nowrap">
+                  <button onClick={() => handleSort("change_1w_pct")} className="inline-flex items-center gap-1 hover:text-slate-200">
+                    1W Trend <SortIcon col="change_1w_pct" />
+                  </button>
+                </th>
                 <th className="py-2 px-2.5 text-right">
                   <button onClick={() => handleSort("market_value")} className="inline-flex items-center gap-1 hover:text-slate-200">
                     Value / Wt <SortIcon col="market_value" />
@@ -1858,9 +1865,9 @@ export const PortfolioPage: React.FC<Props> = ({
                   </button>
                 </th>
                 <th className="py-2 px-2.5 text-right">Stop / Target</th>
-                <th className="py-2 px-2.5 text-right">
+                <th className="py-2 px-2 text-right whitespace-nowrap">
                   <button onClick={() => handleSort("composite_score")} className="inline-flex items-center gap-1 hover:text-slate-200">
-                    Quant &amp; AI <SortIcon col="composite_score" />
+                    Quant/AI <SortIcon col="composite_score" />
                   </button>
                 </th>
                 <th className="py-2 px-2.5 text-right">
@@ -1996,7 +2003,7 @@ export const PortfolioPage: React.FC<Props> = ({
                       </td>
 
                       {/* 2. Price */}
-                      <td className="py-1.5 px-2.5 text-right tabular-nums text-slate-200 leading-tight">
+                      <td className="py-1.5 px-2 text-right tabular-nums text-slate-200 leading-tight">
                         <div className="font-medium">{fmtPrice(h.price)}</div>
                         {h.ext_session && h.ext_price != null ? (
                           <div
@@ -2023,7 +2030,30 @@ export const PortfolioPage: React.FC<Props> = ({
                         ) : null}
                       </td>
 
-                      {/* 3. Value / Wt */}
+                      {/* 3. 1W Trend */}
+                      <td className="py-1.5 px-2 text-right tabular-nums leading-tight whitespace-nowrap">
+                        <div className="flex flex-col items-end gap-0.5">
+                          <PriceSparkline1W
+                            points={h.sparkline_1w}
+                            changePct={h.change_1w_pct}
+                            width={54}
+                            height={18}
+                          />
+                          {h.change_1w_pct != null ? (
+                            <span
+                              className={`text-[10px] font-medium ${
+                                h.change_1w_pct >= 0 ? "text-emerald-400" : "text-rose-400"
+                              }`}
+                            >
+                              {fmtPct(h.change_1w_pct, true)}
+                            </span>
+                          ) : (
+                            <span className="text-[10px] text-slate-600">—</span>
+                          )}
+                        </div>
+                      </td>
+
+                      {/* 4. Value / Wt */}
                       <td
                         className="py-1.5 px-2.5 text-right tabular-nums leading-tight"
                         title={
@@ -2227,11 +2257,11 @@ export const PortfolioPage: React.FC<Props> = ({
                         })()}
                       </td>
 
-                      {/* 7. Quant & AI (Score + Tier + AiRatingBadge + RSI) */}
-                      <td className="py-1.5 px-2.5 text-right leading-tight">
+                      {/* 8. Quant/AI (Score + Tier + compact AiRatingBadge + RSI) */}
+                      <td className="py-1.5 px-2 text-right leading-tight">
                         {h.composite_score != null ? (
                           <div className="inline-flex flex-col items-end gap-0.5">
-                            <div className="flex items-center gap-1">
+                            <div className="flex items-center gap-1 whitespace-nowrap">
                               <span className={`font-bold tabular-nums ${scoreTextColor(h.composite_score)}`}>
                                 {h.composite_score.toFixed(1)}
                               </span>
@@ -2256,10 +2286,11 @@ export const PortfolioPage: React.FC<Props> = ({
                                 </span>
                               )}
                             </div>
-                            <div className="flex items-center gap-1.5">
+                            <div className="flex items-center gap-1 whitespace-nowrap">
                               {h.ai_verdict && (
                                 <AiRatingBadge
                                   compact
+                                  shortLabel
                                   verdict={h.ai_verdict}
                                   conviction={h.ai_conviction}
                                   generatedAt={h.ai_memo_at}
@@ -2267,7 +2298,7 @@ export const PortfolioPage: React.FC<Props> = ({
                               )}
                               {h.rsi_14 != null && (
                                 <span
-                                  className={`text-[10px] tabular-nums ${
+                                  className={`text-[9.5px] tabular-nums whitespace-nowrap ${
                                     rsiHigh
                                       ? "text-amber-400 font-semibold"
                                       : rsiLow
@@ -2434,7 +2465,7 @@ export const PortfolioPage: React.FC<Props> = ({
                     {/* Expanded Inline Action & Detail Drawer */}
                     {isExpanded && (
                       <tr className="bg-slate-950/85 border-l-2 border-l-cyan-400">
-                        <td colSpan={9} className="px-4 py-2.5">
+                        <td colSpan={10} className="px-4 py-2.5">
                           {isEditing ? (
                             <div
                               className="flex flex-wrap items-end gap-2.5 text-[11px]"
@@ -2742,7 +2773,7 @@ export const PortfolioPage: React.FC<Props> = ({
 
               {sortedHoldings.length === 0 && (
                 <tr>
-                  <td colSpan={9} className="py-10 text-center text-xs text-slate-500">
+                  <td colSpan={10} className="py-10 text-center text-xs text-slate-500">
                     {data.holdings.length > 0 && (stanceFilter !== "all" || macroFilter !== "all" || playbookFilter !== "all") ? (
                       <span>
                         No holdings match the active filters.{" "}

@@ -45,6 +45,8 @@ function moodHex(
           return { primary: 0xf43f5e, secondary: 0xf59e0b, rim: 0xfb7185 };
         case "socratic":
           return { primary: 0xa855f7, secondary: 0xd4a853, rim: 0xc084fc };
+        case "radio_dj":
+          return { primary: 0x10b981, secondary: 0xd4a853, rim: 0x34d399 };
         case "silent":
           return { primary: 0x64748b, secondary: 0x38bdf8, rim: 0x475569 };
         default:
@@ -54,6 +56,9 @@ function moodHex(
 }
 
 const VEIL_VERT = /* glsl */ `
+  uniform sampler2D uDepthMap;
+  uniform float uDepthStrength;
+  uniform vec2 uParallax;
   uniform float uTime;
   uniform float uBreath;
   uniform float uVoice;
@@ -65,13 +70,18 @@ const VEIL_VERT = /* glsl */ `
     vec2 centered = uv - vec2(0.5, 0.5);
     float dist = length(centered);
 
-    // Subtle organic breathing swell + wispy outer edge drift
+    float depth = texture2D(uDepthMap, uv).r * uDepthStrength;
+    // Subtle 3D vertex relief so bust rotates authentically with perspective
+    pos.z += (depth - 0.35 * uDepthStrength) * 0.22;
+
+    // Subtle organic breathing swell on chest + outer wisp drift (face/armor stay rock-solid)
     float edgeFactor = smoothstep(0.18, 0.52, dist);
-    float chestMask = smoothstep(0.42, 0.0, length(centered - vec2(0.0, -0.18)));
-    pos.z += chestMask * uBreath * 0.055;
-    pos.z += edgeFactor * sin(uTime * 0.72 + uv.y * 7.5 + uv.x * 4.2) * (0.025 + uVoice * 0.04);
-    pos.x += edgeFactor * sin(uTime * 0.55 + uv.y * 6.0) * (0.012 + uVoice * 0.018);
-    pos.y += uBreath * 0.018 + edgeFactor * cos(uTime * 0.62 + uv.x * 5.0) * 0.008;
+    float driftMask = mix(edgeFactor, edgeFactor * (1.0 - smoothstep(0.12, 0.28, depth)), uDepthStrength);
+    float chestMask = smoothstep(0.42, 0.0, length(centered - vec2(0.0, -0.22)));
+    pos.z += chestMask * uBreath * 0.045;
+    pos.z += driftMask * sin(uTime * 0.72 + uv.y * 7.5 + uv.x * 4.2) * (0.024 + uVoice * 0.036);
+    pos.x += driftMask * sin(uTime * 0.55 + uv.y * 6.0) * (0.011 + uVoice * 0.016);
+    pos.y += uBreath * 0.014 + driftMask * cos(uTime * 0.62 + uv.x * 5.0) * 0.007;
 
     gl_Position = projectionMatrix * modelViewMatrix * vec4(pos, 1.0);
   }
@@ -81,6 +91,10 @@ const VEIL_FRAG = /* glsl */ `
   uniform sampler2D uMapIdle;
   uniform sampler2D uMapBlink;
   uniform sampler2D uMapSpeak;
+  uniform sampler2D uDepthMap;
+  uniform float uDepthStrength;
+  uniform vec2 uParallax;
+  uniform float uEyeGlow;
   uniform float uBlinkMix;
   uniform float uSpeakMix;
   uniform float uTime;
@@ -120,10 +134,19 @@ const VEIL_FRAG = /* glsl */ `
     float dist = length(centered);
     float edgeMask = smoothstep(0.24, 0.5, dist);
 
-    // Subtle rising wisp distortion only near the feathered outer silhouette
+    // 2-step refined depth UV parallax for smooth 3D face turn
+    vec2 pShift = uParallax * uDepthStrength;
+    float d0 = texture2D(uDepthMap, vUv).r;
+    vec2 off0 = (d0 - 0.46) * pShift;
+    float d1 = texture2D(uDepthMap, clamp(vUv - off0 * 0.5, 0.002, 0.998)).r;
+    float depth = mix(d0, d1, 0.55);
+    vec2 parallaxUv = vUv - (depth - 0.46) * pShift;
+
+    // Rising wisp distortion ONLY on deep/outer background pixels (keeps face & armor crisp)
     float n = fbm(vec2(vUv.x * 4.5, vUv.y * 4.5 - uTime * 0.24));
     float n2 = fbm(vec2(vUv.x * 7.2 + 3.1, vUv.y * 6.5 - uTime * 0.36));
-    vec2 sampleUv = vUv + edgeMask * (vec2(n - 0.5, n2 - 0.5) * (0.018 + uVoice * 0.022));
+    float wispZone = edgeMask * mix(1.0, 1.0 - smoothstep(0.15, 0.38, depth), uDepthStrength);
+    vec2 sampleUv = parallaxUv + wispZone * (vec2(n - 0.5, n2 - 0.5) * (0.018 + uVoice * 0.022));
     vec2 uvClamped = clamp(sampleUv, 0.002, 0.998);
 
     // Pixel-locked delta blending: zero 1-frame texture rebind snap, simultaneous blink + lip-sync
@@ -136,6 +159,23 @@ const VEIL_FRAG = /* glsl */ `
       rgb += (texture2D(uMapSpeak, uvClamped).rgb - idleRgb) * uSpeakMix;
     }
     rgb = clamp(rgb, 0.0, 1.0);
+
+    // Subtle voice/activity luminescence on native cyan eyes & cybernetic circuits (keeps portrait colors true)
+    float cyanMask = smoothstep(0.16, 0.42, rgb.b - rgb.r)
+      * smoothstep(0.32, 0.72, rgb.b)
+      * smoothstep(0.35, 0.65, depth)
+      * uDepthStrength;
+    rgb += rgb * cyanMask * uEyeGlow * 0.36 + vec3(0.05, 0.14, 0.22) * cyanMask * uEyeGlow * 0.24;
+
+    // Subtle depth-gradient rim catchlight tinted by active ambient mood as she turns
+    float dR = texture2D(uDepthMap, clamp(vUv + vec2(0.014, 0.0), 0.002, 0.998)).r;
+    float dU = texture2D(uDepthMap, clamp(vUv + vec2(0.0, 0.014), 0.002, 0.998)).r;
+    vec2 dGrad = vec2(dR - d0, dU - d0);
+    vec2 viewDir = normalize(uParallax + vec2(0.0001, -0.0001));
+    float slopeRim = clamp(dot(dGrad * 18.0, -viewDir), 0.0, 1.0)
+      * smoothstep(0.18, 0.55, depth)
+      * uDepthStrength;
+    rgb += uMoodColor * slopeRim * (0.075 + uVoice * 0.08);
 
     // Organic wispy radial fade — dissolves cleanly into the void
     float warp = (n * 0.65 + n2 * 0.35 - 0.45) * 0.16;
@@ -150,7 +190,7 @@ const VEIL_FRAG = /* glsl */ `
     // Breathing spectral rim glow
     float rim = smoothstep(0.22, 0.46, dist) * (1.0 - smoothstep(0.46, 0.54, dist));
     float glowAmt = rim * (0.14 + (uBreath * 0.5 + 0.5) * 0.14 + uVoice * 0.35) * (0.45 + n);
-    vec3 color = rgb * (1.0 + uVoice * 0.12) + uMoodColor * glowAmt;
+    vec3 color = rgb * (1.0 + uVoice * 0.10) + uMoodColor * glowAmt;
 
     gl_FragColor = vec4(color, clamp(finalAlpha, 0.0, 1.0));
   }
@@ -239,30 +279,30 @@ const HALO_FRAG = /* glsl */ `
 
   void main() {
     if (uActive < 0.004) discard;
-    vec2 p = (vUv - vec2(0.5, 0.48)) * 2.0;
+    vec2 p = (vUv - vec2(0.5, 0.5)) * 2.0;
     float r = length(p);
     float ang = atan(p.y, p.x);
 
     float energy = clamp(uBass * 0.5 + uMid * 0.35 + uHigh * 0.15, 0.0, 1.0);
     float wave0 =
-      sin(ang * 3.0 + uTime * 1.8) * uBass * 0.032 +
-      sin(ang * 7.0 - uTime * 2.7) * uMid * 0.024 +
-      sin(ang * 16.0 + uTime * 4.2) * uHigh * 0.014;
+      sin(ang * 3.0 + uTime * 1.8) * uBass * 0.030 +
+      sin(ang * 7.0 - uTime * 2.7) * uMid * 0.022 +
+      sin(ang * 16.0 + uTime * 4.2) * uHigh * 0.012;
     float wave1 =
-      -sin(ang * 5.0 - uTime * 1.4) * uBass * 0.024 +
-      sin(ang * 11.0 + uTime * 3.1) * uMid * 0.020 +
-      sin(ang * 20.0 - uTime * 4.8) * uHigh * 0.012;
+      -sin(ang * 5.0 - uTime * 1.4) * uBass * 0.022 +
+      sin(ang * 11.0 + uTime * 3.1) * uMid * 0.018 +
+      sin(ang * 20.0 - uTime * 4.8) * uHigh * 0.010;
 
-    float r0 = 0.54 + energy * 0.035 + wave0;
-    float r1 = 0.63 + energy * 0.048 + wave1;
+    float r0 = 0.48 + energy * 0.030 + wave0;
+    float r1 = 0.56 + energy * 0.042 + wave1;
 
     float d0 = abs(r - r0);
     float d1 = abs(r - r1);
 
-    float core0 = exp(-d0 * 62.0) * (0.55 + energy * 0.55);
-    float aura0 = exp(-d0 * 14.0) * (0.16 + energy * 0.24);
-    float core1 = exp(-d1 * 72.0) * (0.38 + energy * 0.45);
-    float aura1 = exp(-d1 * 16.0) * (0.10 + energy * 0.18);
+    float core0 = exp(-d0 * 92.0) * (0.55 + energy * 0.55);
+    float aura0 = exp(-d0 * 18.0) * (0.14 + energy * 0.20);
+    float core1 = exp(-d1 * 105.0) * (0.38 + energy * 0.45);
+    float aura1 = exp(-d1 * 22.0) * (0.08 + energy * 0.14);
 
     // Delicate radial equalizer ticks pulsing outward from outer ring
     float tickWave = pow(max(0.0, sin(ang * 36.0)), 6.0);
@@ -403,43 +443,50 @@ const Metis3DStageInner: React.FC<Props> = ({
     const stageGroup = new THREE.Group();
     scene.add(stageGroup);
 
-    // Two slender etched antique-gold Greek celestial rings
+    // Head-centered reactive hairline celestial rings (whisper-quiet at idle, blooms on activity)
+    const RING_OUTER_RADIUS = 0.80;
+    const ORACLE_HEAD_Y = 0.15;
+    const ringGroup = new THREE.Group();
+    ringGroup.position.set(0, ORACLE_HEAD_Y, -0.34);
+    stageGroup.add(ringGroup);
+
     const ringMats: THREE.MeshStandardMaterial[] = [];
+    const beadMats: THREE.MeshBasicMaterial[] = [];
     const ringGeos: THREE.BufferGeometry[] = [];
     const rings: THREE.Mesh[] = [];
     const ringSpecs = [
-      { r: 1.06, tube: 0.006, rx: 0.48, ry: 0.22, color: 0xd4a853, opacity: 0.48 },
-      { r: 1.28, tube: 0.0045, rx: -0.52, ry: -0.34, color: 0x7dd3fc, opacity: 0.30 },
+      { r: 0.68, tube: 0.0022, beadR: 0.0085, rx: 0.26, ry: 0.14, color: 0xd4a853, opacity: 0.16 },
+      { r: RING_OUTER_RADIUS, tube: 0.0018, beadR: 0.0070, rx: -0.30, ry: -0.18, color: 0x7dd3fc, opacity: 0.10 },
     ];
     for (const spec of ringSpecs) {
-      const geo = new THREE.TorusGeometry(spec.r, spec.tube, 10, 112);
+      const geo = new THREE.TorusGeometry(spec.r, spec.tube, 10, 128);
       const mat = new THREE.MeshStandardMaterial({
         color: spec.color,
         metalness: 0.86,
         roughness: 0.24,
         emissive: spec.color,
-        emissiveIntensity: 0.22,
+        emissiveIntensity: 0.12,
         transparent: true,
         opacity: spec.opacity,
       });
       const mesh = new THREE.Mesh(geo, mat);
       mesh.rotation.set(spec.rx, spec.ry, 0);
-      mesh.position.z = -0.38;
       ringGeos.push(geo);
       ringMats.push(mat);
       rings.push(mesh);
-      stageGroup.add(mesh);
+      ringGroup.add(mesh);
 
-      const beadGeo = new THREE.OctahedronGeometry(spec.tube * 3.8, 0);
+      const beadGeo = new THREE.OctahedronGeometry(spec.beadR, 0);
       const beadMat = new THREE.MeshBasicMaterial({
         color: 0xfef3c7,
         transparent: true,
-        opacity: 0.85,
+        opacity: 0.22,
       });
       const bead = new THREE.Mesh(beadGeo, beadMat);
       bead.position.set(spec.r, 0, 0);
       mesh.add(bead);
       ringGeos.push(beadGeo);
+      beadMats.push(beadMat);
     }
 
     // Layered 3D breathing ink-smoke / wisp aura plane behind Metis
@@ -467,7 +514,7 @@ const Metis3DStageInner: React.FC<Props> = ({
     wispMesh.position.z = -0.22;
     stageGroup.add(wispMesh);
 
-    // Dual concentric live audio waveform halo framing Metis's shoulders & crown
+    // Dual concentric live audio waveform halo framing Metis's head & crown
     const haloGeo = new THREE.PlaneGeometry(3.2, 3.2, 1, 1);
     const haloUniforms = {
       uTime: { value: 0 },
@@ -487,8 +534,20 @@ const Metis3DStageInner: React.FC<Props> = ({
       blending: THREE.AdditiveBlending,
     });
     const haloMesh = new THREE.Mesh(haloGeo, haloMat);
-    haloMesh.position.z = -0.14;
+    haloMesh.position.set(0, ORACLE_HEAD_Y, -0.14);
     stageGroup.add(haloMesh);
+
+    let ringBaseScale = 1.0;
+    const updateRingFit = () => {
+      const distToRings = Math.max(0.5, camera.position.z - ringGroup.position.z);
+      const visH = 2 * Math.tan((camera.fov * Math.PI) / 360) * distToRings;
+      const visW = visH * Math.max(0.32, camera.aspect);
+      const maxDiam = Math.min(visW * 0.88, visH * 0.84);
+      ringBaseScale = Math.min(1.04, maxDiam / (RING_OUTER_RADIUS * 2));
+      ringGroup.scale.setScalar(ringBaseScale * 0.94);
+      haloMesh.scale.setScalar(ringBaseScale * 0.86);
+    };
+    updateRingFit();
 
     // 90 rising wispy ember & spectral smoke motes
     const MOTE_COUNT = 90;
@@ -539,16 +598,34 @@ const Metis3DStageInner: React.FC<Props> = ({
     const texIdle = texLoader.load("/metis/metis-idle.png?v=3", initTex);
     const texBlink = texLoader.load("/metis/metis-blink.png?v=3", initTex);
     const texSpeak = texLoader.load("/metis/metis-speak.png?v=3", initTex);
+    let depthLoaded = false;
+    const texDepth = texLoader.load("/metis/metis-depth.png?v=1", (t) => {
+      t.colorSpace = THREE.NoColorSpace;
+      t.anisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy());
+      depthLoaded = true;
+      if (!disposed) {
+        try {
+          renderer.initTexture(t);
+        } catch {
+          // ignore if context lost
+        }
+      }
+    });
+    texDepth.colorSpace = THREE.NoColorSpace;
     [texIdle, texBlink, texSpeak].forEach((t) => {
       t.colorSpace = THREE.SRGBColorSpace;
       t.anisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy());
     });
 
-    const veilGeo = new THREE.PlaneGeometry(1.92, 1.92, 32, 32);
+    const veilGeo = new THREE.PlaneGeometry(1.92, 1.92, 64, 64);
     const veilUniforms = {
       uMapIdle: { value: texIdle },
       uMapBlink: { value: texBlink },
       uMapSpeak: { value: texSpeak },
+      uDepthMap: { value: texDepth },
+      uDepthStrength: { value: 0 },
+      uParallax: { value: new THREE.Vector2(0, 0) },
+      uEyeGlow: { value: 0 },
       uBlinkMix: { value: 0 },
       uSpeakMix: { value: 0 },
       uTime: { value: 0 },
@@ -588,10 +665,11 @@ const Metis3DStageInner: React.FC<Props> = ({
           oracleGroup.visible = true;
           wispMesh.visible = true;
           wispMesh.position.set(0, 0, -0.22);
-          haloMesh.position.set(0, 0, -0.14);
-          rings.forEach((r) => r.position.set(0, 0, -0.38));
+          haloMesh.position.set(0, ORACLE_HEAD_Y, -0.14);
+          ringGroup.position.set(0, ORACLE_HEAD_Y, -0.34);
           camera.position.set(0, 0.04, computeStageZ(camera.aspect));
           camera.lookAt(0, 0, 0);
+          updateRingFit();
           return;
         }
         const loader = new GLTFLoader();
@@ -628,7 +706,9 @@ const Metis3DStageInner: React.FC<Props> = ({
         camera.lookAt(0, vrmBaseY, 0);
         wispMesh.position.set(0, vrmBaseY, -0.68);
         haloMesh.position.set(0, vrmBaseY, -0.58);
-        rings.forEach((r) => r.position.set(0, vrmBaseY, -0.72));
+        haloMesh.scale.setScalar(1.0);
+        ringGroup.position.set(0, vrmBaseY + 0.08, -0.72);
+        ringGroup.scale.setScalar(1.0);
       } catch (err) {
         if (!disposed) {
           setVrmError(err instanceof Error ? err.message : "Failed to load custom VRM.");
@@ -710,6 +790,9 @@ const Metis3DStageInner: React.FC<Props> = ({
         camera.position.z = computeStageZ(camera.aspect);
       }
       camera.updateProjectionMatrix();
+      if (!activeVrm) {
+        updateRingFit();
+      }
       renderer.setSize(rect.width, rect.height, false);
     });
     resizeObserver.observe(container);
@@ -721,7 +804,10 @@ const Metis3DStageInner: React.FC<Props> = ({
     let wispScroll = 0;
     let breathPhase = 0;
     let curBreathFreq = 1.25;
-    let curRingSpeed = 0.36;
+    let curRingSpeed = 0.16;
+    let ringActivity = 0;
+    let eyeGlow = 0;
+    let depthStrength = 0;
     let voiceWavePhase = 0;
 
     // Smooth eyelid blink envelope (close 65ms -> hold 25ms -> open 95ms)
@@ -764,7 +850,17 @@ const Metis3DStageInner: React.FC<Props> = ({
       // Continuous breathing phase — zero jump when mood changes
       const am = ambientMoodRef.current;
       const idleBreath =
-        am === "war_room" ? 0.9 : am === "lively" ? 0.84 : am === "socratic" ? 0.68 : am === "silent" ? 0.6 : 0.58;
+        am === "war_room"
+          ? 0.9
+          : am === "radio_dj"
+          ? 0.86
+          : am === "lively"
+          ? 0.84
+          : am === "socratic"
+          ? 0.68
+          : am === "silent"
+          ? 0.6
+          : 0.58;
       const targetBreathFreq =
         m === "sleeping" ? 0.58 : m === "thinking" ? 0.92 : m === "speaking" ? 0.84 : idleBreath;
       curBreathFreq += (targetBreathFreq - curBreathFreq) * expLerp(3);
@@ -828,6 +924,22 @@ const Metis3DStageInner: React.FC<Props> = ({
       wispUniforms.uVoice.value = smoothVoice + (m === "thinking" ? 0.25 : 0) + smoothMic * 0.5;
       wispUniforms.uMoodColor.value.lerp(targetMoodColor, expLerp(5));
 
+      // Smoothly ramp depth map strength from 0 -> 1 once texture finishes loading (zero pop)
+      depthStrength += ((depthLoaded ? 1.0 : 0.0) - depthStrength) * expLerp(5.5);
+      veilUniforms.uDepthStrength.value = depthStrength;
+
+      // Subtle eye & circuit luminescence pulse (native cyan stays true to portrait)
+      const eyeGoal =
+        m === "speaking"
+          ? 0.45 + smoothVoice * 0.85
+          : m === "listening"
+          ? 0.42 + smoothMic * 0.55
+          : m === "thinking"
+          ? 0.35 + 0.18 * Math.sin(elapsed * 3.2)
+          : 0.0;
+      eyeGlow += (eyeGoal - eyeGlow) * expLerp(eyeGoal > eyeGlow ? 7.5 : 3.2);
+      veilUniforms.uEyeGlow.value = eyeGlow;
+
       // Live Audio Waveform Halo (active on Talk, On Duty listening, TTS speaking, or live energy)
       const haloDesired =
         m === "speaking" || m === "listening" || smoothVoice > 0.025 || smoothMic > 0.025 ? 1.0 : 0.0;
@@ -845,21 +957,51 @@ const Metis3DStageInner: React.FC<Props> = ({
       haloUniforms.uPrimary.value.lerp(targetHaloPrimary, expLerp(6));
       haloUniforms.uSecondary.value.lerp(targetHaloSecondary, expLerp(6));
 
-      // Smooth slender celestial ring speed
+      // Reactive hairline-at-idle -> luminous concentric bloom celestial rings
+      const ringGoal =
+        m === "speaking"
+          ? 1.0
+          : m === "thinking"
+          ? 0.88
+          : m === "listening"
+          ? 0.78
+          : smoothVoice > 0.03 || smoothMic > 0.03
+          ? 0.72
+          : 0.0;
+      ringActivity += (ringGoal - ringActivity) * expLerp(ringGoal > ringActivity ? 4.8 : 2.2);
+
       const targetRingSpeed =
         m === "thinking"
-          ? 1.45
+          ? 1.8
           : m === "speaking"
-          ? 0.9 + smoothVoice * 1.1
+          ? 1.1 + smoothVoice * 0.9
           : m === "listening"
-          ? 0.55 + smoothMic * 0.6
+          ? 0.75 + smoothMic * 0.5
           : m === "sleeping"
-          ? 0.24
-          : 0.36;
+          ? 0.08
+          : 0.14;
       curRingSpeed += (targetRingSpeed - curRingSpeed) * expLerp(3.5);
       rings[0].rotation.z += dt * 0.28 * curRingSpeed;
       rings[1].rotation.z -= dt * 0.21 * curRingSpeed;
-      rings[1].rotation.x += dt * 0.07 * curRingSpeed;
+      rings[1].rotation.x += dt * 0.06 * curRingSpeed;
+
+      const baseScale = activeVrm ? 1.0 : ringBaseScale;
+      ringGroup.scale.setScalar(baseScale * (0.94 + ringActivity * 0.08 + smoothVoice * 0.025));
+
+      const colorLerp = expLerp(5);
+      ringMats[0].color.lerp(targetMoodColor, colorLerp * (0.35 + ringActivity * 0.65));
+      ringMats[0].emissive.lerp(targetMoodColor, colorLerp);
+      ringMats[0].opacity = 0.14 + ringActivity * 0.44 + smoothVoice * 0.12;
+      ringMats[0].emissiveIntensity = 0.10 + ringActivity * 0.48 + smoothVoice * 0.22;
+
+      ringMats[1].color.lerp(targetRimColor, colorLerp * (0.35 + ringActivity * 0.65));
+      ringMats[1].emissive.lerp(targetRimColor, colorLerp);
+      ringMats[1].opacity = 0.09 + ringActivity * 0.34 + smoothMic * 0.10;
+      ringMats[1].emissiveIntensity = 0.08 + ringActivity * 0.38 + smoothMic * 0.18;
+
+      for (let i = 0; i < beadMats.length; i++) {
+        beadMats[i].opacity = 0.22 + ringActivity * 0.72;
+      }
 
       // Rising wispy embers & spectral motes
       const posAttr = moteGeo.getAttribute("position") as THREE.BufferAttribute;
@@ -879,12 +1021,23 @@ const Metis3DStageInner: React.FC<Props> = ({
       moteMat.size = 0.07 + (breath * 0.5 + 0.5) * 0.025 + smoothVoice * 0.05;
       moteMat.opacity = m === "sleeping" ? 0.34 : 0.48 + (breath * 0.5 + 0.5) * 0.18 + smoothVoice * 0.25;
 
-      // Smooth pointer / drag parallax (frame-rate independent)
-      const goalYaw = dragging ? dragYaw : targetYaw;
-      const goalPitch = dragging ? dragPitch : targetPitch;
-      const parallaxAlpha = expLerp(6);
+      // Living portrait gaze: slow autonomous sway + soft speaking micro-nods + gentle cursor follow
+      const swayAmp = m === "sleeping" ? 0.35 : 1.0;
+      const idleYaw = (Math.sin(elapsed * 0.34) * 0.14 + Math.sin(elapsed * 0.19 + 1.1) * 0.07) * swayAmp;
+      const idlePitch = (Math.sin(elapsed * 0.27 + 0.6) * 0.07 + breath * 0.025) * swayAmp;
+      const speakNod = m === "speaking" ? Math.sin(elapsed * 4.1) * 0.065 * Math.min(1, 0.35 + smoothVoice * 1.2) : 0;
+      const speakTilt = m === "speaking" ? Math.sin(elapsed * 1.6) * 0.018 * Math.min(1, 0.3 + smoothVoice) : Math.sin(elapsed * 0.22) * 0.008 * swayAmp;
+
+      const cursorYaw = pointerNormX * 0.18;
+      const cursorPitch = pointerNormY * 0.11;
+      const goalYaw = dragging ? dragYaw : idleYaw + cursorYaw;
+      const goalPitch = dragging ? dragPitch : idlePitch + cursorPitch + speakNod;
+      const parallaxAlpha = expLerp(5.5);
       curYaw += (goalYaw - curYaw) * parallaxAlpha;
       curPitch += (goalPitch - curPitch) * parallaxAlpha;
+
+      ringGroup.rotation.y = curYaw * 0.18;
+      ringGroup.rotation.x = curPitch * 0.12;
 
       if (activeVrm) {
         activeVrm.scene.rotation.y = curYaw * 0.55;
@@ -919,9 +1072,14 @@ const Metis3DStageInner: React.FC<Props> = ({
         }
         activeVrm.update(dt);
       } else {
-        oracleGroup.rotation.y = curYaw * 0.75;
-        oracleGroup.rotation.x = curPitch * 0.65;
-        const scalePulse = 1.0 + breath * 0.022 + smoothVoice * 0.032;
+        oracleGroup.rotation.y = curYaw * 0.38;
+        oracleGroup.rotation.x = curPitch * 0.26;
+        oracleGroup.rotation.z = speakTilt;
+        veilUniforms.uParallax.value.set(
+          THREE.MathUtils.clamp(curYaw * 0.068, -0.032, 0.032),
+          THREE.MathUtils.clamp(-curPitch * 0.052, -0.024, 0.024)
+        );
+        const scalePulse = 1.0 + breath * 0.018 + smoothVoice * 0.026;
         oracleGroup.scale.setScalar(scalePulse);
       }
 
@@ -963,6 +1121,7 @@ const Metis3DStageInner: React.FC<Props> = ({
       clearVrm();
       ringGeos.forEach((g) => g.dispose());
       ringMats.forEach((m) => m.dispose());
+      beadMats.forEach((m) => m.dispose());
       wispGeo.dispose();
       wispMat.dispose();
       haloGeo.dispose();
@@ -975,6 +1134,7 @@ const Metis3DStageInner: React.FC<Props> = ({
       texIdle.dispose();
       texBlink.dispose();
       texSpeak.dispose();
+      texDepth.dispose();
       renderer.dispose();
     };
   }, [compact, backdropMode, effectiveVrmVer, webglFailed]);

@@ -39,9 +39,8 @@ const FALLBACK_THEATERS: Array<{ id: string; label: string; is_custom?: boolean 
   { id: "korea", label: "Korean Peninsula" },
   { id: "indo_pacific", label: "Taiwan & Indo-Pacific" },
   { id: "africa_other", label: "Sudan / Red Sea" },
-  { id: "americas_latam", label: "Americas & LatAm" },
+  { id: "americas_latam", label: "Americas & Caribbean" },
   { id: "us_domestic", label: "US Domestic" },
-  { id: "global", label: "Global Overview" },
 ];
 
 export const TheatersPage: React.FC<Props> = ({
@@ -169,12 +168,9 @@ export const TheatersPage: React.FC<Props> = ({
             <div className="px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-1.5">
                 {(theaterList.length > 0
-                  ? [
-                      ...theaterList
-                        .filter((t) => t.id !== "global")
-                        .map((t) => ({ id: t.id, label: t.short_name || t.name, is_custom: Boolean(t.is_custom) })),
-                      { id: "global", label: "Global Overview", is_custom: false },
-                    ]
+                  ? theaterList
+                      .filter((t) => t.id !== "global")
+                      .map((t) => ({ id: t.id, label: t.short_name || t.name, is_custom: Boolean(t.is_custom) }))
                   : FALLBACK_THEATERS
                 ).map((t) => (
                   <button

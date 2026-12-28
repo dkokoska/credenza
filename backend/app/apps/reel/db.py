@@ -699,7 +699,10 @@ def upsert_video(conn: sqlite3.Connection, video: Dict[str, Any], commit: bool =
             thumbnail_url = COALESCE(NULLIF(excluded.thumbnail_url, ''), reel_videos.thumbnail_url),
             published_at = COALESCE(excluded.published_at, reel_videos.published_at),
             duration_sec = COALESCE(excluded.duration_sec, reel_videos.duration_sec),
-            is_short = CASE WHEN excluded.enriched_at IS NOT NULL THEN excluded.is_short ELSE MAX(reel_videos.is_short, excluded.is_short) END,
+            is_short = CASE
+                WHEN excluded.enriched_at IS NOT NULL AND excluded.duration_sec IS NOT NULL AND excluded.duration_sec > 185 THEN 0
+                ELSE MAX(COALESCE(reel_videos.is_short, 0), COALESCE(excluded.is_short, 0))
+            END,
             live_status = CASE WHEN excluded.enriched_at IS NOT NULL THEN excluded.live_status ELSE reel_videos.live_status END,
             view_count = COALESCE(excluded.view_count, reel_videos.view_count),
             like_count = COALESCE(excluded.like_count, reel_videos.like_count),

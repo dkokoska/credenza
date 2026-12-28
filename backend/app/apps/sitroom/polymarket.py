@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 import sqlite3
 import threading
@@ -6,7 +6,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import requests
 
-from .theaters import classify_theater
+from .theaters import classify_theater, is_conflict_relevant
 
 GAMMA_EVENTS_URL = "https://gamma-api.polymarket.com/events"
 KALSHI_EVENTS_URL = "https://api.elections.kalshi.com/trade-api/v2/events"
@@ -20,6 +20,10 @@ _KALSHI_RELEVANCE_KWS = (
     "military", "nuclear", "conflict", "election", "treaty",
 )
 POLYMARKET_SNAPSHOT_KEY = "polymarket_markets"
+POLYMARKET_HISTORY_KEY = "polymarket_odds_history"
+ODDS_HISTORY_WINDOW_MINUTES = 75
+ODDS_HISTORY_MIN_SPACING_SECONDS = 120
+ODDS_HISTORY_MAX_POINTS = 24
 DEGRADED_TTL_SECONDS = 60
 _HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
 
@@ -95,6 +99,171 @@ def _save_polymarket_snapshot(conn: Optional[sqlite3.Connection], data: List[Dic
         conn.commit()
     except Exception:
         pass
+
+
+def _load_odds_history(conn: Optional[sqlite3.Connection]) -> List[Dict[str, Any]]:
+    if conn is None:
+        return []
+    try:
+        row = conn.execute(
+            "SELECT payload_json FROM sitroom_snapshot_cache WHERE cache_key = ?",
+            (POLYMARKET_HISTORY_KEY,),
+        ).fetchone()
+        if not row or not row["payload_json"]:
+            return []
+        data = json.loads(row["payload_json"])
+        return [e for e in data if isinstance(e, dict) and e.get("ts") and isinstance(e.get("probs"), dict)] if isinstance(data, list) else []
+    except Exception:
+        return []
+
+
+def _record_odds_history_snapshot(
+    conn: Optional[sqlite3.Connection],
+    markets: List[Dict[str, Any]],
+    now: datetime,
+) -> None:
+    if conn is None or not markets:
+        return
+    try:
+        history = _load_odds_history(conn)
+        if history:
+            last_raw = str(history[-1].get("ts") or "")
+            try:
+                last_dt = datetime.fromisoformat(last_raw.replace("Z", "+00:00"))
+                if last_dt.tzinfo is None:
+                    last_dt = last_dt.replace(tzinfo=timezone.utc)
+                if (now - last_dt).total_seconds() < ODDS_HISTORY_MIN_SPACING_SECONDS:
+                    return
+            except Exception:
+                pass
+
+        probs = {
+            str(m["id"]): float(m["yes_prob"])
+            for m in markets
+            if m.get("id") and m.get("yes_prob") is not None
+        }
+        if not probs:
+            return
+        history.append({"ts": now.isoformat(), "probs": probs})
+
+        cutoff = now - timedelta(minutes=ODDS_HISTORY_WINDOW_MINUTES)
+        pruned: List[Dict[str, Any]] = []
+        for entry in history:
+            try:
+                dt = datetime.fromisoformat(str(entry["ts"]).replace("Z", "+00:00"))
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=timezone.utc)
+                if dt >= cutoff:
+                    pruned.append(entry)
+            except Exception:
+                continue
+        if len(pruned) > ODDS_HISTORY_MAX_POINTS:
+            pruned = pruned[-ODDS_HISTORY_MAX_POINTS:]
+
+        conn.execute(
+            """
+            INSERT INTO sitroom_snapshot_cache (cache_key, payload_json, updated_at)
+            VALUES (?, ?, ?)
+            ON CONFLICT(cache_key) DO UPDATE SET
+                payload_json = excluded.payload_json,
+                updated_at = excluded.updated_at
+            """,
+            (POLYMARKET_HISTORY_KEY, json.dumps(pruned), now.isoformat()),
+        )
+        conn.commit()
+    except Exception:
+        pass
+
+
+def detect_rapid_odds_shocks(
+    conn: sqlite3.Connection,
+    *,
+    min_delta_pts: float = 10.0,
+    min_volume_24h: float = 10000.0,
+    window_minutes: int = 60,
+    now_utc: Optional[datetime] = None,
+) -> List[Dict[str, Any]]:
+    """Detect sudden geopolitical Polymarket/Kalshi probability moves inside a rolling window."""
+    snap = _load_polymarket_snapshot(conn)
+    if snap is None or not snap[1]:
+        return []
+    markets = snap[1]
+    now = now_utc or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    cutoff = now - timedelta(minutes=max(1, int(window_minutes)))
+
+    recent_history: List[Tuple[datetime, Dict[str, Any]]] = []
+    for entry in _load_odds_history(conn):
+        try:
+            dt = datetime.fromisoformat(str(entry["ts"]).replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            if dt >= cutoff and dt <= now:
+                recent_history.append((dt, entry["probs"]))
+        except Exception:
+            continue
+
+    shocks: List[Dict[str, Any]] = []
+    for m in markets:
+        if not isinstance(m, dict):
+            continue
+        mid = str(m.get("id") or "").strip()
+        if not mid:
+            continue
+        vol = _safe_float(m.get("volume_24h"), 0.0) or 0.0
+        if vol < min_volume_24h:
+            continue
+        cur_prob = _safe_float(m.get("yes_prob"))
+        if cur_prob is None:
+            continue
+        theater = str(m.get("theater") or "global")
+        blob = f"{m.get('title') or ''} {m.get('question') or ''}".strip()
+        if theater == "global" and not is_conflict_relevant(blob):
+            continue
+
+        best_delta: Optional[float] = None
+        best_prev: Optional[float] = None
+        best_elapsed: Optional[int] = None
+        for dt, probs in recent_history:
+            old_prob = _safe_float(probs.get(mid))
+            if old_prob is None:
+                continue
+            delta = round(cur_prob - old_prob, 1)
+            if abs(delta) >= min_delta_pts:
+                if best_delta is None or abs(delta) > abs(best_delta):
+                    best_delta = delta
+                    best_prev = round(old_prob, 1)
+                    best_elapsed = max(1, int(round((now - dt).total_seconds() / 60.0)))
+
+        # Cold-start fallback before >= 2 snapshots exist inside the rolling window
+        if best_delta is None and len(recent_history) < 2:
+            chg_24 = _safe_float(m.get("change_24h_pts"))
+            if chg_24 is not None and abs(chg_24) >= max(20.0, min_delta_pts * 2.0):
+                best_delta = round(chg_24, 1)
+                best_prev = round(max(0.0, min(100.0, cur_prob - chg_24)), 1)
+                best_elapsed = None
+
+        if best_delta is None or best_prev is None:
+            continue
+
+        shocks.append({
+            "market_id": mid,
+            "title": str(m.get("title") or m.get("question") or "Market"),
+            "question": str(m.get("question") or ""),
+            "theater": theater,
+            "source": str(m.get("source") or "Polymarket"),
+            "yes_prob": round(cur_prob, 1),
+            "prev_prob": best_prev,
+            "delta_pts": best_delta,
+            "elapsed_min": best_elapsed,
+            "volume_24h": round(vol, 2),
+            "url": str(m.get("url") or ""),
+            "severity": "critical" if abs(best_delta) >= 20.0 else "high",
+        })
+
+    shocks.sort(key=lambda s: (-abs(float(s["delta_pts"])), -float(s["volume_24h"])))
+    return shocks
 
 
 def get_polymarket_updated_at(conn: Optional[sqlite3.Connection]) -> Optional[str]:
@@ -358,6 +527,7 @@ def fetch_polymarket_markets(
 
         if parsed and not degraded:
             _save_polymarket_snapshot(conn, parsed, now)
+            _record_odds_history_snapshot(conn, parsed, now)
             cache_ts = now
         elif (degraded or not parsed) and stale_markets:
             parsed = list(stale_markets)

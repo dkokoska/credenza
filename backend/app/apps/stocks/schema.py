@@ -1283,6 +1283,81 @@ def get_score_deltas_7d(conn: sqlite3.Connection) -> Dict[str, float]:
     return deltas
 
 
+def get_1w_price_trajectories(
+    conn: sqlite3.Connection,
+    symbols: List[str],
+    live_prices: Dict[str, Optional[float]],
+) -> Dict[str, Tuple[List[float], Optional[float]]]:
+    """Return up to 6-point (~5 trading days -> today) sparkline + decimal 1W % change per symbol."""
+    clean_syms = sorted({str(s).upper() for s in symbols if s})
+    if not clean_syms:
+        return {}
+
+    def _safe_float(val: Any) -> Optional[float]:
+        if val is None:
+            return None
+        try:
+            return float(val)
+        except (TypeError, ValueError):
+            return None
+
+    history_by_sym: Dict[str, List[Tuple[str, float]]] = {}
+    try:
+        placeholders = ",".join("?" for _ in clean_syms)
+        rows = conn.execute(
+            f"""
+            SELECT symbol, date, price
+            FROM score_history
+            WHERE symbol IN ({placeholders})
+              AND price IS NOT NULL
+              AND price > 0
+            ORDER BY symbol ASC, date DESC
+            """,
+            clean_syms,
+        ).fetchall()
+        for r in rows:
+            sym = str(r["symbol"]).upper()
+            bucket = history_by_sym.setdefault(sym, [])
+            if len(bucket) >= 12:
+                continue
+            px = _safe_float(r["price"])
+            if px is None or px <= 0:
+                continue
+            bucket.append((str(r["date"] or "")[:10], px))
+    except Exception:
+        return {}
+
+    today_str = datetime.now(timezone.utc).date().isoformat()
+    out: Dict[str, Tuple[List[float], Optional[float]]] = {}
+    for sym in clean_syms:
+        chron = list(reversed(history_by_sym.get(sym, [])))
+        dedup: List[Tuple[str, float]] = []
+        for dt_s, px in chron:
+            if dedup and abs(px - dedup[-1][1]) < 1e-9:
+                # Keep the later date for identical holiday/weekend closes.
+                dedup[-1] = (dt_s, px)
+            else:
+                dedup.append((dt_s, px))
+
+        live_px = _safe_float(live_prices.get(sym))
+        if live_px is not None and live_px > 0:
+            if dedup and dedup[-1][0] == today_str:
+                dedup[-1] = (today_str, live_px)
+            elif (
+                not dedup
+                or abs(live_px - dedup[-1][1]) >= 1e-9
+                or len(dedup) < 2
+            ):
+                dedup.append((today_str, live_px))
+
+        pts = [round(px, 4) for _, px in dedup[-6:]]
+        chg_1w: Optional[float] = None
+        if len(pts) >= 2 and pts[0] > 0:
+            chg_1w = round((pts[-1] - pts[0]) / pts[0], 6)
+        out[sym] = (pts, chg_1w)
+    return out
+
+
 def get_cached_memo_ratings(conn: sqlite3.Connection) -> Dict[str, Dict[str, Any]]:
     """Batch-load cached AI Investment Memo ratings keyed by uppercase ticker symbol."""
     try:

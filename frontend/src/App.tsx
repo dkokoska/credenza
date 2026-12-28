@@ -41,6 +41,9 @@ const DailyBriefingPage = React.lazy(() =>
 const MetisStudioPage = React.lazy(() =>
   import("./core/pages/MetisStudioPage").then((m) => ({ default: m.MetisStudioPage }))
 );
+const MetisTotemPage = React.lazy(() =>
+  import("./core/pages/MetisTotemPage").then((m) => ({ default: m.MetisTotemPage }))
+);
 
 interface CompanionErrorBoundaryState {
   error: Error | null;
@@ -227,7 +230,7 @@ export function App() {
   }, [hash]);
 
   useEffect(() => {
-    if (route.isCompanion) {
+    if (route.isCompanion || route.isTotem) {
       document.documentElement.removeAttribute("data-credenza-theme");
       document.body.removeAttribute("data-credenza-theme");
       return;
@@ -235,7 +238,7 @@ export function App() {
     const active = previewTheme ?? uiTheme;
     document.documentElement.setAttribute("data-credenza-theme", active);
     document.body.setAttribute("data-credenza-theme", active);
-  }, [route.isCompanion, previewTheme, uiTheme]);
+  }, [route.isCompanion, route.isTotem, previewTheme, uiTheme]);
 
   const handleThemePreview = useCallback((t: CredenzaThemeId | null) => {
     setPreviewTheme(t);
@@ -277,7 +280,7 @@ export function App() {
   useEffect(() => {
     const clean = (hash || "").trim();
     const isRoot = clean === "" || clean === "#" || clean === "#/";
-    if (!isRoot || route.isSystem || route.isCompanion || route.isBriefing || route.isMetis || !route.appId) return;
+    if (!isRoot || route.isSystem || route.isCompanion || route.isTotem || route.isBriefing || route.isMetis || !route.appId) return;
     const targetEnabled = enabledApps.some((a) => a.id === route.appId);
     if (!targetEnabled && enabledApps[0]) {
       navigateHash(enabledApps[0].defaultHash);
@@ -285,10 +288,10 @@ export function App() {
   }, [hash, route, enabledApps, navigateHash]);
 
   useEffect(() => {
-    if (!route.isSystem && !route.isCompanion && !route.isBriefing && !route.isMetis && route.appId && enabledApps.some((a) => a.id === route.appId)) {
+    if (!route.isSystem && !route.isCompanion && !route.isTotem && !route.isBriefing && !route.isMetis && route.appId && enabledApps.some((a) => a.id === route.appId)) {
       setLastAppId(route.appId);
     }
-    if (!route.isSystem && !route.isCompanion && !route.isBriefing && !route.isMetis && hash) {
+    if (!route.isSystem && !route.isCompanion && !route.isTotem && !route.isBriefing && !route.isMetis && hash) {
       setLastNonSystemHash(hash);
     }
   }, [route, hash, enabledApps]);
@@ -350,12 +353,14 @@ export function App() {
       ? "The Credenza Chronicle — Front Page"
       : route.isCompanion
       ? "Credenza — Desk Companion"
+      : route.isTotem
+      ? "Metis — Desk Totem"
       : isPopout && routeManifest.id === "sidequest"
       ? "Sidequest Companion — Live Map"
       : isPopout && routeManifest.id === "reel"
       ? "Reel Popout — Credenza"
       : routeManifest.pageTitle;
-  }, [route.isSystem, route.isBriefing, route.isCompanion, isPopout, routeManifest.id, routeManifest.pageTitle]);
+  }, [route.isSystem, route.isBriefing, route.isCompanion, route.isTotem, isPopout, routeManifest.id, routeManifest.pageTitle]);
 
   const handleSwitchApp = useCallback(
     (app: AppManifest) => {
@@ -466,6 +471,21 @@ export function App() {
             fallback={<div className="py-16 text-center text-sm text-slate-400">Loading Desk Companion...</div>}
           >
             <CredenzaCompanionDeck hash={hash} onNavigateHash={navigateHash} />
+          </Suspense>
+        </CompanionErrorBoundary>
+        <SurfaceZoomHud {...surfaceZoom} />
+      </div>
+    );
+  }
+
+  if (route.isTotem) {
+    return (
+      <div className="h-screen w-screen overflow-hidden flex flex-col bg-[#060a14] text-slate-100">
+        <CompanionErrorBoundary>
+          <Suspense
+            fallback={<div className="py-16 text-center text-sm text-slate-400">Loading Metis Totem...</div>}
+          >
+            <MetisTotemPage onNavigateHash={navigateHash} />
           </Suspense>
         </CompanionErrorBoundary>
         <SurfaceZoomHud {...surfaceZoom} />

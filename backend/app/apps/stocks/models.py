@@ -1148,6 +1148,8 @@ class PortfolioHoldingItem(BaseModel):
     price: Optional[float] = None
     change: Optional[float] = None
     change_pct: Optional[float] = None
+    change_1w_pct: Optional[float] = None
+    sparkline_1w: List[float] = Field(default_factory=list)
     market_value: float
     bargain_score: Optional[int] = None
     knife_status: Optional[str] = None
@@ -1472,6 +1474,8 @@ class PreBuyItemView(BaseModel):
     price: Optional[float] = None
     change: Optional[float] = None
     change_pct: Optional[float] = None
+    change_1w_pct: Optional[float] = None
+    sparkline_1w: List[float] = Field(default_factory=list)
     sma_20: Optional[float] = None
     sma_50: Optional[float] = None
     sma_200: Optional[float] = None

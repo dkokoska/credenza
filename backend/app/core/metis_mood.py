@@ -1,4 +1,4 @@
-"""Metis Mood Engine v1 — 5 ambient moods, interrupt-budgeted heartbeat & Inner Monologue drops."""
+"""Metis Mood Engine — 6 ambient moods, interrupt-budgeted heartbeat & Inner Monologue drops."""
 
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ from .runtime_scope import is_alpha_standalone, is_briefcase_standalone
 
 logger = logging.getLogger(__name__)
 
-VALID_AMBIENT_MOODS = ("lively", "calm", "war_room", "socratic", "silent")
+VALID_AMBIENT_MOODS = ("lively", "calm", "war_room", "socratic", "radio_dj", "silent")
 _MD_CLEAN_RE = re.compile(r"[`*_#>~]+")
 _MULTI_SPACE_RE = re.compile(r"\s+")
 
@@ -59,6 +59,15 @@ MOOD_CATALOG: List[Dict[str, Any]] = [
         "accent": "violet",
         "cooldown_minutes": 35,
         "tts_speed_mult": 0.97,
+        "auto_speak": True,
+    },
+    {
+        "id": "radio_dj",
+        "label": "Radio DJ",
+        "tagline": "Spotify FM host · ducks music every 3 songs",
+        "accent": "emerald",
+        "cooldown_minutes": 8,
+        "tts_speed_mult": 1.03,
         "auto_speak": True,
     },
     {
@@ -401,7 +410,7 @@ def _find_latest_youtube(
                         "stance": str(r["stance"] or "").strip(),
                         "summary": str(r["summary"] or "").strip(),
                         "ts": str(r["analyzed_at"] or ""),
-                        "action_hash": "#/youtube",
+                        "action_hash": f"#/reel/watch/{vid}" if (not is_alpha_standalone() and not is_briefcase_standalone()) else "#/youtube",
                         "dedup_key": dk,
                     }
                 )
@@ -430,7 +439,7 @@ def _find_latest_youtube(
                         "stance": "",
                         "summary": "",
                         "ts": str(r["analyzed_at"] or ""),
-                        "action_hash": "#/sitroom/video",
+                        "action_hash": f"#/reel/watch/{vid}" if (not is_alpha_standalone() and not is_briefcase_standalone()) else "#/sitroom/video",
                         "dedup_key": dk,
                     }
                 )
@@ -847,11 +856,172 @@ def _pick_socratic_drop(
     }
 
 
+def _eastern_time_label(now_utc: Optional[datetime] = None) -> str:
+    eff = now_utc or _now_utc()
+    if eff.tzinfo is None:
+        eff = eff.replace(tzinfo=timezone.utc)
+    try:
+        local = eff.astimezone(ZoneInfo("America/New_York"))
+    except Exception:
+        local = eff.astimezone(timezone(timedelta(hours=-5)))
+    return local.strftime("%I:%M %p ET").lstrip("0")
+
+
+def _pick_radio_dj_drop(
+    conn: sqlite3.Connection,
+    *,
+    recent_keys: set[str],
+    alpha_unlocked: bool,
+    now_utc: datetime,
+    track_hint: Optional[Dict[str, Any]] = None,
+    force: bool = False,
+) -> Optional[Dict[str, Any]]:
+    """Build a crisp ~12s FM radio DJ break between Spotify songs."""
+    track_name = ""
+    artists = ""
+    album_name = ""
+
+    if isinstance(track_hint, dict):
+        track_name = _clean_text(track_hint.get("name") or "", 100)
+        artists = _clean_text(track_hint.get("artists") or "", 100)
+        album_name = _clean_text(track_hint.get("album") or track_hint.get("album_name") or "", 100)
+
+    if not track_name:
+        try:
+            from .spotify_client import fetch_player_state
+
+            player = fetch_player_state(force=False)
+            item = player.get("item") if isinstance(player, dict) else None
+            is_playing = bool(player.get("is_playing")) if isinstance(player, dict) else False
+            if isinstance(item, dict) and (is_playing or force):
+                track_name = _clean_text(item.get("name") or "", 100)
+                artists = _clean_text(item.get("artists") or "", 100)
+                album_name = _clean_text(item.get("album_name") or "", 100)
+        except Exception as exc:
+            logger.debug("Radio DJ Spotify lookup failed: %s", exc)
+
+    if not track_name and not force:
+        return None
+
+    time_label = _eastern_time_label(now_utc)
+    weather_bit = ""
+    try:
+        from .desk_weather import get_desk_weather
+
+        w = get_desk_weather(auto_location=True, force=False)
+        if w is not None:
+            temp_f = getattr(w, "temp_f", None)
+            cond = getattr(w, "condition", "")
+            loc = getattr(w, "location_label", "")
+            if isinstance(w, dict):
+                temp_f = w.get("temp_f")
+                cond = w.get("condition") or ""
+                loc = w.get("location_label") or ""
+            if temp_f is not None:
+                loc_clean = _clean_text(loc.split(",")[0] if loc else "", 32)
+                cond_clean = _clean_text(cond, 32)
+                where = f" in {loc_clean}" if loc_clean else ""
+                weather_bit = f"{round(float(temp_f))}°F and {cond_clean.lower()}{where}" if cond_clean else f"{round(float(temp_f))}°F{where}"
+    except Exception as exc:
+        logger.debug("Radio DJ weather lookup failed: %s", exc)
+
+    # Optional single highlight: YouTube or stock mover (>= 2.0%), respecting Alpha lock
+    highlight_text = ""
+    action_hash = ""
+    debate_hash = ""
+    mv = _find_stock_mover(
+        conn,
+        min_abs_pct=2.0,
+        alpha_unlocked=alpha_unlocked,
+        recent_keys=recent_keys,
+        allow_seen=True,
+    )
+    yt = _find_latest_youtube(conn, recent_keys=recent_keys, allow_seen=True)
+    if yt and (not mv or (f"dj_yt:{yt['video_id']}" not in recent_keys)):
+        ch = _clean_text(yt["channel"], 40)
+        ti = _clean_text(yt["title"], 75)
+        highlight_text = f"Fresh YouTube drop from {ch}: {ti}."
+        action_hash = str(yt.get("action_hash") or "")
+    elif mv:
+        sym = str(mv["symbol"]).upper()
+        chg = float(mv["change_pct"])
+        direction = "up" if chg >= 0 else "down"
+        highlight_text = f"On the tape, {sym} is {direction} {abs(chg):.1f} percent."
+        action_hash = f"#/stock/{sym}"
+        debate_headline = f"{sym} {direction} {abs(chg):.1f}% (${float(mv['price']):.2f})"
+        debate_hash = (
+            f"#/metis?tab=debate&mode=stock&symbol={urllib.parse.quote(sym)}"
+            f"&name={urllib.parse.quote(str(mv.get('name') or sym))}"
+            f"&topic={urllib.parse.quote(debate_headline)}"
+        )
+
+    track_desc = f"{track_name} by {artists}" if artists else (track_name or "your Observatory playlist")
+    if album_name and track_name:
+        track_desc = f"{track_desc} (album: {album_name})"
+
+    fallback_headline = f"On air · {track_name} — {artists}" if (track_name and artists) else (
+        f"On air · {track_name}" if track_name else f"Observatory FM · {time_label}"
+    )
+    weather_spoken = f", currently {weather_bit}" if weather_bit else ""
+    hl_spoken = f" {highlight_text}" if highlight_text else ""
+    fallback_spoken = (
+        f"You're tuned to Observatory FM. That's {track_name}"
+        + (f" from {artists}" if artists else "")
+        + f". It's {time_label}{weather_spoken}.{hl_spoken} Back to the music."
+    ) if track_name else (
+        f"You're tuned to Observatory FM. It's {time_label}{weather_spoken}.{hl_spoken} Spinning on when you hit play."
+    )
+
+    headline = fallback_headline
+    spoken_text = fallback_spoken
+    try:
+        ctx_lines = [
+            f"Now playing: {track_desc}",
+            f"Local time: {time_label}",
+        ]
+        if weather_bit:
+            ctx_lines.append(f"Weather: {weather_bit}")
+        if highlight_text:
+            ctx_lines.append(f"Highlight: {highlight_text}")
+        llm_prompt = (
+            "You are Metis hosting a warm, ultra-crisp late-night FM radio station called Observatory FM.\n"
+            "Write a ~12-second between-song radio break mentioning the song (with one light music detail or vibe if known), "
+            "the time/weather if provided, and optionally the highlight. End by smoothly tossing back to the music.\n"
+            "Context:\n" + "\n".join(ctx_lines) + "\n\n"
+            "Rules: 28 to 48 natural spoken words, zero markdown, zero emojis, zero hashtags.\n"
+            'Return STRICT JSON: {"headline": "<=100 chars>", "spoken_text": "<28-48 words>"}'
+        )
+        api_key = resolve_gemini_api_key(conn)
+        try:
+            parsed = call_gemini_json(api_key, llm_prompt, temperature=0.72, timeout=20)
+        except Exception:
+            parsed, _ = call_local_loaded_json(conn, llm_prompt, temperature=0.72, timeout=20)
+        cand_h = _clean_text(parsed.get("headline") or "", 100)
+        cand_s = _clean_text(parsed.get("spoken_text") or "", 320)
+        if cand_s and len(cand_s.split()) >= 10:
+            spoken_text = cand_s
+            headline = cand_h or fallback_headline
+    except Exception as exc:
+        logger.debug("Radio DJ LLM fallback used: %s", exc)
+
+    dedup_slug = re.sub(r"[^a-z0-9]+", "-", f"{track_name}-{artists}".lower()).strip("-")[:60] or time_label.replace(" ", "")
+    return {
+        "kind": "radio_dj",
+        "headline": headline,
+        "spoken_text": spoken_text,
+        "dedup_key": f"dj:{dedup_slug}",
+        "action_hash": action_hash,
+        "debate_hash": debate_hash,
+        "chime_kind": "mood_radio_dj",
+    }
+
+
 def evaluate_mood_heartbeat(
     conn: sqlite3.Connection,
     *,
     force: bool = False,
     mood_override: Optional[str] = None,
+    track_hint: Optional[Dict[str, Any]] = None,
     now_utc: Optional[datetime] = None,
     rng: Optional[random.Random] = None,
 ) -> Dict[str, Any]:
@@ -895,6 +1065,15 @@ def evaluate_mood_heartbeat(
         candidate = _pick_war_room_drop(conn, recent_keys=recent_keys, alpha_unlocked=alpha_unlocked, force=force)
     elif mood == "socratic":
         candidate = _pick_socratic_drop(conn, recent_keys=recent_keys, alpha_unlocked=alpha_unlocked)
+    elif mood == "radio_dj":
+        candidate = _pick_radio_dj_drop(
+            conn,
+            recent_keys=recent_keys,
+            alpha_unlocked=alpha_unlocked,
+            now_utc=eff_now,
+            track_hint=track_hint,
+            force=force,
+        )
     else:  # silent
         candidate = _pick_lively_drop(conn, recent_keys=recent_keys, alpha_unlocked=alpha_unlocked, force=False)
         if not candidate:

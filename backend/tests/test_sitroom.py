@@ -97,7 +97,10 @@ def test_sitroom_schema_seeds_defaults(sitroom_client):
     r_feeds = client.get("/api/sitroom/rss-feeds")
     assert r_feeds.status_code == 200
     feeds = r_feeds.json()
-    assert len(feeds) == 29
+    assert len(feeds) == 36
+    assert any("Google News: Breaking Strikes (1h)" == f["name"] for f in feeds)
+    assert any("Google News: Americas & Caribbean" == f["name"] for f in feeds)
+    assert any("Reuters World (RSSHub)" == f["name"] for f in feeds)
     assert any("38 North" == f["name"] for f in feeds)
     assert any("Ukrainska Pravda" == f["name"] for f in feeds)
     assert any("Times of Israel" == f["name"] for f in feeds)
@@ -3656,6 +3659,52 @@ def test_convergence_alerts_and_welford_baseline_persistence(sitroom_client):
         conn.close()
 
 
+def test_convergence_excludes_acled_and_flat_warmed_streams(sitroom_client):
+    import json
+    from datetime import datetime, timezone
+
+    from app.apps.sitroom import convergence
+    from app.core import database
+
+    db_file, _client = sitroom_client
+    conn = database.get_connection(db_file)
+    now = datetime.now(timezone.utc).isoformat()
+    try:
+        # Insert heavy ACLED rows + a flat warmed baseline (sample_count=10, m2=0.0, mean=50.0)
+        conn.execute(
+            """
+            INSERT INTO sitroom_acled_weekly (dataset_slug, week, country, admin1, theater, events, fatalities, imported_at)
+            VALUES ('latin_america', ?, 'Cuba', 'Havana', 'americas_latam', 500, 10, ?)
+            """,
+            (datetime.now(timezone.utc).date().isoformat(), now),
+        )
+        conn.execute(
+            """
+            INSERT INTO sitroom_signal_baselines (theater, stream_key, sample_count, mean, m2, last_value, last_updated_at)
+            VALUES ('americas_latam', 'hazards', 10, 50.0, 0.0, 50.0, ?)
+            """,
+            (now,),
+        )
+        conn.execute(
+            "INSERT OR REPLACE INTO sitroom_snapshot_cache (cache_key, payload_json, updated_at) VALUES (?, ?, ?)",
+            (
+                "telemetry:hazards",
+                json.dumps({"hazards": [{"theater": "americas_latam"} for _ in range(50)], "updated_at": now}),
+                now,
+            ),
+        )
+        conn.commit()
+
+        assert "acled_events" not in convergence._STREAM_SPECS
+        matrix = convergence._collect_cached_stream_values(conn, ["americas_latam"])
+        assert "acled_events" not in matrix["americas_latam"]
+
+        res = convergence.compute_convergence_alerts(conn, theater="americas_latam", update_baselines=False)
+        assert res["alerts"] == []
+    finally:
+        conn.close()
+
+
 def test_cluster_brief_cached_and_map_30d_window(sitroom_client, monkeypatch):
     from app.apps.sitroom import ai_brief
 
@@ -3784,6 +3833,269 @@ def test_sitroom_opml_export_and_import_with_ssrf_guard(sitroom_client):
     assert r_imp2.status_code == 200
     assert r_imp2.json()["added"] == 0
     assert r_imp2.json()["skipped"] == 1
+
+
+def test_sitroom_classify_and_geocode_v2_precision_and_reactor_stripping():
+    from app.apps.sitroom import theaters
+
+    # 1. Caribbean drug-boat strike (formerly mis-tagged indo_pacific / pinned to Taiwan)
+    th1, geo1 = theaters.classify_and_geocode_article(
+        "2 Killed in Strike on Alleged Drug Boat",
+        "U.S. forces with Joint Task Force Western Hemisphere struck a go-fast vessel suspected of drug trafficking on Tuesday, in the fourth strike in a week.",
+        default_theater="global",
+    )
+    assert th1 == "americas_latam"
+    assert geo1 is not None
+    assert geo1[0] > 0 and geo1[1] < -60  # Western Hemisphere / Caribbean, NOT Taiwan
+    assert geo1[3] == "exact"
+
+    # 2. Overseas US strike on Havana must NOT be hijacked by us_domestic / Pentagon
+    th2, geo2 = theaters.classify_and_geocode_article(
+        "U.S. F-35s Strike Cuban Drone Facilities in Havana, Officials Say",
+        "Pentagon officials confirmed the overnight operation.",
+        default_theater="global",
+    )
+    assert th2 == "americas_latam"
+    assert geo2 is not None
+    assert geo2[2] == "Havana, Cuba"
+    assert geo2[3] == "exact"
+
+    # 3. Diplomatic commentator prefix ("Kremlin calls...") must NOT hijack theater to ukraine
+    th3, geo3 = theaters.classify_and_geocode_article(
+        "Kremlin calls US strike on Cuba 'unprovoked aggression'",
+        "Moscow condemned the attack.",
+        default_theater="global",
+    )
+    assert th3 == "americas_latam"
+    assert geo3 is not None
+    assert geo3[2] == "Cuba"
+    assert geo3[3] == "country"
+
+    # 4. Occupied Palestinian Territory -> iran_me (NOT africa_other)
+    th4, geo4 = theaters.classify_and_geocode_article(
+        "Occupied Palestinian Territory Emergency Response Activity Update",
+        "Humanitarian operations continue across the region.",
+        default_theater="global",
+    )
+    assert th4 == "iran_me"
+    assert geo4 is not None
+    assert geo4[2] == "Palestinian Territories"
+
+    # 5. Un-geocoded feed-default fallback must NOT fabricate a centroid pin
+    th5, geo5 = theaters.classify_and_geocode_article(
+        "Routine naval budget hearing",
+        "Lawmakers reviewed maintenance schedules.",
+        default_theater="indo_pacific",
+    )
+    assert th5 == "indo_pacific"
+    assert geo5 is None
+
+    # 6. High-confidence regional match with no specific city -> region_approx
+    th6, geo6 = theaters.classify_and_geocode_article(
+        "Cartel clashes intensify across South America",
+        "Regional security forces increased patrols.",
+        default_theater="global",
+    )
+    assert th6 == "americas_latam"
+    assert geo6 is not None
+    assert geo6[3] == "region_approx"
+
+
+def test_sitroom_odds_shock_convergence_quiet_flash_and_rsshub_skip(sitroom_client, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    import json
+    from app.apps.sitroom import convergence, intel, polymarket
+    from app.core import metis_agent, metis_db, metis_telegram
+    from app.core.database import get_connection
+
+    now = datetime(2026, 12, 28, 4, 0, tzinfo=timezone.utc)  # 23:00 ET (quiet hours)
+    earlier = now - timedelta(minutes=25)
+    conn = get_connection()
+    try:
+        # 1. Rapid odds-shock detector
+        markets = [
+            {
+                "id": "mkt-cuba",
+                "title": "US military strike on Cuba this week?",
+                "question": "Will the US strike Cuba?",
+                "theater": "americas_latam",
+                "source": "Polymarket",
+                "yes_prob": 42.0,
+                "change_24h_pts": 18.0,
+                "volume_24h": 45000.0,
+                "url": "https://polymarket.com/event/cuba",
+            },
+            {
+                "id": "mkt-thin",
+                "title": "Thin strike market",
+                "question": "Thin market",
+                "theater": "iran_me",
+                "source": "Polymarket",
+                "yes_prob": 60.0,
+                "change_24h_pts": 25.0,
+                "volume_24h": 2500.0,  # below $10K
+                "url": "https://polymarket.com/event/thin",
+            },
+            {
+                "id": "mkt-drift",
+                "title": "Slow drift Iran talks?",
+                "question": "Slow drift",
+                "theater": "iran_me",
+                "source": "Polymarket",
+                "yes_prob": 35.0,
+                "change_24h_pts": 5.0,
+                "volume_24h": 80000.0,
+                "url": "https://polymarket.com/event/drift",
+            },
+            {
+                "id": "mkt-sports",
+                "title": "Will team win championship?",
+                "question": "NBA finals winner",
+                "theater": "global",
+                "source": "Polymarket",
+                "yes_prob": 70.0,
+                "change_24h_pts": 30.0,
+                "volume_24h": 120000.0,
+                "url": "https://polymarket.com/event/sports",
+            },
+        ]
+        conn.execute(
+            "INSERT OR REPLACE INTO sitroom_snapshot_cache (cache_key, payload_json, updated_at) VALUES (?, ?, ?)",
+            ("polymarket_markets", json.dumps(markets), now.isoformat()),
+        )
+        history = [
+            {
+                "ts": earlier.isoformat(),
+                "probs": {
+                    "mkt-cuba": 28.0,   # +14 pts in 25m -> SHOULD TRIGGER
+                    "mkt-thin": 30.0,   # below $10K -> ignore
+                    "mkt-drift": 31.0,  # +4 pts -> ignore
+                    "mkt-sports": 40.0, # non-geopolitical -> ignore
+                },
+            }
+        ]
+        conn.execute(
+            "INSERT OR REPLACE INTO sitroom_snapshot_cache (cache_key, payload_json, updated_at) VALUES (?, ?, ?)",
+            (polymarket.POLYMARKET_HISTORY_KEY, json.dumps(history), earlier.isoformat()),
+        )
+        conn.commit()
+
+        shocks = polymarket.detect_rapid_odds_shocks(
+            conn, min_delta_pts=10.0, min_volume_24h=10000.0, window_minutes=60, now_utc=now
+        )
+        assert [s["market_id"] for s in shocks] == ["mkt-cuba"]
+        assert shocks[0]["delta_pts"] == 14.0
+        assert shocks[0]["elapsed_min"] == 25
+
+        # 2. Convergence reads polymarket_markets snapshot key
+        matrix = convergence._collect_cached_stream_values(conn, ["americas_latam", "iran_me"])
+        assert matrix["americas_latam"]["polymarket_peak"] == 42.0
+        assert matrix["iran_me"]["polymarket_peak"] == 60.0
+
+        # 3. Tiered quiet hours helper
+        sample_nudges = [
+            {"category": "sports_live", "severity": "normal", "title": "Game", "body": "x"},
+            {"category": "sitroom_odds_shock", "severity": "high", "title": "Shock", "body": "x"},
+            {"category": "sitroom_convergence", "severity": "high", "title": "Conv", "body": "x"},
+        ]
+        s_list, s_silent = metis_telegram.select_telegram_nudges_with_mode(
+            sample_nudges, {"telegram_enabled": True, "quiet_hours_flash_mode": "silent"}, quiet=True
+        )
+        assert {n["category"] for n in s_list} == {"sitroom_odds_shock", "sitroom_convergence"}
+        assert s_silent is True
+
+        a_list, a_silent = metis_telegram.select_telegram_nudges_with_mode(
+            sample_nudges, {"telegram_enabled": True, "quiet_hours_flash_mode": "audible"}, quiet=True
+        )
+        assert len(a_list) == 2 and a_silent is False
+
+        b_list, _ = metis_telegram.select_telegram_nudges_with_mode(
+            sample_nudges, {"telegram_enabled": True, "quiet_hours_flash_mode": "block"}, quiet=True
+        )
+        assert b_list == []
+
+        # 4. Pulse during quiet hours delivers silent flash push for odds shock
+        pushed: list[tuple[str, bool]] = []
+        monkeypatch.setattr(
+            metis_agent,
+            "send_telegram_push",
+            lambda _c, text, silent=False: pushed.append((text, silent)),
+        )
+        metis_db.save_metis_config(
+            conn,
+            {
+                "enabled": True,
+                "telegram_enabled": True,
+                "telegram_bot_token": "tok",
+                "telegram_allowed_chat_id": "123",
+                "quiet_hours_enabled": True,
+                "quiet_hours_start": 22,
+                "quiet_hours_end": 7,
+                "quiet_hours_flash_mode": "silent",
+            },
+        )
+        pulse = metis_agent.run_metis_proactive_pulse(conn, now_utc=now)
+        assert pulse["quiet_hours"] is True
+        assert any(n["category"] == "sitroom_odds_shock" for n in pulse["nudges"])
+        assert len(pushed) == 1 and pushed[0][1] is True
+        assert "Odds Shock" in pushed[0][0]
+
+        # 5. rsshub:// feeds skip cleanly when ATLAS_SCRAPER_URL unset or in testing mode
+        items, deg = intel._fetch_single_rss_feed(
+            {"id": 999, "name": "Reuters World (RSSHub)", "url": "rsshub://reuters/world", "theater": "global", "category": "wire"}
+        )
+        assert items == []
+        assert deg is False
+    finally:
+        conn.close()
+
+
+def test_sitroom_emerging_theaters_filter_overlapping_builtin_regions(sitroom_client, monkeypatch):
+    from app.apps.sitroom import ai_brief
+    from app.core.database import get_connection
+
+    monkeypatch.setattr(ai_brief, "fetch_osint_news", lambda *a, **kw: ([], [], False))
+    monkeypatch.setattr(
+        ai_brief,
+        "call_local_loaded_json",
+        lambda *a, **kw: (
+            {
+                "clusters": [],
+                "watch_triage": [],
+                "emerging_theaters": [
+                    {
+                        "suggested_id": "cuba_tensions",
+                        "name": "Cuba Tensions",
+                        "short_name": "Cuba",
+                        "keywords": ["Cuba", "Havana", "Guantanamo"],
+                    },
+                    {
+                        "suggested_id": "scs_maritime",
+                        "name": "South China Sea Maritime Tensions",
+                        "short_name": "SCS",
+                        "keywords": ["South China Sea", "Spratly"],
+                    },
+                    {
+                        "suggested_id": "arctic_corridor",
+                        "name": "Arctic Shipping Corridor",
+                        "short_name": "Arctic",
+                        "keywords": ["Arctic", "Svalbard", "icebreaker"],
+                    },
+                ],
+            },
+            "local:test",
+        ),
+    )
+
+    conn = get_connection()
+    try:
+        triage = ai_brief.run_local_osint_triage(conn, force=True)
+        names = [e["name"] for e in triage["emerging_theaters"]]
+        assert names == ["Arctic Shipping Corridor"]
+    finally:
+        conn.close()
+
+
 
 
 

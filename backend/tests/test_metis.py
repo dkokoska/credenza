@@ -1420,6 +1420,19 @@ def test_metis_tool_pruning_compact_outputs_thinking_timings_and_sse_stream(meti
             yield {"type": "done", "text": "Hello from stream.", "model": "gemini-stream-test"}
 
         monkeypatch.setattr(metis_agent, "stream_gemini_text_turn", fake_stream_turn)
+
+        def fake_stream_tool_turn(api_key, *, contents, **kw):
+            yield {"type": "delta", "text": "Hello "}
+            yield {"type": "delta", "text": "from tool stream."}
+            yield {
+                "type": "turn",
+                "content": {"role": "model", "parts": [{"text": "Hello from tool stream."}]},
+                "function_calls": [],
+                "text": "Hello from tool stream.",
+                "model": "gemini-stream-test",
+            }
+
+        monkeypatch.setattr(metis_agent, "stream_gemini_tool_turn", fake_stream_tool_turn)
         with client.stream(
             "POST",
             "/api/metis/chat/stream",
@@ -2061,6 +2074,97 @@ def test_metis_chef_hopper_and_wayfinder_bucket_tools(metis_client, tmp_path, mo
         )
         assert bucket_res["bucket_ideas_count"] >= 1
         assert any(b["title"] == "Kyoto Cherry Blossoms" for b in bucket_res["bucket_ideas"])
+    finally:
+        conn.close()
+
+
+def test_local_reasoning_effort_and_streaming_tool_turn(monkeypatch):
+    from app.core import llm
+
+    assert llm._local_reasoning_effort("LOW") == "none"
+    assert llm._local_reasoning_effort("MINIMAL") == "none"
+    assert llm._local_reasoning_effort("none") == "none"
+    assert llm._local_reasoning_effort(None) is None
+    assert llm._local_reasoning_effort("HIGH") is None
+
+    captured_payloads: List[Dict[str, Any]] = []
+
+    class _FakeStreamResp:
+        def __init__(self, lines: List[bytes], status_code: int = 200):
+            self._lines = lines
+            self.status_code = status_code
+            self.text = ""
+            self.encoding = "utf-8"
+
+        def iter_lines(self, decode_unicode: bool = False):
+            for ln in self._lines:
+                yield ln
+
+    def _make_fake_post(lines: List[bytes]):
+        def _fake_post(url, json=None, timeout=None, stream=False):
+            captured_payloads.append(dict(json or {}))
+            return _FakeStreamResp(lines)
+
+        return _fake_post
+
+    text_lines = [
+        b'data: {"choices":[{"delta":{"content":"<think>hmm</think>Quick "}}]}',
+        b'data: {"choices":[{"delta":{"content":"answer."}}]}',
+        b"data: [DONE]",
+    ]
+    monkeypatch.setattr(llm.requests, "post", _make_fake_post(text_lines))
+    evs_text = list(
+        llm._stream_local_llm_tool_turn(
+            "http://127.0.0.1:11434",
+            "gemma4:26b",
+            contents=[{"role": "user", "parts": [{"text": "hi"}]}],
+            function_declarations=[{"name": "ping", "description": "ping", "parameters": {"type": "object", "properties": {}}}],
+            thinking_level="LOW",
+        )
+    )
+    assert captured_payloads[-1]["reasoning_effort"] == "none"
+    assert captured_payloads[-1]["stream"] is True
+    assert "".join(e["text"] for e in evs_text if e["type"] == "delta") == "Quick answer."
+    turn_text = next(e for e in evs_text if e["type"] == "turn")
+    assert turn_text["function_calls"] == []
+    assert turn_text["text"] == "Quick answer."
+
+    tc_lines = [
+        b'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"get_w","arguments":"{\\"city\\":"}}]}}]}',
+        b'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"eather","arguments":"\\"Chicago\\"}"}}]}}]}',
+        b"data: [DONE]",
+    ]
+    monkeypatch.setattr(llm.requests, "post", _make_fake_post(tc_lines))
+    evs_tc = list(
+        llm._stream_local_llm_tool_turn(
+            "http://127.0.0.1:11434",
+            "gemma4:26b",
+            contents=[{"role": "user", "parts": [{"text": "weather"}]}],
+            function_declarations=[{"name": "get_weather", "description": "w", "parameters": {"type": "object", "properties": {"city": {"type": "string"}}}}],
+            thinking_level="LOW",
+        )
+    )
+    assert not any(e["type"] == "delta" for e in evs_tc)
+    turn_tc = next(e for e in evs_tc if e["type"] == "turn")
+    assert turn_tc["function_calls"] == [{"name": "get_weather", "args": {"city": "Chicago"}}]
+
+
+def test_metis_system_instruction_kv_cache_order(metis_client):
+    from app.core import metis_agent
+
+    core_db, _, _ = metis_client
+    conn = database.get_connection(core_db)
+    try:
+        prompt = metis_agent.build_metis_system_instruction(
+            conn,
+            active_context={"active_app": "metis"},
+            voice_mode=False,
+            reply_style="crisp",
+            user_message="quick check",
+        )
+        assert "LONG-TERM MENTOR MEMORIES (PINNED CORE):" in prompt
+        assert "DESK TIMER:" in prompt
+        assert prompt.index("LONG-TERM MENTOR MEMORIES (PINNED CORE):") < prompt.index("DESK TIMER:")
     finally:
         conn.close()
 

@@ -3,30 +3,41 @@ import {
   Bell,
   Bookmark,
   Check,
+  ChevronDown,
+  ChevronRight,
   ExternalLink,
+  Headphones,
   ListTodo,
+  Mail,
   MessageSquare,
+  PictureInPicture2,
   Plus,
   Scale,
   ShieldCheck,
   Sparkles,
+  StickyNote,
   Sun,
   Trash2,
   X,
 } from "lucide-react";
 import { MetisWorkspacePanel, type MetisTab } from "../components/MetisWorkspacePanel";
+import { MetisCoWatchRail } from "../components/MetisCoWatchRail";
 import { MetisMoodBar } from "../components/MetisMoodBar";
 import { MetisAstrolabeOrb, MetisPortraitStage, type MetisMood } from "../components/MetisPresence";
 import { DebateOpponentStage } from "../desk/DebateOpponentStage";
 import { DESK_THEMES } from "../desk/deskThemes";
 import { metisApi } from "../metis/api";
 import { parseDebatePrefillFromHash } from "../metis/debateHash";
+import { useMetisCoWatch } from "../metis/useMetisCoWatch";
 import { useMetisController } from "../metis/useMetisController";
 import { useMetisMoodEngine } from "../metis/useMetisMoodEngine";
 import type {
   DebatePrefill,
   DebateStageState,
+  MetisBroadcastShowId,
+  MetisNoonerEdition,
   MetisNoonerLatestResponse,
+  MetisShowEdition,
   MetisTask,
 } from "../metis/types";
 
@@ -40,21 +51,25 @@ interface Props {
 }
 
 const VALID_TABS = new Set<MetisTab>(["chat", "nooner", "debate", "tasks", "arcade", "memory", "comms"]);
+const VALID_SHOWS = new Set<MetisBroadcastShowId>(["nooner", "nightcap", "roundtable", "collector"]);
 
 function parseStudioQuery(rawHash: string): {
   queryKey: string;
   tab: MetisTab | null;
+  showId: MetisBroadcastShowId | null;
   debatePrefill: Omit<DebatePrefill, "seq"> | null;
 } {
   const qIdx = (rawHash || "").indexOf("?");
-  if (qIdx < 0) return { queryKey: "", tab: null, debatePrefill: null };
+  if (qIdx < 0) return { queryKey: "", tab: null, showId: null, debatePrefill: null };
   const qs = rawHash.slice(qIdx + 1);
   const params = new URLSearchParams(qs);
   const rawTab = (params.get("tab") || "").trim().toLowerCase() as MetisTab;
   const tab = VALID_TABS.has(rawTab) ? rawTab : null;
+  const rawShow = (params.get("show") || "").trim().toLowerCase() as MetisBroadcastShowId;
+  const showId = VALID_SHOWS.has(rawShow) ? rawShow : null;
   const debatePrefill = parseDebatePrefillFromHash(rawHash);
 
-  return { queryKey: qs, tab: debatePrefill ? "debate" : tab, debatePrefill };
+  return { queryKey: qs, tab: debatePrefill ? "debate" : showId ? "nooner" : tab, showId, debatePrefill };
 }
 
 function fmtDuration(sec?: number): string {
@@ -67,13 +82,25 @@ export const MetisStudioPage: React.FC<Props> = ({ hash, onNavigateHash }) => {
   const theme = DESK_THEMES.midnight;
   const [studioTab, setStudioTab] = useState<MetisTab>("chat");
   const [requestedTab, setRequestedTab] = useState<{ tab: MetisTab; seq: number } | null>(null);
+  const [requestedShow, setRequestedShow] = useState<{ showId: MetisBroadcastShowId; seq: number } | null>(null);
+  const [activeBroadcast, setActiveBroadcast] = useState<{
+    showId: MetisBroadcastShowId;
+    showLabel: string;
+    edition: MetisShowEdition | MetisNoonerEdition | null;
+  } | null>(null);
   const [debatePrefill, setDebatePrefill] = useState<DebatePrefill | null>(null);
   const [debateStageState, setDebateStageState] = useState<DebateStageState | null>(null);
   const [rightRailOverride, setRightRailOverride] = useState(false);
-  const [contextTab, setContextTab] = useState<"pulse" | "tasks">("pulse");
+  const [contextTab, setContextTab] = useState<"pulse" | "tasks" | "cowatch">("pulse");
   const [newTaskTitle, setNewTaskTitle] = useState("");
   const [addingTask, setAddingTask] = useState(false);
   const [noonerLatest, setNoonerLatest] = useState<MetisNoonerLatestResponse | null>(null);
+  const [memoriesOpen, setMemoriesOpen] = useState(false);
+  const [padDraft, setPadDraft] = useState("");
+  const [padDirty, setPadDirty] = useState(false);
+  const [padSaving, setPadSaving] = useState(false);
+  const [padSavedToast, setPadSavedToast] = useState(false);
+  const [memBusyId, setMemBusyId] = useState<number | null>(null);
 
   const [avatarMode, setAvatarMode] = useState<"3d" | "portrait" | "orb" | "hybrid">("3d");
   const [vrmVersion, setVrmVersion] = useState(0);
@@ -99,6 +126,23 @@ export const MetisStudioPage: React.FC<Props> = ({ hash, onNavigateHash }) => {
       controller.liveStatus !== "idle" ||
       controller.chatLoading,
   });
+
+  const cowatch = useMetisCoWatch({
+    controller,
+    isBusy:
+      Boolean(debateStageState?.active) ||
+      controller.liveStatus !== "idle",
+  });
+
+  // Auto-switch right rail to Co-Watch when tab listening starts
+  const prevTabListenRef = useRef(false);
+  useEffect(() => {
+    if (controller.tabListenActive && !prevTabListenRef.current) {
+      setContextTab("cowatch");
+      setRightRailOverride(true);
+    }
+    prevTabListenRef.current = controller.tabListenActive;
+  }, [controller.tabListenActive]);
 
   // Sync avatar mode with System Settings
   useEffect(() => {
@@ -139,6 +183,9 @@ export const MetisStudioPage: React.FC<Props> = ({ hash, onNavigateHash }) => {
     if (parsed.tab) {
       setRequestedTab({ tab: parsed.tab, seq });
       if (parsed.tab === "debate") setRightRailOverride(false);
+    }
+    if (parsed.showId) {
+      setRequestedShow({ showId: parsed.showId, seq });
     }
     if (parsed.debatePrefill) {
       setDebatePrefill({ seq, ...parsed.debatePrefill });
@@ -243,28 +290,86 @@ export const MetisStudioPage: React.FC<Props> = ({ hash, onNavigateHash }) => {
     }
   };
 
+  useEffect(() => {
+    if (!padDirty && controller.deskPad?.content !== undefined) {
+      setPadDraft(controller.deskPad.content);
+    }
+  }, [controller.deskPad?.content, padDirty]);
+
+  const handleSavePad = async () => {
+    if (padSaving) return;
+    const current = controller.deskPad?.content ?? "";
+    if (!padDirty && padDraft === current) return;
+    setPadSaving(true);
+    try {
+      const res = await metisApi.manageDeskPad({
+        action: "replace",
+        content: padDraft,
+        updated_by: "user",
+        emit_ui_command: true,
+      });
+      if (res?.pad) {
+        controller.setDeskPad(res.pad);
+        if (typeof BroadcastChannel !== "undefined") {
+          try {
+            const ch = new BroadcastChannel("credenza-companion");
+            ch.postMessage({ type: "desk_pad", pad: res.pad });
+            ch.close();
+          } catch {
+            // ignore
+          }
+        }
+      }
+      setPadDirty(false);
+      setPadSavedToast(true);
+      window.setTimeout(() => setPadSavedToast(false), 1800);
+    } catch {
+      // ignore transient error
+    } finally {
+      setPadSaving(false);
+    }
+  };
+
+  const pendingMemoriesCount = controller.pendingMemories.length;
+  const pulseAlertCount =
+    unreadNudges.length + pendingMemoriesCount + controller.pendingActions.length;
+
   return (
     <div className="h-[calc(100vh-3rem)] md:h-screen w-full overflow-y-auto lg:overflow-hidden bg-[#060a14] grid grid-cols-1 lg:grid-cols-12 gap-3 p-3">
       {/* LEFT COLUMN: Full-Height Metis 3D Stage + Mode Switcher */}
-      <section className="lg:col-span-3 rounded-2xl border border-slate-800/90 bg-[#060a14] p-0 flex flex-col min-h-[340px] lg:min-h-0 overflow-hidden">
+      <section className="lg:col-span-3 rounded-2xl border border-slate-800/90 bg-[#060a14] p-0 flex flex-col min-h-[340px] lg:min-h-0 overflow-visible">
         <div className="shrink-0 flex items-center justify-between gap-2 px-3 py-2 border-b border-slate-800/80 bg-[#09101d]/80">
           <div className="inline-flex items-center gap-1.5 text-xs font-bold tracking-wide text-amber-200">
             <Sparkles className="w-3.5 h-3.5 text-amber-400" />
             Metis Studio
           </div>
-          <span
-            className={`rounded-full border px-2 py-0.5 text-[10.5px] font-semibold whitespace-nowrap ${
-              currentMood === "speaking"
-                ? "bg-amber-500/20 border-amber-500/45 text-amber-200 animate-pulse"
-                : currentMood === "listening"
-                ? "bg-cyan-500/15 border-cyan-500/40 text-cyan-300"
-                : currentMood === "thinking"
-                ? "bg-violet-500/20 border-violet-500/40 text-violet-200"
-                : "border-slate-700/80 bg-slate-900/70 text-slate-400"
-            }`}
-          >
-            {statusLabel}
-          </span>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                const url = `${window.location.origin}${window.location.pathname}#/metis-totem`;
+                window.open(url, "metis-totem", "width=420,height=740,menubar=no,toolbar=no,location=no,status=no");
+              }}
+              title="Pop out minimalist Desk Totem window"
+              className="inline-flex items-center gap-1 rounded-full border border-slate-700/80 bg-slate-900/70 px-2 py-0.5 text-[10px] font-semibold text-slate-300 hover:border-amber-400/50 hover:text-amber-200 transition"
+            >
+              <PictureInPicture2 className="w-3 h-3" />
+              <span className="hidden xl:inline">Totem</span>
+            </button>
+            <span
+              className={`rounded-full border px-2 py-0.5 text-[10.5px] font-semibold whitespace-nowrap ${
+                currentMood === "speaking"
+                  ? "bg-amber-500/20 border-amber-500/45 text-amber-200 animate-pulse"
+                  : currentMood === "listening"
+                  ? "bg-cyan-500/15 border-cyan-500/40 text-cyan-300"
+                  : currentMood === "thinking"
+                  ? "bg-violet-500/20 border-violet-500/40 text-violet-200"
+                  : "border-slate-700/80 bg-slate-900/70 text-slate-400"
+              }`}
+            >
+              {statusLabel}
+            </span>
+          </div>
         </div>
 
         <div
@@ -323,6 +428,7 @@ export const MetisStudioPage: React.FC<Props> = ({ hash, onNavigateHash }) => {
         </div>
 
         <MetisMoodBar
+          dropdownMood
           engine={moodEngine}
           onNavigateHash={onNavigateHash}
           onOpenDebateHash={(dh) => {
@@ -342,9 +448,9 @@ export const MetisStudioPage: React.FC<Props> = ({ hash, onNavigateHash }) => {
             [
               { id: "chat" as const, label: "Chat", icon: MessageSquare, accent: "text-cyan-300" },
               { id: "debate" as const, label: "Debate", icon: Scale, accent: "text-rose-300" },
-              { id: "nooner" as const, label: "Nooner", icon: Sun, accent: "text-amber-300" },
-              { id: "memory" as const, label: "Memory", icon: Bell, accent: "text-amber-200" },
-              { id: "tasks" as const, label: "Tasks", icon: ListTodo, accent: "text-emerald-300" },
+              { id: "nooner" as const, label: "Shows", icon: Sun, accent: "text-amber-300" },
+              { id: "memory" as const, label: "Memory", icon: Bell, accent: "text-amber-200", badge: pendingMemoriesCount },
+              { id: "comms" as const, label: "Comms", icon: Mail, accent: "text-sky-300" },
             ]
           ).map((item) => {
             const Icon = item.icon;
@@ -354,7 +460,7 @@ export const MetisStudioPage: React.FC<Props> = ({ hash, onNavigateHash }) => {
                 key={item.id}
                 type="button"
                 onClick={() => openTab(item.id)}
-                className={`flex flex-col items-center justify-center gap-0.5 rounded-lg border py-1.5 text-[10px] font-bold transition ${
+                className={`relative flex flex-col items-center justify-center gap-0.5 rounded-lg border py-1.5 text-[10px] font-bold transition ${
                   active
                     ? "border-amber-400/50 bg-amber-500/15 text-amber-100"
                     : "border-transparent bg-slate-900/40 text-slate-400 hover:bg-slate-800/70 hover:text-slate-100"
@@ -362,6 +468,11 @@ export const MetisStudioPage: React.FC<Props> = ({ hash, onNavigateHash }) => {
               >
                 <Icon className={`w-3.5 h-3.5 ${active ? item.accent : ""}`} />
                 <span className="truncate">{item.label}</span>
+                {item.badge && item.badge > 0 ? (
+                  <span className="absolute top-0.5 right-1 rounded-full bg-amber-500/25 border border-amber-400/50 text-amber-200 px-1 text-[8.5px] leading-tight tabular-nums font-bold">
+                    {item.badge}
+                  </span>
+                ) : null}
               </button>
             );
           })}
@@ -378,6 +489,8 @@ export const MetisStudioPage: React.FC<Props> = ({ hash, onNavigateHash }) => {
           theme={theme}
           onNavigateMain={onNavigateHash}
           requestedTab={requestedTab}
+          requestedShow={requestedShow}
+          onBroadcastEditionChange={setActiveBroadcast}
           externalAvatarStage
           onActiveTabChange={setStudioTab}
           onDebateStageChange={setDebateStageState}
@@ -396,91 +509,97 @@ export const MetisStudioPage: React.FC<Props> = ({ hash, onNavigateHash }) => {
             onBack={() => setRightRailOverride(true)}
           />
         ) : studioTab === "nooner" ? (
-          <div className="flex-1 min-h-0 flex flex-col p-3.5 gap-3 overflow-y-auto">
-            <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-800/80">
-              <div className="inline-flex items-center gap-1.5 text-xs font-black uppercase tracking-wider text-amber-300">
-                <Sun className="w-3.5 h-3.5" />
-                Broadcast Rundown
-              </div>
-              {noonerLatest?.edition && (
-                <span className="text-[11px] font-semibold tabular-nums text-slate-400">
-                  {fmtDuration(noonerLatest.edition.audio_duration_sec)}
-                </span>
-              )}
-            </div>
-
-            {!noonerLatest?.edition ? (
-              <div className="text-xs text-slate-400 py-8 text-center">
-                No Nooner edition loaded yet. Generate today&apos;s broadcast in the center deck.
-              </div>
-            ) : (
-              <>
-                <div className="space-y-1">
-                  <div className="text-sm font-bold text-slate-100 leading-snug">
-                    {noonerLatest.edition.title}
+          (() => {
+            const rundownEdition = activeBroadcast?.edition ?? noonerLatest?.edition ?? null;
+            const rundownLabel = activeBroadcast?.showLabel || "Broadcast Rundown";
+            return (
+              <div className="flex-1 min-h-0 flex flex-col p-3.5 gap-3 overflow-y-auto">
+                <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-800/80">
+                  <div className="inline-flex items-center gap-1.5 text-xs font-black uppercase tracking-wider text-amber-300 truncate">
+                    <Sun className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">{rundownLabel}</span>
                   </div>
-                  <p className="text-xs text-slate-400 leading-relaxed">
-                    {noonerLatest.edition.headline}
-                  </p>
+                  {rundownEdition && (
+                    <span className="text-[11px] font-semibold tabular-nums text-slate-400 shrink-0">
+                      {fmtDuration(rundownEdition.audio_duration_sec)}
+                    </span>
+                  )}
                 </div>
 
-                <div className="space-y-2">
-                  {(noonerLatest.edition.chapters || []).map((ch, idx) => (
-                    <div
-                      key={ch.id || idx}
-                      className="rounded-xl border border-slate-800 bg-[#060a14]/75 p-2.5 space-y-1.5"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs font-bold text-slate-100 truncate">{ch.title}</span>
-                        <span className="text-[9.5px] uppercase font-bold text-amber-300/90 shrink-0">
-                          {ch.kicker}
-                        </span>
+                {!rundownEdition ? (
+                  <div className="text-xs text-slate-400 py-8 text-center">
+                    No edition loaded yet. Generate this broadcast in the center deck.
+                  </div>
+                ) : (
+                  <>
+                    <div className="space-y-1">
+                      <div className="text-sm font-bold text-slate-100 leading-snug">
+                        {rundownEdition.title}
                       </div>
-                      {(ch.metrics || []).length > 0 && (
-                        <div className="flex flex-wrap gap-1">
-                          {ch.metrics.slice(0, 3).map((m, mi) => (
-                            <span
-                              key={mi}
-                              className="rounded border border-slate-700/80 bg-slate-900/70 px-1.5 py-0.5 text-[10px] text-slate-300 tabular-nums"
-                            >
-                              {m.label}: <span className="font-semibold text-white">{m.value}</span>
+                      <p className="text-xs text-slate-400 leading-relaxed">
+                        {rundownEdition.headline}
+                      </p>
+                    </div>
+
+                    <div className="space-y-2">
+                      {(rundownEdition.chapters || []).map((ch, idx) => (
+                        <div
+                          key={ch.id || idx}
+                          className="rounded-xl border border-slate-800 bg-[#060a14]/75 p-2.5 space-y-1.5"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-bold text-slate-100 truncate">{ch.title}</span>
+                            <span className="text-[9.5px] uppercase font-bold text-amber-300/90 shrink-0">
+                              {ch.kicker}
                             </span>
-                          ))}
-                        </div>
-                      )}
-                      {(ch.links || []).length > 0 && (
-                        <div className="flex flex-wrap gap-1.5 pt-0.5">
-                          {ch.links.slice(0, 3).map((lk, li) =>
-                            lk.external ? (
-                              <a
-                                key={li}
-                                href={lk.href}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="inline-flex items-center gap-1 text-[10px] text-cyan-300 hover:underline"
-                              >
-                                <ExternalLink className="w-2.5 h-2.5" />
-                                {lk.label}
-                              </a>
-                            ) : (
-                              <button
-                                key={li}
-                                type="button"
-                                onClick={() => onNavigateHash(lk.href)}
-                                className="inline-flex items-center gap-1 text-[10px] text-amber-300 hover:underline"
-                              >
-                                {lk.label}
-                              </button>
-                            )
+                          </div>
+                          {(ch.metrics || []).length > 0 && (
+                            <div className="flex flex-wrap gap-1">
+                              {ch.metrics.slice(0, 3).map((m, mi) => (
+                                <span
+                                  key={mi}
+                                  className="rounded border border-slate-700/80 bg-slate-900/70 px-1.5 py-0.5 text-[10px] text-slate-300 tabular-nums"
+                                >
+                                  {m.label}: <span className="font-semibold text-white">{m.value}</span>
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                          {(ch.links || []).length > 0 && (
+                            <div className="flex flex-wrap gap-1.5 pt-0.5">
+                              {ch.links.slice(0, 3).map((lk, li) =>
+                                lk.external ? (
+                                  <a
+                                    key={li}
+                                    href={lk.href}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    className="inline-flex items-center gap-1 text-[10px] text-cyan-300 hover:underline"
+                                  >
+                                    <ExternalLink className="w-2.5 h-2.5" />
+                                    {lk.label}
+                                  </a>
+                                ) : (
+                                  <button
+                                    key={li}
+                                    type="button"
+                                    onClick={() => onNavigateHash(lk.href)}
+                                    className="inline-flex items-center gap-1 text-[10px] text-amber-300 hover:underline"
+                                  >
+                                    {lk.label}
+                                  </button>
+                                )
+                              )}
+                            </div>
                           )}
                         </div>
-                      )}
+                      ))}
                     </div>
-                  ))}
-                </div>
-              </>
-            )}
-          </div>
+                  </>
+                )}
+              </div>
+            );
+          })()
         ) : (
           <div className="flex-1 min-h-0 flex flex-col p-3 gap-2.5 overflow-hidden">
             <div className="shrink-0 flex items-center justify-between gap-2 pb-2 border-b border-slate-800/80">
@@ -494,9 +613,9 @@ export const MetisStudioPage: React.FC<Props> = ({ hash, onNavigateHash }) => {
                 >
                   <Bell className="w-3 h-3" />
                   Pulse
-                  {unreadNudges.length > 0 && (
-                    <span className="rounded-full bg-cyan-500/20 text-cyan-200 px-1 text-[9.5px] tabular-nums">
-                      {unreadNudges.length}
+                  {pulseAlertCount > 0 && (
+                    <span className="rounded-full bg-amber-500/25 text-amber-200 px-1 text-[9.5px] tabular-nums">
+                      {pulseAlertCount}
                     </span>
                   )}
                 </button>
@@ -515,6 +634,25 @@ export const MetisStudioPage: React.FC<Props> = ({ hash, onNavigateHash }) => {
                     </span>
                   )}
                 </button>
+                <button
+                  type="button"
+                  onClick={() => setContextTab("cowatch")}
+                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-md transition ${
+                    contextTab === "cowatch" ? "bg-cyan-500/20 text-cyan-200" : "text-slate-400 hover:text-white"
+                  }`}
+                >
+                  {controller.tabListenActive ? (
+                    <span className="h-2 w-2 rounded-full bg-cyan-400 animate-pulse" />
+                  ) : (
+                    <Headphones className="w-3 h-3" />
+                  )}
+                  Co-Watch
+                  {cowatch.footnotes.length > 0 && (
+                    <span className="rounded-full bg-cyan-500/20 text-cyan-200 px-1 text-[9.5px] tabular-nums">
+                      {cowatch.footnotes.length}
+                    </span>
+                  )}
+                </button>
               </div>
 
               {debateStageState?.active && (
@@ -529,7 +667,24 @@ export const MetisStudioPage: React.FC<Props> = ({ hash, onNavigateHash }) => {
               )}
             </div>
 
-            {contextTab === "pulse" ? (
+            {contextTab === "cowatch" ? (
+              <MetisCoWatchRail
+                controller={controller}
+                cowatch={cowatch}
+                onNavigateHash={onNavigateHash}
+                onOpenDebateHash={(dh) => {
+                  const parsed = parseDebatePrefillFromHash(dh);
+                  const seq = Date.now();
+                  if (parsed) setDebatePrefill({ seq, ...parsed });
+                  setRequestedTab({ tab: "debate", seq });
+                  setRightRailOverride(false);
+                }}
+                onAskMetis={(prompt) => {
+                  openTab("chat");
+                  void controller.sendChat(prompt);
+                }}
+              />
+            ) : contextTab === "pulse" ? (
               <div className="flex-1 min-h-0 overflow-y-auto space-y-3 pr-0.5">
                 {controller.pendingActions.length > 0 && (
                   <div className="space-y-1.5">
@@ -564,13 +719,67 @@ export const MetisStudioPage: React.FC<Props> = ({ hash, onNavigateHash }) => {
                   </div>
                 )}
 
+                {controller.pendingMemories.length > 0 && (
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-amber-300">
+                      <span className="inline-flex items-center gap-1">
+                        <Sparkles className="w-3 h-3" />
+                        Pending Memories ({controller.pendingMemories.length})
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => openTab("memory")}
+                        className="text-amber-200/80 hover:text-amber-100 hover:underline normal-case font-semibold"
+                      >
+                        Review all
+                      </button>
+                    </div>
+                    {controller.pendingMemories.slice(0, 4).map((pm) => (
+                      <div
+                        key={pm.id}
+                        className="rounded-xl border border-amber-500/35 bg-amber-950/20 p-2 space-y-1.5 text-xs"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-semibold text-amber-100 truncate">{pm.title}</span>
+                          <span className="text-[9px] uppercase text-amber-300/75 shrink-0">{pm.category}</span>
+                        </div>
+                        <p className="text-[11px] text-slate-300/90 line-clamp-2 leading-snug">{pm.content}</p>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={memBusyId === pm.id}
+                            onClick={() => {
+                              setMemBusyId(pm.id);
+                              void controller.approvePendingMemory(pm.id).finally(() => setMemBusyId(null));
+                            }}
+                            className="px-2 py-0.5 rounded bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 text-[10.5px] font-bold"
+                          >
+                            Approve
+                          </button>
+                          <button
+                            type="button"
+                            disabled={memBusyId === pm.id}
+                            onClick={() => {
+                              setMemBusyId(pm.id);
+                              void controller.dismissPendingMemory(pm.id).finally(() => setMemBusyId(null));
+                            }}
+                            className="px-2 py-0.5 rounded border border-slate-700 text-slate-300 hover:text-rose-200 disabled:opacity-50 text-[10.5px]"
+                          >
+                            Dismiss
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
                 <div className="space-y-1.5">
                   <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
                     Recent Nudges
                   </div>
                   {unreadNudges.length === 0 ? (
-                    <div className="rounded-xl border border-slate-800/80 bg-[#060a14]/60 px-2.5 py-2 text-[11px] text-slate-500">
-                      All caught up — no unread nudges.
+                    <div className="text-[11px] text-slate-500 px-1 py-0.5">
+                      No unread nudges
                     </div>
                   ) : (
                     unreadNudges.map((n) => (
@@ -604,12 +813,58 @@ export const MetisStudioPage: React.FC<Props> = ({ hash, onNavigateHash }) => {
                   )}
                 </div>
 
-                <div className="space-y-1.5">
+                {/* Quick Desk Pad */}
+                <div className="space-y-1">
                   <div className="flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-slate-500">
                     <span className="inline-flex items-center gap-1">
-                      <Bookmark className="w-3 h-3 text-amber-400" />
-                      Active Memories
+                      <StickyNote className="w-3 h-3 text-cyan-400" />
+                      Desk Pad
                     </span>
+                    <div className="flex items-center gap-1.5">
+                      {padSavedToast && <span className="text-emerald-400 normal-case font-semibold">Saved</span>}
+                      {padDirty && (
+                        <button
+                          type="button"
+                          disabled={padSaving}
+                          onClick={() => void handleSavePad()}
+                          className="text-cyan-300 hover:text-cyan-200 normal-case font-semibold disabled:opacity-50"
+                        >
+                          {padSaving ? "Saving…" : "Save"}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <textarea
+                    rows={2}
+                    value={padDraft}
+                    onChange={(e) => {
+                      setPadDraft(e.target.value);
+                      setPadDirty(true);
+                    }}
+                    onBlur={() => {
+                      if (padDirty) void handleSavePad();
+                    }}
+                    placeholder="Scratch note synced with Desk Companion…"
+                    className="w-full resize-none rounded-xl border border-slate-800 bg-[#060a14]/75 px-2.5 py-1.5 text-[11px] text-slate-200 placeholder:text-slate-600 focus:outline-none focus:border-cyan-500/45 leading-snug"
+                  />
+                </div>
+
+                {/* Collapsible Active Memories */}
+                <div className="space-y-1.5 pt-1 border-t border-slate-800/70">
+                  <div className="flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                    <button
+                      type="button"
+                      onClick={() => setMemoriesOpen((v) => !v)}
+                      className="inline-flex items-center gap-1 hover:text-slate-300 transition"
+                    >
+                      {memoriesOpen ? (
+                        <ChevronDown className="w-3 h-3" />
+                      ) : (
+                        <ChevronRight className="w-3 h-3" />
+                      )}
+                      <Bookmark className="w-3 h-3 text-amber-400" />
+                      Active Memories ({pinnedMemories.length})
+                    </button>
                     <button
                       type="button"
                       onClick={() => openTab("memory")}
@@ -618,23 +873,41 @@ export const MetisStudioPage: React.FC<Props> = ({ hash, onNavigateHash }) => {
                       Manage
                     </button>
                   </div>
-                  {pinnedMemories.length === 0 ? (
-                    <div className="rounded-xl border border-slate-800/80 bg-[#060a14]/60 px-2.5 py-2 text-[11px] text-slate-500">
-                      No saved memories yet.
-                    </div>
-                  ) : (
-                    pinnedMemories.map((m) => (
-                      <div
-                        key={m.id}
-                        className="rounded-xl border border-slate-800 bg-[#060a14]/75 p-2 space-y-0.5"
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-xs font-semibold text-slate-100 truncate">{m.title}</span>
-                          <span className="text-[9.5px] uppercase text-slate-500 shrink-0">{m.category}</span>
-                        </div>
-                        <p className="text-[11px] text-slate-400 line-clamp-2 leading-snug">{m.content}</p>
+                  {memoriesOpen ? (
+                    pinnedMemories.length === 0 ? (
+                      <div className="text-[11px] text-slate-500 px-1">
+                        No saved memories yet.
                       </div>
-                    ))
+                    ) : (
+                      pinnedMemories.map((m) => (
+                        <div
+                          key={m.id}
+                          className="rounded-xl border border-slate-800 bg-[#060a14]/75 p-2 space-y-0.5"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-semibold text-slate-100 truncate">{m.title}</span>
+                            <span className="text-[9.5px] uppercase text-slate-500 shrink-0">{m.category}</span>
+                          </div>
+                          <p className="text-[11px] text-slate-400 line-clamp-2 leading-snug">{m.content}</p>
+                        </div>
+                      ))
+                    )
+                  ) : (
+                    pinnedMemories.length > 0 && (
+                      <div className="flex flex-wrap gap-1">
+                        {pinnedMemories.slice(0, 5).map((m) => (
+                          <button
+                            key={m.id}
+                            type="button"
+                            onClick={() => setMemoriesOpen(true)}
+                            title={m.content}
+                            className="max-w-full truncate rounded-md border border-slate-800 bg-[#060a14]/70 hover:border-slate-700 px-1.5 py-0.5 text-[10px] text-slate-400 hover:text-slate-200 transition"
+                          >
+                            {m.title}
+                          </button>
+                        ))}
+                      </div>
+                    )
                   )}
                 </div>
               </div>

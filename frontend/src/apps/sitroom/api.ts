@@ -422,7 +422,7 @@ export const THEATER_LABELS: Record<string, string> = {
   korea: "Korean Peninsula",
   indo_pacific: "Taiwan Strait & Indo-Pacific",
   africa_other: "Sudan, Red Sea & Sahel",
-  americas_latam: "Americas & Latin America",
+  americas_latam: "Americas & Caribbean",
   us_domestic: "US Domestic & Infrastructure",
 };
 
@@ -440,26 +440,52 @@ export const CATEGORY_LABELS: Record<string, string> = {
 export function alertBadgeStyle(level: string): string {
   switch (level.toUpperCase()) {
     case "CRITICAL":
-      return "bg-rose-500/20 border-rose-500/50 text-rose-300";
+      return "bg-rose-500/15 border-rose-500/40 text-rose-300";
     case "HIGH":
-      return "bg-orange-500/20 border-orange-500/50 text-orange-300";
+      return "bg-amber-500/15 border-amber-500/40 text-amber-300";
     case "ELEVATED":
-      return "bg-amber-500/20 border-amber-500/50 text-amber-300";
+      return "bg-sky-500/15 border-sky-500/35 text-sky-300";
     default:
-      return "bg-cyan-500/15 border-cyan-500/40 text-cyan-300";
+      return "bg-slate-800/80 border-slate-700 text-slate-300";
   }
 }
 
 export function severityBadgeStyle(sev: string): string {
   switch (sev.toLowerCase()) {
     case "critical":
-      return "bg-rose-500/20 border-rose-500/50 text-rose-300";
+      return "bg-rose-500/15 border-rose-500/40 text-rose-300";
     case "high":
-      return "bg-orange-500/20 border-orange-500/50 text-orange-300";
+      return "bg-amber-500/15 border-amber-500/40 text-amber-300";
     case "elevated":
-      return "bg-amber-500/20 border-amber-500/50 text-amber-300";
+      return "bg-sky-500/15 border-sky-500/35 text-sky-300";
     default:
-      return "bg-cyan-500/15 border-cyan-500/40 text-cyan-300";
+      return "bg-slate-800/80 border-slate-700 text-slate-300";
+  }
+}
+
+export function statusDotClass(level: string): string {
+  switch ((level || "").toUpperCase()) {
+    case "CRITICAL":
+      return "bg-rose-400";
+    case "HIGH":
+      return "bg-amber-400";
+    case "ELEVATED":
+      return "bg-sky-400";
+    default:
+      return "bg-slate-400";
+  }
+}
+
+export function statusTextClass(level: string): string {
+  switch ((level || "").toUpperCase()) {
+    case "CRITICAL":
+      return "text-rose-300";
+    case "HIGH":
+      return "text-amber-300";
+    case "ELEVATED":
+      return "text-sky-300";
+    default:
+      return "text-slate-400";
   }
 }
 

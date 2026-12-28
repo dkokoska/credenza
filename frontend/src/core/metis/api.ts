@@ -11,8 +11,13 @@ import type {
   SavedDebateSummary,
   MetisActionCard,
   MetisAmbientMood,
+  MetisBroadcastShowId,
+  MetisCoWatchAnalyzeResponse,
   MetisMoodHeartbeatResponse,
   MetisMoodStateResponse,
+  MetisShowCatalogItem,
+  MetisShowEdition,
+  MetisShowLatestResponse,
   MetisArcadeResponse,
   MetisCaptureResponse,
   MetisChatResponse,
@@ -747,10 +752,78 @@ export const metisApi = {
       body: JSON.stringify({ mood }),
     }),
 
-  runMoodHeartbeat: (force = false) =>
+  runMoodHeartbeat: (
+    force = false,
+    trackHint?: { name?: string; artists?: string; album?: string }
+  ) =>
     request<MetisMoodHeartbeatResponse>("/api/metis/mood/heartbeat", {
       method: "POST",
-      body: JSON.stringify({ force }),
+      body: JSON.stringify(trackHint ? { force, track_hint: trackHint } : { force }),
       timeoutMs: 45_000,
+    }),
+
+  getShowCatalog: () =>
+    request<{ shows: MetisShowCatalogItem[] }>("/api/metis/shows/catalog"),
+
+  getShowLatest: (showId: Exclude<MetisBroadcastShowId, "nooner">) =>
+    request<MetisShowLatestResponse>(`/api/metis/shows/${encodeURIComponent(showId)}/latest`),
+
+  generateShow: (
+    showId: Exclude<MetisBroadcastShowId, "nooner">,
+    payload?: {
+      foil_id?: string;
+      force?: boolean;
+      synthesize_audio?: boolean;
+      deliver_telegram?: boolean;
+    }
+  ) =>
+    request<MetisShowLatestResponse & { edition: MetisShowEdition }>(
+      `/api/metis/shows/${encodeURIComponent(showId)}/generate`,
+      {
+        method: "POST",
+        timeoutMs: 180_000,
+        body: JSON.stringify({
+          foil_id: payload?.foil_id ?? undefined,
+          force: Boolean(payload?.force),
+          synthesize_audio: payload?.synthesize_audio ?? true,
+          deliver_telegram: Boolean(payload?.deliver_telegram),
+        }),
+      }
+    ),
+
+  getShowEdition: (showId: Exclude<MetisBroadcastShowId, "nooner">, editionDate: string) =>
+    request<MetisShowEdition>(
+      `/api/metis/shows/${encodeURIComponent(showId)}/${encodeURIComponent(editionDate)}`
+    ),
+
+  getShowAudioUrl: (
+    showId: Exclude<MetisBroadcastShowId, "nooner">,
+    editionDate: string,
+    chapterIndex: number | "full"
+  ) =>
+    `/api/metis/shows/${encodeURIComponent(showId)}/${encodeURIComponent(editionDate)}/audio/${encodeURIComponent(String(chapterIndex))}`,
+
+  markShowPlayed: (showId: Exclude<MetisBroadcastShowId, "nooner">, editionDate: string) =>
+    request<MetisShowLatestResponse & { edition: MetisShowEdition }>(
+      `/api/metis/shows/${encodeURIComponent(showId)}/${encodeURIComponent(editionDate)}/played`,
+      { method: "POST" }
+    ),
+
+  sendShowTelegram: (showId: Exclude<MetisBroadcastShowId, "nooner">, editionDate: string) =>
+    request<{ ok: boolean; text_sent: boolean; voice_sent: boolean; edition: MetisShowEdition }>(
+      `/api/metis/shows/${encodeURIComponent(showId)}/${encodeURIComponent(editionDate)}/send-telegram`,
+      { method: "POST", timeoutMs: 120_000 }
+    ),
+
+  analyzeCoWatch: (payload: {
+    chunk_text: string;
+    recent_transcript?: string;
+    source_label?: string;
+    seen_keys?: string[];
+  }) =>
+    request<MetisCoWatchAnalyzeResponse>("/api/metis/listen/cowatch-analyze", {
+      method: "POST",
+      timeoutMs: 40_000,
+      body: JSON.stringify(payload),
     }),
 };

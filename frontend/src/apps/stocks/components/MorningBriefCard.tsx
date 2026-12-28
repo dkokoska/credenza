@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowRight,
   ChevronDown,
@@ -100,37 +100,74 @@ function fmtShortTime(iso?: string | null): string {
   }
 }
 
+function cleanBriefText(raw: string): string {
+  if (!raw) return raw;
+  return raw
+    .replace(/\bprebuy_ranker\b/gi, "Pre-Buy Ranker")
+    .replace(/\bnear_buy_zone\b/gi, "near buy zone")
+    .replace(/\bin_buy_zone\b/gi, "in buy zone")
+    .replace(/\btactical_outlook\b/gi, "Tactical Outlook")
+    .replace(/\binvestor_playbook\b/gi, "Investor Playbook")
+    .replace(/\bopening_tape\b/gi, "opening tape");
+}
+
+function actionUrgencyTier(action: string): number {
+  const low = (action || "").toLowerCase();
+  if (low.includes("trim") || low.includes("stop") || low.includes("sell") || low.includes("avoid") || low.includes("exit")) {
+    return 0;
+  }
+  if (low.includes("buy") || low.includes("stage") || low.includes("add") || low.includes("deploy")) {
+    return 1;
+  }
+  if (low.includes("watch") || low.includes("monitor") || low.includes("review")) {
+    return 2;
+  }
+  return 3;
+}
+
 const ActionCallsList: React.FC<{
   calls: BriefActionCall[];
   onSelectStock: (symbol: string) => void;
 }> = ({ calls, onSelectStock }) => {
   if (!calls || calls.length === 0) return null;
+  const sorted = [...calls].sort((a, b) => actionUrgencyTier(a.action) - actionUrgencyTier(b.action));
   return (
     <div className="space-y-1.5">
-      {calls.map((call, idx) => (
-        <div
-          key={`${call.action}-${call.symbol || "gen"}-${idx}`}
-          className="flex items-start gap-2 rounded-lg bg-slate-950/60 border border-slate-800/80 px-2.5 py-2"
-        >
-          <span
-            className={`shrink-0 px-1.5 py-0.5 rounded border text-[10px] font-bold uppercase tracking-wide ${actionBadge(
-              call.action
-            )}`}
+      {sorted.map((call, idx) => {
+        const tier = actionUrgencyTier(call.action);
+        const accentCls =
+          tier === 0
+            ? "border-slate-800/80 border-l-2 border-l-rose-500/70"
+            : tier === 1
+            ? "border-slate-800/80 border-l-2 border-l-emerald-500/60"
+            : tier === 3
+            ? "border-slate-800/70 opacity-85"
+            : "border-slate-800/80";
+        return (
+          <div
+            key={`${call.action}-${call.symbol || "gen"}-${idx}`}
+            className={`flex items-start gap-2 rounded-lg bg-slate-950/60 border px-2.5 py-2 ${accentCls}`}
           >
-            {call.action}
-          </span>
-          {call.symbol && (
-            <button
-              type="button"
-              onClick={() => onSelectStock(call.symbol!)}
-              className="shrink-0 px-1.5 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/35 text-cyan-300 text-[10px] font-bold transition"
+            <span
+              className={`shrink-0 px-1.5 py-0.5 rounded border text-[10px] font-bold uppercase tracking-wide ${actionBadge(
+                call.action
+              )}`}
             >
-              {call.symbol}
-            </button>
-          )}
-          <span className="text-xs text-slate-200 leading-snug">{call.rationale}</span>
-        </div>
-      ))}
+              {call.action}
+            </span>
+            {call.symbol && (
+              <button
+                type="button"
+                onClick={() => onSelectStock(call.symbol!)}
+                className="shrink-0 px-1.5 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/35 text-cyan-300 text-[10px] font-bold transition"
+              >
+                {call.symbol}
+              </button>
+            )}
+            <span className="text-xs text-slate-200 leading-snug">{cleanBriefText(call.rationale)}</span>
+          </div>
+        );
+      })}
     </div>
   );
 };
@@ -161,7 +198,8 @@ const TickerPills: React.FC<{
 const SnapshotChips: React.FC<{
   snapshot?: BriefSnapshot | null;
   deltas?: Record<string, number | null> | null;
-}> = ({ snapshot, deltas }) => {
+  timeLabel?: string;
+}> = ({ snapshot, deltas, timeLabel }) => {
   if (!snapshot) return null;
   const chips: { label: string; value: string; delta?: string | null }[] = [];
 
@@ -171,7 +209,7 @@ const SnapshotChips: React.FC<{
     chips.push({
       label: "SPX",
       value: spx,
-      delta: spxD !== null && spxD !== undefined && spxD !== 0 ? fmtSignedPct(spxD) : null,
+      delta: spxD !== null && spxD !== undefined && spxD !== 0 ? `${fmtSignedPct(spxD)} vs open` : null,
     });
   }
   if (snapshot.tactical_score !== null && snapshot.tactical_score !== undefined) {
@@ -181,7 +219,7 @@ const SnapshotChips: React.FC<{
       value: `${snapshot.tactical_score > 0 ? "+" : ""}${snapshot.tactical_score}`,
       delta:
         tacD !== null && tacD !== undefined && tacD !== 0
-          ? `${tacD > 0 ? "+" : ""}${tacD}`
+          ? `${tacD > 0 ? "+" : ""}${tacD} vs open`
           : null,
     });
   }
@@ -191,7 +229,10 @@ const SnapshotChips: React.FC<{
     chips.push({
       label: "Book",
       value: book,
-      delta: bookD !== null && bookD !== undefined && Math.abs(bookD) >= 1 ? fmtSignedUsd(bookD) : null,
+      delta:
+        bookD !== null && bookD !== undefined && Math.abs(bookD) >= 1
+          ? `${fmtSignedUsd(bookD)} vs open`
+          : null,
     });
   }
   if (snapshot.in_buy_zone_count !== null && snapshot.in_buy_zone_count !== undefined) {
@@ -204,13 +245,18 @@ const SnapshotChips: React.FC<{
 
   return (
     <div className="flex flex-wrap items-center gap-1.5">
+      {timeLabel && (
+        <span className="text-[10px] font-medium text-slate-500 mr-0.5">
+          At {timeLabel}
+        </span>
+      )}
       {chips.map((c) => (
         <span
           key={c.label}
-          className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-900/90 border border-slate-800 text-[10px] font-mono text-slate-300"
+          className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-900/90 border border-slate-800 text-[10px] font-mono text-slate-400"
         >
           <span className="text-slate-500">{c.label}</span>
-          <span className="font-semibold text-slate-100">{c.value}</span>
+          <span className="font-semibold text-slate-200">{c.value}</span>
           {c.delta && <span className="text-cyan-300">({c.delta})</span>}
         </span>
       ))}
@@ -240,6 +286,26 @@ export const MorningBriefCard: React.FC<Props> = ({
   const [showHistory, setShowHistory] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [rankerError, setRankerError] = useState<string | null>(null);
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const moreMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!moreMenuOpen) return;
+    const onPointerDown = (ev: MouseEvent) => {
+      if (moreMenuRef.current && !moreMenuRef.current.contains(ev.target as Node)) {
+        setMoreMenuOpen(false);
+      }
+    };
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") setMoreMenuOpen(false);
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [moreMenuOpen]);
 
   const loading = busyAction !== null;
   const collapsed = controlledCollapsed ?? internalCollapsed;
@@ -480,28 +546,28 @@ export const MorningBriefCard: React.FC<Props> = ({
 
   return (
     <div
-      className={`bg-[#0d1424] border rounded-xl overflow-hidden ${
+      className={`bg-[#0d1424] border rounded-xl overflow-visible ${
         activeDeckTab === "brief" && brief
           ? "border-cyan-500/30"
           : "border-slate-800"
       }`}
     >
-      {/* Unified 3-Tab AI Command Deck Header */}
-      <div className="px-3.5 py-2.5 bg-slate-950/60 border-b border-slate-800/80 flex flex-wrap items-center justify-between gap-2.5">
-        <div className="inline-flex flex-wrap items-center gap-1 rounded-lg bg-slate-950 border border-slate-800 p-0.5 text-xs">
+      {/* Unified 3-Tab AI Command Deck Header (Underline Folder Tabs) */}
+      <div className="px-3.5 bg-slate-950/60 border-b border-slate-800/80 rounded-t-xl flex flex-wrap items-center justify-between gap-2.5">
+        <div className="flex flex-wrap items-center gap-1 text-xs -mb-px">
           <button
             type="button"
             onClick={() => {
               setActiveDeckTab("brief");
               if (collapsed) setCollapsed(false);
             }}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md font-semibold transition ${
+            className={`inline-flex items-center gap-1.5 px-3 py-2.5 border-b-2 font-semibold transition ${
               activeDeckTab === "brief"
-                ? "bg-cyan-500/15 border border-cyan-500/40 text-cyan-200"
-                : "border border-transparent text-slate-400 hover:text-slate-200"
+                ? "border-cyan-400 text-slate-100"
+                : "border-transparent text-slate-400 hover:text-slate-200 hover:border-slate-700"
             }`}
           >
-            <Sparkles className="w-3.5 h-3.5 text-cyan-400" />
+            <Sparkles className={`w-3.5 h-3.5 ${activeDeckTab === "brief" ? "text-cyan-400" : "text-slate-500"}`} />
             <span>Desk Brief</span>
             {brief && (
               <span
@@ -520,13 +586,13 @@ export const MorningBriefCard: React.FC<Props> = ({
               setActiveDeckTab("ranker");
               if (collapsed) setCollapsed(false);
             }}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md font-semibold transition ${
+            className={`inline-flex items-center gap-1.5 px-3 py-2.5 border-b-2 font-semibold transition ${
               activeDeckTab === "ranker"
-                ? "bg-indigo-500/15 border border-indigo-500/40 text-indigo-200"
-                : "border border-transparent text-slate-400 hover:text-slate-200"
+                ? "border-indigo-400 text-slate-100"
+                : "border-transparent text-slate-400 hover:text-slate-200 hover:border-slate-700"
             }`}
           >
-            <ListOrdered className="w-3.5 h-3.5 text-indigo-400" />
+            <ListOrdered className={`w-3.5 h-3.5 ${activeDeckTab === "ranker" ? "text-indigo-400" : "text-slate-500"}`} />
             <span>Deploy Ranker</span>
             {ranker?.ranked_picks?.[0] && (
               <span className="px-1.5 py-0.5 rounded bg-indigo-500/15 border border-indigo-500/35 text-[9.5px] font-bold text-indigo-200 leading-none tabular-nums">
@@ -541,13 +607,13 @@ export const MorningBriefCard: React.FC<Props> = ({
               setActiveDeckTab("sweep");
               if (collapsed) setCollapsed(false);
             }}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md font-semibold transition ${
+            className={`inline-flex items-center gap-1.5 px-3 py-2.5 border-b-2 font-semibold transition ${
               activeDeckTab === "sweep"
-                ? "bg-emerald-500/15 border border-emerald-500/40 text-emerald-200"
-                : "border border-transparent text-slate-400 hover:text-slate-200"
+                ? "border-emerald-400 text-slate-100"
+                : "border-transparent text-slate-400 hover:text-slate-200 hover:border-slate-700"
             }`}
           >
-            <Cpu className="w-3.5 h-3.5 text-emerald-400" />
+            <Cpu className={`w-3.5 h-3.5 ${activeDeckTab === "sweep" ? "text-emerald-400" : "text-slate-500"}`} />
             <span>Local Sweep</span>
             {localDigest && (
               <span className="px-1.5 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/30 text-[9.5px] font-mono text-emerald-300 leading-none tabular-nums">
@@ -559,7 +625,7 @@ export const MorningBriefCard: React.FC<Props> = ({
         </div>
 
         {/* Context-Specific Actions */}
-        <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0">
+        <div className="flex flex-wrap items-center justify-end gap-1.5 py-2 shrink-0">
           {activeDeckTab === "brief" && (
             <>
               {error && (
@@ -599,48 +665,79 @@ export const MorningBriefCard: React.FC<Props> = ({
                   </button>
                 </>
               ) : (
-                <>
+                <div className="relative flex items-center" ref={moreMenuRef}>
                   <button
                     type="button"
                     onClick={() => void handleUpdate()}
                     disabled={loading}
                     title="Append an intraday check-in using live tape, Portfolio P&L, Antechamber & Tactical Outlook"
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-medium text-slate-200 disabled:opacity-50 transition"
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-l-lg bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-500/45 text-[11px] font-semibold text-cyan-200 disabled:opacity-50 transition"
                   >
-                    <Plus className={`w-3.5 h-3.5 ${busyAction === "update" ? "animate-spin" : ""}`} />
-                    {busyAction === "update" ? "Updating..." : "Update"}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void handleBriefAndRank("update")}
-                    disabled={loading}
-                    title="Run Desk Check-In and immediately refresh AI Deploy Ranker"
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-500/45 text-[11px] font-semibold text-cyan-200 disabled:opacity-50 transition"
-                  >
-                    <Sparkles
+                    <Plus
                       className={`w-3.5 h-3.5 ${
-                        busyAction === "chain_brief" || busyAction === "chain_rank" ? "animate-spin" : ""
+                        busyAction === "update" || busyAction === "chain_brief" || busyAction === "chain_rank" || busyAction === "rebuild"
+                          ? "animate-spin"
+                          : ""
                       }`}
                     />
-                    {busyAction === "chain_brief"
+                    {busyAction === "update"
+                      ? "Checking In..."
+                      : busyAction === "chain_brief"
                       ? "1/2 Brief..."
                       : busyAction === "chain_rank"
                       ? "2/2 Rank..."
-                      : "Update + Rank"}
+                      : busyAction === "rebuild"
+                      ? "Rebuilding..."
+                      : "Check-In"}
                   </button>
                   <button
                     type="button"
-                    onClick={() => void handleGenerate(true)}
                     disabled={loading}
-                    title="Full Rebuild — regenerates Morning Baseline from scratch"
-                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-medium text-slate-300 disabled:opacity-50"
+                    onClick={() => setMoreMenuOpen((v) => !v)}
+                    title="More brief actions"
+                    aria-label="More brief actions"
+                    aria-expanded={moreMenuOpen}
+                    className="inline-flex items-center px-1.5 py-1 rounded-r-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-l-0 border-cyan-500/45 text-cyan-200 disabled:opacity-50 transition"
                   >
-                    <RefreshCw className={`w-3 h-3 ${busyAction === "rebuild" ? "animate-spin" : ""}`} />
-                    <span className="hidden sm:inline">
-                      {busyAction === "rebuild" ? "Rebuilding..." : "Rebuild"}
-                    </span>
+                    <ChevronDown className="w-3.5 h-3.5" />
                   </button>
-                </>
+                  {moreMenuOpen && (
+                    <div className="absolute right-0 top-full mt-1.5 w-60 rounded-xl bg-slate-950 border border-slate-700/90 shadow-2xl p-1 z-30">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMoreMenuOpen(false);
+                          void handleBriefAndRank("update");
+                        }}
+                        className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-slate-800/80 transition flex items-start gap-2"
+                      >
+                        <Sparkles className="w-3.5 h-3.5 text-cyan-400 mt-0.5 shrink-0" />
+                        <div className="min-w-0">
+                          <div className="text-[11px] font-semibold text-slate-100">Check-In + Re-Rank</div>
+                          <div className="text-[10px] text-slate-400 leading-tight mt-0.5">
+                            Append check-in &amp; refresh Deploy Ranker
+                          </div>
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMoreMenuOpen(false);
+                          void handleGenerate(true);
+                        }}
+                        className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-slate-800/80 transition flex items-start gap-2"
+                      >
+                        <RefreshCw className="w-3.5 h-3.5 text-slate-400 mt-0.5 shrink-0" />
+                        <div className="min-w-0">
+                          <div className="text-[11px] font-semibold text-slate-100">Rebuild Baseline</div>
+                          <div className="text-[10px] text-slate-400 leading-tight mt-0.5">
+                            Regenerate today&apos;s morning baseline from scratch
+                          </div>
+                        </div>
+                      </button>
+                    </div>
+                  )}
+                </div>
               )}
             </>
           )}
@@ -749,7 +846,7 @@ export const MorningBriefCard: React.FC<Props> = ({
                         </span>
                       )}
                     </div>
-                    <h2 className="text-sm font-bold text-slate-100">{liveHeadline}</h2>
+                    <h2 className="text-sm font-bold text-slate-100">{cleanBriefText(liveHeadline)}</h2>
                   </div>
                 </div>
 
@@ -769,6 +866,7 @@ export const MorningBriefCard: React.FC<Props> = ({
                       <SnapshotChips
                         snapshot={latestUpdate.snapshot}
                         deltas={latestUpdate.deltas_vs_baseline}
+                        timeLabel={fmtShortTime(latestUpdate.generated_at)}
                       />
                     </div>
 
@@ -795,7 +893,7 @@ export const MorningBriefCard: React.FC<Props> = ({
                         </div>
                         <ul className="space-y-1 text-xs text-slate-200 list-disc pl-4">
                           {latestUpdate.what_changed.map((item, idx) => (
-                            <li key={idx}>{item}</li>
+                            <li key={idx}>{cleanBriefText(item)}</li>
                           ))}
                         </ul>
                         <TickerPills
@@ -813,7 +911,10 @@ export const MorningBriefCard: React.FC<Props> = ({
                         <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-400">
                           What to Do Now &amp; Book Pulse
                         </span>
-                        <SnapshotChips snapshot={brief.baseline_snapshot} />
+                        <SnapshotChips
+                          snapshot={brief.baseline_snapshot}
+                          timeLabel={fmtShortTime(brief.generated_at)}
+                        />
                       </div>
                       {brief.portfolio_pulse && (
                         <p className="text-xs text-slate-200 leading-relaxed">{brief.portfolio_pulse}</p>
@@ -860,7 +961,11 @@ export const MorningBriefCard: React.FC<Props> = ({
                                   {upd.regime}
                                 </span>
                               </div>
-                              <SnapshotChips snapshot={upd.snapshot} deltas={upd.deltas_vs_baseline} />
+                              <SnapshotChips
+                                snapshot={upd.snapshot}
+                                deltas={upd.deltas_vs_baseline}
+                                timeLabel={fmtShortTime(upd.generated_at)}
+                              />
                             </div>
                             <div className="text-xs font-semibold text-slate-200">{upd.headline}</div>
                             {upd.what_changed.length > 0 && (

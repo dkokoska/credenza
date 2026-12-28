@@ -395,6 +395,13 @@ export const Sidebar: React.FC<Props> = ({
       return false;
     }
   });
+  const [metisSidebarOverride, setMetisSidebarOverride] = useState<boolean | null>(null);
+  useEffect(() => {
+    if (!isMetisActive) {
+      setMetisSidebarOverride(null);
+    }
+  }, [isMetisActive]);
+  const effectiveCollapsed = isMetisActive ? (metisSidebarOverride ?? true) : collapsed;
   const switcherRef = useRef<HTMLDivElement>(null);
   const [deskOpen, setDeskOpen] = useState(false);
   const deskPopupRef = useRef<Window | null>(null);
@@ -447,6 +454,14 @@ export const Sidebar: React.FC<Props> = ({
   }, [deskOpen]);
 
   const toggleCollapsed = () => {
+    if (isMetisActive) {
+      setMetisSidebarOverride((prev) => {
+        const next = !(prev ?? true);
+        if (next) setSwitcherOpen(false);
+        return next;
+      });
+      return;
+    }
     setCollapsed((prev) => {
       const next = !prev;
       try {
@@ -829,7 +844,7 @@ export const Sidebar: React.FC<Props> = ({
       )}
 
       {/* Desktop floating reopen button when collapsed */}
-      {collapsed && (
+      {effectiveCollapsed && (
         <button
           type="button"
           onClick={toggleCollapsed}
@@ -844,12 +859,12 @@ export const Sidebar: React.FC<Props> = ({
       {/* Desktop persistent collapsible sidebar */}
       <aside
         className={`hidden md:flex shrink-0 bg-[#0d1424] sticky top-0 h-screen transition-[width] duration-200 ease-in-out ${
-          collapsed ? "w-0 border-r-0 overflow-hidden" : "w-56 border-r border-slate-800"
+          effectiveCollapsed ? "w-0 border-r-0 overflow-hidden" : "w-56 border-r border-slate-800"
         }`}
       >
       <div
         className={`w-56 h-full flex flex-col justify-between overflow-y-auto transition-all duration-200 ease-in-out ${
-          collapsed ? "-translate-x-full opacity-0 pointer-events-none" : "translate-x-0 opacity-100"
+          effectiveCollapsed ? "-translate-x-full opacity-0 pointer-events-none" : "translate-x-0 opacity-100"
         }`}
       >
       <div>

@@ -45,9 +45,13 @@ export const SitRoomApp: React.FC<AppShellProps> = ({ activeTab, hash, onNavigat
   const refresh = useSitRoomRefresh();
 
   useEffect(() => {
+    const [pathPart] = (hash || "").split("?");
+    const cleanPath = pathPart.trim().toLowerCase();
     const parsed = parseTheaterFromHash(hash);
     if (parsed !== "global") {
       setActiveTheater(parsed);
+    } else if (cleanPath === "#/sitroom/map") {
+      setActiveTheater("global");
     }
   }, [hash]);
 

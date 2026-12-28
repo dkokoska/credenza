@@ -718,9 +718,17 @@ def compute_shadow_account(conn: sqlite3.Connection, timeframe: str = "all") -> 
 
     sc = get_closed_trades_scorecard(conn, timeframe=timeframe)
     raw_trades = sc.get("trades") or []
+
+    def _trade_shares(t: Dict[str, Any]) -> Optional[float]:
+        val = t.get("shares_sold") if t.get("shares_sold") is not None else t.get("shares")
+        try:
+            return float(val) if val is not None else None
+        except (TypeError, ValueError):
+            return None
+
     valid_trades = [
         t for t in raw_trades
-        if t.get("entry_price") and float(t["entry_price"]) > 0 and t.get("shares") and float(t["shares"]) > 0
+        if t.get("entry_price") and float(t["entry_price"]) > 0 and ((_trade_shares(t) or 0.0) > 0)
     ]
     if not valid_trades:
         return {
@@ -767,7 +775,7 @@ def compute_shadow_account(conn: sqlite3.Connection, timeframe: str = "all") -> 
         sym = str(t["symbol"]).upper()
         ep = float(t["entry_price"])
         ex_p = float(t.get("exit_price") or ep)
-        sh = float(t["shares"])
+        sh = float(_trade_shares(t) or 0.0)
         act_pnl = float(t.get("realized_pnl") if t.get("realized_pnl") is not None else (ex_p - ep) * sh)
         closed_dt = str(t.get("closed_at") or "")[:10]
         # Approximate open date using days_held when available

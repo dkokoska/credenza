@@ -635,6 +635,27 @@ function buildChartSeries(symbol: string, lastPrice: number, period: string): Ch
   return { period, candles, sma_20: sma20, sma_50: sma50, sma_200: sma200, ema_12: ema12, ema_26: ema26, rsi_14: rsi14, macd, bb_upper: bbUpper, bb_lower: bbLower };
 }
 
+function buildDemoSparkline1W(
+  symbol: string,
+  price: number,
+  dayPct: number
+): { sparkline_1w: number[]; change_1w_pct: number | null } {
+  const symHash = symbol.split("").reduce((acc, ch) => acc * 31 + ch.charCodeAt(0), 7);
+  const drift = ((symHash % 11) - 5) * 0.004 + dayPct * 1.4;
+  const sparkline_1w: number[] = [];
+  for (let i = 5; i >= 1; i -= 1) {
+    const wiggle = Math.sin((symHash + i * 17) * 0.7) * 0.011;
+    const factor = 1 - drift * (i / 5) + wiggle;
+    sparkline_1w.push(Math.round(Math.max(0.01, price * factor) * 10000) / 10000);
+  }
+  sparkline_1w.push(Math.round(price * 10000) / 10000);
+  const change_1w_pct =
+    sparkline_1w[0] > 0
+      ? Math.round(((sparkline_1w[sparkline_1w.length - 1] - sparkline_1w[0]) / sparkline_1w[0]) * 1e6) / 1e6
+      : null;
+  return { sparkline_1w, change_1w_pct };
+}
+
 function buildPortfolioSummary(st: AlphaDemoState): PortfolioSummaryResponse {
   const profile = st.settings.investor_profile!;
   const items: PortfolioHoldingItem[] = st.holdings.map((h) => {
@@ -651,6 +672,11 @@ function buildPortfolioSummary(st: AlphaDemoState): PortfolioSummaryResponse {
     const meetsHurdle =
       (stock.model_upside_pct ?? 0) * 100 >= profile.min_upside_to_base_pct &&
       (stock.model_asymmetry_rr ?? 0) >= profile.min_asymmetry_rr;
+    const { sparkline_1w, change_1w_pct } = buildDemoSparkline1W(
+      h.symbol,
+      price,
+      stock.change_pct ?? 0
+    );
 
     return {
       symbol: h.symbol,
@@ -672,6 +698,8 @@ function buildPortfolioSummary(st: AlphaDemoState): PortfolioSummaryResponse {
       price,
       change: stock.change,
       change_pct: stock.change_pct,
+      change_1w_pct,
+      sparkline_1w,
       market_value,
       cost_basis,
       total_pnl,
@@ -852,6 +880,11 @@ function buildPreBuySummary(st: AlphaDemoState): PreBuySummaryResponse {
     const upside = stock.model_upside_pct ?? 0;
     const rr = stock.model_asymmetry_rr ?? 0;
     const meetsHurdle = upside >= profile.min_upside_to_base_pct && rr >= profile.min_asymmetry_rr;
+    const { sparkline_1w: sparkline1w, change_1w_pct: change1wPct } = buildDemoSparkline1W(
+      pb.symbol,
+      price,
+      stock.change_pct ?? 0
+    );
     return {
       symbol: pb.symbol,
       name: stock.name,
@@ -868,6 +901,8 @@ function buildPreBuySummary(st: AlphaDemoState): PreBuySummaryResponse {
       price,
       change: stock.change,
       change_pct: stock.change_pct,
+      change_1w_pct: change1wPct,
+      sparkline_1w: sparkline1w,
       sma_20: stock.sma_20,
       sma_50: stock.sma_50,
       sma_200: stock.sma_200,
